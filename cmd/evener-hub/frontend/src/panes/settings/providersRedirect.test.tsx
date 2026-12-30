@@ -16,7 +16,7 @@ import { urlToPane } from "../../shell/routing";
 import Settings, { type SettingsPaneParams } from "./Settings";
 import { settingsSectionLabel } from "./sections";
 
-// jsdom has no window.matchMedia (useIsMobile.test.ts's own header comment);
+// jsdom's own matchMedia describes one fixed desktop-width window;
 // every test file that renders Settings stubs it locally - see
 // Settings.test.tsx's identical helper (no shared test-utils module in this
 // project - duplicating this is the established convention here).

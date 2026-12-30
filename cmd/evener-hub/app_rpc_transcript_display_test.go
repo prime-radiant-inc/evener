@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -37,21 +36,20 @@ func TestHubRPCTranscriptDisplayGetReturnsCanonicalShippedDefaults(t *testing.T)
 	}
 }
 
-func TestHubRPCTranscriptDisplayPatchBroadcastsCanonicalValue(t *testing.T) {
+// A write broadcasts exactly once: the store's OnCommitted port is the only
+// path, so the handler's former manual broadcast cannot double it, and a
+// direct store write that never passes through the handler still reaches
+// every client.
+func TestHubRPCTranscriptDisplayPatchBroadcastsExactlyOnce(t *testing.T) {
 	store, err := hubcore.NewTranscriptDisplayStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{TranscriptDisplayStore: store})
+	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{TranscriptDisplayStore: store})
 	defer hub.Close()
 
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	config := appwire.TranscriptDisplayShippedDefaults().Desktop.Config
 	config.Content.Level = appwire.TranscriptLevelActivity
@@ -68,51 +66,12 @@ func TestHubRPCTranscriptDisplayPatchBroadcastsCanonicalValue(t *testing.T) {
 		t.Fatalf("PATCH result = %#v, want desktop revision 1 and canonical config", result)
 	}
 	for _, client := range []*appwire.Client{clientA, clientB} {
-		notification := receiveTranscriptDisplayChanged(t, client)
+		notification := receiveNotification[appwire.TranscriptDisplayChangedParams](t, client, appwire.NotifyEvenerSettingsTranscriptDisplayChanged, "transcript display")
 		if notification.Layout != result.Layout || notification.Revision != result.Revision || notification.Config != result.Config {
 			t.Fatalf("notification = %#v, result = %#v", notification, result)
 		}
 	}
-}
-
-// A write broadcasts exactly once: the store's OnCommitted port is the only
-// path, so the handler's former manual broadcast cannot double it, and a
-// direct store write that never passes through the handler still reaches
-// every client.
-func TestHubRPCTranscriptDisplayPatchBroadcastsExactlyOnce(t *testing.T) {
-	store, err := hubcore.NewTranscriptDisplayStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{TranscriptDisplayStore: store})
-	defer hub.Close()
-
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
-
-	config := appwire.TranscriptDisplayShippedDefaults().Desktop.Config
-	config.Content.Level = appwire.TranscriptLevelActivity
-	var result appwire.TranscriptDisplayDefaultsPatchResponse
-	if err := clientA.Request(context.Background(), appwire.MethodEvenerSettingsTranscriptDisplayPatch,
-		appwire.TranscriptDisplayDefaultsPatchParams{
-			Layout:           appwire.TranscriptViewportDesktop,
-			ExpectedRevision: 0,
-			Config:           config,
-		}, &result); err != nil {
-		t.Fatal(err)
-	}
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		notification := receiveTranscriptDisplayChanged(t, client)
-		if notification.Layout != result.Layout || notification.Revision != result.Revision || notification.Config != result.Config {
-			t.Fatalf("notification = %#v, result = %#v", notification, result)
-		}
-		assertNoTranscriptDisplayNotification(t, client)
-	}
+	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 
 	directConfig := config
 	directConfig.Content.Level = appwire.TranscriptLevelFull
@@ -124,12 +83,12 @@ func TestHubRPCTranscriptDisplayPatchBroadcastsExactlyOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, client := range []*appwire.Client{clientA, clientB} {
-		notification := receiveTranscriptDisplayChanged(t, client)
+		notification := receiveNotification[appwire.TranscriptDisplayChangedParams](t, client, appwire.NotifyEvenerSettingsTranscriptDisplayChanged, "transcript display")
 		if notification.Layout != appwire.TranscriptViewportDesktop || notification.Revision != 2 || notification.Config != directConfig {
 			t.Fatalf("direct-write notification = %#v, want desktop revision 2", notification)
 		}
-		assertNoTranscriptDisplayNotification(t, client)
 	}
+	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 }
 
 func TestHubRPCTranscriptDisplayPatchPostApplyErrorStillBroadcasts(t *testing.T) {
@@ -146,13 +105,8 @@ func TestHubRPCTranscriptDisplayPatchPostApplyErrorStillBroadcasts(t *testing.T)
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{TranscriptDisplayStore: store})
 	defer hub.Close()
 
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	config := appwire.TranscriptDisplayShippedDefaults().Desktop.Config
 	config.Content.Level = appwire.TranscriptLevelActivity
@@ -184,7 +138,7 @@ func TestHubRPCTranscriptDisplayPatchPostApplyErrorStillBroadcasts(t *testing.T)
 		t.Fatalf("applied = %#v, want desktop revision 1 and the canonical config", data)
 	}
 	for _, client := range []*appwire.Client{clientA, clientB} {
-		notification := receiveTranscriptDisplayChanged(t, client)
+		notification := receiveNotification[appwire.TranscriptDisplayChangedParams](t, client, appwire.NotifyEvenerSettingsTranscriptDisplayChanged, "transcript display")
 		if notification.Layout != appwire.TranscriptViewportDesktop || notification.Revision != 1 || notification.Config != config {
 			t.Fatalf("notification = %#v, want desktop revision 1 and the canonical config", notification)
 		}
@@ -192,7 +146,7 @@ func TestHubRPCTranscriptDisplayPatchPostApplyErrorStillBroadcasts(t *testing.T)
 }
 
 func TestHubRPCTranscriptDisplayPatchRawUnknownFieldRejectedWithoutNotification(t *testing.T) {
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{HubStateRoot: t.TempDir()})
+	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{HubStateRoot: t.TempDir()})
 	defer hub.Close()
 	client := dialHubRPCInitialized(t, hub)
 
@@ -208,8 +162,8 @@ func TestHubRPCTranscriptDisplayPatchRawUnknownFieldRejectedWithoutNotification(
 	}
 	var result appwire.TranscriptDisplayDefaultsPatchResponse
 	err = client.Request(context.Background(), appwire.MethodEvenerSettingsTranscriptDisplayPatch, json.RawMessage(raw), &result)
-	assertTranscriptDisplayWireCode(t, err, appwire.CodeInvalidParams)
-	assertNoTranscriptDisplayNotification(t, client)
+	requireWireError(t, err, appwire.CodeInvalidParams)
+	requireNothingDelivered(t, web.appRPC, client)
 }
 
 func TestHubRPCTranscriptDisplayPatchFailuresDoNotNotify(t *testing.T) {
@@ -218,15 +172,10 @@ func TestHubRPCTranscriptDisplayPatchFailuresDoNotNotify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{TranscriptDisplayStore: store})
+	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{TranscriptDisplayStore: store})
 	defer hub.Close()
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	defaults := appwire.TranscriptDisplayShippedDefaults()
 	var noOp appwire.TranscriptDisplayDefaultsPatchResponse
@@ -241,8 +190,7 @@ func TestHubRPCTranscriptDisplayPatchFailuresDoNotNotify(t *testing.T) {
 	if noOp.Revision != 0 {
 		t.Fatalf("no-op revision = %d, want 0", noOp.Revision)
 	}
-	assertNoTranscriptDisplayNotification(t, clientA)
-	assertNoTranscriptDisplayNotification(t, clientB)
+	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 
 	invalidConfig := defaults.Desktop.Config
 	invalidConfig.Version = 99
@@ -256,9 +204,8 @@ func TestHubRPCTranscriptDisplayPatchFailuresDoNotNotify(t *testing.T) {
 	}
 	var invalidResult appwire.TranscriptDisplayDefaultsPatchResponse
 	err = clientA.Request(context.Background(), appwire.MethodEvenerSettingsTranscriptDisplayPatch, json.RawMessage(invalidRaw), &invalidResult)
-	assertTranscriptDisplayWireCode(t, err, appwire.CodeInvalidParams)
-	assertNoTranscriptDisplayNotification(t, clientA)
-	assertNoTranscriptDisplayNotification(t, clientB)
+	requireWireError(t, err, appwire.CodeInvalidParams)
+	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 
 	changed := defaults.Desktop.Config
 	changed.Content.Level = appwire.TranscriptLevelActivity
@@ -271,8 +218,11 @@ func TestHubRPCTranscriptDisplayPatchFailuresDoNotNotify(t *testing.T) {
 		}, &first); err != nil {
 		t.Fatalf("first PATCH: %v", err)
 	}
-	_ = receiveTranscriptDisplayChanged(t, clientA)
-	_ = receiveTranscriptDisplayChanged(t, clientB)
+	for _, client := range []*appwire.Client{clientA, clientB} {
+		if got := receiveNotification[appwire.TranscriptDisplayChangedParams](t, client, appwire.NotifyEvenerSettingsTranscriptDisplayChanged, "transcript display"); got.Layout != appwire.TranscriptViewportDesktop || got.Revision != 1 || got.Config != changed {
+			t.Fatalf("notification = %#v, want desktop revision 1 and the saved config", got)
+		}
+	}
 
 	var staleResult appwire.TranscriptDisplayDefaultsPatchResponse
 	err = clientA.Request(context.Background(), appwire.MethodEvenerSettingsTranscriptDisplayPatch,
@@ -296,8 +246,7 @@ func TestHubRPCTranscriptDisplayPatchFailuresDoNotNotify(t *testing.T) {
 	if conflictData.EvenerErrorInfo != appwire.ErrorConflict || conflictData.Layout != appwire.TranscriptViewportDesktop || conflictData.Current.Revision != 1 || conflictData.Current.Config != changed {
 		t.Fatalf("conflict data = %#v, want current desktop revision 1", conflictData)
 	}
-	assertNoTranscriptDisplayNotification(t, clientA)
-	assertNoTranscriptDisplayNotification(t, clientB)
+	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 
 	if err := os.RemoveAll(filepath.Join(root, "transcript-display")); err != nil {
 		t.Fatal(err)
@@ -314,16 +263,14 @@ func TestHubRPCTranscriptDisplayPatchFailuresDoNotNotify(t *testing.T) {
 			ExpectedRevision: 1,
 			Config:           failedConfig,
 		}, &failedResult)
-	assertTranscriptDisplayWireCode(t, err, appwire.CodeInternalError)
-	assertNoTranscriptDisplayNotification(t, clientA)
-	assertNoTranscriptDisplayNotification(t, clientB)
+	requireWireError(t, err, appwire.CodeInternalError)
+	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 }
 
 func TestHubRPCTranscriptDisplayPatchPersistsAcrossRestart(t *testing.T) {
 	root := t.TempDir()
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{HubStateRoot: root})
-	client := dialHubRPC(t, hub)
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	defaults := appwire.TranscriptDisplayShippedDefaults()
 	desktop := defaults.Desktop.Config
 	desktop.Content.Level = appwire.TranscriptLevelFull
@@ -332,7 +279,7 @@ func TestHubRPCTranscriptDisplayPatchPersistsAcrossRestart(t *testing.T) {
 		appwire.TranscriptDisplayDefaultsPatchParams{Layout: appwire.TranscriptViewportDesktop, Config: desktop}, &desktopResult); err != nil {
 		t.Fatalf("desktop PATCH: %v", err)
 	}
-	_ = receiveTranscriptDisplayChanged(t, client)
+	_ = receiveNotification[appwire.TranscriptDisplayChangedParams](t, client, appwire.NotifyEvenerSettingsTranscriptDisplayChanged, "transcript display")
 	mobile := defaults.Mobile.Config
 	mobile.Content.Level = appwire.TranscriptLevelChat
 	var mobileResult appwire.TranscriptDisplayDefaultsPatchResponse
@@ -340,15 +287,13 @@ func TestHubRPCTranscriptDisplayPatchPersistsAcrossRestart(t *testing.T) {
 		appwire.TranscriptDisplayDefaultsPatchParams{Layout: appwire.TranscriptViewportMobile, Config: mobile}, &mobileResult); err != nil {
 		t.Fatalf("mobile PATCH: %v", err)
 	}
-	_ = receiveTranscriptDisplayChanged(t, client)
+	_ = receiveNotification[appwire.TranscriptDisplayChangedParams](t, client, appwire.NotifyEvenerSettingsTranscriptDisplayChanged, "transcript display")
 	client.Close()
 	hub.Close()
 
 	hub = newHubRPCTestServer(t, hubcore.WebConfig{HubStateRoot: root})
 	defer hub.Close()
-	client = dialHubRPC(t, hub)
-	defer client.Close()
-	mustInitializeHubClient(t, client)
+	client = dialHubRPCInitialized(t, hub)
 	var got appwire.TranscriptDisplayDefaults
 	if err := client.Request(context.Background(), appwire.MethodEvenerSettingsTranscriptDisplayGet, appwire.EmptyParams{}, &got); err != nil {
 		t.Fatalf("GET after restart: %v", err)
@@ -374,13 +319,8 @@ func TestHubRPCTranscriptDisplayMalformedStateUsesFallbackAndRemainsReadOnly(t *
 	if web.cfg.TranscriptDisplayStore == nil || web.transcriptDisplayStoreErr == nil {
 		t.Fatalf("malformed startup store=%p loadErr=%v, want non-nil fallback and diagnostic", web.cfg.TranscriptDisplayStore, web.transcriptDisplayStoreErr)
 	}
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 	var got appwire.TranscriptDisplayDefaults
 	if err := clientA.Request(context.Background(), appwire.MethodEvenerSettingsTranscriptDisplayGet, appwire.EmptyParams{}, &got); err != nil {
 		t.Fatalf("GET malformed state: %v", err)
@@ -393,9 +333,8 @@ func TestHubRPCTranscriptDisplayMalformedStateUsesFallbackAndRemainsReadOnly(t *
 	var result appwire.TranscriptDisplayDefaultsPatchResponse
 	err := clientA.Request(context.Background(), appwire.MethodEvenerSettingsTranscriptDisplayPatch,
 		appwire.TranscriptDisplayDefaultsPatchParams{Layout: appwire.TranscriptViewportDesktop, Config: config}, &result)
-	assertTranscriptDisplayWireCode(t, err, appwire.CodeInternalError)
-	assertNoTranscriptDisplayNotification(t, clientA)
-	assertNoTranscriptDisplayNotification(t, clientB)
+	requireWireError(t, err, appwire.CodeInternalError)
+	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 	unchanged, err := os.ReadFile(statePath)
 	if err != nil {
 		t.Fatal(err)
@@ -403,38 +342,6 @@ func TestHubRPCTranscriptDisplayMalformedStateUsesFallbackAndRemainsReadOnly(t *
 	if !bytes.Equal(unchanged, malformed) {
 		t.Fatalf("malformed state was overwritten: %q", unchanged)
 	}
-}
-
-func receiveTranscriptDisplayChanged(t *testing.T, client *appwire.Client) appwire.TranscriptDisplayChangedParams {
-	t.Helper()
-	select {
-	case notification := <-client.Notifications():
-		if notification.Method != appwire.NotifyEvenerSettingsTranscriptDisplayChanged {
-			t.Fatalf("notification method = %q, want %q", notification.Method, appwire.NotifyEvenerSettingsTranscriptDisplayChanged)
-		}
-		var params appwire.TranscriptDisplayChangedParams
-		if err := json.Unmarshal(notification.Params, &params); err != nil {
-			t.Fatalf("decode notification: %v", err)
-		}
-		return params
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for transcript display notification")
-		return appwire.TranscriptDisplayChangedParams{}
-	}
-}
-
-func assertNoTranscriptDisplayNotification(t *testing.T, client *appwire.Client) {
-	t.Helper()
-	select {
-	case notification := <-client.Notifications():
-		t.Fatalf("unexpected notification %q", notification.Method)
-	default:
-	}
-}
-
-func assertTranscriptDisplayWireCode(t *testing.T, err error, code int) {
-	t.Helper()
-	requireWireError(t, err, code)
 }
 
 func equalTranscriptDisplayDefaults(a, b appwire.TranscriptDisplayDefaults) bool {

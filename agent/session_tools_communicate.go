@@ -7,14 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
@@ -25,34 +27,11 @@ func callIDFromContext(ctx context.Context) string {
 	return callID
 }
 
-// registerCommunicateTool registers the session's result tool under its
-// configured name, refusing a name this session cannot own (issue #4218:
-// `--result-tool-name` could name a native tool and leave the session with no
-// usable result tool).
-//
-// Callers register it LAST, after every other intrinsic tool, so the live
-// registry — not a hand-maintained list that drifts as tools are added — is the
-// oracle. Two collisions are possible:
-//
-//   - Another registered tool already holds the name. The profile-definition
-//     adoption below and tool.Registry.Register's silent overwrite would give
-//     the session a result tool with that tool's parameters and executor.
-//   - The name is a registered tool's provider-visible alias. rebuildToolDefsCache
-//     drops a registry tool whose wire name is already advertised, so the
-//     result tool would never be advertised at all.
-//   - The name is ask_user, whose behavior is keyed on the name string rather
-//     than the registration: tool.Registry.executeCall normalizes arguments by
-//     the call's name, and restore keys ask semantics on "ask_user" results.
-//   - The name is in the memory_ namespace while this session has no memory.
-//     filterUnavailableMemoryTools removes every memory_-prefixed name by
-//     prefix, so even a name no tool currently holds — memory_future, say —
-//     would be stripped after registration.
-//
-// The default name is exempt: adopting the profile's communicate definition,
-// which is always named tool.DefaultResultToolName, is the point. A non-default
-// name removes that canonical registration after the configured result tool
-// registers: the profile registry seeded it with profilePlaceholderExecutor, so
-// leaving it would advertise a second, unwired result tool (issue #4906).
+// registerCommunicateTool binds the seeded or default result tool to one name.
+// Register it last among intrinsic tools to catch both local and provider
+// name collisions. Reserve ask_user even when unavailable because dispatch
+// and restore key question handling on its name. A session without memory
+// filters out every memory_ name, including unclaimed ones.
 func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 	resultToolName := deps.resultToolName()
 	if resultToolName != tool.DefaultResultToolName {
@@ -89,7 +68,7 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 		// adapts the same value idempotently.
 		resultToolDef = tool.WithCommunicateAwaitAnswer(resultToolDef)
 	}
-	_, defaultEnvelope := unboundDefaultCommunicateEnvelope(resultToolDef, deps.communicateOutputBound)
+	_, defaultEnvelope := toolexec.UnboundDefaultCommunicateEnvelope(resultToolDef, deps.communicateOutputBound)
 	structuredRequired := !defaultEnvelope
 	if err := reg.Register(tool.RegisteredTool{
 		Definition:             resultToolDef,
@@ -250,19 +229,12 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 				}
 			}
 
-			resp := map[string]any{
-				"accepted": accepted,
-				"next":     next,
-				"inbox":    inbox,
-			}
+			resp, state := communicateVerdict(next, accepted, inbox)
 			if update != nil {
 				resp["delivery"] = update.Status
 				if update.Reason != "" {
 					resp["reason"] = update.Reason
 				}
-			}
-			if awaitAnswer {
-				resp["await_answer"] = true
 			}
 			if endTurn && deps.runningJobIDs != nil {
 				if ids := deps.runningJobIDs(); len(ids) > 0 {
@@ -274,13 +246,7 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			// Durable acceptance evidence belongs in typed state, not display
 			// output: the registry may truncate the latter before transcript
 			// persistence. The result remains linked to this call by ToolCallID.
-			state := communicateEndState{
-				Accepted: &accepted, EndTurn: &endTurn,
-				BoundaryPending: accepted && endTurn && !awaitAnswer && deps.communicateStopPending != nil && deps.communicateStopPending(),
-			}
-			if awaitAnswer {
-				state.AwaitAnswer = &accepted
-			}
+			state.BoundaryPending = accepted && endTurn && !awaitAnswer && deps.communicateStopPending != nil && deps.communicateStopPending()
 			return tool.StateResult{Output: output, State: state, SchemaDisclosures: inboxSchemaSpans(output, inbox, inboxKeys)}, nil
 		},
 	}); err != nil {
@@ -291,13 +257,24 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 	}
 	reg.SetResultToolName(resultToolName)
 	if resultToolName != tool.DefaultResultToolName {
-		// The profile registry seeded the canonical communicate definition with
-		// profilePlaceholderExecutor. This session's result tool now lives under
-		// resultToolName; leaving the canonical registration behind would
-		// advertise a second, unwired result tool (issue #4906).
+		// Drop the profile placeholder only after adopting its definition
+		// and registering the new name. A second name would have no handler.
 		reg.Remove(tool.DefaultResultToolName)
 	}
 	return nil
+}
+
+// communicateVerdict is what the call of a delivered message answers the model,
+// and the typed state its recorded result carries.
+func communicateVerdict(next string, accepted bool, inbox []string) (map[string]any, communicateEndState) {
+	response := map[string]any{"accepted": accepted, "next": next, "inbox": inbox}
+	endTurn := next != tool.CommunicateNextSendAndContinue
+	state := communicateEndState{Accepted: &accepted, EndTurn: &endTurn}
+	if next == tool.CommunicateNextSendAndAwaitAnswer {
+		response["await_answer"] = true
+		state.AwaitAnswer = &accepted
+	}
+	return response, state
 }
 
 // Client-authored steering stays queued for the next wake. Daemon entries
@@ -353,7 +330,7 @@ func inboxSchemaSpans(output string, inbox []string, keys map[int][]string) []to
 			continue
 		}
 		remaining--
-		items := noticeSchemaItems(inbox[i])
+		items := toolcatalog.NoticeSchemaItems(inbox[i], deferredSchemaNoticeHeading)
 		if len(items) != len(keys[i]) {
 			continue
 		}
@@ -459,12 +436,12 @@ func (s *Session) canQuietlyYield(ctx context.Context) error {
 			// The same input can consume another notification after an
 			// attention-only acknowledgement. The lease still owns that verdict.
 			decision, err := s.delegateController.completionDecision(lease)
-			if err != nil || decision != delegateCompletionNeedsNudge {
+			if err != nil || decision != children.NeedsNudge {
 				return err
 			}
 		default:
 			decision, err := s.delegateController.completionDecision(lease)
-			if err != nil || decision == delegateCompletionUseExistingTerminal {
+			if err != nil || decision == children.UseExistingTerminal {
 				return err
 			}
 		}
@@ -657,11 +634,11 @@ func runningJobsEndTurnWarning(jobIDs []string, turnEndsProcess bool) string {
 	return warning + "."
 }
 
-func registerSkillTool(reg *tool.Registry, deps *toolDeps) {
+func registerSkillTool(reg *tool.Registry, deps *toolDeps) error {
 	// use_skill (progressive disclosure of skill instructions).
 	// Present for provider profiles that include the use_skill tool definition.
 	if reg.Get("use_skill") != nil {
-		_ = reg.Register(tool.RegisteredTool{
+		if err := deps.register(reg, tool.RegisteredTool{
 			Definition: tool.DefUseSkill(),
 			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 				_ = env
@@ -670,8 +647,11 @@ func registerSkillTool(reg *tool.Registry, deps *toolDeps) {
 				}
 				return deps.skillActivate(ctx, fmt.Sprint(args["skill_name"]), callIDFromContext(ctx))
 			},
-		})
+		}); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 type nodeOutput struct {
@@ -735,65 +715,6 @@ func hasMeaningfulNodeOutput(out nodeOutput) bool {
 		len(out.Data) > 0 ||
 		len(out.Artifacts) > 0
 }
-
-// canonicalDefaultCommunicateOutputSchema is constructed once because every
-// communicate repair checks it, sometimes multiple times. It is private and
-// only read by reflect.DeepEqual; callers never receive this mutable map.
-var canonicalDefaultCommunicateOutputSchema = func() map[string]any {
-	parameters := tool.DefCommunicateNamed("communicate").Parameters
-	properties, _ := parameters["properties"].(map[string]any)
-	output, _ := properties["output"].(map[string]any)
-	return output
-}()
-
-// communicateEnvelopeFor reports whether t is the session's result tool with
-// the exact canonical default output envelope, returning that envelope schema
-// when it is.
-// This is the single owner of the fill's gates (issues #627 and #831):
-//   - identity: only the result tool gets the fill. A same-shaped schema on
-//     any other registered tool (an MCP or plugin tool) must keep failing
-//     loudly on keys the model was required to choose.
-//   - no explicit binding: a caller can bind the exact default schema and
-//     still require the model to supply its own output.
-//   - exact schema: equality with DefCommunicateNamed's canonical output
-//     schema. Same-key schemas can carry stricter types, enums, descriptions,
-//     or other constraints, so key-name comparison is not sufficient.
-//
-// Returning the envelope it validated (rather than a bool the caller
-// re-derives) is what keeps the check and the fill from diverging.
-func communicateEnvelopeFor(t *tool.RegisteredTool, resultToolName string) (map[string]any, bool) {
-	if t == nil || t.Definition.Name != resultToolName {
-		return nil, false
-	}
-	return unboundDefaultCommunicateEnvelope(t.Definition, t.CommunicateOutputBound)
-}
-
-func unboundDefaultCommunicateEnvelope(def llm.ToolDefinition, bound bool) (map[string]any, bool) {
-	if bound {
-		return nil, false
-	}
-	envelope := communicateOutputSchema(def)
-	return envelope, isCanonicalDefaultCommunicateOutputEnvelope(envelope)
-}
-
-// usesDefaultCommunicateOutputEnvelope reports whether def's `output` property
-// equals the complete canonical output schema DefCommunicateNamed builds. A
-// superset, a same-key schema with a stricter enum, or any other variation is a
-// custom envelope whose fields must remain exact.
-func usesDefaultCommunicateOutputEnvelope(def llm.ToolDefinition) bool {
-	return isCanonicalDefaultCommunicateOutputEnvelope(communicateOutputSchema(def))
-}
-
-func communicateOutputSchema(def llm.ToolDefinition) map[string]any {
-	props, _ := def.Parameters["properties"].(map[string]any)
-	output, _ := props["output"].(map[string]any)
-	return output
-}
-
-func isCanonicalDefaultCommunicateOutputEnvelope(output map[string]any) bool {
-	return reflect.DeepEqual(output, canonicalDefaultCommunicateOutputSchema)
-}
-
 func hasMeaningfulRawOutput(raw any) bool {
 	if raw == nil {
 		return false
@@ -837,12 +758,7 @@ func hasMeaningfulRawOutput(raw any) bool {
 }
 
 func canonicalNodeOutputText(raw any) string {
-	return canonicalNodeOutputTextWithMarshal(raw, json.Marshal)
-}
-
-func canonicalNodeOutputTextWithMarshal(raw any, marshal func(any) ([]byte, error)) string {
-	out := normalizeNodeOutput(raw)
-	b, err := marshal(out)
+	b, err := json.Marshal(normalizeNodeOutput(raw))
 	if err != nil {
 		return "{}"
 	}

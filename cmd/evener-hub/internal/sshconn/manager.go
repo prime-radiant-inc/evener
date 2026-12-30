@@ -91,6 +91,9 @@ type Options struct {
 	// the connection owner identifies before publishing the channel. A bearer
 	// token authenticates the route, not the particular peer ID.
 	SessionToolsHubID string
+	// SessionToolsPeer answers the requests a host's hub sends back over the
+	// bridge once this hub has identified itself.
+	SessionToolsPeer func(host string) appwire.SessionHubClient
 
 	// BackoffBase/BackoffMax bound the reconnect delay. Defaults 500ms / 30s.
 	BackoffBase time.Duration

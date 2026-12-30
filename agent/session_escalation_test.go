@@ -396,7 +396,7 @@ func TestEscalation_CloseCancels(t *testing.T) {
 		if !got.IsError {
 			t.Fatal("Close must resolve a blocked escalation to the typed denial")
 		}
-	case <-time.After(30 * time.Second): // TRIPWIRE: in-process call with no real I/O; only fires if Close truly fails to unblock the escalation.
+	case <-time.After(30 * time.Second):
 		t.Fatal("Close did not unblock the escalation (goroutine leak)")
 	}
 }
@@ -475,13 +475,7 @@ func TestEscalation_EmitsRedactedRequestedEvent(t *testing.T) {
 	s := escalatableSession(t)
 	var mu sync.Mutex
 	var evs []events.SessionEvent
-	go func() {
-		for ev := range s.Events() {
-			mu.Lock()
-			evs = append(evs, ev)
-			mu.Unlock()
-		}
-	}()
+	drained := startEventDrain(s, &mu, &evs)
 
 	// A non-sensitive denial carries the full literal path for informed consent.
 	res, _ := deniedResult("/etc/hosts")
@@ -493,17 +487,13 @@ func TestEscalation_EmitsRedactedRequestedEvent(t *testing.T) {
 	_ = s.ResolveSandboxEscalation(ids[0], true)
 	<-done
 
-	deadline := time.Now().Add(2 * time.Second)
+	s.Close()
+	<-drained
 	var found *events.SandboxEscalationRequestedData
-	for time.Now().Before(deadline) && found == nil {
-		mu.Lock()
-		for i := range evs {
-			if d, ok := evs[i].Data.(events.SandboxEscalationRequestedData); ok {
-				found = &d
-			}
+	for i := range evs {
+		if d, ok := evs[i].Data.(events.SandboxEscalationRequestedData); ok {
+			found = &d
 		}
-		mu.Unlock()
-		time.Sleep(time.Millisecond)
 	}
 	if found == nil {
 		t.Fatal("escalateOnSandboxDenial must emit EventSandboxEscalationRequested before blocking")
@@ -552,31 +542,18 @@ func startEventDrain(s *Session, mu *sync.Mutex, evs *[]events.SessionEvent) cha
 	return drained
 }
 
-// awaitExactlyOneResolvedEvent polls evs (guarded by mu) until exactly one
-// EventSandboxEscalationResolved for id is observed. It fails immediately on a
-// SECOND resolved event for the same id (over-emission), and fails after a 2s
-// deadline if none ever arrives.
-func awaitExactlyOneResolvedEvent(t *testing.T, mu *sync.Mutex, evs *[]events.SessionEvent, id string) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		n := 0
-		for _, ev := range *evs {
-			if d, ok := ev.Data.(events.SandboxEscalationResolvedData); ok && d.EscalationID == id {
-				n++
-			}
+// resolvedEventsAfterClose closes the session, waits for the drain to deliver
+// every event, and counts the resolved events for the escalation id.
+func resolvedEventsAfterClose(s *Session, drained <-chan struct{}, evs *[]events.SessionEvent, id string) int {
+	s.Close()
+	<-drained
+	n := 0
+	for _, ev := range *evs {
+		if d, ok := ev.Data.(events.SandboxEscalationResolvedData); ok && d.EscalationID == id {
+			n++
 		}
-		mu.Unlock()
-		switch {
-		case n == 1:
-			return
-		case n > 1:
-			t.Fatalf("escalation %q emitted %d resolved events, want exactly 1", id, n)
-		}
-		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("escalation %q never emitted exactly one resolved event within the deadline", id)
+	return n
 }
 
 // TestEscalation_EmitsResolvedEventOnExplicitResolve (wire-honesty spec Part
@@ -588,7 +565,7 @@ func TestEscalation_EmitsResolvedEventOnExplicitResolve(t *testing.T) {
 	s := escalatableSession(t)
 	var mu sync.Mutex
 	var evs []events.SessionEvent
-	startEventDrain(s, &mu, &evs)
+	drained := startEventDrain(s, &mu, &evs)
 
 	res, _ := deniedResult("/etc/hosts")
 	done := make(chan tool.ExecResult, 1)
@@ -600,7 +577,9 @@ func TestEscalation_EmitsResolvedEventOnExplicitResolve(t *testing.T) {
 		t.Fatalf("resolve: %v", err)
 	}
 	<-done
-	awaitExactlyOneResolvedEvent(t, &mu, &evs, ids[0])
+	if n := resolvedEventsAfterClose(s, drained, &evs, ids[0]); n != 1 {
+		t.Fatalf("escalation %q emitted %d resolved events, want exactly 1", ids[0], n)
+	}
 }
 
 // TestEscalation_EmitsResolvedEventOnTurnInterrupt (wire-honesty spec Part B,
@@ -613,7 +592,7 @@ func TestEscalation_EmitsResolvedEventOnTurnInterrupt(t *testing.T) {
 	s := escalatableSession(t)
 	var mu sync.Mutex
 	var evs []events.SessionEvent
-	startEventDrain(s, &mu, &evs)
+	drained := startEventDrain(s, &mu, &evs)
 
 	res, _ := deniedResult("/etc/hosts")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -624,7 +603,9 @@ func TestEscalation_EmitsResolvedEventOnTurnInterrupt(t *testing.T) {
 	ids := awaitPending(t, s, 1)
 	cancel() // turn interrupt
 	<-done
-	awaitExactlyOneResolvedEvent(t, &mu, &evs, ids[0])
+	if n := resolvedEventsAfterClose(s, drained, &evs, ids[0]); n != 1 {
+		t.Fatalf("escalation %q emitted %d resolved events, want exactly 1", ids[0], n)
+	}
 }
 
 // TestEscalation_CloseEmitsAtMostOneResolvedEvent (wire-honesty spec Part B,
@@ -634,7 +615,7 @@ func TestEscalation_EmitsResolvedEventOnTurnInterrupt(t *testing.T) {
 // the convergence defer against its own teardown: cancelAllEscalations
 // unblocks the waiter and Close then proceeds to
 // close the event stream, so the defer's emit lands only if it reaches
-// sendEvent before eventsClosed flips — sendEvent drops post-close sends by
+// sendEvent before stream.closed flips — sendEvent drops post-close sends by
 // design (best-effort, accepted at review). This test's escalation goroutine
 // is caller-owned and unjoined by Close (the production tool-execution path
 // is ordered by toolEventsWG; a bare test goroutine is not), so
@@ -657,21 +638,13 @@ func TestEscalation_CloseEmitsAtMostOneResolvedEvent(t *testing.T) {
 	s.Close()
 	// done receives only after escalateOnSandboxDenial has fully returned —
 	// deferred waiter-prune and emit attempt included — and drained closes
-	// only after Close's close(s.events) ended the drain loop with every
+	// only after Close's close(s.stream.queue) ended the drain loop with every
 	// delivered event appended. After both, evs is final: no sleep, no
 	// deadline, and a dropped emit is indistinguishable from none ever sent,
 	// which is exactly the contract under test.
 	<-done
-	<-drained
+	n := resolvedEventsAfterClose(s, drained, &evs, ids[0])
 	awaitPending(t, s, 0)
-	mu.Lock()
-	defer mu.Unlock()
-	n := 0
-	for _, ev := range evs {
-		if d, ok := ev.Data.(events.SandboxEscalationResolvedData); ok && d.EscalationID == ids[0] {
-			n++
-		}
-	}
 	if n > 1 {
 		t.Fatalf("escalation %q emitted %d resolved events on close, want at most 1", ids[0], n)
 	}

@@ -59,9 +59,8 @@ func fetchInstanceLive(ctx context.Context, holder *hubcore.ProviderRegistry, au
 		}
 		return err
 	}
-	if !usable {
-		holder.ReapplyLiveListing(tok, name, id, registry.LiveListing{Authoritative: authoritative})
-		return nil
+	if !usable && !authoritative {
+		rows = nil
 	}
 	holder.ReapplyLiveListing(tok, name, id, registry.LiveListing{Rows: rows, Authoritative: authoritative})
 	return nil
@@ -102,9 +101,9 @@ func newLiveClient(reg *registry.Registry) *llm.Client {
 // client. Each fetch builds its own client from its own registry
 // snapshot (see the call sites): snapshots differ per fetch, so one
 // pass cannot share a single client. It never writes the client's
-// registry: the caller publishes the raw rows through the holder's
+// registry: the caller publishes the inventory through the holder's
 // token-validated path. live says the endpoint answered; usable says
-// the rows may become the live-authoritative catalog.
+// the inventory has a supported model enabled locally.
 func fetchInstanceLiveWith(ctx context.Context, client *llm.Client, name string) (rows []registry.Model, live, usable bool, err error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, llm.LiveModelListTimeout)
 	defer cancel()
@@ -112,7 +111,8 @@ func fetchInstanceLiveWith(ctx context.Context, client *llm.Client, name string)
 	if err != nil || !live {
 		return rows, live, false, err
 	}
-	return rows, true, client.LiveListingUsable(name, rows), nil
+	rows, usable = client.LiveListingInventory(name, rows)
+	return rows, true, usable, nil
 }
 
 // visibleModelFacts snapshots the full observable facts behind the

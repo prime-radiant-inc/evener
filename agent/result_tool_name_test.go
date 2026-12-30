@@ -60,7 +60,7 @@ func resultToolSandboxWrapper(t *testing.T, network bool) *sandbox.Wrapper {
 		Mode:    sandbox.ModeRestricted,
 		Network: network,
 		Backend: sandbox.BackendBwrap,
-	}, "/fake/bwrap", "/fake/session-tmp")
+	}, "/fake/bwrap", sandbox.SessionDirs{Scratch: "/fake/session-tmp"})
 	if err != nil {
 		t.Fatalf("sandbox.NewWrapper: %v", err)
 	}

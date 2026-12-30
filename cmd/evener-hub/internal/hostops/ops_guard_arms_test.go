@@ -85,42 +85,15 @@ func TestLookupOperationRejectsMalformedQueries(t *testing.T) {
 	}
 }
 
-func TestStoreNilGuardsAnswerWithoutPanicking(t *testing.T) {
+// TestCreateRefusesInvalidRequests folds the caller-facing Create validation
+// rows: each refusal creates no record and leaves the store file untouched.
+func TestCreateRefusesInvalidRequests(t *testing.T) {
 	t.Parallel()
-	var store *Store
-	if _, _, err := store.LookupOperation(OperationDedupQuery{}); err == nil {
-		t.Fatal("LookupOperation on a nil store succeeded")
-	}
-	if _, ok := store.TerminalOperationSince("h1", 0); ok {
-		t.Fatal("TerminalOperationSince on a nil store reported a terminal operation")
-	}
-	if !store.EffectiveNow().IsZero() {
-		t.Fatal("EffectiveNow on a nil store answered a time")
-	}
-	if _, err := store.ConsumeTokenAndCreateOperation(OperationCreateRequest{}); err == nil {
-		t.Fatal("ConsumeTokenAndCreateOperation on a nil store succeeded")
-	}
-	if _, err := store.Create(OperationCreateRequest{}); err == nil {
-		t.Fatal("Create on a nil store succeeded")
-	}
-	if _, err := store.AppendProgress("00000000000000000001", "note"); err == nil {
-		t.Fatal("AppendProgress on a nil store succeeded")
-	}
-	if moved, err := store.InterruptInFlight("shutdown"); moved != 0 || err == nil {
-		t.Fatalf("InterruptInFlight on a nil store moved %d with err %v", moved, err)
-	}
-}
-
-func TestCreateRejectsInvalidRequests(t *testing.T) {
-	t.Parallel()
-	store, err := Open(StorePath(t.TempDir()), RetentionPolicy{})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
 	cases := []struct {
 		name string
 		req  OperationCreateRequest
 		want error
+		seed bool
 	}{
 		{
 			name: "a kind outside the operation set",
@@ -147,13 +120,207 @@ func TestCreateRejectsInvalidRequests(t *testing.T) {
 			req:  OperationCreateRequest{ClientOperationID: "op-x", Host: "h1", Kind: KindRestart, Pair: armPair},
 			want: ErrInvalidProbeEpoch,
 		},
+		{
+			name: "empty client operation id",
+			req:  OperationCreateRequest{ClientOperationID: "", Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 1, IncarnationID: "inc"}, BootID: "test-boot"},
+			want: ErrInvalidRecord,
+		},
+		{
+			name: "client operation id over 128 bytes",
+			req: OperationCreateRequest{
+				ClientOperationID: strings.Repeat("x", 129), Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 1, IncarnationID: "inc"}, BootID: "test-boot",
+			},
+			want: ErrInvalidRecord,
+		},
+		{
+			name: "empty host",
+			req:  OperationCreateRequest{ClientOperationID: "op", Host: "", Kind: KindDeploy, Pair: OperationPair{Generation: 1, IncarnationID: "inc"}, BootID: "test-boot"},
+			want: ErrInvalidRecord,
+		},
+		{
+			name: "unknown kind",
+			req:  OperationCreateRequest{ClientOperationID: "op", Host: "h1", Kind: Kind("migrate"), Pair: OperationPair{Generation: 1, IncarnationID: "inc"}, BootID: "test-boot"},
+			want: ErrInvalidRecord,
+		},
+		{
+			name: "zero generation",
+			req:  OperationCreateRequest{ClientOperationID: "op", Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 0, IncarnationID: "inc"}, BootID: "test-boot"},
+			want: ErrInvalidRecord,
+		},
+		{
+			name: "empty incarnation",
+			req:  OperationCreateRequest{ClientOperationID: "op", Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 1, IncarnationID: ""}, BootID: "test-boot"},
+			want: ErrInvalidRecord,
+		},
+		{
+			name: "create with an invalid utf-8 host",
+			req:  OperationCreateRequest{ClientOperationID: "client-h1", Host: "h\xff\xfe", Kind: KindDeploy, Pair: OperationPair{Generation: 7, IncarnationID: "inc-1"}, BootID: "test-boot"},
+			want: ErrInvalidRecord,
+			seed: true,
+		},
+		{
+			name: "create with an invalid utf-8 client operation id",
+			req:  OperationCreateRequest{ClientOperationID: "client-\xff\xfe", Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 7, IncarnationID: "inc-1"}, BootID: "test-boot"},
+			want: ErrInvalidRecord,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := store.Create(tc.req); !errors.Is(err, tc.want) {
-				t.Fatalf("Create error = %v, want errors.Is(%v)", err, tc.want)
+			store, path := openTestStore(t)
+			var before []byte
+			if tc.seed {
+				createTestRecord(t, store, "h1")
+				before = mustReadFile(t, path)
 			}
+			if _, err := store.Create(tc.req); !errors.Is(err, tc.want) {
+				t.Fatalf("Create(%+v): err = %v, want errors.Is(%v)", tc.req, err, tc.want)
+			}
+			if tc.seed {
+				if got := string(mustReadFile(t, path)); got != string(before) {
+					t.Fatalf("a refused Create rewrote the store file")
+				}
+				if got := len(store.Records()); got != 1 {
+					t.Fatalf("a refused Create left %d records in the store, want the seeded one", got)
+				}
+				return
+			}
+			if got := len(store.Records()); got != 0 {
+				t.Fatalf("a refused Create left %d records in the store", got)
+			}
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("a refused Create wrote the store file (stat err = %v)", err)
+			}
+		})
+	}
+}
+
+// TestNilStoreMethodsAnswerSafely is the nil-handle guard table: every method
+// answers without dereferencing the store.
+func TestNilStoreMethodsAnswerSafely(t *testing.T) {
+	t.Parallel()
+	var store *Store
+	rows := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "Path reads empty",
+			run: func(t *testing.T) {
+				if got := store.Path(); got != "" {
+					t.Fatalf("Path() = %q, want empty", got)
+				}
+			},
+		},
+		{
+			name: "Sequence reads zero",
+			run: func(t *testing.T) {
+				if got := store.Sequence(); got != 0 {
+					t.Fatalf("Sequence() = %d, want 0", got)
+				}
+			},
+		},
+		{
+			name: "Records reads nil",
+			run: func(t *testing.T) {
+				if got := store.Records(); got != nil {
+					t.Fatalf("Records() = %v, want nil", got)
+				}
+			},
+		},
+		{
+			name: "Record reads missing",
+			run: func(t *testing.T) {
+				if _, ok := store.Record("00000000000000000001"); ok {
+					t.Fatalf("Record on a nil store found a record")
+				}
+			},
+		},
+		{
+			name: "LookupOperation answers an error",
+			run: func(t *testing.T) {
+				if _, _, err := store.LookupOperation(OperationDedupQuery{}); err == nil {
+					t.Fatal("LookupOperation on a nil store succeeded")
+				}
+			},
+		},
+		{
+			name: "TerminalOperationSince reads not terminal",
+			run: func(t *testing.T) {
+				if _, ok := store.TerminalOperationSince("h1", 0); ok {
+					t.Fatal("TerminalOperationSince on a nil store reported a terminal operation")
+				}
+			},
+		},
+		{
+			name: "EffectiveNow reads zero",
+			run: func(t *testing.T) {
+				if !store.EffectiveNow().IsZero() {
+					t.Fatal("EffectiveNow on a nil store answered a time")
+				}
+			},
+		},
+		{
+			name: "ConsumeTokenAndCreateOperation answers an error",
+			run: func(t *testing.T) {
+				if _, err := store.ConsumeTokenAndCreateOperation(OperationCreateRequest{}); err == nil {
+					t.Fatal("ConsumeTokenAndCreateOperation on a nil store succeeded")
+				}
+			},
+		},
+		{
+			name: "Create with an empty request answers an error",
+			run: func(t *testing.T) {
+				if _, err := store.Create(OperationCreateRequest{}); err == nil {
+					t.Fatal("Create on a nil store succeeded")
+				}
+			},
+		},
+		{
+			name: "Create with a populated request answers an error",
+			run: func(t *testing.T) {
+				if _, err := store.Create(OperationCreateRequest{ClientOperationID: "op", Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 1, IncarnationID: "inc"}, BootID: "test-boot"}); err == nil {
+					t.Fatalf("Create on a nil store succeeded")
+				}
+			},
+		},
+		{
+			name: "AppendProgress answers an error",
+			run: func(t *testing.T) {
+				if _, err := store.AppendProgress("00000000000000000001", "note"); err == nil {
+					t.Fatal("AppendProgress on a nil store succeeded")
+				}
+			},
+		},
+		{
+			name: "InterruptInFlight moves nothing and answers an error",
+			run: func(t *testing.T) {
+				if moved, err := store.InterruptInFlight("shutdown"); moved != 0 || err == nil {
+					t.Fatalf("InterruptInFlight on a nil store moved %d with err %v", moved, err)
+				}
+			},
+		},
+		{
+			name: "Transition answers an error",
+			run: func(t *testing.T) {
+				if _, err := store.Transition("00000000000000000001", StateComplete, terminalChange(true)); err == nil {
+					t.Fatalf("Transition on a nil store succeeded")
+				}
+			},
+		},
+		{
+			name: "RecoverInterrupted answers an error",
+			run: func(t *testing.T) {
+				if _, err := store.RecoverInterrupted(); err == nil {
+					t.Fatalf("RecoverInterrupted on a nil store succeeded")
+				}
+			},
+		},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.run(t)
 		})
 	}
 }

@@ -14,6 +14,8 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -252,7 +254,7 @@ func TestTranscriptFrontierBindingFailedConstructors(t *testing.T) {
 			}
 		}
 		cfg.testOnly.contextStrategyOverride = restoreToolsHookStrategy{tools: func() []tool.RegisteredTool {
-			onDisk, err := readTranscriptFull(context.Background(), original.TranscriptPath(), original.stateDir)
+			onDisk, err := transcriptview.ReadTranscriptFull(context.Background(), original.TranscriptPath(), original.stateDir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -400,7 +402,7 @@ func TestTranscriptFrontierBindingWorktreeDispose(t *testing.T) {
 	if err := os.WriteFile(dirty, []byte("frontier-fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.s.worktreeDispose(ctx, created.DelegateID, false, false); err == nil {
+	if _, err := repo.s.worktreeDispose(ctx, created.DelegateID, worktree.DisposeOptions{}); err == nil {
 		t.Fatal("dirty lane was disposed")
 	}
 	if current, _, releases := r.state(created.ChildSessionID); current == 0 || releases != 0 {
@@ -409,7 +411,7 @@ func TestTranscriptFrontierBindingWorktreeDispose(t *testing.T) {
 	if err := os.Remove(dirty); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.s.worktreeDispose(ctx, created.DelegateID, false, false); err != nil {
+	if _, err := repo.s.worktreeDispose(ctx, created.DelegateID, worktree.DisposeOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(lane); !errors.Is(err, os.ErrNotExist) {

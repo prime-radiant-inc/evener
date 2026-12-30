@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 const (
@@ -821,7 +823,7 @@ func TestStoreLocksAreContextAware(t *testing.T) {
 		lock, err := store2.AcquireTokenLock(waitCtx, storeTestIssuer, storeTestEndpoint)
 		results <- acquireResult{lock: lock, err: err}
 	}()
-	awaitSignal(t, contention, "AcquireTokenLock did not contend for a held lock")
+	testwait.Receive(t, "AcquireTokenLock to contend for the held lock", contention)
 	select {
 	case res := <-results:
 		t.Fatalf("AcquireTokenLock returned while lock was held: lock=%v err=%v", res.lock, res.err)
@@ -829,7 +831,7 @@ func TestStoreLocksAreContextAware(t *testing.T) {
 	}
 
 	lock1.Unlock()
-	res := awaitValue(t, results, "AcquireTokenLock after unlock")
+	res := testwait.Receive(t, "AcquireTokenLock to return after the unlock", results)
 	if res.err != nil || res.lock == nil {
 		t.Fatalf("AcquireTokenLock after unlock = (%v, %v), want acquired", res.lock, res.err)
 	}
@@ -861,9 +863,9 @@ func TestStoreLocksAreContextAware(t *testing.T) {
 		lock, err := store2.AcquireTokenLock(waitCanceled, storeTestIssuer, storeTestEndpoint)
 		cancelResults <- acquireResult{lock: lock, err: err}
 	}()
-	awaitSignal(t, contention, "AcquireTokenLock did not contend before cancellation")
+	testwait.Receive(t, "AcquireTokenLock to contend before cancellation", contention)
 	cancelWhileWaiting()
-	cancelRes := awaitValue(t, cancelResults, "waiting AcquireTokenLock after cancellation")
+	cancelRes := testwait.Receive(t, "the waiting AcquireTokenLock to return after cancellation", cancelResults)
 	if cancelRes.err == nil || cancelRes.lock != nil || !errors.Is(cancelRes.err, context.Canceled) {
 		t.Fatalf("canceled waiting AcquireTokenLock = (%v, %v), want context.Canceled", cancelRes.lock, cancelRes.err)
 	}

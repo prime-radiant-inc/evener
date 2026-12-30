@@ -12,11 +12,14 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/htmlapps"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -74,17 +77,8 @@ func TestPublishHTMLToolAndForkPin(t *testing.T) {
 		t.Fatal(fail)
 	}
 	entry := transcript.Entry{Turn: schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "display_html", ToolCallID: "call1", ToolState: json.RawMessage(result.Output)}}}})}
-	w, err := transcript.NewWriter(schema.SessionTranscriptPath(root, parent), transcript.Header{SessionID: parent})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := inheritHTMLDisplays(root, parent, child, []transcript.Entry{entry}, true); err != nil {
+	transcripttest.SeedTranscript(t, root, schema.SessionMeta{ID: parent}, entry.Turn)
+	if err := branch.InheritHTMLDisplays(root, parent, child, []transcript.Entry{entry}, true); err != nil {
 		t.Fatal(err)
 	}
 	apps := filepath.Join(schema.SessionWorkDir(root, child), "apps")
@@ -151,11 +145,7 @@ func TestDelegateForkContextInheritsDisplayPins(t *testing.T) {
 	sub.mu.Lock()
 	done := sub.done
 	sub.mu.Unlock()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second): // TRIPWIRE: scripted completion; synchronization is the closed run channel.
-		t.Fatal("child did not complete")
-	}
+	testwait.Receive(t, "the child to complete", done)
 	if _, b, err := htmlapps.ReadRecorded(t.Context(), root.stateDir, delegate.ChildSessionID, display.DisplayID); err != nil || string(b) != "blue" {
 		t.Fatalf("delegate recorded read = %q, %v; want the pinned display's bytes", b, err)
 	}
@@ -348,7 +338,7 @@ func TestForkPreservesLeadingSpaceInHTMLDraftNames(t *testing.T) {
 	}
 	s.appendTurn(schema.TurnUserInput, llm.User("fork here"))
 	s.Close()
-	entries := readPersistedTranscriptEntries(t, state, s.id)
+	entries := transcripttest.ReadPersistedEntries(t, state, s.id)
 	child, err := ForkSession(state, s.id, len(entries), "forked task", "")
 	if err != nil {
 		t.Fatal(err)
@@ -428,19 +418,8 @@ func TestForkInheritsFileDirectoryCollision(t *testing.T) {
 		if err := schema.SaveSessionMeta(root, schema.SessionMeta{ID: "parent", ProfileID: "openai", Model: "gpt-5.2", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}); err != nil {
 			t.Fatal(err)
 		}
-		w, err := transcript.NewWriter(schema.SessionTranscriptPath(root, "parent"), transcript.Header{SessionID: "parent"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Record(schema.NewTurn(schema.TurnUserInput, llm.User("fork me")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-		if err := w.Close(); err != nil {
-			t.Fatal(err)
-		}
+		transcripttest.SeedTranscript(t, root, schema.SessionMeta{ID: "parent"},
+			entry.Turn, schema.NewTurn(schema.TurnUserInput, llm.User("fork me")))
 		child, err := ForkSession(root, "parent", 2, "forked task", "")
 		if err != nil {
 			t.Fatalf("fork with pins %s then %s: %v", order.first, order.second, err)

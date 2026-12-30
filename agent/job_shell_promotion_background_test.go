@@ -36,8 +36,6 @@ func TestRunShellPromotionMarksRecordBackground(t *testing.T) {
 	var res shellResult
 	select {
 	case res = <-resCh:
-	// TRIPWIRE: the fake clock has already advanced past the timeout, so
-	// runShell returns promptly; this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("runShell did not return after foreground timeout")
 	}

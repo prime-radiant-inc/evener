@@ -32,31 +32,13 @@ func (m *Manager) upgradeAuto(ctx context.Context, plugin, marketplace string) (
 	return m.upgradeLocked(ctx, plugin, marketplace, true)
 }
 
-// UpdateAutoUpgrade upgrades every installed plugin that has autoUpgrade
-// enabled (SetAutoUpgrade) and can upgrade: a directory source is used in
-// place and always skipped, exactly like UpdateAll (sourceCannotUpgrade).
+// UpdateAutoUpgrade attempts upgrades for opted-in installations, including
+// those disabled for launch. UpdateAll ignores the opt-in flag.
 //
-// This is the filtered sibling of UpdateAll: UpdateAll powers the explicit
-// `evener plugin upgrade --all`, which upgrades every installed plugin
-// regardless of the opt-in flag — an explicit user request overrides the
-// gate. UpdateAutoUpgrade powers the background auto-upgrade daemon (design
-// doc §9.1), which must only touch plugins a user has opted into: enabling
-// autoUpgrade on an already-installed plugin that can upgrade is the standing
-// consent for the daemon to act on it unattended.
-//
-// The initial registry read below only enumerates WHICH plugins exist; it is
-// deliberately not consulted for eligibility or change-detection. Each
-// plugin's AutoUpgrade flag is re-checked, and its sha comparison performed,
-// inside upgradeAuto's locked section at the moment that plugin is actually
-// processed. This matters because two overlapping calls to
-// UpdateAutoUpgrade (the periodic tick racing a manual
-// evener/plugin/checkNow, or checkNow from two clients) must not both observe
-// the same stale pre-sweep sha and both report the plugin as updated — and a
-// SetAutoUpgrade(false) landing mid-sweep must be honored for any plugin the
-// sweep hasn't reached yet.
-//
-// Failures are collected but do not stop the others (failure-isolated),
-// matching UpdateAll.
+// Enumerate keys once but read consent and compare revisions under each
+// pair's store lock. This honors an intervening opt-out and keeps overlapping
+// timer and manual passes from reporting the same change twice. Return
+// changed revisions alongside any errors.
 func (m *Manager) UpdateAutoUpgrade(ctx context.Context) ([]UpgradedPlugin, error) {
 	if err := m.migrateStore(ctx); err != nil {
 		return nil, err

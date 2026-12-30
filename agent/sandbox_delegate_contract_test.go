@@ -12,6 +12,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
@@ -49,7 +50,7 @@ func requireNoDelegatePreRepairState(t *testing.T, s *Session) {
 	c.mu.Lock()
 	admissionCounts := map[string]int{
 		"reservations":      len(c.reservations),
-		"input_claims":      len(c.inputClaims),
+		"input_claims":      c.inputClaims.Len(),
 		"steering_claims":   len(c.steeringClaims),
 		"model_claims":      len(c.modelClaims),
 		"settlement_claims": len(c.settlementClaims),
@@ -87,8 +88,8 @@ func requireNoDelegatePreRepairState(t *testing.T, s *Session) {
 
 	if s.subagents != nil {
 		s.subagents.mu.Lock()
-		liveRuntimes := len(s.subagents.subs)
-		reconstructions := len(s.subagents.reconstructing)
+		liveRuntimes := s.subagents.children.Len()
+		reconstructions := s.subagents.children.PendingCount()
 		s.subagents.mu.Unlock()
 		if liveRuntimes != 0 || reconstructions != 0 {
 			t.Errorf("subagent runtime state = {live:%d reconstructing:%d}, want zero", liveRuntimes, reconstructions)
@@ -264,12 +265,12 @@ func requireDelegateSandboxRequestError(t *testing.T, err error, invalidParamete
 	if err == nil {
 		t.Fatal("sandbox request was accepted")
 	}
-	var requestErr *delegateSandboxRequestError
+	var requestErr *delegatebox.RequestError
 	if !errors.As(err, &requestErr) {
-		t.Fatalf("error type = %T, want *delegateSandboxRequestError", err)
+		t.Fatalf("error type = %T, want *delegatebox.RequestError", err)
 	}
-	if requestErr.Class != delegateSandboxErrorClassInvalidRequest {
-		t.Errorf("error class = %q, want %q", requestErr.Class, delegateSandboxErrorClassInvalidRequest)
+	if requestErr.Class != delegatebox.InvalidRequest {
+		t.Errorf("error class = %q, want %q", requestErr.Class, delegatebox.InvalidRequest)
 	}
 	if !reflect.DeepEqual(requestErr.InvalidParameters, invalidParameters) {
 		t.Errorf("invalid parameters = %#v, want %#v", requestErr.InvalidParameters, invalidParameters)
@@ -289,7 +290,7 @@ func delegateDefinitionProperties(t *testing.T, s *Session) map[string]any {
 func delegateDefinitionParameters(t *testing.T, s *Session) map[string]any {
 	t.Helper()
 	s.rebuildToolDefsCache()
-	for _, def := range s.cachedToolDefs {
+	for _, def := range s.ToolDefinitions() {
 		if def.Name != "delegate" {
 			continue
 		}
@@ -299,20 +300,20 @@ func delegateDefinitionParameters(t *testing.T, s *Session) map[string]any {
 	return nil
 }
 
-func compileDelegateParameters(t *testing.T, parameters map[string]any) *jsonschema.Schema {
+func compileToolParameters(t *testing.T, parameters map[string]any) *jsonschema.Schema {
 	t.Helper()
 	encoded, err := json.Marshal(parameters)
 	if err != nil {
-		t.Fatalf("marshal delegate parameters: %v", err)
+		t.Fatalf("marshal tool parameters: %v", err)
 	}
 	compiler := jsonschema.NewCompiler()
-	const resource = "mem://delegate-parameters.json"
+	const resource = "mem://tool-parameters.json"
 	if err := compiler.AddResource(resource, bytes.NewReader(encoded)); err != nil {
-		t.Fatalf("add delegate parameter schema: %v", err)
+		t.Fatalf("add tool parameter schema: %v", err)
 	}
 	compiled, err := compiler.Compile(resource)
 	if err != nil {
-		t.Fatalf("compile delegate parameter schema: %v", err)
+		t.Fatalf("compile tool parameter schema: %v", err)
 	}
 	return compiled
 }
@@ -343,7 +344,7 @@ func TestDelegateSchemaOmitsUnsupportedSandboxControls(t *testing.T) {
 	if _, ok := props["sandbox"]; ok {
 		t.Errorf("unsupported-host schema exposes %q", "sandbox")
 	}
-	compiled := compileDelegateParameters(t, params)
+	compiled := compileToolParameters(t, params)
 	requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work"}, true)
 	requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox": "off"}, false)
 	requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox_net": false}, false)
@@ -378,7 +379,7 @@ func TestDelegateSchemaHonorsParentConfinementAndNetwork(t *testing.T) {
 				if _, ok := props["sandbox"]; ok {
 					t.Fatalf("sandbox property exposed for parent with no accepted explicit modes: %#v", props["sandbox"])
 				}
-				compiled := compileDelegateParameters(t, params)
+				compiled := compileToolParameters(t, params)
 				requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox": "restricted"}, false)
 				requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox_net": false}, false)
 				return
@@ -394,7 +395,7 @@ func TestDelegateSchemaHonorsParentConfinementAndNetwork(t *testing.T) {
 				t.Fatalf("sandbox enum = %#v, want %#v", got, tc.wantSandboxEnum)
 			}
 
-			compiled := compileDelegateParameters(t, params)
+			compiled := compileToolParameters(t, params)
 			// Every advertised combined value is schema-valid; an off+nonet combo
 			// (which the combined enum never lists) is schema-invalid, and a legacy
 			// sandbox_net property is rejected by additionalProperties:false.
@@ -446,7 +447,7 @@ func TestExecTool_WriteBlockedParentSchemaAndRuntimeContract(t *testing.T) {
 	if _, ok := wiredProps["sandbox_net"]; ok {
 		t.Fatal("provider wire schema exposes a sandbox_net property; the combined enum replaced it")
 	}
-	compiled := compileDelegateParameters(t, params)
+	compiled := compileToolParameters(t, params)
 	requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox": "restricted"}, false)
 	requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox_net": false}, false)
 	requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox": "nonet"}, true)

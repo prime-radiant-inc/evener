@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -19,9 +21,8 @@ import (
 // that a delegate or a job finishing cannot silently resolve a question the
 // user is still reading. Queued input is not that: it is the user speaking, and
 // a user who types instead of answering has moved past the question. The drain
-// loop already agrees -- selectDrainNextAction runs queued input ahead of
-// everything else while awaiting -- so the only thing in the way is the kind
-// the wake arrives as.
+// loop already runs queued input ahead of everything else while awaiting,
+// so the only thing in the way is the kind the wake arrives as.
 
 func TestQueuedInputRunsWhileAQuestionIsPending(t *testing.T) {
 	t.Parallel()
@@ -30,7 +31,8 @@ func TestQueuedInputRunsWhileAQuestionIsPending(t *testing.T) {
 	queueOneMutation(t, s, "cm-queued-under-ask", "never mind that, do this instead")
 
 	s.mu.Lock()
-	s.askPending = []askQuestion{{Header: "pick", Question: "which one?"}}
+	s.questions.Replace([]admission.AskQuestion{{Header: "pick", Question: "which one?"}})
+	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 
 	if _, _, err := s.ProcessPendingUserInput(context.Background(), nil); err != nil {
@@ -43,7 +45,7 @@ func TestQueuedInputRunsWhileAQuestionIsPending(t *testing.T) {
 	// Jesse's ruling: the user's message supersedes the question. Leaving the
 	// ask pending would show a question the daemon has already moved past.
 	s.mu.Lock()
-	pending := len(s.askPending)
+	pending := len(s.questions.Questions())
 	s.mu.Unlock()
 	if pending != 0 {
 		t.Fatalf("askPending = %d after the queued message ran, want it cleared", pending)
@@ -86,7 +88,7 @@ func TestProcessPendingUserInputReportsTheTurnItClaims(t *testing.T) {
 	if reported == "" {
 		t.Fatal("ProcessPendingUserInput ran a turn without reporting its id; the daemon cannot publish or cancel it")
 	}
-	if got := s.clientMutations.snapshot().Journal["cm-queued-reported"].StableTurnID; got != reported {
+	if got := s.clientMutations.Snapshot().Journal["cm-queued-reported"].StableTurnID; got != reported {
 		t.Fatalf("reported turn %q, but the mutation's durable turn is %q", reported, got)
 	}
 }
@@ -126,7 +128,8 @@ func TestSteeringIsDeliveredWhileAQuestionIsPending(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.askPending = []askQuestion{{Header: "pick", Question: "which one?"}}
+	s.questions.Replace([]admission.AskQuestion{{Header: "pick", Question: "which one?"}})
+	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 
 	if _, ran, err := s.ProcessPendingUserInput(context.Background(), nil); err != nil || !ran {
@@ -164,17 +167,17 @@ func TestSteeringWakeReachesTheDaemon(t *testing.T) {
 // it.
 func pendingInputJournalFixture(t *testing.T, s *Session, nAccepted int) {
 	t.Helper()
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		for i := range nAccepted {
 			id := fmt.Sprintf("cm-bulk-%05d", i)
 			payload := []byte(`{"input":[{"type":"text","text":"older message"}]}`)
 			sum := sha256.Sum256(payload)
-			snapshot.Journal[id] = clientMutationRecord{
+			snapshot.Journal[id] = mutationstore.Record{
 				ClientMutationID: id,
-				Method:           clientMutationMethodQueue,
+				Method:           mutationstore.MethodQueue,
 				Actor:            schema.SessionActor{Kind: "human"},
 				// Settled history: this is what makes the journal grow.
-				OperationState:    clientMutationOperationTerminal,
+				OperationState:    mutationstore.OperationTerminal,
 				ExecutionState:    "incorporated",
 				ProjectionState:   "reflected",
 				Payload:           payload,

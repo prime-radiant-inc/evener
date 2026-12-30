@@ -12,8 +12,7 @@
    * read the reading measure itself or it spans the full pane while every
    * turn above stays clamped and centered - the same rule the top-level
    * intent group (session.module.css's .intentGroup) and AskDock's .dock
-   * carry for rows outside .turn. overflowguard's "held steer column" check
-   * measures this against a live turn. */
+   * carry for rows outside .turn. */
   composes: measureColumn from "../../../../styles/surface.module.css";
   min-width: 0;
 }

@@ -1,27 +1,33 @@
 # Evener website and documentation site (`evener.org`)
 
-Build `evener.org` — the Evener product website and full public guide from canonical repository Markdown. Product pages live in `docs-site/site/` and `.vitepress/theme/components/`; documentation chapters stay in `docs/`, never `.generated/`.
+Edit the source named in [publication.json](publication.json). The build
+replaces `.generated/`. See [Writing and checking Evener documentation](../docs/developing-evener/documentation.md)
+to find the guide, skill, or generator that owns a topic.
 
 ## Build and preview
 
-Use Node 22 or newer. Run from the repository root:
+Use a current Node 22 or 24 with npm, Git, Make, and Python 3 (`python3`). From the repository
+root, check that `docs-site/node_modules` is not a symlink before you run
+`npm ci`. A clean install can erase another checkout's dependencies.
 
 ```sh
 npm --prefix docs-site ci
-npm --prefix cmd/evener-hub/frontend ci
 (cd docs-site && npx playwright install chromium)
-npm --prefix docs-site run check
-npm --prefix docs-site run build
+make docs-check
 npm --prefix docs-site run preview -- --host 127.0.0.1 --port 4173
 ```
 
-Open `http://127.0.0.1:4173/`. The Pages artifact is
+Open `http://127.0.0.1:4173/`. Stop the preview before running Playwright,
+which needs ports 4173 and 4174 free. `make docs-check` runs the frontend
+preflight for the demo and the site's `build` script, which includes `check`.
+The Pages artifact is
 **`docs-site/.vitepress/dist/`**. It contains HTML for the product pages and `/docs/`,
 local-search data, `markdown/` exports, and `llms.txt`.
 No hosted search service is used.
 
 `npm --prefix docs-site run dev` builds the demo once, then serves the site with
-live reload.
+live reload. VitePress watches the staged files. Restart the command to
+restage edits to canonical Markdown or rebuild the demo.
 
 For browser checks after building:
 
@@ -30,16 +36,23 @@ cd docs-site
 npx playwright test
 ```
 
-The check and build commands also run tests that launch Chromium, so install it
-before either command. `DOCS_BROWSER_CHANNEL=chrome npx playwright test` selects
-an installed Chrome for the browser suite only; it does not replace that prerequisite.
+The publisher tests and tutorial tours launch Playwright's Chromium directly.
+Keep it installed even if you set `DOCS_BROWSER_CHANNEL=chrome` to use an
+installed Chrome for the browser suite or the demo captures.
+
+`npm run test:coverage` runs the script tests and prints a coverage table. It sets
+no floor. `web.mjs` and `refresh.mjs` read low there, because the tours that use
+them run in the documentation workflow, and code sent into a page is not counted.
 
 The browser suite starts and stops its own preview server. It answers the demo's
 question on the home page and full screen, copies a
-command, pipes the published installer into `sh`, and checks page widths,
+command, checks that the published installer rejects a relative prefix before
+downloading a binary, and checks page widths,
 navigation, keyboard focus, local search and the AppWire table.
-It also builds an isolated two-page fixture with the production theme and checks
-actual Mermaid SVG output on initial load, client navigation and browser back.
+It also builds an isolated fixture with the production theme and checks
+actual Mermaid SVG output on initial load, client navigation, and browser back.
+It checks that a broken diagram leaves its source visible and that labels
+cannot inject forbidden markup.
 Fixture pages never enter the publication manifest or the Pages artifact.
 
 ## The demo and its pictures
@@ -47,53 +60,51 @@ Fixture pages never enter the publication manifest or the Pages artifact.
 The demo at `/demo/` is the real browser workspace from
 `cmd/evener-hub/frontend`, running against an in-memory hub with a scripted
 story. `src/dev/site-demo/` holds the story and `site-demo.html` is its entry.
-There is no model and no server behind it, and the page says so.
+The hub runs in the browser. Both the home page and the full-screen demo
+tell visitors that no model runs.
 
 `scripts/build-demo.mjs` builds it into `.generated/public/demo/`, then opens it
-in Chromium and captures `stills/*.png` in both themes. The product pages show
-those stills until a visitor starts the demo, so the pictures always match the
-interface in the same commit. Neither is committed.
+in Chromium and captures `stills/*.png` in both themes. The home page starts with a still.
+At 760 CSS pixels or wider, a plain click starts the demo in place. On a
+narrower screen the link opens `/try.html`, which loads the same demo in a
+full-page layout. The build generates both the stills and the demo bundle.
 
 ## Publication manifest
 
-`publication.json` is the sole page and asset inventory:
+[publication.json](publication.json) separates two kinds of Markdown.
+Both use repository-relative `source` paths and unique staged `path` values.
+For example, these entries select the product home and the guide home.
 
 ```json
 {
-  "pages": [
-    {
-      "source": "docs/index.md",
-      "path": "index.md",
-      "title": "Documentation",
-      "group": "Start"
-    }
+  "sitePages": [
+    { "source": "docs-site/site/index.md", "path": "index.md", "title": "Evener" }
   ],
-  "assets": ["docs/images/example.png"],
-  "files": [{ "source": "install.sh", "path": "install.sh" }],
-  "standalone": ["demo/index.html"],
-  "collapsedGroups": ["Reference"]
+  "pages": [
+    { "source": "docs/index.md", "path": "docs/index.md", "title": "Overview", "group": "Start" }
+  ]
 }
 ```
 
-- `source`: canonical Markdown path relative to the repository root.
-- `path`: unique staged Markdown path, with one `index.md` homepage.
-- `title`: navigation and `llms.txt` label.
-- `group`: sidebar section. Manifest order controls groups and pages.
-- `files`: repository files served byte for byte at `path`, such as the installer.
-- `standalone`: built HTML that is not a VitePress page. The build check requires it.
-- `collapsedGroups`: sidebar groups that start closed.
-- `assets`: explicit repository-relative files to publish under `assets/`.
+- `sitePages` contains the product pages. The publisher copies these files
+  as written. They can embed Vue components from [the theme](.vitepress/theme/components/).
+  Edit the [navigation](.vitepress/config.mjs) separately.
+- `pages` supplies the guide sidebar, Markdown exports, and `llms.txt`.
+  Order entries by task. The first appearance of each `group` sets its
+  position. Use the chapter's H1 as its `title` except for the overview
+  and groups in `collapsedGroups`, which start closed. Keep all top-level
+  chapters in `docs/` listed and keep `docs/internals/` out of the guide.
+- `assets` lists repository files to copy under `assets/`, preserving their
+  paths. `files` copies each `source` to its specified `path`, including
+  the installer at `/install.sh`. The publisher also copies
+  [site/public/](site/public/) into the public root when it stages product pages.
+- `standalone` lists HTML built outside VitePress, such as `demo/index.html`.
+  The output check requires these files and rejects unexpected HTML apart
+  from the 404 page.
 
-Only listed pages enter the renderer and search. Linked source files and
-unpublished documents stay in the repository, not the artifact. Do not add
-plans, research, screenshots or mockups merely because a chapter links to them.
-
-The manifest publishes the product pages (`sitePages`: `/`, `/surfaces.html`,
-`/capabilities.html`, `/install.html`, `/security.html`, `/try.html`) alongside the user guides
-and generated AppWire reference under `/docs/` (`pages`, with `docs/index.md` at
-`/docs/index.html`). Update the manifest when adding or removing a public chapter
-or site page. The builder validates structure and links; authors must keep product
-claims current.
+To publish a new chapter, add its row and link it from a task guide or the
+[overview](../docs/index.md). Keep research, plans, and mockups in the
+repository. A link to them does not add them to the site.
 
 ## Link and export rules
 
@@ -107,7 +118,7 @@ flowchart LR
   Build --> Artifact
 ```
 
-The check parses Markdown and validates local targets before staging. Published
+For guide chapters, the publisher checks local targets before staging. Published
 page links become root-relative `/docs/` HTML URLs. Markdown exports instead link
 to absolute Markdown URLs on `https://evener.org`. Links to existing unpublished
 documents and source files resolve to GitHub on `main`; directories use GitHub
@@ -119,10 +130,10 @@ Markdown fragments must match headings or explicit HTML IDs, including duplicate
 headings. Code fences remain code. External HTTP, HTTPS, mail and telephone links
 are preserved without network checks. Source-code fragments use GitHub `#L1` or `#L1-L3` syntax and must name existing lines.
 
-Use ordinary Markdown and GFM tables. Each page needs one H1. Use Markdown links
+Use ordinary Markdown and GFM tables. Each guide chapter needs one H1. Use Markdown links
 and images instead of raw HTML attributes. Unsupported HTML/components fail the
-check rather than leaking renderer code into exports. Plain HTML anchors and
-small semantic tags are allowed. Exported content is complete, not a summary.
+check rather than leaking renderer code into exports. The allowed tags are `a`, `br`, `details`, `summary`, `kbd`, `sup`, and
+`sub`. Only `id`, `title`, and `open` attributes are allowed. Exported content is complete, not a summary.
 
 Mermaid fences render as SVG in the browser through Mermaid's strict-security
 renderer. The renderer loads only when a page contains a Mermaid fence and runs
@@ -156,8 +167,9 @@ custom domain solely from repository Pages settings). The site is served at
 
 Generated absolute links (Markdown exports, `llms.txt`, absolute asset URLs)
 name `https://evener.org`, matching the apex domain a reader lands on. Changing
-the domain means updating GitHub Pages settings and `origin` in
-`scripts/prepare.mjs`.
+the domain also requires updating the publisher in `scripts/prepare.mjs`,
+the sitemap, canonical links, and social image in `.vitepress/config.mjs`,
+and any absolute URLs in the guide and product pages.
 
 The site tracks `main`. Released binaries can lag the guide. Installation chapter
 owners must explain snapshot versus release installation beside those commands.

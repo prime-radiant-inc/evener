@@ -1,7 +1,7 @@
 import type { ItemModel, TurnModel } from "@evener/appwire-client";
 import { expect, test } from "vitest";
 import { RawItemView } from "./RawItemView";
-import { type ItemRenderProps, ignoringTurn, itemRendererFor, registerItemRenderer } from "./types";
+import { ignoringTurn, itemRendererFor, registerItemRenderer } from "./types";
 
 // Dummy stand-ins - these tests are about registry MECHANICS (does a
 // registration resolve, does it override, does it stay scoped to its own
@@ -82,12 +82,4 @@ test("ignoringTurn re-renders when closesExchange changes", () => {
   const base = { item: {} as never, turn: {} as never, live: false };
   expect(ignoringTurn(base, { ...base, closesExchange: true })).toBe(false);
   expect(ignoringTurn({ ...base, closesExchange: true }, { ...base, closesExchange: true })).toBe(true);
-});
-
-test("ItemRenderProps no longer has a hideIntent field", () => {
-  const props: ItemRenderProps = { item: itemModel(), turn: turnModel(), live: false };
-  // @ts-expect-error — hideIntent is removed from ItemRenderProps
-  props.hideIntent;
-  // Runtime sanity: the field is simply absent on a freshly-constructed props.
-  expect((props as unknown as Record<string, unknown>).hideIntent).toBeUndefined();
 });

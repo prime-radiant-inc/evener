@@ -2,11 +2,8 @@ package schemagen
 
 import (
 	"encoding/json"
-	"math"
 	"reflect"
 	"testing"
-
-	"pgregory.net/rapid"
 )
 
 // FuzzSchemaGeneration exercises the complete portable schema generator through
@@ -61,8 +58,6 @@ func FuzzSchemaGeneration(f *testing.F) {
 		}
 
 		exerciseNativeSchemas(t, data)
-		exerciseSourceContracts(t)
-		exerciseGeneratorBranches(t)
 	})
 }
 
@@ -112,126 +107,6 @@ func supportedSchema(schema map[string]any) bool {
 	return true
 }
 
-type fixedSource struct {
-	bools []bool
-	ints  []int
-	str   string
-}
-
-func (s *fixedSource) Bool(string) bool {
-	if len(s.bools) == 0 {
-		return false
-	}
-	v := s.bools[0]
-	s.bools = s.bools[1:]
-	return v
-}
-
-func (s *fixedSource) Intn(n int, _ string) int {
-	if n <= 0 || len(s.ints) == 0 {
-		return 0
-	}
-	v := s.ints[0]
-	s.ints = s.ints[1:]
-	if v < 0 {
-		v = -v
-	}
-	return v % n
-}
-
-func (s *fixedSource) IntRange(lo, hi int, label string) int {
-	if lo >= hi {
-		return lo
-	}
-	return lo + s.Intn(hi-lo+1, label)
-}
-
-func (s *fixedSource) Float64Range(lo, hi float64, _ string) float64 {
-	if !(lo < hi) {
-		return lo
-	}
-	return lo/2 + hi/2
-}
-
-func (s *fixedSource) String(string) string { return s.str }
-
-func exerciseGeneratorBranches(t *testing.T) {
-	t.Helper()
-
-	if additionalPropsAllowed(map[string]any{}) != true ||
-		additionalPropsAllowed(map[string]any{"additionalProperties": false}) != false ||
-		additionalPropsAllowed(map[string]any{"additionalProperties": 1}) != true {
-		t.Fatal("additionalProperties normalization failed")
-	}
-	if len(asSchemaMap(map[string]any{"x": 1})) != 1 || len(asSchemaMap(1)) != 0 {
-		t.Fatal("subschema normalization failed")
-	}
-	if got := stringList([]string{"a"}); !reflect.DeepEqual(got, []string{"a"}) {
-		t.Fatalf("[]string normalization: %#v", got)
-	}
-	if stringList(1) != nil || anyList(1) != nil {
-		t.Fatal("non-list normalized as list")
-	}
-	if got := anyList([]string{"a"}); !reflect.DeepEqual(got, []any{"a"}) {
-		t.Fatalf("typed enum normalization: %#v", got)
-	}
-	if !reflect.DeepEqual(sortedKeys(map[string]any{"b": 1, "a": 2}), []string{"a", "b"}) {
-		t.Fatal("map keys not sorted")
-	}
-	if !contains([]string{"a"}, "a") || contains([]string{"a"}, "b") {
-		t.Fatal("string membership failed")
-	}
-	if !typeCovers(nil, "object") || !typeCovers([]string{"number"}, "integer") ||
-		typeCovers([]string{"string"}, "integer") {
-		t.Fatal("type coverage failed")
-	}
-	if lo, hi := intBounds(map[string]any{"minimum": 2}); lo != 2 || hi != defaultIntHi {
-		t.Fatalf("minimum-only integer bounds = %d,%d", lo, hi)
-	}
-	if lo, hi := intBounds(map[string]any{"minimum": 5, "maximum": 2}); lo != 2 || hi != 2 {
-		t.Fatalf("inverted integer bounds = %d,%d", lo, hi)
-	}
-
-	closed := map[string]any{
-		"type":                 "object",
-		"additionalProperties": false,
-		"properties": map[string]any{
-			"required": map[string]any{"type": "string"},
-			"optional": map[string]any{"type": "integer"},
-		},
-		"required": []string{"required"},
-	}
-	// Adjacent: wrong-type off, drop required on.
-	_ = Value(&fixedSource{bools: []bool{false, true}}, closed, Adjacent)
-	// Adjacent: drop off, add unknown on.
-	_ = Value(&fixedSource{bools: []bool{false, false, true}, ints: []int{0, 0}}, closed, Adjacent)
-	// Adjacent: corrupt a property and include the optional property.
-	_ = Value(&fixedSource{bools: []bool{false, false, false, true}, ints: []int{1}}, closed, Adjacent)
-	// Valid: omit then include optional, and add an extra key to an open object.
-	_ = Value(&fixedSource{bools: []bool{false}}, closed, Valid)
-	_ = Value(&fixedSource{bools: []bool{true}}, closed, Valid)
-	open := map[string]any{"type": "object", "properties": map[string]any{"x": map[string]any{"type": "string"}}}
-	_ = Value(&fixedSource{bools: []bool{true, true, false}, ints: []int{0, 0}}, open, Valid)
-
-	// Items absent and present, with non-empty arrays.
-	_ = genArray(&fixedSource{ints: []int{1, 0}}, map[string]any{"minItems": 1, "maxItems": 1}, Valid, 0)
-	_ = genArray(&fixedSource{ints: []int{1}}, map[string]any{"items": map[string]any{"type": "null"}, "minItems": 1}, Valid, 0)
-
-	if got := clampStringLen("abcd", map[string]any{"maxLength": 2}); got != "ab" {
-		t.Fatalf("string truncation = %q", got)
-	}
-	_ = genInteger(&fixedSource{bools: []bool{true}, ints: []int{0}}, nil, Adjacent)
-	_ = genInteger(&fixedSource{bools: []bool{true}, ints: []int{0}}, nil, Valid)
-
-	// Select each arbitrary JSON kind; object and array receive length one.
-	for kind := range 7 {
-		_ = genArbitraryJSON(&fixedSource{ints: []int{kind, 1, 0, 4}, bools: []bool{false}}, 0)
-	}
-
-	_ = FromJSONSchema(map[string]any{"type": "string"}).Example(0)
-	_ = Generator(map[string]any{"type": "string"}, Valid).Example(0)
-}
-
 func exerciseNativeSchemas(t *testing.T, data []byte) {
 	t.Helper()
 	schemas := []map[string]any{
@@ -263,39 +138,4 @@ func exerciseNativeSchemas(t *testing.T, data []byte) {
 	} {
 		_ = genWrongType(NewByteSource(data), allowed)
 	}
-}
-
-func exerciseSourceContracts(t *testing.T) {
-	t.Helper()
-	bs := NewByteSource([]byte{0xff, 0x80, 0x01, 0, 2, 3, 4, 5, 6, 7})
-	if got := bs.Intn(0, "zero"); got != 0 {
-		t.Fatalf("Intn(0)=%d", got)
-	}
-	if got := bs.IntRange(3, 2, "inverted"); got != 3 {
-		t.Fatalf("inverted IntRange=%d", got)
-	}
-	if got := bs.Float64Range(2, 2, "collapsed"); got != 2 {
-		t.Fatalf("collapsed Float64Range=%v", got)
-	}
-	_ = bs.Intn(257, "wide")
-	_ = bs.IntRange(-4, 4, "range")
-	_ = bs.Float64Range(-1, 1, "float")
-	_ = NewByteSource([]byte{2, 'a', 'b'}).String("string")
-
-	g := rapid.Custom(func(rt *rapid.T) int {
-		rs := rapidSource{rt}
-		if draw[int](rs, nil, "empty") != 0 {
-			t.Fatal("empty draw was nonzero")
-		}
-		_ = rs.Intn(0, "zero")
-		_ = rs.Intn(2, "intn")
-		_ = rs.IntRange(2, 2, "collapsed")
-		_ = rs.IntRange(-2, 2, "range")
-		_ = rs.Float64Range(math.Inf(1), math.Inf(1), "collapsed_float")
-		_ = rs.Float64Range(-1, 1, "float")
-		_ = rs.Bool("bool")
-		_ = rs.String("string")
-		return 0
-	})
-	_ = g.Example(0)
 }

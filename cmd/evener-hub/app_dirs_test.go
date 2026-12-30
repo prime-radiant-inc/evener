@@ -112,9 +112,7 @@ func newDirsCreateClient(t *testing.T, cfg hubcore.WebConfig) *appwire.Client {
 	t.Helper()
 	hub := newHubRPCTestServer(t, cfg)
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	return client
 }
 

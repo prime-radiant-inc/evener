@@ -13,9 +13,8 @@
 # go     runs `go test -list` in PKGDIR and prints one Test/Fuzz/Example/
 #        Benchmark name per line, sorted.
 # vitest runs `npx vitest list --json` on the FILEs (paths relative to the
-#        repo root) from the frontend directory, or from mobile-native for
-#        files under it, and prints one test name per line, sorted, with file
-#        names left out so a move between files does not show up as a
+#        repo root) from the frontend directory, and prints one test name per
+#        line, sorted, with file names left out so a move between files does not show up as a
 #        change. It fails when a FILE contributes no tests (for example a file
 #        its vitest config excludes), so a lost file cannot read as equality.
 # diff   prints names only in the first file as "-" and only in the second as
@@ -52,33 +51,22 @@ $out"
     command -v jq >/dev/null || die "jq is required"
     tmp="$(mktemp "$scratch/test-inventory.XXXXXX")"; names="$(mktemp "$scratch/test-inventory.XXXXXX")"
     trap 'rm -f "$tmp" "$names"' EXIT
-    # Absolute, normalized paths: vitest reports absolute file names, and the
-    # tree is chosen by prefix.
+    # Absolute, normalized paths: vitest reports absolute file names.
     abs=()
     for f in "$@"; do
       [ -f "$root/$f" ] || die "no such file (relative to the repo root): $f"
       abs+=("$(cd "$(dirname "$root/$f")" && pwd -P)/$(basename "$f")")
     done
-    # Each test tree has its own vitest config, and a config silently skips
-    # files outside its include globs, so list per tree and require that every
-    # requested file shows up in its tree's listing.
-    for tree in mobile-native cmd/evener-hub/frontend; do
-      files=()
-      for f in "${abs[@]}"; do
-        case "$f" in
-          "$root"/mobile-native/*) [ "$tree" = mobile-native ] && files+=("$f") ;;
-          *) [ "$tree" = cmd/evener-hub/frontend ] && files+=("$f") ;;
-        esac
-      done
-      [ ${#files[@]} -gt 0 ] || continue
-      # `--json` takes an output path, not a flag: without `=FILE` vitest would
-      # treat the first test file as the path and overwrite it.
-      (cd "$root/$tree" && npx vitest list --json="$tmp" "${files[@]}" >/dev/null) || die "vitest list failed in $tree"
-      for f in "${files[@]}"; do
-        jq -e --arg f "$f" 'any(.[]; .file == $f)' "$tmp" >/dev/null || die "vitest listed no tests from $f (excluded by $tree's vitest config, or it has no tests)"
-      done
-      jq -r '.[] | select(.file as $f | $ARGS.positional | index($f)) | .name' "$tmp" --args "${files[@]}" >> "$names"
+    # A vitest config silently skips files outside its include globs, so
+    # require that every requested file shows up in the listing.
+    tree=cmd/evener-hub/frontend
+    # `--json` takes an output path, not a flag: without `=FILE` vitest would
+    # treat the first test file as the path and overwrite it.
+    (cd "$root/$tree" && npx vitest list --json="$tmp" "${abs[@]}" >/dev/null) || die "vitest list failed in $tree"
+    for f in "${abs[@]}"; do
+      jq -e --arg f "$f" 'any(.[]; .file == $f)' "$tmp" >/dev/null || die "vitest listed no tests from $f (excluded by $tree's vitest config, or it has no tests)"
     done
+    jq -r '.[] | select(.file as $f | $ARGS.positional | index($f)) | .name' "$tmp" --args "${abs[@]}" > "$names"
     LC_ALL=C sort "$names"
     ;;
   diff)

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -41,45 +40,37 @@ func usageAt(cm *Manager, history []schema.Turn, fraction float64) {
 	cm.RecordInputTokens(int(fraction*float64(millionTokenWindow)), len(history), "")
 }
 
-func compactionLayers(layers *[]string) func(events.EventKind, events.EventData) {
-	return func(kind events.EventKind, data events.EventData) {
-		if cd, ok := data.(events.ContextCompactionData); ok && kind == events.EventContextCompaction {
-			*layers = append(*layers, cd.Layer)
-		}
-	}
-}
-
 func newPolicyManager() *Manager {
 	cm := NewManager(testOpenAIProfileWithContextWindow(millionTokenWindow), nil, newAuxCaller(nil))
 	cm.PreserveRecentTurns = 2
 	return cm
 }
 
-func TestMaybeCompact_TriggersAtNinetyPercentByDefault(t *testing.T) {
-	for _, tc := range []struct {
-		usage float64
-		want  bool
-	}{{0.85, false}, {0.91, true}} {
-		cm := newPolicyManager()
-		history := policyHistory()
-		usageAt(cm, history, tc.usage)
-		var layers []string
-		cm.MaybeCompact(context.Background(), &history, 0, compactionLayers(&layers))
-		if got := len(layers) > 0; got != tc.want {
-			t.Errorf("usage %.2f: compacted = %v, want %v (layers %v)", tc.usage, got, tc.want, layers)
-		}
+func TestPolicyCompactionTrigger(t *testing.T) {
+	tests := []struct {
+		name    string
+		trigger float64
+		usage   float64
+		want    bool
+	}{
+		{name: "default below threshold", usage: 0.85, want: false},
+		{name: "default above threshold", usage: 0.91, want: true},
+		{name: "configured trigger", trigger: 0.70, usage: 0.75, want: true},
 	}
-}
-
-func TestMaybeCompact_ConfiguredTriggerMovesTheGate(t *testing.T) {
-	cm := newPolicyManager()
-	cm.SetCompactAt(0.70)
-	history := policyHistory()
-	usageAt(cm, history, 0.75)
-	var layers []string
-	cm.MaybeCompact(context.Background(), &history, 0, compactionLayers(&layers))
-	if len(layers) == 0 {
-		t.Fatal("0.75 usage with trigger 0.70 should compact")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := newPolicyManager()
+			if tc.trigger != 0 {
+				cm.SetCompactAt(tc.trigger)
+			}
+			history := policyHistory()
+			usageAt(cm, history, tc.usage)
+			spy := &emitSpy{}
+			cm.MaybeCompact(context.Background(), &history, 0, spy.fn)
+			if got := len(spy.compaction) > 0; got != tc.want {
+				t.Errorf("usage %.2f (trigger %.2f): compacted = %v, want %v (layers %v)", tc.usage, tc.trigger, got, tc.want, spy.layers())
+			}
+		})
 	}
 }
 
@@ -124,12 +115,12 @@ func TestStrategies_LeaveHistoryByteIdenticalBelowTheTrigger(t *testing.T) {
 		want := policyHistory()
 		usageAt(cm, history, usage)
 		sls, _ := newTestSessionLogStrategy(t, cm)
-		var layers []string
-		if err := sls.ManageContext(context.Background(), &history, 0, compactionLayers(&layers)); err != nil {
+		spy := &emitSpy{}
+		if err := sls.ManageContext(context.Background(), &history, 0, spy.fn); err != nil {
 			t.Fatal(err)
 		}
-		if len(layers) != 0 {
-			t.Errorf("usage %.2f: session-log strategy ran layers %v", usage, layers)
+		if len(spy.compaction) != 0 {
+			t.Errorf("usage %.2f: session-log strategy ran layers %v", usage, spy.layers())
 		}
 		if !reflect.DeepEqual(history, want) {
 			t.Errorf("usage %.2f: session-log strategy rewrote history", usage)

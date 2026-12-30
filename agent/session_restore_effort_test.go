@@ -8,6 +8,8 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -38,7 +40,9 @@ func TestRestoreSession_SanitizesReasoningEffort(t *testing.T) {
 			c.Register(f)
 
 			meta := schema.SessionMeta{
-				ID:        "01RESTOREEFFORT000000001",
+				// Unpersisted sessions of one process share a state root, and each
+				// removes its own work dir when it closes.
+				ID:        identifier.MustNewSessionID(),
 				ProfileID: "openai",
 				Model:     "gpt-5.2",
 				Config:    schema.ConfigSnapshot{ReasoningEffort: tc.persisted},
@@ -49,7 +53,7 @@ func TestRestoreSession_SanitizesReasoningEffort(t *testing.T) {
 			}
 			defer sess.Close()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
 				t.Fatal(err)
@@ -205,7 +209,7 @@ func TestRestorePersistsModelChangeBeforeAck(t *testing.T) {
 		t.Fatalf("seed the dead daemon's meta: %v", err)
 	}
 	history := []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("prior task"))}
-	seedTestTranscript(t, stateDir, meta, history...)
+	transcripttest.SeedTranscript(t, stateDir, meta, history...)
 	restored, err := RestoreSessionFromMetaWithConfig(
 		client,
 		withTestSessionNamer(client, NewOpenAIProfile("gpt-5.5-picked")),

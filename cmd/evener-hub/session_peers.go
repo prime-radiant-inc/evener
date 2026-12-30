@@ -24,21 +24,88 @@ const (
 	peerWhiteboardMaxRunes = 1000
 )
 
-// peers answers from the roster alone: only a running session has a row. Rows
-// borrow discovery's order and cursor, so a page resumes in place after its
-// last session exits.
+var errPeerMessagingOff = appwire.InvalidRequest("peer messaging is off on this hub (peer_messaging in hub.toml)")
+
+// peers lists the sessions caller can message: this hub's, then those of each
+// connected hub. A hub that cannot answer is named and skipped.
 func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerView, p appwire.SessionPeersRequest) (appwire.SessionPeersResponse, error) {
 	response := appwire.SessionPeersResponse{Peers: []appwire.SessionPeer{}}
 	if !o.cfg.PeerMessaging {
-		return response, appwire.InvalidRequest("peer messaging is off on this hub (peer_messaging in hub.toml)")
+		return response, errPeerMessagingOff
 	}
+	at, err := decodePeersCursor(p.Cursor)
+	if err != nil {
+		return response, err
+	}
+	if at.Source == "" {
+		page, err := o.localPeers(ctx, caller.Ref, appwire.SessionPeersRequest{Search: p.Search, Cursor: at.Cursor})
+		if err != nil {
+			return response, err
+		}
+		response.Peers = page.Peers
+		if page.NextCursor != "" {
+			response.NextCursor, err = peersCursor{Cursor: page.NextCursor}.encode()
+			return response, err
+		}
+	}
+	hubs := o.peerHubs()
+	if at.Source != "" && !slices.ContainsFunc(hubs, func(h peerHub) bool { return h.source == at.Source }) {
+		response.Unreachable = append(response.Unreachable, at.Source)
+	}
+	for _, hub := range hubs {
+		if hub.source < at.Source {
+			continue
+		}
+		request := appwire.SessionPeersRequest{Search: p.Search, Source: hub.source}
+		if hub.source == at.Source {
+			request.Cursor = at.Cursor
+		}
+		page, err := hub.list(ctx, request)
+		if err != nil {
+			response.Unreachable = append(response.Unreachable, hub.source)
+			continue
+		}
+		// A hub's cursor names the end of its page, so a page is taken whole or
+		// left for the next request.
+		restart, err := peersCursor{Source: hub.source, Cursor: request.Cursor}.encode()
+		if err != nil {
+			return response, err
+		}
+		merged := appwire.SessionPeersResponse{Peers: append(slices.Clip(response.Peers), page.Peers...), Unreachable: response.Unreachable, NextCursor: restart}
+		fits, err := peersPageFits(merged)
+		if err != nil {
+			return response, err
+		}
+		if len(response.Peers) > 0 && !fits {
+			response.NextCursor = restart
+			return response, nil
+		}
+		response.Peers = merged.Peers
+		if page.NextCursor != "" {
+			response.NextCursor, err = peersCursor{Source: hub.source, Cursor: page.NextCursor}.encode()
+			return response, err
+		}
+	}
+	return response, nil
+}
+
+// localPeers answers from the roster alone: only a running session has a row.
+// Rows borrow discovery's order and cursor, so a page resumes in place after
+// its last session exits.
+func (o *sessionOperations) localPeers(ctx context.Context, caller string, p appwire.SessionPeersRequest) (appwire.SessionPeersResponse, error) {
+	response := appwire.SessionPeersResponse{Peers: []appwire.SessionPeer{}}
+	if !o.cfg.PeerMessaging {
+		return response, errPeerMessagingOff
+	}
+	source := cmp.Or(p.Source, appwire.LocalSourceID)
 	var rows []appwire.Thread
 	entries := map[string]hubcore.LiveEntry{}
 	for _, entry := range o.cfg.Roster.Listing() {
 		ref := peerRef(entry)
-		if entry.Crashed || ref == caller.Ref {
+		if entry.Crashed || ref == caller {
 			continue
 		}
+		ref, _ = requalifyRef(ref, appwire.LocalSourceID, source)
 		entries[ref] = entry
 		rows = append(rows, appwire.Thread{CreatedAt: entry.StartedAt.UnixMilli(), Evener: appwire.EvenerThread{Ref: ref}})
 	}
@@ -55,7 +122,7 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 	// resume continues after the last row on the page.
 	resume := ""
 	for _, row := range rows {
-		peer := o.peerFromEntry(entries[row.Evener.Ref])
+		peer := o.peerFromEntry(row.Evener.Ref, entries[row.Evener.Ref])
 		branch, known := branches[peer.CWD]
 		if !known {
 			branch = o.peerBranch(ctx, peer)
@@ -65,12 +132,8 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 		if !peerMatches(peer, search) {
 			continue
 		}
-		if len(response.Peers) == peersPageLimit {
-			response.NextCursor = resume
-			break
-		}
 		cursor := encodeDiscoveryCursor(row)
-		fits, err := peersPageFits(response.Peers, peer, cursor)
+		fits, err := peersPageFits(appwire.SessionPeersResponse{Peers: slices.Concat(response.Peers, []appwire.SessionPeer{peer}), NextCursor: cursor})
 		if err != nil {
 			return response, err
 		}
@@ -84,11 +147,9 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 	return response, nil
 }
 
-// peersPageFits reports whether a page of rows, then peer, then a cursor stays
-// within the page limit.
-func peersPageFits(rows []appwire.SessionPeer, peer appwire.SessionPeer, cursor string) (bool, error) {
-	raw, err := json.Marshal(appwire.SessionPeersResponse{Peers: append(slices.Clone(rows), peer), NextCursor: cursor})
-	return len(raw) <= peersPageMaxJSONBytes, err
+func peersPageFits(page appwire.SessionPeersResponse) (bool, error) {
+	raw, err := json.Marshal(page)
+	return len(page.Peers) <= peersPageLimit && len(raw) <= peersPageMaxJSONBytes, err
 }
 
 func peerRef(entry hubcore.LiveEntry) string {
@@ -104,10 +165,10 @@ func (o *sessionOperations) peerBranch(ctx context.Context, peer appwire.Session
 	return hubGitHead(ctx, o.cfg, appwire.GitHeadParams{CWD: peer.CWD}).Head
 }
 
-func (o *sessionOperations) peerFromEntry(entry hubcore.LiveEntry) appwire.SessionPeer {
+func (o *sessionOperations) peerFromEntry(ref string, entry hubcore.LiveEntry) appwire.SessionPeer {
 	id := cmp.Or(entry.SessionID, entry.ThreadID)
 	peer := appwire.SessionPeer{
-		Ref:        peerRef(entry),
+		Ref:        ref,
 		Name:       entry.ProbedName(),
 		CWD:        cmp.Or(entry.CurrentWorkingDir, entry.WorkingDir),
 		Status:     entry.Status,

@@ -3,10 +3,15 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"primeradiant.com/evener/internal/maketargetsdoc/makefile"
 )
 
 // writeFixtureDoc writes a doc under root/docs/developing-evener/<name>
@@ -360,4 +365,323 @@ func TestGenerateErrorsWhenRootHoldsNoFamilyFiles(t *testing.T) {
 	if !errors.Is(err, errNoFamilyFiles) {
 		t.Fatalf("error does not name the empty family set: %v", err)
 	}
+}
+
+// requireReadOnlyFileEnforced skips t when the host lets a write through a
+// mode-0444 file, as root and CAP_DAC_OVERRIDE do, so a test that injects a
+// write failure with a read-only doc never asserts a denial the host did not
+// take. It performs the same access the test depends on against a scratch file.
+func requireReadOnlyFileEnforced(t *testing.T) {
+	t.Helper()
+	probe := filepath.Join(t.TempDir(), "probe")
+	if err := os.WriteFile(probe, nil, 0o644); err != nil {
+		t.Fatalf("create permission probe file: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(probe, 0o644) })
+	if err := os.Chmod(probe, 0o444); err != nil {
+		t.Fatalf("seal permission probe file: %v", err)
+	}
+	f, err := os.OpenFile(probe, os.O_WRONLY, 0)
+	if err == nil {
+		_ = f.Close()
+		t.Skipf("POSIX file write denial not enforced (euid=%d)", os.Geteuid())
+	}
+}
+
+// TestFilesWithSuffix: only entries carrying the suffix are returned, sorted by
+// path; a missing directory is empty, while a path that is not a directory is
+// an error.
+func TestFilesWithSuffix(t *testing.T) {
+	t.Run("missing directory is empty", func(t *testing.T) {
+		paths, err := filesWithSuffix(filepath.Join(t.TempDir(), "nonexistent"), ".mk")
+		if err != nil || paths != nil {
+			t.Fatalf("filesWithSuffix = %v, %v; want nil, nil", paths, err)
+		}
+	})
+
+	t.Run("no matching entries", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := filesWithSuffix(dir, ".mk")
+		if err != nil || len(paths) != 0 {
+			t.Fatalf("filesWithSuffix = %v, %v; want no paths and no error", paths, err)
+		}
+	})
+
+	t.Run("matches come back sorted and filtered", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, name := range []string{"c.mk", "a.mk", "z.txt", "b.mk"} {
+			if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		paths, err := filesWithSuffix(dir, ".mk")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{filepath.Join(dir, "a.mk"), filepath.Join(dir, "b.mk"), filepath.Join(dir, "c.mk")}
+		if !slices.Equal(paths, want) {
+			t.Fatalf("filesWithSuffix = %v, want %v", paths, want)
+		}
+	})
+
+	t.Run("a file in place of the directory is an error", func(t *testing.T) {
+		notADir := filepath.Join(t.TempDir(), "notadir")
+		if err := os.WriteFile(notADir, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := filesWithSuffix(notADir, ".mk")
+		if err == nil || paths != nil {
+			t.Fatalf("filesWithSuffix = %v, %v; want nil paths and an error", paths, err)
+		}
+	})
+}
+
+// TestFamilyDiscoveryFailures: a make/ directory that is absent or holds no
+// .mk file is reported as no family files, while a make entry that cannot be
+// read as a directory surfaces its own error instead of that reason. generate
+// reports the same failure rather than regenerating nothing.
+func TestFamilyDiscoveryFailures(t *testing.T) {
+	tests := []struct {
+		name         string
+		setup        func(t *testing.T, root string)
+		wantNoFamily bool
+	}{
+		{"make directory is absent", func(*testing.T, string) {}, true},
+		{"make directory is empty", func(t *testing.T, root string) {
+			if err := os.MkdirAll(filepath.Join(root, "make"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"make is a regular file", func(t *testing.T, root string) {
+			if err := os.WriteFile(filepath.Join(root, "make"), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			tt.setup(t, root)
+
+			_, familyErr := familyFiles(root)
+			generateErr := generate(root)
+			for what, err := range map[string]error{"familyFiles": familyErr, "generate": generateErr} {
+				if err == nil {
+					t.Fatalf("%s succeeded; want an error", what)
+				}
+				if got := errors.Is(err, errNoFamilyFiles); got != tt.wantNoFamily {
+					t.Fatalf("%s error = %v; errors.Is(errNoFamilyFiles) = %v, want %v", what, err, got, tt.wantNoFamily)
+				}
+			}
+		})
+	}
+}
+
+// TestGenerateOneMissingFiles: an unreadable family file or doc fails with the
+// filesystem's own not-exist error, naming the path that was missing.
+func TestGenerateOneMissingFiles(t *testing.T) {
+	tests := []struct {
+		name     string
+		writeMk  bool
+		writeDoc bool
+		wantPath func(root string) string
+	}{
+		{"missing family file", false, true, func(root string) string { return filepath.Join(root, "make", "building.mk") }},
+		{"missing doc", true, false, func(root string) string {
+			return filepath.Join(root, "docs", "developing-evener", "building.md")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			docDir := filepath.Join(root, "docs", "developing-evener")
+			if err := os.MkdirAll(docDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tt.writeMk {
+				writeFixtureMk(t, root, "building", "## Build the binary.\nbuild:\n\tgo build .\n")
+			}
+			if tt.writeDoc {
+				writeFixtureDoc(t, root, "building.md", "building", "")
+			}
+
+			err := generateOne(docDir, filepath.Join(root, "make", "building.mk"), "building")
+
+			var pathErr *fs.PathError
+			if !errors.Is(err, fs.ErrNotExist) || !errors.As(err, &pathErr) {
+				t.Fatalf("generateOne error = %v, want a not-exist path error", err)
+			}
+			if pathErr.Path != tt.wantPath(root) {
+				t.Fatalf("not-exist error is for %q, want %q", pathErr.Path, tt.wantPath(root))
+			}
+		})
+	}
+}
+
+// TestGenerateOneKeepsRejectionReasons: a family file the parser rejects and a
+// doc whose region is malformed each fail with the underlying reason intact.
+func TestGenerateOneKeepsRejectionReasons(t *testing.T) {
+	tests := []struct {
+		name string
+		mk   string
+		doc  string
+		want error
+	}{
+		{"family file rejected by the parser", "## trigger: CI\n.PHONY: build\n", beginMarker("building") + endMarker + "\n", makefile.ErrBlockOnDirective},
+		{"doc region has no END marker", "## Build the binary.\nbuild:\n\tgo build .\n", beginMarker("building") + "no end marker here\n", errEndMarkerCount},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFixtureMk(t, root, "building", tt.mk)
+			docDir := filepath.Join(root, "docs", "developing-evener")
+			if err := os.MkdirAll(docDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			docPath := filepath.Join(docDir, "building.md")
+			if err := os.WriteFile(docPath, []byte(tt.doc), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			err := generateOne(docDir, filepath.Join(root, "make", "building.mk"), "building")
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("generateOne error = %v, want one wrapping %v", err, tt.want)
+			}
+			got, readErr := os.ReadFile(docPath)
+			if readErr != nil || string(got) != tt.doc {
+				t.Fatalf("a rejected run modified the doc: %q, %v", got, readErr)
+			}
+		})
+	}
+}
+
+// TestGenerateOneReportsDocWriteFailure: a doc that needs new content but
+// cannot be written is an error, not a silent skip.
+func TestGenerateOneReportsDocWriteFailure(t *testing.T) {
+	requireReadOnlyFileEnforced(t)
+	root := t.TempDir()
+	writeFixtureMk(t, root, "building", "## Build the binary.\nbuild:\n\tgo build .\n")
+	writeFixtureDoc(t, root, "building.md", "building", "")
+	docDir := filepath.Join(root, "docs", "developing-evener")
+	docPath := filepath.Join(docDir, "building.md")
+	if err := os.Chmod(docPath, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(docPath, 0o644) })
+
+	err := generateOne(docDir, filepath.Join(root, "make", "building.mk"), "building")
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("generateOne error = %v, want a permission error", err)
+	}
+}
+
+// TestGenerateOneLeavesUpToDateDocAlone: a doc whose region already matches is
+// not rewritten, so its mtime does not move and anything watching it by
+// timestamp is not woken.
+func TestGenerateOneLeavesUpToDateDocAlone(t *testing.T) {
+	root := t.TempDir()
+	writeFixtureMk(t, root, "building", "## Build the binary.\nbuild:\n\tgo build .\n")
+	writeFixtureDoc(t, root, "building.md", "building", "")
+	docDir := filepath.Join(root, "docs", "developing-evener")
+	docPath := filepath.Join(docDir, "building.md")
+	mkPath := filepath.Join(root, "make", "building.mk")
+
+	if err := generateOne(docDir, mkPath, "building"); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Date(2001, time.February, 3, 4, 5, 6, 0, time.UTC)
+	if err := os.Chtimes(docPath, past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := generateOne(docDir, mkPath, "building"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(docPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(past) {
+		t.Fatalf("up-to-date doc was rewritten: mtime %v, want %v", info.ModTime(), past)
+	}
+}
+
+// TestGenerateReportsEveryFailingFamily: one family that fails to parse does
+// not stop later families from being regenerated, and every failure is
+// reported, each with its own reason.
+func TestGenerateReportsEveryFailingFamily(t *testing.T) {
+	root := t.TempDir()
+	writeFixtureMk(t, root, "building", "## Summary\n.PHONY: build\n")
+	writeFixtureMk(t, root, "linting", "lint:\n\t@true\n")
+	writeFixtureMk(t, root, "testing", "## Run the tests.\ntest:\n\tgo test ./...\n")
+	writeFixtureDoc(t, root, "building.md", "building", "")
+	writeFixtureDoc(t, root, "linting.md", "linting", "")
+	writeFixtureDoc(t, root, "testing.md", "testing", "")
+
+	err := generate(root)
+
+	if !errors.Is(err, makefile.ErrBlockOnDirective) {
+		t.Fatalf("generate error = %v, want it to include the building failure", err)
+	}
+	if !errors.Is(err, makefile.ErrTargetUnannotated) {
+		t.Fatalf("generate error = %v, want it to include the linting failure", err)
+	}
+	testingDoc, readErr := os.ReadFile(filepath.Join(root, "docs", "developing-evener", "testing.md"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !strings.Contains(string(testingDoc), "`make test`") {
+		t.Fatalf("testing.md was not regenerated after earlier families failed:\n%s", testingDoc)
+	}
+}
+
+// TestCheckOrphanRegionsReasons pins which reason each doc problem is reported
+// with, and that a well-formed doc, or one with no region, reports nothing.
+func TestCheckOrphanRegionsReasons(t *testing.T) {
+	tests := []struct {
+		name    string
+		docName string
+		doc     string
+		want    error
+	}{
+		{"doc without a region", "plain.md", "# Just prose, no markers here.\n", nil},
+		{"region in its canonical doc", "building.md", beginMarker("building") + endMarker + "\n", nil},
+		{"region for a family with no make file", "extra.md", beginMarker("ghost") + endMarker + "\n", errRegionForMissingFamily},
+		{"region in a doc other than its canonical one", "extra.md", beginMarker("building") + endMarker + "\n", errRegionInWrongDoc},
+		{"begin marker without a family", "extra.md", beginMarkerPrefix + beginMarkerSuffix + "\n", errMalformedBeginMarker},
+		{"malformed begin marker beside a valid region", "building.md", beginMarker("building") + endMarker + "\n" + beginMarkerPrefix + beginMarkerSuffix + "\n", errMalformedBeginMarker},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			docDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(docDir, tt.docName), []byte(tt.doc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			errs := checkOrphanRegions(docDir, map[string]bool{"building": true})
+
+			if tt.want == nil {
+				if len(errs) != 0 {
+					t.Fatalf("checkOrphanRegions = %v, want no errors", errs)
+				}
+				return
+			}
+			if !errors.Is(errors.Join(errs...), tt.want) {
+				t.Fatalf("checkOrphanRegions = %v, want one wrapping %v", errs, tt.want)
+			}
+		})
+	}
+
+	t.Run("a file in place of the doc directory", func(t *testing.T) {
+		notADir := filepath.Join(t.TempDir(), "notadir")
+		if err := os.WriteFile(notADir, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if errs := checkOrphanRegions(notADir, map[string]bool{}); len(errs) == 0 {
+			t.Fatal("want an error when the doc directory cannot be read")
+		}
+	})
 }

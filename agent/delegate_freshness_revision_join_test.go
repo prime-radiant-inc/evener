@@ -49,7 +49,7 @@ func TestProbeDoesNotQueueBehindAnotherWorkspacesStall(t *testing.T) {
 	}()
 	select {
 	case <-stalled.started:
-	case <-time.After(probeIsolationTripwire): // TRIPWIRE: the fixture never reached the stall
+	case <-time.After(probeIsolationTripwire):
 		t.Fatal("the stalled probe never reached its git call, so this fixture did not exercise a stall")
 	}
 
@@ -66,7 +66,7 @@ func TestProbeDoesNotQueueBehindAnotherWorkspacesStall(t *testing.T) {
 		if got {
 			t.Error("a session with no classified names answered \"exclude\"")
 		}
-	case <-time.After(probeIsolationTripwire): // TRIPWIRE: a probe queued behind another workspace's stall
+	case <-time.After(probeIsolationTripwire):
 		t.Fatal("a probe for one workspace waited on a probe stuck in another")
 	}
 }

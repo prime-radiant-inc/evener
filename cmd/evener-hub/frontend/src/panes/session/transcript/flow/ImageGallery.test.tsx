@@ -47,9 +47,8 @@ test("no lightbox is open before any thumbnail is clicked", () => {
 // --- size="large" (read_file image reads: the image displays at up to
 // 600px square instead of the default 96px thumbnail) ---------------------
 
-// jsdom computes no layout: the 600px cap itself is the layoutguard case
-// read-file-image-600px. Here, the size picks whether the img reserves the
-// fixed 96px thumbnail box.
+// jsdom computes no layout, so the 600px cap itself is unchecked here: the
+// size picks whether the img reserves the fixed 96px thumbnail box.
 test('size="large" shows the image whole instead of reserving a 96px thumbnail box', () => {
   render(<ImageGallery images={[{ src: "/s/ref/images/aaa" }]} size="large" />);
   const img = screen.getByTestId("image-gallery-thumb").querySelector("img")!;
@@ -74,7 +73,7 @@ test("clicking a thumbnail opens the lightbox showing that image", () => {
   expect(lightboxImg.getAttribute("src")).toBe("/s/ref/images/bbb");
 });
 
-test("the lightbox uses Dialog's large size variant, not the compact default (kata b4xf)", () => {
+test("the lightbox uses Dialog's large size variant, not the compact default", () => {
   render(<ImageGallery images={[{ src: "/s/ref/images/aaa" }]} />);
   fireEvent.click(screen.getByTestId("image-gallery-thumb"));
 
@@ -127,7 +126,7 @@ test("prev wraps from the first image back to the last", () => {
   expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toBe("/s/ref/images/b");
 });
 
-// --- keyboard navigation (kata b4xf: left/right arrows step between
+// --- keyboard navigation (left/right arrows step between
 // adjacent images, same as the Previous/Next buttons; only wired up while
 // there's more than one image to step between) -----------------------------
 
@@ -257,8 +256,8 @@ test("reopening after closing starts at the newly-clicked thumbnail, not the pre
   expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toBe("/s/ref/images/a");
 });
 
-// --- captions (kata byq2: name/path/source now survive the reducer, so
-// there's finally something to caption an image WITH) ----------------------
+// --- captions (name/path/source ride the image descriptor, so there's
+// something to caption an image with) ---------------------------------------
 
 test("a thumbnail shows a caption when its image carries a name", () => {
   render(<ImageGallery images={[{ src: "/s/ref/images/aaa", name: "screenshot.png" }]} />);

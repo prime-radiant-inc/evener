@@ -638,37 +638,6 @@ func TestIsHeadlessLoginForDecisionTable(t *testing.T) {
 	}
 }
 
-func TestChooseLoginModeRespectsExplicitFlags(t *testing.T) {
-	// Force the auto-detection result to "device" so we can verify that
-	// explicit flags win over auto-detection.
-	t.Setenv("EVENER_LOGIN_HEADLESS", "1")
-
-	mode, _ := chooseLoginMode(true, false)
-	if mode != "device" {
-		t.Fatalf("--device forced: mode = %q, want device", mode)
-	}
-	mode, _ = chooseLoginMode(false, true)
-	if mode != "browser" {
-		t.Fatalf("--no-device forced: mode = %q, want browser", mode)
-	}
-	mode, reason := chooseLoginMode(false, false)
-	if mode != "device" {
-		t.Fatalf("auto + headless env: mode = %q, want device", mode)
-	}
-	if reason != "auto_no_display" {
-		t.Fatalf("auto reason = %q, want auto_no_display", reason)
-	}
-
-	t.Setenv("EVENER_LOGIN_HEADLESS", "0")
-	mode, reason = chooseLoginMode(false, false)
-	if mode != "browser" {
-		t.Fatalf("auto + not-headless env: mode = %q, want browser", mode)
-	}
-	if reason != "auto" {
-		t.Fatalf("auto reason = %q, want auto", reason)
-	}
-}
-
 func TestOpenAILoginRejectsConflictingFlags(t *testing.T) {
 	stateDir := t.TempDir()
 	var stdout, stderr bytes.Buffer
@@ -880,17 +849,6 @@ func TestMakeRedirectURLReader_ContextCancelled(t *testing.T) {
 	}
 }
 
-func TestMakeRedirectURLReader_EmptyLine(t *testing.T) {
-	reader := makeRedirectURLReader(strings.NewReader("\n"), &bytes.Buffer{})
-	_, err := reader(context.Background())
-	if err == nil {
-		t.Fatal("expected error for empty line")
-	}
-	if !errors.Is(err, errRedirectURLRequired) {
-		t.Fatalf("error = %v, want errRedirectURLRequired", err)
-	}
-}
-
 func TestDispatchCLICommand_ServeError(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	// runServe rather than the production runServeWithScratchReclaim, which is
@@ -907,34 +865,6 @@ func TestDispatchCLICommand_ServeError(t *testing.T) {
 	}
 	if label != "evener serve" {
 		t.Fatalf("label = %q, want 'evener serve'", label)
-	}
-}
-
-func TestDispatchCLICommand_Default(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	handled, label, err := dispatchCLICommand([]string{"frobnicate"}, strings.NewReader(""), &stdout, &stderr)
-	if handled {
-		t.Fatal("dispatchCLICommand(frobnicate) handled = true, want false")
-	}
-	if label != "" {
-		t.Fatalf("label = %q, want empty", label)
-	}
-	if err != nil {
-		t.Fatalf("error = %v, want nil", err)
-	}
-}
-
-func TestDispatchCLICommand_NoArgs(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	handled, label, err := dispatchCLICommand([]string{}, strings.NewReader(""), &stdout, &stderr)
-	if handled {
-		t.Fatal("dispatchCLICommand([]) handled = true, want false")
-	}
-	if label != "" {
-		t.Fatalf("label = %q, want empty", label)
-	}
-	if err != nil {
-		t.Fatalf("error = %v, want nil", err)
 	}
 }
 

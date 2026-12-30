@@ -27,6 +27,25 @@ func hostAttachRegistry(t *testing.T, cfg hubcore.WebConfig) *hostreg.Registry {
 	return hosts
 }
 
+// hostAttachFailureFixture builds the hub configuration, source registry and
+// host registry for one attach failure on host alpha: the client returns
+// attachErr.
+func hostAttachFailureFixture(t *testing.T, attachErr error) (hubcore.WebConfig, *appsource.Registry, *hostreg.Registry) {
+	t.Helper()
+	cfg := hubcore.WebConfig{
+		RemoteHosts: []hostreg.Host{{Name: "alpha", SSH: "alpha"}},
+		RemoteHostClient: func(context.Context, string) (*appwire.Client, error) {
+			return nil, attachErr
+		},
+	}
+	// A real remote hub source: the terminal classes under test are the
+	// ones its own classifier deliberately leaves raw.
+	sources := appsource.NewRegistry()
+	sources.Add(appsource.NewRemoteHubSource("alpha", nil, cfg.RemoteHostClient))
+	hosts := hostAttachRegistry(t, cfg)
+	return cfg, sources, hosts
+}
+
 // An explicit attach dials exactly once through the Ensure-backed seam and
 // returns the host's post-attach facts, so the row can flip online without a
 // second probe.
@@ -138,53 +157,6 @@ func TestHostAttachWithoutDialSeamIsUnavailable(t *testing.T) {
 	}
 }
 
-// An attach failure is classified through the host's own source exactly as its
-// call path classifies a connect failure: sshconn's transient attach failure
-// and the deadline chain reach the caller as the typed SessionUnavailable the
-// auto-resume/refusal gates match, naming the host.
-func TestHostAttachClassifiesAttachFailureAsSessionUnavailable(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		attachErr error
-	}{
-		{
-			name:      "ssh start chain",
-			attachErr: fmt.Errorf("%w: host %q link dropped before the channel was usable", sshconn.ErrSSHStart, "alpha"),
-		},
-		{
-			name:      "deadline exceeded chain",
-			attachErr: fmt.Errorf("attach alpha: %w", context.DeadlineExceeded),
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := hubcore.WebConfig{
-				RemoteHosts: []hostreg.Host{{Name: "alpha", SSH: "alpha"}},
-				RemoteHostClient: func(context.Context, string) (*appwire.Client, error) {
-					return nil, tc.attachErr
-				},
-			}
-			// A real remote hub source: the classification under test is the
-			// mapping its own call path uses.
-			sources := appsource.NewRegistry()
-			sources.Add(appsource.NewRemoteHubSource("alpha", nil, cfg.RemoteHostClient))
-			hosts := hostAttachRegistry(t, cfg)
-
-			_, err := hubHostAttach(context.Background(), cfg, sources, hosts, appwire.HostAttachParams{Host: "alpha"})
-			var wire appwire.WireError
-			if !errors.As(err, &wire) {
-				t.Fatalf("attach failure %T=%v, want a typed WireError", err, err)
-			}
-			data, _ := wire.Data.(appwire.ErrorData)
-			if wire.Code != appwire.CodeUnavailable || data.EvenerErrorInfo != appwire.ErrorSessionUnavailable {
-				t.Fatalf("attach failure wire=%+v, want session unavailable", wire)
-			}
-			if !strings.Contains(wire.Message, "alpha") {
-				t.Fatalf("attach failure message %q does not name host alpha", wire.Message)
-			}
-		})
-	}
-}
-
 // A caller cancellation is the caller's own context ending, not host
 // unavailability: it stays raw so the auto-resume gate is not fired for a
 // request the caller abandoned. The dial is still attempted (the handler has no
@@ -208,75 +180,6 @@ func TestHostAttachKeepsCallerCancellationRaw(t *testing.T) {
 	}
 	if wire, ok := errors.AsType[appwire.WireError](err); ok {
 		t.Fatalf("canceled attach classified as host unavailability: %+v", wire)
-	}
-}
-
-// A timed-out deployment still names the manager's deploy refusal: the error
-// carries the ErrDeploy sentinel wrapped with the deadline chain, so the
-// manager's terminal class must win over the source's generic deadline mapping
-// (SessionUnavailable) and reach the browser as the typed hubLaunch failure.
-// A genuine transport timeout — the deadline chain with no Deploy sentinel —
-// keeps the source's SessionUnavailable mapping. Before the fix the source's
-// MapAttachError ran first and returned SessionUnavailable for both, so
-// hostAttachWireError never saw the Deploy sentinel.
-func TestHostAttachTimedOutDeployIsHubLaunchError(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		attachErr error
-		info      appwire.ErrorInfo
-	}{
-		{
-			name:      "deploy wrapped with deadline chain",
-			attachErr: fmt.Errorf("%w: host %q build: %w", sshconn.ErrDeploy, "alpha", context.DeadlineExceeded),
-			info:      appwire.ErrorHubLaunch,
-		},
-		{
-			// The cross-target default refusal is terminal and deploy-family:
-			// it must reach the browser as hubLaunch, not as a generic internal
-			// error, even though it is not wrapped in ErrDeploy.
-			name:      "cross-target own-executable refusal",
-			attachErr: fmt.Errorf("%w: host %q: this controller's own executable targets linux/amd64 but the host runs darwin/arm64, and the installer fallback has no published artifact to pin for this controller's build; set Options.BuildSource", sshconn.ErrOwnExecutableCannotServe, "alpha"),
-			info:      appwire.ErrorHubLaunch,
-		},
-		{
-			// The deploy-disabled refusal is terminal and deploy-family too,
-			// and its remedy (DeployHelp) is only useful if it is typed.
-			name:      "deploy-disabled refusal",
-			attachErr: fmt.Errorf("%w: host %q: this controller was started with deploying disabled, so it will not install a build on any host; run this hub without -no-deploy", sshconn.ErrDeployDisabled, "alpha"),
-			info:      appwire.ErrorHubLaunch,
-		},
-		{
-			name:      "genuine transport timeout",
-			attachErr: fmt.Errorf("attach alpha: %w", context.DeadlineExceeded),
-			info:      appwire.ErrorSessionUnavailable,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := hubcore.WebConfig{
-				RemoteHosts: []hostreg.Host{{Name: "alpha", SSH: "alpha"}},
-				RemoteHostClient: func(context.Context, string) (*appwire.Client, error) {
-					return nil, tc.attachErr
-				},
-			}
-			// A real remote hub source: the precedence under test is between its
-			// own deadline mapping and the manager's terminal classes.
-			sources := appsource.NewRegistry()
-			sources.Add(appsource.NewRemoteHubSource("alpha", nil, cfg.RemoteHostClient))
-			hosts := hostAttachRegistry(t, cfg)
-
-			_, err := hubHostAttach(context.Background(), cfg, sources, hosts, appwire.HostAttachParams{Host: "alpha"})
-			var wire appwire.WireError
-			if !errors.As(err, &wire) {
-				t.Fatalf("attach failure %T=%v, want a typed WireError", err, err)
-			}
-			data, _ := wire.Data.(appwire.ErrorData)
-			if wire.Code != appwire.CodeUnavailable || data.EvenerErrorInfo != tc.info {
-				t.Fatalf("attach failure wire=%+v, want code=%d info=%q", wire, appwire.CodeUnavailable, tc.info)
-			}
-			if !strings.Contains(wire.Message, "alpha") {
-				t.Fatalf("attach failure message %q does not name host alpha", wire.Message)
-			}
-		})
 	}
 }
 
@@ -352,17 +255,70 @@ func TestHostAttachPopulatesHostIdentityAndHandshake(t *testing.T) {
 	}
 }
 
+// An attach failure is classified through the host's own source exactly as its
+// call path classifies a connect failure: sshconn's transient attach failure
+// and the deadline chain reach the caller as the typed SessionUnavailable the
+// auto-resume/refusal gates match, naming the host.
+//
+// A timed-out deployment still names the manager's deploy refusal: the error
+// carries the ErrDeploy sentinel wrapped with the deadline chain, so the
+// manager's terminal class must win over the source's generic deadline mapping
+// (SessionUnavailable) and reach the browser as the typed hubLaunch failure.
+// A genuine transport timeout — the deadline chain with no Deploy sentinel —
+// keeps the source's SessionUnavailable mapping. Before the fix the source's
+// MapAttachError ran first and returned SessionUnavailable for both, so
+// hostAttachWireError never saw the Deploy sentinel.
+//
 // The manager's terminal attach failures reach the browser as typed wire
 // errors, not generic internal errors: a protocol/contract refusal is
 // actionUnavailable, and a deploy failure (including the dirty-controller
 // refusal) is hubLaunch (component 06 §"Connect action failure").
 func TestHostAttachTerminalFailuresAreTypedWireErrors(t *testing.T) {
-	for _, tc := range []struct {
+	rows := []struct {
 		name      string
 		attachErr error
 		code      int
 		info      appwire.ErrorInfo
 	}{
+		// A real remote hub source: the classification under test is the
+		// mapping its own call path uses.
+		{
+			name:      "ssh start chain",
+			attachErr: fmt.Errorf("%w: host %q link dropped before the channel was usable", sshconn.ErrSSHStart, "alpha"),
+			code:      appwire.CodeUnavailable,
+			info:      appwire.ErrorSessionUnavailable,
+		},
+		// A real remote hub source: the precedence under test is between its
+		// own deadline mapping and the manager's terminal classes.
+		{
+			name:      "deploy wrapped with deadline chain",
+			attachErr: fmt.Errorf("%w: host %q build: %w", sshconn.ErrDeploy, "alpha", context.DeadlineExceeded),
+			code:      appwire.CodeUnavailable,
+			info:      appwire.ErrorHubLaunch,
+		},
+		{
+			// The cross-target default refusal is terminal and deploy-family:
+			// it must reach the browser as hubLaunch, not as a generic internal
+			// error, even though it is not wrapped in ErrDeploy.
+			name:      "cross-target own-executable refusal",
+			attachErr: fmt.Errorf("%w: host %q: this controller's own executable targets linux/amd64 but the host runs darwin/arm64, and the installer fallback has no published artifact to pin for this controller's build; set Options.BuildSource", sshconn.ErrOwnExecutableCannotServe, "alpha"),
+			code:      appwire.CodeUnavailable,
+			info:      appwire.ErrorHubLaunch,
+		},
+		{
+			// The deploy-disabled refusal is terminal and deploy-family too,
+			// and its remedy (DeployHelp) is only useful if it is typed.
+			name:      "deploy-disabled refusal",
+			attachErr: fmt.Errorf("%w: host %q: this controller was started with deploying disabled, so it will not install a build on any host; run this hub without -no-deploy", sshconn.ErrDeployDisabled, "alpha"),
+			code:      appwire.CodeUnavailable,
+			info:      appwire.ErrorHubLaunch,
+		},
+		{
+			name:      "genuine transport timeout",
+			attachErr: fmt.Errorf("attach alpha: %w", context.DeadlineExceeded),
+			code:      appwire.CodeUnavailable,
+			info:      appwire.ErrorSessionUnavailable,
+		},
 		{
 			name:      "protocol incompatible",
 			attachErr: fmt.Errorf("%w: host %q protocol %q", sshconn.ErrProtocolIncompatible, "alpha", "x"),
@@ -431,20 +387,10 @@ func TestHostAttachTerminalFailuresAreTypedWireErrors(t *testing.T) {
 			code:      appwire.CodeUnavailable,
 			info:      appwire.ErrorHubLaunch,
 		},
-	} {
+	}
+	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := hubcore.WebConfig{
-				RemoteHosts: []hostreg.Host{{Name: "alpha", SSH: "alpha"}},
-				RemoteHostClient: func(context.Context, string) (*appwire.Client, error) {
-					return nil, tc.attachErr
-				},
-			}
-			// A real remote hub source: the terminal classes under test are the
-			// ones its own classifier deliberately leaves raw.
-			sources := appsource.NewRegistry()
-			sources.Add(appsource.NewRemoteHubSource("alpha", nil, cfg.RemoteHostClient))
-			hosts := hostAttachRegistry(t, cfg)
-
+			cfg, sources, hosts := hostAttachFailureFixture(t, tc.attachErr)
 			_, err := hubHostAttach(context.Background(), cfg, sources, hosts, appwire.HostAttachParams{Host: "alpha"})
 			var wire appwire.WireError
 			if !errors.As(err, &wire) {

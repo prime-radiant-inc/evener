@@ -21,7 +21,7 @@ test("fileBesideReference binds an in-cwd path to the working directory", () => 
 });
 
 test("fileBesideReference is undefined when the path or cwd is missing, or no served root contains it", () => {
-  const served = { artifactsDir: "/state/p/sessions/s1/artifacts", scratchDir: "/tmp/evener-scratch-s1/s1" };
+  const served = { artifactsDir: "/state/p/sessions/s1/artifacts", scratchDir: "/tmp/evener-1000/scratch/s1/s1" };
   expect(fileBesideReference(undefined, "/home/proj")).toBeUndefined();
   expect(fileBesideReference("/home/proj/a.ts", undefined)).toBeUndefined();
   expect(fileBesideReference("/home/proj/a.ts", "")).toBeUndefined();
@@ -31,7 +31,7 @@ test("fileBesideReference is undefined when the path or cwd is missing, or no se
 
 test("fileBesideReference binds a retained artifacts or scratch path and keeps its root and target", () => {
   const artifactsDir = "/state/p/sessions/s1/artifacts";
-  const scratchDir = "/tmp/evener-scratch-s1/s1";
+  const scratchDir = "/tmp/evener-1000/scratch/s1/s1";
   const served = { artifactsDir, scratchDir };
 
   expect(fileBesideReference(`${artifactsDir}/reports/audit.md`, "/home/proj", served)).toEqual({
@@ -115,7 +115,7 @@ test("renders nothing without an owning source pane", () => {
 });
 
 test("a scratch-bound reference opens under its scratch root, keeping the recorded target", () => {
-  const scratchDir = "/tmp/evener-scratch-sess/sess";
+  const scratchDir = "/tmp/evener-1000/scratch/sess/sess";
   const sourcePaneId = workspaceStore.getState().openPane("transcript", { ref: "ref_a" });
   // The working directory has a same-named file; the absolute scratch path
   // must still bind under scratch, never reinterpreted as workspace-relative.

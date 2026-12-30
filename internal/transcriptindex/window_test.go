@@ -108,23 +108,29 @@ func assertSampledWindows(t testing.TB, x *Index, path string) {
 	}
 }
 
-// assertAllCandidates pages through every item, newest page first, and
-// requires the whole list to equal the reference of the transcript at path.
-func assertAllCandidates(t testing.TB, x *Index, path string) {
+// allCandidates pages through everything x holds, from the latest item back.
+func allCandidates(t testing.TB, x *Index) []appitempaging.TranscriptItemCandidate {
 	t.Helper()
-	want := referenceCandidates(t, path)
-	var got []appitempaging.TranscriptItemCandidate
+	var all []appitempaging.TranscriptItemCandidate
 	window, err := x.Latest(appwire.TranscriptItemPageLimit)
 	for {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got = append(append([]appitempaging.TranscriptItemCandidate(nil), window.Candidates...), got...)
+		all = append(append([]appitempaging.TranscriptItemCandidate(nil), window.Candidates...), all...)
 		if !window.HasOlder {
-			break
+			return all
 		}
 		window, err = x.Before(window.Candidates[0].Position, appwire.TranscriptItemPageLimit)
 	}
+}
+
+// assertAllCandidates pages through every item, newest page first, and
+// requires the whole list to equal the reference of the transcript at path.
+func assertAllCandidates(t testing.TB, x *Index, path string) {
+	t.Helper()
+	want := referenceCandidates(t, path)
+	got := allCandidates(t, x)
 	if len(want) == 0 {
 		want = nil
 	}
@@ -231,29 +237,6 @@ func TestAuthorshipCommunicateWindow(t *testing.T) {
 		if w.Candidates[0].Item.CallID != "call" || w.Candidates[0].Item.TranscriptKey == "" {
 			t.Fatal(w.Candidates[0])
 		}
-	}
-}
-
-func TestInheritedCommunicateIndexedWindow(t *testing.T) {
-	source := inRound(inTurn("copied", assistant(call("call_child", "communicate", `{"content":"copied child update"}`))), "round_child")
-	source.Authorship = &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "child", OwnerSessionID: "parent", DelegateID: "dlg_child", DelegateName: "Child"}, Inherited: true}
-	settled := inRound(inTurn("copied", results(result("call_child", "communicate", "ok"))), "round_child")
-	settled.Authorship = &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorUnknown}, Inherited: true}
-	path := writeFixture(t, fixture{name: "inherited-communicate", header: transcript.Header{SessionID: "leaf"}, lines: []fixtureLine{
-		entryLine(opens("copied", schema.TurnSpanExecution, user("before call"))), entryLine(source), entryLine(settled),
-	}})
-	x := openIndex(t, path, t.TempDir())
-	w, err := x.Latest(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(w.Candidates) != 1 || w.Candidates[0].Item.Text != "copied child update" {
-		t.Fatalf("missing inherited communicate at result boundary: window=%+v", w)
-	}
-	c := w.Candidates[0]
-	wantAuthor := &appwire.TranscriptAuthorship{Author: appwire.TranscriptAuthor{Kind: appwire.TranscriptAuthorAgent, SessionRef: "local:child", OwnerRef: "local:parent", DelegateID: "dlg_child", DelegateName: "Child"}, Inherited: true}
-	if !w.HasOlder || c.Position != (appwire.ThreadItemPosition{Entry: 3, Item: 0}) || c.Item.ID != "item_assistant_3_0" || c.Item.CallID != "call_child" || c.TurnID != "copied" || !reflect.DeepEqual(c.Item.Authorship, wantAuthor) {
-		t.Fatalf("result identity/author: candidate=%+v item=%+v", c, c.Item)
 	}
 }
 

@@ -19,13 +19,19 @@ and what remains unverified. Do not edit files.
 | --- | --- | --- | --- |
 | `name` | Yes | | The name used to invoke it |
 | `description` | Yes | | Tells the model when to use the skill |
-| `disable-model-invocation` | No | `false` | `true` hides it from the model; only the user can run it |
-| `user-invocable` | No | `true` | `false` hides it from the user's `/` menu |
+| `disable-model-invocation` | No | `false` | `true` hides it from the model catalog and blocks fresh model invocation |
+| `user-invocable` | No | `true` | `false` blocks user invocation and hides it from the `/` menu |
 | `allowed-tools` | No | | A string or list. Kept but not enforced: it neither grants nor restricts tools |
 
 The two switches must be real YAML booleans. A quoted `"true"` or `yes` makes the skill unavailable, and Evener reports which field is wrong. Other behavioral fields such as `context: fork` are reported and ignored.
 
-Evener reads past three problems without rewriting the file: a missing opening `---` (when `name` and `description` are both present and the closing `---` exists), an unquoted one-line description containing a colon and a space, and a leading byte order mark or CRLF line endings.
+Use a quoted description when the value includes a colon and a
+space. Evener can recover a single plain line after a YAML
+failure if quoting that value repairs the whole mapping.
+It leaves the source alone. It can also recover a missing
+opening `---` when a leading mapping has a name, a description,
+and a closing delimiter. A byte order mark and Windows line
+endings are fine. Recovery leaves the invocation controls intact.
 
 The body is delivered as written. Evener does no argument substitution, shell execution, or file inclusion in a skill.
 
@@ -38,48 +44,83 @@ Later locations win over earlier ones when two skills share a name:
 3. `$XDG_CONFIG_HOME/evener/skills/` (default `~/.config/evener/skills/`).
 4. Each directory from the repository root down to the working directory: `.agents/skills/`, then `skills/`. Outside a repository, only the working directory.
 5. Directories in the `skills_dirs` setting or `--skills-dir`, in order.
-6. Plugin skills, named `plugin:skill`. A bare name works only when a single plugin has it.
+6. Plugin skills, named `plugin:skill`. A bare suffix can resolve when there is no exact winner and one plugin matches. Use the full name for a selection.
 
-`.claude/skills/` is not scanned. Only immediate subdirectories of each location are read. Symlinked directories and `SKILL.md` files work, including links that point outside the location. A broken link is reported without hiding the other skills.
+`.claude/skills/` is not scanned. Only immediate subdirectories of each location are read. Symlinked directories and `SKILL.md` files work, including links that point outside the location. Evener reports a broken link to a skill directory and keeps scanning. If a `SKILL.md` link points to a missing file, Evener skips it silently.
 
-If the winning file for a name is invalid, the name is unavailable; Evener does not fall back to a lower one. A collision is reported the first time the name is used. **Settings → Extensions → Skill directories** shows this order for a host and edits `skills_dirs`. `EVENER_NO_USER_SKILLS=1` drops locations 2 and 3, installed plugins' skills, and user commands.
+If the winning file for a name is invalid, the name is unavailable; Evener does not fall back to a lower one. A collision is reported the first time the name is used. **Settings → Extensions → Skill directories** shows this order for a host and edits `skills_dirs`. In native sessions, `EVENER_NO_USER_SKILLS=1` skips locations 2, 3, and 6, including skills in `--plugin-dir`, and skips user-global commands. It keeps `--skills-dir`. Plugin hooks can still run.
 
 A new or renamed skill appears in a new session. Edits to a body apply the next time the skill loads. Deleting a skill does not remove instructions already in a conversation.
 
 ## Checking a skill
 
-- A run prints `[skill] activated <name>` on stderr, and the conversation shows the activation.
-- A skill with `disable-model-invocation: true` is absent from the model's catalog and `use_skill` refuses it. Check it by reading the file, and ask the user to run `/name`.
-- If it is missing: read the startup warnings, confirm `name` and `description` are filled in, and confirm `SKILL.md` sits directly in a folder under a location above.
+- Check the session's startup warnings and the winning source on
+  its host. Resolve a broken directory link before changing the
+  skill. Recheck the exact declared name and start a new session.
+  A readable link gives no extra access to companion files.
+- For `disable-model-invocation: true`, inspect the file. A fresh
+  model call cannot test it. If user invocation is allowed, ask
+  the user to select the skill. Authorization from a previous
+  user activation applies only to that name and source.
+- Look for a new activation event. In ordinary CLI output it
+  reads `[skill] activated <name>`. In a native session an
+  unchanged repeat can succeed without a new event.
+- After resume, use `read_transcript` with `format: "jsonl"`
+  when available. For direct inspection on the session's host,
+  read `<stateDir>/sessions/<sessionID>.transcript.jsonl`.
+  In `entry` records, match `invocation_id` in
+  `turn.skill_state.outcomes`. If its `error_code` is
+  `policy_denied`, check which tools the session still offers.
+  An older copy of the instructions can remain visible.
 
 ## Invoking
 
-- A leading `/name args` in typed input, or choosing the skill from the web app's `/` menu, always loads it.
-- The model loads it with `use_skill` when the description fits the task.
+- A leading `/name args` in a plain user message can activate an
+  available skill. Commands take precedence. Choose the skill row
+  explicitly to request a skill with the same name.
+- Use `use_skill` when the skill's description fits the task and
+  the session allows model invocation.
 - A `/name` mentioned in the middle of a sentence is ordinary text. The model may act on it, but nothing guarantees it.
 
 ## Companion files and size
 
-Put scripts and reference material next to `SKILL.md` and refer to them by relative path. `use_skill(skill_name="<name>", doc="references/topic.md")` loads one. They are read only when needed, under the usual tool permissions. In `restricted` sandbox mode the Evener plugin store and user skills directory stay readable; other locations such as `skills_dirs` or `~/.agents/skills/` need a readable root that covers them.
+Put scripts and reference material next to `SKILL.md` and refer to them by relative path. `use_skill(skill_name="<name>", doc="references/topic.md")` loads one. They are read only when needed, under the usual tool permissions. In `restricted` mode, check the sandbox's read roots.
+The default plugin store's `cache` and `bundled` directories have
+read-only exceptions subject to the mask checks. The user config
+skills directory normally has the same exception. Setting
+`EVENER_NO_USER_SKILLS=1` removes it for that directory.
+Other locations such as `skills_dirs` or `~/.agents/skills/` need
+a readable root that covers them.
 
 A skill body is delivered whole or not at all. If it does not fit the model's context or a configured `use_skill` output limit, the load fails. Move detail that is only sometimes needed into companion files.
 
 ## Bundled skills
 
-A project, user, or `skills_dirs` skill with the same name overrides a bundled one.
+Check which tools the session actually serves. Some tools can
+require a call through `run_code`. The table describes the
+built-in winners and the model's initial catalog. The slash menu
+also requires `user-invocable: true`.
 
-| Skill | Available when | Listed from the first turn |
+| Skill | Session requirement | When the model can learn about it |
 | --- | --- | --- |
-| `building-html-apps` | `display_html` is available | Yes |
-| `building-js-workbenches` | Always | Yes |
-| `doctoring-evener` | Always | Yes |
-| `operating-evener` | Always | Yes |
-| `gardening-memory` | Memory save tools are available | Yes |
-| `reading-transcripts` | A transcript tool is available | On first use |
-| `running-jobs` | `delegate`, `job_watch`, or `job_list` is available | On first use |
-| `using-code-mode` | `run_code` is available | After a failed cell |
-| `using-worktrees` | The full `manage_worktree` tool is available | On first use |
-| `writing-code-workflows` | `run_code` is available | On first use |
+| `building-html-apps` | `display_html` | Initial catalog |
+| `building-js-workbenches` | No tool requirement | Initial catalog |
+| `doctoring-evener` | No tool requirement | Initial catalog |
+| `operating-evener` | No tool requirement | Initial catalog |
+| `gardening-memory` | Memory enabled and bound, with read, write, edit, and delete tools | Initial catalog |
+| `reading-transcripts` | `read_transcript` or `find_session_transcripts` | Selected truncations or artifact results when `read_transcript` is available |
+| `running-jobs` | `delegate`, `job_watch`, or `job_list` | Starting a delegate or a background job |
+| `using-code-mode` | `run_code` | A failed cell |
+| `using-worktrees` | Full `manage_worktree` | A worktree call |
+| `writing-code-workflows` | `run_code` | A cell with recorded agent calls |
+
+The last five guides can load automatically after a native
+tool round. You can request an available guide earlier with
+`use_skill`. Full ACP's tools-only host skips automatic guides.
+It reports each successful explicit activation, even on repeat.
+A project, user, or extra-directory winner replaces the bundled
+guide and follows ordinary discovery. The tool requirements above
+still apply by name except for the two Code Mode guides.
 
 ## After compaction
 
@@ -87,12 +128,13 @@ Compaction can drop a loaded skill's instructions. `compact_context` takes an op
 
 ## Slash commands
 
-A command is a Markdown file, frontmatter optional:
-
-- `.evener/commands/<name>.md` in any directory from the repository root to the working directory (project commands)
-- `$XDG_CONFIG_HOME/evener/commands/<name>.md`, default `~/.config/evener/commands/<name>.md` (user commands)
-
-The filename is the command name. It cannot contain spaces or colons. Frontmatter may set `description` and `argument-hint`; `model` and `allowed-tools` are read but not enforced.
+Put `<name>.md` directly under `.evener/commands/` in the project
+or `$XDG_CONFIG_HOME/evener/commands/` for the user. The latter
+defaults to `~/.config/evener/commands/`. Use a nonempty name
+without whitespace or a colon. The filename sets the name.
+Optional YAML can supply `description` and `argument-hint`.
+`model` and `allowed-tools` do not change the session's model or
+permissions.
 
 ```markdown
 ---
@@ -103,21 +145,51 @@ Summarize this change: $ARGUMENTS
 State the evidence and anything not verified. Do not edit files.
 ```
 
-`$ARGUMENTS` and `$1` through `$9` are inserted as plain text. Arguments apply only when `/name args` is typed at the start of the prompt. A command chosen from the web app's `/` menu runs with empty arguments, and the surrounding text is not an argument. `--verbose` on a one-shot run shows the expanded text.
+### Run a command
 
-| Source | Arguments | `` !`cmd` `` | `@file` |
-| --- | --- | --- | --- |
-| Skill, including plugin skills | No | Never runs | Never read |
-| Project or user command | Yes | Stays as text | Stays as text |
-| Plugin command | Yes | Runs (10 second timeout, bounded output) | Inlines a file inside the working directory |
+1. Check the source before invoking it. In a Git checkout the nearest
+   valid project definition between the root and working directory
+   wins. Outside Git, check the working directory. Next comes the user
+   file. `EVENER_NO_USER_SKILLS=1` skips user commands but leaves
+   project commands in place.
+2. To pass arguments, send a new plain user message beginning with
+   `/name args`. Omit structured skill and command selections. In the
+   web composer, dismiss completion with Escape. A selected command
+   gets empty arguments even if prose follows its chip.
+3. Verify the exact `plugin:name` key before typing `/plugin:name`.
+   If a typed name has no exact match, even a name with a colon can
+   match a plugin command by suffix. Multiple matches produce an
+   ambiguity error. A command chip requires an exact match.
+   A typed command also takes
+   priority over a skill. An unknown slash name can reach the model
+   as ordinary text. A reply alone proves nothing about expansion.
+4. Check the expanded input. In a one-shot run, `--verbose` writes
+   event JSON to stderr. Inspect the `USER_INPUT` event locally.
+   Protect the log like the prompt.
 
-Argument text never becomes a shell command or a file include. Evener warns when a project or user command contains `` !` ``. A command that needs shell output has to ship in a plugin, which makes the trust decision explicit; see `use_skill(skill_name="operating-evener", doc="references/plugins.md")`.
+Start delegate assignments with prose. A leading slash in a new or
+restarted delegate's brief can invoke a command in the child session.
 
-**Precedence:** project over user over plugin, and among project commands the one closest to the working directory. A shadowed plugin command stays available as `/plugin:name`. If two plugins share a bare name, Evener lists both and runs neither.
+`$ARGUMENTS` inserts the trimmed argument string, including quotes.
+`$1` through `$9` use words split with simple shell quoting. Missing
+positions become empty. For `/review "parser test" docs`, `$1` is
+`parser test`. Position substitution happens after `$ARGUMENTS`, so
+an argument containing `$1` can change when inserted there.
 
-The web app handles its own commands, including `/status`, `/model`, `/help`, `/steer`, and `/queue`, so give new commands different names.
+| Template source | `` !`cmd` `` | `@file` |
+| --- | --- | --- |
+| Project or user | Stays as text | Stays as text |
+| Plugin | Runs in the session environment | Can include a file beneath the working directory |
 
-Command and skill bodies are sent to the model verbatim, so keep secrets out of them.
+Evener warns about complete shell spans in a project or user command.
+Argument substitution cannot introduce an executable directive.
+The model can still act on the resulting text. Check plugin commands
+with `use_skill(skill_name="operating-evener", doc="references/plugins.md")`
+before relying on their output. Keep secrets out of all inputs.
+
+Use distinct names for built-ins, commands, and skills. The session
+composer handles built-ins such as `/status` and `/model`. The launcher
+reserves `/goal`, `/model`, and `/reasoning-effort`.
 
 ## Clients
 

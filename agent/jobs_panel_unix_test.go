@@ -41,7 +41,6 @@ func TestLoadSessionJobGetRejectsFIFOJournal(t *testing.T) {
 	select {
 	case err := <-done:
 		_ = err // not-found or an error both reject the FIFO safely.
-	// TRIPWIRE: this short bound is the assertion that os.Open did not block on the FIFO.
 	case <-time.After(100 * time.Millisecond):
 		// Pair with a writer to release the baseline's blocked os.Open, then
 		// fail explicitly instead of leaving a goroutine behind.
@@ -55,7 +54,6 @@ func TestLoadSessionJobGetRejectsFIFOJournal(t *testing.T) {
 		}()
 		select {
 		case <-done:
-		// TRIPWIRE: this bound prevents a broken FIFO-release guard from hanging the suite.
 		case <-time.After(time.Second):
 			t.Fatal("LoadSessionJobGet remained blocked after opening FIFO writer")
 		}

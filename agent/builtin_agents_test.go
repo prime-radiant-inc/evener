@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/toolname"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -157,8 +158,8 @@ func TestSession_DefaultFallbackUsesDefaultAgentPrompt(t *testing.T) {
 	if !foundDefaultRoleSource {
 		t.Fatalf("default session prompt should resolve the default agent role, sources=%v", sess.promptSourceLog)
 	}
-	if strings.Contains(sess.cachedSystemPrompt, "You are a coordinator. You delegate, verify, and iterate. You do not implement.") {
-		t.Fatalf("default session prompt should not use coordinator persona, got:\n%s", sess.cachedSystemPrompt)
+	if role := strings.TrimSpace(coordinatorWorkflowAgentForTest(t, "coordinator").SystemPrompt); strings.Contains(sess.cachedSystemPrompt, role) {
+		t.Fatal("default session prompt carries the coordinator role")
 	}
 }
 
@@ -409,9 +410,6 @@ func TestSpawnAgent_NonBlockingSubagentSurvivesParentContextCancellation(t *test
 
 	select {
 	case <-started:
-	// TRIPWIRE: the subagent's adapter call is scripted in-process with no
-	// real I/O, so it normally reaches Complete and closes started in well
-	// under a second; 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("subagent did not start")
 	}
@@ -552,7 +550,9 @@ func TestRestoredDelegate_SystemPromptFileDoesNotOverrideSubagentPrompt(t *testi
 	c := llm.NewClient()
 	c.Register(&fakeAdapter{name: "openai"})
 	meta := schema.SessionMeta{
-		ID:         "restored-delegate",
+		// Unpersisted sessions of one process share a state root, and each
+		// removes its own work dir when it closes.
+		ID:         identifier.MustNewSessionID(),
 		ProfileID:  "openai",
 		Model:      "gpt-5.2",
 		IsSubagent: true,

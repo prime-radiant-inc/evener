@@ -23,6 +23,23 @@ Use this boundary when adding or fixing tests:
   `EVENER_LIVE_TESTS=1` style environment variable in addition to the provider
   credential. A provider key by itself must never make the default suite issue
   live requests.
+- Default tests reach only this machine, whatever provider settings the
+  environment holds. `internal/loopbackguard` holds these packages to it:
+  `./agent`, `./agent/internal/turn`, `./agent/internal/conversation`,
+  `./cmd/evener`, `./cmd/evener/internal/launchcheck`, and
+  `./cmd/evener-hub` with its `internal/hubcore` and `internal/fspaths`. Their
+  run exits non-zero, although every test passed, when a request made through
+  `http.DefaultTransport` or a clone of it goes anywhere but loopback. The guard
+  does not see what a started process asks for; the end-to-end hub stack sends
+  that to a proxy that refuses it, and fails the test. In any other package
+  nothing checks, so give a test there a local server or a scripted provider.
+- The guarded packages outside `./agent/...` also clear Evener's configuration and the
+  provider variables (`loopbackguard.HostConfigEnvVars`), and so does
+  `TestInstallTarget` for the binary it installs. A test under `./agent` that
+  depends on such a variable sets it. The hub packages and `TestInstallTarget`
+  run what they start with `EVENER_OFFLINE=1`.
+- The live opt-ins above keep the provider settings, and lift the guard and the
+  end-to-end proxy.
 - Do not use sleeps, polling races, or large string snapshots to prove behavior
   when a structured event, state field, file result, or fake transport script can
   prove the same contract.
@@ -117,6 +134,15 @@ Assert what the copy is for instead:
 When the text really is the contract (an enum token, a wire field, a CLI flag,
 a file format), assert it through its structured form, as above. When it is
 copy a person reads, review it in the diff and test the behavior around it.
+The `test-hygiene-ratchets` check of `make lint-repo-audit` holds the test
+files to the number of assertions that match a string literal against an
+`Error()` result or a command's captured output (the bytes its `Output` or
+`CombinedOutput` call returned) they carry today, whether through
+`strings.Contains`, `HasPrefix`, `HasSuffix` or `EqualFold` with a string
+literal, or a name the file binds to one, as the match argument, or through
+a comparison with a string literal, so a new assertion over prose fails the
+lint; a match that cannot move yet raises the pinned count in
+`internal/devtool/repoaudit/testhygiene.go` with its reason in the commit.
 
 ### Permission-Injection Tests Probe POSIX Enforcement
 
@@ -127,7 +153,7 @@ through a mode-`0000` path, so the test would take a branch the host never took
 and fail as a false regression. Call
 `testperm.RequireUnwritableDirEnforced(t)` for a write-denial injection and
 `testperm.RequireUnreadablePathEnforced(t)` for a read or traverse-denial
-injection (`cmd/evener-hub/internal/testperm`) before setting the mode. Each
+injection (`internal/testperm`) before setting the mode. Each
 helper performs the same access against a scratch file or directory and skips
 the test with the euid when the host allowed it, so the test runs in full on an
 ordinary unprivileged Linux or macOS host and skips cleanly where mode bits are
@@ -205,7 +231,13 @@ composer projection refresh) was an awaitable completion nobody was awaiting.
 Pick the first of these that fits:
 
 1. **Await the completion.** Block on the channel, callback, process exit or
-   milestone pipe that says the work is done.
+   milestone pipe that says the work is done. For a channel, wait with
+   `testwait.Receive(t, "what you are waiting for", ch)`: it returns the next
+   value and, when none arrives, fails the test naming the wait, within the
+   same shared budget `Until` uses. Call it from the test goroutine, never
+   from the goroutine that produces the value: the failure ends only the
+   goroutine that reports it, so a producer goroutine that fails the test
+   leaves the test goroutine still waiting.
 2. **Run the test under `testing/synctest`** when everything it waits on lives
    in the test process: goroutines, timers, tickers, in-memory pipes. Inside
    the bubble the clock is fake, so a `time.Sleep` or a timeout costs nothing
@@ -228,7 +260,12 @@ Pick the first of these that fits:
 
 Never use a fixed `time.Sleep` to wait for work to happen. Wait on the
 condition the work changes with `testwait.Until`, or run the test under
-`testing/synctest` so a sleep advances a fake clock.
+`testing/synctest` so a sleep advances a fake clock. The
+`test-hygiene-ratchets` check of `make lint-repo-audit` holds the test files
+to the number of wall-clock waits they carry today (`time.Sleep`, or a bare
+`<-time.After`, outside a `synctest.Test` body): a new one
+fails the lint, and a wait that cannot move raises the pinned count in
+`internal/devtool/repoaudit/testhygiene.go` with its reason in the commit.
 
 ## Agent Tests Run in Parallel by Default
 
@@ -247,6 +284,10 @@ on tests that race. The `-race` lane catches a parallel test that races on
 memory; a parallel test that changes shared behavior (an override stack, a global
 hook) shows up as a flake instead, so a change that makes tests parallel is
 checked for exactly that before it merges.
+
+A test changes a package variable through `testswap.Swap(t, &v, value)` in
+`internal/testswap`, which restores the old value when the test ends and fails
+at once inside a parallel test.
 
 ## Destructive Operations and the Tooling Test Estate
 
@@ -338,23 +379,24 @@ frontend tooling, outside Evener.
 
 ### `ROOT_FULL=1 make test`
 
-The default non-fuzz surface: the whole root suite except the hub's
-runner-bound integration tests, every non-root module, and the frontend.
-`ROOT_FULL=1` removes root's ordinary `-short` mode while retaining the
-non-fuzz `Test`/`Example` name filter and the explicit fuzz-owned exclusions.
-The hub integration tests are the one deliberate exception: the gate skips the
-members of `GATE_HUB_INTEGRATION_RUN`, and `make test-hub-integration` runs
-them outside the timing ratchet.
+Run the deterministic tests with short mode off for the root module.
+The other Go modules keep `-short`. The root keeps the `Test`/`Example`
+filter and the fuzz exclusions. The runner also skips the hub tests in
+`GATE_HUB_INTEGRATION_RUN`. Run those with `make test-hub-integration`
+outside the timing check.
 
-Run it locally pre-merge and post-merge; `make merge-approval-gate` runs it as
-its third phase and `make test-hub-integration` after the timing check. The
-required CI equivalents are `ROOT_FULL=1 WEB=0 make test` plus the
-`hub-integration` job, because the web job owns `make test-web` and the
-deterministic Go jobs must not duplicate it.
+The [merge gate](#post-merge-gate) runs `ROOT_FULL=1 make test` fourth.
+It includes the frontend by default. CI sets `WEB=0` for the Go tests
+and runs `make test-web` and the hub integration tests in separate jobs.
 
-Requirements are the same as `make test`. `ROOT_FULL=1` enables no provider and
-no fuzz search. Any root or module failure is nonzero, and live tests stay
-explicitly skipped unless their own opt-in is set.
+Check `/usr/bin/time -p true` on a minimal host. The module runner
+calls that exact path even when it collects no budget rows. A shell
+keyword or an executable elsewhere on `PATH` cannot satisfy it. On
+Debian, the `time` package supplies the binary.
+
+`ROOT_FULL=1` enables neither a provider nor fuzz search. Any root or
+module failure returns a nonzero status. Live tests require their own
+opt-in.
 
 ### Opt-in MCP and provider smoke tests
 
@@ -387,11 +429,11 @@ See [MCP Server E2E](#mcp-server-e2e) and the declarations in
 ### `EVENER_TMPDIR_PRIVDROP_E2E=1` — a host privilege-drop check
 
 Not a provider suite. It proves that a child which becomes another uid can create
-temp files in the session temp container `TMPDIR` names: a private `0700` scratch
-exported as `TMPDIR` is unwritable for such a child. It needs a real
+temp files in the session temp directory `TMPDIR` names, which a private `0700` directory
+could not serve. It needs a real
 world-usable host temp, the external `mktemp`, and a `sudo` that may drop to
 `nobody`, so it is an explicit opt-in and never runs in default CI. Without the
-opt-in the property is still covered deterministically by the container and leaf
+opt-in the property is still covered deterministically by the temp directory
 mode assertions in `agent/sandbox` and `agent/execenv`.
 
 ~~~sh
@@ -418,15 +460,15 @@ contract:
   managed host can start or restart the regular hub.
 - Every check except attach is its own opt-in because it writes to the host.
   Isolation differs by check:
-  - Deploy, container, push and UI run a private hub from a run-unique directory
+  - Deploy, container and push run a private hub from a run-unique directory
     they create on the host and remove when they finish. Deploy, and the
     container pipeline check against an external host, remove it only after
     proving shutdown: an unproved shutdown fails the check and leaves the
-    directory. Push and UI stop the listener and remove the directory in separate
+    directory. Push stops the listener and removes the directory in separate
     cleanups, so an unproved shutdown does not retain it.
   - Deploy hashes the host's real install (`~/.local/bin/evener`) before and
-    after and fails if it changed. Push and UI hash that install and the real
-    `~/.config/evener/credentials.toml` and fail if either appeared or changed. A
+    after and fails if it changed. Push hashes that install and the real
+    `~/.config/evener/credentials.toml` and fails if either appeared or changed. A
     failed hash probe cannot establish absence.
   - The session check runs no private hub. It starts a session on the host's own
     hub, so it uses the host's real provider configuration, credentials and state
@@ -443,6 +485,7 @@ contract:
 | --- | --- | --- |
 | none (also needs `EVENER_SSH_E2E_REMOTE_DIR`) | `TestHostAddAttachForwardedDiscoveryE2E` | Add, attach, and a spawn-form discovery call go through `evener/host/request` and are answered only by the attached remote hub. |
 | `EVENER_SSH_E2E_DEPLOY=1` | `TestHostDeployNoEvenerE2E` | A host with no `evener` is given one by the controller (`-build-source` and `-deploy-binary`), attaches, and reports the controller's `buildinfo.Version()`; forwarded slash catalogs follow project switches without leaking entries. |
+| `EVENER_SSH_E2E_DEPLOY=1` | `TestE2E_PeerMessagesCrossHosts` | A session on the controller lists and messages one on a localhost SSH host, whose session lists its sender and replies. Never uses `EVENER_SSH_E2E_HOST`. |
 | `EVENER_SSH_E2E_DEPLOY=1` and `EVENER_SSH_E2E_CONTAINER=1` | `TestHostDeployPipelineContainerE2E` | The add, attach, plan, deploy, restart, operations wire path against a Docker container host: operation lifecycle, single-use confirmation token, host-side process replacement, and `launch-check` reporting the controller's build. |
 | the same two | `TestHostCompatibleConnectContainerE2E` | Connecting a remote hub with a different build stamp and the same AppWire protocol deploys nothing and leaves the remote binary and process untouched. Never uses `EVENER_SSH_E2E_HOST`. |
 | `EVENER_SSH_E2E_PUSH=1` | `TestHostPushCredentialsDisposableHostE2E` | The controller's credentials store reaches the host's own store through `evener/auth/apiKey/conditionalSet`. |
@@ -519,22 +562,14 @@ What each check needs beyond the shared contract:
   state root always survives, since `thread/shutdown` stops the daemon without
   deleting the session.
 
-### Live service coverage and host sandbox parity
+### Host sandbox parity
 
 ~~~sh
-EVENER_E2E_LIVE=1 scripts/coverage/e2e-cover.sh --merge-unit
 EVENER_SEATBELT_LIVE=1 go test ./agent/sandbox/ -run TestSeatbeltLive -count=1 -v
 ~~~
 
-These exercise real binaries and services, or the host Seatbelt backend, beyond
-what deterministic unit coverage reaches. Both are manual and platform-specific,
-and neither is required CI. The first needs provider and network services for the
-live scenario scripts; the second needs macOS Seatbelt.
-
-`EVENER_E2E_LIVE` is not a correctness gate, because the coverage script
-intentionally continues past a failing scenario. A missing platform or service is
-a limitation; a live scenario failure has to be read out of the script's output
-rather than treated as coverage success.
+This exercises the host Seatbelt backend, beyond what deterministic unit coverage
+reaches. It is manual, needs macOS Seatbelt, and is not required CI.
 
 ### Launcher health checks, managed-service restart, and SDD/Kata semantics
 
@@ -546,31 +581,43 @@ them.
 
 ## Post-Merge Gate
 
-Run the canonical local gate from the repository root:
+Run `make merge-approval-gate` from the repository root. The recipe in
+`make/testing.mk` starts each step only after the previous one succeeds.
+Use the command's exit status as the verdict. If it fails, start with
+the first failed step.
 
-~~~sh
-make merge-approval-gate
-~~~
+1. `make lint` checks the tree, including [generated files](linting.md#why-lint-generated-runs-make-generate).
+2. `make build` builds Evener.
+3. `make docs-check` builds the public site and tests the publisher.
+   Have Playwright Chromium available for these checks.
+4. `ROOT_FULL=1 EVENER_GATE_TIMING_TSV="$tsv" make test` records timings
+   during the [full root run](#root_full1-make-test).
+5. `scripts/gate/test-timing-budget.sh --check --measured "$tsv"`
+   compares those measurements without rerunning the tests.
+6. `make test-hub-integration` runs the hub tests excluded from step 4.
+7. `make test-api-package` qualifies the API package.
 
-For diagnosis and evidence, that target expands serially to:
+The recipe creates a temporary file for `$tsv` and removes it on exit.
+To keep the rows for inspection, run these commands together.
+Use the file only after step 4 succeeds and publishes the rows.
+An empty file can pass `--measured` without comparing any timings.
 
-~~~sh
-make lint
-make build
-ROOT_FULL=1 make test
-~~~
+```sh
+tsv=$(mktemp) &&
+  ROOT_FULL=1 EVENER_GATE_TIMING_TSV="$tsv" make test &&
+  test -s "$tsv" &&
+  scripts/gate/test-timing-budget.sh --check --measured "$tsv"
+```
 
-Live/e2e tests police their own requirements: the cmd/evener-hub `TestE2E_*`
-family calls `internal/e2ecap`'s `RequireLoopbackBind`/`RequireProcessInspect`,
-which probe the capability at test time and `t.Skip` with the probe's reason when
-the host lacks it. On an unrestricted host nothing skips; on a sandboxed host the
-infeasible tests skip individually instead of failing into a denied bind.
+Remove the temporary file when you finish inspecting it. With a
+baseline and a nonempty `CI`, a failing package or named test verdict
+also stops the gate. Otherwise those overruns only warn. Unnamed tests
+over the flat limit always warn.
 
-`ROOT_FULL=1` removes root's ordinary `-short` mode while retaining the non-fuzz
-`Test`/`Example` name filter. The runner excludes the explicitly fuzz-owned
-sanity functions; their deterministic replay, and all other fuzz coverage, is
-owned and run by `make fuzz`. Ordinary `make test` keeps the root wave in short
-mode unless `ROOT_FULL=1` is set.
+Check skips before claiming coverage. Hub tests that require a loopback
+bind or process inspection can skip if an `internal/e2ecap` probe fails.
+Live provider tests require their own opt-ins. Run fuzz search, race
+tests, and the web app's Playwright smoke suite separately.
 
 The gate scripts pass `-count=1` deliberately (`scripts/gate/run-module-tests.sh`
 behind `make test`, plus the timing, fuzz and coverage scripts): a gate's evidence
@@ -595,14 +642,52 @@ a goroutine dump and no assertion failure, which reads as a hang (#1326)
 while the package was still executing tests. Pass `-timeout` whenever you ask
 for repeats.
 
-CI runs the web check as two lanes on separate runners, web-unit (`make
-test-web`) and web-browser (`make test-web-browser`), and the required `web` job
-passes only when both do. The deterministic Go check runs the same way: `tests /
-root` (`ROOT_FULL=1 WEB=0 make test TEST_SCOPE=root`), `tests / nonroot`
-(`TEST_SCOPE=nonroot`, every other module), and `hub-integration`
-(`make test-hub-integration`) on separate runners, with the required `tests`
-job passing only when every lane does. `WEB=0` keeps frontend tests from being
+CI splits its long lanes over runners, so the gate takes as long as its slowest
+part rather than its slowest lane. Each split lane is one matrix job, and a
+required aggregate job passes only when every part does:
+
+| required job | lanes | parts |
+| --- | --- | --- |
+| `web` | `web-unit` (`make test-web WEB_PART=`) | `checks` (typecheck, lint and the script tests) and `k/5`, vitest's own shards |
+| | `web-browser` (`make test-web-browser`) | |
+| `tests` | `tests-parts` (`ROOT_FULL=1 WEB=0 make test TEST_SCOPE=root TEST_ROOT_PART=`) | `hub-1/2`, `hub-2/2`, `cli`, `repo`, `index`, `internal`, `rest` |
+| | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1` to `agent-3` |
+| | `tests-parts` (`TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages`) | `nonroot-rest` (the agent module's subpackages and every other module) |
+| | `hub-integration` (`make test-hub-integration`) | |
+| `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/8` to `hub-8/8`, `cli`, `repo`, `index-1/2`, `index-2/2`, `internal`, `rest` |
+| `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/6` to `6/6`, `subpackages` |
+| | `race-module-shards` (`RACE_SCOPE=nonagent`) | |
+
+`EVENER_TEST_REAL_BWRAP_REQUIRED=1` fails a test that needs bubblewrap and would
+skip. CI sets it wherever it installs bubblewrap for the agent module's tests:
+
+- `tests / agent-1` to `tests / agent-3` set it for the gate itself, because the
+  main agent package's tests of a sandboxed session run under `-short`. They skip
+  with `sandboxtest.SkipWithoutBwrap`.
+- `tests / nonroot-rest` sets it for a step after the gate, which runs
+  `agent/sandbox`, `agent/execenv`, `agent/internal/hooks` and
+  `agent/internal/mcp` in full. Those tests skip under `-short`; outside
+  `agent/sandbox`, gate one with `sandboxtest.RealBwrap`. The tests in
+  `needsOverlayBwrap` (`agent/sandbox/bwrap_integration_test.go`) may still skip,
+  because the runners' bubblewrap has no overlay support.
+
+`static-build` runs as the build, the vet and the
+`GOOS=windows` vet, `lint-golangci` as three package sets for each of its host
+and darwin passes ([CI module concurrency](linting.md#ci-module-concurrency)),
+`lint-tagged` as one job per build tag and one for the `evenerfuzz` tag's
+Windows vet, and `fuzz` as the agent module and every other one (`make fuzz
+FUZZ_PART=`). `web` and `tests` also need `timing-budget`, which adds up the
+timing rows of every part and checks them (see [The Test Timing
+Ratchet](#the-test-timing-ratchet)). `WEB=0` keeps frontend tests from being
 duplicated.
+
+The parts of a lane run each of its tests once.
+[`ci_lane_parts_test.go`](../../test/repo/ci_lane_parts_test.go) runs
+every cell's own CI step against a stand-in for the test runner and checks that
+the selections add up to the whole; the runners' tests, and the frontend's
+`scripts/vitest-shards.test.mjs` for vitest's own shards, check that a selection
+runs what it names. A lane with one more part needs the matrix cell, the part
+count its step passes, and the cell's entry in `cmd/evener-cilanes/lanes.go`.
 
 Every CI job carries a `timeout-minutes` of about three times its slowest green
 run, never under twenty minutes, so a hang ends in tens of minutes rather than
@@ -621,22 +706,32 @@ processes bounds its wall time. A shard's `-test.run` arrives through
 `shardrun.ConfigureRunFile` and then unsets, so a test that re-execs its own
 binary as a helper keeps its explicit `-test.run`. `AGENT_SHARDS=0`,
 `HUB_SHARDS=0` and `CLI_SHARDS=0` fall back to one `go test`.
-`HUB_SHARDS=elsewhere` and `CLI_SHARDS=elsewhere` leave that package out of the
-run because another job runs it, and `ROOT_REST=0` skips the root `go test`
-itself: the CI race lanes use them to run the hub on one runner and the rest of
-the root module on another (scripts/lib/gate-root-shards.sh, `RACE_ROOT_PART`).
 
-The agent module's race run is split across runners too, through
-`<PREFIX>_SHARD_PART=k/m`: every runner packs the same shards and runs every
-m-th one, starting at shard k-1, so the parts together run each test once. A
-part needs `<PREFIX>_SHARD_NO_SURVEY=1`, because a survey is per-runner cache
-state and two runners packing from different surveys would run some tests
-twice and others never. `make test-race RACE_SCOPE=agent RACE_AGENT_PART=k/m`
-runs one part of the agent package's eight shards, and the last part also
-runs the module's unsharded subpackages, since equal-weight packing gives
-the lowest-numbered shards any remainder tests. CI's `race-modules / agent-1` and `agent-2`
-cells are the two parts; with `RACE_AGENT_PART` left at `all`, a local
-`make test-race` still runs the agent module as one `go test`.
+For a full local run of `./agent` without sharding or `-short`, the mostly
+serial tests together can exceed Go's default ten-minute package timeout.
+Give that invocation an explicit deadline:
+
+```sh
+GOMAXPROCS=4 go test -p 2 ./agent -count=1 -parallel 3 -timeout 30m
+```
+
+A lane's parts are toggles on the same runner. `HUB_SHARDS`, `CLI_SHARDS` and
+`AGENT_SHARDS` set to `elsewhere` leave that package out of the run because
+another job runs it. `ROOT_REST` says which packages the root `go test` runs
+besides them: `1` all of them, `repo` only the repository's own test package,
+`index` only `internal/transcriptindex`, `internal` the other packages under
+`internal/`, `others` the remainder, `0` none
+(scripts/lib/gate-root-shards.sh); `AGENT_REST=0` skips the agent module's
+unsharded subpackages the same way.
+`TEST_ROOT_PART`, `RACE_ROOT_PART` and `RACE_AGENT_PART` set them; left at
+`all`, `make test` and `make test-race` run everything.
+
+`<PREFIX>_SHARD_PART=k/m` splits a sharded package itself: every runner packs the
+same shards and runs every m-th one, starting at shard k-1, so the parts together
+run each test once. A part needs `<PREFIX>_SHARD_NO_SURVEY=1`, because a survey is
+per-runner cache state and two runners packing from different surveys would run
+some tests twice and others never. All parts must agree on
+`<PREFIX>_SHARD_COUNT` too: a different count is a different packing.
 
 A shard runner applies a skip pattern with no `/` level itself, by leaving
 the matching tests out of the shards, and hands the shard binaries no
@@ -656,8 +751,9 @@ a green run deletes its module logs and CI keeps only this output. Each line is
 - `<label>:build`, `list`, `plan`, `shards`: a shard runner's (`agent`, `hub`,
   `cli`) test-binary compile, test listing, survey and packing, and shard
   phase. The `shards` line also lists each shard's own wall time as
-  `<shard>:<seconds>s`. The hub runner adds `hub:live-stack`, its prebuild of
-  `./cmd/evener`.
+  `<shard>:<seconds>s`. The hub runner adds `hub:live-stack` and the agent
+  runner `agent:static-bin`, their prebuilds of `./cmd/evener`: one build for
+  every shard process whose tests run that binary.
 - `agent:runner-build`, `agent:runner`: building the agent shard runner and its
   whole run, so runner overhead outside the phases above shows as the
   difference.
@@ -700,15 +796,32 @@ application still owns. A failed or interrupted run retains the directory and
 prints its path so the evidence remains. Standard reusable caches outside the
 owned roots are audited separately rather than claimed as temporary cleanup.
 
-That per-run directory lives in RAM when the host offers it: the runner mints it
-under `/dev/shm` when that is a writable directory with at least
-`GATE_SCRATCH_MIN_KB` (default 2GiB) free, and under the ambient `TMPDIR`
-otherwise (scripts/lib/gate-scratch-root.sh). On a disk every `t.TempDir`, SQLite
-fixture and atomic write pays real fsync latency. macOS has no `/dev/shm` and
-stays on disk. Two consequences for test authors: a failed run's retained logs
-occupy RAM until you delete them or reboot, and a test must not assume `TMPDIR`
-is under `/tmp`: a fixture that needs a `/tmp` path creates one explicitly
-(`tmpMainCheckout` in agent/sandbox). The agent sandbox's minimal `--dev`
+The runner prefers `/dev/shm` to spare temporary SQLite fixtures and
+atomic writes the cost of disk syncs. It must be writable, run an
+executable probe, and have at least `GATE_SCRATCH_MIN_KB` free (default
+2 GiB). Otherwise `scripts/lib/gate-scratch-root.sh` falls back to
+`TMPDIR` or, if empty, `/tmp`. A `noexec` fallback fails the run. Check
+`go env GOTMPDIR` too. If set, Go builds and runs test binaries there,
+so the runner checks that directory separately.
+
+`scratch_dir` in `scripts/lib/scratch-lib.sh` resolves both the parent
+and the new directory with `pwd -P`. A trailing slash on `TMPDIR` or a
+symlink such as macOS's `/var` should leave every stream with the same
+physical spelling of the root.
+
+To test this, set `TMPDIR` to a writable, executable directory with
+a trailing slash. Force the module runner to use that fallback with
+`GATE_SCRATCH_MIN_KB=1099511627776`, as in
+[the runner tests](../../test/repo/gatemodulerunner_test.go). Otherwise a usable
+`/dev/shm` can bypass your test directory. Compare the streams'
+`TMPDIR` values with `cd "$TMPDIR" && pwd -P` from the parent
+shell. Each stream must have its own directory under that physical
+path, with no doubled separator.
+
+Retained logs on tmpfs occupy memory until you remove them or reboot.
+
+A fixture that needs a path under `/tmp` creates one explicitly (see
+`tmpMainCheckout` in `agent/sandbox`). The agent sandbox's minimal `--dev`
 replaces `/dev`, so it re-binds read roots under `/dev/shm` afterwards and masks
 secrets there, the same way it treats `/tmp`; sandbox tests behave the same with
 `TMPDIR` on disk or on `/dev/shm`. `XDG_RUNTIME_DIR` is not a usable alternative:
@@ -717,28 +830,38 @@ the sandbox masks `/run/user`.
 Tests clean up after themselves without the runner, too: a direct `go test` must
 leave nothing in the developer's temp dir or in `/tmp`. Sessions make that harder
 than it looks. A closing session keeps its named scratch
-(`evener-scratch-<root>/<session>`) until its root is archived, a session a test
-kills leaves its disposable scratch for the crashed-scratch sweep's 24h reclaim
-(`sandbox.SweepCrashedSessionScratch`), and a detached command's world-usable temp
-container lives in `/tmp` or `/var/tmp`, which no `TMPDIR` moves. So a package
-whose tests run sessions routes its TestMain through `agent/sandbox/sandboxtest`:
+(`evener-<uid>/scratch/<root>/<session>`) until its root is archived, a session a
+test kills leaves its scratch and temp directory behind (the crashed-scratch
+sweep, `sandbox.SweepCrashedSessionScratch`, reclaims temp directories and
+disposable scratch after 24h, never named scratch), and a session temp directory
+can live in `/tmp` or `/var/tmp`, which no `TMPDIR` moves. So a package whose
+tests run sessions routes its TestMain through `agent/sandbox/sandboxtest`:
 `Run`, or `RedirectHostTemp` and `Discard` in a TestMain that does more, point
-`TMPDIR` and the container bases into one root and remove it when the run ends.
+`TMPDIR` and the temp bases into one root and remove it when the run ends.
 Self-exec helper children inherit that `TMPDIR`, so what they leave when they are
 killed on purpose goes with it.
 
-The container bases travel as `EVENER_HOST_TEMP_BASES`, so every `evener` and
+The external session suites in `agent/internal/turn` and
+`agent/internal/conversation` run in separate binaries. Their `TestMain` calls
+`agent/internal/agenttest/sessiontest.Main` to pin Go paths before moving HOME,
+redirect host temp, isolate XDG, Git, skills and credentials, disable Go telemetry
+and enforce the loopback guard. The `agent` binary uses the same phases around
+its own fixtures. Only that binary reads the agent shard run file, captures
+memory evaluation sources and pins the snapshot and host probe environments.
+
+The temp bases travel as `EVENER_HOST_TEMP_BASES`, so every `evener` and
 `evener serve` a test starts inherits them too. That matters beyond leftovers:
 each of those processes runs the crashed-scratch sweep at startup, so without the
-variable a test reclaims other sessions' abandoned scratch from the developer's
+variable a test reclaims other sessions' abandoned temp directories from the developer's
 real `/tmp` and `/var/tmp`. A TestMain that clears every product `EVENER_*`
 variable after `RedirectHostTemp` keeps that one value
 (`sandboxtest.Redirected`), and a test that builds a child environment from
 scratch must pass it on. A test that sets the bases itself proves they are in
 force before it mints or sweeps anything, so a regression fails the test instead
 of reaching `/tmp`. A test that drives the crashed-scratch sweep itself confines
-it to scratch it owns (its own `TMPDIR` and user cache dir, no container bases),
-because the sweep deletes any aged, unleased scratch it can see, including
+it to directories it owns (its own `TMPDIR` and `EVENER_HOST_TEMP_BASES`),
+because the sweep deletes any aged, unheld disposable scratch and temp
+directory it can see, including
 another process's.
 
 A fixture built once and cached for the whole package run (a `sync.Once` repo, a
@@ -770,15 +893,12 @@ pass.
 A fresh agent worktree has no frontend install. The cheap setup that stays inside
 every preflight's rules is to symlink a lockfile-matched real install from
 another tree: `cmp` this tree's `package-lock.json` against the install's first,
-then `ln -s`. The frontend tree's `.gitignore` ignores the link, but
-`mobile-native/.gitignore` uses `node_modules/`, which does not match a symlink:
-that link shows as untracked in `git status`, so keep it out of commits by path,
-not by ignore.
+then `ln -s`. The frontend tree's `.gitignore` ignores the link.
 
 The web gate (`evener-dev dev web-checks`: typecheck, test, lint) writes nothing
 under `cmd/evener-hub/frontend`, so it runs in a checkout whose frontend
 directory denies writes. (`make test-web` as a whole is not read-only: its own
-prerequisites write `./evener-dev` and may `npm ci`.) `vitest_run_args` selects
+prerequisites write `./evener-dev-gate` and may `npm ci`.) `vitest_run_args` selects
 `--configLoader runner` (Vite's default loader writes a bundled config under
 `node_modules/.vite-temp`), the plugin that restores `dist/PLACEHOLDER` applies to
 builds only, and `webCheckSpec` points `EVENER_FRONTEND_VITE_CACHE_DIR` at each
@@ -803,10 +923,12 @@ The frontend unit gate sizes Vitest from the machine's spare capacity through
 `scripts/lib/load-aware-workers.sh`: worker count is the CPUs the process may
 actually use (affinity- and cgroup-quota-aware, not the host's advertised count)
 minus the 1-minute load average rounded up, clamped to at least one and at most
-four. A checkout where the helper cannot be read falls back to a flat four. On
-top of that, `vitest_run_args` (scripts/lib/gate-budgets.sh) and vite.config.ts's
-default never hand Vitest fewer than two workers. That floor is a correctness
-bound, not a tuning one, and it lives there rather than in the shared helper: see
+four. A checkout where the helper cannot be read falls back to a flat four.
+When Vitest runs directly without `--maxWorkers` (such as a bare `npx vitest
+run`), vite.config.ts's default applies a simpler form of that rule: advertised
+CPUs minus the rounded-up 1-minute load average, at most four. On top of that,
+`vitest_run_args` (scripts/lib/gate-budgets.sh) and vite.config.ts's default
+never hand Vitest fewer than two workers. That floor is a correctness bound, not a tuning one, and it lives there rather than in the shared helper: see
 the vmThreads note below. The four is a ceiling, not a fixed pool: Vitest's own
 default pool is `os.availableParallelism()`, which oversubscribes a 10-core host
 under the combined load of `make test`'s sibling Go streams and starves otherwise
@@ -818,11 +940,12 @@ test-web`, `make vet` and `make lint` one at a time. Before a push, run
 `make lint-changed` instead of the full `make lint` set, which CI runs.
 
 `LOAD_AWARE_LOAD1` replaces the measured load average for every budget the helper
-sizes. The CI `tests` lanes set it to 0, because a fresh runner's own checkout
-and cache restore are still in the one-minute average when the gate starts, which
-would otherwise shrink every Go budget on a 4-core runner. Vitest file isolation
-prevents worker-count or file assignment from sharing module stores, panes, or
-mocks; per-file teardown is still required for timers, clients, and listeners.
+sizes. The CI `tests` and `race-modules` lanes set it to 0, because a fresh
+runner's own checkout and cache restore are still in the one-minute average when
+the gate starts, which would otherwise shrink every Go budget on a 4-core runner.
+Vitest file isolation prevents worker-count or file assignment from sharing
+module stores, panes, or mocks; per-file teardown is still required for timers,
+clients, and listeners.
 
 The suite runs on Vitest's `vmThreads` pool (vite.config.ts): each file gets its
 own VM context, module registry and jsdom window, but workers are reused, so
@@ -874,8 +997,8 @@ advance it with `vi.advanceTimersByTimeAsync`, or `vi.runOnlyPendingTimersAsync`
 and assert the state right after. Never pass `shouldAdvanceTime`, which lets the
 fake clock follow wall time and so makes a debounce or countdown fire earlier
 on a loaded host; `make lint-repo-audit`'s `fake-timers-no-wall-clock-drift`
-check fails on it anywhere tracked in the frontend, `appwire-client/typescript`
-and `mobile-native`, Vitest configs included. To read a Tooltip from a
+check fails on it anywhere tracked in the frontend and
+`appwire-client/typescript`, Vitest configs included. To read a Tooltip from a
 test that otherwise runs on real timers, use `hoverForTooltip`
 (src/widgets/tooltip/tooltipTestUtils.ts): it crosses the show delay on a fake
 clock scoped to the hover, so it needs none of that wiring, and it must be called
@@ -924,14 +1047,18 @@ hand-written `setState`, and wire a ready fake with `connectReadyFakeClient()`
 Five contracts that repeatedly bite store-test authors, none of them visible
 from the assertion that fails:
 
-- A store fixture's `thread/read` handler must echo the request generation
-  (`requestGeneration: params.requestGeneration ?? …`), or the response is
-  thrown away: `readDisposition` (appwire-client/typescript/transcriptHistory.ts)
+- A `thread/read` handler registered on a `FakeClient` leaves
+  `requestGeneration` out, because the fake stamps each response with its own
+  request's generation. A response fixture a handler returns carries no
+  `requestGeneration` of its own for the same reason, and a test that models a
+  specific generation sets it where it builds its response. A response whose
+  properties are getters that the test reads for their side effect keeps an
+  explicit `requestGeneration`, because the fake returns a response that
+  already carries a generation untouched and does not spread it. A handler on
+  another fake (for example a `FakeSocket`) echoes the generation itself,
+  because `readDisposition` (appwire-client/typescript/transcriptHistory.ts)
   discards a latest-window response whose `requestGeneration` is older than
-  the held history's `issuedGeneration`, so a handler returning a static
-  fixture with a stale default generation turns the read into a silent no-op
-  — issued on the wire, never applied to the model. Assert on wire request
-  counts when only issuance matters.
+  the held history's `issuedGeneration`.
 - `holdNextWriteTransaction(stores)`
   (src/stores/testing/stalledIndexedDB.ts) matches the next readwrite
   transaction opened over exactly that store set, not the cache method that
@@ -1004,40 +1131,6 @@ container (Apple container or Docker) is a way to audit this contract by
 snapshotting the filesystem and process table around a cold and a warm cycle, not
 a local or CI gate dependency.
 
-## The Native Gate Bundles the App
-
-The native npm test command uses
-`scripts/native/run-tests.sh` to size Vitest with the shared load-aware budget.
-The pool is capped at four workers and shrinks to one when spare capacity is
-exhausted. An unavailable machine probe falls back to four. Native uses isolated
-forks, so it can run with one worker without the frontend VM pool's two-worker
-floor. The budget is sampled when each command starts; it does not coordinate
-concurrent gates or change per-test deadlines or file isolation.
-
-`make test-native` starts by bundling the real Android entry point (`make
-test-native-bundle`, `scripts/native/test-native-bundle.sh`). Nothing else in the
-repository runs Metro, and that is the whole reason the target exists.
-
-The native app has three resolvers and only one of them ships. Vitest resolves
-through Vite, `tsc` resolves through TypeScript's own resolver reading `tsconfig`,
-and the app on a device resolves through `mobile-native/metro.config.js`: its
-`watchFolders`, its `nodeModulesPaths`, and the `resolveRequest` hook that
-redirects specifiers coming from the shared `mobile/` and frontend sources. A
-regression in that third resolver (a stale alias, a dropped `watchFolders` entry,
-a package that moved) is invisible to the first two and would otherwise fail
-first on an Android device.
-
-So the gate bundles: `npx expo export --platform android`, which drives Metro over
-`index.ts` without a device, a simulator, or a running packager, and exits
-non-zero naming the unresolved specifier and its import stack. It runs with
-`--clear` and a private `HOME`, `TMPDIR` and XDG roots so the verdict is never
-inherited from a warm Metro cache, and it runs ahead of the Vitest suites because
-a bundle that does not build fails sooner. The export must write an Android bundle.
-
-A hung bundler is bounded by `timeout 900` where coreutils provides it (the ubuntu
-runner, or a Mac with `gtimeout`) and by the CI step's own `timeout-minutes`
-everywhere else.
-
 ## Pull Requests Skip Lanes a Change Cannot Reach
 
 On a pull request, CI's `changes` job runs `cmd/evener-cilanes` against the
@@ -1060,13 +1153,14 @@ Each changed path is one of four kinds:
   path, or a `//go:embed` pattern. A test that builds `./cmd/evener` depends
   on that command as surely as an import would. A change to a package's
   build reaches everything that depends on that build; a change to its
-  `_test.go` files reaches only its own tests. A Go file that TypeScript-tree
+  `_test.go` files reaches only its own tests. A Go file that a `//go:embed`
+  pattern takes in, a `_test.go` file included, is also part of the embedding
+  package's build. A Go file that TypeScript-tree
   code names in a string (a `?raw` import, or a path the test reads, resolved
   from the naming file, its tree or the repository root) runs the TypeScript
   lanes too: those tests pin Go constants by reading the Go source.
 - **A path inside a TypeScript tree** (`cmd/evener-hub/frontend`,
-  `appwire-client/typescript`, `mobile-native`) runs `web-unit`,
-  `web-browser`, `native`, `api-package` and `static-build`, and every lane
+  `appwire-client/typescript`) runs `web-unit`, `web-browser`, `api-package` and `static-build`, and every lane
   that runs a package whose source names that path or a directory inside the
   tree holding it.
 - **Anything else** runs everything: docs, `testdata`, root configuration,
@@ -1075,8 +1169,8 @@ Each changed path is one of four kinds:
 A package whose tests read the whole repository is reached by every change,
 because no name says which files they read. The classifier recognizes such a
 test file by two things together: it names the repository root, and it lists
-or walks a directory. A file names the root when it is in the root package (whose
-tests run at the root), when it names a `..` chain that climbs from its
+or walks a directory. A file names the root when its tests run there (as in
+`test/repo`), when it names a `..` chain that climbs from its
 package to the root, or when it asks git for `--show-toplevel`; it lists or
 walks when it names `ls-files` or calls a `Walk` or `WalkDir`. A climb alone
 only says where the paths a test names start, so a test that builds
@@ -1089,17 +1183,19 @@ the merge group's full run catches. A rule about the repository's own text
 belongs in `make lint-repo-audit` rather than in a test that walks the tree
 ([linting.md](linting.md)).
 
-The root package's tests count as whole-tree reads (`TestInstallTarget`
+The tests in `test/repo` count as whole-tree reads (`TestInstallTarget`
 copies every tracked file), and so do the hub's tutorial tests, which name
-the root to build binaries and walk session state. The root module's lanes
-therefore run for every change; a change in the
-TypeScript trees reaches the hub anyway, which embeds the frontend. The agent
-and other modules' lanes run only for a change that reaches their packages,
-so a TypeScript-only change skips `race-module-shards` and `tests / nonroot`.
-`native` and `api-package` skip on a Go-only change that no TypeScript names,
-`web-unit` too when that change also misses the dev binary the web gate runs
-on, and the Go lint lanes (`lint-golangci`, `lint-tagged`, `fuzz-checks`)
-skip on a TypeScript-only change.
+the root to build binaries and walk session state. The `repo` and hub parts of
+`race-root` and `tests` therefore run for every change; a change in the
+TypeScript trees reaches the hub anyway, which embeds the frontend. Every other
+part runs only for a change that reaches a package it tests, so a
+TypeScript-only change skips `race-module-shards`, the `cli` and `index` parts
+of `race-root`, and in `tests` the `root-cli` and `root-index` parts and every
+part outside the root module.
+`api-package` skips on a Go-only change that no TypeScript names,
+`web-unit` too when that change also misses `cmd/evener-dev/gatebin`, the
+binary the web gate runs on, and the Go lint lanes (`lint-golangci`,
+`lint-tagged`, `fuzz-checks`) skip on a TypeScript-only change.
 
 Preview what a branch will skip, with the path that runs each lane:
 
@@ -1108,16 +1204,16 @@ go run ./cmd/evener-cilanes/bin --base origin/main
 ~~~
 
 **Required checks still report.** A job skipped by its `if:` reports as
-passing, which is why `fuzz`, a required check with no aggregate, may be
-skipped. The aggregates `web`, `static`, `race-root`, `race-modules` and
-`tests` accept a skipped lane only when the `changes` job named it, so a
+passing, so every required check is an aggregate that always runs: `web`,
+`static`, `race-root`, `race-modules`, `tests` and `fuzz` accept a skipped lane
+only when the `changes` job named it, and a
 cancelled run or a skip in a merge group still fails them. Matrix cells are
 dropped through `matrix.exclude`, and a job is named in `skip` only when all
 its cells are.
 
 **Failure runs everything.** The `changes` outputs are empty in a merge
-group, on main, and when the classifier fails, and every lane runs on empty
-outputs. The classifier writes no outputs unless it finishes.
+group, in a dispatched run, on main, and when the classifier fails, and every
+lane runs on empty outputs. The classifier writes no outputs unless it finishes.
 
 **Keeping the catalog true.** `cmd/evener-cilanes/lanes.go` lists each
 skippable job and matrix cell with what it runs. A job missing from the
@@ -1152,19 +1248,25 @@ What is cached, and where it is saved:
   supersedes and then saves this commit's entry, on pushes to main only. Jobs
   whose compiled output differs (race and non-race, lint, vet,
   tags) use different kinds; jobs that compile nearly the same thing share one,
-  saved by the one that compiles the most (the two agent race shards share
-  `race-agent`, saved by `agent-2`, whose part also compiles the module's
-  subpackage tests). A job whose kind replaced another restores the retired
-  prefix as a fallback (`go-cache-fallback-kind`) until the first save of the
-  new kind lands, so the reshape adds no cold run: both agent race shards
-  restore `race-agent-2`.
+  saved by one of them. The parts of a split lane share a kind (`race-agent`,
+  `race-root-rest`, `tests-root`, `race-root-hub`, `web-unit`, `lint-golangci`,
+  `lint-tagged`). A save keeps only what its own job used, so where the parts
+  compile different things the part that saves also builds the others' on a main
+  push (`go test -exec true` builds every test binary and runs none); what no job
+  saves would be compiled on every run. `TestSplitLanesShareOneCacheKindWithOneSaver` pins
+  both.
 - **Go module cache, one entry for every kind**, `gomod-…`, saved by
-  `static-build` alone (go-cache-save's `modules: "true"`). A job that needs a
-  module the entry lacks downloads it on each run.
+  `static-build` alone (go-cache-save's `modules`), when it passed. A job that
+  needs a module the entry lacks downloads it on each run. The key ends in a
+  hash of every `go.mod` and `go.sum`, not the commit, so only a dependency
+  change replaces the entry: a job that restores between the delete and the
+  save finds none and downloads every module.
+  `TestModuleCacheKeyFollowsDependencies` pins the key.
 - **golangci-lint analysis caches**, `golangci-lint-…` and
-  `golangci-lint-tagged-…`, a few megabytes each, saved by the two lint lanes on
-  main. With both it and the Go build cache warm, the whole golangci sweep takes
-  seconds; with only the build cache, about four minutes.
+  `golangci-lint-tagged-…`, tens of megabytes each with the linter's own binary
+  beside the analysis results, saved by the two lint lanes on main. With both it
+  and the Go build cache warm, the whole golangci sweep takes seconds; with only
+  the build cache, about four minutes.
 - **Nothing else.** setup-go's and setup-node's built-in caches stay off: they
   save from whichever ref first misses their key, pull requests and merge-queue
   branches included, an entry saved on a pull request's ref serves only that
@@ -1183,7 +1285,10 @@ The rules that keep the budget:
   takes the newest entry of a prefix, so the predecessor is dead weight the
   moment the new entry saves; a save that fails after the delete costs that
   kind one cold run, while leaving the predecessor costs whichever entry the
-  eviction picks. The delete names entries by kind, runner image and arch but
+  eviction picks. No entry of the kind exists between the delete and the save,
+  so a job that finds no build cache waits ten seconds and looks once more
+  (`TestMissingBuildCacheIsLookedForOnceMore`).
+  The delete names entries by kind, runner image and arch but
   leaves out the Go version, although the restore and save keys carry it: a
   toolchain bump makes the previous version's entries dead weight no restore
   can pick, and the first save of the new version has to retire them or two
@@ -1209,8 +1314,8 @@ The rules that keep the budget:
   main push it deletes each `go-*`, `gomod-*`, `golangci-lint-*` and
   `ios-deriveddata-*` entry on main that a newer entry of the same kind
   supersedes. It collects what a lane's own delete skipped: an exact-hit
-  re-run, a failed save, the golangci-lint analysis caches (a few MB, left to
-  the prune rather than given their own delete steps), and the iOS entry when
+  re-run, a failed save, the golangci-lint caches (tens of megabytes, left
+  to the prune rather than given their own delete steps), and the iOS entry when
   its own workflow's delete did not run. A key's Go version and linter-config
   components belong to the generation too: a toolchain or config bump makes
   every older entry dead weight, so the job strips those components as well
@@ -1230,10 +1335,10 @@ The rules that keep the budget:
   a main run wrote less than an hour earlier reads as used and rides along.
 - **A failed step does not skip a save.** Every save runs under
   `if: ${{ !cancelled() }}` and go-cache-save gets `job-status: ${{ job.status }}`.
-  A failed job saves everything it restored plus what it built, untrimmed, so a
-  run that stopped early never shrinks the entry; a lane that failed only by
-  running cold saves a warm cache for the next run. Saves still precede the
-  timing-budget steps, so a budget breach saves a trimmed entry.
+  A failed job saves its whole build cache, untrimmed, but no module cache, so a
+  run that stopped early never shrinks either entry; a lane that failed only by
+  running cold saves a warm cache for the next run. The timing budget is checked
+  in a job that saves nothing, so a budget breach still saves trimmed entries.
   `TestCacheSavesRunAfterAFailedStep` and `TestEveryRestoredGoCacheKindIsSaved`
   (every restored kind is saved by a job that restores it, and the module cache
   by exactly one) pin these.
@@ -1245,7 +1350,6 @@ that compiles the most. If the job needs its own kind, read the size of a
 comparable kind's newest entry, add it to the current total, and keep the total
 under 6GB. Restore with go-cache-restore (or setup-toolchain's
 `go-cache-kind`), and save with go-cache-save after the job's last Go step.
-Swift qualification builds in the runner’s local DerivedData directory.
 
 To read the budget, list the entries and the total:
 
@@ -1260,6 +1364,47 @@ Every entry should be on `refs/heads/main`, one per prefix, apart from a
 release workflow's tag-scoped entries. `cache-prune`'s log prints the total
 after each main push.
 
+### Saved iPhone Builds
+
+The `archive` and `simulator` lanes of `.github/workflows/ios-swift.yml` start
+from Xcode's compile cache as main last left it. A push to main that starts the
+workflow restores nothing, builds from scratch, and uploads its two caches (the
+Release archive's, and that of the Debug app with its tests) as workflow
+artifacts, which have no share in the 10GB and expire after 7 days. Pull
+requests and merge groups restore the newest one of their kind before they
+build. `ios/scripts/saved-build.sh` does both.
+
+Xcode looks each compile up by the content of everything it reads and by its
+flags, so a changed file, and whatever imports it, is compiled. Only compiled
+output is reused: each run of a lane still links its products and runs all of
+its tests or bundle checks.
+
+- **Only main's own builds are restored.** Any pull request can upload an
+  artifact under any name, so the script takes artifacts only from the
+  workflow's pushes to main. GitHub lists a push of a tag named `main` among
+  those, so the script also asks whether main holds the run's commit.
+- **A saved build cannot fail a lane.** Restoring, packing and uploading all
+  continue on error. A restore unpacks beside the cache's place and moves it
+  there only when it is whole, so a missing, expired or damaged artifact means
+  a build from scratch.
+- **A dispatched run starts from nothing.** To check a saved build under
+  suspicion, dispatch the workflow on the branch and compare.
+- **The name carries the runner image and the Xcode build** that filled the
+  cache. After GitHub updates either, lanes build from scratch until the next
+  push to main that starts the workflow.
+
+`TestIOSSavedBuildsCannotFailALane` pins who may save and restore.
+`TestIOSSavedBuildReachesTheNextBuild` runs each lane's shipped steps for a push
+and then for a pull request, against stubs of GitHub and Xcode.
+
+The `kit` lane compiles from scratch and, on a push to `main`, saves its
+compiled tests under an artifact name carrying the tree hash of `EvenerKit` and
+`test-kit.sh`. On a pull request and in a merge group whose `EvenerKit` tree
+matches `main`, `pairing` restores and runs those tests from `main` without
+recompiling; when `EvenerKit` changes, `pairing` compiles from scratch.
+`distribution` installs its Ruby gems from setup-ruby's own entry in the Actions
+cache.
+
 ## The Test Timing Ratchet
 
 `make test-timing-budget` budgets each Go package's test CPU time, plus one
@@ -1273,15 +1418,20 @@ When the ratchet fails, the fix is the test, not the number. Re-measuring,
 re-blessing or widening a budget to clear a failing run records the load
 dependence instead of removing it: restructure the test so it no longer
 depends on elapsed time. A uniformly slow host is not a regression — the
-failure limits scale by the run's own medians (see [Scaling by the Run's
-Speed](#scaling-by-the-runs-speed)) — but a package or test genuinely over
+failure limits scale by how slow the runner was (see [Scaling by the Runner's
+Speed](#scaling-by-the-runners-speed)) — but a package or test genuinely over
 its budget gets faster, never re-blessed.
+
+In CI the check is a job of its own, `timing-budget`, over the rows the parts
+left. Re-running a run's failed jobs therefore judges the same rows again; to
+measure a package again, re-run the job of the part that tests it, which runs
+the check again after it.
 
 ### What Is Budgeted
 
-The gate oversubscribes its runner on purpose: the `tests / root` lane runs the
-root module's packages four at a time beside the hub and CLI shard runners on
-four vCPUs, and keeps 17 to 20 threads runnable on average. A package's wall
+The gate oversubscribes its runner on purpose: `make test` runs the
+root module's packages four at a time beside the hub and CLI shard runners, and
+on four vCPUs that keeps 17 to 20 threads runnable on average. A package's wall
 time is mostly how long its threads waited for a core, so it follows what ran
 beside it. A serial package shows it most: `server` (549 tests, CPU about a
 quarter of its wall time) read 11.7s to 21.6s of wall time on the same commit
@@ -1318,16 +1468,32 @@ its shard processes' CPU into one `CPU` row; its `SUM` row is the shard phase's
 wall time. A Go package that ran tests and has no `CPU` row is a broken
 measurement, nonzero in every mode, never judged by its wall time instead.
 
-### Scaling by the Run's Speed
+### Scaling by the Runner's Speed
 
 Runners differ: on one commit an EPYC 9V45 runner ran the root lane about 25%
 faster than a Xeon 8370C or EPYC 7763, in CPU and wall time alike. Failure
-limits therefore scale by the run's slowdown, the median measured/budget ratio
-over at least three packages budgeted at 5s or more, when above 1, so a
-uniformly slow runner does not fail the gate while one package far above its
-peers still does. Each measure has its own median: the CPU median scales the
-CPU limit, and the wall median scales the wall backstop, the wall rule for
-rows without CPU, and the named per-test ceilings, which are wall times.
+limits therefore scale by the runner's slowdown, the median measured/budget
+ratio of the other packages it measured, when above 1, so a uniformly slow
+runner does not fail the gate while one package far above its neighbours still
+does. A package's own ratio stays out of its median, or one that got more
+expensive would raise its own limit. Each measure has its own median: the CPU
+median scales the CPU limit, and the wall median scales the wall backstop, the
+wall rule for rows without CPU, and the named per-test ceilings, which are wall
+times.
+
+The parts of a lane run on different runners, so the check gets one rows file
+per part and judges each by its own medians. A slow runner excuses only what it
+measured, and a package split over several parts is held to its budget by the
+sum of its shares, each scaled by its own runner. Only a package that the part
+measured whole and that is budgeted above the 2s floor counts toward a median:
+the floor says nothing about what a package costs. With fewer than three such
+neighbours a package is held to the plain limits, because one or two ratios
+cannot tell a slow runner from a package that got more expensive. The parts that
+run a single package (`root-hub-*`, `root-cli`, `root-repo`, `root-index`,
+`agent-*`) and the frontend's are always in that case. So are the CPU limits of
+`root-internal`, where only `internal/apptranscript` and `internal/plugins` are
+budgeted above the floor; its wall limits do scale.
+
 Warnings stay on the raw ratio. Across five runs of one commit on three CPU
 models, a package's CPU after scaling varied by at most 1.14x run to run
 (`internal/plugins`, which drives real git, 1.27x), its wall time by up to
@@ -1361,8 +1527,8 @@ The names below cover the same work the classes did.
 `make test-hub-integration` runs the deploy-host, retirement, and live-stack E2E
 tests: the default gate and the timing ratchet skip exactly those, and the gate
 runs them without a ratchet. The `gatesurface` tests pin the shell and Go run
-lists to the set `testing-budget.json` names. The required `race-root / hub` lane
-sets `EVENER_GATE_KEEP_HUB_INTEGRATION=1`, so the deploy-host cases still run
+lists to the set `testing-budget.json` names. The `race-root` hub parts
+set `EVENER_GATE_KEEP_HUB_INTEGRATION=1`, so the deploy-host cases still run
 under `-race`; the `-short`-gated retirement and live-stack E2E cases skip there,
 as they did before. The gate itself is not `-race`.
 
@@ -1420,7 +1586,7 @@ A package whose tests compile Go as a child process (`go build`, `go test -c`,
 compile costs more on a cold build cache, which CI runs on whenever its cache is
 evicted or a toolchain bump changes the key. The slowest legitimate observation
 for such a package is therefore a cold one: its CPU budget is the larger of its
-warm and cold-cache measurements. Those packages are the root package,
+warm and cold-cache measurements. Those packages are `test/repo`,
 `agent`, `cmd/evener`, `cmd/evener-dev`, `cmd/evener-hub` and its `sshconn`,
 `cmd/evener-internalcheck`, the `mcp-server` extension example and
 `tools/tool-fluency/cmd/evener-fluency`. In practice the gap is small: most of
@@ -1433,16 +1599,26 @@ full rebaseline on a CI-class host records the marker, while a narrowed
 `--modules`/`--no-web` rebaseline never adds it and only preserves one already
 stamped.
 
-A broken measurement is not conditional. `go list` or `go test` exiting nonzero,
-a package `go list` reported that the `go test -json` stream never mentions, or a
-Go package that ran tests with no `CPU` row is nonzero in every mode, and
-`--bless` refuses rather than record a budget from a
-stream that may have stopped early. `--measured` takes an already-measured file,
-so nothing vouches for the packages a bless would record, and `--bless` with it is
-refused for that reason. A bless writes every package it measured and preserves
-the rest of the file, so a narrowed run (`--modules`, `--no-web`, or a frontend
-that is not checked out) refreshes part of the file instead of deleting the
-entries it did not measure.
+When the timing script runs the tests, any of these failures stops it
+in every mode, including `--bless`.
+
+- `go list` or `go test` exits with a nonzero status.
+- A selected package lacks a package-level `pass`, `fail`, or
+  `skip` event in `go test -json`. The runner removes
+  `cmd/evener-fuzzcov` and `cmd/evener-fuzz-harvest` from the
+  `go list` results before this check. A `start` event alone
+  cannot establish that a package finished.
+- A Go package ran tests but has no `CPU` row.
+
+A replay with `--measured` skips the producers and cannot establish
+coverage. Supply complete files from successful runs. The script
+rejects `--bless` with `--measured`.
+
+A narrowed rebaseline updates the packages it measured and
+preserves the other entries. Choosing `--modules` or `--no-web`,
+missing a default module, or lacking the frontend directory
+narrows the run. A full rebaseline also drops obsolete entries
+and records the metric marker.
 
 Enforcement reads the gate's own run, not a second one. When
 `EVENER_GATE_TIMING_TSV` names a file, `make test`'s runner captures the ratchet's
@@ -1451,19 +1627,23 @@ rows from the tests it already runs (plain modules through `go test -json` under
 shard runner's CPU sum, the frontend from the vitest JSON reporter) and writes
 them there on a green run. `make merge-approval-gate`
 passes that file to `--check --measured`, so the budget is enforced there without
-a second non-fuzz run; CI's two Go test lanes and its web lane each check the rows
-their own scope produced. A run that writes no file fails the check rather than
-passing silently.
+a second non-fuzz run. In CI every `tests-parts` and `web-unit` part uploads the
+rows its own tests produced, as `gate-timing-<part>-<run>`, and the
+`timing-budget` job checks them all. The check adds up the rows that name the
+same package, so a package whose shards ran on several runners is held to its
+whole budget. A part that writes no file fails rather than leaving its packages
+unbudgeted. A breach is in the uploaded rows, so re-running `timing-budget` alone
+repeats it; re-run the part that measured the package.
 
 The budget blocks a pull request's run and a push to main. A merge-group run
 checks with the warn-only policy (`--local`): it reports a breach without
-failing the lane, and still fails on a broken measurement. Each member's
+failing the job, and still fails on a broken measurement. Each member's
 pull-request run already enforced the budget on that change, and a wall-time
 breach in the group would remove every member from the queue.
 
 The frontend's row is one number for the whole suite, so it cannot say which
-test file grew. The `web-unit` lane keeps the vitest JSON report it was rolled
-up from as the `web-vitest-report-<run>-<attempt>` artifact, pass or fail, for
+test file grew. Each vitest part of `web-unit` keeps the JSON report the number was
+rolled up from as its `gate-timing-web-<part>-<run>` artifact, pass or fail, for
 seven days: each entry in its `testResults` carries the file's `startTime` and
 `endTime`, which rank the slow files.
 
@@ -1499,24 +1679,6 @@ A test that does not execute is worse than a missing test: it reports the covera
 without providing it, and the suite stays green either way. Several shapes in
 this repo produce one, and none announces itself.
 
-**Registered `check*` functions.** Several packages drive their behavioral
-contracts through a fuzz entry point that replays one check selected by the fuzz
-input: `FuzzFSPathsBehaviorProgram` and friends in `cmd/evener-hub/internal/`
-(`fspaths`, `hostlock`, `hubedge`, `launchconfig`). A `check*(t *testing.T)`
-function in those packages runs **only** if it appears in its `checks :=
-[]func(*testing.T){…}` seed table. Write one, forget the table entry, and `go
-test` passes without ever calling it.
-
-The reachability proxy is `golangci-lint run ./path/to/pkg/`, whose `unused`
-linter reports the unregistered check as a dead function:
-
-```
-paths_test.go:411:6: func checkSanitizeDirPrefix_PreservesLoneTrailingDot is unused (unused)
-```
-
-`go vet` does **not** catch this. Run the linter after adding a check, and state
-which table each new check is registered in when handing work off.
-
 **A shell test that redirects `TMPDIR`.** macOS `mktemp -t` resolves against the
 per-user temp path (`confstr(_CS_DARWIN_USER_TEMP_DIR)`) and ignores `TMPDIR`, so a
 test that sets `TMPDIR=$scratch` to observe a script's temp handling observes
@@ -1542,24 +1704,21 @@ tested. Two corollaries:
 
 **A fixture whose content nothing reads.** `execenv.detectDocumentFormat` decides
 a document's format on the FILENAME first (`.pdf` wins outright) and only sniffs
-the five-byte `%PDF-` signature when the extension does not claim a PDF;
-downstream, `tool.dispatchedResult` exempts `application/pdf` from raster decoding
-entirely, so nothing past the environment looks at the bytes again. That
-exemption is deliberate (a PDF is not something `llm.RasterMediaType` can decode)
-and is stated as a contract next to the fixture, in
-`session_tools_core_exact_fuzz_test.go`. That file is `//go:build evenerfuzz`, so
-`make fuzz-seeds` reads it and `make test` does not; several untagged tests hold
-the same rule.
+the five-byte `%PDF-` signature when the extension does not claim a PDF. So a
+fixture named `*.pdf` proves nothing about detection by content. The oracle for
+that is one path whose extension does NOT claim a PDF, read twice with different
+bytes (`TestReadFile_RealPDF_DetectedByItsBytes`).
 
-So a document test named `*.pdf` cannot be byte-sensitive, whatever you put in it.
-The only oracle that reads the content is the same path with an extension that
-does NOT claim a PDF, run twice against different bytes
-(`TestReadFile_RealPDF_DetectedByItsBytes`). And a passing case licenses a small
-claim: five bytes are checked, so "handles a real PDF" means "accepts the
-signature". A fixture is only honestly a PDF if something proved it parses:
-`validPDFFixture` computes its cross-reference offsets from the bytes as they are
-written and `TestValidPDFFixtureCrossReferencesResolve` resolves them back.
-Grepping for `%PDF`/`xref`/`trailer`/`startxref` markers is not validation.
+Know which layer reads the bytes. The environment's `ReadFile` returns them
+unparsed, so its round-trip test (`TestReadFile_PDF_ReturnsBase64`) passes on a
+file that is not a valid PDF. The `read_file` tool parses the document to count
+its pages (`pdfslice.SlicePDF`) and refuses a malformed one, and
+`tool.dispatchedResult` then exempts `application/pdf` from raster decoding,
+since a PDF is not something `llm.RasterMediaType` can decode. A `read_file` test
+therefore needs a fixture that parses: `validPDFFixture` computes its
+cross-reference offsets from the bytes as they are written and
+`TestValidPDFFixtureCrossReferencesResolve` resolves them back. Grepping for
+`%PDF`/`xref`/`trailer`/`startxref` markers is not validation.
 
 **A `//go:build evenerfuzz` file the untagged gates never compile.** `go
 build ./...`, `go vet ./...` and `go test ./...` do not type-check files
@@ -1695,7 +1854,8 @@ real repository calls `gittest.IsolateProcess` from `TestMain`: it points
 process spawns is isolated the same way. A detached maintenance writer would
 otherwise outlive the command and race the test's cleanup. Pin the wiring with
 `gittest.RequireIsolated`, passing the runner the code under test uses. The
-`agent`, `agent/execenv`, `internal/plugins`, `cmd/evener-hub` and
+`agent`, `agent/internal/turn`, `agent/internal/conversation`, `agent/execenv`,
+`internal/plugins`, `cmd/evener-hub` and
 `tools/tool-fluency/cmd/evener-fluency` test binaries do this.
 
 ### Adding a worktree test
@@ -1734,8 +1894,9 @@ slip through shows up on the hub's stderr:
 ## Driving Turns from a Go Fixture
 
 A session runs one turn at a time. A `turn/start` during an active turn is
-refused with `turn is already active`, so a fixture must wait for each turn to
-finish before starting the next.
+accepted and runs after it, in the order of acceptance. Set `requireIdle` on the
+start when it must be refused while the session is busy. A fixture that checks
+what one turn did must wait for that turn to finish before it starts the next.
 
 To wait on the turn lifecycle, call `thread/read` with `ThreadReadParams{Ref: ref,
 Subscribe: true}` on the same daemon connection before `TurnStart`. Without
@@ -1850,7 +2011,30 @@ When adding a runtime env var:
 - Keep live-test opt-in gates explicit; a provider credential alone must not make a
   default test issue network requests.
 
+A fuzz target body runs once per seed and iteration, so a `Setenv("HOME", ...)`
+inside it forks a config home per iteration that a child `go` command may still
+be writing into when the next iteration removes it. Point HOME once per test
+binary or once per fuzz run outside the target body, through the package's shared
+isolate helper; the `test-hygiene-ratchets` check of `make lint-repo-audit`
+holds the target bodies that fork HOME to the number they carry today.
+
 ## Test File Layout
+
+In every suite, start a test edit by finding the tests for the same behavior.
+Remove duplicated setup in the cases you touch and fold related single-case
+files into the suite. If no compatible suite exists, start one named for the
+behavior, never for an individual case. Don't invent cases or group unrelated
+tests to hit a count. One table can cover many cases.
+
+Keep files separate when combining them would change which tests run or how
+they run, for example across build tags, runner targets, or incompatible
+file-scoped setup and teardown. Explain any required isolation in the PR.
+
+Keep Go tests beside the package they exercise. Put repository-wide tests
+for the installer, build scripts, hooks and CI in [`test/repo`](../../test/repo/).
+Keep the repository root free of `*_test.go` files. Run the suite with
+`go test ./test/repo`. Its `TestMain` switches to the repository root, so
+use root-relative paths such as `scripts/` in those tests.
 
 A test file covers one topic and stays under roughly 2,500 lines. The cap is a
 guide, not a gate: a lint on file length makes every large test addition a
@@ -1865,11 +2049,9 @@ that is already far past it.
 - Topical files import the helpers file. Helpers never import topical files,
   and topical files never import each other; a helper two of them need moves
   to the helpers file.
-- A split moves tests whole. It never merges, deletes or rewrites one, so the
-  test names are the same before and after. Where a file has `describe`
-  blocks, a block moves whole. Where it has none, group by the first noun in
-  the test names, and add a `describe` in the new file only when the group
-  already shares a `beforeEach`.
+- When splitting or combining files, move tests and `describe` blocks whole.
+  Preserve names, cases and assertions. Group by behavior and add a `describe`
+  only when the group already shares a `beforeEach`.
 - Mocks that vitest hoists (`vi.mock`) move with the tests that need them.
 
 Before removing a helper from a shared helpers file because your change left
@@ -1890,9 +2072,11 @@ assertions directly and record their verdicts. A helper typed against a
 larger interface than it calls hides which reports it uses and locks out
 every caller that is not a `*testing.T`.
 
-Prove a split lost nothing with `scripts/ops/test-inventory.sh`: list the
-test names before, list them after, and diff. The diff must be empty, and the
-PR description carries it.
+Prove a file move lost nothing. Compare discovery before and after the move
+with `scripts/ops/test-inventory.sh` where supported or the suite's own runner.
+Check each affected target and build tag, run the affected tests, and include
+the empty name diff for the move in the PR. For changes to the cases themselves,
+see [Deleting and Consolidating Tests](#deleting-and-consolidating-tests).
 
 ```sh
 scripts/ops/test-inventory.sh go cmd/evener-hub > before.txt
@@ -1904,7 +2088,7 @@ scripts/ops/test-inventory.sh diff before.txt after.txt
 ## Deleting and Consolidating Tests
 
 Deleting a test, or merging tests into one test or table, is its own kind of
-change, separate from a file split. Three kinds of test are candidates:
+change, separate from moving tests between files. Three kinds of test are candidates:
 
 - a test that executes lines and asserts nothing meaningful about them,
 - a test that repeats another test's scenario, and
@@ -1980,18 +2164,14 @@ $dev proof  -pkg agent -before before.cov -after after.cov -mutations mutations.
 <!-- BEGIN GENERATED: make targets. Edit make/testing.mk, then run `make generate`. -->
 | Command | Summary | What it proves | Trigger | Requires | Fails when |
 | --- | --- | --- | --- | --- | --- |
-| `make test-web` | The frontend's single gate entry point: typecheck, unit tests, then lint, run concurrently. | jsdom/unit-level frontend behavior, type safety, and source lint. | Local pre-merge; required CI web job. | The Go toolchain (the gate is the prebuilt evener-dev) and the installed Node dependencies; deterministic after those. Each check owns a private process home plus temporary/XDG roots and disables Node's compile cache; no real browser, provider, or network service. | Any of the three streams is nonzero; a missing or unhealthy frontend install fails preflight. |
+| `make test-web` | The frontend's single gate entry point: typecheck, unit tests, then lint, run concurrently. | jsdom/unit-level frontend behavior, type safety, and source lint. | Local pre-merge; required CI web job. | The Go toolchain (the gate is the prebuilt evener-dev) and the installed Node dependencies; deterministic after those. Each check owns a private process home plus temporary/XDG roots and disables Node's compile cache; no real browser, provider, or network service. WEB_PART splits the gate across CI's runners: k/n runs the k-th of n vitest shards, and checks runs everything else. | Any of the three streams is nonzero; a missing or unhealthy frontend install fails preflight. |
 | `make test-web-browser` | The Playwright E2E smoke suite against a real built `evener hub` and scripted `fakellm` provider. | The built frontend, AppWire WebSocket protocol, real Chromium rendering, and `evener` daemon runtime integrate cleanly across core user journeys (session lifecycle, reload persistence, navigation, attachments, and desktop/mobile responsive layouts). | Required CI web job; local pre-merge on a Chromium-capable host. | Go, Node 22+, frontend dependencies, and Playwright Chromium (`make web-preflight` then `(cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)`). | Any Playwright journey fails, reports runtime console/page errors, or cannot launch Chromium or the local hub server. |
 | `make test-hub-integration` | The hub's runner-bound integration tests, outside the timing ratchet. | The hub's daemon-retirement, host-deploy, live-stack E2E, and remote-hub source-budget tests pass with the full stack. | Required CI hub-integration job; local `make merge-approval-gate`. | Go and the live-stack binaries built by TestMain; an enforcing bwrap sandbox on CI. The default gate skips this exact set. | Any selected test fails, or the pattern matches no test. |
-| `make check-mermaid-freshness` | Fail if the committed mermaid bundle is stale (matches no rebuild). | src/generated/mermaidPage.ts equals `npx tsx scripts/build-mermaid-page.mts`, so the offline WebView page matches the generator and the shared sanitize constants it substitutes. | Local pre-merge when the generator, mermaid, DOMPurify, or the shared sanitize constants change; merge-approval-gate. | mobile-native's real node_modules install (esbuild, tsx). | The committed module differs from a rebuild; the message names the regeneration command. |
-| `make test-native` | The Expo Android app gate. | Metro bundles the real Android entry point, the native Vitest suites plus strict native TypeScript compilation pass against the checked-in Expo/React Native sources, the `mobile-native/src` sources match the native Biome formatter config (`mobile-native/biome.jsonc`, the `npm run lint` step), and the hand-run scripts/*.mts tools still resolve their module graph under tsx. | Native CI; local pre-merge when native sources change. | Node 22.13+ and an already-installed mobile-native dependency tree; does not contact a hub or provider - script resolution is checked without loading anything, since every one of those scripts opens a socket the moment its body runs. | Bundling, native tests, native typechecking, formatting, or script module resolution fail. |
-| `make native-preflight` | Ensure the mobile-native dependency install is present, real, and lockfile-compatible before any native target runs. | mobile-native/node_modules exists as a real directory, matches package-lock.json, and holds an executable .bin/expo, so Metro bundles with the pinned Expo instead of whatever `npx` finds on PATH. | Setup prerequisite for the native gates. | Node 22.13+; never installs, refusing instead with the command to run. | node_modules is missing, is a symlink (the bundler resolves no module through one, whatever the lockfiles say), is older than package-lock.json, or has no executable .bin/expo; the message names `cd mobile-native && npm ci`. |
-| `make test-native-bundle` | The Android app's Metro bundling gate. | Metro resolves every specifier the real Android entry point reaches — the app's own sources, the frontend sources its resolveRequest redirects, and the AppWire client wherever that package lives — and the export writes an Android bundle. | Native CI (via make test-native); local pre-merge when native sources or metro.config.js change. | Node 22.13+ and an already-installed mobile-native dependency tree; no device, simulator, packager, hub, or provider. Runs with a private process home plus temporary and XDG roots and passes --clear, so the verdict never comes from a warm Metro cache. ~10s on a developer Mac, bounded by `timeout 900` where coreutils provides it (the ubuntu runner, or a Mac with gtimeout); without it the run is unbounded and the CI step's timeout-minutes is the backstop. | Metro cannot resolve a module, the export fails, or the export writes no Android bundle. |
 | `make api-package-preflight` | Ensure the appwire-client/typescript dependency install is present and healthy before the qualification runner starts. | node_modules carries every dependency package-lock.json declares (optional entries aside), including the pinned tsc and the ws the qualification runner imports, or is repaired with npm ci. | Setup prerequisite for test-api-package. | Node 22+; never runs npm ci through a symlinked node_modules. | node_modules is missing and npm ci fails, is a mismatched symlink, or is newer than the lockfile yet incomplete — lacking a working tsc, the ws, or any other declared dependency; on a real install the message names `cd appwire-client/typescript && npm ci`, and on a symlinked one it names the shared install instead. |
 | `make test-api-package` | The independently consumable AppWire package qualification gate. | A packed package installs outside the checkout, exposes ESM and CommonJS runtime/type entry points, and executes its shipped read-only example against a scripted local WebSocket server. | Package CI; local pre-merge when protocol sources change. | Node 22+ and the protocol package's installed development dependencies (installed by api-package-preflight); qualification makes no external network requests. | Build, pack, outside-checkout install, runtime import/require, declaration checking, example protocol exchange or output validation fails. |
-| `make test` | The default local test gate: Go modules (short mode) plus the frontend, run concurrently. | Root short-mode tests, other module tests, and frontend typecheck/Vitest/Biome all pass. | Local quick check; included by the merge gate. | Scripted/fake external boundaries for default tests; runs ZERO fuzz-family tests, even at reduced depth. WEB=0 skips the frontend stream. TEST_SCOPE picks the Go modules: all (default), root (the root module alone) or nonroot (every other module); CI runs root and nonroot on separate runners. | Any module, frontend stream, or setup failure is nonzero. |
-| `make merge-approval-gate` | The canonical serial post-merge gate: lint, build, full tests, and native/package qualification. | make lint, make build, ROOT_FULL=1 make test, the timing budget checked against the rows that same test run produced, make test-hub-integration, make test-native and make test-api-package all pass, in that order. | Local pre-merge/post-merge; CI keeps equivalent checks in separate named jobs. | Does not run fuzz search, race testing, provider calls, or browser E2E smoke tests; those have separate owners. The timing check reads the gate's own run (EVENER_GATE_TIMING_TSV), so no test executes twice; it is strict where the ratchet's own policy is (CI) and warn-only on a local run; a named per-test ceiling breach is nonzero there, while an unnamed test over the flat ceiling only warns (#4601). | The first failing phase stops the gate and returns nonzero; do not infer a verdict from partial logs. |
-| `make test-race` | The permanent -race gate across every non-fuzz module. | Data races in the non-fuzz modules surface; frontend is intentionally not duplicated. | Required CI; local diagnostic. | A race-capable Go toolchain and more CPU/memory; WEB=0, AGENT_SHARDS=0 (unless RACE_AGENT_PART splits it) and AGENT_PARALLEL=6 to cap test concurrency under -race's ~10x slowdown, while cmd/evener-hub and cmd/evener stay sharded (12 hub shards, no cost survey: under -race the survey costs as much as the run). RACE_SCOPE defaults to all; CI uses the explicit root scope plus two agent parts and nonagent on separate runners. The two new scopes derive from GO_MODULES; nonroot remains the local aggregate. RACE_ROOT_PART (root scope only) splits the root module across runners: all (default), hub (only cmd/evener-hub's shards), or rest (everything else in the root module). RACE_AGENT_PART (agent scope only) splits the agent module the same way: all (default, one unsharded go test) or k/m, which runs part k of m of 8 equally weighted agent shards, the module's subpackages riding with the last part. | Any race report, test failure, or setup failure is nonzero. |
+| `make test` | The default local test gate: Go modules (short mode) plus the frontend, run concurrently. | Root short-mode tests, other module tests, and frontend typecheck/Vitest/Biome all pass. | Local quick check; included by the merge gate. | An executable /usr/bin/time with -p support. Default tests use scripted external services and exclude fuzz runs. WEB=0 skips the frontend stream. TEST_SCOPE picks the Go modules: all (default), root (the root module alone), agent (the agent module alone) or nonroot (every module but the root one). TEST_ROOT_PART (root scope only) splits the root module: all (default), hub-k/m (part k of m of cmd/evener-hub's shards), cli (cmd/evener), repo (the repository's own test package), index (internal/transcriptindex), internal (the other packages under internal/), or rest (every other root package). TEST_AGENT_PART splits the agent module: all (default), k/m (part k of m of the agent package's equally weighted shards; agent scope), or subpackages (its other packages; agent or nonroot scope). CI runs each part on its own runner. | Any module, frontend stream, or setup failure is nonzero. |
+| `make merge-approval-gate` | Run the seven local merge checks in order. | make lint, make build, make docs-check, ROOT_FULL=1 make test, the timing check on that run, make test-hub-integration, and make test-api-package pass in sequence. | Local pre-merge and post-merge. CI splits the work across jobs. | The tools for each step, including Chromium for docs-check. Run fuzz search, race tests, live provider checks, and test-web-browser separately. | The first failed step stops the gate. With a baseline and nonempty CI, the timing check enforces package and named test limits. Unnamed tests over the flat limit only warn. Broken measurements fail even on a local run. |
+| `make test-race` | The permanent -race gate across every non-fuzz module. | Data races in the non-fuzz modules surface; frontend is intentionally not duplicated. | Required CI; local diagnostic. | A race-capable Go toolchain and more CPU/memory; WEB=0, AGENT_SHARDS=0 (unless RACE_AGENT_PART splits it) and AGENT_PARALLEL=6 to cap test concurrency under -race's ~10x slowdown, while cmd/evener-hub and cmd/evener stay sharded (12 hub shards, no cost survey: under -race the survey costs as much as the run), and transcriptindex runs as two equal-count shard parts. RACE_SCOPE defaults to all; CI uses the root, agent and nonagent scopes, the first two in parts, each on its own runner. The agent and nonagent scopes derive from GO_MODULES; nonroot remains the local aggregate. RACE_ROOT_PART (root scope only) splits the root module as make test's TEST_ROOT_PART does, and RACE_AGENT_PART the agent module as TEST_AGENT_PART does, except that all (the default) runs it as one unsharded go test. | Any race report, test failure, or setup failure is nonzero. |
 | `make vet` | go vet across every non-fuzz workspace module. | go vet diagnostics for every module, independent of the tagged lint floors. | Required CI; local diagnostic. | Deterministic Go analysis; no provider calls. | Any module's vet failure is nonzero. |
 | `make test-timing-budget` | Ratchet per-package test CPU time, with a wall-time backstop, against testing-budget.json. | A timing regression does not silently erode the suite's runtime wins — fail at 1.5x the checked-in CPU budget, warn at 1.1x, fail at 2.5x the wall budget (a package slowed by waiting), plus a per-test ceiling: a test named in the map is compared strictly against its ceiling (a breach is nonzero under CHECK=1 in a CI-shaped environment), while a test named nowhere keeps the flat perTestCeilingSeconds and is warn-only in every mode, CHECK=1 included, so the unnamed backlog cannot red the gate (#4601). The checked-in budget carries the package-cpu-seconds metric marker, so per-package ratios are enforced; the frontend "web" row, which has no CPU measurement, keeps 1.5x/1.1x of its wall budget. A budget file without the marker downgrades every ratio failure to a warning. | Local/on-demand. merge-approval-gate runs the check through --measured over the rows its own ROOT_FULL=1 make test run captured, so enforcing the budget no longer needs a second full test run (issue #144); invoked bare it still measures by running the suite itself. CHECK=1 enforces the ratios; bare invocation only measures and prints them, except for a broken measurement, which is nonzero either way. | Deterministic; no provider calls. Reuses gate-surface-lib.sh, so it measures the same surface ROOT_FULL=1 make test proves. | A broken measurement — go list or go test exiting nonzero, a go list package with no terminal event in the stream, or a Go package that ran tests with no CPU row — is nonzero in every mode, and --bless refuses it. A narrowed bless refreshes the packages it measured and preserves the rest of the file instead of deleting entries it did not measure; a full rebaseline also drops entries go list no longer reports. Under CHECK=1 in a CI-shaped environment a Go package over 1.5x its CPU budget or 2.5x its wall budget is nonzero once the budget file carries the CPU metric marker; while the marker is absent those ratios warn, the "web" row among them. A named per-test ceiling breach is nonzero under CHECK=1; a test named nowhere that is over the flat ceiling is reported but nonzero in no mode. A missing budget file, or one whose packages and wallPackages maps are both empty, always exits zero; a malformed budget file (a top-level value that is not an object, invalid JSON, a packages or wallPackages value that is present but not an object, a package budget value that is not a finite number, a perTestCeilingSeconds that is present but not a finite number, a perTestCeiling that is present but not an object, or a per-test ceiling that is not a finite, float-convertible number including an integer too large to convert) is a broken config and is nonzero in every mode, naming the file and the entry (#4609, #4614, #4618, #4622, #4629). |
 

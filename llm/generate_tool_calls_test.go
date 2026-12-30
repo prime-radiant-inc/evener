@@ -3,400 +3,103 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 )
 
-// callRecord captures when a single tool call started and ended, along with its
-// position in the original calls slice.
-type callRecord struct {
-	index int
-	name  string
-	start time.Time
-	end   time.Time
-}
+// callInterval is when one tool call ran.
+type callInterval struct{ start, end time.Time }
 
-// makeTimingToolIndex builds a toolIndex (via prepareTools) where every tool
-// sleeps for sleepDur, then records a callRecord into *records under mu.
-// toolSpecs is a slice of (name, readOnly) pairs.
+// executeToolCalls runs neighbouring read-only calls together and everything
+// else alone, in the order the model asked for them. A call's name says what it
+// is: "read..." is read-only, "write..." is not, and "unknown" is no tool.
 //
-// Callers run inside a synctest bubble, where the sleep and time.Now read the
-// bubble's fake clock. The clock advances only once every goroutine in the
-// bubble is durably blocked, so calls executeToolCalls launches together all
-// start at the same instant and overlap, while serialized calls abut exactly:
-// the interval assertions are exact in both directions, with no scheduler
-// jitter to absorb and no wall time spent sleeping.
-func makeTimingToolIndex(t *testing.T, sleepDur time.Duration, records *[]callRecord, mu *sync.Mutex, toolSpecs []struct {
-	name     string
-	readOnly bool
-}) map[string]Tool {
-	t.Helper()
-	tools := make([]Tool, len(toolSpecs))
-	for i, spec := range toolSpecs {
-		tools[i] = Tool{
-			Definition: ToolDefinition{
-				Name:       spec.name,
-				Parameters: map[string]any{"type": "object", "properties": map[string]any{}},
-			},
-			ReadOnly: spec.readOnly,
-			Execute: func(ctx context.Context, args any) (any, error) {
-				start := time.Now()
-				time.Sleep(sleepDur)
-				end := time.Now()
-				mu.Lock()
-				*records = append(*records, callRecord{index: i, name: spec.name, start: start, end: end})
-				mu.Unlock()
-				return spec.name + "-result", nil
-			},
-		}
+// Each tool sleeps on the bubble's fake clock, which advances only once every
+// goroutine is blocked. Calls launched together therefore cover the same
+// interval, and serialized calls abut exactly.
+func TestExecuteToolCallsRunsNeighbouringReadsTogetherAndTheRestAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// groups holds the calls in order; the calls of one group run together,
+		// and a group starts only once the one before it is done.
+		groups [][]string
+	}{
+		{name: "one read", groups: [][]string{{"read1"}}},
+		{name: "all reads", groups: [][]string{{"read1", "read2", "read3"}}},
+		{name: "reads then a write", groups: [][]string{{"read1", "read2"}, {"write1"}}},
+		{name: "a write then reads", groups: [][]string{{"write1"}, {"read1", "read2"}}},
+		{name: "reads and writes alternating", groups: [][]string{{"read1"}, {"write1"}, {"read2"}, {"write2"}, {"read3"}}},
+		{name: "two writes", groups: [][]string{{"write1"}, {"write2"}}},
+		{name: "an unknown tool splits the reads around it", groups: [][]string{{"read1"}, {"unknown"}, {"read2"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var mu sync.Mutex
+				ran := map[string]callInterval{}
+				var tools []Tool
+				var calls []ToolCallData
+				for _, name := range slices.Concat(tc.groups...) {
+					calls = append(calls, ToolCallData{ID: "call-" + name, Name: name, Arguments: json.RawMessage(`{}`), Type: "function"})
+					if name == "unknown" {
+						continue
+					}
+					tools = append(tools, Tool{
+						Definition: ToolDefinition{Name: name, Parameters: map[string]any{"type": "object", "properties": map[string]any{}}},
+						ReadOnly:   strings.HasPrefix(name, "read"),
+						Execute: func(context.Context, any) (any, error) {
+							start := time.Now()
+							time.Sleep(25 * time.Millisecond)
+							mu.Lock()
+							defer mu.Unlock()
+							ran[name] = callInterval{start, time.Now()}
+							return name + "-result", nil
+						},
+					})
+				}
+				idx, _, err := prepareTools(tools)
+				if err != nil {
+					t.Fatalf("prepareTools: %v", err)
+				}
+
+				results := executeToolCalls(context.Background(), idx, calls, nil, nil)
+
+				if len(results) != len(calls) || len(ran) != len(tools) {
+					t.Fatalf("%d results and %d tools run, want %d and %d", len(results), len(ran), len(calls), len(tools))
+				}
+				for i, call := range calls {
+					if results[i].ToolCallID != call.ID {
+						t.Errorf("result %d answers %q, want %q", i, results[i].ToolCallID, call.ID)
+					}
+					if unknown := call.Name == "unknown"; results[i].IsError != unknown {
+						t.Errorf("%s: IsError = %v, want %v (%v)", call.Name, results[i].IsError, unknown, results[i].Content)
+					} else if !unknown && results[i].Content != call.Name+"-result" {
+						t.Errorf("%s returned %v", call.Name, results[i].Content)
+					}
+				}
+				var before callInterval
+				for _, group := range tc.groups {
+					if group[0] == "unknown" {
+						continue
+					}
+					first := ran[group[0]]
+					if first.start.Before(before.end) {
+						t.Errorf("%s started before the calls ahead of it were done", group[0])
+					}
+					for _, name := range group[1:] {
+						if ran[name] != first {
+							t.Errorf("%s ran over %v and %s over %v, want the same interval", group[0], first, name, ran[name])
+						}
+					}
+					before = first
+				}
+			})
+		})
 	}
-	idx, _, err := prepareTools(tools)
-	if err != nil {
-		t.Fatalf("prepareTools: %v", err)
-	}
-	return idx
-}
-
-// makeCall constructs a ToolCallData with empty JSON arguments.
-func makeCall(id, name string) ToolCallData {
-	return ToolCallData{ID: id, Name: name, Arguments: json.RawMessage(`{}`), Type: "function"}
-}
-
-// recordFor returns the callRecord whose name matches, or fails the test.
-func recordFor(t *testing.T, records []callRecord, name string) callRecord {
-	t.Helper()
-	for _, r := range records {
-		if r.name == name {
-			return r
-		}
-	}
-	t.Fatalf("no callRecord for tool %q", name)
-	return callRecord{}
-}
-
-// overlaps returns true when two time intervals intersect (exclusive on boundary).
-func overlaps(a, b callRecord) bool {
-	return a.start.Before(b.end) && b.start.Before(a.end)
-}
-
-// completedBefore returns true when a ended before b started (non-overlapping order).
-func completedBefore(a, b callRecord) bool {
-	return !a.end.After(b.start)
-}
-
-func TestExecuteToolCalls_SingleCall(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
-	synctest.Test(t, func(t *testing.T) {
-		const sleep = 20 * time.Millisecond
-		var mu sync.Mutex
-		var records []callRecord
-
-		toolSpecs := []struct {
-			name     string
-			readOnly bool
-		}{{"read1", true}}
-		idx := makeTimingToolIndex(t, sleep, &records, &mu, toolSpecs)
-
-		calls := []ToolCallData{makeCall("c1", "read1")}
-		results := executeToolCalls(context.Background(), idx, calls, nil, nil)
-
-		if len(results) != 1 {
-			t.Fatalf("results: got %d want 1", len(results))
-		}
-		if results[0].IsError {
-			t.Fatalf("unexpected error: %v", results[0].Content)
-		}
-		if results[0].Content != "read1-result" {
-			t.Fatalf("content: got %v want read1-result", results[0].Content)
-		}
-		if len(records) != 1 {
-			t.Fatalf("callRecords: got %d want 1", len(records))
-		}
-	})
-}
-
-func TestExecuteToolCalls_AllReads(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
-	synctest.Test(t, func(t *testing.T) {
-		const sleep = 25 * time.Millisecond
-		var mu sync.Mutex
-		var records []callRecord
-
-		toolSpecs := []struct {
-			name     string
-			readOnly bool
-		}{
-			{"read1", true},
-			{"read2", true},
-			{"read3", true},
-		}
-		idx := makeTimingToolIndex(t, sleep, &records, &mu, toolSpecs)
-
-		calls := []ToolCallData{
-			makeCall("c1", "read1"),
-			makeCall("c2", "read2"),
-			makeCall("c3", "read3"),
-		}
-		results := executeToolCalls(context.Background(), idx, calls, nil, nil)
-
-		if len(results) != 3 {
-			t.Fatalf("results: got %d want 3", len(results))
-		}
-		for _, r := range results {
-			if r.IsError {
-				t.Fatalf("unexpected error in %s: %v", r.Name, r.Content)
-			}
-		}
-
-		r1 := recordFor(t, records, "read1")
-		r2 := recordFor(t, records, "read2")
-		r3 := recordFor(t, records, "read3")
-
-		// All three should overlap — they ran in parallel.
-		if !overlaps(r1, r2) {
-			t.Errorf("read1 and read2 did not overlap (not parallel): r1=%v-%v r2=%v-%v", r1.start, r1.end, r2.start, r2.end)
-		}
-		if !overlaps(r1, r3) {
-			t.Errorf("read1 and read3 did not overlap (not parallel): r1=%v-%v r3=%v-%v", r1.start, r1.end, r3.start, r3.end)
-		}
-	})
-}
-
-func TestExecuteToolCalls_ReadThenWrite(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
-	synctest.Test(t, func(t *testing.T) {
-		const sleep = 25 * time.Millisecond
-		var mu sync.Mutex
-		var records []callRecord
-
-		toolSpecs := []struct {
-			name     string
-			readOnly bool
-		}{
-			{"read1", true},
-			{"read2", true},
-			{"write1", false},
-		}
-		idx := makeTimingToolIndex(t, sleep, &records, &mu, toolSpecs)
-
-		calls := []ToolCallData{
-			makeCall("c1", "read1"),
-			makeCall("c2", "read2"),
-			makeCall("c3", "write1"),
-		}
-		results := executeToolCalls(context.Background(), idx, calls, nil, nil)
-
-		if len(results) != 3 {
-			t.Fatalf("results: got %d want 3", len(results))
-		}
-
-		r1 := recordFor(t, records, "read1")
-		r2 := recordFor(t, records, "read2")
-		w1 := recordFor(t, records, "write1")
-
-		// Reads should overlap each other (parallel batch).
-		if !overlaps(r1, r2) {
-			t.Errorf("read1 and read2 did not overlap: r1=%v-%v r2=%v-%v", r1.start, r1.end, r2.start, r2.end)
-		}
-		// Both reads must complete before the write starts.
-		if !completedBefore(r1, w1) {
-			t.Errorf("read1 did not complete before write1: r1.end=%v w1.start=%v", r1.end, w1.start)
-		}
-		if !completedBefore(r2, w1) {
-			t.Errorf("read2 did not complete before write1: r2.end=%v w1.start=%v", r2.end, w1.start)
-		}
-	})
-}
-
-func TestExecuteToolCalls_WriteThenRead(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
-	synctest.Test(t, func(t *testing.T) {
-		const sleep = 25 * time.Millisecond
-		var mu sync.Mutex
-		var records []callRecord
-
-		toolSpecs := []struct {
-			name     string
-			readOnly bool
-		}{
-			{"write1", false},
-			{"read1", true},
-			{"read2", true},
-		}
-		idx := makeTimingToolIndex(t, sleep, &records, &mu, toolSpecs)
-
-		calls := []ToolCallData{
-			makeCall("c1", "write1"),
-			makeCall("c2", "read1"),
-			makeCall("c3", "read2"),
-		}
-		results := executeToolCalls(context.Background(), idx, calls, nil, nil)
-
-		if len(results) != 3 {
-			t.Fatalf("results: got %d want 3", len(results))
-		}
-
-		w1 := recordFor(t, records, "write1")
-		r1 := recordFor(t, records, "read1")
-		r2 := recordFor(t, records, "read2")
-
-		// Write must complete before either read starts.
-		if !completedBefore(w1, r1) {
-			t.Errorf("write1 did not complete before read1: w1.end=%v r1.start=%v", w1.end, r1.start)
-		}
-		if !completedBefore(w1, r2) {
-			t.Errorf("write1 did not complete before read2: w1.end=%v r2.start=%v", w1.end, r2.start)
-		}
-		// The two reads should run in parallel.
-		if !overlaps(r1, r2) {
-			t.Errorf("read1 and read2 did not overlap: r1=%v-%v r2=%v-%v", r1.start, r1.end, r2.start, r2.end)
-		}
-	})
-}
-
-func TestExecuteToolCalls_InterleavedReadWrite(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
-	synctest.Test(t, func(t *testing.T) {
-		// Pattern: [read, write, read, write, read]
-		// Expected groups: group1(read1) → group2(write1) → group3(read2) → group4(write2) → group5(read3)
-		const sleep = 25 * time.Millisecond
-		var mu sync.Mutex
-		var records []callRecord
-
-		toolSpecs := []struct {
-			name     string
-			readOnly bool
-		}{
-			{"read1", true},
-			{"write1", false},
-			{"read2", true},
-			{"write2", false},
-			{"read3", true},
-		}
-		idx := makeTimingToolIndex(t, sleep, &records, &mu, toolSpecs)
-
-		calls := []ToolCallData{
-			makeCall("c1", "read1"),
-			makeCall("c2", "write1"),
-			makeCall("c3", "read2"),
-			makeCall("c4", "write2"),
-			makeCall("c5", "read3"),
-		}
-		results := executeToolCalls(context.Background(), idx, calls, nil, nil)
-
-		if len(results) != 5 {
-			t.Fatalf("results: got %d want 5", len(results))
-		}
-
-		read1 := recordFor(t, records, "read1")
-		writ1 := recordFor(t, records, "write1")
-		read2 := recordFor(t, records, "read2")
-		writ2 := recordFor(t, records, "write2")
-		read3 := recordFor(t, records, "read3")
-
-		// Each group must complete before the next starts.
-		if !completedBefore(read1, writ1) {
-			t.Errorf("read1 must complete before write1: read1.end=%v write1.start=%v", read1.end, writ1.start)
-		}
-		if !completedBefore(writ1, read2) {
-			t.Errorf("write1 must complete before read2: write1.end=%v read2.start=%v", writ1.end, read2.start)
-		}
-		if !completedBefore(read2, writ2) {
-			t.Errorf("read2 must complete before write2: read2.end=%v write2.start=%v", read2.end, writ2.start)
-		}
-		if !completedBefore(writ2, read3) {
-			t.Errorf("write2 must complete before read3: write2.end=%v read3.start=%v", writ2.end, read3.start)
-		}
-	})
-}
-
-func TestExecuteToolCalls_ConsecutiveWritesSerialized(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
-	synctest.Test(t, func(t *testing.T) {
-		const sleep = 25 * time.Millisecond
-		var mu sync.Mutex
-		var records []callRecord
-
-		toolSpecs := []struct {
-			name     string
-			readOnly bool
-		}{
-			{"write1", false},
-			{"write2", false},
-		}
-		idx := makeTimingToolIndex(t, sleep, &records, &mu, toolSpecs)
-
-		calls := []ToolCallData{
-			makeCall("c1", "write1"),
-			makeCall("c2", "write2"),
-		}
-		results := executeToolCalls(context.Background(), idx, calls, nil, nil)
-
-		if len(results) != 2 {
-			t.Fatalf("results: got %d want 2", len(results))
-		}
-
-		w1 := recordFor(t, records, "write1")
-		w2 := recordFor(t, records, "write2")
-
-		// Writes must be serialized: first completes before second starts.
-		if !completedBefore(w1, w2) {
-			t.Errorf("write1 and write2 overlapped (not serialized): w1=%v-%v w2=%v-%v", w1.start, w1.end, w2.start, w2.end)
-		}
-	})
-}
-
-func TestExecuteToolCalls_UnknownToolDefaultsNonReadOnly(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
-	synctest.Test(t, func(t *testing.T) {
-		// An unknown tool name should be treated as non-read-only: it must be serialized
-		// and not batched with adjacent reads.
-		const sleep = 50 * time.Millisecond
-		var mu sync.Mutex
-		var records []callRecord
-
-		// Only register read1; "mystery" is intentionally absent from the toolIndex.
-		toolSpecs := []struct {
-			name     string
-			readOnly bool
-		}{
-			{"read1", true},
-		}
-		idx := makeTimingToolIndex(t, sleep, &records, &mu, toolSpecs)
-
-		calls := []ToolCallData{
-			makeCall("c1", "read1"),
-			makeCall("c2", "mystery"), // unknown tool
-		}
-		results := executeToolCalls(context.Background(), idx, calls, nil, nil)
-
-		if len(results) != 2 {
-			t.Fatalf("results: got %d want 2", len(results))
-		}
-
-		// read1 should succeed; mystery should be an error (unknown tool).
-		if results[0].IsError {
-			t.Fatalf("read1 unexpected error: %v", results[0].Content)
-		}
-		if !results[1].IsError {
-			t.Fatalf("mystery expected error result, got none")
-		}
-
-		// read1 must complete before mystery starts — the unknown tool flushes the read batch first.
-		r1 := recordFor(t, records, "read1")
-
-		// mystery never executes (executeSingleToolCall returns immediately for unknown tools
-		// without calling Execute), so there's no timing record for it.
-		// We verify the ordering constraint via result ordering: results[0] is read1,
-		// results[1] is mystery (isError). The read batch was flushed synchronously before
-		// mystery was attempted, so read1 completed before mystery's result was written.
-		// Confirm read1 completed without error and mystery errored.
-		if r1.name != "read1" {
-			t.Errorf("expected records[0] to be read1, got %q", r1.name)
-		}
-	})
 }
 
 // Preparation stores the open empty object schema for a parameterless tool and
@@ -449,5 +152,23 @@ func TestPrepareToolsPreservesTheNoArgumentDefinition(t *testing.T) {
 	// no-argument tool, so preserving nil must not cost argument checking.
 	if _, ok := idx["no_args"]; !ok {
 		t.Fatal("the no-argument tool must still be callable")
+	}
+}
+
+func TestPrepareToolsRejectsDefinitionsItCannotCompile(t *testing.T) {
+	t.Parallel()
+	cases := map[string]ToolDefinition{
+		"name with a hyphen":      {Name: "bad-name", Parameters: map[string]any{"type": "object"}},
+		"root is not an object":   {Name: "x", Parameters: map[string]any{"type": "array"}},
+		"invalid pattern":         {Name: "x", Parameters: map[string]any{"type": "object", "patternProperties": map[string]any{"[": map[string]any{}}}},
+		"schema is not JSON data": {Name: "x", Parameters: map[string]any{"type": "object", "default": make(chan int)}},
+	}
+	for name, def := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, _, err := prepareTools([]Tool{{Definition: def}}); err == nil {
+				t.Fatal("prepareTools accepted the definition")
+			}
+		})
 	}
 }

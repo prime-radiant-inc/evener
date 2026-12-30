@@ -45,33 +45,15 @@ func TestPrefetchLiveModelsPopulatesHeldRegistry(t *testing.T) {
 // holder keeps whatever rows it already has. The agent's own live
 // listing is the child's to make and stays untouched.
 func TestPrefetchSkipsCommandCredentialedInstances(t *testing.T) {
-	valueexpr.ResetForTest()
-	t.Cleanup(valueexpr.ResetForTest)
-	runs := 0
-	valueexpr.RunCommand = func(string, []string) (string, error) {
-		runs++
-		return "token", nil
-	}
 	var hits int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ctl, runs := commandCredentialController(t, func(w http.ResponseWriter, _ *http.Request) {
 		hits++
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-live"}]}`))
-	}))
-	t.Cleanup(srv.Close)
-	dir := t.TempDir()
-	tomlPath := filepath.Join(dir, "providers.toml")
-	cfg := "[providers.gw]\nbase = \"openai-compatible\"\nbase_url = \"" + srv.URL + "/v1\"\napi_key = '''$(gw-mint)'''\n"
-	if err := os.WriteFile(tomlPath, []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ctl := newTestInstancesController(t, tomlPath, dir, t.TempDir(), nil)
-	if err := ctl.reg.Reload(); err != nil {
-		t.Fatalf("Reload: %v", err)
-	}
+	})
 	prefetchAllLiveModels(context.Background(), ctl.reg, nil, func() {})
-	if runs != 0 {
-		t.Fatalf("the prefetch executed the credential command %d time(s); the hub never runs credential commands", runs)
+	if *runs != 0 {
+		t.Fatalf("the prefetch executed the credential command %d time(s); the hub never runs credential commands", *runs)
 	}
 	if hits != 0 {
 		t.Fatal("the prefetch contacted the endpoint for an instance whose credential it never materializes")
@@ -83,6 +65,23 @@ func TestPrefetchSkipsCommandCredentialedInstances(t *testing.T) {
 // never (spec §10.1) — opening the settings pane must not run a
 // password-manager command with no session launched.
 func TestInstanceListNeverMintsCommandCredentials(t *testing.T) {
+	ctl, runs := commandCredentialController(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	})
+	if len(ctl.List().Instances) == 0 {
+		t.Fatal("no instances listed")
+	}
+	if *runs != 0 {
+		t.Fatalf("the instance-list RPC executed the credential command %d time(s); the pane displays destinations, the child alone runs credential commands", *runs)
+	}
+}
+
+// commandCredentialController builds an instance whose key is a credential
+// command and serves listing requests through handler. It returns the number
+// of times the command ran.
+func commandCredentialController(t *testing.T, handler http.HandlerFunc) (*hubInstancesController, *int) {
+	t.Helper()
 	valueexpr.ResetForTest()
 	t.Cleanup(valueexpr.ResetForTest)
 	runs := 0
@@ -90,10 +89,7 @@ func TestInstanceListNeverMintsCommandCredentials(t *testing.T) {
 		runs++
 		return "token", nil
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[]}`))
-	}))
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
 	tomlPath := filepath.Join(dir, "providers.toml")
@@ -105,12 +101,7 @@ func TestInstanceListNeverMintsCommandCredentials(t *testing.T) {
 	if err := ctl.reg.Reload(); err != nil {
 		t.Fatalf("Reload: %v", err)
 	}
-	if len(ctl.List().Instances) == 0 {
-		t.Fatal("no instances listed")
-	}
-	if runs != 0 {
-		t.Fatalf("the instance-list RPC executed the credential command %d time(s); the pane displays destinations, the child alone runs credential commands", runs)
-	}
+	return ctl, &runs
 }
 
 func TestPrefetchLiveModelsBroadcastsOnCapabilityChange(t *testing.T) {
@@ -237,38 +228,53 @@ func TestPrefetchLiveModelsSurvivesUnreachable(t *testing.T) {
 	}
 }
 
-func TestFetchInstanceLiveFallsBackAfterProviderFailure(t *testing.T) {
-	ctl, gw := newListingController(t)
-	gw.status.Store(http.StatusOK)
-	if err := fetchInstanceLive(context.Background(), ctl.reg, ctl.auth, "gw"); err != nil {
-		t.Fatalf("initial live fetch: %v", err)
+// TestFetchInstanceLiveFallsBackAfterFailedOrUnusableListing pins that a refresh
+// that fails or yields an unusable listing restores the static catalog instead
+// of keeping stale live rows.
+func TestFetchInstanceLiveFallsBackAfterFailedOrUnusableListing(t *testing.T) {
+	cases := []struct {
+		name         string
+		breakListing func(*listingGateway)
+		wantErr      bool
+		fetchFailure string
+		modelFailure string
+	}{
+		{
+			name:         "provider-failure",
+			breakListing: func(gw *listingGateway) { gw.status.Store(http.StatusServiceUnavailable) },
+			wantErr:      true,
+			fetchFailure: "provider failure reported success",
+			modelFailure: "entry models after provider failure = %+v, want static fallback without stale live ids",
+		},
+		{
+			name:         "unusable-listing",
+			breakListing: func(gw *listingGateway) { gw.noTools.Store(true) },
+			fetchFailure: "unusable live fetch: %v",
+			modelFailure: "entry models after unusable listing = %+v, want static fallback without filtered live ids",
+		},
 	}
-	gw.status.Store(http.StatusServiceUnavailable)
-	if err := fetchInstanceLive(context.Background(), ctl.reg, ctl.auth, "gw"); err == nil {
-		t.Fatal("provider failure reported success")
-	}
-	got := entry(t, ctl.List(), "gw")
-	if slices.ContainsFunc(got.Models, func(m appwire.InstanceModelEntry) bool { return m.ID == "gpt-live" }) ||
-		!slices.ContainsFunc(got.Models, func(m appwire.InstanceModelEntry) bool { return m.ID == "catalog-fallback" }) {
-		t.Fatalf("entry models after provider failure = %+v, want static fallback without stale live ids", got.Models)
-	}
-}
-
-func TestFetchInstanceLiveFallsBackAfterUnusableListing(t *testing.T) {
-	ctl, gw := newListingController(t)
-	gw.status.Store(http.StatusOK)
-	if err := fetchInstanceLive(context.Background(), ctl.reg, ctl.auth, "gw"); err != nil {
-		t.Fatalf("initial live fetch: %v", err)
-	}
-	gw.noTools.Store(true)
-
-	if err := fetchInstanceLive(context.Background(), ctl.reg, ctl.auth, "gw"); err != nil {
-		t.Fatalf("unusable live fetch: %v", err)
-	}
-	got := entry(t, ctl.List(), "gw")
-	if slices.ContainsFunc(got.Models, func(m appwire.InstanceModelEntry) bool { return m.ID == "gpt-live" }) ||
-		!slices.ContainsFunc(got.Models, func(m appwire.InstanceModelEntry) bool { return m.ID == "catalog-fallback" }) {
-		t.Fatalf("entry models after unusable listing = %+v, want static fallback without filtered live ids", got.Models)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctl, gw := newListingController(t)
+			gw.status.Store(http.StatusOK)
+			if err := fetchInstanceLive(context.Background(), ctl.reg, ctl.auth, "gw"); err != nil {
+				t.Fatalf("initial live fetch: %v", err)
+			}
+			tc.breakListing(gw)
+			err := fetchInstanceLive(context.Background(), ctl.reg, ctl.auth, "gw")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal(tc.fetchFailure)
+				}
+			} else if err != nil {
+				t.Fatalf(tc.fetchFailure, err)
+			}
+			got := entry(t, ctl.List(), "gw")
+			if slices.ContainsFunc(got.Models, func(m appwire.InstanceModelEntry) bool { return m.ID == "gpt-live" }) ||
+				!slices.ContainsFunc(got.Models, func(m appwire.InstanceModelEntry) bool { return m.ID == "catalog-fallback" }) {
+				t.Fatalf(tc.modelFailure, got.Models)
+			}
+		})
 	}
 }
 
@@ -327,45 +333,72 @@ func runStartupPrefetch(t *testing.T, start func(startBackground func(func()))) 
 
 // TestPrefetchKeepsAuthoritativeEmptyRoster pins the account-owned catalog
 // through the hub's publish path and a reload: the subscription answered with
-// no usable rows, so no bundled Copilot row may appear, before or after the
+// no supported rows, so no bundled Copilot row may appear, before or after the
 // snapshot is carried onto a fresh registry.
 func TestPrefetchKeepsAuthoritativeEmptyRoster(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/models") {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[]}`))
-	}))
-	t.Cleanup(srv.Close)
-	dir := t.TempDir()
-	stateDir := t.TempDir()
-	if err := githubcopilot.SaveAuth(stateDir, "work", githubcopilot.AuthRecord{
-		Instance: "work", Scheme: githubcopilot.AuthScheme, Version: 1,
-		AccessToken: "access", CopilotToken: "copilot", AccountID: "account-1",
-		ObtainedAt: time.Now().Add(-time.Hour), CopilotExpiry: time.Now().Add(24 * time.Hour),
-	}); err != nil {
-		t.Fatalf("SaveAuth: %v", err)
+	for _, tc := range []struct{ name, body string }{
+		{"empty", `{"data":[]}`},
+		{"no tools", `{"data":[{"id":"no-tools","capabilities":{"supports":{"tool_calls":false}}}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := &atomic.Int32{}
+			status.Store(http.StatusOK)
+			ctl := copilotListingController(t, status, tc.body)
+			prefetchAllLiveModels(t.Context(), ctl.reg, nil, func() {})
+			if got := entry(t, ctl.List(), "work"); len(got.Models) != 0 {
+				t.Fatalf("models = %+v, want none from an authoritative empty roster", got.Models)
+			}
+			if err := ctl.reg.Reload(); err != nil {
+				t.Fatalf("Reload: %v", err)
+			}
+			if got := entry(t, ctl.List(), "work"); len(got.Models) != 0 {
+				t.Fatalf("models after reload = %+v, want the empty roster carried", got.Models)
+			}
+		})
 	}
-	tomlPath := filepath.Join(dir, "providers.toml")
-	cfg := "[providers.work]\nbase = \"github-copilot\"\nbase_url = \"" + srv.URL + "/v1\"\n"
-	if err := os.WriteFile(tomlPath, []byte(cfg), 0o600); err != nil {
+}
+
+func TestRefreshKeepsLocallyDisabledCopilotModels(t *testing.T) {
+	status := &atomic.Int32{}
+	status.Store(http.StatusOK)
+	ctl := copilotListingController(t, status, `{"data":[
+	 {"id":"account-live-row","supported_endpoints":["/responses"],"capabilities":{"family":"gpt","supports":{"tool_calls":true}}}
+	]}`)
+	installRealProbeLoader(ctl.auth, filepath.Join(filepath.Dir(ctl.providersConfigPath), "credentials.toml"), nil)
+	prefetchAllLiveModels(t.Context(), ctl.reg, nil, func() {})
+	toggle := appwire.InstanceSetModelDisabledParams{Name: "work", Model: "account-live-row", Disabled: true}
+	checkSwitch := func(disabled bool) {
+		t.Helper()
+		models := entry(t, ctl.List(), "work").Models
+		if len(models) != 1 || models[0].ID != toggle.Model || models[0].Disabled != disabled {
+			t.Fatalf("models = %+v, want only %s with disabled=%t", models, toggle.Model, disabled)
+		}
+	}
+	checkSwitch(false)
+	if err := ctl.SetModelDisabled(toggle); err != nil {
 		t.Fatal(err)
 	}
-	ctl := newTestInstancesController(t, tomlPath, dir, stateDir, nil)
-	if err := ctl.reg.Reload(); err != nil {
-		t.Fatalf("Reload: %v", err)
+	checkSwitch(true)
+	if err := ctl.RefreshModels(t.Context(), appwire.InstanceRefreshModelsParams{Name: "work"}); err != nil {
+		t.Fatal(err)
 	}
-	prefetchAllLiveModels(context.Background(), ctl.reg, nil, func() {})
-	if got := entry(t, ctl.List(), "work"); len(got.Models) != 0 {
-		t.Fatalf("models = %+v, want none from an authoritative empty roster", got.Models)
+	checkSwitch(true)
+	if ids, err := ctl.reg.Get().ModelIDs("work"); err != nil || len(ids) != 0 {
+		t.Fatalf("picker IDs = %v, err = %v, want none", ids, err)
 	}
-	if err := ctl.reg.Reload(); err != nil {
-		t.Fatalf("Reload: %v", err)
+	if resp, err := ctl.auth.TestCredentials(t.Context(), appwire.AuthTestParams{Provider: "work"}); err != nil || resp.Status != appwire.AuthTestStatusNoUsableModels {
+		t.Fatalf("credential status = %q, err = %v, want no usable models", resp.Status, err)
 	}
-	if got := entry(t, ctl.List(), "work"); len(got.Models) != 0 {
-		t.Fatalf("models after reload = %+v, want the empty roster carried", got.Models)
+	toggle.Disabled = false
+	if err := ctl.SetModelDisabled(toggle); err != nil {
+		t.Fatal(err)
+	}
+	checkSwitch(false)
+	if ids, err := ctl.reg.Get().ModelIDs("work"); err != nil || !slices.Equal(ids, []string{toggle.Model}) {
+		t.Fatalf("picker IDs = %v, err = %v, want only %s", ids, err, toggle.Model)
+	}
+	if resp, err := ctl.auth.TestCredentials(t.Context(), appwire.AuthTestParams{Provider: "work"}); err != nil || resp.Status != appwire.AuthTestStatusSuccess {
+		t.Fatalf("credential status = %q, err = %v, want success", resp.Status, err)
 	}
 }
 

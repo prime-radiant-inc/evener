@@ -22,7 +22,7 @@ import (
 // can prove which images survived without relying on the (identical) bytes.
 func imageCapToolResults(t *testing.T, first, last int) llm.Message {
 	t.Helper()
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	m := llm.Message{Role: llm.RoleTool}
 	for i := first; i <= last; i++ {
 		m.Content = append(m.Content, llm.ContentPart{
@@ -67,17 +67,6 @@ func imageCapRequest(req llm.Request) (total, user int, toolIDs []string) {
 		}
 	}
 	return total, user, toolIDs
-}
-
-func imageCapToolResult(req llm.Request, callID string) *llm.ToolResultData {
-	for _, m := range req.Messages {
-		for _, p := range m.Content {
-			if p.Kind == llm.ContentToolResult && p.ToolResult != nil && p.ToolResult.ToolCallID == callID {
-				return p.ToolResult
-			}
-		}
-	}
-	return nil
 }
 
 // imageCapHistoryToolImages counts the tool-result image bytes still in the
@@ -149,7 +138,7 @@ func TestProviderImageCapRecoveryEvictsOldestAcrossTurns(t *testing.T) {
 		t.Fatalf("retry tool images = %s, want the newest 16 (%s)", got, imageCapIDs(3, 18))
 	}
 	for _, evicted := range []string{"call_img_1", "call_img_2"} {
-		tr := imageCapToolResult(reqs[1], evicted)
+		tr := findToolResult(reqs[1], evicted)
 		if tr == nil {
 			t.Fatalf("retry dropped the evicted result %s instead of keeping its text", evicted)
 		}
@@ -158,12 +147,12 @@ func TestProviderImageCapRecoveryEvictsOldestAcrossTurns(t *testing.T) {
 		}
 	}
 	for _, kept := range []string{"call_img_3", "call_img_18"} {
-		tr := imageCapToolResult(reqs[1], kept)
+		tr := findToolResult(reqs[1], kept)
 		if tr == nil || len(tr.ImageData) == 0 {
 			t.Fatalf("retry lost kept image %s", kept)
 		}
 	}
-	if tr := imageCapToolResult(reqs[1], "call_img_1"); tr != nil {
+	if tr := findToolResult(reqs[1], "call_img_1"); tr != nil {
 		if text, _ := tr.Content.(string); text != "[image: 1.png]" {
 			t.Fatalf("evicted result text = %q, want it intact", text)
 		}
@@ -191,7 +180,7 @@ func TestProviderImageCapRecoveryEvictsOldestAcrossTurns(t *testing.T) {
 	if total != 16 || strings.Join(ids, ",") != imageCapIDs(4, 19) {
 		t.Fatalf("second turn retry = %d images %v, want 16 newest (calls 4..19)", total, ids)
 	}
-	if tr := imageCapToolResult(reqs[3], "call_img_3"); tr == nil || len(tr.ImageData) != 0 {
+	if tr := findToolResult(reqs[3], "call_img_3"); tr == nil || len(tr.ImageData) != 0 {
 		t.Fatal("the 19th image did not evict the next oldest (call_img_3)")
 	}
 	if got := imageCapHistoryToolImages(sess); got != 19 {
@@ -207,7 +196,7 @@ func TestProviderImageCapCountsUserImages(t *testing.T) {
 	sess, adapter, _ := newImageCapSession(t, imageCapFault(16, func(got int) string {
 		return fmt.Sprintf("too many images: max 16 images per request, got %d", got)
 	}))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	sess.appendTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{
 		{Kind: llm.ContentText, Text: "two pictures"},
 		{Kind: llm.ContentImage, Image: &llm.ImageData{Data: png, MediaType: "image/png"}},
@@ -269,7 +258,7 @@ func TestProviderImageCapRecoveryWithoutToolImagesFailsWithoutRetry(t *testing.T
 	sess, adapter, profile := newImageCapSession(t, imageCapFault(16, func(got int) string {
 		return fmt.Sprintf("too many images: max 16 images per request, got %d", got)
 	}))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	m := llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "album"}}}
 	for range 18 {
 		m.Content = append(m.Content, llm.ContentPart{Kind: llm.ContentImage, Image: &llm.ImageData{Data: png, MediaType: "image/png"}})
@@ -426,7 +415,7 @@ func TestProviderImageCapRecoveryPreservesPendingToolPreview(t *testing.T) {
 	if total, _, _ := imageCapRequest(reqs[1]); total != 16 {
 		t.Fatalf("retry images = %d, want 16", total)
 	}
-	tr := imageCapToolResult(reqs[1], "call_grep_1")
+	tr := findToolResult(reqs[1], "call_grep_1")
 	if tr == nil {
 		t.Fatal("retry missing call_grep_1 result")
 	}

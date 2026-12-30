@@ -8,47 +8,10 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
-
-func TestFormatJobWatch_TimerCreateTextShowsIntervalAndNote(t *testing.T) {
-	t.Parallel()
-	repeat := formatJobWatch(jobWatchToolResult{WatchID: "w1", Source: "self", Watching: true, RepeatSeconds: 300, Note: "PR #123"})
-	if !strings.Contains(repeat, "every 300s") || !strings.Contains(repeat, "note: PR #123") || strings.Contains(repeat, "ms") {
-		t.Fatalf("repeat create text = %q", repeat)
-	}
-	one := formatJobWatch(jobWatchToolResult{WatchID: "w2", Source: "self", Watching: true, AfterSeconds: 600})
-	if !strings.Contains(one, "after 600s") {
-		t.Fatalf("one-shot create text = %q", one)
-	}
-	progress := formatJobWatch(jobWatchToolResult{WatchID: "w3", Source: "job_1", Watching: true, ProgressIntervalMS: 300000})
-	if !strings.Contains(progress, "progress_interval_ms 300000ms") {
-		t.Fatalf("job progress text must be distinguishable: %q", progress)
-	}
-}
-
-func TestWatchConditionSummary_Timers(t *testing.T) {
-	t.Parallel()
-	repeat := watchConditionSummary(&watchConfig{timer: true, timerSeconds: 300, progressIntervalMS: 300000, note: "PR #123 <x>"})
-	if repeat != "repeat_seconds: 300; note: PR #123 <x>" {
-		t.Fatalf("repeat summary = %q", repeat)
-	}
-	one := watchConditionSummary(&watchConfig{timer: true, oneShot: true, timerSeconds: 600, progressIntervalMS: 600000})
-	if one != "after_seconds: 600" {
-		t.Fatalf("one-shot summary = %q", one)
-	}
-	if got := watchConditionSummary(&watchConfig{progressIntervalMS: 1000}); got != "progress_interval_ms: 1000" {
-		t.Fatalf("job progress summary changed: %q", got)
-	}
-	// The note is bounded where it is stored (watchMessageMaxChars), not at the
-	// tighter output_match bound, so job_list agrees with formatJobWatch and with
-	// the tool description's verbatim claim.
-	long := strings.Repeat("n", watchMessageMaxChars-8)
-	if got := watchConditionSummary(&watchConfig{timer: true, timerSeconds: 300, note: long}); got != "repeat_seconds: 300; note: "+long {
-		t.Fatalf("a %d-char note was truncated in the summary: len=%d", len(long), len(got))
-	}
-}
 
 // TestMarshalWatchResult_TimerFieldsSurviveConfigToToolResult crosses both hops a
 // timer takes on its way to the model: watchResultFromConfig reads the config's
@@ -83,17 +46,17 @@ func TestMarshalWatchResult_TimerFieldsSurviveConfigToToolResult(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			value, err := marshalWatchResult(watchResultFromConfig(tc.cfg, false), 0)
+			value, err := watch.MarshalResult(watchResultFromConfig(tc.cfg, false), 0)
 			if err != nil {
-				t.Fatalf("marshalWatchResult: %v", err)
+				t.Fatalf("watch.MarshalResult: %v", err)
 			}
 			state, ok := value.(tool.StateResult)
 			if !ok {
 				t.Fatalf("value = %T, want tool.StateResult", value)
 			}
-			out, ok := state.State.(jobWatchToolResult)
+			out, ok := state.State.(watch.ToolResult)
 			if !ok {
-				t.Fatalf("state = %T, want jobWatchToolResult", state.State)
+				t.Fatalf("state = %T, want watch.ToolResult", state.State)
 			}
 			if out.AfterSeconds != tc.afterSeconds {
 				t.Errorf("after_seconds = %d, want %d", out.AfterSeconds, tc.afterSeconds)
@@ -119,18 +82,18 @@ func TestMarshalWatchResult_EventEverySurvivesConfigToToolResult(t *testing.T) {
 		events:       []string{"communicate"},
 		triggerEvery: 2,
 	}
-	value, err := marshalWatchResult(watchResultFromConfig(cfg, false), 0)
+	value, err := watch.MarshalResult(watchResultFromConfig(cfg, false), 0)
 	if err != nil {
-		t.Fatalf("marshalWatchResult: %v", err)
+		t.Fatalf("watch.MarshalResult: %v", err)
 	}
-	out, ok := value.(tool.StateResult).State.(jobWatchToolResult)
+	out, ok := value.(tool.StateResult).State.(watch.ToolResult)
 	if !ok {
-		t.Fatalf("state = %T, want jobWatchToolResult", value)
+		t.Fatalf("state = %T, want watch.ToolResult", value)
 	}
 	if out.Every != 2 {
 		t.Fatalf("every = %d, want 2", out.Every)
 	}
-	if got := formatJobWatch(out); !strings.Contains(got, "events: communicate every 2") {
+	if got := watch.FormatResult(out); !strings.Contains(got, "events: communicate every 2") {
 		t.Fatalf("create text = %q, want the every echo", got)
 	}
 }
@@ -266,12 +229,12 @@ func TestJobWatchTool_OneShotAcceptsProgressWatch(t *testing.T) {
 	}
 }
 
-func decodeJobWatchToolState(t *testing.T, res tool.ExecResult) jobWatchToolResult {
+func decodeJobWatchToolState(t *testing.T, res tool.ExecResult) watch.ToolResult {
 	t.Helper()
 	if len(res.ToolState) == 0 {
 		t.Fatalf("job_watch result has no ToolState: %+v", res)
 	}
-	var state jobWatchToolResult
+	var state watch.ToolResult
 	if err := json.Unmarshal(res.ToolState, &state); err != nil {
 		t.Fatalf("decode job_watch ToolState: %v", err)
 	}

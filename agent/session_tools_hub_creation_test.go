@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -136,7 +137,7 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 			if _, err := root.ProcessInput(t.Context(), "create-input", nil); err != nil {
 				t.Fatal(err)
 			}
-			data, err := readTranscriptFull(t.Context(), transcriptPath(root.stateDir, root.ID()), "")
+			data, err := transcriptview.ReadTranscriptFull(t.Context(), transcriptPath(root.stateDir, root.ID()), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -204,7 +205,7 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 				if !ok || response.Start == nil || response.Start.Receipt.Disposition != appwire.MutationDispositionReplayed {
 					t.Fatalf("retry did not replay: %+v", value)
 				}
-				snapshot := worker.clientMutations.snapshot()
+				snapshot := worker.clientMutations.Snapshot()
 				if len(snapshot.PendingExecutions) != 1 || len(snapshot.Journal) != 1 {
 					t.Fatalf("retry duplicated work: pending=%d journal=%d", len(snapshot.PendingExecutions), len(snapshot.Journal))
 				}

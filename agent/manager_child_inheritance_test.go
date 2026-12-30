@@ -3,12 +3,13 @@ package agent
 import (
 	"context"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -40,7 +41,7 @@ func TestManagerForkAsideDoNotInheritRole(t *testing.T) {
 	t.Parallel()
 	for _, aside := range []bool{false, true} {
 		t.Run(map[bool]string{false: "fork", true: "aside"}[aside], func(t *testing.T) {
-			stateDir, parentID := buildParentSession(t)
+			stateDir, parentID := transcripttest.BuildParentSession(t)
 			meta, err := schema.LoadSessionMeta(stateDir, parentID)
 			if err != nil {
 				t.Fatal(err)
@@ -112,13 +113,7 @@ func TestDelegateManagerRoleNotInheritedOnCreateOrResume(t *testing.T) {
 		sub.mu.Lock()
 		done := sub.done
 		sub.mu.Unlock()
-		select {
-		case <-done:
-		// TRIPWIRE: one scripted provider response completes in milliseconds;
-		// this unchanged bound catches a stuck child, not successful completion.
-		case <-time.After(10 * time.Second):
-			t.Fatal("scripted child did not complete")
-		}
+		testwait.Receive(t, "the scripted child to complete", done)
 		assertOrdinaryManagerChild(t, sub.sess)
 		descriptor := delegateAggregateSnapshot(t, root.delegateController, result.DelegateID).Descriptor
 		if descriptor.Config.Manager {

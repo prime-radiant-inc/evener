@@ -35,16 +35,15 @@ func (s dropStub) MergeGroupRuns(context.Context, string) ([]GroupRun, error) {
 // TestQueueDropCancelledReadIsNotADrop pins that a cancelled wait cannot report
 // a drop.
 //
-// The context is checked before the error, and on both paths. Checking it only
-// when the read failed leaves the one shape this test covers: QueueDrop returns a
-// valid event, so there is no error to branch on, and the call prints
-// `MERGEQ dropped` with re-enqueue advice for a PR whose wait was cancelled --
-// while the launcher reports 130 for the same invocation. Two exit statuses for
-// one run, and the operator-facing one is the wrong of the two.
+// The context is checked before the error, and on both paths. A QueueDrop that
+// returns a valid event while the context is cancelled has no error to branch
+// on, and the call must report Interrupted rather than printing `MERGEQ dropped`
+// with re-enqueue advice for a PR whose wait was cancelled while the launcher
+// reports 130 for the same invocation.
 //
 // The other direction is checked too: a read that genuinely fails with the
 // context still live is still a drop with an unreadable reason, because the run
-// it names is what the operator needs. Fixing the first must not swallow that.
+// it names is what the operator needs.
 func TestQueueDropCancelledReadIsNotADrop(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
@@ -72,7 +71,7 @@ func TestQueueDropCancelledReadIsNotADrop(t *testing.T) {
 		cancel()
 		out, exitErr := dropOutcome(ctx, opts, st, dropStub{err: errors.New("context canceled")}, func() time.Time { return now })
 		if exitErr == nil || exitErr.Kind != Interrupted {
-			t.Fatalf("cancelled read with an error gave (%v, %v), want Interrupted: this is the case the original check covered, and it must keep working", out.Kind, exitErr)
+			t.Fatalf("cancelled read with an error gave (%v, %v), want Interrupted: a failed read under cancellation is still an interrupt", out.Kind, exitErr)
 		}
 	})
 	t.Run("a failed read with a live context is still a drop", func(t *testing.T) {
@@ -103,9 +102,8 @@ func TestQueueDropCancelledReadIsNotADrop(t *testing.T) {
 // never be told about the drop the run had already observed.
 //
 // The assertion is on the allowance each read RECEIVES, not on waiting one out:
-// a read that carries a deadline is bounded, and one carrying the run's
-// signal-only context is the unbounded call this finding is about. Waiting for a
-// 30-second allowance to expire would cost the suite what it is checking.
+// a read that carries a deadline is bounded, while the run's signal-only
+// context carries no deadline and lets a stalled diagnostic read run on.
 func TestADropIsReportedWhenItsDiagnosticReadsStall(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)

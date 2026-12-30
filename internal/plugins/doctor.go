@@ -19,12 +19,8 @@ type doctorTempFile interface {
 }
 
 var (
-	doctorStat         = os.Stat
-	doctorReadDir      = os.ReadDir
 	doctorCreateTemp   = func(dir, pattern string) (doctorTempFile, error) { return os.CreateTemp(dir, pattern) }
-	doctorRemove       = os.Remove
 	doctorGitAvailable = gitAvailable
-	doctorAcquireLock  = acquireExistingLock
 )
 
 // Doctor finding levels.
@@ -34,7 +30,7 @@ const (
 	LevelFail = "FAIL"
 )
 
-// Doctor finding categories, one per §13 check group of the design spec.
+// Doctor finding categories group related checks in the report.
 const (
 	catRegistry    = "registry"
 	catMarketplace = "marketplace"
@@ -76,7 +72,7 @@ const (
 // "pull" and are never flagged for staleness.
 const marketplaceStaleAfter = 30 * 24 * time.Hour
 
-// doctorOrphanLockWait is how long the orphaned-cache-directory walk waits for
+// doctorOrphanLockWait is how long the retained-revision check waits for
 // the store lock. Doctor is a report somebody is sitting in front of, so it
 // does not queue behind the git fetches install, upgrade and marketplace
 // refresh hold that lock across; a lock still busy after this becomes a
@@ -94,8 +90,8 @@ type DoctorFinding struct {
 	Remediation string `json:"remediation,omitempty"`
 }
 
-// Doctor runs every read-only plugin-store health check (design spec §13):
-// registry-vs-disk drift, marketplace health, per-plugin component validity,
+// Doctor reports the health of the plugin store. It checks
+// registry and disk agreement, marketplace health, enabled components,
 // auto-upgrade sanity, and the environment (git, store writability). It never
 // mutates store state.
 //
@@ -161,35 +157,32 @@ func (m *Manager) Doctor() ([]DoctorFinding, error) {
 // drift, component validity (enabled entries only), and auto-upgrade sanity.
 // A missing or non-directory install path is the one blocking problem — it
 // short-circuits the rest, since there is nothing left at that path to check.
-// inPlace says the entry is used where it lies (usedInPlace), so an upgrade
-// can never change it.
+// inPlace is an estimate from store records. A relative catalog entry
+// can change to a Git source before the next upgrade.
 func (m *Manager) doctorEntry(key string, e InstallEntry, inPlace bool) []DoctorFinding {
-	info, err := doctorStat(e.InstallPath)
+	info, err := os.Stat(e.InstallPath)
 	if err != nil {
 		return []DoctorFinding{{
 			Level: LevelFail, Category: catRegistry, Check: checkInstallPathInaccessible,
 			Message:     fmt.Sprintf("%s: install path %s is inaccessible: %v", key, e.InstallPath, err),
-			Remediation: fmt.Sprintf("run `evener plugin remove %s` to drop the orphaned entry, or `evener plugin upgrade %s` to re-materialize it", key, key),
+			Remediation: "Check the path and permissions. Saved sessions may need the original directory. For new sessions, reinstall only after reviewing the source. Upgrading to the same revision cannot restore missing files.",
 		}}
 	}
 	if !info.IsDir() {
 		return []DoctorFinding{{
 			Level: LevelFail, Category: catRegistry, Check: checkInstallPathNotDir,
 			Message:     fmt.Sprintf("%s: install path %s is not a directory", key, e.InstallPath),
-			Remediation: fmt.Sprintf("run `evener plugin remove %s` to drop the orphaned entry", key),
+			Remediation: "Check what replaced the directory. Preserve its contents before changing the installation. Saved sessions may still need the original files.",
 		}}
 	}
 
 	var findings []DoctorFinding
 
 	if diskVer := pluginManifestVersion(e.InstallPath); diskVer != "" && diskVer != e.Version {
-		// A source that can never upgrade (install.go's stagePlugin/Upgrade
-		// short-circuit) would make "run upgrade" a permanent no-op, so it
-		// gets an honest alternative instead of a remediation that can never
-		// clear the warning.
-		remediation := fmt.Sprintf("run `evener plugin upgrade %s` to resync the registry", key)
+		// Upgrading to the same commit leaves the recorded version alone.
+		remediation := "Compare the installed files with the current catalog source. Upgrading to the same revision leaves the recorded version unchanged. Reinstalling enables the plugin and turns off auto-upgrade."
 		if inPlace {
-			remediation = fmt.Sprintf("%s's plugin.json was edited in place, which is expected for a plugin used in place from a directory; run `evener plugin remove %s` then `evener plugin install %s` to resync the recorded version", key, key, key)
+			remediation = "If you edited local files, check that the catalog still points to that directory before reinstalling to record the version. Reinstalling enables the plugin and turns off auto-upgrade."
 		}
 		findings = append(findings, DoctorFinding{
 			Level: LevelWarn, Category: catRegistry, Check: checkVersionMismatch,
@@ -203,7 +196,7 @@ func (m *Manager) doctorEntry(key string, e InstallEntry, inPlace bool) []Doctor
 			findings = append(findings, DoctorFinding{
 				Level: LevelFail, Category: catComponent, Check: checkComponentInvalid,
 				Message:     fmt.Sprintf("%s: %v", key, err),
-				Remediation: fmt.Sprintf("fix the plugin's manifest/components, or run `evener plugin disable %s`", key),
+				Remediation: "Check the plugin manifest and components. Disable the plugin to exclude it from the default selection for new sessions.",
 			})
 		} else {
 			findings = append(findings, DoctorFinding{
@@ -216,8 +209,8 @@ func (m *Manager) doctorEntry(key string, e InstallEntry, inPlace bool) []Doctor
 	if e.AutoUpgrade && inPlace {
 		findings = append(findings, DoctorFinding{
 			Level: LevelWarn, Category: catAutoUpgrade, Check: checkAutoUpgradeInPlace,
-			Message:     key + ": auto-upgrade is on but the plugin is used in place from a directory, which can never produce a new version",
-			Remediation: fmt.Sprintf("turn off auto-upgrade for %s; it has no effect on a plugin used in place", key),
+			Message:     key + ": auto-upgrade is on for an apparent directory source. Files used in place need no download.",
+			Remediation: "Check that the catalog still points to the local directory. Turn off auto-upgrade if you use the files in place.",
 		})
 	}
 
@@ -232,11 +225,9 @@ func sourceCannotUpgrade(src Source) bool {
 	return src.Kind == SourceDirectory && !src.Rel
 }
 
-// usedInPlace reports an install an upgrade can never change: a directory
-// source, or a relative one in a directory marketplace, which stagePlugin
-// serves from the marketplace's own folder. UpdateAll and the sweep need not
-// tell the second apart (its upgrade is a harmless no-op), but doctor's
-// advice must.
+// usedInPlace infers local use from the saved plugin source and today's
+// marketplace. A changed or missing registration can make that inference
+// stale. Reinstallation resolves the current catalog entry from scratch.
 func usedInPlace(src Source, marketplace MarketplaceRef) bool {
 	return sourceCannotUpgrade(src) || (src.Rel && marketplace.Source.Kind == SourceDirectory)
 }
@@ -252,18 +243,18 @@ func usedInPlace(src Source, marketplace MarketplaceRef) bool {
 // Doctor's other checks read is the one from before the lock, so this reads
 // its own.
 func (m *Manager) doctorOrphanCacheDirs() []DoctorFinding {
-	// A store with no cache directory has no orphans to report and no writer
+	// A store with no cache directory has no retained revisions or writer
 	// to wait for, so it is answered without going near the lock at all.
-	if _, err := doctorStat(m.cacheDir()); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(m.cacheDir()); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 
-	release, err := m.acquireStoreLock(context.Background(), doctorAcquireLock, m.lockPath(), doctorOrphanLockWait)
+	release, err := m.acquireStoreLock(context.Background(), acquireExistingLock, m.lockPath(), doctorOrphanLockWait)
 	if err != nil {
 		return []DoctorFinding{{
 			Level: LevelWarn, Category: catRegistry, Check: checkOrphanScanSkipped,
 			Message:     fmt.Sprintf("skipped the check for unreferenced cache directories: %v", err),
-			Remediation: "re-run the check once the plugin operation holding the store lock has finished",
+			Remediation: "Check the lock error. Retry after a competing operation finishes, or check file permissions and filesystem locking support.",
 		}}
 	}
 	defer release()
@@ -277,7 +268,7 @@ func (m *Manager) doctorOrphanCacheDirs() []DoctorFinding {
 	}
 	referenced := referencedInstallPaths(reg)
 
-	marketplaceEnts, err := doctorReadDir(m.cacheDir())
+	marketplaceEnts, err := os.ReadDir(m.cacheDir())
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -296,7 +287,7 @@ func (m *Manager) doctorOrphanCacheDirs() []DoctorFinding {
 		// Stop there so companion directories are never mistaken for revisions.
 		if depth >= 3 {
 			for _, flavor := range []string{".claude-plugin", ".codex-plugin"} {
-				manifest, err := doctorStat(filepath.Join(path, flavor, "plugin.json"))
+				manifest, err := os.Stat(filepath.Join(path, flavor, "plugin.json"))
 				if err == nil && !manifest.IsDir() {
 					if !referenced[filepath.Clean(path)] {
 						findings = append(findings, DoctorFinding{
@@ -308,7 +299,7 @@ func (m *Manager) doctorOrphanCacheDirs() []DoctorFinding {
 				}
 			}
 		}
-		entries, err := doctorReadDir(path)
+		entries, err := os.ReadDir(path)
 		if err != nil {
 			return
 		}
@@ -341,7 +332,7 @@ func (m *Manager) doctorMarketplace(name string, ref MarketplaceRef) DoctorFindi
 		return DoctorFinding{
 			Level: LevelWarn, Category: catMarketplace, Check: checkMarketplacePendingRename,
 			Message:     name + ": recorded under a name the store no longer accepts; the next plugin operation renames it",
-			Remediation: "run `evener plugin marketplace list` to rename it now; the new name is printed",
+			Remediation: "For the default store, run `evener plugin marketplace list` to migrate the name. Use the resulting name for future operations.",
 		}
 	}
 	if ref.InstallLocation == "" {
@@ -351,12 +342,12 @@ func (m *Manager) doctorMarketplace(name string, ref MarketplaceRef) DoctorFindi
 	// A directory source has nothing to fetch — RefreshMarketplace only bumps
 	// its timestamp for one — so a broken pointer needs re-adding, not a
 	// refresh.
-	fixIt := fmt.Sprintf("run `evener plugin marketplace refresh %s`", name)
+	fixIt := "Check the registered source and refresh the marketplace."
 	if ref.Source.Kind == SourceDirectory {
-		fixIt = fmt.Sprintf("the referenced directory is gone or invalid; run `evener plugin marketplace remove %s` and re-add it with a valid path", name)
+		fixIt = "Check the local directory and its catalog. Restore access at the original path or edit the source in Settings after reviewing it."
 	}
 
-	info, err := doctorStat(ref.InstallLocation)
+	info, err := os.Stat(ref.InstallLocation)
 	if err != nil || !info.IsDir() {
 		return DoctorFinding{
 			Level: LevelFail, Category: catMarketplace, Check: checkMarketplaceMissing,
@@ -388,7 +379,7 @@ func (m *Manager) doctorMarketplace(name string, ref MarketplaceRef) DoctorFindi
 			return DoctorFinding{
 				Level: LevelWarn, Category: catMarketplace, Check: checkMarketplaceStale,
 				Message:     fmt.Sprintf("%s: last updated %s ago", name, age.Round(time.Hour)),
-				Remediation: fmt.Sprintf("run `evener plugin marketplace refresh %s`", name),
+				Remediation: "Check the registered source and refresh the marketplace.",
 			}
 		}
 	}
@@ -449,7 +440,7 @@ func (m *Manager) checkStoreWritable() (exists bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	info, statErr := doctorStat(root)
+	info, statErr := os.Stat(root)
 	if statErr != nil {
 		if errors.Is(statErr, fs.ErrNotExist) {
 			return false, nil
@@ -466,10 +457,10 @@ func (m *Manager) checkStoreWritable() (exists bool, err error) {
 	}
 	name := f.Name()
 	if cerr := f.Close(); cerr != nil {
-		_ = doctorRemove(name)
+		_ = os.Remove(name)
 		return true, cerr
 	}
-	return true, doctorRemove(name)
+	return true, os.Remove(name)
 }
 
 // RenderDoctorFindings renders findings as a human-readable report: an

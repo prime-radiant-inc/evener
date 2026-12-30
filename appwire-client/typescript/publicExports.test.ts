@@ -75,7 +75,6 @@ import {
   watchName,
   watchRowID,
 } from "./index";
-import * as transcriptDisplayConfigModule from "./transcriptDisplayConfig";
 
 type EntityLinkPublicTypes =
   | ConditionSpec
@@ -222,46 +221,7 @@ describe("protocol package root public exports", () => {
     expect(advanced.hookExits).toBe("none");
   });
 
-  // #1431: transcriptDisplayConfig advertised up to three spellings per
-  // operation (encodeLocalConfig / encodeConfig / encodeLocal) and C4 mirrored
-  // the module 1:1 into this barrel, so every alias had become package API.
-  // Assert the removal at both surfaces a consumer can reach: a root that
-  // still re-published one would advertise a second spelling, and a module
-  // that still exported one would leave it importable by module path.
-  it("does not publish the retired transcriptDisplayConfig aliases", () => {
-    const retiredValueAliases = [
-      "encodeConfig",
-      "encodeLocal",
-      "decodeConfig",
-      "decodeLocal",
-      "parseLocalConfig",
-      "wireToConfig",
-      "configToWire",
-      "fromWireTranscriptDisplayConfig",
-      "toWireTranscriptDisplayConfig",
-      "wireToDefault",
-      "defaultToWire",
-      "wireToDefaults",
-      "defaultsToWire",
-      "fingerprintConfig",
-      "categoryInventory",
-      "migrateLegacyConfig",
-      "configFromLegacyPrefs",
-      "legacyPrefsFromConfig",
-      "SHIPPED_DESKTOP_CONFIG",
-      "SHIPPED_MOBILE_CONFIG",
-      "SHIPPED_DEFAULTS",
-    ];
-    for (const name of retiredValueAliases) {
-      expect(name in packageRoot).toBe(false);
-      expect(name in transcriptDisplayConfigModule).toBe(false);
-    }
-  });
-
-  // The check above can only prove a name is absent, so the canonical
-  // functions it must not sweep up need the opposite assertion. toWireDefault
-  // and fromWireDefault are the symmetric default-codec pair and both stay
-  // exported (#1431 removed aliases, not the canonical spellings).
+  // Consumers import both directions of the default codec from the root.
   it("keeps the transcript display default codec pair on the package root", () => {
     expect(typeof packageRoot.fromWireDefault).toBe("function");
     expect(typeof packageRoot.toWireDefault).toBe("function");

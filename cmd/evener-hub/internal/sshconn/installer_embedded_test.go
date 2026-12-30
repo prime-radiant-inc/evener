@@ -3,11 +3,8 @@ package sshconn
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,29 +14,6 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/internal/remoteinstall"
 )
-
-// TestEmbeddedInstallerMatchesTheReviewedScript pins the round-eleven
-// High's trust anchor: the installer the fallback runs is compiled into this
-// binary, and the only thing that makes it trustworthy is that it is the
-// repository's reviewed install.sh, byte for byte. This test is the pin on that
-// claim — a future edit to install.sh fails here until the embedded copy is
-// re-copied from the reviewed file, so the copy cannot drift silently.
-func TestEmbeddedInstallerMatchesTheReviewedScript(t *testing.T) {
-	if len(remoteinstall.Script) == 0 {
-		t.Fatal("the embedded installer is empty")
-	}
-	if !bytes.HasPrefix(remoteinstall.Script, []byte("#!/bin/sh\n")) {
-		t.Fatalf("the embedded installer does not start with a /bin/sh shebang: %q", remoteinstall.Script)
-	}
-	reviewed, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "install.sh"))
-	if err != nil {
-		t.Fatalf("read the repository's install.sh: %v", err)
-	}
-	if !bytes.Equal(remoteinstall.Script, reviewed) {
-		t.Fatalf("the embedded installer (%d bytes) differs from the repository's install.sh (%d bytes); the fix is to re-copy the reviewed script into internal/remoteinstall/install.sh",
-			len(remoteinstall.Script), len(reviewed))
-	}
-}
 
 // TestInstallerFallbackStreamsTheEmbeddedScript pins the rest of the
 // High: the fallback must hand the host the embedded bytes over stdin and run
@@ -64,13 +38,10 @@ func TestInstallerFallbackStreamsTheEmbeddedScript(t *testing.T) {
 			installerJoined = joined
 			installerStdin, _ = io.ReadAll(stdin)
 			return nil, nil
-		case strings.Contains(joined, "command -v lsof"):
-			// The port probe: no listener, from whichever tier the host has.
-			return []byte(noListenerMarker + "\n"), nil
 		case strings.Contains(joined, "command -v evener"):
 			return []byte(evenerPathMissingMarker + "\n"), nil
 		case strings.Contains(joined, resolved+" launch-check"):
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+			return launchContract("newsha"), nil
 		default:
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
@@ -121,7 +92,7 @@ func TestPreflightDiscoveredTargetReachesTheAttachArgv(t *testing.T) {
 			case strings.HasSuffix(joined, "id -u"):
 				return []byte("1000\n"), nil
 			case strings.Contains(joined, resolved+" launch-check"):
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+				return launchContract("newsha"), nil
 			case strings.Contains(joined, " evener launch-check"):
 				// The host's non-interactive PATH does not carry the binary.
 				return []byte("sh: 1: evener: not found\n"), exitStatus(t, 127)
@@ -130,8 +101,6 @@ func TestPreflightDiscoveredTargetReachesTheAttachArgv(t *testing.T) {
 				return nil, exitStatus(t, 1)
 			case strings.Contains(joined, "[ -f ") && strings.Contains(joined, ".local/bin/evener"):
 				return []byte(resolved + "\n"), nil
-			case strings.Contains(joined, "api/health"):
-				return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
 			default:
 				return nil, fmt.Errorf("unexpected remote command: %v", argv)
 			}
@@ -163,12 +132,9 @@ func TestPreflightDiscoveredTargetReachesTheAttachArgv(t *testing.T) {
 	}
 }
 
-// TestFreshHostWithoutLsofIsProvisioned pins the consequence of the lsof
-// fallback: a fresh host whose port probe can only answer through ss or the
-// kernel tables must still be provisioned — cross-compiled, pushed, started,
-// and attached — instead of failing with ErrRestart before anything was
-// installed.
-func TestFreshHostWithoutLsofIsProvisioned(t *testing.T) {
+// TestFreshHostIsProvisioned pins the whole first attach to a host with no
+// evener: the binary is cross-compiled, pushed, started, and attached to.
+func TestFreshHostIsProvisioned(t *testing.T) {
 	const resolved = "/home/dev/.local/bin/evener"
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"} // no evener_path
 	pushed, launched := false, false
@@ -184,12 +150,6 @@ func TestFreshHostWithoutLsofIsProvisioned(t *testing.T) {
 				return []byte("HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
 			case strings.HasSuffix(joined, "id -u"):
 				return []byte("1000\n"), nil
-			case strings.Contains(joined, "list-units"):
-				return nil, nil
-			case strings.Contains(joined, "command -v lsof"):
-				// The host has neither lsof nor a listener: the fallback tier
-				// proved the hub port free.
-				return []byte(noListenerMarker + "\n"), nil
 			case strings.Contains(joined, executableProbeRemote("evener")):
 				// The dedicated executable probe: absent.
 				return nil, exitStatus(t, 1)
@@ -199,7 +159,7 @@ func TestFreshHostWithoutLsofIsProvisioned(t *testing.T) {
 				if strings.Contains(joined, " evener launch-check") || !pushed {
 					return []byte("sh: 1: evener: not found\n"), exitStatus(t, 127)
 				}
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+				return launchContract("newsha"), nil
 			case strings.Contains(joined, "evener_resolve"):
 				// The deploy-target resolver runs before the push (nothing
 				// installed yet, so it fails and the create-target fallback takes
@@ -229,11 +189,6 @@ func TestFreshHostWithoutLsofIsProvisioned(t *testing.T) {
 			case strings.Contains(joined, "nohup"):
 				launched = true
 				return nil, nil
-			case strings.Contains(joined, "api/health"):
-				if !launched {
-					return nil, errors.New("curl: (7) Failed to connect")
-				}
-				return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
 			default:
 				return nil, fmt.Errorf("unexpected remote command: %v", argv)
 			}
@@ -259,7 +214,7 @@ func TestFreshHostWithoutLsofIsProvisioned(t *testing.T) {
 
 	ch, err := m.Ensure(context.Background(), "alpha")
 	if err != nil {
-		t.Fatalf("Ensure: %v (a fresh host without lsof must be provisioned)", err)
+		t.Fatalf("Ensure: %v", err)
 	}
 	defer func() { _ = ch.Close() }()
 	if !pushed {

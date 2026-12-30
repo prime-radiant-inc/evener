@@ -7,37 +7,6 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
-func TestRosterFingerprintPendingAskPairAndStableRepeat(t *testing.T) {
-	t.Parallel()
-	entry := LiveEntry{SessionID: "session-token", Status: appwire.ThreadStatusAwaiting, PendingAsk: true,
-		PendingQuestion: &appwire.PendingQuestion{Question: "question-token", Count: 2},
-		PendingAskState: &appwire.PendingAskState{Version: 1, BootGeneration: "boot-one", Revision: 2, CompositeTotal: 1,
-			Calls: []appwire.PendingAskCall{{TurnID: "turn-token", CallID: "call-token"}}}}
-	fingerprint := func(value LiveEntry) uint64 {
-		return rosterFingerprint(map[string]LiveEntry{value.SessionID: value})
-	}
-	before := fingerprint(entry)
-	if fingerprint(CloneLiveEntry(entry)) != before {
-		t.Fatal("a separately owned repeat changed the fingerprint")
-	}
-	for _, change := range []string{"append", "restart"} {
-		t.Run(change, func(t *testing.T) {
-			next := CloneLiveEntry(entry)
-			if change == "append" {
-				next.PendingAskState.Revision++
-			} else {
-				next.PendingAskState.BootGeneration = "boot-two"
-			}
-			if fingerprint(next) == before {
-				t.Fatal("pair-only change did not move the fingerprint")
-			}
-			if fingerprint(CloneLiveEntry(next)) != fingerprint(next) {
-				t.Fatal("stable changed pair did not repeat")
-			}
-		})
-	}
-}
-
 func TestRosterRefreshPendingAskPairInvalidatesOnce(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

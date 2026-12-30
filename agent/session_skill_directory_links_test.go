@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/llm"
@@ -157,7 +158,7 @@ func TestSkillDirectoryLinksInvocationViews(t *testing.T) {
 			name    string
 			allowed bool
 		}{{"model_tool", fixture.model}, {"user_slash", fixture.user}} {
-			batch, err := sess.prepareSkillActivations(context.Background(), []skillInvocation{{Name: fixture.name, Route: route.name}})
+			batch, err := sess.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: fixture.name, Route: route.name}})
 			if route.allowed {
 				if err != nil || batch == nil || len(batch.Items) != 1 || batch.Items[0].Loaded.Body != "CONTROLS_3689\n" {
 					t.Errorf("%q route=%s batch=%+v err=%v", fixture.name, route.name, batch, err)
@@ -254,7 +255,7 @@ func TestSkillDirectoryLinksTargetRecoveryPreservesSiblings(t *testing.T) {
 	if err := os.Rename(target, parked); err != nil {
 		t.Fatal(err)
 	}
-	batch, err := sess.prepareSkillActivations(context.Background(), []skillInvocation{{Name: name, Route: "user_slash"}})
+	batch, err := sess.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: name, Route: "user_slash"}})
 	requireActivationError(t, err, "source_missing")
 	if batch != nil {
 		t.Fatal("missing target prepared instructions")
@@ -287,7 +288,7 @@ func TestSkillDirectoryLinksTargetRecoveryPreservesSiblings(t *testing.T) {
 
 	changedIdentity := []byte("---\nname: renamed-recovery\ndescription: linked fixture\n---\nCHANGED_IDENTITY_3689\n")
 	skillDirectoryLinksWrite(t, filepath.Join(target, "SKILL.md"), changedIdentity)
-	batch, err = sess.prepareSkillActivations(context.Background(), []skillInvocation{{Name: name, Route: "user_slash"}})
+	batch, err = sess.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: name, Route: "user_slash"}})
 	requireActivationError(t, err, "source_changed")
 	if batch != nil {
 		t.Fatal("identity-changed target prepared instructions")
@@ -395,7 +396,7 @@ func skillDirectoryLinksRequireSource(t *testing.T, sess *Session, name, dir str
 
 func skillDirectoryLinksRequirePrepared(t *testing.T, sess *Session, name, route, dir string, source []byte, body string) {
 	t.Helper()
-	batch, err := sess.prepareSkillActivations(context.Background(), []skillInvocation{{Name: name, Route: route}})
+	batch, err := sess.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: name, Route: route}})
 	if err != nil || batch == nil || len(batch.Items) != 1 {
 		t.Fatalf("prepare %q route=%s batch=%+v err=%v", name, route, batch, err)
 	}

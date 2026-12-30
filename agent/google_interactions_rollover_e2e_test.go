@@ -14,13 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -292,7 +294,7 @@ func TestSessionGoogleInteractions_DeepMultiTurnNotificationRolloverRegression(t
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: in-process httptest server with a scripted reply, no real network I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	got, err := sess.ProcessInput(ctx, "new user prompt", nil)
 	if err != nil {
@@ -361,14 +363,6 @@ func TestSessionGoogleInteractions_PreCutoverSignedToolCallRestoreAndFallback(t 
 	)
 
 	transcriptPath := schema.SessionTranscriptPath(dir, sessionID)
-	writer, err := transcript.NewWriter(transcriptPath, transcript.Header{
-		SessionID: sessionID,
-		ProfileID: "google",
-		Model:     model,
-	})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
 
 	now := time.Now().UTC()
 	legacyTurns := []schema.Turn{
@@ -428,14 +422,7 @@ func TestSessionGoogleInteractions_PreCutoverSignedToolCallRestoreAndFallback(t 
 			ResponseModel:    model,
 		},
 	}
-	for _, turn := range legacyTurns {
-		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable, Place: transcript.PlaceVerbatim}); err != nil {
-			t.Fatalf("record legacy turn: %v", err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close transcript writer: %v", err)
-	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, ProfileID: "google", Model: model}, legacyTurns...)
 
 	meta := schema.SessionMeta{
 		ID:        sessionID,
@@ -498,7 +485,7 @@ func TestSessionGoogleInteractions_PreCutoverSignedToolCallRestoreAndFallback(t 
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: in-process httptest server with scripted replies, no real network I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// Phase A: a post-upgrade turn replays the restored pre-cutover history.
@@ -581,19 +568,19 @@ func TestSessionGoogleInteractions_PreCutoverSignedToolCallRestoreAndFallback(t 
 
 	// Phase B and C drive the restored history through the protocol directly so
 	// the 400 fallback is the only thing under test.
-	scope := replayScope{
+	scope := replay.Scope{
 		Instance:       profile.ID(),
 		Model:          profile.Model(),
 		WireID:         profile.Resolved().WireID,
 		Protocol:       profile.Protocol(),
-		boundaries:     turnBoundaries{inFlight: len(restoredTurns)},
+		Boundaries:     replay.Boundaries{InFlight: len(restoredTurns)},
 		ResultToolName: restored.resultToolName(),
-		protocolOf:     restored.instanceProtocol,
-		canonicalModel: func(m string) string {
+		ProtocolOf:     restored.instanceProtocol,
+		CanonicalModel: func(m string) string {
 			return restored.canonicalModelID(profile.ID(), m)
 		},
 	}
-	baseMessages := append(expandHistory(restoredTurns, scope), llm.User("next prompt"))
+	baseMessages := append(replay.Expand(restoredTurns, scope), llm.User("next prompt"))
 
 	script.enqueueJSON(http.StatusBadRequest, googleSignature400)
 	script.enqueueJSON(http.StatusOK, googleInteractionsJSON)

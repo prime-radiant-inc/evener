@@ -14,9 +14,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// sidC is a third session id, for sweeps that span two buckets.
-const sidC = "02wMz5TxvEMoJEDTDGOTin"
-
 func plainTurn(kind schema.TurnKind, text string) schema.Turn {
 	return schema.NewTurn(kind, llm.User(text))
 }
@@ -201,66 +198,106 @@ func TestScanTurnIDs_ReportsUnreadableTranscriptsInsteadOfCallingThemClean(t *te
 	}
 }
 
-// The rendered sweep is what a human reads before deleting sessions, so it has
-// to name every affected session, the ids that condemn it, and the sessions the
-// sweep could not answer for.
-func TestRenderTurnIDScan_NamesTheAffectedAndTheUnanswerable(t *testing.T) {
-	scan := TurnIDScan{
-		StateBase:       "/state",
-		SessionsScanned: 3,
-		Sessions: []TurnIDSession{{
-			SessionID:      sidA,
-			TranscriptRef:  "proj:" + hash1 + ":" + sidA,
-			TranscriptPath: "/state/sessions/" + sidA + ".transcript.jsonl",
-			ReservedTurns:  []ReservedTurn{{TurnID: "turn_11", EntryIndex: 3, Kind: "USER_INPUT"}},
-		}},
-		Unreadable: []UnreadableTranscript{{
-			SessionID:     sidB,
-			TranscriptRef: "local:" + sidB,
-			Error:         "decode transcript entry: unknown field",
-		}},
+func TestRenderTurnIDScan_ShowsAffectedAndUnreadableSessions(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	writeRichSession(t, bucket, sidA, []schema.Turn{
+		plainTurn(schema.TurnUserInput, "first ask"),
+		plainTurn(schema.TurnAssistant, "answer"),
+		reservedTurn(schema.TurnUserInput, "second ask", "turn_11"),
+	}, nil, schema.SessionMeta{})
+	writeFile(t, filepath.Join(bucket, "sessions", sidB+".transcript.jsonl"),
+		`{"kind":"header","format_version":2,"session_id":"`+sidB+`"}`+"\n"+
+			`{"kind":"entry","seq":1,"turn":{"kind":"USER_INPUT","invented_field":true}}`+"\n")
+	writeRichSession(t, stateHomeBucket(base, hash2), sidC, []schema.Turn{
+		plainTurn(schema.TurnAssistant, "nothing reserved"),
+	}, nil, schema.SessionMeta{})
+	scan, err := ScanTurnIDs(context.Background(), base, TurnIDOpts{})
+	if err != nil {
+		t.Fatalf("ScanTurnIDs: %v", err)
+	}
+	if scan.SessionsScanned != 3 || len(scan.Sessions) != 1 || len(scan.Unreadable) != 1 {
+		t.Fatalf("scan = %+v, want 3 scanned, 1 affected, 1 unreadable", scan)
 	}
 	got := RenderTurnIDScan(scan)
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	if wantHeader := "scanned 3 sessions under " + scan.StateBase; lines[0] != wantHeader {
+		t.Errorf("rendered sweep header = %q, want %q:\n%s", lines[0], wantHeader, got)
+	}
 	for _, want := range []string{
-		"scanned 3 sessions",
-		"/state",
 		"1 session",
 		"proj:" + hash1 + ":" + sidA,
 		"turn_11",
 		"entry 3",
 		"USER_INPUT",
-		"local:" + sidB,
-		"decode transcript entry: unknown field",
+		"proj:" + hash1 + ":" + sidB,
+		scan.Unreadable[0].Error,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("rendered sweep missing %q:\n%s", want, got)
 		}
 	}
+	localBase := t.TempDir()
+	writeFile(t, filepath.Join(localBase, "sessions", sidB+".transcript.jsonl"),
+		`{"kind":"header","format_version":2,"session_id":"`+sidB+`"}`+"\n"+
+			`{"kind":"entry","seq":1,"turn":{"kind":"USER_INPUT","invented_field":true}}`+"\n")
+	localScan, err := ScanTurnIDs(context.Background(), localBase, TurnIDOpts{})
+	if err != nil {
+		t.Fatalf("ScanTurnIDs(local): %v", err)
+	}
+	localOut := RenderTurnIDScan(localScan)
+	for _, want := range []string{"local:" + sidB, localScan.Unreadable[0].Error} {
+		if !strings.Contains(localOut, want) {
+			t.Errorf("rendered local sweep missing %q:\n%s", want, localOut)
+		}
+	}
 }
 
-// A clean sweep has to say so in words — an empty affected list rendered as
-// silence reads like the tool failed.
-func TestRenderTurnIDScan_SaysSoWhenNothingIsAffected(t *testing.T) {
-	got := RenderTurnIDScan(TurnIDScan{StateBase: "/state", SessionsScanned: 4})
-	if !strings.Contains(got, "scanned 4 sessions") {
-		t.Errorf("rendered sweep missing the scanned count:\n%s", got)
+func TestRenderTurnIDScan_CleanSweepShowsScannedCountAndStatus(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	for _, bucket := range []struct {
+		hash string
+		sid  string
+	}{
+		{hash: hash1, sid: sidA},
+		{hash: hash2, sid: sidB},
+		{hash: "Project-three-0123456789", sid: sidC},
+		{hash: "Project-four-0123456789", sid: sidA},
+	} {
+		writeRichSession(t, stateHomeBucket(base, bucket.hash), bucket.sid, []schema.Turn{
+			plainTurn(schema.TurnAssistant, "nothing reserved"),
+		}, nil, schema.SessionMeta{})
 	}
-	if !strings.Contains(got, "no session") {
+	scan, err := ScanTurnIDs(context.Background(), base, TurnIDOpts{})
+	if err != nil {
+		t.Fatalf("ScanTurnIDs: %v", err)
+	}
+	if scan.SessionsScanned != 4 || len(scan.Sessions) != 0 || len(scan.Unreadable) != 0 {
+		t.Fatalf("scan = %+v, want a clean 4-session sweep", scan)
+	}
+	got := RenderTurnIDScan(scan)
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	if wantHeader := "scanned 4 sessions under " + scan.StateBase; lines[0] != wantHeader {
+		t.Errorf("rendered sweep header = %q, want %q:\n%s", lines[0], wantHeader, got)
+	}
+	if len(lines) < 2 {
+		t.Errorf("clean sweep must state a status beyond the header; got:\n%s", got)
+	} else if !strings.Contains(lines[1], "no session") {
 		t.Errorf("rendered clean sweep must say no session is affected:\n%s", got)
 	}
 }
 
-// TestScanTurnIDs_LegacyBucketNamesSessionAndReportsRealRoot is the RED case for
-// FU1: a legacy-named bucket (a directory name identifier.ValidateProjectID
+// TestScanTurnIDs_LegacyBucketNamesSessionAndReportsRealRoot verifies that a
+// legacy-named bucket (a directory name identifier.ValidateProjectID
 // rejects — "0123456789abcdef" has no readable-portion/suffix split) holds a
 // session with a reserved entry-index turn id. Sweeping from the bucket dir
 // (the daemon's per-session state-dir spelling) must report the real swept
 // root — the state home that resolveBuckets up-walked to, not the bucket dir
 // the caller handed in — and the human render must name the affected session,
 // since refFor emits no ref for a legacy-named bucket and the session id is
-// the only identity the render can carry. Both assertions fail on current
-// code: StateBase stores the caller's bucket dir, and the render buries the
-// session id inside the transcript path.
+// the only identity the render can carry.
 func TestScanTurnIDs_LegacyBucketNamesSessionAndReportsRealRoot(t *testing.T) {
 	stateHome := t.TempDir()
 	// "0123456789abcdef": no readable-portion/suffix split, so
@@ -281,18 +318,18 @@ func TestScanTurnIDs_LegacyBucketNamesSessionAndReportsRealRoot(t *testing.T) {
 		t.Fatalf("Sessions = %#v, want the one affected session %s", scan.Sessions, sidA)
 	}
 
-	// Defect 2: StateBase must be the real swept root (the state home),
-	// not the project-bucket dir the caller handed in. The sweep enumerated
+	// StateBase must be the real swept root (the state home), not the
+	// project-bucket dir the caller handed in. The sweep enumerated
 	// buckets under stateHome, so that is the root the header should name.
 	if scan.StateBase != stateHome {
 		t.Errorf("StateBase = %q, want the swept root %q", scan.StateBase, stateHome)
 	}
 
-	// Defect 1: the render must name the affected session as an identity,
-	// not just bury the session id inside the transcript path. refFor emits
+	// The render must name the affected session as an identity, not just
+	// bury the session id inside the transcript path. refFor emits
 	// no ref for a legacy-named bucket, so the render's "name every affected
 	// session" contract falls to the session id. Strip the path and check
-	// the id survives — on current code the path is the only place it appears.
+	// the id survives.
 	got := RenderTurnIDScan(scan)
 	renderedWithoutPath := strings.ReplaceAll(got, scan.Sessions[0].TranscriptPath, "")
 	if !strings.Contains(renderedWithoutPath, sidA) {
@@ -300,11 +337,10 @@ func TestScanTurnIDs_LegacyBucketNamesSessionAndReportsRealRoot(t *testing.T) {
 	}
 }
 
-// TestRenderTurnIDScan_NamesAffectedSessionWhenRefEmpty is the pure-render RED
-// case for defect 1's affected-session line: when TranscriptRef is empty (a
-// legacy-named bucket refFor cannot consume) the render must still name the
-// session. On current code the affected line is "·   (<path>)" — the session
-// id appears only inside the path, so stripping the path removes it entirely.
+// TestRenderTurnIDScan_NamesAffectedSessionWhenRefEmpty verifies that when
+// TranscriptRef is empty (a legacy-named bucket refFor cannot consume) the
+// render still names the session on its affected-session line, even after
+// stripping the path where the id would otherwise appear.
 func TestRenderTurnIDScan_NamesAffectedSessionWhenRefEmpty(t *testing.T) {
 	scan := TurnIDScan{
 		StateBase:       "/state",
@@ -323,11 +359,10 @@ func TestRenderTurnIDScan_NamesAffectedSessionWhenRefEmpty(t *testing.T) {
 	}
 }
 
-// TestRenderTurnIDScan_NamesUnreadableSessionWhenRefEmpty is the pure-render
-// RED case for defect 1's unreadable line: the unreadable line needs the same
-// treatment as the affected line. When TranscriptRef is empty the current
-// render is "·  — <error>" — no session id at all, so the session the sweep
-// could not answer for is unnamed.
+// TestRenderTurnIDScan_NamesUnreadableSessionWhenRefEmpty verifies that the
+// unreadable line gets the same treatment as the affected line: when
+// TranscriptRef is empty the render must name the session the sweep could
+// not answer for.
 func TestRenderTurnIDScan_NamesUnreadableSessionWhenRefEmpty(t *testing.T) {
 	scan := TurnIDScan{
 		StateBase:       "/state",

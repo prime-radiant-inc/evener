@@ -283,8 +283,8 @@ func TestInteraction_CitationOnlyModelOutputInsertsWebSearchCarrier(t *testing.T
 		t.Fatalf("expected ContentWebSearch with inline url_citation at index 0, got %+v", sseResp.Message.Content[0])
 	}
 	replayReq := llm.Request{Model: "gemini-4-neon", Messages: []llm.Message{llm.User("q"), sseResp.Message}}
-	if _, err := (&Protocol{}).BuildBody(replayReq, protoRes(nil)); err == nil {
-		t.Fatal("BuildBody must reject replaying ContentWebSearch produced from inline text_annotation_delta")
+	if _, err := (&Protocol{}).BuildBody(replayReq, protoRes(nil)); !isConfigurationError(err) {
+		t.Fatalf("ContentWebSearch replay err = %T %v, want *llm.ConfigurationError", err, err)
 	}
 }
 

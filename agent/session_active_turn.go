@@ -5,6 +5,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 )
 
 // A turn's identity has one owner: whatever opened it. A client's turn/start
@@ -30,9 +33,7 @@ import (
 // watches needs neither, and paying for them would put a durable write on
 // every delegate wake.
 func (s *Session) servedByDaemon() bool {
-	s.eventsMu.RLock()
-	defer s.eventsMu.RUnlock()
-	return s.authoritativeConsumer
+	return s.stream.hasConsumer()
 }
 
 // turnNameRefusal says WHY mintRunningTurnID declined to name a turn. An empty
@@ -82,7 +83,7 @@ func (s *Session) mintRunningTurnID() (string, turnNameRefusal) {
 	}
 	var turnID string
 	refusal := turnNameMinted
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		// Both refusals mirror every other durable entry point: an interrupt
 		// is already ending a turn, or a mutation already owns the slot.
 		// Running unnamed is the pre-existing behaviour for this turn kind, so
@@ -96,8 +97,8 @@ func (s *Session) mintRunningTurnID() (string, turnNameRefusal) {
 			refusal = turnNameHeld
 			return nil
 		}
-		var record clientMutationRecord
-		reserveClientMutationTurnID(snapshot, &record)
+		var record mutationstore.Record
+		admission.ReserveTurnID(snapshot, &record)
 		snapshot.ActiveTurnID = record.StableTurnID
 		turnID = record.StableTurnID
 		refusal = turnNameMinted
@@ -159,19 +160,19 @@ func (s *Session) clearStoreUnhealthyWarning() {
 // a full core.
 func (s *Session) scheduleRunningTurnNameRetry(ceiling time.Duration) {
 	s.turnNameRetryMu.Lock()
-	if s.turnNameRetry.active {
+	if s.turnNameRetry.Active() {
 		s.turnNameRetryMu.Unlock()
 		return
 	}
-	delay, generation := s.turnNameRetry.arm()
+	delay, generation := s.turnNameRetry.Arm()
 	s.turnNameRetryMu.Unlock()
 	s.sclock().AfterFunc(delay, func() {
 		s.turnNameRetryMu.Lock()
-		if !s.turnNameRetry.fire(generation) {
+		if !s.turnNameRetry.Fire(generation) {
 			s.turnNameRetryMu.Unlock()
 			return
 		}
-		s.turnNameRetry.settle(true, delay, ceiling)
+		s.turnNameRetry.Settle(true, delay, ceiling)
 		s.turnNameRetryMu.Unlock()
 		s.notify()
 	})
@@ -182,7 +183,7 @@ func (s *Session) scheduleRunningTurnNameRetry(ceiling time.Duration) {
 // timer firing a wake nothing is waiting for.
 func (s *Session) resetRunningTurnNameRetry() {
 	s.turnNameRetryMu.Lock()
-	s.turnNameRetry.reset()
+	s.turnNameRetry.Reset()
 	s.turnNameRetryMu.Unlock()
 }
 
@@ -198,7 +199,7 @@ func (s *Session) runningTurnNameHasOwner() bool {
 	if s.clientMutations == nil {
 		return false
 	}
-	snapshot := s.clientMutations.committed()
+	snapshot := s.clientMutations.Committed()
 	if snapshot.ActiveTurnID == "" {
 		return false
 	}
@@ -236,18 +237,17 @@ const (
 // settle path.
 //
 // A store that refuses the write is the case that strands the session. The id
-// left in the slot names a turn that is already over, and both durable entry
-// points refuse against it -- mintRunningTurnID with turnNameHeld,
-// AcceptClientMutationStart with Conflict("turn is already active") -- while
-// the only thing that clears such a name, forgetRunningTurnNoOneOwns, runs at
-// load and nowhere else. So the write is re-attempted rather than dropped
-// (kata fbmy).
+// left in the slot names a turn that is already over, and what would take the
+// slot next waits behind it -- mintRunningTurnID answers turnNameHeld and no
+// steering carrier is claimed -- while the only thing that clears such a name,
+// forgetRunningTurnNoOneOwns, runs at load and nowhere else. So the write is
+// re-attempted rather than dropped (kata fbmy).
 func (s *Session) releaseRunningTurnID(turnID string) turnNameReleaseResult {
 	if turnID == "" || s.clientMutations == nil {
 		return turnNameReleaseNoop
 	}
 	clearing := false
-	err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		if snapshot.ActiveTurnID != turnID {
 			return nil
 		}
@@ -314,13 +314,13 @@ func (s *Session) scheduleRunningTurnReleaseRetry(turnID string) {
 		return
 	}
 	s.runningTurnReleaseRetry.attempts++
-	delay, generation := s.runningTurnReleaseRetry.arm()
-	s.runningTurnReleaseRetry.settle(true, delay, jobNotificationRetryMaxDelay)
+	delay, generation := s.runningTurnReleaseRetry.Arm()
+	s.runningTurnReleaseRetry.Settle(true, delay, backoff.MaxDelay)
 	s.releaseRetryMu.Unlock()
 
 	s.sclock().AfterFunc(delay, func() {
 		s.releaseRetryMu.Lock()
-		current := s.runningTurnReleaseRetry.fire(generation)
+		current := s.runningTurnReleaseRetry.Fire(generation)
 		s.releaseRetryMu.Unlock()
 		if !current {
 			return
@@ -344,8 +344,7 @@ func (s *Session) scheduleRunningTurnReleaseRetry(turnID string) {
 // behind it.
 func (s *Session) clearRunningTurnReleaseRetry() {
 	s.releaseRetryMu.Lock()
-	s.runningTurnReleaseRetry = runningTurnReleaseRetryState{
-		generation: s.runningTurnReleaseRetry.generation + 1,
-	}
+	s.runningTurnReleaseRetry.Reset()
+	s.runningTurnReleaseRetry.attempts = 0
 	s.releaseRetryMu.Unlock()
 }

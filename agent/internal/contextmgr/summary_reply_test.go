@@ -207,7 +207,7 @@ func TestSummarizeWithLLM_LabelsPartnerSteeringAsUser(t *testing.T) {
 	if _, err := cm.summarizeFold(context.Background(), history, 1, "", nil); err != nil {
 		t.Fatalf("summarizeFold: %v", err)
 	}
-	if !strings.Contains(prompt, "User: PARTNER_STEER_SENTINEL") || !strings.Contains(prompt, "System: DAEMON_NUDGE_SENTINEL") {
+	if !strings.Contains(prompt, helperEntry("User", "PARTNER_STEER_SENTINEL")) || !strings.Contains(prompt, helperEntry("System", "DAEMON_NUDGE_SENTINEL")) {
 		t.Fatalf("steering labels wrong in the summarizer input:\n%s", prompt)
 	}
 }

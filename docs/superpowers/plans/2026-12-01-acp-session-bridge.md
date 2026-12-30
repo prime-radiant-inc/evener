@@ -1,14 +1,12 @@
 # ACP session bridge implementation plan
 
-> **For agentic workers:** Use superpowers:subagent-driven-development or superpowers:executing-plans. Check each item against running code.
+> Historical implementation plan. Use [the ACP worker contract](../../product/acp-harnesses.md#who-owns-a-turn) for current behavior.
 
 **Goal:** Open and control a real foreign conversation as an Evener thread, with the five initial launch profiles and no native LLM in its path.
 
 **Architecture:** Keep the existing detached launch, rendezvous, authenticated AppWire endpoint and history machinery. Select the foreign worker before native provider resolution. An operator-owned profile starts a supervised ACP process. Disk admission, observation, live control and vendor state have separate authorities.
 
 **Tech stack:** Go, stable ACP v1 over stdio, existing Go AppWire, TypeScript clients.
-
-**Spec:** [Approved design and alternatives](../specs/2026-12-01-acp-session-bridge-design.md).
 
 ## Global constraints
 

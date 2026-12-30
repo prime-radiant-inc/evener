@@ -104,10 +104,8 @@ func runAskResponderLoop(ctx context.Context, sess *agent.Session, cfg runConfig
 // call arguments were never recorded, so there is nothing to send a responder.
 var errPendingAskArgumentsUnrecorded = errors.New("a question is pending but its ask_user arguments were not recorded (the turn failed and its asks were rebuilt from the transcript); ending with it unanswered")
 
-// askResponderPayload builds the responder's stdin: every pending ask_user
-// call's own arguments (Session.PendingAskArguments — durable session
-// state, not the best-effort event stream), parsed into their full
-// questions (options and details included).
+// askResponderPayload flattens the live calls from Session.PendingAskArguments
+// into one list of questions with their options and descriptions.
 func askResponderPayload(pendingCallArgs [][]byte) ([]byte, error) {
 	var questions []schema.AskUserQuestion
 	for _, raw := range pendingCallArgs {

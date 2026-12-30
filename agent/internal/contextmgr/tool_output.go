@@ -57,19 +57,3 @@ func parseCommunicateArgs(args json.RawMessage) (endTurn bool, message string) {
 func communicateArgsFromHistory(history []schema.Turn, toolCallID string) (endTurn bool, message string) {
 	return parseCommunicateArgs(findToolCallArgs(history, toolCallID))
 }
-
-func parseExitCode(shellOutput string) string {
-	// Look for "exit_code=N" in the raw shell output.
-	for line := range strings.SplitSeq(shellOutput, "\n") {
-		if _, rest, ok := strings.Cut(line, "exit_code="); ok {
-			end := 0
-			for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
-				end++
-			}
-			if end > 0 {
-				return rest[:end]
-			}
-		}
-	}
-	return "?"
-}

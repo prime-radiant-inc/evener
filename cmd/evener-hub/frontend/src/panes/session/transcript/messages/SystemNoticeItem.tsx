@@ -45,7 +45,7 @@ import {
 } from "../../../../transcriptDisplay/renderContext";
 import { Disclosure, disclosureDefault, FailureGlyph, isDisclosureOpen, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { useBodyHydration, useHydratedItem } from "../bodyHydration";
+import { MissingBody, useBodyHydration, useBodyMissing, useHydratedItem } from "../bodyHydration";
 import { stableItemKey } from "../stableEntryKey";
 import type { MemberAnchorAttributes } from "../ToolRunGroup";
 import { SYSTEM_PROMPT_ITEM_ID } from "../transcriptVisibility";
@@ -145,6 +145,7 @@ function ScaffoldDisclosure({ item, sessionRef }: { item: ItemModel; sessionRef?
   // as a high-priority disclosure read, matching the tool and user rows.
   const hydrator = useBodyHydration();
   const hydratedItem = useHydratedItem(item, hydrator);
+  const bodyMissing = useBodyMissing(hydratedItem, hydrator);
   const omittedBody = item.bodyOmitted === true;
   const transcriptKey = item.transcriptKey;
   useEffect(() => {
@@ -170,7 +171,9 @@ function ScaffoldDisclosure({ item, sessionRef }: { item: ItemModel; sessionRef?
       }
     >
       <div className={CLASS.scaffoldBody} data-testid="system-notice-scaffold-body" data-message-body="">
-        {isNotesSnapshot ? (
+        {bodyMissing ? (
+          <MissingBody />
+        ) : isNotesSnapshot ? (
           <pre className={CLASS.literalBody}>{hydratedItem.text}</pre>
         ) : (
           <Markdown source={hydratedItem.text} />

@@ -861,72 +861,6 @@ func readOutputFileView(path string) (outputView, error) {
 	return readOutputViewForFile(afero.NewOsFs(), outputMetaPath(path), path, info.Size())
 }
 
-// GrepOutputFileLimitFromFile greps the visible bytes of an already-open
-// closed output file, reporting lifetime offsets, with the same bounded line
-// handling as OutputStore.GrepLimitLineBytes. The caller owns f and must close
-// it; path locates the metadata sidecars. checkTotal sees the file's lifetime
-// total before any scanning and can refuse it; fileBytes is the physical length
-// this read observed, which exceeds the total when the file grew past the bytes
-// its metadata vouches for. A file that changes between opening and reading its
-// metadata returns ErrOutputChangedDuringRead; callers that retry must reopen
-// the output first.
-func GrepOutputFileLimitFromFile(path string, f *os.File, re *regexp.Regexp, limitBytes int, maxMatches int, maxLineBytes int, checkTotal func(total, fileBytes int64) error) ([]Match, error) {
-	if scan, err := grepLimitScans(limitBytes); !scan {
-		return nil, err
-	}
-	if f == nil {
-		return nil, errors.New("jobstore: output file is nil")
-	}
-	view, err := readOpenOutputFileView(f, path, checkTotal)
-	if err != nil {
-		return nil, err
-	}
-	// Scan only the bytes the metadata vouches for. A crash can leave the log
-	// holding a torn suffix past that window, and those bytes are not output.
-	verified := view.verifiedLength() - view.visibleOffset()
-	matches, err := grepReaderLimit(bufio.NewReaderSize(io.LimitReader(f, verified), 64*1024), re, limitBytes, maxMatches, maxLineBytes)
-	if err != nil {
-		return nil, err
-	}
-	shiftMatches(matches, view.visibleStart)
-	return matches, nil
-}
-
-// readOpenOutputFileView reads the view of the open output file f, lets
-// checkTotal refuse it, and seeks f to its visible start. It returns
-// ErrOutputChangedDuringRead when path no longer names f, or f's size no
-// longer matches the view.
-func readOpenOutputFileView(f *os.File, path string, checkTotal func(total, fileBytes int64) error) (outputView, error) {
-	opened, err := f.Stat()
-	if err != nil {
-		return outputView{}, fmt.Errorf("jobstore: stat output: %w", err)
-	}
-	openedSize := opened.Size()
-	view, err := readOutputViewForFile(afero.NewOsFs(), outputMetaPath(path), path, openedSize)
-	if err != nil {
-		return outputView{}, err
-	}
-	if err := checkTotal(view.total, openedSize); err != nil {
-		return outputView{}, err
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return outputView{}, fmt.Errorf("jobstore: stat output: %w", err)
-	}
-	current, err := os.Stat(path)
-	// Fence on the size this read observed, not on the verified window: the file
-	// may legitimately hold a torn suffix past that window, so a stable longer
-	// file is not a change. Growth or shrinkage since the view is, and the
-	// caller's bounded read keeps the suffix out of the scan.
-	if err != nil || !os.SameFile(info, current) || info.Size() != openedSize || openedSize < view.verifiedLength() {
-		return outputView{}, ErrOutputChangedDuringRead
-	}
-	if _, err := f.Seek(view.visibleOffset(), io.SeekStart); err != nil {
-		return outputView{}, fmt.Errorf("jobstore: seek output: %w", err)
-	}
-	return view, nil
-}
-
 // RemoveOutputArtifacts removes an output file and the metadata files that
 // describe it. Missing artifacts are ignored.
 func RemoveOutputArtifacts(path string) error {
@@ -1126,19 +1060,6 @@ func (o *OutputStore) outputMetaContentLocked() (outputMeta, error) {
 	return meta, nil
 }
 
-// writeOutputMetaFile atomically writes meta on the OS filesystem.
-// writeOutputMetaFileFs carries the injectable seam; this preserves the
-// os-backed signature the package's callers and tests already use.
-//
-//go:fix inline
-func writeOutputMetaFile(path string, meta outputMeta) error {
-	return writeOutputMetaFileFs(afero.NewOsFs(), path, meta)
-}
-
-func writeOutputMetaFileFs(fs afero.Fs, path string, meta outputMeta) error {
-	return writeOutputMetaFileFsSync(fs, path, meta, true)
-}
-
 func writeOutputMetaFileFsSync(fs afero.Fs, path string, meta outputMeta, syncWrites bool) error {
 	return writeOutputMetaFileFsSyncDir(fs, path, meta, syncWrites, syncWrites)
 }
@@ -1147,14 +1068,10 @@ func writeOutputMetaFileFsSync(fs afero.Fs, path string, meta outputMeta, syncWr
 // bytes before the rename; syncDir fsyncs the parent directory after it, which
 // only a write that creates this directory entry needs.
 func writeOutputMetaFileFsSyncDir(fs afero.Fs, path string, meta outputMeta, syncWrites, syncDir bool) error {
-	return writeOutputMetaFileFsSyncMarshalDir(fs, path, meta, syncWrites, syncDir, json.Marshal)
-}
-
-func writeOutputMetaFileFsSyncMarshalDir(fs afero.Fs, path string, meta outputMeta, syncWrites, syncDir bool, marshal func(any) ([]byte, error)) error {
 	if path == "" {
 		return nil
 	}
-	b, err := marshal(meta)
+	b, err := json.Marshal(meta)
 	if err != nil {
 		return fmt.Errorf("jobstore: marshal output metadata: %w", err)
 	}
@@ -1420,13 +1337,6 @@ func pendingOverOldFile(pending, final outputMeta, fileSize int64, hash string) 
 	// the visible start is always past the old file's first byte.
 	pending.VisibleStart, pending.VisibleStartPartial = new(visibleStart), new(visiblePartial)
 	return pending
-}
-
-// readValidOutputMeta validates final output metadata on the OS filesystem.
-// readValidOutputMetaFs carries the injectable seam; this preserves the
-// os-backed signature the package's tests already use.
-func readValidOutputMeta(path string, outputPath string, retained int64) (outputMeta, bool, error) {
-	return readValidOutputMetaFs(afero.NewOsFs(), path, outputPath, retained)
 }
 
 func readValidOutputMetaFs(fs afero.Fs, path string, outputPath string, retained int64) (outputMeta, bool, error) {

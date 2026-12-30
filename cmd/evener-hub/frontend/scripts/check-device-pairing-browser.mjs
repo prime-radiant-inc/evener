@@ -202,7 +202,7 @@ try {
     assert.ok(received.stdout.includes("PASS C receiver"));
     console.log(received.stdout.trim());
     const target = pairing.openPairingEnvelope(phone, approved.envelope);
-    assert.equal(target.token, "synthetic-pairing-token");
+    assert.notEqual(target.token, "synthetic-pairing-token", "the device received the hub token");
     const opened = execFileSync(native.binary, ["open", secret, invitation.slice(0, 16)], {
       input: Buffer.from(approved.envelope, "hex"),
       encoding: "utf8",
@@ -224,7 +224,7 @@ try {
     await click("Close setup");
     assert.equal(await page.evaluate(() => window.devicePairingGuard.nodes.every((n) => n.context.state === "closed")), true);
     assert.equal(
-      await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]).includes("synthetic-pairing-token")),
+      await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]).includes("/auth/")),
       false,
     );
     console.log(
@@ -279,10 +279,10 @@ try {
   await withTimeout(page.evaluate(() => window.devicePairingGuard.drain()), "drain()");
   const approved = await claim();
   assert.equal(approved.state, "approved", "closing setup must preserve an approval with a lost acknowledgement");
-  assert.deepEqual(pairing.openPairingEnvelope(phone, approved.envelope), {
-    origin: phoneOrigin,
-    token: "synthetic-pairing-token",
-  });
+  const received = pairing.openPairingEnvelope(phone, approved.envelope);
+  assert.equal(received.origin, phoneOrigin);
+  assert.ok(received.token);
+  assert.notEqual(received.token, "synthetic-pairing-token", "the device received the hub token");
   await wait("Use another Hub address");
   console.log(
     "PASS edited phone destination -> displayed QR -> real Hub approval survives lost browser acknowledgement and immediate close",

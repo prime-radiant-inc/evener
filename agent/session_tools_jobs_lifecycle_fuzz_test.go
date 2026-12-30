@@ -12,6 +12,8 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -90,39 +92,39 @@ func FuzzJobtoolsLifecycleProgram(f *testing.F) {
 		if watchCall.IsError {
 			t.Fatalf("job_watch create failed: %s", watchCall.Output)
 		}
-		var watch jobWatchToolResult
-		jtlpDecode(t, watchCall, &watch)
-		if watch.WatchID == "" || !watch.Watching {
-			t.Fatalf("job_watch create = %+v", watch)
+		var result watch.ToolResult
+		jtlpDecode(t, watchCall, &result)
+		if result.WatchID == "" || !result.Watching {
+			t.Fatalf("job_watch create = %+v", result)
 		}
 
 		listWatch := jtlpExecute(t, root, "job_watch", map[string]any{"operation": "list"})
 		if listWatch.IsError {
 			t.Fatalf("job_watch list failed: %s", listWatch.Output)
 		}
-		var watches jobWatchListToolResult
+		var watches watch.ListResult
 		jtlpDecode(t, listWatch, &watches)
-		if !jtlpContainsWatch(watches.Watches, watch.WatchID) {
-			t.Fatalf("job_watch list = %+v, want %q", watches, watch.WatchID)
+		if !jtlpContainsWatch(watches.Watches, result.WatchID) {
+			t.Fatalf("job_watch list = %+v, want %q", watches, result.WatchID)
 		}
 
-		inspect := jtlpExecute(t, root, "job_watch", map[string]any{"operation": "inspect", "watch_id": watch.WatchID})
+		inspect := jtlpExecute(t, root, "job_watch", map[string]any{"operation": "inspect", "watch_id": result.WatchID})
 		if inspect.IsError {
 			t.Fatalf("job_watch inspect failed: %s", inspect.Output)
 		}
-		var inspected jobWatchInspectToolResult
+		var inspected watch.InspectResult
 		jtlpDecode(t, inspect, &inspected)
-		if !inspected.Watching || inspected.WatchID != watch.WatchID {
+		if !inspected.Watching || inspected.WatchID != result.WatchID {
 			t.Fatalf("job_watch inspect = %+v", inspected)
 		}
 
-		cleared := jtlpExecute(t, root, "job_watch", map[string]any{"operation": "clear", "watch_id": watch.WatchID})
+		cleared := jtlpExecute(t, root, "job_watch", map[string]any{"operation": "clear", "watch_id": result.WatchID})
 		if cleared.IsError {
 			t.Fatalf("job_watch clear failed: %s", cleared.Output)
 		}
-		jtlpDecode(t, cleared, &watch)
-		if watch.Watching {
-			t.Fatalf("job_watch clear left watch active: %+v", watch)
+		jtlpDecode(t, cleared, &result)
+		if result.Watching {
+			t.Fatalf("job_watch clear left watch active: %+v", result)
 		}
 		if got := root.jobManager.watchCount(); got != 0 {
 			t.Fatalf("job_watch clear left %d live watches", got)
@@ -131,18 +133,18 @@ func FuzzJobtoolsLifecycleProgram(f *testing.F) {
 		if listedAfterClear.IsError {
 			t.Fatalf("job_watch list after clear failed: %s", listedAfterClear.Output)
 		}
-		var watchesAfterClear jobWatchListToolResult
+		var watchesAfterClear watch.ListResult
 		jtlpDecode(t, listedAfterClear, &watchesAfterClear)
-		if jtlpContainsWatch(watchesAfterClear.Watches, watch.WatchID) {
-			t.Fatalf("job_watch list retained cleared watch %q: %+v", watch.WatchID, watchesAfterClear)
+		if jtlpContainsWatch(watchesAfterClear.Watches, result.WatchID) {
+			t.Fatalf("job_watch list retained cleared watch %q: %+v", result.WatchID, watchesAfterClear)
 		}
-		inspectAfterClear := jtlpExecute(t, root, "job_watch", map[string]any{"operation": "inspect", "watch_id": watch.WatchID})
+		inspectAfterClear := jtlpExecute(t, root, "job_watch", map[string]any{"operation": "inspect", "watch_id": result.WatchID})
 		if inspectAfterClear.IsError {
 			t.Fatalf("job_watch inspect after clear failed: %s", inspectAfterClear.Output)
 		}
-		var clearedInspect jobWatchInspectToolResult
+		var clearedInspect watch.InspectResult
 		jtlpDecode(t, inspectAfterClear, &clearedInspect)
-		if clearedInspect.Watching || clearedInspect.WatchID != watch.WatchID {
+		if clearedInspect.Watching || clearedInspect.WatchID != result.WatchID {
 			t.Fatalf("job_watch inspect retained cleared watch: %+v", clearedInspect)
 		}
 	})
@@ -264,7 +266,7 @@ func jtlpContainsJob(jobs []jobListEntry, id string) bool {
 	return false
 }
 
-func jtlpContainsWatch(watches []jobWatchInspectToolResult, id string) bool {
+func jtlpContainsWatch(watches []watch.InspectResult, id string) bool {
 	for _, watch := range watches {
 		if watch.WatchID == id {
 			return true

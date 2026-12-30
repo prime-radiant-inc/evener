@@ -13,12 +13,10 @@ with the same key
 (`cmd/evener-hub/frontend/src/shell/rail/railResources.ts`; `:147`), so the
 visible list keeps creation order across the tier boundary.
 
-Layer (1), the comparators, is pinned deterministically by the hubcore
-scenarios `fuzzScenarioBuildTree_OrdersProjectsByName`,
-`fuzzScenarioBuildTree_OrdersProjectsByNameNotLastActivity` and
-`fuzzScenarioBuildTree_OrdersProjectSessionsByCreatedTitleAndID`
-(replayed by `FuzzHubcoreScenarios`). This card covers the layer unit tests
-cannot see: a completed turn reaches the navigation projection's memoized
+Layer (1), the comparators, is pinned deterministically by the hubcore table
+`TestBuildTree_ProjectOrder` (rows for name order and for ignoring last
+activity) and `TestBuildTree_OrdersProjectSessionsByCreatedTitleAndID`. This card covers the
+layer unit tests cannot see: a completed turn reaches the navigation projection's memoized
 input without moving either list.
 
 **Surface**: see `docs/developing-evener/agentic-testing.md`. The session

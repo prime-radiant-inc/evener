@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm/apilog"
 )
 
@@ -151,7 +152,7 @@ func TestHarvestGoogleInteractionsRoutingAndHistoricalExclusions(t *testing.T) {
 	// Blind provider="google" fallback without Interactions framing must not route to dirGeminiStream.
 	out := t.TempDir()
 	apiLog := filepath.Join(t.TempDir(), "google-blind.api.jsonl")
-	writeFile(t, apiLog, canonicalAPIAttemptLineFor(t, "google", "", apilog.AttemptSuccess, []byte("data: {}\n\n"))+"\n")
+	testfs.WriteFile(t, apiLog, canonicalAPIAttemptLineFor(t, "google", "", apilog.AttemptSuccess, []byte("data: {}\n\n"))+"\n")
 	r := newRunner(out, NewEmitter(false, 32<<10), nil)
 	harvestSSE(r, &Sanitizer{}, []string{apiLog})
 	if got := countFiles(t, filepath.Join(out, dirGeminiStream)); got != 0 {
@@ -165,7 +166,7 @@ func assertHarvestedProviderDirs(t *testing.T, endpointFamily string, body []byt
 	t.Helper()
 	out := t.TempDir()
 	apiLog := filepath.Join(t.TempDir(), "attempt.api.jsonl")
-	writeFile(t, apiLog, canonicalAPIAttemptLineFor(t, "configured-alias", endpointFamily, apilog.AttemptSuccess, body)+"\n")
+	testfs.WriteFile(t, apiLog, canonicalAPIAttemptLineFor(t, "configured-alias", endpointFamily, apilog.AttemptSuccess, body)+"\n")
 
 	r := newRunner(out, NewEmitter(false, 32<<10), nil)
 	harvestSSE(r, &Sanitizer{}, []string{apiLog})
@@ -197,7 +198,7 @@ func TestHarvestNonSSEProviderErrors(t *testing.T) {
 	errorBody := []byte(`{"error":{"type":"invalid_request_error","message":"invalid data: credential ` + plantedHarvestSecret + `"}}`)
 	out := t.TempDir()
 	apiLog := filepath.Join(t.TempDir(), "errors.api.jsonl")
-	writeFile(t, apiLog, canonicalAPIAttemptLineFor(t, "configured-alias", "anthropic_messages", apilog.AttemptProviderReject, errorBody)+"\n")
+	testfs.WriteFile(t, apiLog, canonicalAPIAttemptLineFor(t, "configured-alias", "anthropic_messages", apilog.AttemptProviderReject, errorBody)+"\n")
 
 	r := newRunner(out, NewEmitter(false, 32<<10), nil)
 	harvestSSE(r, &Sanitizer{}, []string{apiLog})
@@ -254,7 +255,7 @@ func readOnlyBytesSeed(t *testing.T, dir string) []byte {
 	return []byte(decoded)
 }
 
-func scenarioSplitSSEEvents(t *testing.T) {
+func TestSplitSSEEvents(t *testing.T) {
 	body := []byte("data: a\n\ndata: b\n\ndata: c\n\n")
 	events := splitSSEEvents(body)
 	if len(events) != 3 {
@@ -271,7 +272,7 @@ func scenarioSplitSSEEvents(t *testing.T) {
 	}
 }
 
-func scenarioSSESeedWindows(t *testing.T) {
+func TestSSESeedWindows(t *testing.T) {
 	// A stream within the cap is a single window, unchanged.
 	small := []byte("data: a\n\ndata: b\n\n")
 	if w := sseSeedWindows(small, 1000); len(w) != 1 || !bytes.Equal(w[0], small) {
@@ -306,7 +307,7 @@ func scenarioSSESeedWindows(t *testing.T) {
 	}
 }
 
-func scenarioSSESeedWindows_SkipsOversizedEvent(t *testing.T) {
+func TestSSESeedWindows_SkipsOversizedEvent(t *testing.T) {
 	// A single event larger than the cap is skipped (can't fit any window), while
 	// the surrounding fitting events are still emitted.
 	body := []byte("data: ok1\n\ndata: " + string(bytes.Repeat([]byte("x"), 500)) + "\n\ndata: ok2\n\n")

@@ -59,9 +59,9 @@ func (v Var) Assignment(value string) string {
 
 var (
 	EVENERACPDiagnosticFile = Var{Name: "EVENER_ACP_DIAGNOSTIC_FILE", Summary: "Set by evener-hub on a fresh ACP harness start: the file where the worker saves the diagnostic of a failed launch for the hub to record. Never reaches the harness.", Visibility: Internal}
-	EVENERAllowedDecisions  = Var{Name: "EVENER_ALLOWED_DECISIONS", Summary: "Sets allowed communicate.output.decision values for workflow routing, as a JSON array or comma-separated list; not tool approval modes.", Visibility: Public}
+	EVENERAllowedDecisions  = Var{Name: "EVENER_ALLOWED_DECISIONS", Summary: "Sets allowed communicate.output.decision values for workflow routing as a JSON array or comma-separated list. An empty array adds no decision requirement. Tool approvals are separate.", Visibility: Public}
 	EVENERFluencyModel      = Var{Name: "EVENER_FLUENCY_MODEL", Summary: "Default model for the tool-fluency development harness.", Visibility: Tooling}
-	EVENERHostTempBases     = Var{Name: "EVENER_HOST_TEMP_BASES", Summary: "OS path list of absolute directories that replaces /tmp and /var/tmp as the world-usable host temp bases session temp containers are created in and the startup crashed-scratch sweep walks; each must be a world-writable sticky directory. Set but empty or malformed is refused, never replaced by the defaults.", Visibility: Public}
+	EVENERHostTempBases     = Var{Name: "EVENER_HOST_TEMP_BASES", Summary: "OS path list of absolute directories that replaces the temp dir, /tmp and /var/tmp as the world-usable host temp bases session temp directories are created in, a sandboxed session's scratch falls back to, and the startup crashed-scratch sweep walks; each must be a world-writable sticky directory. Set but empty or malformed is refused, never replaced by the defaults.", Visibility: Public}
 	// EVENERHubAddr is retained only to diagnose use of the removed name;
 	// it is deliberately absent from All, Find and supported environment help.
 	EVENERHubAddr                     = Var{Name: "EVENER_HUB_ADDR"}
@@ -74,7 +74,7 @@ var (
 	EVENERLoginHeadless               = Var{Name: "EVENER_LOGIN_HEADLESS", Summary: "Overrides OpenAI login flow detection: 1 for device-code, 0 for browser.", Visibility: Public}
 	EVENERMCPOAuthStoreRoot           = Var{Name: "EVENER_MCP_OAUTH_STORE_ROOT", Summary: "Hub-resolved host-local MCP OAuth credential store root, passed to spawned sessions and masked by their sandboxes.", Visibility: Internal}
 	EVENERModel                       = Var{Name: "EVENER_MODEL", Summary: "Default model as provider/model when --model is omitted.", Visibility: Public}
-	EVENERNoUserSkills                = Var{Name: "EVENER_NO_USER_SKILLS", Summary: "Set to 1 to omit the operator's user-global sources: their home skills (~/.agents/skills), user config skills directory, installed plugins' skills, global MCP servers (~/.config/evener/mcp.json), and evener-wide commands (~/.config/evener/commands). Bundled, project, and explicitly added sources remain. The tool-fluency harness sets it so eval rounds depend only on the revision under test.", Visibility: Tooling}
+	EVENERNoUserSkills                = Var{Name: "EVENER_NO_USER_SKILLS", Summary: "Set to 1 to omit the operator's user-global sources: their home skills (~/.agents/skills), user config skills directory, all plugin skills in native sessions (including --plugin-dir), global MCP servers (~/.config/evener/mcp.json), and evener-wide commands (~/.config/evener/commands). Bundled skills, project skills, and --skills-dir remain available. Plugin hooks and other components can still load. The tool-fluency harness uses this to limit host dependencies.", Visibility: Tooling}
 	EVENEROffline                     = Var{Name: "EVENER_OFFLINE", Summary: "Set to 1 to disable models.dev refresh; the provider registry can still use a newer valid local catalog cache.", Visibility: Public}
 	EVENEROpenAIResponsesContinuation = Var{Name: "EVENER_OPENAI_RESPONSES_CONTINUATION", Summary: "Default OpenAI Responses continuation mode: off|auto. CLI and launch config override it.", Visibility: Public}
 	EVENERPprofAddr                   = Var{Name: "EVENER_PPROF_ADDR", Summary: "Serves live net/http/pprof profiles from evener serve and evener hub on this loopback host:port (port 0 picks a free one, logged at startup); unset disables it. Hub-spawned daemons inherit it.", Visibility: Tooling}
@@ -163,7 +163,6 @@ var (
 	GoCache        = Var{Name: "GOCACHE", Summary: "Inherited by core-only command environments; the sandbox overlays or redirects it with the other Go caches.", Visibility: Inherited}
 	GoEnv          = Var{Name: "GOENV", Summary: "Names the go env file a sandboxed session reads at start to find a GOPATH set with go env -w (off disables it).", Visibility: Inherited}
 	GoGC           = Var{Name: "GOGC", Summary: "The Go collector's target for evener's own processes. Unset or empty tunes it to 200; an exported value is honored as it stands and parsed by the Go runtime (off disables collection).", Visibility: Inherited}
-	GoMaxProcs     = Var{Name: "GOMAXPROCS", Summary: "Processors the Go code of an evener process runs on. Unset or empty limits a session daemon (evener serve) to 4; an exported value is honored as it stands and applied by the Go runtime.", Visibility: Inherited}
 	GoModCache     = Var{Name: "GOMODCACHE", Summary: "Inherited by core-only command environments.", Visibility: Inherited}
 	GoPath         = Var{Name: "GOPATH", Summary: "Inherited by core-only command environments.", Visibility: Inherited}
 	Home           = Var{Name: "HOME", Summary: "Home directory fallback for state/config paths and path expansion.", Visibility: Inherited}
@@ -176,7 +175,7 @@ var (
 	SSHConnection  = Var{Name: "SSH_CONNECTION", Summary: "Used to auto-detect headless OpenAI login sessions.", Visibility: Inherited}
 	SSHTTY         = Var{Name: "SSH_TTY", Summary: "Used to auto-detect headless OpenAI login sessions.", Visibility: Inherited}
 	Term           = Var{Name: "TERM", Summary: "Inherited by core-only command environments.", Visibility: Inherited}
-	TmpDir         = Var{Name: "TMPDIR", Summary: "Inherited by core-only command environments; a session/daemon env overrides it to the session scratch directory (see EVENER_SCRATCH_DIR) for a sandboxed spawn and for an unsandboxed spawn whose file tools are confined, and to a world-usable session temp container instead when an unsandboxed spawn's file tools are unconfined (POSIX platforms; elsewhere the scratch is kept) — a privilege-dropping child cannot write the private 0700 scratch. The container's leaf is world-writable and world-readable like /tmp, so it must not hold secrets; session-private intermediates belong in EVENER_SCRATCH_DIR.", Visibility: Inherited}
+	TmpDir         = Var{Name: "TMPDIR", Summary: "Inherited by core-only command environments; a session/daemon env overrides it, sandboxed or not, with the session temp directory, removed when the session ends. The directory is world-writable and world-readable like /tmp, so it must not hold secrets; session-private files belong in EVENER_SCRATCH_DIR.", Visibility: Inherited}
 	User           = Var{Name: "USER", Summary: "Inherited by core-only command environments.", Visibility: Inherited}
 	UserProfile    = Var{Name: "USERPROFILE", Summary: "Windows user profile fallback.", Visibility: Inherited}
 	WaylandDisplay = Var{Name: "WAYLAND_DISPLAY", Summary: "Used to auto-detect graphical sessions and clipboard support.", Visibility: Inherited}
@@ -301,7 +300,6 @@ var allVars = []Var{
 	GoCache,
 	GoEnv,
 	GoGC,
-	GoMaxProcs,
 	GoModCache,
 	GoPath,
 	Home,

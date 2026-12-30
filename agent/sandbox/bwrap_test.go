@@ -51,7 +51,7 @@ func TestBuildBwrapArgvReadOnlyRebindsTmpCwd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	args := buildBwrapArgv(rp, "/tmp/evener-session", cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/evener-session"}, cwd)
 
 	tmpfsIdx := seqIndex(args, "--tmpfs", "/tmp")
 	rebindIdx := seqIndex(args, "--ro-bind", cwd, cwd)
@@ -63,103 +63,155 @@ func TestBuildBwrapArgvReadOnlyRebindsTmpCwd(t *testing.T) {
 	}
 }
 
-func TestBuildBwrapArgvBaseHardening(t *testing.T) {
-	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	args := buildBwrapArgv(rp, "/tmp/evener-session", cwd)
-
-	for _, want := range []string{"--unshare-user", "--unshare-pid", "--die-with-parent", "--new-session"} {
-		if !slices.Contains(args, want) {
-			t.Errorf("base hardening flag %q missing: %v", want, args)
-		}
-	}
-	if !hasSeq(args, "--proc", "/proc") {
-		t.Errorf("expected a fresh --proc /proc mount: %v", args)
-	}
-	if !hasSeq(args, "--dev", "/dev") {
-		t.Errorf("expected a minimal --dev /dev: %v", args)
-	}
-	if !hasSeq(args, "--chdir", cwd) {
-		t.Errorf("expected --chdir into the worktree %q: %v", cwd, args)
-	}
-	// The command separator is appended by Wrap, not by the flag builder.
-	if slices.Contains(args, "--") {
-		t.Errorf("the flag builder must not emit the -- command separator: %v", args)
-	}
-}
-
-func TestBuildBwrapArgvProcIsFreshNotHostBind(t *testing.T) {
-	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	args := buildBwrapArgv(rp, "", cwd)
-
-	// /proc must come ONLY from a fresh --proc mount (pid-ns), never a --ro-bind
-	// of the host /proc (which would expose host process state, e.g. evener's env).
-	if hasSeq(args, "--ro-bind", "/proc", "/proc") || hasSeq(args, "--tmpfs", "/proc") {
-		t.Errorf("/proc must be a fresh --proc mount, not a host bind/tmpfs: %v", args)
-	}
-	if !hasSeq(args, "--proc", "/proc") {
-		t.Errorf("expected --proc /proc: %v", args)
-	}
-}
-
-func TestBuildBwrapArgvReadAnywhereBindsRootReadOnly(t *testing.T) {
-	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	args := buildBwrapArgv(rp, "", cwd)
-
-	if !hasSeq(args, "--ro-bind", "/", "/") {
-		t.Errorf("read-anywhere mode must bind / read-only: %v", args)
-	}
-	if hasSeq(args, "--tmpfs", "/") {
-		t.Errorf("read-anywhere mode must not start from an empty tmpfs root: %v", args)
-	}
-	// The worktree is re-bound writable on top of the read-only root.
-	if !hasSeq(args, "--bind", cwd, cwd) {
-		t.Errorf("expected worktree %q bound writable: %v", cwd, args)
-	}
-}
-
-func TestBuildBwrapArgvRestrictedTmpfsRootAndSystemRoots(t *testing.T) {
-	rp, cwd, _ := resolveFixture(t, ModeRestricted, true)
-	args := buildBwrapArgv(rp, "", cwd)
-
-	if !hasSeq(args, "--tmpfs", "/") {
-		t.Errorf("restricted mode must start from an empty tmpfs root: %v", args)
-	}
-	if hasSeq(args, "--ro-bind", "/", "/") {
-		t.Errorf("restricted mode must NOT bind all of / : %v", args)
-	}
-	if !hasSeq(args, "--ro-bind", "/usr", "/usr") {
-		t.Errorf("restricted spawned procs must read system roots like /usr: %v", args)
-	}
-	if !hasSeq(args, "--bind", cwd, cwd) {
-		t.Errorf("restricted worktree %q must be writable: %v", cwd, args)
-	}
-}
-
-func TestBuildBwrapArgvMasksSecrets(t *testing.T) {
+func TestBuildBwrapArgvRequiredArguments(t *testing.T) {
+	// The default fixture host lacks overlay → session-private cache → no overlay
+	// mounts in the argv (the env floor redirects the cache vars instead).
+	t.Parallel()
 	rp, cwd, home := resolveFixture(t, ModeWorkspaceWrite, true)
-	args := buildBwrapArgv(rp, "", cwd)
-
-	ssh := filepath.Join(home, ".ssh")
-	if !hasSeq(args, "--tmpfs", ssh) {
-		t.Errorf("secret dir %q must be masked with an empty tmpfs: %v", ssh, args)
+	if rp.CacheStrategy != CacheSessionPrivate {
+		t.Fatalf("no-overlay host must use session-private cache, got %v", rp.CacheStrategy)
 	}
+	off, offCwd, _ := resolveFixture(t, ModeWorkspaceWrite, false)
+	restricted, restrictedCwd, _ := resolveFixture(t, ModeRestricted, true)
+	tmp := t.TempDir()
+	baseArgs := buildBwrapArgv(rp, SessionDirs{}, cwd)
+	cfg := filepath.Join(cwd, ".git", "config")
+	hooks := filepath.Join(cwd, ".git", "hooks")
+	ssh := filepath.Join(home, ".ssh")
 	creds := filepath.Join(home, ".git-credentials")
-	if !hasSeq(args, "--ro-bind", "/dev/null", creds) {
-		t.Errorf("secret file %q must be masked with a read-only /dev/null bind: %v", creds, args)
+
+	tests := []struct {
+		name           string
+		args           []string
+		requiredSeqs   [][]string
+		forbiddenSeqs  [][]string
+		requiredFlags  []string
+		forbiddenFlags []string
+	}{
+		{
+			name: "base hardening",
+			args: buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/evener-session"}, cwd),
+			requiredFlags: []string{
+				"--unshare-user", "--unshare-pid", "--die-with-parent", "--new-session",
+			},
+			requiredSeqs: [][]string{
+				{"--proc", "/proc"}, {"--dev", "/dev"}, {"--chdir", cwd},
+			},
+			forbiddenFlags: []string{"--"},
+		},
+		{
+			name:          "fresh proc mount",
+			args:          baseArgs,
+			requiredSeqs:  [][]string{{"--proc", "/proc"}},
+			forbiddenSeqs: [][]string{{"--ro-bind", "/proc", "/proc"}, {"--tmpfs", "/proc"}},
+		},
+		{
+			name:          "read-anywhere root",
+			args:          baseArgs,
+			requiredSeqs:  [][]string{{"--ro-bind", "/", "/"}, {"--bind", cwd, cwd}},
+			forbiddenSeqs: [][]string{{"--tmpfs", "/"}},
+		},
+		{
+			name: "restricted tmpfs root",
+			args: buildBwrapArgv(restricted, SessionDirs{}, restrictedCwd),
+			requiredSeqs: [][]string{
+				{"--tmpfs", "/"},
+				{"--ro-bind", "/usr", "/usr"},
+				{"--bind", restrictedCwd, restrictedCwd},
+			},
+			forbiddenSeqs: [][]string{{"--ro-bind", "/", "/"}},
+		},
+		{
+			name: "masks secrets",
+			args: baseArgs,
+			requiredSeqs: [][]string{
+				{"--tmpfs", ssh},
+				{"--ro-bind", "/dev/null", creds},
+			},
+		},
+		{
+			name: "protects git config",
+			args: baseArgs,
+			requiredSeqs: [][]string{
+				{"--ro-bind", cfg, cfg},
+				{"--ro-bind", hooks, hooks},
+			},
+		},
+		{
+			name:          "network off",
+			args:          buildBwrapArgv(off, SessionDirs{}, offCwd),
+			requiredFlags: []string{"--unshare-net"},
+		},
+		{
+			name:           "network on",
+			args:           baseArgs,
+			forbiddenFlags: []string{"--unshare-net"},
+		},
+		{
+			name:           "session-private cache has no overlay",
+			args:           buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/s"}, cwd),
+			forbiddenFlags: []string{"--overlay-src"},
+		},
+		{
+			name:          "session tmp",
+			args:          buildBwrapArgv(rp, SessionDirs{Scratch: tmp}, cwd),
+			requiredSeqs:  [][]string{{"--tmpfs", "/tmp"}, {"--bind", tmp, tmp}},
+			forbiddenSeqs: [][]string{{"--remount-ro", "/tmp"}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, seq := range tc.requiredSeqs {
+				if !hasSeq(tc.args, seq...) {
+					t.Errorf("%s: missing argument sequence %q: %v", tc.name, seq, tc.args)
+				}
+			}
+			for _, seq := range tc.forbiddenSeqs {
+				if hasSeq(tc.args, seq...) {
+					t.Errorf("%s: unexpected argument sequence %q: %v", tc.name, seq, tc.args)
+				}
+			}
+			for _, flag := range tc.requiredFlags {
+				if !slices.Contains(tc.args, flag) {
+					t.Errorf("%s: missing flag %q: %v", tc.name, flag, tc.args)
+				}
+			}
+			for _, flag := range tc.forbiddenFlags {
+				if slices.Contains(tc.args, flag) {
+					t.Errorf("%s: unexpected flag %q: %v", tc.name, flag, tc.args)
+				}
+			}
+		})
 	}
 }
 
-func TestBuildBwrapArgvProtectsGitConfig(t *testing.T) {
-	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	args := buildBwrapArgv(rp, "", cwd)
-
-	cfg := filepath.Join(cwd, ".git", "config")
-	if !hasSeq(args, "--ro-bind", cfg, cfg) {
-		t.Errorf("git config %q must be re-mounted read-only inside the writable worktree: %v", cfg, args)
+// Under the control policy the files of every worktree stay protected in a
+// registry that cannot be listed.
+func TestBuildBwrapArgvProtectsWorktreesItCannotList(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists any directory")
 	}
-	hooks := filepath.Join(cwd, ".git", "hooks")
-	if !hasSeq(args, "--ro-bind", hooks, hooks) {
-		t.Errorf("git hooks dir %q must be read-only: %v", hooks, args)
+	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
+	registry := filepath.Join(cwd, ".git", "worktrees")
+	cfg := filepath.Join(registry, "lane", "config.worktree")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	control, err := rp.ControlPolicy(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	control.Git.ProtectedPaths = append(control.Git.ProtectedPaths, cfg)
+	if err := os.Chmod(registry, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(registry, 0o755) })
+
+	if args := buildBwrapArgv(*control, SessionDirs{}, cwd); !hasSeq(args, "--ro-bind", cfg, cfg) {
+		t.Errorf("worktree config %q must be read-only: %v", cfg, args)
 	}
 }
 
@@ -167,7 +219,7 @@ func TestBuildBwrapArgvProtectsGitConfig(t *testing.T) {
 // it cannot be renamed, and its contents stay writable.
 func TestBuildBwrapArgvPinsGitDirBeneathWorktree(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	args := buildBwrapArgv(rp, "", cwd)
+	args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 
 	gitDir := filepath.Join(cwd, ".git")
 	pin := seqIndex(args, "--ro-bind", gitDir, gitDir)
@@ -183,11 +235,29 @@ func TestBuildBwrapArgvPinsGitDirBeneathWorktree(t *testing.T) {
 	}
 }
 
+// A workspace inside the session scratch is writable in every mode, so its git
+// dir keeps its place there too.
+func TestBuildBwrapArgvPinsGitDirInsideTheSessionScratch(t *testing.T) {
+	rp, cwd, _ := resolveFixture(t, ModeReadOnly, true)
+	scratch := filepath.Dir(cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: scratch}, cwd)
+
+	for _, dir := range []string{cwd, filepath.Join(cwd, ".git")} {
+		pin := seqIndex(args, "--ro-bind", dir, dir)
+		if pin < 0 {
+			t.Fatalf("%q must be a mountpoint: %v", dir, args)
+		}
+		if !hasSeq(args[pin:], "--bind", scratch, scratch) {
+			t.Errorf("session scratch %q must be bound writable over %q: %v", scratch, dir, args)
+		}
+	}
+}
+
 // Git replaces .git/index and packed-refs by renaming a new file over them, which
-// the kernel refuses when the old one is a mountpoint. A writable root the
-// worktree bind already covers therefore gets no bind of its own, and one that
-// leads outside the worktree through a symlink keeps it.
-func TestBuildBwrapArgvBindsOnlyUncoveredWriteRoots(t *testing.T) {
+// the kernel refuses when the old one is a mountpoint, so git metadata inside the
+// worktree bind gets no bind of its own. Neither does metadata that is a link out
+// of the worktree.
+func TestBuildBwrapArgvGivesGitMetadataNoBindOfItsOwn(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
 	gitDir := filepath.Join(cwd, ".git")
 	index := filepath.Join(gitDir, "index")
@@ -198,18 +268,15 @@ func TestBuildBwrapArgvBindsOnlyUncoveredWriteRoots(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), logs); err != nil {
 		t.Fatal(err)
 	}
-	args := buildBwrapArgv(rp, "", cwd)
+	args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 
 	for _, p := range []string{index, logs} {
 		if !slices.Contains(rp.Spawned.WriteRoots, p) {
 			t.Fatalf("fixture: %q must be a write root: %v", p, rp.Spawned.WriteRoots)
 		}
-	}
-	if hasSeq(args, "--bind", index, index) {
-		t.Errorf("%q is covered by the worktree bind and must not be a mountpoint: %v", index, args)
-	}
-	if !hasSeq(args, "--bind", logs, logs) {
-		t.Errorf("%q leads outside the worktree and needs its own bind: %v", logs, args)
+		if hasSeq(args, "--bind", p, p) {
+			t.Errorf("%q must not be a mountpoint: %v", p, args)
+		}
 	}
 }
 
@@ -226,7 +293,7 @@ func TestBuildBwrapArgvPinsLinkedWorktreeGitDir(t *testing.T) {
 	if !slices.Contains(rp.Spawned.WriteRoots, packedRefs) {
 		t.Fatalf("fixture: %q must be a write root: %v", packedRefs, rp.Spawned.WriteRoots)
 	}
-	args := buildBwrapArgv(rp, "", cwd)
+	args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 
 	for _, p := range []string{rp.Git.GitDir, filepath.Dir(rp.Git.GitDir)} {
 		pin := seqIndex(args, "--ro-bind", p, p)
@@ -239,17 +306,6 @@ func TestBuildBwrapArgvPinsLinkedWorktreeGitDir(t *testing.T) {
 	}
 	if hasSeq(args, "--bind", packedRefs, packedRefs) {
 		t.Errorf("%q is covered by the common dir bind and must not be a mountpoint: %v", packedRefs, args)
-	}
-}
-
-func TestBuildBwrapArgvNetwork(t *testing.T) {
-	off, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, false)
-	if !slices.Contains(buildBwrapArgv(off, "", cwd), "--unshare-net") {
-		t.Errorf("net=off must unshare the network namespace")
-	}
-	on, cwd2, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	if slices.Contains(buildBwrapArgv(on, "", cwd2), "--unshare-net") {
-		t.Errorf("net=on must NOT unshare the network namespace")
 	}
 }
 
@@ -267,7 +323,7 @@ func TestBuildBwrapArgvLinkedWorktreeNoDeadPin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	args := buildBwrapArgv(rp, "/tmp/s", cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/s"}, cwd)
 
 	// No protected surface may be pinned via /dev/null under a read-only parent.
 	// The effective roots — not the resolved ones — decide: the argv now binds the
@@ -289,9 +345,14 @@ func TestBuildBwrapArgvMasksDaemonSockets(t *testing.T) {
 	if !pathExists("/run/docker.sock") {
 		t.Skip("no /run/docker.sock on this host to mask")
 	}
+	// A socket reached through a symlink is masked at the mount target.
+	target, err := filepath.EvalSymlinks("/run/docker.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	args := buildBwrapArgv(rp, "", cwd)
-	if !hasSeq(args, "--ro-bind", "/dev/null", "/run/docker.sock") {
+	args := buildBwrapArgv(rp, SessionDirs{}, cwd)
+	if !hasSeq(args, "--ro-bind", "/dev/null", target) {
 		t.Errorf("the docker daemon socket must be masked (connect() escape vector): %v", args)
 	}
 }
@@ -313,7 +374,7 @@ func TestBuildBwrapArgvMasksSymlinkedSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	args := buildBwrapArgv(rp, "", cwd)
+	args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 	// The mask lands on the resolved real dir with a tmpfs (dir), never a
 	// /dev/null file-bind over the symlink (which bwrap refuses).
 	if !hasSeq(args, "--tmpfs", realSSH) {
@@ -343,7 +404,7 @@ func TestBuildBwrapArgvCacheOverlay(t *testing.T) {
 	if rp.CacheStrategy != CacheOverlay {
 		t.Fatalf("workspace-write on an overlay-capable host must use overlay, got %v", rp.CacheStrategy)
 	}
-	args := buildBwrapArgv(rp, "/tmp/s", cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/s"}, cwd)
 	cache := filepath.Join(home, ".cache")
 	if !hasSeq(args, "--overlay-src", cache, "--tmp-overlay", cache) {
 		t.Errorf("expected a read-real/write-private overlay for %q: %v", cache, args)
@@ -365,7 +426,7 @@ func TestBuildBwrapArgvOverlaysTheHostGoPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if args := buildBwrapArgv(rp, "/tmp/s", cwd); !hasSeq(args, "--overlay-src", goPkg, "--tmp-overlay", goPkg) {
+	if args := buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/s"}, cwd); !hasSeq(args, "--overlay-src", goPkg, "--tmp-overlay", goPkg) {
 		t.Errorf("expected a read-real/write-private overlay for the GOPATH pkg %q: %v", goPkg, args)
 	}
 }
@@ -391,7 +452,7 @@ func TestBuildBwrapArgvLeavesOutAnUnoverlayableCacheRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	w, err := NewWrapper(rp, facts.BwrapPath, "/tmp/s")
+	w, err := NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: "/tmp/s"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,39 +462,12 @@ func TestBuildBwrapArgvLeavesOutAnUnoverlayableCacheRoot(t *testing.T) {
 	if !slices.Contains(liveCacheRoots(w.Policy()), good) {
 		t.Fatalf("a healthy cache root must still be served: %v", liveCacheRoots(w.Policy()))
 	}
-	args := buildBwrapArgv(w.Policy(), w.SessionTmp(), cwd)
+	args := buildBwrapArgv(w.Policy(), w.SessionDirs(), cwd)
 	if hasSeq(args, "--overlay-src", bad, "--tmp-overlay", bad) {
 		t.Errorf("one unoverlayable root must be left out (its EINVAL aborts every spawn): %v", args)
 	}
 	if !hasSeq(args, "--overlay-src", good, "--tmp-overlay", good) {
 		t.Errorf("a healthy cache root must keep its overlay: %v", args)
-	}
-}
-
-func TestBuildBwrapArgvNoOverlayWhenSessionPrivate(t *testing.T) {
-	// The default fixture host lacks overlay → session-private cache → no overlay
-	// mounts in the argv (the env floor redirects the cache vars instead).
-	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	if rp.CacheStrategy != CacheSessionPrivate {
-		t.Fatalf("no-overlay host must use session-private cache, got %v", rp.CacheStrategy)
-	}
-	if slices.Contains(buildBwrapArgv(rp, "/tmp/s", cwd), "--overlay-src") {
-		t.Errorf("session-private cache must not emit overlay mounts")
-	}
-}
-
-func TestBuildBwrapArgvSessionTmp(t *testing.T) {
-	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	tmp := t.TempDir()
-	args := buildBwrapArgv(rp, tmp, cwd)
-	if !hasSeq(args, "--tmpfs", "/tmp") {
-		t.Errorf("expected a non-shared /tmp tmpfs: %v", args)
-	}
-	if !hasSeq(args, "--bind", tmp, tmp) {
-		t.Errorf("expected the session tmp %q bound writable: %v", tmp, args)
-	}
-	if seqIndex(args, "--remount-ro", "/tmp") >= 0 {
-		t.Errorf("writable mode must NOT remount /tmp read-only: %v", args)
 	}
 }
 
@@ -445,7 +479,7 @@ func TestBuildBwrapArgvSessionTmp(t *testing.T) {
 func TestBuildBwrapArgvReadOnlySessionTmp(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeReadOnly, true)
 	tmp := t.TempDir()
-	args := buildBwrapArgv(rp, tmp, cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: tmp}, cwd)
 
 	bindIdx := seqIndex(args, "--bind", tmp, tmp)
 	if bindIdx < 0 {
@@ -475,7 +509,7 @@ func TestBuildBwrapArgvBindsInfraReadRoots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	args := buildBwrapArgv(rp, t.TempDir(), cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 	if seqIndex(args, "--ro-bind", infra, infra) < 0 {
 		t.Errorf("hook/MCP root %q must be bound read-only, got argv:\n%v", infra, args)
 	}
@@ -504,7 +538,7 @@ func TestBuildBwrapArgvRebindsInfraReadRootsUnderPrivateTmpInReadAnywhereModes(t
 		if !slices.Contains(rp.Spawned.ReadRoots, infra) {
 			t.Errorf("%v: spawned read roots must carry the hook/MCP grant %q (masked paths are filtered later), got %v", mode, infra, rp.Spawned.ReadRoots)
 		}
-		args := buildBwrapArgv(rp, t.TempDir(), cwd)
+		args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 		if seqIndex(args, "--ro-bind", infra, infra) < 0 {
 			t.Errorf("%v: hook/MCP root %q under /tmp must be re-bound read-only, got argv:\n%v", mode, infra, args)
 		}
@@ -525,7 +559,7 @@ func TestBuildBwrapArgvReadOnlyRebindsDevShmCwd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	args := buildBwrapArgv(rp, "/tmp/evener-session", cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/evener-session"}, cwd)
 	devIdx := seqIndex(args, "--dev", "/dev")
 	rebindIdx := seqIndex(args, "--ro-bind", cwd, cwd)
 	if rebindIdx < 0 || devIdx < 0 || rebindIdx < devIdx {
@@ -565,7 +599,7 @@ func TestBuildBwrapArgvReadOnlyRebindsDevShmItself(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	args := buildBwrapArgv(rp, "/tmp/evener-session", "/dev/shm")
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/evener-session"}, "/dev/shm")
 	devIdx := seqIndex(args, "--dev", "/dev")
 	rebindIdx := seqIndex(args, "--ro-bind", "/dev/shm", "/dev/shm")
 	if rebindIdx < 0 || devIdx < 0 || rebindIdx < devIdx {
@@ -588,7 +622,7 @@ func TestBuildBwrapArgvSessionTmpStaysWritableUnderAReboundRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	args := buildBwrapArgv(rp, sessionTmp, cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: sessionTmp}, cwd)
 	rebindIdx := seqIndex(args, "--ro-bind", cwd, cwd)
 	lastSessionBind := -1
 	for i := 0; i+2 < len(args); i++ {
@@ -615,7 +649,7 @@ func TestBuildBwrapArgvScratchTreeFollowsFileToolReads(t *testing.T) {
 	if !identifier.PathUnder(base, "/tmp") {
 		t.Skipf("/tmp resolves to %q on this host; the private /tmp shadows nothing", base)
 	}
-	tree := filepath.Join(base, sessionScratchTreePrefix+"root")
+	tree := filepath.Join(UserTempDir(base), scratchTreeName, "root")
 	own := filepath.Join(tree, "child")
 	if err := os.MkdirAll(own, 0o700); err != nil {
 		t.Fatal(err)
@@ -623,7 +657,7 @@ func TestBuildBwrapArgvScratchTreeFollowsFileToolReads(t *testing.T) {
 	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
 		t.Run(mode.String(), func(t *testing.T) {
 			rp, cwd, _ := resolveFixture(t, mode, true)
-			args := buildBwrapArgv(rp, own, cwd)
+			args := buildBwrapArgv(rp, SessionDirs{Scratch: own}, cwd)
 			treeIdx := seqIndex(args, "--ro-bind", tree, tree)
 			if mode == ModeRestricted {
 				if treeIdx >= 0 {
@@ -654,14 +688,14 @@ func TestNewWrapperCreatesAMissingCacheRootSoItIsOverlaid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	w, err := NewWrapper(rp, facts.BwrapPath, t.TempDir())
+	w, err := NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
 	if fi, err := os.Stat(modCache); err != nil || !fi.IsDir() {
 		t.Fatalf("the missing cache root must be created: %v", err)
 	}
-	if args := buildBwrapArgv(w.policy, w.sessionTmp, cwd); !hasSeq(args, "--overlay-src", modCache, "--tmp-overlay", modCache) {
+	if args := buildBwrapArgv(w.policy, w.dirs, cwd); !hasSeq(args, "--overlay-src", modCache, "--tmp-overlay", modCache) {
 		t.Errorf("the created cache root must be overlaid: %v", args)
 	}
 }
@@ -679,11 +713,11 @@ func TestBuildBwrapArgvSkipsANonDirectoryCacheRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	w, err := NewWrapper(rp, facts.BwrapPath, t.TempDir())
+	w, err := NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
-	if args := buildBwrapArgv(w.policy, w.sessionTmp, cwd); slices.Contains(args, file) {
+	if args := buildBwrapArgv(w.policy, w.dirs, cwd); slices.Contains(args, file) {
 		t.Errorf("a non-directory cache root must not be overlaid: %v", args)
 	}
 }
@@ -715,7 +749,7 @@ func TestBuildBwrapArgvDoesNotOverlayACacheHoldingAWriteRoot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		args := buildBwrapArgv(rp, t.TempDir(), cwd)
+		args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 		notOverlaid(t, args, cache)
 		if w == library && !hasSeq(args, "--bind", library, library) {
 			t.Errorf("the writable root must be bound: %v", args)
@@ -730,7 +764,7 @@ func TestBuildBwrapArgvDoesNotOverlayACacheHoldingAWriteRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notOverlaid(t, buildBwrapArgv(rp, t.TempDir(), linked), mainRepo)
+	notOverlaid(t, buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, linked), mainRepo)
 }
 
 // A cache root removed on the host after the wrapper was built (go clean
@@ -747,7 +781,7 @@ func TestWrapRecreatesACacheRootRemovedSinceTheWrapperWasBuilt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := NewWrapper(rp, facts.BwrapPath, t.TempDir())
+	w, err := NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -783,7 +817,7 @@ func TestWrapSkipsACacheRootRetargetedIntoTheWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := NewWrapper(rp, facts.BwrapPath, t.TempDir())
+	w, err := NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -882,7 +916,7 @@ func TestWrapperKeepsACacheRootUnavailableAtCreation(t *testing.T) {
 	}
 	gocache := filepath.Join(blocker, "gocache")
 	rp, _ := overlayFixture(t, HostFacts{Home: t.TempDir(), GoCache: gocache})
-	w, err := NewWrapper(rp, "/usr/bin/bwrap", t.TempDir())
+	w, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -904,11 +938,7 @@ func TestWrapperKeepsACacheRootUnavailableAtCreation(t *testing.T) {
 // cannot serve another cache that merely resolves inside it: that other root
 // keeps its own overlay.
 func TestLiveCacheRootsDoNotNestUnderARootSpelledInTmp(t *testing.T) {
-	store, err := os.MkdirTemp("/var/tmp", "evener-cache-store-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(store) })
+	store := overlayFixtureDir(t)
 	gocache := filepath.Join(store, "go-build")
 	if err := os.MkdirAll(gocache, 0o755); err != nil {
 		t.Fatal(err)
@@ -976,7 +1006,7 @@ func TestBuildBwrapArgvRebindsEvenerContentAfterTheMask(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Resolve: %v", err)
 			}
-			args := buildBwrapArgv(rp, t.TempDir(), cwd)
+			args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 			maskIdx := seqIndex(args, "--tmpfs", config)
 			bindIdx := seqIndex(args[maskIdx+1:], "--ro-bind", store, store)
 			if maskIdx < 0 || bindIdx < 0 {
@@ -1007,7 +1037,7 @@ func TestBuildBwrapArgvMasksGitInsideEvenerContent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Resolve: %v", err)
 			}
-			args := buildBwrapArgv(rp, t.TempDir(), cwd)
+			args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 			bindIdx := seqIndex(args, "--ro-bind", cache, cache)
 			if bindIdx < 0 || seqIndex(args[bindIdx:], "--tmpfs", gitDir) < 0 {
 				t.Errorf("%q must be masked after the carve-out's re-bind: %v", gitDir, args)
@@ -1033,7 +1063,7 @@ func TestBuildBwrapArgvMasksDeepGitAndSkipsUninspectableRoots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if args := buildBwrapArgv(rp, t.TempDir(), cwd); !hasSeq(args, "--tmpfs", deepGit) {
+	if args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd); !hasSeq(args, "--tmpfs", deepGit) {
 		t.Errorf("a deep .git %q must be masked: %v", deepGit, args)
 	}
 
@@ -1088,7 +1118,7 @@ func TestBuildBwrapArgvMasksGitAfterEveryBindOfASymlinkedCarveOut(t *testing.T) 
 			if err != nil {
 				t.Fatalf("Resolve: %v", err)
 			}
-			args := buildBwrapArgv(rp, t.TempDir(), cwd)
+			args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 			binds, lastBind := 0, -1
 			for i := 0; i+2 < len(args); i++ {
 				if args[i] == "--ro-bind" && args[i+1] == realCache && args[i+2] == realCache {
@@ -1171,11 +1201,7 @@ func TestBuildBwrapArgvRecreatesACarveOutSpellingUnderTmp(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
-	realConfig, err := os.MkdirTemp("/var/tmp", "evener-config-")
-	if err != nil {
-		t.Skipf("no writable /var/tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(realConfig) })
+	realConfig := overlayFixtureDir(t)
 	if err := os.MkdirAll(filepath.Join(realConfig, "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1194,7 +1220,7 @@ func TestBuildBwrapArgvRecreatesACarveOutSpellingUnderTmp(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolved, _ := filepath.EvalSymlinks(skills)
-	if args := buildBwrapArgv(rp, t.TempDir(), cwd); !hasSeq(args, "--symlink", resolved, skills) {
+	if args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd); !hasSeq(args, "--symlink", resolved, skills) {
 		t.Errorf("a carve-out spelled under /tmp must be recreated as a link in read-anywhere modes: %v", args)
 	}
 }
@@ -1219,7 +1245,7 @@ func TestBuildBwrapArgvLeavesGitUnmaskedWithoutTheConfigMask(t *testing.T) {
 	if !slices.Contains(rp.FileTool.ReadRoots, skills) {
 		t.Errorf("the skills read grant must stay when the config mask is removed: %v", rp.FileTool.ReadRoots)
 	}
-	args := buildBwrapArgv(rp, t.TempDir(), cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 	if !hasSeq(args, "--ro-bind", skills, skills) {
 		t.Errorf("restricted mode must still bind the skills dir: %v", args)
 	}
@@ -1233,11 +1259,7 @@ func TestBuildBwrapArgvLeavesGitUnmaskedWithoutTheConfigMask(t *testing.T) {
 // bubblewrap fail).
 func TestBuildBwrapArgvSkipsALinkForASpellingTheCwdBindExposes(t *testing.T) {
 	cwd := tmpMainCheckout(t)
-	realConfig, err := os.MkdirTemp("/var/tmp", "evener-config-")
-	if err != nil {
-		t.Skipf("no writable /var/tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(realConfig) })
+	realConfig := overlayFixtureDir(t)
 	if err := os.MkdirAll(filepath.Join(realConfig, "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1259,7 +1281,7 @@ func TestBuildBwrapArgvSkipsALinkForASpellingTheCwdBindExposes(t *testing.T) {
 	if !slices.Contains(rp.UnmaskedRoots, skills) {
 		t.Skipf("fixture: the skills dir is not carved out here: %v", rp.UnmaskedRoots)
 	}
-	if args := buildBwrapArgv(rp, t.TempDir(), cwd); slices.Contains(args, "--symlink") {
+	if args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd); slices.Contains(args, "--symlink") {
 		t.Errorf("a spelling the cwd bind already exposes must get no link: %v", args)
 	}
 }
@@ -1283,7 +1305,7 @@ func TestBuildBwrapArgvBindsAnUninspectableCarveOutWithoutTheConfigMask(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if args := buildBwrapArgv(rp, t.TempDir(), cwd); !hasSeq(args, "--ro-bind", skills, skills) {
+	if args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd); !hasSeq(args, "--ro-bind", skills, skills) {
 		t.Errorf("an unmasked carve-out must be bound even when its walk is incomplete: %v", args)
 	}
 }
@@ -1296,11 +1318,7 @@ func TestBuildBwrapArgvRecreatesACarveOutSpellingUnderDevShm(t *testing.T) {
 		t.Skipf("no writable /dev/shm: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(xdg) })
-	realConfig, err := os.MkdirTemp("/var/tmp", "evener-config-")
-	if err != nil {
-		t.Skipf("no writable /var/tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(realConfig) })
+	realConfig := overlayFixtureDir(t)
 	if err := os.MkdirAll(filepath.Join(realConfig, "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1320,7 +1338,89 @@ func TestBuildBwrapArgvRecreatesACarveOutSpellingUnderDevShm(t *testing.T) {
 		t.Fatalf("fixture: the skills dir is not carved out here: %v", rp.UnmaskedRoots)
 	}
 	resolved, _ := filepath.EvalSymlinks(skills)
-	if args := buildBwrapArgv(rp, t.TempDir(), cwd); !hasSeq(args, "--symlink", resolved, skills) {
+	if args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd); !hasSeq(args, "--symlink", resolved, skills) {
 		t.Errorf("a carve-out spelled under /dev/shm must be recreated as a link in read-anywhere modes: %v", args)
+	}
+}
+
+// A sandboxed shell writes to its own scratch and temp and nothing else in the
+// temp tree: the root's scratch tree is re-exposed read-only for read-anywhere
+// modes, and no other session's temp directory is.
+func TestBwrapBindsBothSessionDirs(t *testing.T) {
+	user := UserTempDir("/tmp")
+	scratch := filepath.Join(user, "scratch", "ROOT", "S1")
+	tmp := filepath.Join(user, "tmp", "S1")
+	rp := ResolvedPolicy{Mode: ModeReadOnly, Backend: BackendBwrap, Spawned: AccessScope{Read: ReadAnywhere}}
+	argv := buildBwrapArgv(rp, SessionDirs{Scratch: scratch, Tmp: tmp}, "")
+
+	var writable, readOnly []string
+	for i := 0; i+2 < len(argv); i++ {
+		switch argv[i] {
+		case "--bind":
+			writable = append(writable, argv[i+1])
+		case "--ro-bind":
+			readOnly = append(readOnly, argv[i+1])
+		}
+	}
+	if want := []string{scratch, tmp}; !slices.Equal(writable, want) {
+		t.Errorf("writable binds = %v, want %v", writable, want)
+	}
+	for _, path := range readOnly {
+		if path != "/" && identifier.PathUnder(tmp, path) {
+			t.Errorf("read-only bind %q exposes the temp tree", path)
+		}
+	}
+}
+
+// A read root holding the temp directory is re-bound read-only over it, so the
+// writable bind has to be repeated after that mount.
+func TestBwrapKeepsTempWritableUnderAReadRoot(t *testing.T) {
+	root := t.TempDir()
+	if !identifier.PathUnder(root, "/tmp") {
+		t.Skip("only a read root under /tmp is re-bound")
+	}
+	tmp := filepath.Join(root, "tmp", "S1")
+	rp := ResolvedPolicy{Mode: ModeRestricted, Backend: BackendBwrap, Spawned: AccessScope{Read: ReadWorktreeOnly, ReadRoots: []string{root}}}
+	argv := buildBwrapArgv(rp, SessionDirs{Tmp: tmp}, "")
+
+	lastMount := func(flag, path string) int {
+		at := -1
+		for i := 0; i+2 < len(argv); i++ {
+			if argv[i] == flag && argv[i+1] == path && argv[i+2] == path {
+				at = i
+			}
+		}
+		return at
+	}
+	readOnly, writable := lastMount("--ro-bind", root), lastMount("--bind", tmp)
+	if readOnly < 0 || writable < readOnly {
+		t.Errorf("temp's writable bind at %d must follow the read root's read-only bind at %d: %v", writable, readOnly, argv)
+	}
+}
+
+// TestBuildBwrapArgvBindsALinkedDirectoryRoot: a read root that is a link to a
+// DIRECTORY keeps the bind it always had. On a merged-usr host /bin, /sbin and
+// /lib are links into /usr, and recreating those as links changed every
+// restricted sandbox on such a host. Only a link to a single file is recreated.
+func TestBuildBwrapArgvBindsALinkedDirectoryRoot(t *testing.T) {
+	base := t.TempDir()
+	usr := filepath.Join(base, "usr")
+	if err := os.MkdirAll(usr, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(base, "bin")
+	if err := os.Symlink(usr, bin); err != nil {
+		t.Fatal(err)
+	}
+
+	rp, cwd, _ := resolveFixture(t, ModeRestricted, true)
+	rp.Spawned.ReadRoots = append(rp.Spawned.ReadRoots, usr, bin)
+	args := buildBwrapArgv(rp, SessionDirs{}, cwd)
+
+	if !hasSeq(args, "--ro-bind", bin, bin) {
+		t.Errorf("a read root that links to a directory must be bound at its path: %v", args)
+	}
+	if hasSeq(args, "--symlink", usr, bin) {
+		t.Errorf("a read root that links to a directory must not be recreated as a link: %v", args)
 	}
 }

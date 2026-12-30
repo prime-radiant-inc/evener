@@ -10,7 +10,7 @@ import (
 )
 
 var openAIStatusAction = func(stateDir, instanceName string) (authopenai.AuthStatus, error) {
-	return openAIStoredAuthServiceFactory().Status(stateDir, instanceName)
+	return authopenai.NewService(authopenai.DefaultConfig(), nil).Status(stateDir, instanceName)
 }
 
 func runOpenAIStatus(args []string, stdout, stderr io.Writer) error {
@@ -36,7 +36,7 @@ func runOpenAIStatus(args []string, stdout, stderr io.Writer) error {
 		return unexpectedArguments(fs)
 	}
 
-	resolvedStateDir, err := resolveOpenAIStateDirAction(*workDir, *stateDir)
+	resolvedStateDir, err := resolveOpenAIStateDir(*workDir, *stateDir)
 	if err != nil {
 		return err
 	}

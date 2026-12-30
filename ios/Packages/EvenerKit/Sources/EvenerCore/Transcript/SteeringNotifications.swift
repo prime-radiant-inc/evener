@@ -174,12 +174,12 @@ private func pattern(_ text: String) -> NSRegularExpression {
 }
 
 private let quotedAttribute = pattern(#"([A-Za-z0-9_:-]+)="([^"]*)""#)
-private let notificationBlock = pattern(#"<(job|delegate|session)-notification\s+[^>]*>[\s\S]*?</\1-notification>"#)
+private let notificationBlock = pattern(#"<((?:job|delegate)-notification|agent-peer-message)\s+[^>]*>[\s\S]*?</\1>"#)
 private let delegateFrame = pattern(#"^<delegate-notification\s+([^>]*)>([\s\S]*)</delegate-notification>$"#)
 private let jobFrame = pattern(#"^<job-notification\s+([^>]*)>([\s\S]*)</job-notification>$"#)
-private let sessionFrame = pattern(#"^<session-notification\s+([^>]*)>([\s\S]*)</session-notification>$"#)
+private let sessionFrame = pattern(#"^<agent-peer-message\s+([^>]*)>([\s\S]*)</agent-peer-message>$"#)
 private let quietSentence = pattern(#"^quiet for (\S+); last activity: (\S+)$"#)
-private let notificationMarkup = pattern(#"</?(?:job|delegate|session)-notification\b"#)
+private let notificationMarkup = pattern(#"</?(?:(?:job|delegate)-notification|agent-peer-message)\b"#)
 private let timerProse = pattern(#"^Timer fired (?:after|\(every) (\d+)s"#)
 private let signedInteger = pattern(#"^-?\d+$"#)
 private let bodyEntities = pattern("&lt;|&amp;")
@@ -878,7 +878,7 @@ public func parseSteeringNotifications(_ text: String) -> [SteeringFragment] {
         let parsed =
             if block.hasPrefix("<delegate-notification") {
                 parseDelegateNotification(block)
-            } else if block.hasPrefix("<session-notification") {
+            } else if block.hasPrefix("<agent-peer-message") {
                 parseSessionNotification(block)
             } else {
                 parseJobNotification(block)

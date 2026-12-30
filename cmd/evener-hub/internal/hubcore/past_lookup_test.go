@@ -1,7 +1,6 @@
 package hubcore
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -12,7 +11,7 @@ import (
 // An index with no state glob has nothing to scan: Rebuild reports no change
 // and Find resolves nothing.
 func TestPastIndexWithoutStateGlobIsEmpty(t *testing.T) {
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	changed, err := idx.Rebuild()
 	if err != nil {
 		t.Fatalf("Rebuild: %v", err)
@@ -26,7 +25,7 @@ func TestPastIndexWithoutStateGlobIsEmpty(t *testing.T) {
 }
 
 func TestPastIndexFindRejectsAnInvalidID(t *testing.T) {
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	// Seed the cache with the invalid key. If validation moves behind the cache
 	// lookup, this fixture makes the test fail instead of reaching the same
 	// false result through an empty index.
@@ -51,12 +50,8 @@ func TestPastIndexSearchMatchesOfNothingIsEmpty(t *testing.T) {
 // A project with no sessions directory has nothing the index could have
 // skipped, so it reports no skips.
 func TestReportUnlistedMetasWithoutASessionsDir(t *testing.T) {
-	root := t.TempDir()
-	project := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(project, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
+	root, _ := newPastTestProject(t)
+	idx := newPastIndex(t, filepath.Join(root, "projects", "*"))
 	out := captureSkipReport(t, func() {
 		if _, err := idx.Rebuild(); err != nil {
 			t.Fatalf("Rebuild: %v", err)

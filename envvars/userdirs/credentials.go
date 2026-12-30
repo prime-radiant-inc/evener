@@ -15,6 +15,7 @@ const (
 	HubTokenFileName           = "auth-token"
 	BrowserSessionsFileName    = "browser-sessions.json"
 	EndpointFingerprintKeyName = "endpoint-fingerprint.key"
+	HubSocketFileName          = "hub.sock"
 	OAuthRecordsDirName        = "auth"
 	RendezvousDirName          = "run"
 	MCPOAuthDirName            = "mcp-oauth"
@@ -45,6 +46,7 @@ func StateCredentialPaths(root string) []CredentialPath {
 		{Path: filepath.Join(root, HubTokenFileName)},
 		{Path: filepath.Join(root, BrowserSessionsFileName)},
 		{Path: filepath.Join(root, EndpointFingerprintKeyName)},
+		{Path: filepath.Join(root, HubSocketFileName)},
 		{Path: filepath.Join(root, OAuthRecordsDirName), Precreate: true},
 		{Path: filepath.Join(root, RendezvousDirName), Precreate: true},
 		{Path: filepath.Join(root, MCPOAuthDirName), Precreate: true},

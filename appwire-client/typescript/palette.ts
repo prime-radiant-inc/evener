@@ -7,9 +7,8 @@
  * (src/styles/token-contract.test.ts) fails when a block drifts from
  * `webPalettes`, so tokens.css cannot grow a second palette.
  *
- * The phone aliases these roles onto its Palette in
- * mobile-native/src/design/tokens.ts and derives its ANSI run colors from
- * them; it holds no palette hex of its own. Its surface roles keep the
+ * A phone client aliases these roles onto its own Palette and holds no palette
+ * hex of its own. Its surface roles keep the
  * phone's vocabulary (page, canvas, surface, inset, pressed) but take the
  * shared values, so the two clients render one palette rather than two
  * transcriptions of the same idea. `NativeExtras` is the one role only the

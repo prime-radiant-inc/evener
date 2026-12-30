@@ -191,7 +191,7 @@ type JobRecord struct {
 	// start does not prove background execution. JobRecord JSON stays unchanged.
 	Background bool `json:"-"`
 	// WorkingDir is the launch-time working directory of a background shell
-	// job, recorded so manage_worktree remove/prune's live-work guard
+	// job, recorded so manage_worktree remove/sweep's live-work guard
 	// (liveWorkUnder) can refuse deleting a worktree a shell job is running
 	// under. Usually the executing env's WorkingDirectory() when the shell
 	// tool call started it, but the shell tool's optional `cwd` argument lets
@@ -234,7 +234,7 @@ type JobRecord struct {
 	// parent-observable activity (output append or start). It is a supervision
 	// signal for RUNNING jobs and is intentionally NOT folded from a durable
 	// event: a record reloaded from the store has it nil, and the projection
-	// falls back to EndedAt (then StartedAt). See projectJobRecord.
+	// falls back to EndedAt (then StartedAt). See projectJobRecordForViewer.
 	LastActivity           *time.Time         `json:"-"`
 	EndedAt                *time.Time         `json:"ended_at,omitempty"`
 	ExitCode               *int               `json:"exit_code,omitempty"`
@@ -258,36 +258,6 @@ type JobRecord struct {
 	// JSON encoding. A later TERMINAL finish replaces the status and clears it, so
 	// a repaired journal records confidence again.
 	StatusFromMalformedFinish bool `json:"-"`
-	// startLine is where the journal holds the job_started event, on a record the
-	// store retains from it. See releaseStartText.
-	startLine journalRange
-}
-
-// journalRange is the place of one line in the journal. No line is at the zero
-// range.
-type journalRange struct {
-	offset int64
-	length int
-}
-
-// releaseStartText drops the text only a reader of the job itself wants, once
-// the job has finished and the journal can give the text back. A long session
-// keeps tens of thousands of finished jobs, and this text is most of their size.
-func (r *JobRecord) releaseStartText() {
-	if r.startTextReleased() {
-		r.setStartText(&Event{})
-	}
-}
-
-// startTextReleased reports whether a retained record leaves its start text in
-// the journal.
-func (r *JobRecord) startTextReleased() bool {
-	return r.startLine.length != 0 && r.Status.IsTerminal()
-}
-
-func (r *JobRecord) setStartText(started *Event) {
-	r.Command, r.Description, r.Intent, r.Task, r.OutputPath =
-		started.Command, started.Description, started.Intent, started.Task, started.OutputPath
 }
 
 func NewJobID(ownerSessionID string) string {
@@ -304,4 +274,21 @@ func NewWatchGeneration() string {
 
 func NewWatchSendDeliveryID() string {
 	return identifier.MustNewWatchDeliveryID()
+}
+
+// ShellTranscriptRef is the transcript reference of a shell job's output.
+func ShellTranscriptRef(jobID string) string {
+	return "job:" + jobID
+}
+
+// JobTranscriptRef is the transcript reference a job's record can be read
+// under; only a shell job keeps a readable output transcript.
+func JobTranscriptRef(rec *JobRecord) string {
+	if rec == nil {
+		return ""
+	}
+	if rec.Type == JobShell && rec.JobID != "" {
+		return ShellTranscriptRef(rec.JobID)
+	}
+	return ""
 }

@@ -8,6 +8,8 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -26,12 +28,12 @@ type delegateForkSnapshot struct {
 func (s *Session) snapshotDelegateContextWithWorkspace() (delegateForkSnapshot, error) {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	data, err := readStrictChildTranscript(transcriptPath(s.stateDir, s.id), s.stateDir, s.id, s.strictTranscriptMaxLineBytes)
+	data, err := transcriptview.ReadStrictChildTranscript(transcriptPath(s.stateDir, s.id), s.stateDir, s.id, s.strictTranscriptMaxLineBytes)
 	if err != nil {
 		return delegateForkSnapshot{}, fmt.Errorf("fork delegate context: %w", err)
 	}
 	completed := completedDelegateContext(data.Entries)
-	activeGen, _ := latestCommittedWorkspaceFromTranscript(slices.All(completed))
+	activeGen, _ := conversation.LatestCommittedWorkspace(slices.All(completed))
 	return delegateForkSnapshot{
 		entries:            delegateConversationEntries(completed),
 		activeWorkspaceGen: activeGen,
@@ -75,12 +77,6 @@ func (s *Session) applyForkedDelegateWorkspace(child *Session, activeGenID strin
 	return nil
 }
 
-// delegateContextEntries is the conversation a forked delegate inherits from
-// its parent's entries: the completed rounds, as conversation only.
-func delegateContextEntries(parent []transcript.Entry) []transcript.Entry {
-	return delegateConversationEntries(completedDelegateContext(parent))
-}
-
 func delegateConversationEntries(entries []transcript.Entry) []transcript.Entry {
 	out := make([]transcript.Entry, 0, len(entries))
 	// position maps a parent entry's index to the index it takes among the
@@ -104,7 +100,7 @@ func delegateConversationEntries(entries []transcript.Entry) []transcript.Entry 
 		// continuation handles. Those belong to its execution, not the child.
 		entry.Turn = schema.Turn{
 			Kind:                 t.Kind,
-			Authorship:           inheritedTranscriptAuthorship(t.Authorship),
+			Authorship:           conversation.InheritedTranscriptAuthorship(t.Authorship),
 			Message:              t.Message,
 			QuietYield:           t.QuietYield,
 			QuietCompanion:       t.QuietCompanion,
@@ -150,7 +146,7 @@ func completedDelegateContext(entries []transcript.Entry) []transcript.Entry {
 		case schema.TurnAssistant:
 			clear(pending)
 			roundStart = i
-			for _, call := range assistantToolCalls(t.Message) {
+			for _, call := range conversation.AssistantToolCalls(t.Message) {
 				pending[call.ID] = true
 			}
 		case schema.TurnTool, schema.TurnToolResults:

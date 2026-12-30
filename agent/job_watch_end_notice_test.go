@@ -6,17 +6,19 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // watchChannelNotices filters the owner queue down to the frames a watch put on
 // the watch channel; the target's own terminal job notification rides the same
 // queue but is a different channel (and does not exist for a cross-session
 // watcher at all).
-func watchChannelNotices(notified []jobNotification) []jobNotification {
-	var out []jobNotification
+func watchChannelNotices(notified []delivery.JobNotification) []delivery.JobNotification {
+	var out []delivery.JobNotification
 	for _, n := range notified {
-		if n.Status == jobNotificationEventWatch {
+		if n.Status == delivery.JobNotificationEventWatch {
 			out = append(out, n)
 		}
 	}
@@ -29,10 +31,10 @@ func watchChannelNotices(notified []jobNotification) []jobNotification {
 func TestWatchEndNoticeOnTerminalTargetForNeverFiredWatch(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 	rec, _ := jm.createShell(createShellOpts{Command: "go test ./..."})
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "(FAIL|ok  |PASS)"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "(FAIL|ok  |PASS)"}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 
@@ -64,14 +66,14 @@ func TestWatchEndNoticeOnTerminalTargetForNeverFiredWatch(t *testing.T) {
 func TestWatchEndNoticeRoutesToCrossSessionReceiver(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var ownerQueue, receiverQueue []jobNotification
-	jm.enqueue = func(n jobNotification) { ownerQueue = append(ownerQueue, n) }
+	var ownerQueue, receiverQueue []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { ownerQueue = append(ownerQueue, n) }
 	rec, _ := jm.createShell(createShellOpts{Command: "go test ./..."})
-	if _, err := jm.configureWatch(watchArgs{
+	if _, err := jm.configureWatch(watch.Request{
 		Target:            rec.JobID,
 		OutputMatch:       "(FAIL|ok  |PASS)",
 		ReceiverSessionID: "S-observer",
-		ReceiverNotify:    func(n jobNotification) { receiverQueue = append(receiverQueue, n) },
+		ReceiverNotify:    func(n delivery.JobNotification) { receiverQueue = append(receiverQueue, n) },
 	}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
@@ -118,13 +120,13 @@ func TestWatchEndNoticeRoutesToCrossSessionReceiver(t *testing.T) {
 // job, so closeRuntimeState's running-job wait has nothing to wait for.
 func TestDescendantReceiverWatchSurvivesJobManagerClose(t *testing.T) {
 	t.Parallel()
-	install := func(t *testing.T, jm *jobManager, receiverQueue *[]jobNotification) {
+	install := func(t *testing.T, jm *jobManager, receiverQueue *[]delivery.JobNotification) {
 		t.Helper()
-		if _, err := jm.configureWatch(watchArgs{
-			Target:            runtimeMessageAliasCaller,
+		if _, err := jm.configureWatch(watch.Request{
+			Target:            watch.Caller,
 			Events:            []string{"communicate"},
 			ReceiverSessionID: "S-observer",
-			ReceiverNotify:    func(n jobNotification) { *receiverQueue = append(*receiverQueue, n) },
+			ReceiverNotify:    func(n delivery.JobNotification) { *receiverQueue = append(*receiverQueue, n) },
 		}); err != nil {
 			t.Fatalf("install: %v", err)
 		}
@@ -133,7 +135,7 @@ func TestDescendantReceiverWatchSurvivesJobManagerClose(t *testing.T) {
 	t.Run("armed", func(t *testing.T) {
 		t.Parallel()
 		jm := newTestJM(t)
-		var receiverQueue []jobNotification
+		var receiverQueue []delivery.JobNotification
 		install(t, jm, &receiverQueue)
 
 		jm.onSessionEvent(events.SessionEvent{Kind: events.EventCommunicate})
@@ -146,7 +148,7 @@ func TestDescendantReceiverWatchSurvivesJobManagerClose(t *testing.T) {
 	t.Run("after_close", func(t *testing.T) {
 		t.Parallel()
 		jm := newTestJM(t)
-		var receiverQueue []jobNotification
+		var receiverQueue []delivery.JobNotification
 		install(t, jm, &receiverQueue)
 
 		// Simulate the watch's own job manager closing as part of a dispose
@@ -174,10 +176,10 @@ func TestWatchThatFiredGetsNoEndNoticeOnTerminalTarget(t *testing.T) {
 	t.Run("notification watch", func(t *testing.T) {
 		t.Parallel()
 		jm := newTestJM(t)
-		var notified []jobNotification
-		jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+		var notified []delivery.JobNotification
+		jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 		rec, _ := jm.createShell(createShellOpts{Command: "x"})
-		if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
+		if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 			t.Fatalf("install: %v", err)
 		}
 		feedJob(jm, rec.JobID, []byte("server ready\n"))
@@ -203,9 +205,9 @@ func TestWatchThatFiredGetsNoEndNoticeOnTerminalTarget(t *testing.T) {
 func TestWatchEndNoticeIsNotCountedAsADelivery(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	code := 0

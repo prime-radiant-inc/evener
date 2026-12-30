@@ -277,7 +277,7 @@ git commit -m "fix(manager): publish every transcript continuation"
 **Files:**
 - Modify: `docs/product/subsystems.md` (S10)
 - Modify: `docs/automation.md` (Manager filtered-read follow-ups)
-- Modify only if a proven contract conflict stops implementation: `specs/manager-tools/2-cheap-filtered-reads.md`
+- Reference: [original filtered-read design](https://github.com/prime-radiant-inc/evener/blob/d9b0fd5ae7c979b0ab6d6012a5a91b924ff8aba3/specs/manager-tools/2-cheap-filtered-reads.md)
 
 **Interfaces:**
 - Consumes: Tasks 1-5 behavior and the approved design.

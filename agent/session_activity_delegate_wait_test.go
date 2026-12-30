@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -347,7 +348,7 @@ func waitForDelegates(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()
 	select {
 	case <-ch:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatalf("timed out waiting for %s", what)
 	}
 }
@@ -449,7 +450,7 @@ func TestDelegateActivityRowWithNoRunningJobReportsNoWait(t *testing.T) {
 	}
 	select {
 	case <-entered:
-	case <-time.After(30 * time.Second): // TRIPWIRE: scripted provider steps answer in process; only a hang reaches it.
+	case <-time.After(30 * time.Second):
 		t.Fatal("the delegate never reached its provider call")
 	}
 
@@ -564,9 +565,9 @@ func newDrainHoldFixture(t *testing.T) *drainHoldFixture {
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child := parent.subagents.get(childID)
 	if child == nil {
@@ -580,12 +581,12 @@ func newDrainHoldFixture(t *testing.T) *drainHoldFixture {
 
 	select {
 	case <-env.started:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("the child shell did not start")
 	}
 	select {
 	case <-stepHeld:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("the child did not reach its provider call after starting the shell")
 	}
 	return f
@@ -688,7 +689,7 @@ func TestDelegateActivityRowLearnsTheDrainHoldWithoutARepeatRead(t *testing.T) {
 	fixture.env.releaseJob()
 	select {
 	case <-fixture.runDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("the delegate run did not finish after its shell completed")
 	}
 	testwait.Until(t, "a frame after the hold that no longer carries it", func() bool {
@@ -750,7 +751,7 @@ func TestDelegateDrainHoldCarriesItsSourceSequence(t *testing.T) {
 	fixture.env.releaseJob()
 	select {
 	case <-fixture.runDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("the delegate run did not finish after its shell completed")
 	}
 	testwait.Until(t, "a frame after the hold that no longer carries it", func() bool {
@@ -925,12 +926,12 @@ func TestOwnedShellLeavingTheRunningMapPublishesTheHold(t *testing.T) {
 	}
 	select {
 	case <-env.secondStarted:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("the delegate never started its second shell")
 	}
 	select {
 	case <-stepHeld:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("the delegate did not reach its provider call after starting both shells")
 	}
 

@@ -60,11 +60,13 @@ func applyLiveRegistry(t *testing.T, protocolID string) *registry.Registry {
 // own — and it keeps the assertion off the shared EmbeddedRegistry, which a
 // test must not mutate.
 func TestModelsAppliesLiveListingOnlyToARegistryTheClientOwns(t *testing.T) {
-	// Not parallel: RegisterProtocol adds to llm's package-wide protocols registry (no unregister, so entries persist for the process).
-	RegisterProtocol(listingProtocol{id: "test-proto-applylive", rows: []registry.Model{{ID: "live-only-model"}}})
+	t.Parallel()
+	protocolID := registerTestProtocol(func(id stubProtocol) Protocol {
+		return listingProtocol{stubProtocol: id, rows: []registry.Model{{ID: "live-only-model"}}}
+	})
 
 	t.Run("owned registry takes the listing", func(t *testing.T) {
-		r := applyLiveRegistry(t, "test-proto-applylive")
+		r := applyLiveRegistry(t, protocolID)
 		c := NewClient(WithRegistry(r))
 		listing, err := c.Models(context.Background(), "listing")
 		if err != nil {
@@ -79,7 +81,7 @@ func TestModelsAppliesLiveListingOnlyToARegistryTheClientOwns(t *testing.T) {
 	})
 
 	t.Run("borrowed registry keeps its own rows", func(t *testing.T) {
-		r := applyLiveRegistry(t, "test-proto-applylive")
+		r := applyLiveRegistry(t, protocolID)
 		c := NewClient()
 		c.registry = r // resolve against it without owning it, as a bare client does
 		listing, err := c.Models(context.Background(), "listing")
@@ -102,10 +104,11 @@ func TestModelsAppliesLiveListingOnlyToARegistryTheClientOwns(t *testing.T) {
 }
 
 func TestModelsFallsBackToRegistryWhenLiveListingFails(t *testing.T) {
-	// Not parallel: RegisterProtocol adds to llm's package-wide protocols registry (no unregister, so entries persist for the process).
+	t.Parallel()
 	liveErr := errors.New("listing unavailable")
-	RegisterProtocol(listingProtocol{id: "test-proto-fallback-error", err: liveErr})
-	r := applyLiveRegistry(t, "test-proto-fallback-error")
+	r := applyLiveRegistry(t, registerTestProtocol(func(id stubProtocol) Protocol {
+		return listingProtocol{stubProtocol: id, err: liveErr}
+	}))
 	r.ApplyLive("listing", []registry.Model{{ID: "stale-live-model"}})
 
 	listing, err := NewClient(WithRegistry(r)).Models(context.Background(), "listing")
@@ -124,9 +127,8 @@ func TestModelsFallsBackToRegistryWhenLiveListingFails(t *testing.T) {
 }
 
 func TestModelsFallsBackToRegistryWhenLiveListingIsUnsupported(t *testing.T) {
-	// Not parallel: RegisterProtocol adds to llm's package-wide protocols registry (no unregister, so entries persist for the process).
-	RegisterProtocol(stubProtocol{id: "test-proto-fallback-unsupported"})
-	r := applyLiveRegistry(t, "test-proto-fallback-unsupported")
+	t.Parallel()
+	r := applyLiveRegistry(t, registerTestProtocol(func(id stubProtocol) Protocol { return id }))
 	r.ApplyLive("listing", []registry.Model{{ID: "stale-live-model"}})
 
 	listing, err := NewClient(WithRegistry(r)).Models(context.Background(), "listing")
@@ -145,10 +147,11 @@ func TestModelsFallsBackToRegistryWhenLiveListingIsUnsupported(t *testing.T) {
 }
 
 func TestModelsFallbackIgnoresStaleLiveFacts(t *testing.T) {
-	// Not parallel: RegisterProtocol adds to llm's package-wide protocols registry (no unregister, so entries persist for the process).
+	t.Parallel()
 	liveErr := errors.New("listing unavailable")
-	RegisterProtocol(listingProtocol{id: "test-proto-fallback-stale-facts", err: liveErr})
-	r := applyLiveRegistry(t, "test-proto-fallback-stale-facts")
+	r := applyLiveRegistry(t, registerTestProtocol(func(id stubProtocol) Protocol {
+		return listingProtocol{stubProtocol: id, err: liveErr}
+	}))
 	r.ApplyLive("listing", []registry.Model{{ID: "gpt-4o", Caps: registry.Caps{Tools: new(false)}}})
 
 	listing, err := NewClient(WithRegistry(r)).Models(context.Background(), "listing")
@@ -164,7 +167,7 @@ func TestModelsFallbackIgnoresStaleLiveFacts(t *testing.T) {
 }
 
 func TestModelsFallsBackToRegistryWhenLiveListingIsUnusable(t *testing.T) {
-	// Not parallel: RegisterProtocol adds to llm's package-wide protocols registry (no unregister, so entries persist for the process).
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		rows       []registry.Model
@@ -177,8 +180,9 @@ func TestModelsFallsBackToRegistryWhenLiveListingIsUnusable(t *testing.T) {
 		{name: "disabled by config", rows: []registry.Model{{ID: "disabled-live-row"}}, filteredID: "disabled-live-row"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			protocolID := "test-proto-fallback-" + strings.ReplaceAll(tc.name, " ", "-")
-			RegisterProtocol(listingProtocol{id: protocolID, rows: tc.rows})
+			protocolID := registerTestProtocol(func(id stubProtocol) Protocol {
+				return listingProtocol{stubProtocol: id, rows: tc.rows}
+			})
 			listing, err := NewClient(WithRegistry(applyLiveRegistry(t, protocolID))).Models(context.Background(), "listing")
 			if err != nil {
 				t.Fatalf("Models: %v", err)
@@ -197,13 +201,15 @@ func TestModelsFallsBackToRegistryWhenLiveListingIsUnusable(t *testing.T) {
 }
 
 func TestModelsDropsHiddenRowsFromUsableLiveListing(t *testing.T) {
-	// Not parallel: RegisterProtocol adds to llm's package-wide protocols registry (no unregister, so entries persist for the process).
-	RegisterProtocol(listingProtocol{id: "test-proto-mixed-hidden", rows: []registry.Model{
-		{ID: "hidden-live", Hidden: true},
-		{ID: "visible-live"},
-	}})
+	t.Parallel()
+	protocolID := registerTestProtocol(func(id stubProtocol) Protocol {
+		return listingProtocol{stubProtocol: id, rows: []registry.Model{
+			{ID: "hidden-live", Hidden: true},
+			{ID: "visible-live"},
+		}}
+	})
 
-	listing, err := NewClient(WithRegistry(applyLiveRegistry(t, "test-proto-mixed-hidden"))).Models(context.Background(), "listing")
+	listing, err := NewClient(WithRegistry(applyLiveRegistry(t, protocolID))).Models(context.Background(), "listing")
 	if err != nil {
 		t.Fatalf("Models: %v", err)
 	}

@@ -9,10 +9,11 @@
 // of the spellings the suite used: `afterEach(cleanup)`, `afterEach(() =>
 // cleanup())`, and `afterEach(() => { cleanup(); })`. A hook that also does
 // other work is not this pattern and is left alone.
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
+import { testFilesUnder } from "./testing/sourceTree";
 
 const SELF = fileURLToPath(import.meta.url);
 const SRC = dirname(SELF); // cmd/evener-hub/frontend/src
@@ -22,27 +23,6 @@ const REPO_ROOT = join(SRC, "..", "..", "..", "..");
 // setupFiles, so a registration there is as redundant as one in src. Vitest also
 // collects the nested scripts/* suites under the same root.
 const ROOTS = [SRC, join(REPO_ROOT, "appwire-client", "typescript"), SCRIPTS];
-// Generated and dependency trees are not test sources: the AppWire package gets
-// a real node_modules when its own install runs for the qualification gate, and
-// descending it would slow the scan and read third-party files.
-const SKIPPED_DIRS = new Set(["node_modules", "dist"]);
-// The same file set vite.config.ts's test.include collects: `{test,spec}` with
-// an optional `.c`/`.m` and `.js(x)`/`.ts(x)`.
-const TEST_FILE = /\.(?:test|spec)\.(?:c|m)?[jt]sx?$/;
-
-function testFilesUnder(dir: string): string[] {
-  const files: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith(".") || SKIPPED_DIRS.has(entry.name)) continue;
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...testFilesUnder(path));
-    } else if (TEST_FILE.test(entry.name)) {
-      files.push(path);
-    }
-  }
-  return files.sort();
-}
 
 // package.json's test script runs `node --test scripts/*.test.mjs`, so those
 // top-level files never load this setup; only the nested scripts suites do.

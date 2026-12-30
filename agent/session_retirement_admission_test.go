@@ -14,12 +14,15 @@ import (
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -73,7 +76,7 @@ func testRetirementPendingStart(t *testing.T, claimFirst bool) {
 	if response.Receipt.Disposition != appwire.MutationDispositionApplied || replay.Receipt.Disposition != appwire.MutationDispositionReplayed || response.Turn.ID == "" || replay.Turn.ID != response.Turn.ID || response.Receipt.TurnID != response.Turn.ID || replay.Receipt.TurnID != response.Turn.ID || response.Receipt.ProjectionState != appwire.MutationProjectionPending || replay.Receipt.ProjectionState != appwire.MutationProjectionPending {
 		t.Fatalf("wrong acceptance/replay identity or receipt: %#v %#v", response, replay)
 	}
-	journal := root.clientMutations.snapshot()
+	journal := root.clientMutations.Snapshot()
 	pending := journal.PendingExecutions[p.ClientMutationID]
 	wantAccepted := uint64(0)
 	if claimFirst {
@@ -154,8 +157,8 @@ func TestRetirementClaimFirstPreservesOriginalJournal(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root, _ := retirementRefusalRoot(t)
-			before := root.clientMutations.snapshot()
-			path := clientMutationFilePath(root.clientMutations.stateDir, root.clientMutations.sessionID)
+			before := root.clientMutations.Snapshot()
+			path := mutationstore.FilePath(root.stateDir, root.ID())
 			original, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -170,7 +173,7 @@ func TestRetirementClaimFirstPreservesOriginalJournal(t *testing.T) {
 			if !bytes.Equal(original, after) {
 				t.Error("refused effect changed original journal bytes")
 			}
-			if !reflect.DeepEqual(before, root.clientMutations.snapshot()) {
+			if !reflect.DeepEqual(before, root.clientMutations.Snapshot()) {
 				t.Error("refused effect changed journal snapshot")
 			}
 		})
@@ -227,17 +230,17 @@ func TestRetirementAdmissionDirectEffects(t *testing.T) {
 		{"steer-user", func(s *Session) error { return s.SteerFromUser("opaque-input") }},
 		{"steer-user-images", func(s *Session) error { return s.SteerFromUserWithImages("opaque-input", nil) }},
 		{"hook", func(s *Session) error { return s.deliverHookContext("opaque-input") }},
-		{"fold", func(s *Session) error { return s.steerKindForFold("opaque-input", "", ungatedFoldRevision) }},
+		{"fold", func(s *Session) error { return s.steerKindForFold("opaque-input", "", naming.UngatedFoldRevision) }},
 		{"task-tool-dependency", func(s *Session) error { return newToolDeps(s).sendTaskCompletionSteering("opaque-input", nil) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root, _ := retirementRefusalRoot(t)
-			before := root.clientMutations.snapshot()
+			before := root.clientMutations.Snapshot()
 			if err := tc.effect(root); !errors.Is(err, ErrRetirementUnavailable) {
 				t.Errorf("effect error = %v, want retirement unavailable", err)
 			}
-			if !reflect.DeepEqual(before, root.clientMutations.snapshot()) {
+			if !reflect.DeepEqual(before, root.clientMutations.Snapshot()) {
 				t.Error("direct effect changed durable journal")
 			}
 		})
@@ -308,10 +311,14 @@ func TestRetirementAdmissionFilesystemBarrier(t *testing.T) {
 				t.Fatal(err)
 			}
 			var releaseOnce sync.Once
-			fs := &retirementBarrierFS{Fs: root.clientMutations.fs, entered: make(chan struct{}), resume: make(chan struct{})}
+			fs := &retirementBarrierFS{Fs: afero.NewOsFs(), entered: make(chan struct{}), resume: make(chan struct{})}
 			resume := func() { releaseOnce.Do(func() { close(fs.resume) }) }
 			defer resume()
-			root.clientMutations.fs = fs
+			barrierStore, err := mutationstore.New(fs, root.stateDir, root.id, mutationstore.Faults{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			root.clientMutations = barrierStore
 			effect := func() (any, error) {
 				switch name {
 				case "start":
@@ -348,7 +355,6 @@ func TestRetirementAdmissionFilesystemBarrier(t *testing.T) {
 			case <-fs.entered:
 			case r := <-done:
 				t.Fatalf("effect missed write barrier: %v", r.err)
-				// TRIPWIRE: fixture I/O/provider entry takes milliseconds; completion is the channel above, not this bound.
 			case <-time.After(5 * time.Second):
 				t.Fatal("write barrier was not reached")
 			}
@@ -366,7 +372,6 @@ func TestRetirementAdmissionFilesystemBarrier(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// TRIPWIRE: fixture I/O/provider entry takes milliseconds; completion is the channel above, not this bound.
 			case <-time.After(5 * time.Second):
 				t.Fatal("claim waited on mutation journal I/O")
 			}
@@ -378,17 +383,17 @@ func TestRetirementAdmissionFilesystemBarrier(t *testing.T) {
 			store := root.clientMutations
 			// Cold-load the primary file through the production loader, not a snapshot
 			// copied from the writer. Restore normalization is deliberately retained.
-			cold, err := newClientMutationStore(store.stateDir, store.sessionID)
+			cold, err := newClientMutationStore(root.stateDir, root.ID())
 			if err != nil {
 				t.Fatal(err)
 			}
-			before := store.snapshot()
+			before := store.Snapshot()
 			if name == "pre-turn-claim" {
 				pending := before.PendingExecutions["seed-start"]
 				if pending.ExecutionState != "claimed" || pending.TurnID == "" || !reflect.DeepEqual(pending.Input, input) {
 					t.Fatalf("claim lost durable payload: %#v", pending)
 				}
-				if cold.snapshot().PendingExecutions["seed-start"].TurnID != pending.TurnID {
+				if cold.Snapshot().PendingExecutions["seed-start"].TurnID != pending.TurnID {
 					t.Fatal("cold load changed claimed identity")
 				}
 				root.clientMutations = cold
@@ -396,7 +401,7 @@ func TestRetirementAdmissionFilesystemBarrier(t *testing.T) {
 				if err != nil || replay.Receipt.Disposition != appwire.MutationDispositionReplayed || replay.Receipt.ProjectionState != appwire.MutationProjectionPending || replay.Turn.ID != pending.TurnID || replay.Receipt.TurnID != pending.TurnID {
 					t.Fatalf("cold pre-turn retry: %#v %v", replay, err)
 				}
-				if len(cold.snapshot().Journal) != len(before.Journal) {
+				if len(cold.Snapshot().Journal) != len(before.Journal) {
 					t.Fatal("cold pre-turn retry duplicated intent")
 				}
 				return
@@ -424,7 +429,7 @@ func TestRetirementAdmissionFilesystemBarrier(t *testing.T) {
 			if accepted.Receipt.Disposition != appwire.MutationDispositionApplied || replayed.Receipt.Disposition != appwire.MutationDispositionReplayed || accepted.Receipt.TurnID != replayed.Receipt.TurnID || !reflect.DeepEqual(accepted.Receipt.QueueEntryIDs, replayed.Receipt.QueueEntryIDs) {
 				t.Fatalf("cold retry changed identity: %#v %#v", accepted, replayed)
 			}
-			if len(before.Journal) != len(cold.snapshot().Journal) {
+			if len(before.Journal) != len(cold.Snapshot().Journal) {
 				t.Fatal("retry duplicated journal intent")
 			}
 		})
@@ -477,7 +482,6 @@ func TestRetirementStartReplayExecutesOnce(t *testing.T) {
 	case <-entered:
 	case err := <-done:
 		t.Fatalf("runner missed provider: %v", err)
-	// TRIPWIRE: fixture I/O/provider entry takes milliseconds; completion is the channel above, not this bound.
 	case <-time.After(5 * time.Second):
 		t.Fatal("provider not entered")
 	}
@@ -536,7 +540,7 @@ func TestRetirementStartReplayExecutesOnce(t *testing.T) {
 	if len(primaryUsers) != 1 || primaryUsers[0].ClientMutationID != params.ClientMutationID || primaryUsers[0].StableTurnID != accepted.Turn.ID || primaryUsers[0].Message.Text() != params.Input[0].Text {
 		t.Fatalf("primary transcript user input identity: %#v", primaryUsers)
 	}
-	settled := root.clientMutations.snapshot()
+	settled := root.clientMutations.Snapshot()
 	if len(settled.PendingExecutions) != 0 || settled.AcceptedTurns != 1 || len(settled.Journal) != 1 {
 		t.Fatalf("settlement did not retain one executed intent: %#v", settled)
 	}
@@ -550,8 +554,8 @@ func TestRetirementClaimFirstPrivateInputHandoffs(t *testing.T) {
 	for _, name := range []string{"queue-claim", "steering-carrier-claim", "turn-owned-steer"} {
 		t.Run(name, func(t *testing.T) {
 			root, _ := retirementRefusalRoot(t)
-			before := root.clientMutations.snapshot()
-			path := clientMutationFilePath(root.clientMutations.stateDir, root.clientMutations.sessionID)
+			before := root.clientMutations.Snapshot()
+			path := mutationstore.FilePath(root.stateDir, root.ID())
 			original, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -567,7 +571,7 @@ func TestRetirementClaimFirstPrivateInputHandoffs(t *testing.T) {
 					t.Fatal("refused carrier claimed")
 				}
 			case "turn-owned-steer":
-				if root.trySteerTurnOwnedMessage(steeringMessage{Text: "opaque-input"}, &struct{ _ byte }{}) {
+				if root.trySteerTurnOwnedMessage(steeringMessage{Text: "opaque-input"}, admission.NewTurnOwner()) {
 					t.Fatal("refused turn-owned steering appended")
 				}
 			}
@@ -580,7 +584,7 @@ func TestRetirementClaimFirstPrivateInputHandoffs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.Equal(original, after) || !reflect.DeepEqual(before, root.clientMutations.snapshot()) || len(root.SteeringQueueSnapshot()) != 0 {
+			if !bytes.Equal(original, after) || !reflect.DeepEqual(before, root.clientMutations.Snapshot()) || len(root.SteeringQueueSnapshot()) != 0 {
 				t.Fatal("refused private handoff changed input")
 			}
 		})
@@ -687,7 +691,7 @@ func TestRetirementUncarriableSteeringWakeKeepsInterval(t *testing.T) {
 	}{
 		{"parked", func(_ *testing.T, root *Session) { root.parkSteering() }},
 		{"held", func(t *testing.T, root *Session) {
-			if err := root.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+			if err := root.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 				snapshot.SteeringHeld = true
 				return nil
 			}); err != nil {

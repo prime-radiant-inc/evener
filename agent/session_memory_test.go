@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/frontmatter"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/memorypages"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
@@ -301,12 +302,12 @@ func TestMemoryContextProjection(t *testing.T) {
 			}
 		})
 		t.Run("CLI", func(t *testing.T) {
-			cli := renderMarkdown(transcript.Header{SessionID: s.id}, entries, 0, renderOpts{})
+			cli := renderEntriesPageMarkdown(t, entries, transcriptview.MarkdownOptions{})
 			if !strings.Contains(cli, fmt.Sprintf("## Turn %d — Memory context", i)) {
 				t.Fatal("CLI lost memory context display identity")
 			}
 			full := i
-			exact := renderMarkdown(transcript.Header{SessionID: s.id}, entries, 0, renderOpts{fullResultFor: &full})
+			exact := renderEntriesPageMarkdown(t, entries, transcriptview.MarkdownOptions{ExpandTurn: &full})
 			if !strings.Contains(exact, opaque) {
 				t.Fatal("CLI exact expansion lost persisted memory data")
 			}
@@ -590,7 +591,6 @@ func TestMemoryScopeRootRecoveryRetirement(t *testing.T) {
 			go func() { s.Close(); close(closed) }()
 			select {
 			case <-closed:
-			// TRIPWIRE: Close must return while the I/O latch stays held, three seconds detects a dependency on that latch.
 			case <-time.After(3 * time.Second):
 				unblock()
 				<-closed
@@ -1016,7 +1016,7 @@ func TestMemoryContextForkInvalidation(t *testing.T) {
 			default:
 				t.Fatal("forked child did not reach the model request")
 			}
-			data, err := readTranscriptFull(context.Background(), transcriptPath(child.sess.stateDir, child.sess.id), "")
+			data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(child.sess.stateDir, child.sess.id), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1105,14 +1105,13 @@ func TestMemoryStorageWaitAndRecovery(t *testing.T) {
 				}
 				<-healthyStarted
 				s.memoryMu.Lock()
-				healthyFlight := s.memoryIndexFlights["project"]
+				healthyFlight := s.memoryFlightOf("project")
 				s.memoryMu.Unlock()
-				<-healthyFlight.done
+				<-healthyFlight.Done
 				armed := make(chan struct{})
 				go func() { clk.BlockUntil(1); close(armed) }()
 				select {
 				case <-armed:
-				// TRIPWIRE: the fake-clock timer arms synchronously, three seconds detects a missing timer rather than advancing time.
 				case <-time.After(3 * time.Second):
 					unblock()
 					<-done
@@ -1124,7 +1123,6 @@ func TestMemoryStorageWaitAndRecovery(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-				// TRIPWIRE: the fake deadline has already fired, three seconds detects a stuck completion channel while I/O stays held.
 				case <-time.After(3 * time.Second):
 					unblock()
 					<-done
@@ -1136,10 +1134,10 @@ func TestMemoryStorageWaitAndRecovery(t *testing.T) {
 			}
 			// The completion barrier is the actual flight, not the pre-read hook.
 			s.memoryMu.Lock()
-			flight := s.memoryIndexFlights["personal"]
+			flight := s.memoryFlightOf("personal")
 			s.memoryMu.Unlock()
 			unblock()
-			<-flight.done
+			<-flight.Done
 			// The late read completed, so recovery publishes it rather than
 			// reading again.
 			want = "current"
@@ -1185,7 +1183,7 @@ func TestMemoryStorageSharedWaitAndClose(t *testing.T) {
 			<-started
 			<-started
 			s.memoryMu.Lock()
-			personal, project := s.memoryIndexFlights["personal"], s.memoryIndexFlights["project"]
+			personal, project := s.memoryFlightOf("personal"), s.memoryFlightOf("project")
 			var heldEnvs []*execenv.LocalExecutionEnvironment
 			if mode == "close-index_read" {
 				for _, env := range s.memoryEnvs {
@@ -1204,7 +1202,6 @@ func TestMemoryStorageSharedWaitAndClose(t *testing.T) {
 				go func() { s.Close(); close(closed) }()
 				select {
 				case <-closed:
-				// TRIPWIRE: Close must return while both filesystem latches stay held, three seconds detects a forbidden join.
 				case <-time.After(3 * time.Second):
 					unblock()
 					<-closed
@@ -1213,7 +1210,6 @@ func TestMemoryStorageSharedWaitAndClose(t *testing.T) {
 			}
 			select {
 			case <-done:
-			// TRIPWIRE: completion follows cancellation or the advanced fake clock, three seconds detects a stuck boundary, not refresh latency.
 			case <-time.After(3 * time.Second):
 				unblock()
 				<-done
@@ -1227,8 +1223,8 @@ func TestMemoryStorageSharedWaitAndClose(t *testing.T) {
 				t.Fatalf("contexts=%d want=%d", got, want)
 			}
 			unblock()
-			<-personal.done
-			<-project.done
+			<-personal.Done
+			<-project.Done
 			if got := memoryContextCount(s); got != want {
 				t.Fatalf("worker appended late context=%d", got)
 			}
@@ -1241,7 +1237,7 @@ func TestMemoryStorageSharedWaitAndClose(t *testing.T) {
 				}
 			}
 			if mode == "close-index_read" {
-				if personal.projection.Status != "current" || personal.projection.Content != wantPersonal || project.projection.Status != "current" || project.projection.Content != wantProject {
+				if personal.Projection.Status != "current" || personal.Projection.Content != wantPersonal || project.Projection.Status != "current" || project.Projection.Content != wantProject {
 					t.Fatal("Close interrupted an admitted read instead of leaving it responsible for retirement")
 				}
 				if len(heldEnvs) != 2 {
@@ -1463,7 +1459,11 @@ func TestMemoryDelegateRestore(t *testing.T) {
 			if _, err := child.sess.currentEnv().WriteFile("workspace.txt", "bad"); err == nil {
 				t.Fatal("memory widened workspace policy")
 			}
-			if res := memoryExec(t, child.sess, "memory_read", map[string]any{"scope": "project", "file_path": "../personal/MEMORY.md"}); !res.IsError {
+			outside := filepath.Join(host, "projects", project.ID, "outside.md")
+			if err := os.WriteFile(outside, []byte("opaque-outside-61"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if res := memoryExec(t, child.sess, "memory_read", map[string]any{"scope": "project", "file_path": "../outside.md"}); !res.IsError {
 				t.Fatal("child memory escape permitted")
 			}
 			if mode == "worktree-binding" {
@@ -1733,7 +1733,9 @@ func TestMemoryDelegatesReadButNeverSave(t *testing.T) {
 		c := llm.NewClient()
 		c.Register(&fakeAdapter{name: "openai"})
 		meta := schema.SessionMeta{
-			ID:         "restored-delegate",
+			// Unpersisted sessions of one process share a state root, and each
+			// removes its own work dir when it closes.
+			ID:         identifier.MustNewSessionID(),
 			ProfileID:  "openai",
 			Model:      "gpt-5.2",
 			IsSubagent: true,
@@ -1758,7 +1760,9 @@ func TestDelegateToolNameCeilingOmitsSaveTools(t *testing.T) {
 		allTools bool
 		allowed  []string
 	}{{"all-tools", true, nil}, {"listed", false, nativeMemoryToolNames}} {
-		ceiling := delegateToolNameCeiling(s.reg, s.resultToolName(), policy.allTools, policy.allowed, nil, false, "")
+		role := &plugin.Agent{AllTools: policy.allTools, Tools: policy.allowed}
+		grant := newSubagentToolGrant(role, false, "", s.reg.RegisteredNames(), s.reg, s.resultToolName())
+		ceiling := grant.ceiling(nil, nil)
 		for _, name := range memorySaveToolNames {
 			if slices.Contains(ceiling, name) {
 				t.Errorf("%s ceiling names %s: %v", policy.name, name, ceiling)
@@ -1798,7 +1802,11 @@ func TestMemoryDisableProfilePlaceholders(t *testing.T) {
 		s := newSession(t, withDir(t.TempDir()), withConfig(cfg))
 		// Exercise the same profile-definition registry path used by initialization,
 		// including an unwired definition whose name is reserved for native memory.
-		s.reg = newProfileToolRegistryForDefs([]llm.ToolDefinition{tool.MemoryDefinition(tool.DefReadFile(), "memory_read"), {Name: "memory_future", Description: "fixture placeholder", Parameters: map[string]any{"type": "object"}}})
+		reg, err := newProfileToolRegistryForDefs([]llm.ToolDefinition{tool.MemoryDefinition(tool.DefReadFile(), "memory_read"), {Name: "memory_future", Description: "fixture placeholder", Parameters: map[string]any{"type": "object"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.reg = reg
 		s.filterUnavailableMemoryTools()
 		if len(s.reg.RegisteredNames()) != 0 {
 			t.Fatalf("unavailable profile placeholders=%v", s.reg.RegisteredNames())
@@ -2607,7 +2615,7 @@ func TestMemoryDeleteUnreadable(t *testing.T) {
 			}
 			key := s.resolveFilePath(path)
 			s.readFilesMu.RLock()
-			_, trackedBefore := s.readFiles[key]
+			trackedBefore := s.readHistory.WasRead(key)
 			s.readFilesMu.RUnlock()
 			if trackedBefore {
 				t.Fatal("unreadable fixture already tracked as read")
@@ -2617,7 +2625,7 @@ func TestMemoryDeleteUnreadable(t *testing.T) {
 				t.Fatal(result.Output)
 			}
 			s.readFilesMu.RLock()
-			_, trackedAfter := s.readFiles[key]
+			trackedAfter := s.readHistory.WasRead(key)
 			s.readFilesMu.RUnlock()
 			if trackedAfter {
 				t.Fatal("deletion tracked unreadable page as read")
@@ -2647,7 +2655,7 @@ func TestMemoryDeleteReadGuard(t *testing.T) {
 					t.Helper()
 					key := s.resolveFilePath(path)
 					s.readFilesMu.RLock()
-					_, tracked := s.readFiles[key]
+					tracked := s.readHistory.WasRead(key)
 					s.readFilesMu.RUnlock()
 					if tracked != want {
 						t.Fatalf("tracked as read=%t, want %t", tracked, want)
@@ -2766,6 +2774,10 @@ func TestMemoryPathAuthority(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(outside, "data"), []byte("opaque-outside-35"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	parent := filepath.Join(filepath.Dir(env.WorkingDirectory()), "data")
+	if err := os.WriteFile(parent, []byte("opaque-parent-41"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(filepath.Join(outside, "data"), filepath.Join(env.WorkingDirectory(), "leaf")); err != nil {
 		t.Fatal(err)
 	}
@@ -2819,6 +2831,9 @@ func TestMemoryPathAuthority(t *testing.T) {
 	if err != nil || string(got) != "opaque-outside-35" {
 		t.Fatalf("outside changed=%q err=%v", got, err)
 	}
+	if got, err := os.ReadFile(parent); err != nil || string(got) != "opaque-parent-41" {
+		t.Fatalf("parent directory's file changed=%q err=%v", got, err)
+	}
 	// A pre-existing symlink in the scope root's relative tail must fail setup.
 	for _, tc := range []struct{ relative, scope string }{
 		{"memory", "personal"}, {"projects", "project"}, {"projects/fixture-project", "project"}, {"projects/fixture-project/memory", "project"},
@@ -2869,18 +2884,18 @@ func TestMemoryReadGuardIsolation(t *testing.T) {
 		if local.FileExists(path) {
 			t.Fatal("workspace can inspect memory")
 		}
-		if s.fileReadGuard(env).ReadBeforeWriteWarning(path) == "" {
+		if s.fileToolTracker(env).ReadBeforeWriteWarning(path) == "" {
 			t.Fatalf("%s inherited read", scope)
 		}
 		if res := memoryExec(t, s, "memory_read", map[string]any{"scope": scope, "file_path": "same.txt"}); res.IsError {
 			t.Fatal(res.Output)
 		}
-		if s.fileReadGuard(env).ReadBeforeWriteWarning(path) != "" {
+		if s.fileToolTracker(env).ReadBeforeWriteWarning(path) != "" {
 			t.Fatalf("%s actual read not tracked", scope)
 		}
 		if scope == "personal" {
 			project, _ := s.openMemoryEnvironment("project")
-			if s.fileReadGuard(project).ReadBeforeWriteWarning(filepath.Join(project.WorkingDirectory(), "same.txt")) == "" {
+			if s.fileToolTracker(project).ReadBeforeWriteWarning(filepath.Join(project.WorkingDirectory(), "same.txt")) == "" {
 				t.Fatal("project inherited personal read")
 			}
 		}
@@ -3119,7 +3134,7 @@ func TestMemoryGenericDelivery(t *testing.T) {
 				return strings.ReplaceAll(text, ref, fmt.Sprintf("artifact:memoryFixture%d", arm+1))
 			})...)
 		}
-		cli := renderMarkdown(transcript.Header{}, entries, 1, renderOpts{})
+		cli := renderEntriesPageMarkdown(t, entries, transcriptview.MarkdownOptions{})
 		// The head sentinel and actual recovery route survive the ordinary CLI
 		// preview. Full artifacts remain accessible through read_transcript.
 		if !strings.Contains(cli, "opaque-delivery-001-") || !strings.Contains(cli, ref) {
@@ -3422,7 +3437,7 @@ func TestMemoryWarningDeliveryRestricted(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(env.WorkingDirectory(), "unread.txt")
-	warn := s.fileReadGuard(env).ReadBeforeWriteWarning(path)
+	warn := s.fileToolTracker(env).ReadBeforeWriteWarning(path)
 	if warn == "" || local.FileExists(path) {
 		t.Fatal("scope warning not independent of workspace policy")
 	}

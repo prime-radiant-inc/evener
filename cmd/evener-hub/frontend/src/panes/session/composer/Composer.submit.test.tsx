@@ -2,39 +2,27 @@ import type { InputItem, Thread, ThreadCapabilities } from "@evener/appwire-clie
 import { WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../../mutationReceiptTestUtils";
-import { resetActivitySidebarStoreForTests } from "../../../shell/activitybar/activitySidebarStore";
-import { paletteStore } from "../../../shell/palette/paletteController";
-import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
-import { useCommandCatalog } from "../../../stores/commandCatalog";
-import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
-import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
-import {
-  readMutationPersistence,
-  resetThreadsStoreForTests,
-  setMutationStorageForTests,
-  threadsStore,
-} from "../../../stores/threads";
+import { prefsStore } from "../../../stores/prefs";
+import { readMutationPersistence, setMutationStorageForTests, threadsStore } from "../../../stores/threads";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
-import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
+import { getToasts, subscribe } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { hoverForTooltip } from "../../../widgets/tooltip/tooltipTestUtils";
 import { createTestComposerSource } from "../testing/composerSource";
 import { pastePngInto, replaceEditorText, selectEditorText } from "../testing/editor";
 import { PendingRowStack } from "../transcript/messages/PendingRowStack";
 import { TurnBlock } from "../transcript/TurnBlockTestUtils";
-import { resetAskDockStoreForTests } from "./askDock/askDockStore";
-import { resetComposerFocusStoreForTests } from "./composerFocus";
 import {
+  acceptTurnStart,
   Composer,
   foldStatusFrame,
   installCanvasStubs,
+  installComposerSuite,
   mountComposer,
   mountComposerWithHandle,
   notAcceptedError,
@@ -51,19 +39,15 @@ import { steerTooltipLabel, submitTooltipLabel } from "./controlTooltips";
 import { readComposerDraft, writeComposerDraft } from "./draft";
 import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
-import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 
-beforeAll(async () => {
-  installLocalStorage(new MemoryStorage());
-  await import("../index");
-});
+installComposerSuite();
 
 // What a real daemon publishes for an IDLE thread, read off
 // server/appwire_thread_projection.go's appCapabilities: Send is !active, and Steer,
-// Interrupt and Queue advertise harness support (#1363, #1375) and stay true
-// at idle (the composer applies the status itself). Clear and ForkFromTurn are
-// hardcoded false. This is the set the client is actually holding in the
-// window kata 8c65 describes, and it is not FULL_CAPABILITIES.
+// Interrupt and Queue advertise harness support and stay true at idle (the
+// composer applies the status itself). Clear and ForkFromTurn are hardcoded
+// false. This is the set the client is actually holding in the window these
+// tests describe, and it is not FULL_CAPABILITIES.
 const DAEMON_IDLE_CAPABILITIES: ThreadCapabilities = {
   send: true,
   steer: true,
@@ -113,44 +97,6 @@ class PausedCommitStorage extends MutationOutboxIndexedDB {
   }
 }
 
-beforeEach(() => {
-  globalThis.indexedDB = new IDBFactory();
-  localStorage.clear();
-  resetPrefsStoreForTests();
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetPendingTurnsStoreForTests();
-  // askDockStore reconciles reactively off threadsStore (registered once at
-  // module load - askDockStore.ts's own header comment), so its byRef map
-  // outlives resetThreadsStoreForTests() the same way the toast store
-  // outlives RTL's cleanup below: without this, a pending-ask batch minted
-  // for "ref_a" in one test would still be sitting there for the next
-  // test's own "ref_a" mount.
-  resetAskDockStoreForTests();
-  resetQuoteInsertStoreForTests();
-  resetComposerFocusStoreForTests();
-  // useCommandCatalog is module state the same way, and is entirely unused
-  // by every OTHER test in this file - only the slash-completion tests
-  // below ever populate it - so resetting it here is purely additive
-  // isolation, never a behavior change for the rest of the suite.
-  useCommandCatalog.setState(useCommandCatalog.getInitialState());
-  // The toast store is module state that outlives RTL's own cleanup, so a
-  // toast pushed by one test would otherwise still be in the next test's
-  // tree and make a getByText for the same message ambiguous.
-  resetToastStoreForTests();
-  paletteStore.setState({ open: false, query: "" });
-});
-
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-  resetActivitySidebarStoreForTests();
-  resetWorkspaceStoreForTests();
-});
-
 test("the unchanged submitted payload clears as soon as its local outbox commit succeeds", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
@@ -161,7 +107,7 @@ test("the unchanged submitted payload clears as soon as its local outbox commit 
   await user.click(submitButton());
 
   await waitFor(() => expect(editor.textContent).toBe(""));
-  expect(localStorage.getItem("evener.composer.draft.v1.ref_a")).toBeNull();
+  await waitFor(() => expect(readComposerDraft("ref_a")).toEqual({ text: "", skillNames: [] }));
 });
 
 test("text edited while the local outbox commit is pending survives that commit", async () => {
@@ -187,7 +133,7 @@ test("text edited while the local outbox commit is pending survives that commit"
   expect(readComposerDraft("ref_a")).toEqual({ text: "ab plus more", skillNames: [] });
 });
 
-// #4194: with no IndexedDB at all the mutation runtime is never created, and a
+// With no IndexedDB at all the mutation runtime is never created, and a
 // send must still go out - the product rule every other local-persistence
 // failure follows. The failure this fake produces is the transport's (no
 // turn/start handler is scripted), and the composer must still keep the unsent
@@ -230,7 +176,7 @@ test("a lost response never restores submitted content over a newer composer dra
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.some((call) => call.method === "turn/start")).toBe(true);
   expect(editor.textContent).toBe("nd");
-  expect(screen.queryByText(/reload before retrying/i)).toBeNull();
+  expect(toastKinds()).toEqual([]);
 });
 
 test("active session with queue capability: Send routes to turn/queue", async () => {
@@ -250,19 +196,17 @@ test("active session with queue capability: Send routes to turn/queue", async ()
   expect(fake.calls.some((c) => c.method === "turn/queue")).toBe(true);
 });
 
-// kata 8c65. Two messages sent quickly: the first turn/start is ACCEPTED (the
-// daemon answers every turn/start with projectionState "pending" -
+// Two messages sent quickly: the first turn/start is ACCEPTED (the daemon
+// answers every turn/start with projectionState "pending" -
 // agent/session_client_mutation_queue.go's acceptedClientMutationProjection)
 // but no thread/status/changed has arrived yet, so the thread still reads idle
-// and still carries the IDLE capability set. The second message used to be
-// built as another turn/start and refused with
-// Conflict("turn is already active").
+// and still carries the IDLE capability set. The second message routes to
+// turn/queue rather than another turn/start; a turn/start would be refused
+// with Conflict("turn is already active").
 //
 // This has to be mounted rather than unit-tested on the routing table: the
 // table takes the capability set as an argument, so it cannot notice that the
-// set it was handed is one no daemon ever sends. The first attempt at this fix
-// was proved only against an all-true fixture, routed to BOTH_UNAVAILABLE
-// against the real idle set, and disabled Send outright.
+// set it was handed is one no daemon ever sends.
 test("a second message composed before the first turn's status frame arrives queues instead of bouncing", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
@@ -288,7 +232,7 @@ test("a second message composed before the first turn's status frame arrives que
 
   await user.type(textarea(), "m2");
   // Still composable: an idle snapshot on a queue-capable harness carries
-  // queue:true (#1375), so the second message routes to turn/queue rather than
+  // queue:true, so the second message routes to turn/queue rather than
   // bouncing as a second turn/start.
   await waitFor(() => expect(submitButton().disabled).toBe(false));
   await user.click(submitButton());
@@ -357,30 +301,18 @@ async function mountColdResumedThread(statusType = "notLoaded"): Promise<FakeCli
   return fake;
 }
 
-test("a cold auto-resumed session queues the second message rather than bouncing it too", async () => {
-  const user = userEvent.setup();
-  const fake = await mountColdResumedThread();
-
-  const editor = textarea();
-  await user.click(editor);
-  await user.type(editor, "m1");
-  await user.click(submitButton());
-  await flushPendingTurnsProjectionForTests();
-  expect(fake.calls.some((c) => c.method === "turn/start")).toBe(true);
-
-  await user.type(editor, "m2");
-  await user.click(submitButton());
-
-  await waitFor(() => expect(routedCalls(fake)).toHaveLength(2));
-  expect(routedCalls(fake)).toEqual(["turn/start", "turn/queue"]);
-});
-
 // A session that closed in front of us resumes on the same first turn/start,
 // through the same seconds-wide window - the status is the only difference, and
 // the daemon it wakes refuses a second turn/start exactly as readily.
-test("a closed session that a first message resumed queues the second message too", async () => {
+test.each([
+  {
+    name: "an auto-resumed notLoaded session queues the second message instead of bouncing it",
+    statusType: "notLoaded",
+  },
+  { name: "a closed session that a first message resumed queues the second message too", statusType: "closed" },
+] as const)("$name", async ({ statusType }) => {
   const user = userEvent.setup();
-  const fake = await mountColdResumedThread("closed");
+  const fake = await mountColdResumedThread(statusType);
 
   const editor = textarea();
   await user.click(editor);
@@ -396,11 +328,9 @@ test("a closed session that a first message resumed queues the second message to
   expect(routedCalls(fake)).toEqual(["turn/start", "turn/queue"]);
 });
 
-// The submit tooltip and the submit router have to read the SAME availability.
-// They did not: the tooltip read the raw table while handleFormSubmit replaced
-// it with plain-send for every ended status, "notLoaded" included. The button
-// promised to queue and then fired a turn/start that bounced - the original bug
-// plus a lie about what the button was about to do.
+// The submit tooltip and the submit router read the SAME availability, so a
+// cold or ended session's tooltip names the queue route handleFormSubmit
+// takes: the button's promise and the request it sends agree.
 test("the submit tooltip names the route the submit actually takes on a cold session", async () => {
   const user = userEvent.setup();
   const fake = await mountColdResumedThread();
@@ -424,14 +354,13 @@ test("the submit tooltip names the route the submit actually takes on a cold ses
   });
 });
 
-// Tier 6's justification is that a pending send is THIS client's own record of
-// what it just did and so cannot be stale. usePendingTurnEntries does not only
-// return that: pendingReconcile merges model.pendingMutations, the daemon's
-// session-wide projection, which reducer.ts writes only at hydrate and no
-// notification ever refreshes. That is the daemon's state arriving late - the
-// exact thing tier 6's comment says it is not - so it must not reach the
-// routing decision. Another tab's in-flight turn/start leaves this composer
-// alone.
+// A pending send counts as THIS client's own record of what it just did and so
+// cannot be stale. usePendingTurnEntries does not only return that:
+// pendingReconcile merges model.pendingMutations, the daemon's session-wide
+// projection, which reducer.ts writes only at hydrate and no notification ever
+// refreshes. That is the daemon's state arriving late, not this client's own
+// send, so it must not reach the routing decision. Another tab's in-flight
+// turn/start leaves this composer alone.
 test("a turn/start pending for another client does not reroute this composer", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
@@ -476,7 +405,7 @@ test("a turn/start pending for another client does not reroute this composer", a
   expect(routedCalls(fake)).toEqual(["turn/start"]);
 });
 
-// The same window as the tier-6 test above, with a hydrate landing in the
+// The same window as the pending-send test above, with a hydrate landing in the
 // middle of it. A reconnect or a pane reopen re-reads the thread, and the read
 // answers with THIS client's still-unsettled send in pendingMutations while the
 // status has not moved off idle yet. Two things happen to the client's own
@@ -568,10 +497,7 @@ test("a hydrate that reports this client's own in-flight send still routes the n
 test("submitting an empty composer fires no request", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   expect(submitButton().disabled).toBe(true);
   await user.click(submitButton());
   // fake.calls already carries mountComposer's own thread/read hydration -
@@ -584,10 +510,7 @@ test("submitting an empty composer fires no request", async () => {
 test("Cmd+Enter always submits, regardless of the enterToSend preference", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   await user.type(textarea(), "qs");
   await user.keyboard("{Meta>}{Enter}{/Meta}");
@@ -599,10 +522,7 @@ test("Cmd+Enter always submits, regardless of the enterToSend preference", async
 test("bare Enter does not submit when enterToSend is off (default)", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   const editor = textarea();
   await user.type(editor, "a{Enter}");
@@ -630,10 +550,7 @@ test("bare Enter with enterToSend dispatches the message and leaves nothing behi
   prefsStore.getState().setEnterToSend(true);
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   await user.type(textarea(), "go");
   await user.keyboard("{Enter}");
@@ -742,8 +659,8 @@ test("with enterToSend on, Shift+Enter is a literal newline and does not steer",
 });
 
 // enterToSend on makes Shift+Enter a literal newline rather than a steer (see
-// handleKeyDown), so Steer's tooltip must stop advertising a chord that no
-// longer reaches it, and Send's names the bare Enter that now submits.
+// handleKeyDown), so Steer's tooltip drops that chord and Send's names the bare
+// Enter that submits.
 // controlTooltips.test.ts pins every Send and Steer label; these hovers prove
 // the preference (and, mid-turn, Send's queue timing) reach each bubble.
 test("with enterToSend on, Steer's tooltip drops its chord and Send's names bare Enter", async () => {
@@ -818,7 +735,7 @@ test.each([
   expect(fake.calls.filter((c) => c.method === "turn/drainAsSteer")).toHaveLength(home === "none" ? 0 : 1);
 });
 
-test("a successful classic steer also clears the textarea and its draft (contracts §Drafts)", async () => {
+test("a successful classic steer also clears the textarea and its draft", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
     status: { type: "active" },
@@ -833,7 +750,7 @@ test("a successful classic steer also clears the textarea and its draft (contrac
   await user.click(steerButton());
 
   await waitFor(() => expect(editor.textContent).toBe(""));
-  expect(localStorage.getItem("evener.composer.draft.v1.ref_a")).toBeNull();
+  await waitFor(() => expect(readComposerDraft("ref_a")).toEqual({ text: "", skillNames: [] }));
 });
 
 test("clicking steer with a non-empty queue routes to drain-as-steer, carrying the composer text", async () => {
@@ -857,6 +774,8 @@ test("clicking steer with a non-empty queue routes to drain-as-steer, carrying t
   await flushPendingTurnsProjectionForTests();
   const call = fake.calls.find((c) => c.method === "turn/drainAsSteer");
   expect(call?.params).toMatchObject({ ref: "ref_a", input: [{ type: "text", text: "dm" }] });
+  await waitFor(() => expect(textarea()?.textContent).toBe(""));
+  await waitFor(() => expect(readComposerDraft("ref_a")).toEqual({ text: "", skillNames: [] }));
 });
 
 // The window after status flips "active" and before activeTurnId arrives:
@@ -865,13 +784,13 @@ test("clicking steer with a non-empty queue routes to drain-as-steer, carrying t
 // threadsStore.interrupt sends turn/interrupt with the ref alone ("Stop is
 // session-scoped, always") and turn/steer carries ref and input; the daemon
 // decides each on the session's own state. Gating a BUTTON on an id the
-// REQUEST does not carry took Stop away from a session the user can see
-// working (kata vewa/5gdv: a session holding queued work reports active with
-// no turn running) and took Steer away for a frame at every inline turn
-// boundary, where the projector closes one turn row before it opens the next
-// while the status never leaves active (issue #1330). The click follows the
-// same rule as the button (issue #1341): the daemon's v3 turn/steer takes no
-// turn id and has no active-turn precondition, so the steer is sent.
+// REQUEST does not carry would hide Stop from a session the user can see
+// working (a session holding queued work reports active with no turn running)
+// and would hide Steer for a frame at every inline turn boundary, where the
+// projector closes one turn row before it opens the next while the status
+// never leaves active. The click follows the same rule as the button: the
+// daemon's v3 turn/steer takes no turn id and has no active-turn
+// precondition, so the steer is sent.
 test("stop and steer both render and both work during the window after status flips active but before activeTurnId arrives", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
@@ -908,7 +827,7 @@ test("stop and steer both render and both work during the window after status fl
 //
 // A draft keeps Send and Steer in the row and leaves Stop to the session menu,
 // at every width: a phone reads the same row a wide pane does. Steer is a wheel
-// there (Jesse's 2026-11-29 mockup review).
+// there.
 
 test("a draft steers from the row's wheel and interrupts from the session menu", async () => {
   const user = userEvent.setup();
@@ -928,35 +847,20 @@ test("a draft steers from the row's wheel and interrupts from the session menu",
   expect(screen.queryByTestId("composer-stop")).toBeNull();
   expect(screen.getByTestId("composer-steer")).toBeTruthy();
   expect(screen.getByTestId("composer-submit")).toBeTruthy();
+  expect(submitButton().disabled).toBe(false);
   await user.click(steerButton());
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.filter((c) => c.method === "turn/steer")).toHaveLength(1);
   const steerCall = fake.calls.find((c) => c.method === "turn/steer");
   expect(steerCall?.params).toMatchObject({ ref: "ref_a", input: [{ type: "text", text: "hi" }] });
 
-  // Steer has one home now, so the menu names it nowhere.
+  // Steer has one home, so the menu names it nowhere.
   await user.click(screen.getByRole("button", { name: /session actions/i }));
+  expect(screen.getByRole("menuitem", { name: "Stop" }).getAttribute("aria-disabled")).not.toBe("true");
   expect(screen.queryByRole("menuitem", { name: "Steer" })).toBeNull();
   await user.click(screen.getByRole("menuitem", { name: "Stop" }));
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.some((c) => c.method === "turn/interrupt")).toBe(true);
-});
-
-test("a wide composer keeps draft Send and Steer inline and Stop in the menu", async () => {
-  const user = userEvent.setup();
-  await mountComposer("ref_a", {
-    status: { type: "active" },
-    evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 }, activeTurnId: "turn_1" },
-  });
-
-  await user.type(textarea(), "hi");
-  expect(screen.queryByTestId("composer-stop")).toBeNull();
-  expect(submitButton().disabled).toBe(false);
-  expect(screen.getByTestId("composer-steer")).toBeTruthy();
-
-  await user.click(screen.getByRole("button", { name: /session actions/i }));
-  expect(screen.getByRole("menuitem", { name: "Stop" }).getAttribute("aria-disabled")).not.toBe("true");
-  expect(screen.queryByRole("menuitem", { name: "Steer" })).toBeNull();
 });
 
 test("an idle composer's session menu carries no turn verbs", async () => {
@@ -1029,11 +933,11 @@ test("submit after an active frame folded in the same task routes to queue on th
   expect(fake.calls.filter((c) => c.method === "turn/start")).toHaveLength(0);
 });
 
-// The Send/Queue route also reads this client's pending send live: tier 6 of
-// the availability table routes a second message to queue while this page's
-// first send is still pending, and that pending state can clear (or appear)
-// after the render that offered the button. Here it clears in the same task as
-// the press, so the render-time verdict still says queue.
+// The Send/Queue route also reads this client's pending send live: it routes a
+// second message to queue while this page's first send is still pending, and
+// that pending state can clear (or appear) after the render that offered the
+// button. Here it clears in the same task as the press, so the render-time
+// verdict still says queue.
 test("submit after the pending send cleared in the same task routes to send on the live pending state", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
@@ -1078,7 +982,7 @@ test("submit after the pending send cleared in the same task routes to send on t
   const routeOf = async (text: string) =>
     (await storage.listOutbox("ref_a")).find((record) => sentText(record.payload) === text)?.method;
   // Render-time verdict: this page's own pending send puts the next message in
-  // queue mode (tier 6).
+  // queue mode.
   const editor = textarea();
   await user.type(editor, "second");
   await user.click(submitButton());
@@ -1097,13 +1001,12 @@ test("submit after the pending send cleared in the same task routes to send on t
   expect(await routeOf("third")).toBe("turn/start");
 });
 
-// Regression for the review finding on the reduced branch: ownPendingSend used
-// to drop blockedUnknown entries, so an uncertain FIRST send - its turn
-// possibly already accepted, its response lost - stopped counting for tier 6.
-// A second message then routed to turn/start and bounced with
-// Conflict("turn is already active") if that first send WAS applied, which is
-// exactly the bounce tier 6 exists to prevent. An uncertain send is still THIS
-// client's own send, so it forces queue mode until it settles.
+// ownPendingSend counts blockedUnknown entries, so an uncertain FIRST send -
+// its turn possibly already accepted, its response lost - counts as a pending
+// send. Without it, a second message would route to turn/start and bounce with
+// Conflict("turn is already active") if that first send WAS applied. An
+// uncertain send is still THIS client's own send, so it forces queue mode
+// until it settles.
 test("an uncertain own send still routes the next message to queue", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
@@ -1122,10 +1025,7 @@ test("an uncertain own send still routes the next message to queue", async () =>
     },
   });
   fake.on("turn/queue", receipt);
-  fake.on("turn/start", (params) => ({
-    ...receipt(params),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   await act(async () => {
     const input = [{ type: "text", text: "first" }];
     const outbox = await storage.enqueueIntent({
@@ -1151,12 +1051,47 @@ test("an uncertain own send still routes the next message to queue", async () =>
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
 });
 
-// The canceled counterpart of the test above: a row Stop canceled was
-// provably never sent - the durable cancel write IS the click moment
-// (stop-cancellation-outbox §4), so no turn can be running because of it.
-// Counting it for tier 6 parked the next message in queue mode behind a turn
-// that never started; the plain-send default is the honest route, exactly as
-// if the user had never typed the canceled message at all.
+// The queued message was composed while the session was working and never went
+// out; the session has since read idle. It runs first and opens a turn, so the
+// next message waits behind it like it would behind a send.
+test("a queued message still in the outbox routes the next message to queue on an idle session", async () => {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const user = userEvent.setup();
+  const fake = await mountComposer("ref_a", {
+    status: { type: "idle" },
+    evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 } },
+    turns: [],
+  });
+  const inFlight = deferred<never>();
+  fake.on("turn/queue", () => inFlight.promise);
+  await act(async () => {
+    const input = [{ type: "text", text: "first" }];
+    await storage.enqueueIntent({
+      targetRef: "ref_a",
+      threadId: "thread_a",
+      method: "turn/queue",
+      payload: { ref: "ref_a", input },
+      attachments: [],
+      optimisticDisplay: { method: "turn/queue", input },
+    });
+    await refreshPendingTurnsProjection("ref_a");
+  });
+  await user.type(textarea(), "second");
+  await user.click(submitButton());
+  await flushPendingTurnsProjectionForTests();
+  const second = (await storage.listOutbox("ref_a")).find(
+    (record) => (record.payload.input as { text?: string }[] | undefined)?.[0]?.text === "second",
+  );
+  expect(second?.method).toBe("turn/queue");
+});
+
+// The canceled counterpart of the tests above: a row Stop canceled is
+// provably never sent - the durable cancel write IS the click moment - so no
+// turn can be running because of it. Counting it as a pending send would park
+// the next message in queue mode behind a turn that never started; the
+// plain-send default is the honest route, exactly as if the user had never
+// typed the canceled message at all.
 test("a canceled own send no longer routes the next message to queue", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
@@ -1175,10 +1110,7 @@ test("a canceled own send no longer routes the next message to queue", async () 
     },
   });
   fake.on("turn/queue", receipt);
-  fake.on("turn/start", (params) => ({
-    ...receipt(params),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   await act(async () => {
     const input = [{ type: "text", text: "first" }];
     await storage.enqueueIntent({
@@ -1205,16 +1137,15 @@ test("a canceled own send no longer routes the next message to queue", async () 
 });
 
 // Shift+Enter reaches the steer handler directly off the keydown event, so
-// it works whether or not the Steer BUTTON is on screen at all - exactly
-// mirroring legacy's own "keyboard equivalent of clicking the steer button"
-// (the SAME function, not a separately-gated path). The handler's own
-// readiness check is therefore the only thing standing between the keyboard
-// and a steer on an idle session, and it is the button's own rule: the thread
-// status. An active session with no open turn row (a hydrate cut inside the
-// window, or the gap between turn/completed and turn/started of an inline
-// turn boundary) is working, and the daemon's v3 turn/steer names no turn and
-// has no active-turn precondition (agent/session_client_mutation_queue.go
-// clientMutationSteer), so the keybinding sends it.
+// it works whether or not the Steer BUTTON is on screen at all (the SAME
+// function, not a separately-gated path). The handler's own readiness check is
+// therefore the only thing standing between the keyboard and a steer on an
+// idle session, and it is the button's own rule: the thread status. An active
+// session with no open turn row (a hydrate cut inside the window, or the gap
+// between turn/completed and turn/started of an inline turn boundary) is
+// working, and the daemon's v3 turn/steer names no turn and has no active-turn
+// precondition (agent/session_client_mutation_queue.go AcceptClientMutationSteer),
+// so the keybinding sends it.
 test("Shift+Enter while active with no active turn id sends the steer", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
@@ -1233,16 +1164,12 @@ test("Shift+Enter while active with no active turn id sends the steer", async ()
   expect(getToasts()).toEqual([]);
 });
 
-// The drain route follows the same rule. It used to be guarded on the turn id
-// because an unguarded Steer-click routing to drain (non-empty queue, or
-// staged attachments) once minted a durable intent the hub rejected forever
-// (kata wr3s, the empty-expectedTurnId rejection). That field is gone with
-// appwire v3, and the daemon's v3 drain (agent/session_client_mutation_queue.go
-// clientMutationDrain, reached through the hub's retrySafeTurns.Drain) refuses
-// only an interrupt fence, a stale queue revision, an empty queue or a reserved
-// entry. The "drain: no active turn to steer" refusal is the legacy
-// DrainAsSteerWithInput's, which turn/drainAsSteer never reaches. So a drain
-// on an active session with no open turn row is sent, not toasted.
+// The drain route follows the same rule. The daemon's v3 drain
+// (agent/session_client_mutation_queue.go's AcceptClientMutationDrainAsSteer,
+// reached through the hub's retrySafeTurns.Drain) refuses only an interrupt
+// fence, a stale queue revision, or a queue with nothing to drain (empty, or
+// entirely reserved by another mutation, and no composer input). So a drain on
+// an active session with no open turn row is sent, not toasted.
 test("Shift+Enter routing to drain while active with no active turn id sends the drain", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
@@ -1308,7 +1235,7 @@ test("Shift+Enter on an idle session, where no Steer button renders at all, stil
   expect(fake.calls.filter((c) => c.method === "turn/steer")).toHaveLength(0);
 });
 
-test("an indefinitely pending steer never emits a timeout warning or reload instruction", async () => {
+test("an indefinitely pending steer never raises a toast or an alert", async ({ onTestFinished }) => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
     status: { type: "active" },
@@ -1322,15 +1249,23 @@ test("an indefinitely pending steer never emits a timeout warning or reload inst
   fake.on("turn/steer", () => new Promise<never>(() => undefined));
 
   await user.type(textarea(), "ps");
-  await user.click(steerButton());
+  // A toast dismisses itself long before the minute is up, so record each one
+  // as it is raised, and fake the clock before the press can arm a timer.
+  const raised = new Set<string>();
+  onTestFinished(
+    subscribe(() => {
+      for (const toast of getToasts()) raised.add(toast.kind);
+    }),
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  fireEvent.click(steerButton());
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.some((call) => call.method === "turn/steer")).toBe(true);
 
-  vi.useFakeTimers();
   await act(() => vi.advanceTimersByTimeAsync(60_000));
 
-  expect(screen.queryByText(/accepted.*view didn't update/i)).toBeNull();
-  expect(screen.queryByText(/reload/i)).toBeNull();
+  expect([...raised]).toEqual([]);
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("an explicit rejection returns to the sole Composer textarea", async () => {
@@ -1352,8 +1287,6 @@ test("an explicit rejection returns to the sole Composer textarea", async () => 
 
   await waitFor(() => expect(editor.textContent).toBe("rd"));
   expect(screen.getAllByRole("textbox")).toEqual([editor]);
-  expect(screen.queryByText("Recovery drafts")).toBeNull();
-  expect(screen.queryByRole("textbox", { name: "Recovered message" })).toBeNull();
 });
 
 test.each(["", "  ", "occupied draft"])(

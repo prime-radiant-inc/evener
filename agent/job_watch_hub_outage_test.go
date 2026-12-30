@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 )
@@ -47,7 +48,7 @@ func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	watchID := res.(tool.StateResult).State.(jobWatchToolResult).WatchID
+	watchID := res.(tool.StateResult).State.(watch.ToolResult).WatchID
 	<-base.watches
 	jm := root.jobManager
 	if jm == nil {
@@ -132,7 +133,7 @@ func TestManagerWatchOutagePastBudgetEndsDurably(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	watchID := res.(tool.StateResult).State.(jobWatchToolResult).WatchID
+	watchID := res.(tool.StateResult).State.(watch.ToolResult).WatchID
 	<-base.watches
 	jm := root.jobManager
 	if jm == nil {
@@ -204,7 +205,7 @@ func TestManagerWatchRetryableRebindFailuresExhaustTheOutageBudget(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	watchID := res.(tool.StateResult).State.(jobWatchToolResult).WatchID
+	watchID := res.(tool.StateResult).State.(watch.ToolResult).WatchID
 	<-base.watches
 	jm := root.jobManager
 	if jm == nil {
@@ -273,7 +274,7 @@ func TestManagerWatchBindingAnsweredInsideBudgetRetainsWatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	watchID := res.(tool.StateResult).State.(jobWatchToolResult).WatchID
+	watchID := res.(tool.StateResult).State.(watch.ToolResult).WatchID
 	<-base.watches
 	jm := root.jobManager
 	if jm == nil {

@@ -1,11 +1,46 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
+import { WireError } from "./errors";
 import { SessionActivityStore } from "./sessionActivityStore";
 import { activityClient, activityRef, activityState, threadFixture } from "./sessionActivityTestUtils";
 import { deferred } from "./testing/deferred";
 import { callsTo } from "./testing/fakeClient";
 import { acquireThreadSubscription, retireThreadSubscriptions, wireThreadSubscriptions } from "./threadSubscription";
-import type { ThreadReadResponse } from "./types.gen";
+import type { Thread, ThreadReadResponse, ThreadStatus, ThreadStatusChangedParams } from "./types.gen";
+
+const rootThread = (
+  overrides: Partial<Omit<Thread, "evener">> = {},
+  evener: Partial<Thread["evener"]> = {},
+): Thread => ({
+  ...threadFixture().thread,
+  id: "wire-root",
+  sessionId: "root-session",
+  ...overrides,
+  evener: { ...threadFixture().thread.evener, ...evener },
+});
+
+const statusFrame = (
+  status: ThreadStatus,
+  { threadId = "wire-root", ...flags }: { threadId?: string; askPending?: boolean; awaitingAnswer?: boolean } = {},
+): { method: "thread/status/changed"; params: ThreadStatusChangedParams } => ({
+  method: "thread/status/changed",
+  params: { ref: activityRef, threadId, status, ...flags },
+});
+
+const resync = (threadId = "wire-root") => ({
+  method: "evener/thread/resync" as const,
+  params: { ref: activityRef, threadId },
+});
+
+const escalation = (escalationId: string) => ({
+  threadId: "wire-root",
+  ref: activityRef,
+  escalationId,
+  mode: "read-only",
+  tool: "read_file",
+  kind: "file",
+  deniedPath: "/outside",
+});
 
 test("wireThreadSubscriptions wires one registry and retirement releases it", () => {
   const client = activityClient();
@@ -19,9 +54,7 @@ test("wireThreadSubscriptions wires one registry and retirement releases it", ()
 
 test("a status frame keeps shared metadata current across a closed and re-opened viewer", async () => {
   const client = activityClient();
-  const response: ThreadReadResponse = {
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session", status: { type: "active" } },
-  };
+  const response: ThreadReadResponse = { thread: rootThread({ status: { type: "active" } }) };
   client.on("thread/read", () => response);
   // The transcript owner keeps the wire subscription alive across the
   // inspector's lifetime, so re-opening must reuse it rather than re-read.
@@ -31,10 +64,7 @@ test("a status frame keeps shared metadata current across a closed and re-opened
   await inspector.ensure();
   expect(inspector.metadata?.()?.status).toEqual({ type: "active" });
 
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "idle" } },
-  });
+  client.emitNotification(statusFrame({ type: "idle" }));
   expect(transcript.metadata?.()?.status).toEqual({ type: "idle" });
 
   inspector.release();
@@ -57,32 +87,21 @@ test("a status frame keeps shared metadata current across a closed and re-opened
 // status and flags must leave the object (and its status arrays) alone.
 test("an unchanged status frame keeps the shared metadata identity", async () => {
   const client = activityClient();
-  client.on("thread/read", () => ({
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session", status: { type: "idle" } },
-  }));
+  client.on("thread/read", () => ({ thread: rootThread() }));
   const lease = acquireThreadSubscription(client, activityRef);
   await lease.ensure();
   const first = lease.metadata();
   expect(first).not.toBeNull();
 
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "idle" } },
-  });
+  client.emitNotification(statusFrame({ type: "idle" }));
   expect(lease.metadata()).toBe(first);
 
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "active", activeFlags: ["streaming"] } },
-  });
+  client.emitNotification(statusFrame({ type: "active", activeFlags: ["streaming"] }));
   const changed = lease.metadata();
   expect(changed).not.toBe(first);
   expect(changed?.status).toEqual({ type: "active", activeFlags: ["streaming"] });
 
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "active", activeFlags: ["streaming"] } },
-  });
+  client.emitNotification(statusFrame({ type: "active", activeFlags: ["streaming"] }));
   expect(lease.metadata()).toBe(changed);
   lease.release();
 });
@@ -91,9 +110,7 @@ test("a read issued before a newer status frame cannot revert the shared status"
   const client = activityClient(),
     late = deferred<ThreadReadResponse>(),
     entered = deferred<void>();
-  const active: ThreadReadResponse = {
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session", status: { type: "active" } },
-  };
+  const active: ThreadReadResponse = { thread: rootThread({ status: { type: "active" } }) };
   let reads = 0;
   client.on("thread/read", () => {
     reads += 1;
@@ -110,10 +127,7 @@ test("a read issued before a newer status frame cannot revert the shared status"
   const inspector = acquireThreadSubscription(client, activityRef);
   const pending = inspector.read({ includeTurns: true });
   await entered.promise;
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "idle" } },
-  });
+  client.emitNotification(statusFrame({ type: "idle" }));
   expect(transcript.metadata?.()?.status).toEqual({ type: "idle" });
 
   late.resolve(active);
@@ -133,13 +147,7 @@ test("a delayed read cannot revert askPending set by a newer status frame", asyn
     late = deferred<ThreadReadResponse>(),
     entered = deferred<void>();
   const question: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      status: { type: "awaiting" },
-      evener: { ...threadFixture().thread.evener, askPending: true },
-    },
+    thread: rootThread({ status: { type: "awaiting" } }, { askPending: true }),
   };
   let reads = 0;
   client.on("thread/read", () => {
@@ -155,10 +163,7 @@ test("a delayed read cannot revert askPending set by a newer status frame", asyn
   const inspector = acquireThreadSubscription(client, activityRef);
   const pending = inspector.read({ includeTurns: true });
   await entered.promise;
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, askPending: false },
-  });
+  client.emitNotification(statusFrame({ type: "awaiting" }, { askPending: false }));
   expect(transcript.metadata?.()?.askPending).toBe(false);
 
   late.resolve(question);
@@ -168,58 +173,10 @@ test("a delayed read cannot revert askPending set by a newer status frame", asyn
   transcript.release();
 });
 
-test("a status frame before the initial read applies its askPending once the read lands", async () => {
-  const client = activityClient(),
-    late = deferred<ThreadReadResponse>(),
-    entered = deferred<void>();
-  const read: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      evener: { ...threadFixture().thread.evener, askPending: false },
-    },
-  };
-  client.on("thread/read", () => {
-    entered.resolve();
-    return late.promise;
-  });
-  const lease = acquireThreadSubscription(client, activityRef);
-  const ensuring = lease.ensure();
-  await entered.promise;
-  expect(lease.metadata?.()).toBeNull();
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, askPending: true },
-  });
-  expect(lease.metadata?.()).toBeNull();
-  late.resolve(read);
-  await ensuring;
-  expect(lease.metadata?.()?.askPending).toBe(true);
-  lease.release();
-});
-
 test("escalation frames keep shared approval metadata current across multiple approvals", async () => {
   const client = activityClient();
-  const escalation = (escalationId: string) => ({
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId,
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  });
   const response: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      evener: {
-        ...threadFixture().thread.evener,
-        pendingEscalations: [escalation("esc_1"), escalation("esc_2")],
-      },
-    },
+    thread: rootThread({}, { pendingEscalations: [escalation("esc_1"), escalation("esc_2")] }),
   };
   client.on("thread/read", () => response);
   const lease = acquireThreadSubscription(client, activityRef);
@@ -260,25 +217,8 @@ test("a resolved frame before the initial response keeps the other pending appro
   const client = activityClient(),
     late = deferred<ThreadReadResponse>(),
     entered = deferred<void>();
-  const escalation = (escalationId: string) => ({
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId,
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  });
   const read: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      evener: {
-        ...threadFixture().thread.evener,
-        pendingEscalations: [escalation("esc_1"), escalation("esc_2")],
-      },
-    },
+    thread: rootThread({}, { pendingEscalations: [escalation("esc_1"), escalation("esc_2")] }),
   };
   client.on("thread/read", () => {
     entered.resolve();
@@ -300,53 +240,12 @@ test("a resolved frame before the initial response keeps the other pending appro
   lease.release();
 });
 
-test("a read started after an askPending=false frame cannot restore the older question snapshot", async () => {
-  const client = activityClient();
-  const question = {
-    ...threadFixture().thread,
-    id: "wire-root",
-    sessionId: "root-session",
-    status: { type: "awaiting" as const },
-    evener: { ...threadFixture().thread.evener, askPending: true },
-  };
-  client.on("thread/read", () => {
-    return { thread: question };
-  });
-  const lease = acquireThreadSubscription(client, activityRef);
-  await lease.ensure();
-  expect(lease.metadata?.()?.askPending).toBe(true);
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "idle" }, askPending: false },
-  });
-  expect(lease.metadata?.()?.askPending).toBe(false);
-  await lease.read({ includeTurns: true });
-  expect(lease.metadata?.()?.askPending).toBe(false);
-  lease.release();
-});
-
 test("a resync clears requested approvals that the recovery snapshot resolves", async () => {
   const client = activityClient();
-  const escalation = (escalationId: string) => ({
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId,
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  });
   const pending: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      evener: { ...threadFixture().thread.evener, pendingEscalations: [escalation("esc_1")] },
-    },
+    thread: rootThread({}, { pendingEscalations: [escalation("esc_1")] }),
   };
-  const recovered: ThreadReadResponse = {
-    thread: { ...pending.thread, evener: { ...threadFixture().thread.evener } },
-  };
+  const recovered: ThreadReadResponse = { thread: rootThread() };
   let reads = 0;
   client.on("thread/read", () => {
     reads += 1;
@@ -355,10 +254,7 @@ test("a resync clears requested approvals that the recovery snapshot resolves", 
   const lease = acquireThreadSubscription(client, activityRef);
   await lease.ensure();
   expect(lease.metadata?.()?.pendingEscalationIds).toEqual(["esc_1"]);
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-root" },
-  });
+  client.emitNotification(resync());
   await lease.read({ includeTurns: true });
   expect(lease.metadata?.()?.approvalPending).toBe(false);
   expect(lease.metadata?.()?.pendingEscalationIds).toEqual([]);
@@ -379,19 +275,10 @@ test("a resync clears requested approvals that the recovery snapshot resolves", 
 test("a resync lets the recovery snapshot restore an ask hidden by the cached answer", async () => {
   const client = activityClient();
   const idle: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      evener: { ...threadFixture().thread.evener, askPending: false },
-    },
+    thread: rootThread({}, { askPending: false }),
   };
   const question: ThreadReadResponse = {
-    thread: {
-      ...idle.thread,
-      status: { type: "awaiting" },
-      evener: { ...idle.thread.evener, askPending: true },
-    },
+    thread: rootThread({ status: { type: "awaiting" } }, { askPending: true }),
   };
   let reads = 0;
   client.on("thread/read", () => {
@@ -401,10 +288,7 @@ test("a resync lets the recovery snapshot restore an ask hidden by the cached an
   const lease = acquireThreadSubscription(client, activityRef);
   await lease.ensure();
   expect(lease.metadata?.()?.askPending).toBe(false);
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-root" },
-  });
+  client.emitNotification(resync());
   await lease.read({ includeTurns: true });
   expect(lease.metadata?.()?.askPending).toBe(true);
   lease.release();
@@ -415,13 +299,7 @@ test("successive snapshots can change askPending until a status frame makes it a
   let askPending = true;
   let awaiting = true;
   client.on("thread/read", () => ({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      status: awaiting ? { type: "awaiting" } : { type: "idle" },
-      evener: { ...threadFixture().thread.evener, askPending },
-    },
+    thread: rootThread({ status: awaiting ? { type: "awaiting" } : { type: "idle" } }, { askPending }),
   }));
   const lease = acquireThreadSubscription(client, activityRef);
   await lease.ensure();
@@ -434,10 +312,8 @@ test("successive snapshots can change askPending until a status frame makes it a
   awaiting = true;
   await lease.read({ includeTurns: true });
   expect(lease.metadata?.()?.askPending).toBe(true);
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, askPending: false },
-  });
+  client.emitNotification(statusFrame({ type: "awaiting" }, { askPending: false }));
+  expect(lease.metadata?.()?.askPending).toBe(false);
   await lease.read({ includeTurns: true });
   expect(lease.metadata?.()?.askPending).toBe(false);
   lease.release();
@@ -448,13 +324,7 @@ test("a status frame's status survives the initial snapshot", async () => {
   const initial = deferred<ThreadReadResponse>(),
     entered = deferred<void>();
   const idle: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      status: { type: "idle" },
-      evener: { ...threadFixture().thread.evener, askPending: false },
-    },
+    thread: rootThread({}, { askPending: false }),
   };
   client.on("thread/read", () => {
     entered.resolve();
@@ -463,10 +333,9 @@ test("a status frame's status survives the initial snapshot", async () => {
   const lease = acquireThreadSubscription(client, activityRef);
   const ensuring = lease.ensure();
   await entered.promise;
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, askPending: true },
-  });
+  expect(lease.metadata?.()).toBeNull();
+  client.emitNotification(statusFrame({ type: "awaiting" }, { askPending: true }));
+  expect(lease.metadata?.()).toBeNull();
   initial.resolve(idle);
   await ensuring;
   expect(lease.metadata?.()?.status.type).toBe("awaiting");
@@ -477,26 +346,12 @@ test("a status frame's status survives the initial snapshot", async () => {
 test("escalation frames update every membership for the thread", async () => {
   const client = activityClient();
   client.on("thread/read", () => ({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      evener: { ...threadFixture().thread.evener, askPending: false },
-    },
+    thread: rootThread({}, { askPending: false }),
   }));
   const first = acquireThreadSubscription(client, activityRef),
     second = acquireThreadSubscription(client, "remote:canonical-root");
   await Promise.all([first.ensure(), second.ensure()]);
-  const escalation = {
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId: "esc_1",
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  };
-  client.emitNotification({ method: "evener/sandbox/escalation/requested", params: escalation });
+  client.emitNotification({ method: "evener/sandbox/escalation/requested", params: escalation("esc_1") });
   for (const lease of [first, second]) {
     expect(lease.metadata?.()?.approvalPending).toBe(true);
     expect(lease.metadata?.()?.pendingEscalationIds).toEqual(["esc_1"]);
@@ -517,29 +372,17 @@ test("a resync clears ask authority on every membership for the thread", async (
   const client = activityClient();
   let askPending = true;
   client.on("thread/read", () => ({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      status: { type: "awaiting" },
-      evener: { ...threadFixture().thread.evener, askPending },
-    },
+    thread: rootThread({ status: { type: "awaiting" } }, { askPending }),
   }));
   const first = acquireThreadSubscription(client, activityRef),
     second = acquireThreadSubscription(client, "remote:canonical-root");
   await Promise.all([first.ensure(), second.ensure()]);
   expect(first.metadata?.()?.askPending).toBe(true);
   expect(second.metadata?.()?.askPending).toBe(true);
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, askPending: false },
-  });
+  client.emitNotification(statusFrame({ type: "awaiting" }, { askPending: false }));
   expect(first.metadata?.()?.askPending).toBe(false);
   expect(second.metadata?.()?.askPending).toBe(false);
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-root" },
-  });
+  client.emitNotification(resync());
   askPending = true;
   await Promise.all([first.read({ includeTurns: true }), second.read({ includeTurns: true })]);
   expect(first.metadata?.()?.askPending).toBe(true);
@@ -553,13 +396,7 @@ test("a resync discards an askPending frame received before the recovery snapsho
   const initial = deferred<ThreadReadResponse>(),
     entered = deferred<void>();
   const idle: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      status: { type: "idle" },
-      evener: { ...threadFixture().thread.evener, askPending: false },
-    },
+    thread: rootThread({}, { askPending: false }),
   };
   let reads = 0;
   client.on("thread/read", () => {
@@ -573,14 +410,8 @@ test("a resync discards an askPending frame received before the recovery snapsho
   const lease = acquireThreadSubscription(client, activityRef);
   const ensuring = lease.ensure();
   await entered.promise;
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, askPending: true },
-  });
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-root" },
-  });
+  client.emitNotification(statusFrame({ type: "awaiting" }, { askPending: true }));
+  client.emitNotification(resync());
   initial.resolve(idle);
   await ensuring;
   await lease.read({ includeTurns: true });
@@ -593,22 +424,10 @@ test("a live ask frame survives the replacement thread's delayed snapshot", asyn
   const replacement = deferred<ThreadReadResponse>(),
     entered = deferred<void>();
   const old: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-old",
-      sessionId: "root-session",
-      status: { type: "idle" },
-      evener: { ...threadFixture().thread.evener, askPending: false },
-    },
+    thread: rootThread({ id: "wire-old" }, { askPending: false }),
   };
   const fresh: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-new",
-      sessionId: "root-session",
-      status: { type: "idle" },
-      evener: { ...threadFixture().thread.evener, askPending: false },
-    },
+    thread: rootThread({ id: "wire-new" }, { askPending: false }),
   };
   let reads = 0;
   client.on("thread/read", () => {
@@ -619,16 +438,10 @@ test("a live ask frame survives the replacement thread's delayed snapshot", asyn
   });
   const lease = acquireThreadSubscription(client, activityRef);
   await lease.ensure();
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-new" },
-  });
+  client.emitNotification(resync("wire-new"));
   const reading = lease.read({ includeTurns: true });
   await entered.promise;
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-new", status: { type: "awaiting" }, askPending: true },
-  });
+  client.emitNotification(statusFrame({ type: "awaiting" }, { threadId: "wire-new", askPending: true }));
   replacement.resolve(fresh);
   await reading;
   expect(lease.metadata?.()?.askPending).toBe(true);
@@ -640,19 +453,10 @@ test("a read in flight across a resync cannot reseed stale ask metadata", async 
     old = deferred<ThreadReadResponse>(),
     entered = deferred<void>();
   const idle: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      evener: { ...threadFixture().thread.evener, askPending: false },
-    },
+    thread: rootThread({}, { askPending: false }),
   };
   const question: ThreadReadResponse = {
-    thread: {
-      ...idle.thread,
-      status: { type: "awaiting" },
-      evener: { ...idle.thread.evener, askPending: true },
-    },
+    thread: rootThread({ status: { type: "awaiting" } }, { askPending: true }),
   };
   let reads = 0;
   client.on("thread/read", () => {
@@ -668,10 +472,7 @@ test("a read in flight across a resync cannot reseed stale ask metadata", async 
   await lease.ensure();
   const beforeResync = lease.read({ includeTurns: true });
   await entered.promise;
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-root" },
-  });
+  client.emitNotification(resync());
   old.resolve(idle);
   await beforeResync;
   await lease.read({ includeTurns: true });
@@ -682,20 +483,10 @@ test("a read in flight across a resync cannot reseed stale ask metadata", async 
 test("awaitingAnswer hydrates from thread snapshots, tracks live status frames, and resets on resync", async () => {
   const client = activityClient();
   const awaitingSnap: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      status: { type: "awaiting" },
-      evener: { ...threadFixture().thread.evener, awaitingAnswer: true },
-    },
+    thread: rootThread({ status: { type: "awaiting" } }, { awaitingAnswer: true }),
   };
   const idleSnap: ThreadReadResponse = {
-    thread: {
-      ...awaitingSnap.thread,
-      status: { type: "idle" },
-      evener: { ...threadFixture().thread.evener, awaitingAnswer: false },
-    },
+    thread: rootThread({}, { awaitingAnswer: false }),
   };
   let response = awaitingSnap;
   client.on("thread/read", () => response);
@@ -704,29 +495,20 @@ test("awaitingAnswer hydrates from thread snapshots, tracks live status frames, 
   expect(lease.metadata?.()?.awaitingAnswer).toBe(true);
 
   // Explicit false clear on a live status frame sticks across a stale snapshot.
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "idle" }, awaitingAnswer: false },
-  });
+  client.emitNotification(statusFrame({ type: "idle" }, { awaitingAnswer: false }));
   expect(lease.metadata?.()?.awaitingAnswer).toBe(false);
   await lease.read({ includeTurns: true });
   expect(lease.metadata?.()?.awaitingAnswer).toBe(false);
 
   // Live true sticks across a stale false snapshot.
   response = idleSnap;
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, awaitingAnswer: true },
-  });
+  client.emitNotification(statusFrame({ type: "awaiting" }, { awaitingAnswer: true }));
   expect(lease.metadata?.()?.awaitingAnswer).toBe(true);
   await lease.read({ includeTurns: true });
   expect(lease.metadata?.()?.awaitingAnswer).toBe(true);
 
   // Resync retires the live flag so the recovery read seeds fresh state.
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-root" },
-  });
+  client.emitNotification(resync());
   await lease.read({ includeTurns: true });
   expect(lease.metadata?.()?.awaitingAnswer).toBe(false);
   lease.release();
@@ -736,13 +518,10 @@ test("shared leases expose only admitted runtime metadata, including after a ric
   const client = activityClient(),
     removed = deferred<void>();
   const response: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: rootThread({
       status: { type: "active", activeFlags: ["waitingOnTool"] },
       turns: [{ id: "rich-turn", status: "completed", items: [], itemsView: "full" }],
-    },
+    }),
   };
   client.on("thread/read", () => response);
   client.on("thread/unsubscribe", () => {
@@ -788,7 +567,7 @@ test("shared leases expose only admitted runtime metadata, including after a ric
 
 test("metadata uses the thread identity when the resolved session id is absent", async () => {
   const client = activityClient();
-  const response = { thread: { ...threadFixture().thread, id: "wire-only" } };
+  const response = { thread: rootThread({ id: "wire-only", sessionId: "session" }) };
   Reflect.deleteProperty(response.thread, "sessionId");
   client.on("thread/read", () => response);
   const lease = acquireThreadSubscription(client, activityRef);
@@ -815,7 +594,7 @@ test("disconnect clears metadata and fences a late rich read from the former gen
       entered.resolve();
       return late.promise;
     }
-    return { thread: { ...threadFixture().thread, id: "wire-new", sessionId: "replacement-session" } };
+    return { thread: rootThread({ id: "wire-new", sessionId: "replacement-session" }) };
   });
   const prior = lease.read({ includeTurns: true });
   await entered.promise;
@@ -846,7 +625,7 @@ test("a late old subscribe cannot publish metadata after reconnect", async () =>
       entered.resolve();
       return late.promise;
     }
-    return { thread: { ...threadFixture().thread, id: "wire-new", sessionId: "replacement-session" } };
+    return { thread: rootThread({ id: "wire-new", sessionId: "replacement-session" }) };
   });
   const lease = acquireThreadSubscription(client, activityRef),
     prior = lease.ensure();
@@ -857,6 +636,7 @@ test("a late old subscribe cannot publish metadata after reconnect", async () =>
   await lease.ensure();
   late.resolve(threadFixture());
   await prior;
+  await lease.ensure();
   expect(lease.metadata?.()?.sessionId).toBe("replacement-session");
   expect(callsTo(client, "thread/read")).toBe(2);
   lease.release();
@@ -929,7 +709,7 @@ test("a reopened lease's read does not queue behind a departed holder's pending 
   // The fresh lease's read must answer from its OWN subscribe request,
   // while the departed one is still unresolved on the wire.
   const fresh = acquireThreadSubscription(client, activityRef);
-  client.on("thread/read", () => ({ thread: { ...threadFixture().thread, id: "wire-fresh" } }));
+  client.on("thread/read", () => ({ thread: rootThread({ id: "wire-fresh", sessionId: "session" }) }));
   const response = await fresh.read({ includeTurns: false });
   expect(response.thread.id).toBe("wire-fresh");
 
@@ -961,7 +741,7 @@ test("a retired pending acquisition is superseded while another holder remains",
   departed.retirePendingAcquisition();
   departed.release();
 
-  client.on("thread/read", () => ({ thread: { ...threadFixture().thread, id: "wire-fresh" } }));
+  client.on("thread/read", () => ({ thread: rootThread({ id: "wire-fresh", sessionId: "session" }) }));
   const fresh = acquireThreadSubscription(client, activityRef);
   const response = await fresh.read({ includeTurns: false });
   expect(response.thread.id).toBe("wire-fresh");
@@ -974,9 +754,9 @@ test("a retired pending acquisition is superseded while another holder remains",
 });
 
 // Reacquiring after the last holder departed while a subscribe is pending
-// supersedes the dead acquisition (round-21 medium 1): the fresh lease's
-// ensure issues its own request instead of joining — and inheriting the
-// failure of — a request whose owner is gone.
+// supersedes the dead acquisition: the fresh lease's ensure issues its own
+// request instead of joining — and inheriting the failure of — a request
+// whose owner is gone.
 test("reacquiring after a departed holder's pending subscribe supersedes it", async () => {
   const client = activityClient(),
     old = deferred<ThreadReadResponse>(),
@@ -990,7 +770,7 @@ test("reacquiring after a departed holder's pending subscribe supersedes it", as
       return old.promise;
     }
     freshEntered.resolve();
-    return { thread: { ...threadFixture().thread, id: "wire-fresh" } };
+    return { thread: rootThread({ id: "wire-fresh", sessionId: "session" }) };
   });
   const first = acquireThreadSubscription(client, activityRef),
     one = first.ensure().then(
@@ -1039,7 +819,7 @@ test("last release cleans a subscription that completes late", async () => {
 // fails and that holder departs, the membership must survive the original
 // request's outstanding flight — its late success is then the only thing
 // holding the wire subscription, and the settle must unsubscribe it
-// (round-20 medium 2's superseded sibling of the test above).
+// (the superseded sibling of the test above).
 test("a superseded acquisition's late success tears down the subscription nobody owns", async () => {
   const client = activityClient(),
     original = deferred<ThreadReadResponse>(),
@@ -1098,7 +878,7 @@ test("a late superseded success does not tear down a reopened membership's subsc
     if (reads === 2) {
       return Promise.reject(new Error("the replacement acquisition failed"));
     }
-    return { thread: { ...threadFixture().thread, id: "wire-third" } };
+    return { thread: rootThread({ id: "wire-third", sessionId: "session" }) };
   });
   client.on("thread/unsubscribe", () => {
     removed.resolve();
@@ -1174,26 +954,56 @@ test("failed subscribe retries on the owner's attempt and rich reads are indepen
   await read;
   lease.release();
 });
-test("reconnect fences an old subscribe result", async () => {
-  const client = activityClient(),
-    old = deferred<ThreadReadResponse>(),
-    entered = deferred<void>();
-  client.on("thread/read", () => {
-    if (callsTo(client, "thread/read") === 1) {
+const invalidParams = -32602;
+for (const { evenerErrorInfo, asked } of [
+  { evenerErrorInfo: "outlineUnsupported", asked: { includeTurns: true, itemsView: "outline" } },
+  {
+    evenerErrorInfo: "transcriptItemCursorStale",
+    asked: { includeTurns: true, heldSnapshot: { incarnation: "held", length: 1 } },
+  },
+]) {
+  test(`${evenerErrorInfo} refuses only the read that asked for that transcript`, async () => {
+    const client = activityClient(),
+      refusal = deferred<ThreadReadResponse>(),
+      entered = deferred<void>();
+    client.on("thread/read", ({ itemsView, heldSnapshot }) => {
+      if (!itemsView && !heldSnapshot) return threadFixture();
       entered.resolve();
-      return old.promise;
-    }
-    return threadFixture();
+      return refusal.promise;
+    });
+    const transcript = acquireThreadSubscription(client, activityRef),
+      activity = acquireThreadSubscription(client, activityRef);
+    const refused = expect(transcript.read(asked)).rejects.toMatchObject({ evenerErrorInfo });
+    await entered.promise;
+    const joined = Promise.all([activity.ensure(), activity.refreshMetadata()]);
+    refusal.reject(new WireError("refused", invalidParams, { evenerErrorInfo }));
+    await refused;
+    await joined;
+    expect(activity.metadata()).not.toBeNull();
+    const subscribing = client.calls.filter(
+      ({ method, params }) => method === "thread/read" && (params as { subscribe?: boolean }).subscribe,
+    );
+    expect(subscribing).toHaveLength(2);
+    activity.release();
+    transcript.release();
   });
-  const lease = acquireThreadSubscription(client, activityRef),
-    prior = lease.ensure();
-  await entered.promise;
-  client.emitStateChange("reconnecting");
-  client.emitReady();
-  await lease.ensure();
-  old.resolve(threadFixture());
-  await prior;
-  await lease.ensure();
-  expect(callsTo(client, "thread/read")).toBe(2);
-  lease.release();
-});
+}
+for (const evenerErrorInfo of ["outlineUnsupported", undefined]) {
+  test(`a membership read refused as ${evenerErrorInfo ?? "invalid"} is final`, async () => {
+    const client = activityClient();
+    client.on("thread/read", () => {
+      throw new WireError("refused", invalidParams, { evenerErrorInfo });
+    });
+    const transcript = acquireThreadSubscription(client, activityRef),
+      activity = acquireThreadSubscription(client, activityRef);
+    const refused = expect(transcript.read({ includeTurns: true, itemsView: "outline" })).rejects.toBeInstanceOf(
+      WireError,
+    );
+    await expect(activity.ensure()).rejects.toBeInstanceOf(WireError);
+    await refused;
+    // A refusal that names no transcript view answers the joined reader too.
+    expect(callsTo(client, "thread/read")).toBe(evenerErrorInfo ? 2 : 1);
+    activity.release();
+    transcript.release();
+  });
+}

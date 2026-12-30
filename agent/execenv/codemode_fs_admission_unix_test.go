@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // confinedWriteEnv builds an environment whose file-tool reads are confined
@@ -188,13 +188,8 @@ func TestSandboxAppendFileIsRealOAppend(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- env.AppendNodeFile("pipe", []byte("x"), 0o644, false, false) }()
-	select {
-	case err := <-done:
-		if !errors.Is(err, syscall.EINVAL) {
-			t.Fatalf("AppendNodeFile(fifo) err = %v, want EINVAL", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("AppendNodeFile(fifo) blocked on readerless FIFO")
+	if err := testwait.Receive(t, "AppendNodeFile(fifo) to return", done); !errors.Is(err, syscall.EINVAL) {
+		t.Fatalf("AppendNodeFile(fifo) err = %v, want EINVAL", err)
 	}
 
 	if err := env.AppendNodeFile("../escape.txt", []byte("x"), 0o644, false, false); err == nil {
@@ -371,13 +366,8 @@ func TestPlainArmExclusiveWriteAndAppend(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- env.AppendNodeFile("plain-pipe", []byte("x"), 0o644, false, false) }()
-	select {
-	case err := <-done:
-		if !errors.Is(err, syscall.EINVAL) {
-			t.Fatalf("plain AppendNodeFile(fifo) err = %v, want EINVAL", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("plain AppendNodeFile(fifo) blocked on readerless FIFO")
+	if err := testwait.Receive(t, "plain AppendNodeFile(fifo) to return", done); !errors.Is(err, syscall.EINVAL) {
+		t.Fatalf("plain AppendNodeFile(fifo) err = %v, want EINVAL", err)
 	}
 
 	if err := env.MkdirNode("a/b", 0o755, false, false); !errors.Is(err, os.ErrNotExist) {

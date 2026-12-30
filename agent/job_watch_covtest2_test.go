@@ -9,7 +9,10 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+
 	clockpkg "primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -72,33 +75,21 @@ func TestCovRememberUnpersistedTerminalPendingWatchSend(t *testing.T) {
 	}
 }
 
-// TestCovFinishStableWatchSettlementRetry covers
-// finishStableWatchSettlementRetry.
-func TestCovFinishStableWatchSettlementRetry(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	jm.stableWatchSettlementRetrying = true
-	jm.finishStableWatchSettlementRetry()
-	if jm.stableWatchSettlementRetrying {
-		t.Fatal("stableWatchSettlementRetrying should be false after finish")
-	}
-}
-
 // TestCovRecordWatchSendPending covers recordWatchSendPending: the retained runtime-state transition.
 func TestCovRecordWatchSendPending(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 
 	// Install a live watch so we can record a pending send against it.
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
 	key := watchKey{
 		VisibleSessionID: jm.sessionID,
-		Target:           runtimeMessageAliasCaller,
-		SendTo:           runtimeMessageAliasCaller,
+		Target:           watch.Caller,
+		SendTo:           watch.Caller,
 	}
 	cfg := jm.watches[key]
 	if cfg == nil {
@@ -108,9 +99,9 @@ func TestCovRecordWatchSendPending(t *testing.T) {
 	// Build a delivery and record the pending state.
 	wsKey := jobstore.WatchSendKey{
 		VisibleSessionID:        jm.sessionID,
-		WatchTarget:             runtimeMessageAliasCaller,
-		ResolvedWatchedIdentity: runtimeMessageAliasCaller,
-		ResolvedSendTo:          runtimeMessageAliasCaller,
+		WatchTarget:             watch.Caller,
+		ResolvedWatchedIdentity: watch.Caller,
+		ResolvedSendTo:          watch.Caller,
 		WatchGeneration:         cfg.generation,
 	}
 	state := jobstore.WatchSendState{
@@ -144,16 +135,16 @@ func TestCovRemoveRuntimePendingWatchSend(t *testing.T) {
 	jm.removeRuntimePendingWatchSend(jobstore.WatchSendState{Key: jobstore.WatchSendKey{}})
 
 	// Install a watch with pending, then remove.
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
 	onSessionEventKD(jm, events.EventCommunicate, nil)
 	key := watchKey{
 		VisibleSessionID: jm.sessionID,
-		Target:           runtimeMessageAliasCaller,
-		SendTo:           runtimeMessageAliasCaller,
+		Target:           watch.Caller,
+		SendTo:           watch.Caller,
 	}
 	cfg := jm.watches[key]
 	if cfg == nil || len(cfg.pendingOrder) == 0 {
@@ -194,46 +185,6 @@ func TestCovChildResumable(t *testing.T) {
 	}
 }
 
-// TestCovWatchKeyForConfigLocked covers watchKeyForConfigLocked.
-func TestCovWatchKeyForConfigLocked(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	// Empty watches — not found.
-	_, ok := watchKeyForConfigLocked(jm, &watchConfig{})
-	if ok {
-		t.Fatal("empty watches should not find config")
-	}
-
-	// Install a watch and find it.
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
-		Events: []string{"communicate"},
-	})
-	wk := watchKey{
-		VisibleSessionID: jm.sessionID,
-		Target:           runtimeMessageAliasCaller,
-	}
-	cfg := jm.watches[wk]
-	if cfg == nil {
-		t.Fatal("watch not installed")
-	}
-	foundKey, found := watchKeyForConfigLocked(jm, cfg)
-	if !found {
-		t.Fatal("should find installed config")
-	}
-	if foundKey != wk {
-		t.Fatalf("found key = %+v, want %+v", foundKey, wk)
-	}
-
-	// A config not in watches — not found.
-	other := &watchConfig{}
-	_, found = watchKeyForConfigLocked(jm, other)
-	if found {
-		t.Fatal("unrelated config should not be found")
-	}
-}
-
 // TestCovPruneWatchedTargetWatchesLocked covers pruneWatchedTargetWatchesLocked.
 func TestCovPruneWatchedTargetWatchesLocked(t *testing.T) {
 	t.Parallel()
@@ -247,12 +198,12 @@ func TestCovPruneWatchedTargetWatchesLocked(t *testing.T) {
 	}
 
 	// Install a watch targeting a concrete job.
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Target: "job_target1",
 		Events: []string{"communicate"},
 	})
 	// Install a different watch on a different target.
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Target: "job_target2",
 		Events: []string{"communicate"},
 	})
@@ -294,7 +245,7 @@ func TestCovInspectWatchByID(t *testing.T) {
 	}
 
 	// Install a watch.
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Target: "job_inspect",
 		Events: []string{"communicate"},
 	})
@@ -345,11 +296,11 @@ func TestCovLiveWatchSummaries(t *testing.T) {
 	jm.mu.Lock()
 	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_b"}] = &watchConfig{
 		watchID: "watch_b", target: "job_b", sourcePublic: "job_b", progressIntervalMS: 5000,
-		deliveries: 2, createdAt: createdB,
+		accounting: watchAccounting(2), createdAt: createdB,
 	}
 	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_a"}] = &watchConfig{
 		watchID: "watch_a", target: "job_a", sourcePublic: "job_a", outputMatch: "READY",
-		deliveries: 1, createdAt: createdA,
+		accounting: watchAccounting(1), createdAt: createdA,
 	}
 	jm.mu.Unlock()
 	entries = jm.liveWatchSummaries()
@@ -449,19 +400,19 @@ func TestCovResolveWatchSendTarget(t *testing.T) {
 	}
 
 	// Watched alias with concrete job — resolves to watched job.
-	got, err = resolveWatchSendTarget(runtimeMessageAliasWatched, "job_42")
+	got, err = resolveWatchSendTarget(watch.Watched, "job_42")
 	if err != nil || got != "job_42" {
 		t.Fatalf("resolveWatchSendTarget(watched, job_42) = (%q, %v), want (job_42, nil)", got, err)
 	}
 
 	// Watched alias with empty jobID — error.
-	got, err = resolveWatchSendTarget(runtimeMessageAliasWatched, "")
+	got, err = resolveWatchSendTarget(watch.Watched, "")
 	if err == nil || !strings.Contains(err.Error(), "watched_unresolved") {
 		t.Fatalf("resolveWatchSendTarget(watched, empty) = (%q, %v), want error", got, err)
 	}
 
 	// Watched alias with session target (caller) — error.
-	got, err = resolveWatchSendTarget(runtimeMessageAliasWatched, runtimeMessageAliasCaller)
+	got, err = resolveWatchSendTarget(watch.Watched, watch.Caller)
 	if err == nil || !strings.Contains(err.Error(), "watched_unresolved") {
 		t.Fatalf("resolveWatchSendTarget(watched, caller) = (%q, %v), want error", got, err)
 	}
@@ -478,10 +429,10 @@ func TestCovHasPendingWatchSends(t *testing.T) {
 	}
 
 	// Install a watch with no pending — still false.
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
 	if jm.hasPendingWatchSends() {
 		t.Fatal("watch with no pending should return false")
@@ -494,7 +445,7 @@ func TestCovHasPendingWatchSends(t *testing.T) {
 	}
 }
 
-// TestCovWatchSendTokenNotification covers watchSendTokenNotification.
+// TestCovWatchSendTokenNotification covers delivery.WatchSendTokenNotification.
 func TestCovWatchSendTokenNotification(t *testing.T) {
 	t.Parallel()
 	state := jobstore.WatchSendState{
@@ -506,15 +457,15 @@ func TestCovWatchSendTokenNotification(t *testing.T) {
 		TriggerReason: "output_match: ready",
 		Provenance:    &provenance.Causal{ChainTruncated: true},
 	}
-	notif := watchSendTokenNotification("child_session_1", state)
-	if notif.Kind != jobNotificationKindWatch {
+	notif := delivery.WatchSendTokenNotification("child_session_1", state)
+	if notif.Kind != delivery.JobNotificationKindWatch {
 		t.Fatalf("kind = %v, want watch", notif.Kind)
 	}
 	if notif.JobID != "job_watched" {
 		t.Fatalf("jobID = %q, want job_watched", notif.JobID)
 	}
-	if notif.Status != jobNotificationEventWatch {
-		t.Fatalf("status = %q, want %q", notif.Status, jobNotificationEventWatch)
+	if notif.Status != delivery.JobNotificationEventWatch {
+		t.Fatalf("status = %q, want %q", notif.Status, delivery.JobNotificationEventWatch)
 	}
 	if notif.Reason != "output_match: ready" {
 		t.Fatalf("reason = %q", notif.Reason)
@@ -545,7 +496,7 @@ func TestCovJobManagerForToken(t *testing.T) {
 	}
 
 	// Token with empty ChildSessionID — returns the session's own jm.
-	tok := &watchSendToken{ChildSessionID: ""}
+	tok := &delivery.WatchSendToken{ChildSessionID: ""}
 	if s.jobManagerForToken(tok) != jm {
 		t.Fatal("empty child session should return session's own jm")
 	}
@@ -558,7 +509,7 @@ func TestCovJobManagerForToken(t *testing.T) {
 
 	// nil subagents — returns nil.
 	s2 := &Session{}
-	tok2 := &watchSendToken{ChildSessionID: "child_1"}
+	tok2 := &delivery.WatchSendToken{ChildSessionID: "child_1"}
 	if s2.jobManagerForToken(tok2) != nil {
 		t.Fatal("nil subagents should return nil")
 	}
@@ -577,7 +528,7 @@ func TestCovResolveWatchSendToken(t *testing.T) {
 	}
 
 	// Token for non-existent config — returns ok=false.
-	tok := &watchSendToken{
+	tok := &delivery.WatchSendToken{
 		ChildSessionID: "",
 		Key:            jobstore.WatchSendKey{WatchTarget: "job_none"},
 		UpdateSeq:      1,
@@ -596,34 +547,6 @@ func TestCovWithSelfInfluence(t *testing.T) {
 	d = d.withSelfInfluence(c)
 	if !d.selfInfluence || d.gradientDepth != 3 || d.fuseDepth != 5 || !d.truncated {
 		t.Fatalf("withSelfInfluence did not stamp correctly: %+v", d)
-	}
-}
-
-// TestCovAppendWatchFrameJobRead covers appendWatchFrameJobRead.
-func TestCovAppendWatchFrameJobRead(t *testing.T) {
-	t.Parallel()
-	// Empty frame — returned as-is.
-	if got := appendWatchFrameJobRead("", "job_1"); got != "" {
-		t.Fatalf("empty frame should return empty, got %q", got)
-	}
-	// Empty jobID — returned as-is.
-	if got := appendWatchFrameJobRead("frame", ""); got != "frame" {
-		t.Fatalf("empty jobID should return frame as-is, got %q", got)
-	}
-	// Normal case — appends read instruction.
-	got := appendWatchFrameJobRead("some frame", "job_42")
-	if !strings.Contains(got, "read_transcript") || !strings.Contains(got, "job:job_42") {
-		t.Fatalf("frame should contain read instruction, got %q", got)
-	}
-	// Frame without trailing newline gets one appended.
-	got = appendWatchFrameJobRead("line", "job_1")
-	if !strings.HasSuffix(got, "\n") {
-		t.Fatalf("frame should end with newline, got %q", got)
-	}
-	// Frame with trailing newline does not get an extra one.
-	got = appendWatchFrameJobRead("line\n", "job_1")
-	if strings.HasSuffix(got, "\n\n") {
-		t.Fatalf("frame should not end with double newline, got %q", got)
 	}
 }
 

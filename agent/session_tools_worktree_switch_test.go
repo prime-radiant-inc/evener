@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -14,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/llm"
 )
 
 // These are integration tests for the manage_worktree switch and exit arms
@@ -46,7 +49,7 @@ import (
 //     failure writing its "locked" marker file
 
 // managedPath returns the path a managed worktree named name would live at
-// for canonicalMain, matching worktreeRootFor's derivation (stateDir set).
+// for canonicalMain, matching worktreeRecordsRootForProject's derivation (stateDir set).
 func (r *wtRepo) managedPath(t *testing.T, canonicalMain, name string) string {
 	return filepath.Join(r.stateDir, "worktrees", resolvedProjectID(t, r.s.currentEnv(), canonicalMain), name)
 }
@@ -353,35 +356,59 @@ func TestWorktreeSwitch_ToCurrentOutOfBandForeignMarkerRefuses(t *testing.T) {
 
 func TestWorktreeSwitch_ForeignLockedTargetRefusesNamingReason(t *testing.T) {
 	t.Parallel()
-	sr := newScriptedLaneRepo(t)
-	r := sr.wt()
-	res, err := r.create(t, map[string]any{"name": "A"})
-	if err != nil {
-		t.Fatalf("create A: %v", err)
-	}
-	pathA := res["path"].(string)
+	for _, tc := range []struct {
+		name       string
+		lane       string
+		lockReason string
+	}{
+		{
+			name:       "session marker on a lane",
+			lane:       "A",
+			lockReason: "evener:01FOREIGNSESSIONID0000000",
+		},
+		{
+			name:       "session marker on lane",
+			lane:       "lane",
+			lockReason: "evener:01FOREIGNSESSIONID0000009",
+		},
+		{
+			name:       "delegate marker on lane",
+			lane:       "lane",
+			lockReason: "evener:dlg:dlg_01FOREIGNDELEGATE0001:01FOREIGNPARENTSESSION02",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sr := newScriptedLaneRepo(t)
+			r := sr.wt()
+			res, err := r.create(t, map[string]any{"name": tc.lane})
+			if err != nil {
+				t.Fatalf("create %s: %v", tc.lane, err)
+			}
+			path := res["path"].(string)
 
-	// Leave A (unlocks it), then simulate another session claiming it.
-	if _, err := r.exitOp(t); err != nil {
-		t.Fatalf("exit: %v", err)
-	}
-	foreignReason := worktree.FormatSessionMarker("01FOREIGNSESSIONID0000000")
-	sr.setLaneLock(t, pathA, foreignReason)
+			// Leave the lane (unlocks it), then simulate another owner claiming it.
+			if _, err := r.exitOp(t); err != nil {
+				t.Fatalf("exit: %v", err)
+			}
+			sr.setLaneLock(t, path, tc.lockReason)
 
-	_, err = r.switchOp(t, map[string]any{"name": "A"})
-	if err == nil {
-		t.Fatal("expected switch to a foreign-locked target to be refused")
-	}
-	if !strings.Contains(err.Error(), foreignReason) {
-		t.Errorf("error must name the foreign lock reason %q, got: %v", foreignReason, err)
-	}
-	// Refusal must not have entered the worktree.
-	if got := r.s.currentEnv().WorkingDirectory(); got != r.mainRoot {
-		t.Errorf("currentEnv WorkingDirectory = %q after refused switch, want unchanged %q", got, r.mainRoot)
-	}
-	// The foreign lock must survive untouched.
-	if got := sr.laneLockReason(t, pathA); got != foreignReason {
-		t.Errorf("foreign lock mutated: got %q, want unchanged %q", got, foreignReason)
+			_, err = r.switchOp(t, map[string]any{"name": tc.lane})
+			if err == nil {
+				t.Fatal("expected switch to a foreign-locked target to be refused")
+			}
+			if !strings.Contains(err.Error(), tc.lockReason) {
+				t.Errorf("error must name the foreign lock reason %q, got: %v", tc.lockReason, err)
+			}
+			// Refusal must not have entered the worktree.
+			if got := r.s.currentEnv().WorkingDirectory(); got != r.mainRoot {
+				t.Errorf("currentEnv WorkingDirectory = %q after refused switch, want unchanged %q", got, r.mainRoot)
+			}
+			// The foreign lock must survive untouched.
+			if got := sr.laneLockReason(t, path); got != tc.lockReason {
+				t.Errorf("foreign lock mutated: got %q, want unchanged %q", got, tc.lockReason)
+			}
+		})
 	}
 }
 
@@ -401,6 +428,9 @@ func TestWorktreeSwitch_NonexistentNameErrors(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected switch to a non-existent managed worktree to fail")
 	}
+	if !strings.Contains(err.Error(), "no worktree at") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "no worktree at")
+	}
 }
 
 func TestWorktreeSwitch_RequiresExactlyOneOfNameOrPath(t *testing.T) {
@@ -415,7 +445,7 @@ func TestWorktreeSwitch_RequiresExactlyOneOfNameOrPath(t *testing.T) {
 }
 
 // TestWorktreeSwitch_TargetLockInspectionErrorsWhenGitUnavailable covers
-// worktreeEnterManaged's own lockStateOf error branch (distinct from the
+// worktreeEnterManaged's own lock inspection error branch (distinct from the
 // same-target no-op path below): switching to a DIFFERENT managed worktree
 // needs to inspect the TARGET's lock via a real git subprocess, which fails
 // cleanly (not a panic, not a silent success) when git is hidden entirely.
@@ -443,7 +473,7 @@ func TestWorktreeSwitch_TargetLockInspectionErrorsWhenGitUnavailable(t *testing.
 }
 
 // TestWorktreeSwitch_CurrentLockInspectionErrorsWhenGitUnavailable covers
-// switchToCurrentNoOp's own lockStateOf error branch: switching to the
+// the lock inspection error branch: switching to the
 // worktree the session ALREADY occupies still needs to re-verify the lock
 // (spec §4 switch step 1), which fails the same clean way with git hidden.
 //
@@ -467,13 +497,13 @@ func TestWorktreeSwitch_CurrentLockInspectionErrorsWhenGitUnavailable(t *testing
 }
 
 // TestLeaveCurrentWorktree_LockStateErrorPropagates is a direct white-box
-// test of leaveCurrentWorktree's own lockStateOf error branch, reached
+// test of leaveCurrentWorktree's own lock inspection error branch, reached
 // (in the tool surface) only as a sub-step of create-away/switch-away/exit —
 // this exercises it in isolation with git hidden after a real occupied
 // worktree is already in place.
 //
 // REAL git: the missing binary IS the fixture, and the runner under test is the
-// production gitRunner rather than the session's injectable seam.
+// production worktree.NewGitRunner rather than the session's injectable seam.
 func TestLeaveCurrentWorktree_LockStateErrorPropagates(t *testing.T) {
 	r := newWorktreeRepo(t)
 	if _, err := r.create(t, map[string]any{"name": "A"}); err != nil {
@@ -481,7 +511,7 @@ func TestLeaveCurrentWorktree_LockStateErrorPropagates(t *testing.T) {
 	}
 	mainRoot := r.canonicalMain(t)
 	controlEnv := r.s.currentEnv().(*execenv.LocalExecutionEnvironment).WithWorkingDirectory(mainRoot)
-	run := gitRunner(context.Background(), controlEnv)
+	run := worktree.NewGitRunner(context.Background(), controlEnv)
 
 	t.Setenv("PATH", t.TempDir())
 	if _, lookErr := exec.LookPath("git"); lookErr == nil {
@@ -505,9 +535,47 @@ func TestWorktreeControlRun_NonLocalEnvErrors(t *testing.T) {
 	r.s.env = &timeoutEnv{wd: r.mainRoot}
 	r.s.mu.Unlock()
 
-	_, _, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
+	_, _, _, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
 	if err == nil || !strings.Contains(err.Error(), "local execution environment") {
 		t.Fatalf("worktreeControlRun with a non-local env: err = %v, want the local-execution-environment error", err)
+	}
+}
+
+// TestWorktreeOps_NonLocalEnvRefused asserts that create, switch by name and
+// path, remove, list, and sweep each refuse a non-local session environment
+// with the shared local-execution-environment error value and text. Exit is
+// excluded because its own "not in a worktree" check fires first regardless of
+// the current environment type: the saved restore environment it inspects is
+// independent of the current env's type.
+func TestWorktreeOps_NonLocalEnvRefused(t *testing.T) {
+	t.Parallel()
+	r := newScriptedLaneRepo(t).wt()
+	r.s.mu.Lock()
+	r.s.env = &timeoutEnv{wd: r.mainRoot}
+	r.s.mu.Unlock()
+
+	const wantElem = "local execution environment"
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{"create x", func() error { _, err := r.s.worktreeCreate(ctx, "x", ""); return err }},
+		{"switch by name x", func() error { _, err := r.s.worktreeSwitchByName(ctx, "x"); return err }},
+		{"switch by path /tmp/x", func() error { _, err := r.s.worktreeSwitchByPath(ctx, "/tmp/x"); return err }},
+		{"remove x", func() error { _, err := r.s.worktreeRemove(ctx, "x", false, false, false); return err }},
+		{"list", func() error { _, err := r.s.worktreeList(ctx); return err }},
+		{"sweep", func() error { _, err := r.s.worktreeSweep(ctx, 0); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.run()
+			if err == nil || !strings.Contains(err.Error(), wantElem) {
+				t.Errorf("%s: err = %v, want it to contain %q", tc.name, err, wantElem)
+			}
+			if !errors.Is(err, errWorktreeLocalEnvRequired) {
+				t.Errorf("%s: err = %v, want errWorktreeLocalEnvRequired", tc.name, err)
+			}
+		})
 	}
 }
 
@@ -693,6 +761,9 @@ func TestWorktreeSwitch_UnregisteredPathRejected(t *testing.T) {
 	_, err := r.switchOp(t, map[string]any{"path": stray})
 	if err == nil {
 		t.Fatal("expected switch to an unregistered path to be rejected")
+	}
+	if !strings.Contains(err.Error(), "is not a worktree registered to this repository") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "is not a worktree registered to this repository")
 	}
 	if got := r.s.currentEnv().WorkingDirectory(); got != r.mainRoot {
 		t.Errorf("currentEnv WorkingDirectory = %q after rejected switch, want unchanged %q", got, r.mainRoot)
@@ -918,6 +989,11 @@ func TestWorktreeExit_RestoringIntoManagedLaunchRootIdempotentRelockForeignWarns
 	if got := s2.currentEnv().WorkingDirectory(); got != launchPath {
 		t.Errorf("currentEnv WorkingDirectory = %q, want %q", got, launchPath)
 	}
+	// The session records the lane it landed in, so leaving or closing later
+	// treats that lane as its own.
+	if got := s2.Meta().WorktreePath; got != launchPath {
+		t.Errorf("Meta().WorktreePath = %q, want %q", got, launchPath)
+	}
 	// The foreign lock on the launch worktree is left untouched (co-occupy, not
 	// a forced takeover).
 	if got := sr.laneLockReason(t, launchPath); got != foreignReason {
@@ -937,13 +1013,7 @@ func TestWorktreeExit_RestoringIntoManagedLaunchRootIdempotentRelockForeignWarns
 // foreign-warn test.
 func wtLaunchSession(t *testing.T, r *wtRepo) (s2 *Session, r2 *wtRepo, launchPath, workPath string) {
 	t.Helper()
-	canonicalMain := r.canonicalMain(t)
-	launchPath = r.managedPath(t, canonicalMain, "launch")
-
-	if err := os.MkdirAll(filepath.Dir(launchPath), 0o755); err != nil {
-		t.Fatalf("mkdir launch parent: %v", err)
-	}
-	wtGit(t, r.mainRoot, "worktree", "add", "-b", "launch", launchPath, r.head)
+	launchPath = r.addManagedWorktreeFixture(t, "launch")
 
 	s2 = newSession(t, withDir(launchPath), withConfig(worktreeTestSessionConfig()))
 	s2.stateDir = r.stateDir
@@ -1113,5 +1183,92 @@ func TestWorktreeCreateExitSwitch_RoundTripRelocks(t *testing.T) {
 	}
 	if got := r.s.currentEnv().WorkingDirectory(); got != pathA {
 		t.Errorf("currentEnv WorkingDirectory = %q, want %q", got, pathA)
+	}
+}
+
+// mkToolCall builds an llm.ToolCallData with args JSON-encoded, matching the
+// shape execToolBatch/execTool consume (see session_tools_dispatch_fuzz_test.go).
+func mkToolCall(id, name string, args map[string]any) llm.ToolCallData {
+	b, _ := json.Marshal(args)
+	return llm.ToolCallData{ID: id, Name: name, Arguments: json.RawMessage(b), Type: "function"}
+}
+
+func TestWorktreeOrdering_ReadBeforeSwitchSeesOldEnvReadAfterSeesNewEnv(t *testing.T) {
+	t.Parallel()
+	r := newScriptedLaneRepo(t).wt()
+
+	// Pre-create "lane" with distinguishing content, then exit back to
+	// mainRoot so this test's batch starts from a known env.
+	res, err := r.create(t, map[string]any{"name": "lane"})
+	if err != nil {
+		t.Fatalf("create lane: %v", err)
+	}
+	lanePath := res["path"].(string)
+	if err := os.WriteFile(filepath.Join(lanePath, "marker.txt"), []byte("lane-content\n"), 0o644); err != nil {
+		t.Fatalf("write lane marker: %v", err)
+	}
+	if _, err := r.exitOp(t); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(r.mainRoot, "marker.txt"), []byte("main-content\n"), 0o644); err != nil {
+		t.Fatalf("write main marker: %v", err)
+	}
+
+	// Two read_file calls before the switch, two after -- large enough
+	// groups to exercise execToolBatch's genuine parallel read-batch
+	// dispatch (session_tool_round.go's flushReadBatch "default" branch) on
+	// both sides of the serializing manage_worktree call, per spec §2:
+	// "Because the tool is non-read-only, execToolBatch serializes it
+	// between any read-only batches."
+	calls := []llm.ToolCallData{
+		mkToolCall("before-1", "read_file", map[string]any{"file_path": "marker.txt"}),
+		mkToolCall("before-2", "read_file", map[string]any{"file_path": "marker.txt"}),
+		mkToolCall("switch", "manage_worktree", map[string]any{"operation": "switch", "name": "lane"}),
+		mkToolCall("after-1", "read_file", map[string]any{"file_path": "marker.txt"}),
+		mkToolCall("after-2", "read_file", map[string]any{"file_path": "marker.txt"}),
+	}
+
+	profile := r.s.currentProfile()
+
+	results, err := r.s.execToolBatch(t.Context(), calls, profile, "")
+	if err != nil {
+		t.Fatalf("execToolBatch: %v", err)
+	}
+	if len(results) != len(calls) {
+		t.Fatalf("execToolBatch returned %d results for %d calls", len(results), len(calls))
+	}
+
+	for _, idx := range []int{0, 1} {
+		res := results[idx]
+		if res.IsError {
+			t.Fatalf("before-call %d errored: %s", idx, res.FullOutput)
+		}
+		if !strings.Contains(res.FullOutput, "main-content") {
+			t.Errorf("before-call %d output = %q, want it to contain %q (old env, pre-swap)", idx, res.FullOutput, "main-content")
+		}
+		if strings.Contains(res.FullOutput, "lane-content") {
+			t.Errorf("before-call %d output = %q, must NOT contain %q (that would mean it saw the post-swap env)", idx, res.FullOutput, "lane-content")
+		}
+	}
+
+	if results[2].IsError {
+		t.Fatalf("manage_worktree switch errored: %s", results[2].FullOutput)
+	}
+
+	for _, idx := range []int{3, 4} {
+		res := results[idx]
+		if res.IsError {
+			t.Fatalf("after-call %d errored: %s", idx, res.FullOutput)
+		}
+		if !strings.Contains(res.FullOutput, "lane-content") {
+			t.Errorf("after-call %d output = %q, want it to contain %q (new env, post-swap)", idx, res.FullOutput, "lane-content")
+		}
+		if strings.Contains(res.FullOutput, "main-content") {
+			t.Errorf("after-call %d output = %q, must NOT contain %q (that would mean it still saw the pre-swap env)", idx, res.FullOutput, "main-content")
+		}
+	}
+
+	if got := r.s.currentEnv().WorkingDirectory(); got != lanePath {
+		t.Errorf("after the batch, currentEnv WorkingDirectory = %q, want %q (the switch must have actually landed)", got, lanePath)
 	}
 }

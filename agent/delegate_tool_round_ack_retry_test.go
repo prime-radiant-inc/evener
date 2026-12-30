@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -77,8 +78,6 @@ func TestDelegateToolRoundAckAppendFailureLeavesReceiptRetryable(t *testing.T) {
 			releaseOnce.Do(func() { close(releaseChild) })
 			select {
 			case <-deferred:
-			// TRIPWIRE: the released child answers in process; only a hang
-			// reaches it.
 			case <-time.After(ackRetryDeferredWait):
 				t.Error("the delegate's first result was never deferred behind the root's turn")
 			}
@@ -113,7 +112,7 @@ func TestDelegateToolRoundAckAppendFailureLeavesReceiptRetryable(t *testing.T) {
 			// reportable. This snapshot is taken when the acknowledgment is
 			// attempted, so it proves the tool-result turn carrying both delivery
 			// commits was already durable at that moment.
-			fold, foldErr := readDelegateAttentionFold(transcriptPath(root.stateDir, root.ID()), root.ID())
+			fold, foldErr := attentionfold.Read(transcriptPath(root.stateDir, root.ID()), root.ID())
 			if foldErr != nil {
 				t.Errorf("read the root's attention fold at the acknowledgment: %v", foldErr)
 			}
@@ -123,7 +122,7 @@ func TestDelegateToolRoundAckAppendFailureLeavesReceiptRetryable(t *testing.T) {
 				// Keep the first attempt's snapshot: a later retry must not
 				// overwrite it and mask an early acknowledgment.
 				ackSnapshotTaken = true
-				ackCommitSnapshot = fold.deliveryCommits
+				ackCommitSnapshot = fold.DeliveryCommits
 			}
 			faultMu.Unlock()
 			return ackFailure
@@ -195,7 +194,7 @@ func TestDelegateToolRoundAckAppendFailureLeavesReceiptRetryable(t *testing.T) {
 			t.Errorf("delivery %q is not retryable after its acknowledgment append failed; "+
 				"the append-failure transition did not leave it for a retry", receipt.deliveryID)
 		}
-		if callID := fold.deliveryCommits[receipt.deliveryID]; callID != "send" {
+		if callID := fold.DeliveryCommits[receipt.deliveryID]; callID != "send" {
 			t.Errorf("delivery %q has no durable delivery commit in the root transcript: "+
 				"the turn was not durable before the acknowledgment failed (commit %q)", receipt.deliveryID, callID)
 		}

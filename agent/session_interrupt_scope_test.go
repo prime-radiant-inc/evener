@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -21,6 +22,13 @@ func runningStartTurn(t *testing.T, sess *Session, clientMutationID, text string
 	if err != nil {
 		t.Fatalf("AcceptClientMutationStart(%q): %v", clientMutationID, err)
 	}
+	openAcceptedStart(t, sess)
+	return started.Turn.ID
+}
+
+// openAcceptedStart claims the next accepted start and records its message.
+func openAcceptedStart(t *testing.T, sess *Session) {
+	t.Helper()
 	claimed, ok, err := sess.claimClientMutationStart()
 	if err != nil || !ok {
 		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
@@ -32,9 +40,8 @@ func runningStartTurn(t *testing.T, sess *Session, clientMutationID, text string
 		nil,
 		false,
 	); err != nil {
-		t.Fatalf("incorporate start %q: %v", clientMutationID, err)
+		t.Fatalf("incorporate start %q: %v", claimed.ClientMutationID, err)
 	}
-	return started.Turn.ID
 }
 
 // TestInterruptStopsATurnItCannotName is Task 1's between-turn gap: the drain
@@ -57,7 +64,7 @@ func TestInterruptStopsATurnItCannotName(t *testing.T) {
 		t.Fatalf("completeClientMutationTurn: %v", err)
 	}
 
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("durable ActiveTurnID after the first turn settled = %q, want empty", got)
 	}
 	if got := sess.WireState(); got != string(SessionProcessing) {
@@ -77,19 +84,19 @@ func TestInterruptStopsATurnItCannotName(t *testing.T) {
 	if response.Receipt.Disposition != appwire.MutationDispositionApplied {
 		t.Fatalf("interrupt disposition = %q, want applied", response.Receipt.Disposition)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if snapshot.InterruptFence != nil {
 		t.Fatalf("interrupt left a fence: %#v", snapshot.InterruptFence)
 	}
 	record := snapshot.Journal["interrupt-gap-session-scoped"]
-	if record.OperationState != clientMutationOperationTerminal ||
+	if record.OperationState != mutationstore.OperationTerminal ||
 		record.ExecutionState != "interrupted" {
 		t.Fatalf("interrupt record = %#v", record)
 	}
 }
 
 // TestInterruptFenceRecordsTheTurnItCancelled pins the half of the
-// design that keeps finalizeClientMutationInterrupt unchanged: the client does
+// design that keeps admission.FinalizeInterrupt unchanged: the client does
 // not supply a target, so the fence takes the id the durable store is holding
 // and terminalizes exactly that turn's pending execution.
 func TestInterruptFenceRecordsTheTurnItCancelled(t *testing.T) {
@@ -112,12 +119,12 @@ func TestInterruptFenceRecordsTheTurnItCancelled(t *testing.T) {
 	if response.Receipt.TurnID != turnID {
 		t.Fatalf("interrupt receipt turn = %q, want %q", response.Receipt.TurnID, turnID)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if snapshot.ActiveTurnID != "" || snapshot.InterruptFence != nil {
 		t.Fatalf("post-interrupt state: active=%q fence=%#v", snapshot.ActiveTurnID, snapshot.InterruptFence)
 	}
 	target := snapshot.Journal["start-named-turn"]
-	if target.OperationState != clientMutationOperationTerminal || target.ExecutionState != "interrupted" {
+	if target.OperationState != mutationstore.OperationTerminal || target.ExecutionState != "interrupted" {
 		t.Fatalf("interrupted target record = %#v", target)
 	}
 	if _, pending := snapshot.PendingExecutions["start-named-turn"]; pending {
@@ -167,7 +174,7 @@ func TestInterruptStopsAClaimedTurnBeforeTheSessionIsProcessing(t *testing.T) {
 	if got := sess.WireState(); got == string(SessionProcessing) {
 		t.Fatalf("session WireState = %q: pre-turn work is over, so this test is no longer in the window it names", got)
 	}
-	claimedTurn := sess.clientMutations.snapshot().ActiveTurnID
+	claimedTurn := sess.clientMutations.Snapshot().ActiveTurnID
 	if claimedTurn == "" {
 		t.Fatal("no durable turn was claimed, so the daemon would not be publishing an active status here and there is nothing for Stop to cancel")
 	}
@@ -209,7 +216,7 @@ func TestInterruptIsRefusedOnASettledSession(t *testing.T) {
 	if cancels != 0 {
 		t.Fatalf("refused interrupt cancelled %d times, want 0", cancels)
 	}
-	if fence := sess.clientMutations.snapshot().InterruptFence; fence != nil {
+	if fence := sess.clientMutations.Snapshot().InterruptFence; fence != nil {
 		t.Fatalf("refused interrupt left a fence: %#v", fence)
 	}
 }
@@ -251,7 +258,7 @@ func TestInterruptRetryStopsNothingTwice(t *testing.T) {
 	if retry.Receipt.TurnID != firstTurn {
 		t.Fatalf("retry receipt turn = %q, want the interrupted turn %q", retry.Receipt.TurnID, firstTurn)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if snapshot.ActiveTurnID != secondTurn {
 		t.Fatalf("ActiveTurnID after the retry = %q, want the untouched second turn %q", snapshot.ActiveTurnID, secondTurn)
 	}
@@ -259,7 +266,7 @@ func TestInterruptRetryStopsNothingTwice(t *testing.T) {
 		t.Fatalf("retry re-armed an interrupt fence: %#v", snapshot.InterruptFence)
 	}
 	survivor := snapshot.Journal["start-idempotence-two"]
-	if survivor.OperationState == clientMutationOperationTerminal {
+	if survivor.OperationState == mutationstore.OperationTerminal {
 		t.Fatalf("retry terminalized the second turn: %#v", survivor)
 	}
 }

@@ -10,9 +10,9 @@ import (
 	"runtime"
 	"strconv"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestLocalExecutionEnvironmentImplementsDetachedExecutor(t *testing.T) {
@@ -149,11 +149,7 @@ func TestDetachCommandConfiguresDisownedProcess(t *testing.T) {
 	if _, tracked := env.runningPIDs.Load(got.PID); tracked {
 		t.Fatalf("detached PID %d was enrolled in cleanup tracking", got.PID)
 	}
-	select {
-	case <-waitCalled:
-	case <-time.After(time.Second):
-		t.Fatal("detached command was not asynchronously reaped")
-	}
+	testwait.Receive(t, "the detached command to be reaped asynchronously", waitCalled)
 }
 
 func TestDetachCommandStartFailureReturnsZeroAndClosesStreams(t *testing.T) {
@@ -195,24 +191,24 @@ func TestDetachCommandTmpDirFallback(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("detached execution is unsupported on this platform")
 	}
-	requireContainerPlatform(t)
+	requireSessionTmpPlatform(t)
 	for _, tc := range []struct {
 		name      string
-		container bool
+		temp      bool
 		confined  bool
 		inherited bool
 		callerTmp bool
 	}{
-		{name: "container", container: true, inherited: true},
-		{name: "container_replaces_scratch", container: true, confined: true, inherited: true},
+		{name: "temp", temp: true, inherited: true},
+		{name: "temp_when_confined", temp: true, confined: true, inherited: true},
 		{name: "inherited", inherited: true},
-		{name: "scratch", confined: true, inherited: true},
+		{name: "confined_inherited", confined: true, inherited: true},
 		{name: "absent"},
 		{name: "caller_tmpdir", inherited: true, callerTmp: true},
-		{name: "scratch_shape_caller_tmpdir", confined: true, inherited: true, callerTmp: true},
+		{name: "confined_caller_tmpdir", confined: true, inherited: true, callerTmp: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.container {
+			if tc.temp {
 				worldTempForTest(t)
 			} else {
 				t.Cleanup(sandbox.SetWorldTempBasesForTesting(nil))
@@ -244,30 +240,25 @@ func TestDetachCommandTmpDirFallback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case <-receipt.Done:
-			case <-time.After(time.Second): // Tripwire only; Done owns completion.
-				t.Fatal("detached command was not reaped")
-			}
+			// A tripwire only; Done owns completion.
+			testwait.Receive(t, "the detached command to be reaped", receipt.Done)
 			if receipt.PID != 4242 || command.startCalls != 1 {
 				t.Fatalf("receipt = %+v, starts = %d", receipt, command.startCalls)
 			}
 			want := map[string]string{"PATH": venvBin + string(os.PathListSeparator) + "/caller/bin", "KEEP": "unchanged", "OVERRIDE": "caller"}
-			if tc.container {
-				if len(env.unsandboxedTmps) == 0 {
-					t.Fatal("temp container was not provisioned")
+			if tc.temp {
+				if len(env.tmps) == 0 {
+					t.Fatal("temp directory was not provisioned")
 				}
-				want["TMPDIR"] = env.unsandboxedTmps[0].Dir
+				want["TMPDIR"] = env.tmps[0].Dir
 			} else {
-				if !env.unsandboxedTmpFailed || len(env.unsandboxedTmps) != 0 {
+				if !env.tmpFailed || len(env.tmps) != 0 {
 					t.Fatal("fixture did not force actual temp provisioning failure")
 				}
-				if !tc.confined {
-					if tc.callerTmp {
-						want["TMPDIR"] = extra["TMPDIR"]
-					} else if tc.inherited {
-						want["TMPDIR"] = inheritedTmp
-					}
+				if tc.callerTmp {
+					want["TMPDIR"] = extra["TMPDIR"]
+				} else if tc.inherited {
+					want["TMPDIR"] = inheritedTmp
 				}
 			}
 			if env.SessionScratchDir() == "" {
@@ -310,10 +301,7 @@ func TestDetachCommandSurvivesCleanup(t *testing.T) {
 		}
 	})
 
-	pidData, ok := waitForTestFile(pidPath, 5*time.Second)
-	if !ok {
-		t.Fatalf("detached command did not write PID file for returned PID %d", got.PID)
-	}
+	pidData := awaitFileContent(t, pidPath)
 	launchedPID, err := strconv.Atoi(string(pidData))
 	if err != nil {
 		t.Fatalf("parse launched PID %q: %v", pidData, err)
@@ -333,36 +321,79 @@ func TestDetachCommandSurvivesCleanup(t *testing.T) {
 		t.Fatalf("release detached command: %v", err)
 	}
 	released = true
-	doneData, ok := waitForTestFile(donePath, 5*time.Second)
-	if !ok {
-		t.Fatalf("detached command PID %d did not survive environment cleanup", got.PID)
-	}
+	doneData := awaitFileContent(t, donePath)
 	if string(doneData) != "done" {
 		t.Fatalf("completion file = %q, want done", doneData)
 	}
 }
 
-// waitForTestFile polls until path holds a non-empty value, or timeout.
-//
-// Non-empty is the condition, not mere existence: every caller waits on a file
-// a shell writes with a truncate-then-write redirect (`printf ... > path`), so
-// the file is observable as zero bytes before the content lands. Returning on
-// existence alone hands that window back as a successful read.
-func waitForTestFile(path string, timeout time.Duration) ([]byte, bool) {
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
-			return data, true
-		}
-		select {
-		case <-deadline.C:
-			return nil, false
-		case <-ticker.C:
-		}
+// A detached command keeps its temp directory after its session ends, and the
+// resumed session takes one of its own, so ending that one leaves the first.
+func TestResumeKeepsDetachedTemp(t *testing.T) {
+	requireSessionTmpPlatform(t)
+	world := worldTempForTest(t)
+	base, root := t.TempDir(), t.TempDir()
+	session := func() *LocalExecutionEnvironment {
+		env := NewLocalExecutionEnvironment(root)
+		env.sandboxTmpBase = base
+		env.SetScratchIdentity("ROOT", "ROOT")
+		return env
 	}
+	first := session()
+	if !first.DetachSupported() {
+		t.Skip("detach unsupported here")
+	}
+	// The command writes into its temp directory, then waits to be released.
+	out, release := filepath.Join(t.TempDir(), "tmpdir"), filepath.Join(t.TempDir(), "release")
+	started, err := first.DetachCommand(context.Background(), fmt.Sprintf(
+		`: > "$TMPDIR/kept" && printf %%s "$TMPDIR" > %[1]s.part && mv %[1]s.part %[1]s; n=0; while test ! -e %[2]s && test $n -lt 3000; do sleep 0.01; n=$((n+1)); done`,
+		strconv.Quote(out), strconv.Quote(release)), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0o600)
+		testwait.Receive(t, "the detached command to exit", started.Done)
+	})
+	detached := string(awaitFileContent(t, out))
+	if err := first.EndSessionScratch(); err != nil {
+		t.Fatalf("EndSessionScratch: %v", err)
+	}
+
+	resumed := session()
+	t.Cleanup(func() { _ = resumed.DisposeSessionScratch() })
+	if _, err := resumed.ExecCommand(context.Background(), `: > "$TMPDIR/own"`, 10000, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(world)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(sandbox.UserTempDir(resolved), "tmp", "ROOT-2")
+	if _, err := os.Stat(filepath.Join(own, "own")); err != nil {
+		t.Errorf("the resumed session did not get a temp directory of its own: %v", err)
+	}
+	if err := resumed.EndSessionScratch(); err != nil {
+		t.Fatalf("EndSessionScratch: %v", err)
+	}
+	if _, err := os.Lstat(own); !os.IsNotExist(err) {
+		t.Errorf("the resumed session's temp directory survived its end: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(detached, "kept")); err != nil {
+		t.Errorf("the detached command's temp directory is gone: %v", err)
+	}
+}
+
+// awaitFileContent waits until path holds a value and returns it. An empty file
+// is not one yet: the shells these tests start truncate before they write.
+func awaitFileContent(t *testing.T, path string) []byte {
+	t.Helper()
+	var data []byte
+	testwait.Until(t, "content in "+filepath.Base(path), func() bool {
+		data, _ = os.ReadFile(path)
+		return len(data) > 0
+	})
+	return data
 }
 
 type detachedRecordingCommandFactory struct {
@@ -374,6 +405,7 @@ func (f detachedRecordingCommandFactory) Shell(string) commandRuntime { return f
 func (f detachedRecordingCommandFactory) Argv(string, ...string) commandRuntime { return f.command }
 
 type detachedRecordingCommand struct {
+	inertCommandRuntime
 	args       []string
 	pid        int
 	startErr   error
@@ -402,38 +434,3 @@ func (c *detachedRecordingCommand) Wait() error {
 }
 
 func (c *detachedRecordingCommand) PID() int { return c.pid }
-
-func (c *detachedRecordingCommand) ExitCode(error) (int, bool) { return 0, false }
-
-func (c *detachedRecordingCommand) Terminate() {}
-
-func (c *detachedRecordingCommand) Kill() {}
-
-// TestWaitForTestFileWaitsForContent pins the helper's real contract. Both call
-// sites want a value (a PID, then "done"), and the shell writes each with a
-// truncate-then-write redirect, so the file exists for a moment while still
-// empty. A helper that returns on mere existence hands that empty window back as
-// success, which surfaced as two different spurious failures under load:
-//
-//	parse launched PID "": strconv.Atoi: parsing "": invalid syntax
-//	completion file = "", want done
-//
-// Returning early on a zero-byte read fails this test.
-func TestWaitForTestFileWaitsForContent(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "value")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatalf("seed empty file: %v", err)
-	}
-	go func() {
-		time.Sleep(80 * time.Millisecond)
-		_ = os.WriteFile(path, []byte("42"), 0o600)
-	}()
-	data, ok := waitForTestFile(path, 5*time.Second)
-	if !ok {
-		t.Fatalf("waitForTestFile timed out on a file that gained content")
-	}
-	if string(data) != "42" {
-		t.Fatalf("waitForTestFile returned %q, want %q — it returned before the write landed", data, "42")
-	}
-}

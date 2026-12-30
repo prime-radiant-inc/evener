@@ -16,7 +16,8 @@ public struct WorkingFile: Hashable, Sendable {
         guard let normalized = Self.normalize(path), !model.imageSessionId.isEmpty else { return nil }
         func root(_ value: String?) -> String? {
             guard let value, value.hasPrefix("/") else { return nil }
-            return value == "/" ? "/" : Self.normalize(value.replacing(/\/+$/, with: ""))
+            guard value != "/" else { return "/" }
+            return Self.normalize(FolderPaths.trimmingTrailingSlashes(value))
         }
         let cwd = root(model.cwd)
         let target: String
@@ -107,7 +108,7 @@ public struct WorkingFile: Hashable, Sendable {
         } else {
             guard pathname.firstMatch(of: /%(?:2[fF]|5[cC])/) == nil else { return nil }
             // Strip a source location before decoding. An escaped colon belongs to the filename.
-            pathname = pathname.replacing(/:\d+(?::\d+)?$/, with: "")
+            pathname = Self.withoutLocation(pathname)
         }
         guard let decoded = pathname.removingPercentEncoding else { return nil }
         self.init(path: decoded, model: model)
@@ -130,44 +131,86 @@ public struct WorkingFile: Hashable, Sendable {
         return String(path.dropFirst(directory.count + 1))
     }
 
+    /// Only inline code can name a file without a directory.
+    public static func mayContainPath(_ source: AttributedString) -> Bool {
+        guard source.utf8.contains(UInt8(ascii: ".")) else { return false }
+        if source.runs.contains(where: { $0.inlinePresentationIntent?.contains(.code) == true }) { return true }
+        guard let slash = source.utf8.firstIndex(of: UInt8(ascii: "/")) else { return false }
+        // A slash and an extension must occur in the same word. Leave exact
+        // token boundaries and path validation to the background scan.
+        var inPath = false
+        var afterDot = false
+        for byte in source.utf8[slash...] {
+            if byte <= 32 || byte == UInt8(ascii: "/") {
+                inPath = byte == UInt8(ascii: "/")
+                afterDot = false
+            } else if inPath && byte == UInt8(ascii: ".") {
+                afterDot = true
+            } else if afterDot {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func separatesPaths(_ character: Character) -> Bool {
+        character.isWhitespace || "\"'“”‘’".contains(character)
+    }
+
+    private static let location = try! NSRegularExpression(pattern: #":\d+(?::\d+)?$"#)
+    private static let remoteOrVersion = try! NSRegularExpression(
+        pattern: #"^[a-zA-Z][a-zA-Z0-9+.\-]*:|^(?:\./)?(?:(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}|[vV]?\d+(?:\.\d+)+)/"#)
+    private static let codeFile = try! NSRegularExpression(pattern: #"(?:^|/)[^/]+\.(?:[A-Za-z][A-Za-z0-9+]*|7z)$"#)
+    private static let proseFile = try! NSRegularExpression(pattern: #"/[^/]+\.[^./]+$"#)
+
+    private static func withoutLocation(_ text: String) -> String {
+        guard text.contains(":"), let suffix = location.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(suffix.range, in: text) else { return text }
+        return String(text[..<range.lowerBound])
+    }
+
     /// Inline code can name a bare filename, whose extension must start with a
     /// letter (or be `7z`), so a model name like `vendor/model-4.1-flash` or
     /// `z-ai/glm-4.6v` is not a file. Ordinary prose must name a
     /// directory and filename. Explicit Markdown links retain their own destination.
     public static func linkingPaths(in source: AttributedString, model: ThreadModel) -> AttributedString {
+        guard !model.cwd.isEmpty, !model.imageSessionId.isEmpty, mayContainPath(source) else { return source }
         let text = String(source.characters)
-        guard !model.cwd.isEmpty, text.contains("/") || text.contains(".") else { return source }
         var result = source
         // Stretches that differ only in how they are drawn, such as a Find
         // mark over part of a path, read as one.
-        let runs = source.runs[\.link, \.inlinePresentationIntent].map { (link: $0.0, intent: $0.1, range: $0.2) }
-        for token in text.matches(of: /[^\s"'“”‘’]+/) {
-            for candidate in proseCandidates(token.output) {
-                guard !candidate.isEmpty, let start = AttributedString.Index(candidate.startIndex, within: source),
-                      let run = runs.first(where: { $0.range.contains(start) }), run.link == nil else { continue }
-                let code = run.intent?.contains(.code) == true
+        var runs = source.runs[\.link, \.inlinePresentationIntent].makeIterator()
+        var run = runs.next()
+        for token in text.split(whereSeparator: separatesPaths) {
+            if Task.isCancelled { return source }
+            guard token.utf8.contains(UInt8(ascii: ".")) else { continue }
+            for candidate in proseCandidates(token) {
+                guard !candidate.isEmpty, let start = AttributedString.Index(candidate.startIndex, within: source) else { continue }
+                while let current = run, current.2.upperBound <= start { run = runs.next() }
+                guard let (link, intent, span) = run, link == nil else { continue }
+                let code = intent?.contains(.code) == true
                 let located: Substring
                 if code {
-                    guard let range = Range(run.range, in: text),
-                          token.range.lowerBound <= range.lowerBound, range.upperBound <= token.range.upperBound,
-                          text[token.range.lowerBound..<range.lowerBound].allSatisfy({ openings.contains($0) }),
-                          text[range.upperBound..<token.range.upperBound].allSatisfy({ closings.contains($0) || punctuation.contains($0) })
+                    guard let range = Range(span, in: text),
+                          token.startIndex <= range.lowerBound, range.upperBound <= token.endIndex,
+                          text[token.startIndex..<range.lowerBound].allSatisfy({ openings.contains($0) }),
+                          text[range.upperBound..<token.endIndex].allSatisfy({ closings.contains($0) || punctuation.contains($0) })
                     else { continue }
                     located = text[range]
                 } else {
+                    guard candidate.contains("/") else { continue }
                     located = candidate
                 }
-                let end = located.firstMatch(of: /:\d+(?::\d+)?$/)?.range.lowerBound ?? located.endIndex
-                let path = located[..<end]
-                let surface = code ? located : path
+                guard located.contains(".") else { continue }
+                let path = withoutLocation(String(located))
+                let bounds = NSRange(path.startIndex..., in: path)
                 guard !path.contains("@"), !path.contains(where: { openings.contains($0) || closings.contains($0) }),
-                      path.firstMatch(of: /^[a-zA-Z][a-zA-Z0-9+.\-]*:/) == nil,
-                      path.firstMatch(of: /^(?:\.\/)?(?:(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}|[vV]?\d+(?:\.\d+)+)\//) == nil,
-                      code ? path.firstMatch(of: /[^\/]+\.(?:[A-Za-z][A-Za-z0-9+]*|7z)$/) != nil
-                           : path.contains("/") && path.firstMatch(of: /[^\/]+\.[^.\/]+$/) != nil,
-                      let file = WorkingFile(path: String(path), model: model),
-                      let range = Range(surface.startIndex..<surface.endIndex, in: source),
-                      run.range.upperBound >= range.upperBound else { continue }
+                      remoteOrVersion.firstMatch(in: path, range: bounds) == nil,
+                      (code ? codeFile : proseFile).firstMatch(in: path, range: bounds) != nil,
+                      let file = WorkingFile(path: path, model: model) else { continue }
+                let surface = code ? located : located.prefix(path.count)
+                guard let range = Range(surface.startIndex..<surface.endIndex, in: source),
+                      span.upperBound >= range.upperBound else { continue }
                 result[range].link = URL(filePath: file.path)
             }
         }

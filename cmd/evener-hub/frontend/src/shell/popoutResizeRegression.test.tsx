@@ -2,7 +2,6 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { lazy } from "react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { StubResizeObserver } from "../resizeObserverTestUtils";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
 import { resetNavigationStoreForTests } from "../stores/navigation/store";
 import { resetThreadsStoreForTests } from "../stores/threads";
 import { appendPopout } from "../widgets/internal/popoutTestUtils";
@@ -103,7 +102,6 @@ async function restorePopoutLayout(): Promise<{ paneId: string; popout: FakePopo
 
 beforeAll(() => {
   globalThis.ResizeObserver = StubResizeObserver;
-  installLocalStorage(new MemoryStorage());
   registerPaneForTests({
     id: "doc",
     title: (params: { ref?: string }) => `Doc ${params.ref ?? "unknown"}`,

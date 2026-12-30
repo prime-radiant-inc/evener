@@ -17,6 +17,8 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -196,7 +198,7 @@ func (s *Session) inlineToolPreflight(cellCtx, outerTurnCtx context.Context, too
 }
 
 func (s *Session) dispatchInlineToolCall(dispatchCtx context.Context, call llm.ToolCallData) (res tool.ExecResult, hookStopped bool, hookStopReason string, err error) {
-	prep := prepareResult{Call: call}
+	prep := toolexec.PrepareResult{Call: call}
 	if early, _ := s.runPreToolHooks(dispatchCtx, &call, prep); early != nil {
 		if early.Err != nil {
 			return tool.ExecResult{}, false, "", early.Err
@@ -814,7 +816,10 @@ func (h *sessionCodeAgentHost) Stop(ctx context.Context, id string) (any, error)
 	}
 	worktreeInfo := ""
 	if outcome == inlineStopCompleted && handle.Isolation == "worktree" {
-		worktreeInfo = h.session.disposeAbortedInlineWorktree(teardownCtx, handle.DelegateID, handle.WorktreePath)
+		// The lane's disposal takes the cleanup budget, not the stop's deadline.
+		disposeCtx, cancelDispose := ensureCloseBudget(context.WithoutCancel(ctx))
+		worktreeInfo = h.session.disposeAbortedInlineWorktree(disposeCtx, handle.DelegateID, handle.WorktreePath)
+		cancelDispose()
 	}
 	out := map[string]any{
 		"delegate_id": handle.DelegateID,
@@ -911,12 +916,16 @@ func (h *sessionCodeAgentHost) TeardownCell(ctx context.Context, cellID string) 
 
 	// Phase 3: safe mid-session worktree disposal for aborted non-stale
 	// worktree children (unhook & close resident *Session first, then safely
-	// remove unchanged lanes while preserving dirty/ahead edits).
+	// remove unchanged lanes while preserving dirty/ahead edits). The lanes
+	// share one cleanup budget. The teardown deadline bounds the stops, not
+	// these disposals.
+	disposeCtx, cancelDispose := ensureCloseBudget(baseCtx)
+	defer cancelDispose()
 	for _, handle := range aborted {
 		if skipDispose[handle.DelegateID] || handle.Isolation != "worktree" {
 			continue
 		}
-		_ = h.session.disposeAbortedInlineWorktree(teardownCtx, handle.DelegateID, handle.WorktreePath)
+		_ = h.session.disposeAbortedInlineWorktree(disposeCtx, handle.DelegateID, handle.WorktreePath)
 	}
 	slices.Sort(unawaitedID)
 	return unawaitedID
@@ -951,16 +960,23 @@ func (h *sessionCodeAgentHost) withdrawAndAbortHandle(handle *InlineDelegateHand
 			// Resolve the withdrawn waiter through the fallback path without
 			// draining it so any concurrent waitForDelegateInline unblocks
 			// instead of hanging forever on <-waiter.resolution.
-			select {
-			case waiter.resolution <- delegateInlineResolution{fallback: true}:
-			default:
-			}
+			resolveDelegateInlineClaim(waiter, delegateInlineResolution{fallback: true})
 		} else if !waiting {
 			// Delivery already claimed the waiter and no concurrent Wait is
-			// draining it; abort any buffered delivery receipt before stop runs.
+			// draining it. Seal the single resolution slot with a fallback
+			// before draining it: a publication already in flight completes
+			// and is aborted here, while a later publication loses the
+			// resolveOnce and aborts its own receipt.
+			fallback := delegateInlineResolution{fallback: true}
+			resolveDelegateInlineClaim(waiter, fallback)
 			select {
 			case res := <-waiter.resolution:
 				abortResolutionCommits(res)
+				// An agents.send wait does not register on the handle, so
+				// leave the fallback signal for one that starts after teardown.
+				// The drain freed the single slot and resolveOnce is spent, so
+				// no other producer can refill it before this send.
+				waiter.resolution <- fallback
 			default:
 			}
 		}
@@ -1002,6 +1018,8 @@ func (h *sessionCodeAgentHost) stopHandleGeneration(ctx context.Context, handle 
 	}
 	h.session.delegateController.emitDelegateUpdates(plans)
 	executeDelegateCancelPlan(cancelPlan)
+	h.session.stopSubtreeDrives(handle.DelegateID)
+	h.session.endSubtreeOwnTimers(handle.DelegateID)
 	if res.done != nil {
 		select {
 		case <-res.done:
@@ -1164,7 +1182,7 @@ func (s *Session) inspectDelegateWorktree(delegateID string) *delegateWorktreeRe
 	if err != nil {
 		return nil
 	}
-	return s.descriptorWorktreeReport(snap.descriptor)
+	return s.descriptorWorktreeReport(snap.descriptor, false)
 }
 
 // disposeAbortedInlineWorktree retires an aborted/stopped InlineOnly child's
@@ -1175,15 +1193,15 @@ func (s *Session) disposeAbortedInlineWorktree(ctx context.Context, delegateID, 
 	if s == nil || delegateID == "" {
 		return ""
 	}
-	res, err := s.worktreeDispose(ctx, delegateID, false, false)
-	if err == nil && !laneWorktreePresent(res.LanePath) {
+	res, err := s.worktreeDispose(ctx, delegateID, worktree.DisposeOptions{})
+	if err == nil && !worktree.CheckoutPresent(res.LanePath) {
 		return ""
 	}
 	path := res.LanePath
 	if path == "" {
 		path = fallbackPath
 	}
-	if path != "" && laneWorktreePresent(path) {
+	if path != "" && worktree.CheckoutPresent(path) {
 		return path
 	}
 	return ""

@@ -36,9 +36,10 @@ func TestDelegateAdvertisesAgentTypeEnum(t *testing.T) {
 	sess.rebuildToolDefsCache()
 
 	var delegate *llm.ToolDefinition
-	for i := range sess.cachedToolDefs {
-		if sess.cachedToolDefs[i].Name == "delegate" {
-			delegate = &sess.cachedToolDefs[i]
+	defs := sess.ToolDefinitions()
+	for i := range defs {
+		if defs[i].Name == "delegate" {
+			delegate = &defs[i]
 			break
 		}
 	}
@@ -304,6 +305,6 @@ func delegateToolsForRegisteredAgent(t *testing.T, sess *Session, name string) [
 	if !ok {
 		t.Fatalf("agent registry missing %q", name)
 	}
-	allTools, allowed, denied := baseSubagentToolPolicy(&agent, false)
-	return delegateToolNameCeiling(sess.reg, sess.resultToolName(), allTools, allowed, denied, false, "")
+	grant := newSubagentToolGrant(&agent, false, "", sess.reg.RegisteredNames(), sess.reg, sess.resultToolName())
+	return grant.ceiling(nil, nil)
 }

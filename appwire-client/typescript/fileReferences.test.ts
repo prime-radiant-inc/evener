@@ -22,37 +22,35 @@ import {
 
 const cwd = "/work/a";
 
+function ref(
+  path: string,
+  provenance: FileReference["provenance"],
+  overrides: Partial<FileReference> = {},
+): FileReference {
+  const workingDirectory = overrides.cwd ?? cwd;
+  return {
+    path,
+    cwd: workingDirectory,
+    readTarget: workingDirectory === "/" ? `/${path}` : `${workingDirectory}/${path}`,
+    provenance,
+    ...overrides,
+  };
+}
+
 describe("bindFilePath", () => {
   const accepted: ReadonlyArray<readonly [string, string, FileReference]> = [
-    [
-      "binds a raw relative path containing spaces",
-      "docs/raw file.md",
-      { path: "docs/raw file.md", cwd: "/work/a", readTarget: "/work/a/docs/raw file.md", provenance: "relative" },
-    ],
+    ["binds a raw relative path containing spaces", "docs/raw file.md", ref("docs/raw file.md", "relative")],
     [
       "keeps percent, hash, and question-mark data literal",
       "docs/100%25#draft?.md",
-      {
-        path: "docs/100%25#draft?.md",
-        cwd: "/work/a",
-        readTarget: "/work/a/docs/100%25#draft?.md",
-        provenance: "relative",
-      },
+      ref("docs/100%25#draft?.md", "relative"),
     ],
-    [
-      "normalizes dot and repeated interior separators",
-      "./docs//./plan.md",
-      { path: "docs/plan.md", cwd: "/work/a", readTarget: "/work/a/docs/plan.md", provenance: "relative" },
-    ],
-    [
-      "accepts an extensionless structured target",
-      "LICENSE",
-      { path: "LICENSE", cwd: "/work/a", readTarget: "/work/a/LICENSE", provenance: "relative" },
-    ],
+    ["normalizes dot and repeated interior separators", "./docs//./plan.md", ref("docs/plan.md", "relative")],
+    ["accepts an extensionless structured target", "LICENSE", ref("LICENSE", "relative")],
     [
       "derives display identity from a contained absolute target",
       "/work/a/docs//plan.md",
-      { path: "docs/plan.md", cwd: "/work/a", readTarget: "/work/a/docs/plan.md", provenance: "absolute" },
+      ref("docs/plan.md", "absolute"),
     ],
   ];
 
@@ -61,18 +59,8 @@ describe("bindFilePath", () => {
   });
 
   it("handles the filesystem root without adding a second slash", () => {
-    expect(bindFilePath("guide/readme.md", "/")).toEqual({
-      path: "guide/readme.md",
-      cwd: "/",
-      readTarget: "/guide/readme.md",
-      provenance: "relative",
-    });
-    expect(bindFilePath("/guide/readme.md", "/")).toEqual({
-      path: "guide/readme.md",
-      cwd: "/",
-      readTarget: "/guide/readme.md",
-      provenance: "absolute",
-    });
+    expect(bindFilePath("guide/readme.md", "/")).toEqual(ref("guide/readme.md", "relative", { cwd: "/" }));
+    expect(bindFilePath("/guide/readme.md", "/")).toEqual(ref("guide/readme.md", "absolute", { cwd: "/" }));
   });
 
   it.each([
@@ -101,112 +89,22 @@ describe("bindFilePath", () => {
 
 describe("parseFileReference", () => {
   const accepted: ReadonlyArray<readonly [string, "prose" | "code" | "link", FileReference]> = [
-    [
-      "docs/plan.md",
-      "prose",
-      { path: "docs/plan.md", cwd: "/work/a", readTarget: "/work/a/docs/plan.md", provenance: "relative" },
-    ],
-    [
-      "./src/main.go",
-      "prose",
-      { path: "src/main.go", cwd: "/work/a", readTarget: "/work/a/src/main.go", provenance: "relative" },
-    ],
-    [
-      "/work/a/docs/plan.md",
-      "prose",
-      { path: "docs/plan.md", cwd: "/work/a", readTarget: "/work/a/docs/plan.md", provenance: "absolute" },
-    ],
-    [
-      "docs//./設計.md:12:4.",
-      "prose",
-      { path: "docs/設計.md", cwd: "/work/a", readTarget: "/work/a/docs/設計.md", provenance: "relative" },
-    ],
-    [
-      "docs/100%25#draft?.md",
-      "prose",
-      {
-        path: "docs/100%25#draft?.md",
-        cwd: "/work/a",
-        readTarget: "/work/a/docs/100%25#draft?.md",
-        provenance: "relative",
-      },
-    ],
-    [
-      "docs/.settings.json",
-      "prose",
-      {
-        path: "docs/.settings.json",
-        cwd: "/work/a",
-        readTarget: "/work/a/docs/.settings.json",
-        provenance: "relative",
-      },
-    ],
-    [
-      "README.md:12",
-      "code",
-      { path: "README.md", cwd: "/work/a", readTarget: "/work/a/README.md", provenance: "relative" },
-    ],
-    [
-      ".settings.json",
-      "code",
-      {
-        path: ".settings.json",
-        cwd: "/work/a",
-        readTarget: "/work/a/.settings.json",
-        provenance: "relative",
-      },
-    ],
-    [
-      "docs/./plan.md",
-      "code",
-      { path: "docs/plan.md", cwd: "/work/a", readTarget: "/work/a/docs/plan.md", provenance: "relative" },
-    ],
-    [
-      "docs/name#part?.md",
-      "code",
-      {
-        path: "docs/name#part?.md",
-        cwd: "/work/a",
-        readTarget: "/work/a/docs/name#part?.md",
-        provenance: "relative",
-      },
-    ],
-    [
-      "README.md",
-      "link",
-      { path: "README.md", cwd: "/work/a", readTarget: "/work/a/README.md", provenance: "relative" },
-    ],
-    ["LICENSE", "link", { path: "LICENSE", cwd: "/work/a", readTarget: "/work/a/LICENSE", provenance: "relative" }],
-    [
-      "./docs/release%20notes",
-      "link",
-      {
-        path: "docs/release notes",
-        cwd: "/work/a",
-        readTarget: "/work/a/docs/release notes",
-        provenance: "relative",
-      },
-    ],
-    [
-      "./docs/foo(bar)/plan.md",
-      "link",
-      {
-        path: "docs/foo(bar)/plan.md",
-        cwd: "/work/a",
-        readTarget: "/work/a/docs/foo(bar)/plan.md",
-        provenance: "relative",
-      },
-    ],
-    [
-      "./docs/./plan.md",
-      "link",
-      { path: "docs/plan.md", cwd: "/work/a", readTarget: "/work/a/docs/plan.md", provenance: "relative" },
-    ],
-    [
-      "/work/a/docs/plan.md:12?download=1#L4",
-      "link",
-      { path: "docs/plan.md", cwd: "/work/a", readTarget: "/work/a/docs/plan.md", provenance: "absolute" },
-    ],
+    ["docs/plan.md", "prose", ref("docs/plan.md", "relative")],
+    ["./src/main.go", "prose", ref("src/main.go", "relative")],
+    ["/work/a/docs/plan.md", "prose", ref("docs/plan.md", "absolute")],
+    ["docs//./設計.md:12:4.", "prose", ref("docs/設計.md", "relative")],
+    ["docs/100%25#draft?.md", "prose", ref("docs/100%25#draft?.md", "relative")],
+    ["docs/.settings.json", "prose", ref("docs/.settings.json", "relative")],
+    ["README.md:12", "code", ref("README.md", "relative")],
+    [".settings.json", "code", ref(".settings.json", "relative")],
+    ["docs/./plan.md", "code", ref("docs/plan.md", "relative")],
+    ["docs/name#part?.md", "code", ref("docs/name#part?.md", "relative")],
+    ["README.md", "link", ref("README.md", "relative")],
+    ["LICENSE", "link", ref("LICENSE", "relative")],
+    ["./docs/release%20notes", "link", ref("docs/release notes", "relative")],
+    ["./docs/foo(bar)/plan.md", "link", ref("docs/foo(bar)/plan.md", "relative")],
+    ["./docs/./plan.md", "link", ref("docs/plan.md", "relative")],
+    ["/work/a/docs/plan.md:12?download=1#L4", "link", ref("docs/plan.md", "absolute")],
   ];
 
   it.each(accepted)("parses %s on the %s surface", (value, kind, expected) => {
@@ -222,12 +120,7 @@ describe("parseFileReference", () => {
     ["src/main.c++", "src/main.c++"],
     ["docs/retry-budget.md:12:4", "docs/retry-budget.md"],
   ])("links the code span %s under the phone's extension rule", (value, expectedPath) => {
-    expect(parseFileReference(value, "code", cwd)).toEqual({
-      path: expectedPath,
-      cwd: "/work/a",
-      readTarget: `/work/a/${expectedPath}`,
-      provenance: "relative",
-    });
+    expect(parseFileReference(value, "code", cwd)).toEqual(ref(expectedPath, "relative"));
   });
 
   it.each([
@@ -237,12 +130,7 @@ describe("parseFileReference", () => {
     ["././README.md", "README.md"],
   ])("accepts root-relative dotted basename %s on prose and code surfaces", (value, expectedPath) => {
     for (const kind of ["prose", "code"] as const) {
-      expect(parseFileReference(value, kind, cwd)).toEqual({
-        path: expectedPath,
-        cwd: "/work/a",
-        readTarget: `/work/a/${expectedPath}`,
-        provenance: "relative",
-      });
+      expect(parseFileReference(value, kind, cwd)).toEqual(ref(expectedPath, "relative"));
     }
   });
 
@@ -260,42 +148,19 @@ describe("parseFileReference", () => {
   });
 
   it("keeps dotted numeric prose suffixes linkable while code requires a letter extension", () => {
-    expect(parseFileReference("logs/server.log.1", "prose", cwd)).toEqual({
-      path: "logs/server.log.1",
-      cwd: "/work/a",
-      readTarget: "/work/a/logs/server.log.1",
-      provenance: "relative",
-    });
+    expect(parseFileReference("logs/server.log.1", "prose", cwd)).toEqual(ref("logs/server.log.1", "relative"));
   });
 
   it("keeps display identity separate from captured read authority", () => {
     const relative = parseFileReference("./docs//plan.md:12:4", "code", "/work/a");
-    expect(relative).toEqual({
-      path: "docs/plan.md",
-      cwd: "/work/a",
-      readTarget: "/work/a/docs/plan.md",
-      provenance: "relative",
-    });
+    expect(relative).toEqual(ref("docs/plan.md", "relative"));
     const absolute = parseFileReference("/work/a/docs/plan.md", "code", "/work/a");
-    expect(absolute).toEqual({
-      path: "docs/plan.md",
-      cwd: "/work/a",
-      readTarget: "/work/a/docs/plan.md",
-      provenance: "absolute",
-    });
+    expect(absolute).toEqual(ref("docs/plan.md", "absolute"));
     if (!relative || !absolute) throw new Error("expected accepted references");
-    expect(rebindFileReference(relative, "/work/b")).toEqual({
-      path: "docs/plan.md",
-      cwd: "/work/b",
-      readTarget: "/work/b/docs/plan.md",
-      provenance: "relative",
-    });
-    expect(rebindFileReference(absolute, "/work/b")).toEqual({
-      path: "docs/plan.md",
-      cwd: "/work/b",
-      readTarget: "/work/a/docs/plan.md",
-      provenance: "absolute",
-    });
+    expect(rebindFileReference(relative, "/work/b")).toEqual(ref("docs/plan.md", "relative", { cwd: "/work/b" }));
+    expect(rebindFileReference(absolute, "/work/b")).toEqual(
+      ref("docs/plan.md", "absolute", { cwd: "/work/b", readTarget: "/work/a/docs/plan.md" }),
+    );
   });
 
   it("decodes link pathnames once, after removing raw metadata", () => {
@@ -309,18 +174,12 @@ describe("parseFileReference", () => {
   });
 
   it("applies the same URI contract to explicit and resolved reference-link destinations", () => {
-    expect(parseFileReference("./docs/explicit%20link.md", "link", cwd)).toEqual({
-      path: "docs/explicit link.md",
-      cwd: "/work/a",
-      readTarget: "/work/a/docs/explicit link.md",
-      provenance: "relative",
-    });
-    expect(parseFileReference("./docs/reference%20link.md", "link", cwd)).toEqual({
-      path: "docs/reference link.md",
-      cwd: "/work/a",
-      readTarget: "/work/a/docs/reference link.md",
-      provenance: "relative",
-    });
+    expect(parseFileReference("./docs/explicit%20link.md", "link", cwd)).toEqual(
+      ref("docs/explicit link.md", "relative"),
+    );
+    expect(parseFileReference("./docs/reference%20link.md", "link", cwd)).toEqual(
+      ref("docs/reference link.md", "relative"),
+    );
   });
 
   it.each([
@@ -397,22 +256,12 @@ describe("findFileReferences", () => {
       {
         start: 6,
         end: 70,
-        reference: {
-          path: "docs/superpowers/specs/2026-10-02-web-session-overview-design.md",
-          cwd: "/work/a",
-          readTarget: "/work/a/docs/superpowers/specs/2026-10-02-web-session-overview-design.md",
-          provenance: "relative",
-        },
+        reference: ref("docs/superpowers/specs/2026-10-02-web-session-overview-design.md", "relative"),
       },
       {
         start: 79,
         end: 143,
-        reference: {
-          path: "docs/superpowers/specs/2026-10-02-web-session-overview-review.md",
-          cwd: "/work/a",
-          readTarget: "/work/a/docs/superpowers/specs/2026-10-02-web-session-overview-review.md",
-          provenance: "relative",
-        },
+        reference: ref("docs/superpowers/specs/2026-10-02-web-session-overview-review.md", "relative"),
       },
     ]);
   });
@@ -423,17 +272,17 @@ describe("findFileReferences", () => {
       {
         start: 5,
         end: 14,
-        reference: { path: "docs/a.md", cwd: "/work/a", readTarget: "/work/a/docs/a.md", provenance: "relative" },
+        reference: ref("docs/a.md", "relative"),
       },
       {
         start: 18,
         end: 27,
-        reference: { path: "src/設計.ts", cwd: "/work/a", readTarget: "/work/a/src/設計.ts", provenance: "relative" },
+        reference: ref("src/設計.ts", "relative"),
       },
       {
         start: 34,
         end: 43,
-        reference: { path: "docs/b.go", cwd: "/work/a", readTarget: "/work/a/docs/b.go", provenance: "relative" },
+        reference: ref("docs/b.go", "relative"),
       },
     ]);
   });
@@ -443,12 +292,12 @@ describe("findFileReferences", () => {
       {
         start: 1,
         end: 10,
-        reference: { path: "docs/a.md", cwd: "/work/a", readTarget: "/work/a/docs/a.md", provenance: "relative" },
+        reference: ref("docs/a.md", "relative"),
       },
       {
         start: 12,
         end: 21,
-        reference: { path: "docs/b.md", cwd: "/work/a", readTarget: "/work/a/docs/b.md", provenance: "relative" },
+        reference: ref("docs/b.md", "relative"),
       },
     ]);
   });
@@ -458,12 +307,12 @@ describe("findFileReferences", () => {
       {
         start: 1,
         end: 10,
-        reference: { path: "docs/a.md", cwd: "/work/a", readTarget: "/work/a/docs/a.md", provenance: "relative" },
+        reference: ref("docs/a.md", "relative"),
       },
       {
         start: 12,
         end: 21,
-        reference: { path: "docs/b.md", cwd: "/work/a", readTarget: "/work/a/docs/b.md", provenance: "relative" },
+        reference: ref("docs/b.md", "relative"),
       },
     ]);
   });
@@ -506,7 +355,7 @@ describe("findFileReferences", () => {
       {
         start: 0,
         end: 9,
-        reference: { path: "docs/a.md", cwd: "/work/a", readTarget: "/work/a/docs/a.md", provenance: "relative" },
+        reference: ref("docs/a.md", "relative"),
       },
     ]);
   });
@@ -516,17 +365,12 @@ describe("findFileReferences", () => {
       {
         start: 1,
         end: 11,
-        reference: {
-          path: "docs/設計.md",
-          cwd: "/work/a",
-          readTarget: "/work/a/docs/設計.md",
-          provenance: "relative",
-        },
+        reference: ref("docs/設計.md", "relative"),
       },
       {
         start: 17,
         end: 26,
-        reference: { path: "docs/a.md", cwd: "/work/a", readTarget: "/work/a/docs/a.md", provenance: "relative" },
+        reference: ref("docs/a.md", "relative"),
       },
     ]);
   });
@@ -538,17 +382,12 @@ describe("findFileReferences", () => {
       {
         start: 0,
         end: 12,
-        reference: { path: "docs/a.md", cwd: "/work/a", readTarget: "/work/a/docs/a.md", provenance: "relative" },
+        reference: ref("docs/a.md", "relative"),
       },
       {
         start: 35,
         end: 54,
-        reference: {
-          path: "src/good.ts",
-          cwd: "/work/a",
-          readTarget: "/work/a/src/good.ts",
-          provenance: "absolute",
-        },
+        reference: ref("src/good.ts", "absolute"),
       },
     ]);
   });
@@ -558,27 +397,22 @@ describe("findFileReferences", () => {
       {
         start: 0,
         end: 11,
-        reference: { path: "README.md", cwd: "/work/a", readTarget: "/work/a/README.md", provenance: "relative" },
+        reference: ref("README.md", "relative"),
       },
       {
         start: 12,
         end: 21,
-        reference: { path: "main.go", cwd: "/work/a", readTarget: "/work/a/main.go", provenance: "relative" },
+        reference: ref("main.go", "relative"),
       },
       {
         start: 22,
         end: 38,
-        reference: {
-          path: "vite.config.ts",
-          cwd: "/work/a",
-          readTarget: "/work/a/vite.config.ts",
-          provenance: "relative",
-        },
+        reference: ref("vite.config.ts", "relative"),
       },
       {
         start: 39,
         end: 52,
-        reference: { path: "README.md", cwd: "/work/a", readTarget: "/work/a/README.md", provenance: "relative" },
+        reference: ref("README.md", "relative"),
       },
     ]);
   });
@@ -605,23 +439,15 @@ describe("artifact-rooted references", () => {
   const artifactsDir = "/state/projects/p/sessions/s1/artifacts";
 
   it("binds an absolute retained path relative to the artifacts directory", () => {
-    expect(bindArtifactPath(`${artifactsDir}/reports/audit.md`, artifactsDir)).toEqual({
-      path: "reports/audit.md",
-      cwd: artifactsDir,
-      readTarget: `${artifactsDir}/reports/audit.md`,
-      provenance: "absolute",
-      root: "artifacts",
-    });
+    expect(bindArtifactPath(`${artifactsDir}/reports/audit.md`, artifactsDir)).toEqual(
+      ref("reports/audit.md", "absolute", { cwd: artifactsDir, root: "artifacts" }),
+    );
   });
 
   it("binds a path written relative to the artifacts directory", () => {
-    expect(bindArtifactPath("./report.md", artifactsDir)).toEqual({
-      path: "report.md",
-      cwd: artifactsDir,
-      readTarget: `${artifactsDir}/report.md`,
-      provenance: "relative",
-      root: "artifacts",
-    });
+    expect(bindArtifactPath("./report.md", artifactsDir)).toEqual(
+      ref("report.md", "relative", { cwd: artifactsDir, root: "artifacts" }),
+    );
   });
 
   it("refuses a path outside the artifacts directory, a traversal, and a missing root", () => {
@@ -654,7 +480,7 @@ describe("bindServedPath", () => {
   });
 
   it("falls back to the scratch directory after the working directory and artifacts", () => {
-    const scratchDir = "/tmp/evener-scratch-s1/s1";
+    const scratchDir = "/tmp/evener-1000/scratch/s1/s1";
     expect(bindServedPath(`${scratchDir}/shot.png`, cwd, { artifactsDir, scratchDir })).toMatchObject({
       path: "shot.png",
       cwd: scratchDir,
@@ -667,7 +493,7 @@ describe("bindServedPath", () => {
   });
 
   it("serves nothing outside every root, or when a root is not advertised", () => {
-    const scratchDir = "/tmp/evener-scratch-s1/s1";
+    const scratchDir = "/tmp/evener-1000/scratch/s1/s1";
     expect(bindServedPath("/etc/passwd", cwd, { artifactsDir, scratchDir })).toBeUndefined();
     expect(bindServedPath(`${artifactsDir}/report.md`, cwd, {})).toBeUndefined();
     expect(bindServedPath(`${artifactsDir}/report.md`, cwd)).toBeUndefined();
@@ -676,22 +502,18 @@ describe("bindServedPath", () => {
 });
 
 describe("scratch-rooted references", () => {
-  const scratchDir = "/tmp/evener-scratch-s1/s1";
+  const scratchDir = "/tmp/evener-1000/scratch/s1/s1";
 
   it("binds an absolute scratch path relative to the scratch directory", () => {
-    expect(bindScratchPath(`${scratchDir}/shot-1.png`, scratchDir)).toEqual({
-      path: "shot-1.png",
-      cwd: scratchDir,
-      readTarget: `${scratchDir}/shot-1.png`,
-      provenance: "absolute",
-      root: "scratch",
-    });
+    expect(bindScratchPath(`${scratchDir}/shot-1.png`, scratchDir)).toEqual(
+      ref("shot-1.png", "absolute", { cwd: scratchDir, root: "scratch" }),
+    );
   });
 
   it("refuses a path outside the scratch directory, a traversal, and a missing root", () => {
     for (const value of [
       "/etc/passwd",
-      "/tmp/evener-scratch-s2/s2/shot.png",
+      "/tmp/evener-1000/scratch/s2/s2/shot.png",
       `${scratchDir}/../s2/shot.png`,
       `${scratchDir}/../../etc/passwd`,
       `${scratchDir}/`,
@@ -704,32 +526,22 @@ describe("scratch-rooted references", () => {
 
 describe("worktree and scratch code-span paths", () => {
   const worktreeCwd = "/home/jesse/.local/state/evener/projects/evener/worktrees/evener/settle-fix";
-  const scratchDir = "/tmp/evener-scratch-s1/s1";
+  const scratchDir = "/tmp/evener-1000/scratch/s1/s1";
   const artifactsDir = "/state/projects/p/sessions/s1/artifacts";
 
   it("binds relative and absolute code spans inside a worktree", () => {
-    expect(parseFileReference("agent/retirement.go", "code", worktreeCwd)).toEqual({
-      path: "agent/retirement.go",
-      cwd: worktreeCwd,
-      readTarget: `${worktreeCwd}/agent/retirement.go`,
-      provenance: "relative",
-    });
-    expect(parseFileReference(`${worktreeCwd}/internal/dispatch/retry.go:1977`, "code", worktreeCwd)).toEqual({
-      path: "internal/dispatch/retry.go",
-      cwd: worktreeCwd,
-      readTarget: `${worktreeCwd}/internal/dispatch/retry.go`,
-      provenance: "absolute",
-    });
+    expect(parseFileReference("agent/retirement.go", "code", worktreeCwd)).toEqual(
+      ref("agent/retirement.go", "relative", { cwd: worktreeCwd }),
+    );
+    expect(parseFileReference(`${worktreeCwd}/internal/dispatch/retry.go:1977`, "code", worktreeCwd)).toEqual(
+      ref("internal/dispatch/retry.go", "absolute", { cwd: worktreeCwd }),
+    );
   });
 
   it("binds an absolute scratch code span through its advertised root", () => {
-    expect(parseFileReference(`${scratchDir}/shot-6.png`, "code", worktreeCwd, { artifactsDir, scratchDir })).toEqual({
-      path: "shot-6.png",
-      cwd: scratchDir,
-      readTarget: `${scratchDir}/shot-6.png`,
-      provenance: "absolute",
-      root: "scratch",
-    });
+    expect(parseFileReference(`${scratchDir}/shot-6.png`, "code", worktreeCwd, { artifactsDir, scratchDir })).toEqual(
+      ref("shot-6.png", "absolute", { cwd: scratchDir, root: "scratch" }),
+    );
     expect(parseFileReference(`${scratchDir}/shot-6.png`, "code", worktreeCwd, { artifactsDir })).toBeUndefined();
   });
 
@@ -746,12 +558,7 @@ describe("worktree and scratch code-span paths", () => {
       {
         start: 7,
         end: 26,
-        reference: {
-          path: "agent/retirement.go",
-          cwd: worktreeCwd,
-          readTarget: `${worktreeCwd}/agent/retirement.go`,
-          provenance: "relative",
-        },
+        reference: ref("agent/retirement.go", "relative", { cwd: worktreeCwd }),
       },
     ]);
     expect(
@@ -762,14 +569,8 @@ describe("worktree and scratch code-span paths", () => {
     ).toEqual([
       {
         start: 14,
-        end: 57,
-        reference: {
-          path: "logs/server.log.1",
-          cwd: scratchDir,
-          readTarget: `${scratchDir}/logs/server.log.1`,
-          provenance: "absolute",
-          root: "scratch",
-        },
+        end: 62,
+        reference: ref("logs/server.log.1", "absolute", { cwd: scratchDir, root: "scratch" }),
       },
     ]);
   });
@@ -788,7 +589,7 @@ describe("rebindFileReference on an artifacts reference", () => {
 
 describe("resolveFileLink", () => {
   const artifactsDir = "/state/projects/p/sessions/s1/artifacts";
-  const scratchDir = "/tmp/evener-scratch-s1/s1";
+  const scratchDir = "/tmp/evener-1000/scratch/s1/s1";
 
   it("binds a plain markdown path against the working directory", () => {
     expect(resolveFileLink("docs/plan.md", cwd, { artifactsDir })).toMatchObject({ path: "docs/plan.md", cwd });
@@ -836,39 +637,25 @@ describe("resolveFileLink", () => {
 });
 
 describe("attached-root references", () => {
-  const upload = "/tmp/evener-scratch-a/s1/uploads/big.png";
+  const upload = "/tmp/evener-1000/scratch/a/s1/uploads/big.png";
 
   it("binds a staged upload's absolute path with its attachment display name", () => {
-    expect(bindAttachedFilePath(upload, "big.png", { forceFile: true })).toEqual({
-      path: "big.png",
-      cwd: "",
-      readTarget: upload,
-      provenance: "absolute",
-      root: "attached",
-      forceFile: true,
-    });
+    expect(bindAttachedFilePath(upload, "big.png", { forceFile: true })).toEqual(
+      ref("big.png", "absolute", { cwd: "", readTarget: upload, root: "attached", forceFile: true }),
+    );
   });
 
   it("derives the display name from the path when the caller names none", () => {
-    expect(bindAttachedFilePath(upload)).toEqual({
-      path: "big.png",
-      cwd: "",
-      readTarget: upload,
-      provenance: "absolute",
-      root: "attached",
-    });
+    expect(bindAttachedFilePath(upload)).toEqual(
+      ref("big.png", "absolute", { cwd: "", readTarget: upload, root: "attached" }),
+    );
   });
 
   it("carries the projected content hash for verification when one is known", () => {
     const sha = "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470";
-    expect(bindAttachedFilePath(upload, "big.png", { expectedSha: sha })).toEqual({
-      path: "big.png",
-      cwd: "",
-      readTarget: upload,
-      provenance: "absolute",
-      root: "attached",
-      expectedSha: sha,
-    });
+    expect(bindAttachedFilePath(upload, "big.png", { expectedSha: sha })).toEqual(
+      ref("big.png", "absolute", { cwd: "", readTarget: upload, root: "attached", expectedSha: sha }),
+    );
   });
 
   it("refuses a relative path, a traversal, and a name with no basename", () => {

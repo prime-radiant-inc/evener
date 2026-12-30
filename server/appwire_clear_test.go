@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // setReplacingClearFunc installs the standard successful clear callback: swap
@@ -34,19 +36,14 @@ func requireMutationErrorData(t *testing.T, err error, wantID string, wantOutcom
 	if err == nil {
 		t.Fatalf("mutation %q succeeded, want a %s error", wantID, wantOutcome)
 	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("mutation error = %T %v, want WireError", err, err)
-	}
-	data, ok := wire.Data.(appwire.ErrorData)
-	if !ok || data.ClientMutationID != wantID || data.MutationOutcome != wantOutcome {
-		t.Fatalf("mutation error data = %#v, want clientMutationID %q outcome %q", wire.Data, wantID, wantOutcome)
+	data := errorDataOf(t, err)
+	if data.ClientMutationID != wantID || data.MutationOutcome != wantOutcome {
+		t.Fatalf("mutation error data = %#v, want clientMutationID %q outcome %q", data, wantID, wantOutcome)
 	}
 }
 
 func TestServerAppWireThreadClearInvokesConfiguredClear(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old")
+	srv := newIdentifiedTestServer(t, "local", "old")
 	called := false
 	srv.SetClearFunc(func(context.Context, appwire.ThreadClearParams) error {
 		called = true
@@ -303,8 +300,7 @@ func TestServerAppWireThreadClearWaitsForAnInFlightInputStep(t *testing.T) {
 }
 
 func TestServerAppWireThreadClearRejectsConcurrentDifferentMutation(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old")
+	srv := newIdentifiedTestServer(t, "local", "old")
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var mu sync.Mutex
@@ -325,11 +321,7 @@ func TestServerAppWireThreadClearRejectsConcurrentDifferentMutation(t *testing.T
 		})
 		firstResult <- err
 	}()
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("first clear did not enter callback")
-	}
+	testwait.Receive(t, "the first clear to enter its callback", entered)
 	_, err := srv.handleAppThreadClear(context.Background(), appwire.ThreadClearParams{
 		Ref: "local:old", ClientMutationID: "clear-2", ExpectedInstanceID: "old",
 	})
@@ -356,8 +348,7 @@ func TestServerAppWireThreadClearRejectsConcurrentDifferentMutation(t *testing.T
 }
 
 func TestServerAppWireThreadClearFencesTurnMutationWhileReplacing(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old")
+	srv := newIdentifiedTestServer(t, "local", "old")
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	interruptCalls := 0
@@ -385,11 +376,7 @@ func TestServerAppWireThreadClearFencesTurnMutationWhileReplacing(t *testing.T) 
 		})
 		clearResult <- err
 	}()
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("clear did not enter callback")
-	}
+	testwait.Receive(t, "the clear to enter its callback", entered)
 
 	_, err := srv.handleAppTurnInterrupt(context.Background(), appwire.TurnInterruptParams{
 		Ref: "local:old", ClientMutationID: "interrupt-1", ExpectedInstanceID: "old",
@@ -397,13 +384,9 @@ func TestServerAppWireThreadClearFencesTurnMutationWhileReplacing(t *testing.T) 
 	if err == nil {
 		t.Fatal("turn mutation succeeded while clear was replacing the instance")
 	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("turn mutation error = %T %v, want WireError", err, err)
-	}
-	data, ok := wire.Data.(appwire.ErrorData)
-	if !ok || data.ClientMutationID != "interrupt-1" || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
-		t.Fatalf("turn mutation error data = %#v, want named notAccepted mutation", wire.Data)
+	data := errorDataOf(t, err)
+	if data.ClientMutationID != "interrupt-1" || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+		t.Fatalf("turn mutation error data = %#v, want named notAccepted mutation", data)
 	}
 	if interruptCalls != 0 {
 		t.Fatalf("interrupt callback calls = %d, want 0", interruptCalls)
@@ -415,33 +398,50 @@ func TestServerAppWireThreadClearFencesTurnMutationWhileReplacing(t *testing.T) 
 	}
 }
 
-func TestServerAppWireThreadClearRejectsStaleInstanceAndUnresolvedWork(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old")
-	srv.SetClearFunc(func(context.Context, appwire.ThreadClearParams) error { return nil })
-
-	srv.SetProcessing(true)
-	_, err := srv.handleAppThreadClear(context.Background(), appwire.ThreadClearParams{
-		Ref: "local:old", ClientMutationID: "clear-busy", ExpectedInstanceID: "old",
-	})
-	if err == nil {
-		t.Fatal("clear succeeded while a turn was unresolved")
+// A clear refuses while a turn is unresolved or the instance has moved on,
+// with a stale instance reporting notAccepted.
+func TestServerAppWireThreadClearRefusesUnresolvedWorkAndStaleInstance(t *testing.T) {
+	cases := []struct {
+		name        string
+		processing  bool
+		params      appwire.ThreadClearParams
+		wantOutcome *appwire.MutationOutcome
+		wantError   string
+	}{
+		{
+			name:       "unresolved work",
+			processing: true,
+			params: appwire.ThreadClearParams{
+				Ref: "local:old", ClientMutationID: "clear-busy", ExpectedInstanceID: "old",
+			},
+			wantError: "clear succeeded while a turn was unresolved",
+		},
+		{
+			name:       "stale instance",
+			processing: false,
+			params: appwire.ThreadClearParams{
+				Ref: "local:old", ClientMutationID: "clear-stale", ExpectedInstanceID: "not-old",
+			},
+			wantOutcome: new(appwire.MutationOutcomeNotAccepted),
+			wantError:   "clear succeeded with a stale instance",
+		},
 	}
-	srv.SetProcessing(false)
-
-	_, err = srv.handleAppThreadClear(context.Background(), appwire.ThreadClearParams{
-		Ref: "local:old", ClientMutationID: "clear-stale", ExpectedInstanceID: "not-old",
-	})
-	if err == nil {
-		t.Fatal("clear succeeded with a stale instance")
-	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("stale clear error = %T %v, want WireError", err, err)
-	}
-	data, ok := wire.Data.(appwire.ErrorData)
-	if !ok || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
-		t.Fatalf("stale clear error data = %#v, want notAccepted", wire.Data)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newIdentifiedTestServer(t, "local", "old")
+			srv.SetClearFunc(func(context.Context, appwire.ThreadClearParams) error { return nil })
+			srv.SetProcessing(tc.processing)
+			_, err := srv.handleAppThreadClear(context.Background(), tc.params)
+			if err == nil {
+				t.Fatal(tc.wantError)
+			}
+			if tc.wantOutcome != nil {
+				data := errorDataOf(t, err)
+				if data.MutationOutcome != *tc.wantOutcome {
+					t.Fatalf("stale clear error data = %#v, want %s", data, *tc.wantOutcome)
+				}
+			}
+		})
 	}
 }
 
@@ -500,8 +500,7 @@ func TestServerRejectsOldInstanceTurnMutationsAfterClear(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := NewServer(ServerConfig{})
-			setAppIdentity(t, srv, "local", "old")
+			srv := newIdentifiedTestServer(t, "local", "old")
 			prepared, err := PrepareAppIdentityForRef("local", "new", "local:old", "")
 			if err != nil {
 				t.Fatalf("prepare replacement: %v", err)
@@ -622,6 +621,91 @@ func TestServerAppWireThreadClearJournalKeepsOneRecordPerRef(t *testing.T) {
 	requireMutationErrorData(t, err, "clear-1", appwire.MutationOutcomeNotAccepted)
 	if calls != 2 {
 		t.Fatalf("clear callback calls = %d, want 2", calls)
+	}
+}
+
+// TestServerAppWireThreadClearKeepsTheReceiptsOfOtherSessions runs two daemons of
+// one project over the journal they share. Each started before either cleared,
+// so neither has read the other's receipt. A client whose clear lost its answer
+// asks again after the daemon restarted, on the replacement or, when nothing
+// says that it was installed, on the session from before the clear.
+func TestServerAppWireThreadClearKeepsTheReceiptsOfOtherSessions(t *testing.T) {
+	for _, restartedOn := range []string{"first-next", "first"} {
+		t.Run(restartedOn, func(t *testing.T) {
+			stateDir := t.TempDir()
+			daemon := func(thread string) *Server {
+				srv := NewServer(ServerConfig{StateDir: stateDir})
+				setAppIdentity(t, srv, "local", thread)
+				setReplacingClearFunc(srv, thread+"-next")
+				return srv
+			}
+			first, second := daemon("first"), daemon("second")
+			clearOf := func(thread, mutation string) appwire.ThreadClearParams {
+				return appwire.ThreadClearParams{Ref: "local:" + thread, ClientMutationID: mutation, ExpectedInstanceID: thread}
+			}
+			if _, err := first.handleAppThreadClear(t.Context(), clearOf("first", "clear-first")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := second.handleAppThreadClear(t.Context(), clearOf("second", "clear-second")); err != nil {
+				t.Fatal(err)
+			}
+
+			restarted := NewServer(ServerConfig{StateDir: stateDir})
+			prepared, err := PrepareAppIdentityForRef("local", restartedOn, "local:first", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			restarted.ReplaceAppIdentity(prepared.WithBootGeneration("2"), nil)
+			restarted.SetClearFunc(func(context.Context, appwire.ThreadClearParams) error {
+				t.Error("the repeated clear replaced the session again")
+				return nil
+			})
+			replayed, err := restarted.handleAppThreadClear(t.Context(), clearOf("first", "clear-first"))
+			if err != nil {
+				t.Fatalf("repeated clear: %v", err)
+			}
+			if replayed.Thread.ID != "first-next" || replayed.Receipt.Disposition != appwire.MutationDispositionReplayed {
+				t.Fatalf("repeated clear = (%q, %q), want (first-next, replayed)", replayed.Thread.ID, replayed.Receipt.Disposition)
+			}
+
+			// The restarted daemon's next clear leaves the other session's receipt.
+			setReplacingClearFunc(restarted, "first-last")
+			if _, err := restarted.handleAppThreadClear(t.Context(), appwire.ThreadClearParams{
+				Ref: "local:first", ClientMutationID: "clear-again", ExpectedInstanceID: restartedOn,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			requireDurableReplay(t, stateDir, clearOf("second", "clear-second"))
+		})
+	}
+}
+
+// Every clear of every daemon lands in the journal, also when they run at once.
+func TestThreadClearJournalKeepsRecordsWrittenAtOnce(t *testing.T) {
+	stateDir := t.TempDir()
+	const daemons = 8
+	var writers sync.WaitGroup
+	for i := range daemons {
+		journal := openThreadClearJournal(stateDir)
+		writers.Go(func() {
+			ref := fmt.Sprintf("local:%d", i)
+			if _, err := journal.reserve(threadClearRecord{ClientMutationID: ref, Ref: ref, State: threadClearReserved}); err != nil {
+				t.Error(err)
+			}
+			if err := journal.markApplied(ref, nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	writers.Wait()
+	records := openThreadClearJournal(stateDir).records
+	if len(records) != daemons {
+		t.Fatalf("journal holds %d records, want %d", len(records), daemons)
+	}
+	for id, record := range records {
+		if record.State != threadClearApplied {
+			t.Errorf("record %s is %s, want applied", id, record.State)
+		}
 	}
 }
 

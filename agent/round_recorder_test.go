@@ -7,168 +7,9 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/llm"
 )
-
-var errRecorderStreamDied = errors.New("stream died")
-
-// salvagedGroup builds a group the way callModel fills one: a consume-phase
-// failure per entry in salvaged, each carrying a partial of that many text
-// bytes (a zero-byte entry is a reasoning-only partial, which is never salvage).
-func salvagedGroup(model string, salvaged ...int) groupRecord {
-	g := groupRecord{Model: model, Provider: "openai"}
-	for _, n := range salvaged {
-		var partial *llm.Response
-		if n > 0 {
-			partial = &llm.Response{Message: llm.Assistant(strings.Repeat("x", n))}
-		}
-		g.observe(attemptRecord{Phase: llm.PhaseConsume, Err: errRecorderStreamDied, SalvagedBytes: n}, partial)
-	}
-	return g
-}
-
-// rejectedGroup builds a group that never got past stream open.
-func rejectedGroup(model string) groupRecord {
-	g := groupRecord{Model: model, Provider: "openai"}
-	g.observe(attemptRecord{Phase: llm.PhaseOpen, Err: errRecorderStreamDied}, nil)
-	return g
-}
-
-// TestRoundRecorder_BestSalvageSpansAllGroups: selection is round-wide, so a
-// fallback group that failed with a trickle never shadows the primary group's
-// far larger partial.
-func TestRoundRecorder_BestSalvageSpansAllGroups(t *testing.T) {
-	t.Parallel()
-	rec := &roundRecorder{Groups: []groupRecord{
-		salvagedGroup("primary", 10_000),
-		salvagedGroup("fallback-b", 12),
-	}}
-
-	partial, from := rec.BestSalvage()
-	if from == nil {
-		t.Fatal("BestSalvage returned no group, want the primary group")
-	}
-	if from.Model != "primary" {
-		t.Fatalf("salvage group = %q, want primary (the fallback's trickle must not shadow it)", from.Model)
-	}
-	if partial == nil || len(partial.Text()) != 10_000 {
-		t.Fatalf("salvage partial = %+v, want the 10000-byte primary snapshot", partial)
-	}
-	if got := from.BestBytes; got != 10_000 {
-		t.Fatalf("BestBytes = %d, want 10000", got)
-	}
-}
-
-// TestRoundRecorder_BestSalvageIsLargestNotLatest: within a group, the retry
-// that trickled must not replace the attempt that streamed most of the answer.
-func TestRoundRecorder_BestSalvageIsLargestNotLatest(t *testing.T) {
-	t.Parallel()
-	rec := &roundRecorder{Groups: []groupRecord{salvagedGroup("primary", 100, 4)}}
-
-	partial, from := rec.BestSalvage()
-	if from == nil || partial == nil {
-		t.Fatal("BestSalvage returned nothing, want the 100-byte attempt")
-	}
-	if len(partial.Text()) != 100 {
-		t.Fatalf("salvage partial length = %d, want 100 (largest, not latest)", len(partial.Text()))
-	}
-}
-
-// TestRoundRecorder_BestSalvageCountsAnyNonzeroBytes: there is no minimum —
-// a single salvaged byte is salvage, and a reasoning-only partial (zero
-// salvaged bytes) is not.
-func TestRoundRecorder_BestSalvageCountsAnyNonzeroBytes(t *testing.T) {
-	t.Parallel()
-	oneByte := &roundRecorder{Groups: []groupRecord{salvagedGroup("primary", 1)}}
-	if partial, from := oneByte.BestSalvage(); partial == nil || from == nil {
-		t.Fatalf("BestSalvage with 1 salvaged byte = (%+v, %+v), want the snapshot", partial, from)
-	}
-	reasoningOnly := &roundRecorder{Groups: []groupRecord{salvagedGroup("primary", 0)}}
-	if partial, from := reasoningOnly.BestSalvage(); partial != nil || from != nil {
-		t.Fatalf("BestSalvage with 0 salvaged bytes = (%+v, %+v), want none (reasoning is never salvaged)", partial, from)
-	}
-}
-
-// TestRoundRecorder_SteeringGroupPrefersSalvageProducer: the steering describes
-// the group whose output was salvaged, even when a LATER group also failed in
-// the consume phase.
-func TestRoundRecorder_SteeringGroupPrefersSalvageProducer(t *testing.T) {
-	t.Parallel()
-	rec := &roundRecorder{Groups: []groupRecord{
-		salvagedGroup("primary", 900),
-		salvagedGroup("fallback-b", 0),
-	}}
-
-	g := rec.SteeringGroup()
-	if g == nil {
-		t.Fatal("SteeringGroup = nil, want the salvage-producing group")
-	}
-	if g.Model != "primary" {
-		t.Fatalf("SteeringGroup = %q, want primary (the salvage producer, not the last consume-phase group)", g.Model)
-	}
-}
-
-// TestRoundRecorder_SteeringGroupFallsBackToLastConsumeGroup: with no salvage
-// anywhere, a chain walk that ends on an open-phase fallback rejection still
-// describes the group that actually broke mid-stream.
-func TestRoundRecorder_SteeringGroupFallsBackToLastConsumeGroup(t *testing.T) {
-	t.Parallel()
-	rec := &roundRecorder{Groups: []groupRecord{
-		salvagedGroup("primary", 0),
-		rejectedGroup("fallback-b"),
-	}}
-
-	g := rec.SteeringGroup()
-	if g == nil {
-		t.Fatal("SteeringGroup = nil, want the consume-phase group")
-	}
-	if g.Model != "primary" {
-		t.Fatalf("SteeringGroup = %q, want primary (last consume-phase group, not last group)", g.Model)
-	}
-}
-
-// TestRoundRecorder_SteeringGroupNilWithoutConsumePhase: nothing streamed,
-// nothing to steer about.
-func TestRoundRecorder_SteeringGroupNilWithoutConsumePhase(t *testing.T) {
-	t.Parallel()
-	empty := &roundRecorder{}
-	if g := empty.SteeringGroup(); g != nil {
-		t.Fatalf("SteeringGroup on an empty recorder = %+v, want nil", g)
-	}
-	rejected := &roundRecorder{Groups: []groupRecord{rejectedGroup("primary"), rejectedGroup("fallback-b")}}
-	if g := rejected.SteeringGroup(); g != nil {
-		t.Fatalf("SteeringGroup with open-phase groups only = %+v, want nil", g)
-	}
-}
-
-// TestRoundRecorder_HasConsumePhaseFailure covers each phase's contribution:
-// the two consume-phase shapes count, the two zero-content-fast shapes do not,
-// and a successful attempt never counts whatever phase it reports.
-func TestRoundRecorder_HasConsumePhaseFailure(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name  string
-		phase llm.AttemptPhase
-		err   error
-		want  bool
-	}{
-		{"Consume", llm.PhaseConsume, errRecorderStreamDied, true},
-		{"SilentStall", llm.PhaseSilentStall, errRecorderStreamDied, true},
-		{"Open", llm.PhaseOpen, errRecorderStreamDied, false},
-		{"FastReject", llm.PhaseFastReject, errRecorderStreamDied, false},
-		{"SuccessfulAttempt", llm.PhaseConsume, nil, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			g := groupRecord{Model: "primary", Provider: "openai"}
-			g.observe(attemptRecord{Phase: tc.phase, Err: tc.err}, nil)
-			rec := &roundRecorder{Groups: []groupRecord{g}}
-			if got := rec.HasConsumePhaseFailure(); got != tc.want {
-				t.Fatalf("HasConsumePhaseFailure = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
 
 // TestRoundRecorder_FallbackTrickleNeverShadowsPrimaryPartial drives the real
 // chain: the primary streams a long draft before dying mid-stream, the first
@@ -193,7 +34,7 @@ func TestRoundRecorder_FallbackTrickleNeverShadowsPrimaryPartial(t *testing.T) {
 	}
 	sess := unhealthyChainSession(t, a)
 
-	_, _, _, _, err := sess.callModelWithFallback(context.Background(), NewOpenAIProfile("primary"), unhealthyChainRequest(), nil, "", 1)
+	_, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), unhealthyChainRequest(), nil, ""))
 	if err == nil {
 		t.Fatal("callModelWithFallback: got nil error, want the exhausted chain's last error")
 	}
@@ -202,8 +43,8 @@ func TestRoundRecorder_FallbackTrickleNeverShadowsPrimaryPartial(t *testing.T) {
 	if rec == nil {
 		t.Fatal("currentRoundRecord = nil, want the round's recorder")
 	}
-	if len(rec.Groups) != 3 {
-		t.Fatalf("recorded groups = %d (%+v), want 3 (primary, fallback-b, fallback-c)", len(rec.Groups), rec.Groups)
+	if rec.GroupCount() != 3 {
+		t.Fatalf("recorded groups = %d, want 3 (primary, fallback-b, fallback-c)", rec.GroupCount())
 	}
 	partial, from := rec.BestSalvage()
 	if from == nil || partial == nil {
@@ -221,8 +62,38 @@ func TestRoundRecorder_FallbackTrickleNeverShadowsPrimaryPartial(t *testing.T) {
 	if !rec.HasConsumePhaseFailure() {
 		t.Fatal("HasConsumePhaseFailure = false, want true (both streaming groups died mid-stream)")
 	}
-	if last := rec.Groups[2]; last.Model != "fallback-c" || last.BestPartial != nil {
-		t.Fatalf("last group = %+v, want fallback-c with no salvage (rejected at open)", last)
+	// The chain walked on to fallback-c, which was rejected at open: it ran
+	// last and contributed no salvage of its own.
+	if sample := rec.QuotaSample(); sample.Model != "fallback-c" {
+		t.Fatalf("last group = %q, want fallback-c (rejected at open)", sample.Model)
+	}
+
+	// Settling the round persists the primary's draft, and steers with the
+	// draft-reuse wording that only a substantial salvage earns. The same
+	// evidence composed over the fallback's trickle instead renders the
+	// fragment wording, so the persisted steering proves the salvage carried
+	// the draft's bytes rather than the trickle's or the rejected group's.
+	before := len(sessionHistory(sess))
+	sess.settleFailedRound(err)
+	hist := sessionHistory(sess)
+	if len(hist) != before+2 {
+		t.Fatalf("settlement persisted %v, want a salvage turn and a steering turn", settledKinds(hist[before:]))
+	}
+	if got := hist[before].Message.Text(); got != primaryDraft {
+		t.Errorf("salvaged turn carried %d bytes, want the %d-byte primary draft", len(got), len(primaryDraft))
+	}
+	steering := hist[before+1].Message.Text()
+	if got := model.ComposeFailureSteering(rec, err, len(primaryDraft), sess.resultToolName()); got != steering {
+		t.Errorf("persisted steering = %q, want the composition over the draft's bytes: %q", steering, got)
+	}
+	// The draft wording does not name a size; a fragment report does. The same
+	// evidence over another substantial salvage must compose the identical
+	// text, while the trickle's bytes compose something else.
+	if other := model.ComposeFailureSteering(rec, err, len(primaryDraft)+4096, sess.resultToolName()); other != steering {
+		t.Errorf("persisted steering = %q, varies with the salvage's size, want the size-independent draft wording: %q", steering, other)
+	}
+	if trickleSteering := model.ComposeFailureSteering(rec, err, len(trickle), sess.resultToolName()); trickleSteering == steering {
+		t.Errorf("persisted steering = %q, equals the wording for a %d-byte fragment salvage", steering, len(trickle))
 	}
 }
 
@@ -232,8 +103,7 @@ func TestRoundRecorder_FallbackTrickleNeverShadowsPrimaryPartial(t *testing.T) {
 // "nothing happened" rather than indexing into an empty slice, and both
 // settlement paths must persist nothing: no salvage, no steering, and above all
 // no phantom assistant turn claiming the model produced output it never
-// produced. (SteeringGroup's own empty case is pinned by
-// TestRoundRecorder_SteeringGroupNilWithoutConsumePhase.)
+// produced.
 func TestRoundRecorder_EmptyRecorderSettlesNothing(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t)
@@ -241,7 +111,7 @@ func TestRoundRecorder_EmptyRecorderSettlesNothing(t *testing.T) {
 	sess.beginRoundRecorder()
 
 	rec := sess.roundSalvageRecorder()
-	if rec == nil || len(rec.Groups) != 0 {
+	if rec == nil || rec.GroupCount() != 0 {
 		t.Fatalf("recorder = %+v, want an empty one for a round that never called the model", rec)
 	}
 	if partial, from := rec.BestSalvage(); partial != nil || from != nil {
@@ -253,8 +123,8 @@ func TestRoundRecorder_EmptyRecorderSettlesNothing(t *testing.T) {
 	// A failure that never reached the provider is not a provider failure, so
 	// the round is in the excluded class and settles nothing at all.
 	abortErr := errors.New("round aborted before the model call")
-	if got := classifySettlement(rec, abortErr); got != settleNone {
-		t.Fatalf("classifySettlement on an empty recorder = %v, want settleNone", got)
+	if got := model.ClassifySettlement(rec, abortErr, 0); got != model.SettleNone {
+		t.Fatalf("ClassifySettlement on an empty recorder = %v, want SettleNone", got)
 	}
 
 	before := len(sessionHistory(sess))
@@ -286,7 +156,7 @@ func TestRoundRecorder_FreshPerRound(t *testing.T) {
 	if rec == nil {
 		t.Fatal("currentRoundRecord = nil, want the last round's recorder")
 	}
-	if len(rec.Groups) != 1 {
-		t.Fatalf("recorded groups = %d, want 1 (a per-turn recorder would have accumulated both rounds)", len(rec.Groups))
+	if rec.GroupCount() != 1 {
+		t.Fatalf("recorded groups = %d, want 1 (a per-turn recorder would have accumulated both rounds)", rec.GroupCount())
 	}
 }

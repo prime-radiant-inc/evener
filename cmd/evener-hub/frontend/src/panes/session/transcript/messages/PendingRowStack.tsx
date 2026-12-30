@@ -10,9 +10,9 @@ import {
   formatElapsed,
   hasForeignHarness,
   type ItemFile,
-  type ItemImage,
   type ItemModel,
   isTurnActive,
+  SHUT_DOWN_STATUSES,
   sessionActionError,
 } from "@evener/appwire-client";
 import type { PendingMessage } from "@evener/appwire-client/state/mutation";
@@ -33,6 +33,7 @@ import type {
   MutationOutboxRecord,
   MutationRecoveryRecord,
 } from "../../../../stores/mutationOutbox";
+import { isUnansweredClear, mayHaveRunInQueue } from "../../../../stores/mutationOutbox";
 import { ownerHandoffRef } from "../../../../stores/recoveryFence";
 import {
   threadsStore,
@@ -48,6 +49,7 @@ import {
   refreshPendingTurnsProjection,
   removeQueuedPendingTurn,
   retryBlockedPendingTurn,
+  retryUnansweredClearPendingTurn,
   useBlockedMessageEntries,
   useCanceledMessageEntries,
   useEditablePendingMutationIds,
@@ -63,6 +65,7 @@ import {
   truncateForDisplay,
 } from "../../composer/queue/queueDisplay";
 import {
+  consumeQueueRowRestore,
   requestQueueRowRestore,
   useActiveRecoveryIds,
   useComposerBusy,
@@ -224,17 +227,17 @@ const GLYPH_EDIT = <span aria-hidden="true">✎</span>;
 const GLYPH_REMOVE = <span aria-hidden="true">✕</span>;
 const GLYPH_STEER = <span aria-hidden="true">⇧</span>;
 
-// The provisional bubble every pending family starts from; only the text and
-// the gallery bytes differ between a queue entry, a durable record and the
-// merged projection row that owns it.
-function pendingItem(id: string, text: string, images?: ItemImage[], files?: readonly PendingMessageFile[]): ItemModel {
+// The merged message owns the sender and attachments even when a queue entry
+// or durable record supplies the row's id and preview.
+function pendingItem(id: string, text: string, { actor, images, files }: PendingMessage): ItemModel {
   const itemFiles = itemFilesOf(files);
   return {
     id,
     turnId: "",
     type: "userMessage",
+    actor,
     text,
-    ...(images !== undefined && images.length > 0 ? { images } : {}),
+    ...(images.length > 0 ? { images } : {}),
     ...(itemFiles.length > 0 ? { files: itemFiles } : {}),
   };
 }
@@ -405,6 +408,9 @@ export function PendingRowStack({
   );
 
   const turnActive = isTurnActive(model?.status.type ?? "");
+  // The queue of a session that shut down waits in its files: changing it takes
+  // the runtime that a message to the session starts.
+  const queueAtRest = SHUT_DOWN_STATUSES.has(model?.status.type ?? "");
 
   // The recovery fence, re-read live at the press (the same render-vs-press
   // rule every queue press follows): the hub refuses the queue's verbs for
@@ -412,7 +418,8 @@ export function PendingRowStack({
   // handlers below; guardSteerPress adds the live-controls refusal check
   // the Steer-now press carries.
   const guardQueuePress = (): boolean => {
-    if (pressLocalRecoveryFenced(sessionRef)) {
+    const liveStatus = threadsStore.getState().threads.get(sessionRef)?.status.type ?? "";
+    if (pressLocalRecoveryFenced(sessionRef) || SHUT_DOWN_STATUSES.has(liveStatus)) {
       toasts.push("error", QUEUE_ACTIONS_RECOVERY_FENCED_REASON);
       return true;
     }
@@ -476,25 +483,21 @@ export function PendingRowStack({
     }
   }
 
-  // Edit a daemon queue row: loser-safe order (the retired strip's own) -
-  // the row's full text reaches the composer FIRST (through the restore
-  // seam; Composer owns the merge and the caret), then the queued copy is
-  // removed. A failure on the remove half leaves the user's text in the
-  // composer and an honest toast, never a silently duplicated message. A
-  // seat with no mounted composer never consumes the request, so the
-  // remove half only runs after the text provably landed somewhere.
+  // Edit a daemon queue row. The message stays in the queue, and out of the
+  // composer, until the daemon has handed it back: one that has already begun
+  // runs, and a copy of it would run twice. A refusal's own row says why.
   async function handleEdit(
     index: number,
     entryId: string,
-    fullText: string,
+    text: string,
     skillNames?: readonly string[],
     commandNames?: readonly string[],
     mentions?: readonly ComposerMention[],
     knownAttachments = false,
   ): Promise<void> {
     if (guardQueuePress()) return;
-    // Recheck attachment counts against live queue state before restoring or
-    // canceling so a row carrying images or files can never lose its uploads.
+    // Recheck attachment counts against live queue state before canceling so a
+    // row carrying images or files can never lose its uploads.
     if (knownAttachments) return;
     const liveQueue = threadsStore.getState().threads.get(sessionRef)?.queue;
     if (liveQueue) {
@@ -505,25 +508,18 @@ export function PendingRowStack({
     }
     setRowBusy(entryId, true);
     try {
-      requestQueueRowRestore(
-        sessionRef,
-        mentions
-          ? { text: fullText, skillNames, commandNames, mentions, target: paneId ?? null }
-          : { text: fullText, skillNames, commandNames, target: paneId ?? null },
-      );
-      const composerTookIt = await waitForQueueRowRestoreConsumed(sessionRef);
-      if (!composerTookIt) {
-        // No composer of this ref consumed the request: leave the queued
-        // entry where it is rather than removing a message whose text
-        // landed nowhere.
-        toasts.push("error", "Open the session composer to edit this message");
-      } else {
-        try {
-          await threadsStore.getState().cancelQueued(sessionRef, index, entryId);
-        } catch (err) {
-          toasts.push("error", `Moved to the composer, but couldn't remove it from the queue: ${errorText(err)}`);
-        }
-      }
+      const message = await threadsStore.getState().editQueued(sessionRef, index, entryId, {
+        text,
+        skillNames,
+        commandNames,
+        mentions,
+      });
+      if (!message) return;
+      requestQueueRowRestore(sessionRef, { recoveryRecord: message, target: paneId ?? null });
+      // With no composer to open it, the message keeps its own row here.
+      if (!(await waitForQueueRowRestoreConsumed(sessionRef))) consumeQueueRowRestore(sessionRef);
+    } catch (err) {
+      toasts.push("error", sessionActionError("Couldn't take this message out of the queue", err));
     } finally {
       setRowBusy(entryId, false);
     }
@@ -550,7 +546,7 @@ export function PendingRowStack({
     const id = record.clientMutationId;
     if (localActions.current.has(id)) return;
     if (action === "edit") {
-      requestQueueRowRestore(sessionRef, { text: "", outboxRecord: record, target: paneId ?? null });
+      requestQueueRowRestore(sessionRef, { outboxRecord: record, target: paneId ?? null });
       return;
     }
     localActions.current.add(id);
@@ -594,6 +590,17 @@ export function PendingRowStack({
     }
   }
 
+  async function handleRetryClear(record: MutationRecoveryRecord): Promise<void> {
+    setRowBusy(record.clientMutationId, true);
+    try {
+      await retryUnansweredClearPendingTurn(record.clientMutationId, sessionRef);
+    } catch (error) {
+      toasts.push("error", `Retry failed: ${errorText(error)}`);
+    } finally {
+      setRowBusy(record.clientMutationId, false);
+    }
+  }
+
   async function handleDismiss(record: MutationRecoveryRecord): Promise<void> {
     setRowBusy(record.clientMutationId, true);
     try {
@@ -611,7 +618,7 @@ export function PendingRowStack({
     }
   }
 
-  async function handleCopy(record: MutationRecoveryRecord): Promise<void> {
+  async function handleCopy(record: MutationOutboxRecord): Promise<void> {
     setRowBusy(record.clientMutationId, true);
     try {
       const { text, skillNames, commandNames } = outboxRecordPreview(record);
@@ -698,7 +705,7 @@ export function PendingRowStack({
     renderById.set(message.id, () => (
       <PendingRow
         key={message.displayId ?? message.id}
-        item={pendingItem(message.id, message.displayText || "[queued messages]", message.images, message.files)}
+        item={pendingItem(message.id, message.displayText || "[queued messages]", message)}
         provisional={pendingMessageCaption(message, turnActive, now, hubRefused, foreignHarness)}
         busy={hubRefused}
       />
@@ -755,8 +762,9 @@ export function PendingRowStack({
       (fullText ?? "").trim() === "" &&
       (entrySkillNames?.length ?? 0) === 0 &&
       (entryCommandNames?.length ?? 0) === 0;
-    const editDisabledReason =
-      carriesImages && carriesFiles
+    const editDisabledReason = queueAtRest
+      ? QUEUE_ACTIONS_RECOVERY_FENCED_REASON
+      : carriesImages && carriesFiles
         ? "Editing can't take the attachments back - remove the message and re-attach them instead"
         : carriesFiles
           ? "Editing can't take the file back - remove the message and re-attach it instead"
@@ -803,7 +811,7 @@ export function PendingRowStack({
             label="Edit message"
             icon={GLYPH_EDIT}
             size="sm"
-            disabled={!hasTexts || imageOnly || carriesAttachments || busy}
+            disabled={!hasTexts || imageOnly || carriesAttachments || queueAtRest || busy}
             disabledReason={editDisabledReason}
             onClick={() => {
               if (entryId !== undefined && fullText !== undefined) {
@@ -825,7 +833,8 @@ export function PendingRowStack({
           icon={GLYPH_REMOVE}
           variant="danger"
           size="sm"
-          disabled={busy}
+          disabled={queueAtRest || busy}
+          disabledReason={queueAtRest ? QUEUE_ACTIONS_RECOVERY_FENCED_REASON : ""}
           onClick={() => {
             if (entryId !== undefined) void handleCancel(index, entryId);
           }}
@@ -847,8 +856,7 @@ export function PendingRowStack({
             : [fullText !== undefined && fullText.trim() !== "" ? fullText : previewText, namedMarkers]
                 .filter(Boolean)
                 .join(" "),
-          mergedRow.images,
-          mergedRow.files,
+          mergedRow,
         )}
         provisional={pendingMessageCaption(mergedRow, turnActive, now, false, foreignHarness)}
         footer={actions}
@@ -875,12 +883,7 @@ export function PendingRowStack({
     renderById.set(message.id, () => (
       <PendingRow
         key={message.displayId ?? message.id}
-        item={pendingItem(
-          record.clientMutationId,
-          recordPreview(record) || "[queued messages]",
-          message.images,
-          message.files,
-        )}
+        item={pendingItem(record.clientMutationId, recordPreview(record) || "[queued messages]", message)}
         provisional={hubRefused ? "Waiting for the hub" : "Waiting to send"}
         footer={actions}
         kind="waiting"
@@ -901,9 +904,17 @@ export function PendingRowStack({
       return;
     const rowBusy = busyEntryIds.has(record.clientMutationId);
     const retryError = retryErrors.get(record.clientMutationId);
+    const text = recordPreview(record);
     const actions = (
       <>
         {renderLocalActions(record, rowBusy)}
+        {/* The message of an edit that nobody has answered: its words can be
+            kept, but not changed while it may still run. */}
+        {record.method === "turn/cancelQueued" && text !== "" && (
+          <Button size="sm" variant="quiet" disabled={rowBusy} onClick={() => void handleCopy(record)}>
+            Copy
+          </Button>
+        )}
         <RetryButton record={record} busy={rowBusy} onRetry={() => void handleRetry(record)} />
       </>
     );
@@ -916,7 +927,7 @@ export function PendingRowStack({
     renderById.set(message.id, () => (
       <PendingRow
         key={message.displayId ?? message.id}
-        item={pendingItem(record.clientMutationId, recordPreview(record), message.images, message.files)}
+        item={pendingItem(record.clientMutationId, text, message)}
         provisional={label}
         footer={
           <>
@@ -934,8 +945,13 @@ export function PendingRowStack({
     const rowBusy = busyEntryIds.has(record.clientMutationId);
     const isInterrupt = record.method === "turn/interrupt";
     // Stop, queue cancellation and Clear carry no editable composition.
-    // Their refused rows offer Dismiss with the daemon's reason.
+    // Their refused rows offer Dismiss with the daemon's reason. A Clear that
+    // got no answer from a stopped session offers Retry as well.
+    const unansweredClear = isUnansweredClear(record);
     const isControlFailure = message.interrupt === true;
+    // A message whose edit ended without an answer may have run, so its words are
+    // there to copy.
+    const editUnanswered = mayHaveRunInQueue(record);
     const reason = record.recoveryReason;
     if (record.recoveryKind === "orphaned") {
       // The merged projection's recovery row is built from the family's own
@@ -943,7 +959,7 @@ export function PendingRowStack({
       renderById.set(message.id, () => (
         <PendingRow
           key={message.displayId ?? message.id}
-          item={pendingItem(record.clientMutationId, recordPreview(record), message.images, message.files)}
+          item={pendingItem(record.clientMutationId, recordPreview(record), message)}
           provisional="Destination deleted"
           footer={
             <Button size="sm" variant="quiet" disabled={rowBusy} onClick={() => void handleCopy(record)}>
@@ -962,17 +978,35 @@ export function PendingRowStack({
     renderById.set(message.id, () => (
       <PendingRow
         key={message.displayId ?? message.id}
-        item={pendingItem(record.clientMutationId, recoveryPreview(record), message.images, message.files)}
-        provisional={reason ? `Not delivered · ${reason}` : "Not delivered"}
+        item={pendingItem(record.clientMutationId, recoveryPreview(record), message)}
+        provisional={
+          unansweredClear || editUnanswered
+            ? "Delivery uncertain"
+            : reason
+              ? `Not delivered · ${reason}`
+              : "Not delivered"
+        }
         footer={
-          isControlFailure ? (
-            <IconButton
-              label="Dismiss"
-              icon={GLYPH_REMOVE}
-              size="sm"
-              disabled={rowBusy}
-              onClick={() => void handleDismiss(record)}
-            />
+          isControlFailure || editUnanswered ? (
+            <>
+              {editUnanswered && (
+                <Button size="sm" variant="quiet" disabled={rowBusy} onClick={() => void handleCopy(record)}>
+                  Copy
+                </Button>
+              )}
+              {unansweredClear && (
+                <Button size="sm" variant="quiet" disabled={rowBusy} onClick={() => void handleRetryClear(record)}>
+                  Retry
+                </Button>
+              )}
+              <IconButton
+                label="Dismiss"
+                icon={GLYPH_REMOVE}
+                size="sm"
+                disabled={rowBusy}
+                onClick={() => void handleDismiss(record)}
+              />
+            </>
           ) : managedByAnotherAgent ? undefined : (
             <IconButton
               label="Edit message"
@@ -986,9 +1020,7 @@ export function PendingRowStack({
               // reason stays reachable from the keyboard.
               disabled={rowBusy || composerBusy}
               disabledReason={composerBusy ? "Wait for the current message to finish sending" : ""}
-              onClick={() =>
-                requestQueueRowRestore(sessionRef, { text: "", recoveryRecord: record, target: paneId ?? null })
-              }
+              onClick={() => requestQueueRowRestore(sessionRef, { recoveryRecord: record, target: paneId ?? null })}
             />
           )
         }
@@ -1009,7 +1041,7 @@ export function PendingRowStack({
         ) : (
           <PendingRow
             key={displayId}
-            item={pendingItem(message.id, message.displayText, message.images, message.files)}
+            item={pendingItem(message.id, message.displayText, message)}
             provisional={pendingMessageCaption(
               message,
               turnActive,

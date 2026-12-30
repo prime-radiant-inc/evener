@@ -137,9 +137,8 @@ func Convert(header transcript.Header, entries []transcript.Entry, opts Options)
 		turn := entry.Turn
 		if turn.OriginalOrdinal != nil {
 			// A compaction fold re-appends copies of the turns recorded during
-			// the fold after its markers. markLastPairOrdinalLocked in
-			// agent/session.go stamps each copy with the ordinal of the entry
-			// it copies, and publishFoldTransaction in
+			// the fold after its markers. conversation.Recorder.SettlePair
+			// retains the original ordinal, and publishFoldTransaction in
 			// agent/session_compaction.go writes the copies after the markers.
 			// The original is already in this trajectory, and a duplicated
 			// line is not a second step or a second spend —
@@ -312,7 +311,7 @@ func Convert(header transcript.Header, entries []transcript.Entry, opts Options)
 			// landed in this position, and the first of them meant an
 			// exported trajectory could not say the run failed — it read as a
 			// run that simply stopped (kata 3d56).
-			// agent/transcript_render.go takes the same posture for the same
+			// agent/internal/transcriptview/render.go takes the same posture for the same
 			// reason: unknown kinds are labeled, never silently dropped.
 			//
 			// The encoding is the one CHECKPOINT, SUMMARY and MODEL_SWITCH

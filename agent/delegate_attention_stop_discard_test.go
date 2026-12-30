@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 )
 
@@ -30,7 +31,7 @@ func TestDelegateAttention_LiveStopCompletionDiscardsLateBoundWake(t *testing.T)
 	)
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, c, delegateID, "")
-	writeDelegateAttentionTranscript(t, transcriptPath(c.stateDir, childSessionID), childSessionID, attentionID)
+	writeDelegateAttentionTranscript(t, c.stateDir, childSessionID, attentionID)
 
 	result, cancelPlan, _, err := c.StopSubtree(rootDelegateActor("root-session"), delegateID)
 	if err != nil {
@@ -58,8 +59,8 @@ func TestDelegateAttention_LiveStopCompletionDiscardsLateBoundWake(t *testing.T)
 			t.Fatalf("Reconcile: %v", err)
 		}
 		for _, plan := range plans.attention {
-			if plan.disposition != delegateAttentionDiscarded {
-				t.Fatalf("stop-bound attention disposition = %q, want %q", plan.disposition, delegateAttentionDiscarded)
+			if plan.disposition != attentionfold.Discarded {
+				t.Fatalf("stop-bound attention disposition = %q, want %q", plan.disposition, attentionfold.Discarded)
 			}
 			if err := c.executeDelegateAttentionCleanup(plan); err != nil {
 				t.Fatalf("executeDelegateAttentionCleanup: %v", err)
@@ -112,7 +113,7 @@ func TestDelegateAttention_LiveStopSettlementDiscardsBoundAttention(t *testing.T
 	)
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, c, delegateID, "")
-	writeDelegateAttentionTranscript(t, transcriptPath(c.stateDir, childSessionID), childSessionID, attentionID)
+	writeDelegateAttentionTranscript(t, c.stateDir, childSessionID, attentionID)
 	c.noteDelegateAttention(delegateID, attentionID)
 	if !c.hasPendingDelegateAttention() {
 		t.Fatal("armed attention is not pending before the stop")

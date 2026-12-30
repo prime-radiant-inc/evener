@@ -20,19 +20,6 @@ func writeAPIError(w http.ResponseWriter, status int, msg string) {
 	writeAPIJSON(w, status, hubapi.ErrorResponse{Error: msg})
 }
 
-func writeAPIWireError(w http.ResponseWriter, fallbackStatus int, err error) {
-	wire, ok := wireErrorFromError(err)
-	if !ok {
-		writeAPIError(w, fallbackStatus, err.Error())
-		return
-	}
-	writeAPIJSON(w, statusForWireError(wire, fallbackStatus), hubapi.ErrorResponse{
-		Error:           wire.Message,
-		Code:            wire.Code,
-		EvenerErrorInfo: evenerErrorInfoFromData(wire.Data),
-	})
-}
-
 func wireErrorFromError(err error) (appwire.WireError, bool) {
 	if wire, ok := errors.AsType[appwire.WireError](err); ok {
 		return wire, true
@@ -84,10 +71,7 @@ func (s *WebServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		MobileAPIVersion: hubapi.MobileAPIVersion,
 		StartedAt:        s.startedAt,
 		HubAddr:          s.cfg.HubAddr,
-		RunDir:           s.cfg.RunDir,
-		StateGlob:        s.apiStateGlob(),
 		BackendGitSha:    buildinfo.GitSHA,
-		FrontendHash:     s.frontendHash,
 		WebAppBuilt:      webAppBuilt(distFS()),
 		Capabilities: hubapi.HealthCapabilities{
 			TranscriptFollow: true,
@@ -103,11 +87,4 @@ func (s *WebServer) handleAPIDebugSubscriptions(w http.ResponseWriter, r *http.R
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeAPIJSON(w, http.StatusOK, s.appRPC.DebugSubscriptions())
-}
-
-func (s *WebServer) apiStateGlob() string {
-	if s.cfg.Past == nil {
-		return ""
-	}
-	return s.cfg.Past.StateGlob()
 }

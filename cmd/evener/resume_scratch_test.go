@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
@@ -56,7 +59,7 @@ func TestFailedResumeKeepsTheSessionsScratch(t *testing.T) {
 		if !errors.Is(err, errRestore) {
 			t.Fatalf("launch error = %v, want the restore failure", err)
 		}
-		if !strings.Contains(scratch, "evener-scratch-"+sessionID) {
+		if !strings.Contains(scratch, filepath.Join("scratch", sessionID, sessionID)) {
 			t.Fatalf("resumed scratch = %q, want it in the session's tree", scratch)
 		}
 		if _, err := os.Stat(scratch); err != nil {
@@ -93,4 +96,31 @@ func TestFailedResumeKeepsTheSessionsScratch(t *testing.T) {
 		err := runServeWithDeps([]string{"--dir", stateDir, "--state-dir", stateDir, "--run-dir", t.TempDir(), "--resume", sessionID}, deps)
 		assertKept(t, err, scratch)
 	})
+}
+
+// A resumed external-harness session looks for its scratch in the base its meta
+// recorded too.
+func TestResumedACPSessionReopensTheScratchInTheRecordedBase(t *testing.T) {
+	sessionID, base := identifier.MustNewSessionID(), testfs.CanonicalTempDir(t)
+	want := filepath.Join(base, "evener-scratch-"+sessionID, sessionID)
+	if err := os.MkdirAll(want, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var scratch string
+	launch := acpFullLaunchConfig{disableMemory: true, provisionSandbox: func(env *execenv.LocalExecutionEnvironment, _ *agent.SessionConfig, _ string) (err error) {
+		scratch, _, err = env.EnsureSessionScratch()
+		return err
+	}}
+	host, err := openACPFullHost(acpFullHostOptions{
+		ctx: t.Context(), profile: acpprofile.Profile{ID: "antigravity", Agent: "agy"},
+		cwd: t.TempDir(), stateDir: t.TempDir(), sessionID: sessionID,
+		resumed: true, scratchTempDir: base, launch: launch,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { host.Close() })
+	if scratch != want {
+		t.Errorf("the resumed session's scratch is %s, its files are in %s", scratch, want)
+	}
 }

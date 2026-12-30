@@ -2,6 +2,7 @@ import type { InputItem } from "../../types.gen";
 import { COMPOSER_METHODS, PENDING_TURN_METHODS } from "./composerMethods";
 import type { MutationStopBarrier } from "./outbox";
 import type { MutationAttachmentRef, MutationIntent, MutationOutboxRecord, MutationRecoveryRecord } from "./records";
+import { effectiveWireId } from "./records";
 
 // Optional composition ownership actions, separate from the dispatcher's port.
 // Lost claims resolve absent/false. Storage failures reject, never enqueue a fallback.
@@ -72,9 +73,16 @@ function isLocalQueuedMessage(record: MutationOutboxRecord): boolean {
   return record.attempted === false;
 }
 
-// Editing an uncertain row is the user choosing to send it again: the edit
-// brings the text back to the composer, and the send that follows is a new
-// message. That is the user's call, not a duplicate the client should hide.
+// Whether a row provably never left the client: it carries explicit proof of no
+// unresolved attempt, and no earlier row's possibly delivered wire id. Taking
+// such a message back undoes it; any other may have reached the session.
+export function neverLeftClient(record: MutationOutboxRecord): boolean {
+  return record.attempted === false && effectiveWireId(record) === record.clientMutationId;
+}
+
+// Edit opens the message without sending it. Browser recovery can replay an
+// unchanged uncertain request under the original ID. Changed content starts
+// a new request. The payload comparison belongs to resendRecovery.
 
 function recordInput(record: MutationOutboxRecord): InputItem[] {
   return Array.isArray(record.payload.input) ? (record.payload.input as InputItem[]) : [];

@@ -36,6 +36,12 @@ function mutationRecord(input: InputItem[], overrides: Partial<MutationRecord> =
   };
 }
 
+function draft<
+  O extends Partial<RecoveredComposition<InputAttachment>> = Partial<RecoveredComposition<InputAttachment>>,
+>(text: string, overrides: O = {} as O): ComposerComposition<InputAttachment> & O {
+  return { text, attachments: [], skillNames: [], commandNames: [], ...overrides };
+}
+
 function imageData(input: InputItem[]): string[] {
   return input.flatMap((item) => (item.type === "image" && typeof item.data === "string" ? [item.data] : []));
 }
@@ -340,12 +346,7 @@ test("recoverMutationComposition restores the exact occurrence a record names", 
 // append offset. The range must travel with it, or the repaired record would
 // name an offset that now holds someone else's prose.
 test("a merged recovered adoption keeps its range at the offset it lands on", () => {
-  const current: ComposerComposition<InputAttachment> = {
-    text: "mine ",
-    attachments: [],
-    skillNames: [],
-    commandNames: [],
-  };
+  const current: ComposerComposition<InputAttachment> = draft("mine ");
   const queuedText = "[image 1] tail";
   const recovered = recoverMutationComposition(
     mutationRecord([{ type: "text", text: queuedText }], {
@@ -402,14 +403,10 @@ test("recoverMutationComposition does not adopt a marker its own attachments bac
 // the queued message, because repairing that "missing" reference would delete
 // prose the person wrote.
 test("a dormant current-side adoption does not claim a queued literal", () => {
-  const current: ComposerComposition<InputAttachment> = {
-    text: "prose only",
-    attachments: [],
-    skillNames: [],
-    commandNames: [],
+  const current: ComposerComposition<InputAttachment> = draft("prose only", {
     // Removed from the text, still carried: this is what an undo would restore.
     adoptedImageMarkers: [1],
-  };
+  });
   const queuedText = "queued prose says [image 1]";
   const recovered = recoverMutationComposition(mutationRecord([{ type: "text", text: queuedText }]));
 
@@ -467,15 +464,11 @@ test("a current-side adopted rename moves only the occurrence the record located
   const adoptedStart = currentText.indexOf("[image 1]");
   const adopted = { marker: 1, start: adoptedStart, end: adoptedStart + "[image 1]".length };
   expect(adopted).toEqual({ marker: 1, start: 8, end: 17 });
-  const current: ComposerComposition<InputAttachment> = {
-    text: currentText,
-    attachments: [],
-    skillNames: [],
-    commandNames: [],
+  const current: ComposerComposition<InputAttachment> = draft(currentText, {
     mentions: [{ kind: "command", name: "inspect", offset: currentText.indexOf("/inspect") }],
     adoptedImageMarkers: [1],
     adoptedImageRanges: [adopted],
-  };
+  });
   const recovered = recoverMutationComposition(mutationRecord([{ type: "text", text: "queued prose says [image 1]" }]));
 
   const merged = mergeComposerCompositions(current, recovered);
@@ -506,12 +499,7 @@ test("a current-side adopted rename moves only the occurrence the record located
 // names, and the mention past it keeps its exact position.
 test("a recovered-side adopted rename moves only the occurrence the record located", () => {
   const currentText = "mine [image 1] [image 2] [image 3] [image 4] [image 5] [image 6] [image 7] [image 8] [image 9]";
-  const current: ComposerComposition<InputAttachment> = {
-    text: currentText,
-    attachments: [],
-    skillNames: [],
-    commandNames: [],
-  };
+  const current: ComposerComposition<InputAttachment> = draft(currentText);
   const queuedText = "theirs [image 1] literal [image 1] /inspect";
   const adoptedStart = queuedText.indexOf("[image 1]");
   expect(adoptedStart).toBe(7);
@@ -708,12 +696,7 @@ test("merge renumbers a colliding [image 1] without moving a [file 1] tile", () 
 test("merge keeps a recovered adopted [file 2] and renumbers it off a current literal", () => {
   const currentText = "mine [file 2]";
   const queuedText = "see [file 2]";
-  const current: ComposerComposition<InputAttachment> = {
-    text: currentText,
-    attachments: [],
-    skillNames: [],
-    commandNames: [],
-  };
+  const current: ComposerComposition<InputAttachment> = draft(currentText);
   const queuedStart = queuedText.indexOf("[file 2]");
   const recovered = recoverMutationComposition(
     mutationRecord([{ type: "text", text: queuedText }], {
@@ -835,13 +818,9 @@ test("detaching a current [image 1] for an incoming literal skips a sibling curr
     skillNames: [],
     commandNames: [],
   };
-  const recovered: RecoveredComposition<InputAttachment> = {
-    text: "unrecorded [image 1]",
-    attachments: [],
-    skillNames: [],
-    commandNames: [],
+  const recovered: RecoveredComposition<InputAttachment> = draft("unrecorded [image 1]", {
     imageReferences: "unavailable",
-  };
+  });
 
   const merged = mergeComposerCompositions(current, recovered);
 
@@ -875,10 +854,7 @@ test("preserves original attachment markers with gaps when merging into an empty
       },
     ),
   );
-  const intoEmpty = mergeComposerCompositions(
-    { text: "", attachments: [], skillNames: [], commandNames: [] },
-    recoveredGap,
-  );
+  const intoEmpty = mergeComposerCompositions(draft(""), recoveredGap);
   expect(intoEmpty.text).toBe("see [file 2]");
   expect(intoEmpty.attachments.map((item) => [item.kind ?? "image", item.marker])).toEqual([["file", 2]]);
 

@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -91,11 +92,11 @@ func transparentResultsSeedJob(t *testing.T, sess *Session, owner string, output
 		EndedAt: &finished, TerminalGen: "gen_tr", OutputBytes: totalBytes,
 	})
 	closeJobJournal(t, endStore)
-	target, err := locateLocalJobRetainedTarget(stateDir, jobID)
+	target, err := jobview.LocateRetainedTarget(stateDir, jobID)
 	if err != nil {
 		t.Fatalf("locate seeded job: %v", err)
 	}
-	meta, err := readLocalJobRetainedMetadata(target)
+	meta, err := target.ReadMetadata()
 	if err != nil {
 		t.Fatalf("read seeded job metadata: %v", err)
 	}
@@ -389,11 +390,11 @@ func TestArtifactsJobRefs(t *testing.T) {
 		}
 		payload := b.String()
 		jobID, _, retained := transparentResultsSeedJob(t, sess, owner, payload, 2048)
-		target, err := locateLocalJobRetainedTarget(sess.stateDir, jobID)
+		target, err := jobview.LocateRetainedTarget(sess.stateDir, jobID)
 		if err != nil {
 			t.Fatalf("locate job: %v", err)
 		}
-		meta, err := readLocalJobRetainedMetadata(target)
+		meta, err := target.ReadMetadata()
 		if err != nil {
 			t.Fatalf("read metadata: %v", err)
 		}
@@ -708,11 +709,10 @@ func TestExecToolCapturesOuterToolResults(t *testing.T) {
 		sess.noteOuterToolResult(transparentResultsCall("c-close", "shell", `{}`), nil, transparentResultsExecResult("shell", "c-close", "retained bytes", false), "")
 		sess.Close()
 		sess.mu.Lock()
-		n := len(sess.outerToolResults)
-		b := sess.outerToolResultsBytes
+		entries, visible := sess.outerToolResultHistory.List(codemode.ResultHistoryEntryCap)
 		sess.mu.Unlock()
-		if n != 0 || b != 0 {
-			t.Fatalf("after Close outerToolResults len=%d bytes=%d, want 0/0", n, b)
+		if len(entries) != 0 || visible != 0 {
+			t.Fatalf("after Close result history len=%d visible=%d, want 0/0", len(entries), visible)
 		}
 	})
 }
@@ -800,8 +800,10 @@ func TestOuterToolResultRingBounds(t *testing.T) {
 	t.Run("inline budget drops oldest entries first", func(t *testing.T) {
 		t.Parallel()
 		sess, host := transparentResultsSession(t)
-		chunk := strings.Repeat("z", 100_000)
-		for i := range 90 {
+		// Large enough that the byte budget evicts before the entry cap does.
+		chunk := strings.Repeat("z", 200_000)
+		const noted = 50
+		for i := range noted {
 			id := fmt.Sprintf("c-%02d", i)
 			sess.noteOuterToolResult(transparentResultsCall(id, "shell", `{}`), nil, transparentResultsExecResult("shell", id, chunk, false), "")
 		}
@@ -809,8 +811,21 @@ func TestOuterToolResultRingBounds(t *testing.T) {
 		if err != nil {
 			t.Fatalf("last: %v", err)
 		}
-		if last["callId"] != "c-89" {
+		if last["callId"] != "c-49" {
 			t.Fatalf("last = %#v, want the newest entry to survive inline eviction", last["callId"])
+		}
+		if _, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "stat", Ref: "call:c-00"}); err == nil {
+			t.Fatal("the oldest entry outlived the inline budget")
+		}
+		sess.mu.Lock()
+		entries, _ := sess.outerToolResultHistory.List(codemode.ResultHistoryEntryCap)
+		sess.mu.Unlock()
+		held := 0
+		for _, entry := range entries {
+			held += len(entry.Output)
+		}
+		if held > codemode.ResultHistoryInlineBytes || held+len(chunk) <= codemode.ResultHistoryInlineBytes {
+			t.Fatalf("%d entries hold %d bytes, want as many as the %d-byte budget allows", len(entries), held, codemode.ResultHistoryInlineBytes)
 		}
 	})
 }
@@ -1268,10 +1283,10 @@ func TestOuterToolResultRingOnlyCapturesInCodeMode(t *testing.T) {
 		sess.Close()
 		record(sess)
 		sess.mu.Lock()
-		n := len(sess.outerToolResults)
+		entries, _ := sess.outerToolResultHistory.List(codemode.ResultHistoryEntryCap)
 		sess.mu.Unlock()
-		if n != 0 {
-			t.Fatalf("closing session accepted late outer tool result: len=%d, want 0", n)
+		if len(entries) != 0 {
+			t.Fatalf("closing session accepted late outer tool result: len=%d, want 0", len(entries))
 		}
 	})
 }
@@ -1842,7 +1857,7 @@ func TestArtifactsLastUTF8BinaryAndCancellation(t *testing.T) {
 	t.Run("split multibyte rune at 256KiB stays valid UTF-8", func(t *testing.T) {
 		t.Parallel()
 		sess, host := transparentResultsSession(t)
-		payload := strings.Repeat("a", outerToolResultEntryInlineCap-1) + "😀tail"
+		payload := strings.Repeat("a", codemode.ResultEntryInlineCap-1) + "😀tail"
 		ref, err := sess.artifactStore.Put([]byte(payload))
 		if err != nil {
 			t.Fatal(err)
@@ -1856,7 +1871,7 @@ func TestArtifactsLastUTF8BinaryAndCancellation(t *testing.T) {
 			t.Fatalf("last:shell utf8: %v", err)
 		}
 		data, _ := last["data"].(string)
-		if last["encoding"] != "utf8" || !utf8.ValidString(data) || len(data) != outerToolResultEntryInlineCap-1 || last["truncated"] != true {
+		if last["encoding"] != "utf8" || !utf8.ValidString(data) || len(data) != codemode.ResultEntryInlineCap-1 || last["truncated"] != true {
 			t.Fatalf("last:shell utf8 = encoding=%v len=%d valid=%v truncated=%v", last["encoding"], len(data), utf8.ValidString(data), last["truncated"])
 		}
 	})
@@ -2060,11 +2075,11 @@ func TestArtifactsCanonicalToolFilterEmptyOutputAndJobReaderBounds(t *testing.T)
 		sess, _ := transparentResultsSession(t)
 		owner := identifier.MustNewSessionID()
 		jobID, _, _ := transparentResultsSeedJob(t, sess, owner, "abcdef", 1<<20)
-		target, err := locateLocalJobRetainedTarget(sess.stateDir, jobID)
+		target, err := jobview.LocateRetainedTarget(sess.stateDir, jobID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &jobRetainedReaderAt{source: localJobSearchSource{target: target}, base: 0, total: 6}
+		r := &jobRetainedReaderAt{source: target, base: 0, total: 6}
 
 		buf := make([]byte, 4)
 		if _, err := r.ReadAt(buf, -1); err == nil || errors.Is(err, io.EOF) {

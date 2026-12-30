@@ -97,21 +97,3 @@ func TestAdvanceCursorLocked_UnterminatedLine(t *testing.T) {
 		t.Errorf("folded job = %+v, want the complete line's running start", got)
 	}
 }
-
-// TestAdvanceCursorLocked_SeekError covers the seek-error path (line 447-448):
-// when the cursor has a nonzero offset but the file is shorter than expected.
-func TestAdvanceCursorLocked_SeekError(t *testing.T) {
-	fs := afero.NewMemMapFs()
-	path := "/jobs/jobs.jsonl"
-	if err := afero.WriteFile(fs, path, []byte("short\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	s := &Store{fs: fs, path: path}
-	// Set a cursor offset beyond the file length — Seek should fail on MemMapFs.
-	s.cursor.offset = 99999
-	s.cursor.valid = true
-	_, err := s.advanceCursorLocked()
-	// MemMapFs Seek may or may not error on out-of-bounds; either way the
-	// function should handle it. If it errors, that's the seek-error path.
-	_ = err
-}

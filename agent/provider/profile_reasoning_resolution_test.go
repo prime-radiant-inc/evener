@@ -77,10 +77,10 @@ func TestProfile_DefaultReasoningEffortFromTheRegistry(t *testing.T) {
 // calls non-reasoning turns the control back on, and reasoning = false turns
 // it off and clears the ladder with it.
 func TestProfile_ConfiguredReasoningBeatsTheCatalog(t *testing.T) {
-	r := reasoningFixture(t, map[string]registry.Model{
+	r := fixtureRegistryWith(t, map[string]registry.Provider{"gw": gatewayProvider(map[string]registry.Model{
 		"gpt-4.1": {Caps: registry.Caps{Reasoning: new(true)}},
 		"gpt-5.5": {Caps: registry.Caps{Reasoning: new(false)}},
-	})
+	})})
 	if forced := mustResolve(t, r, "gw/gpt-4.1"); !forced.SupportsReasoning() {
 		t.Fatal("gpt-4.1 with reasoning = true: SupportsReasoning() = false, want true (the instance row wins)")
 	}
@@ -99,10 +99,10 @@ func TestProfile_ConfiguredReasoningBeatsTheCatalog(t *testing.T) {
 // Reasoning gates everything (§8.4) and reasoning = true is how the user
 // overrides it; the ladder then survives alongside.
 func TestProfile_ConfiguredEffortValuesImplyAnEffortControl(t *testing.T) {
-	r := reasoningFixture(t, map[string]registry.Model{
+	r := fixtureRegistryWith(t, map[string]registry.Provider{"gw": gatewayProvider(map[string]registry.Model{
 		"glm-5.3": {Caps: registry.Caps{EffortValues: []string{"low", "high"}}},
 		"gpt-4.1": {Caps: registry.Caps{Reasoning: new(true), EffortValues: []string{"low", "high"}}},
-	})
+	})})
 	for _, ref := range []string{"gw/glm-5.3", "gw/gpt-4.1"} {
 		t.Run(ref, func(t *testing.T) {
 			p := mustResolve(t, r, ref)
@@ -161,24 +161,6 @@ func TestProfile_TaskListEffortEnumFollowsTheLadder(t *testing.T) {
 	assertTaskListEffortEnum(t, mustResolve(t, r, "anthropic/claude-sonnet-4-5"), nil)
 	assertTaskListEffortEnum(t, mustResolve(t, r, "google/gemini-2.5-pro"), []string{"low", "medium", "high"})
 	assertTaskListEffortEnum(t, mustResolve(t, r, "openai/gpt-5.5"), mustResolve(t, r, "openai/gpt-5.5").ReasoningEffortLevels())
-}
-
-// reasoningFixture is the profile fixture registry plus a chat-completions
-// gateway carrying the given per-model rows — the providers.toml
-// [providers.gw.models.x] table, as the registry sees it.
-func reasoningFixture(t *testing.T, models map[string]registry.Model) *registry.Registry {
-	t.Helper()
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(), registry.WithStateRoot(t.TempDir()),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(map[string]registry.Provider{"gw": {
-			Base: "openai", Protocol: registry.ProtocolOpenAIChat, Surface: registry.SurfaceGeneric, APIKey: "k",
-			Transport: registry.Transport{BaseURL: "https://gw.example.com/v1"},
-			Models:    models,
-		}}),
-	)
-	if err != nil {
-		t.Fatalf("registry: %v", err)
-	}
-	return r
+	opus := mustResolve(t, r, "anthropic/claude-opus-4-6")
+	assertTaskListEffortEnum(t, opus, opus.ReasoningEffortLevels())
 }

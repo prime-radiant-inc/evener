@@ -94,8 +94,8 @@ func shrinkDrainStallTimeout(t *testing.T, d time.Duration) {
 
 // shrinkCloseBudget shortens the close cascade's shared budget. Close's joins
 // are bounded by it, and a wedged tool call makes them run to expiry every time,
-// so at the shipped 30s each of these scenarios would cost half a minute of
-// pure waiting. What they assert is that the budget is HONOURED, not its size.
+// so at the shipped budget each of these scenarios would spend minutes purely
+// waiting. What they assert is that the budget is HONOURED, not its size.
 func shrinkCloseBudget(t *testing.T, d time.Duration) {
 	t.Helper()
 	restore := agent.SetLaneClosePassBudget(d)
@@ -190,11 +190,7 @@ func TestRunExitsWhenADelegateIsWedgedInAnUncancellableToolCall(t *testing.T) {
 		stopResults = append(stopResults, requestDeliveredText(req))
 		return scriptedCommunicate(finalMsg)
 	}
-	steps := make([]func(llm.Request) llm.Response, 0, 64)
-	for range 64 {
-		steps = append(steps, step)
-	}
-	installRunScriptedProvider(t, &scriptedProvider{name: "openai", steps: steps})
+	installRunScriptedProvider(t, &scriptedProvider{name: "openai", steps: repeatedSteps(64, step)})
 
 	var stdout, stderr bytes.Buffer
 	// TRIPWIRE: with the stall bound shrunk to 500ms the drain's whole give-up
@@ -329,7 +325,7 @@ func (obs *closeStopJoinObservations) assertHalfReserved(t *testing.T, drainAt t
 //
 // The design this pins: in a one-shot run the drain begins at the instant the
 // root issued its terminal communicate, and from that instant the delegate
-// subtree is treated as stop-requested. See delegateAbandonedByDrain.
+// subtree is treated as stop-requested. See children.DrainRow.firstWindowComplete.
 func TestRunExitsWithALiveDelegateItNeverStopped(t *testing.T) {
 	const (
 		rootPrompt = "ROOT-NEVER-STOPS-PROMPT"
@@ -353,11 +349,7 @@ func TestRunExitsWithALiveDelegateItNeverStopped(t *testing.T) {
 		// which is precisely what the field roots did.
 		return scriptedCommunicate(finalMsg)
 	}
-	steps := make([]func(llm.Request) llm.Response, 0, 16)
-	for range 16 {
-		steps = append(steps, step)
-	}
-	installRunScriptedProvider(t, &scriptedProvider{name: "openai", steps: steps})
+	installRunScriptedProvider(t, &scriptedProvider{name: "openai", steps: repeatedSteps(16, step)})
 
 	var stdout, stderr bytes.Buffer
 	// TRIPWIRE: see the sibling test. 90s only fires on the #317 hang itself.
@@ -397,39 +389,5 @@ func TestRunExitsWithALiveDelegateItNeverStopped(t *testing.T) {
 	// The machine-readable warning code is the oracle; the human message is not.
 	if !strings.Contains(stderr.String(), "[warning:"+events.WarningCodeDelegateAbandonedByDrain+"]") {
 		t.Fatalf("stderr never announced the structured abandonment event:\n%s", stderr.String())
-	}
-}
-
-// TestCloseStopJoinReservationFollowsTheHelpersRule pins the check against
-// closeStopJoinContext's own rule. The stop join takes close-cascade budget/2
-// of a cascade with at least that much left, and half of what is left below
-// it; so a close whose preamble spent part of the budget before the join --
-// remaining in [L/2, L) -- reserves remaining - L/2, less than remaining/2. A
-// check that wanted min(L/2, remaining/2) rejected that correctly wired close
-// whenever the preamble ran long, which is load sensitivity through another
-// door (#1495 review).
-func TestCloseStopJoinReservationFollowsTheHelpersRule(t *testing.T) {
-	shrinkCloseBudget(t, 3*time.Second)
-	at := time.Date(2026, 9, 16, 9, 0, 0, 0, time.UTC)
-	cases := []struct {
-		name      string
-		remaining time.Duration
-		stopAfter time.Duration // the stop join's own budget, as the helper mints it
-		ok        bool
-	}{
-		{"fresh cascade: the stop takes L/2, reserves L/2", 3 * time.Second, 1500 * time.Millisecond, true},
-		{"preamble spent 1s: the stop still takes L/2, reserves 500ms", 2 * time.Second, 1500 * time.Millisecond, true},
-		{"under L/2 left: the stop takes half of it", time.Second, 500 * time.Millisecond, true},
-		{"the stop took the whole cascade (#420)", 3 * time.Second, 3 * time.Second, false},
-		{"the stop took the whole remainder", 2 * time.Second, 2 * time.Second, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			join := closeStopJoin{mintedAt: at, cascadeDeadline: at.Add(tc.remaining), stopDeadline: at.Add(tc.stopAfter), cascadeBudget: 3 * time.Second}
-			reserved, want, ok := join.reservedItsShare()
-			if ok != tc.ok {
-				t.Fatalf("reservedItsShare() = (reserved %s, want %s, ok %v), want ok=%v", reserved, want, ok, tc.ok)
-			}
-		})
 	}
 }

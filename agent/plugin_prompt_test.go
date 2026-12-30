@@ -121,7 +121,7 @@ func TestUntypedDelegatingSubagentUsesDelegatingRolePrompt(t *testing.T) {
 	var childPrompt string
 	select {
 	case childPrompt = <-childPromptSeen:
-	case <-time.After(30 * time.Second): // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("delegate child never requested a model turn")
 	}
 	if !strings.Contains(childPrompt, "You may delegate scoped subwork") {
@@ -224,5 +224,42 @@ func TestAvailableAgentsSectionSuppressedWhenDelegationSurfaceUnavailable(t *tes
 	}
 	if got := availableAgentEntriesForTest(t, agents, 1, []string{"communicate", "delegate", "job_watch"}); len(got) != 0 {
 		t.Fatalf("available agents should be hidden when the delegation surface is incomplete, got %+v", got)
+	}
+}
+
+// A session launched as a plugin-provided agent takes that agent's trimmed
+// system prompt as its role prompt. A built-in agent, an unknown agent, a
+// blank prompt and an explicit role override leave the role alone.
+func TestApplyAgentRolePromptOverride(t *testing.T) {
+	t.Parallel()
+	agents := map[string]plugin.Agent{
+		"custom":  {PluginName: "fixture", SystemPrompt: " role prompt "},
+		"blank":   {PluginName: "fixture", SystemPrompt: "  "},
+		"builtin": {PluginName: "builtin", SystemPrompt: "bundled prompt"},
+	}
+	cases := []struct {
+		name     string
+		agent    string
+		existing string
+		want     string
+	}{
+		{"plugin agent prompt is trimmed", "custom", "", "role prompt"},
+		{"blank plugin agent prompt", "blank", "", ""},
+		{"built-in agent", "builtin", "", ""},
+		{"unknown agent", "missing", "", ""},
+		{"no agent", "", "", ""},
+		{"explicit override wins", "custom", "explicit", "explicit"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &Session{pluginAgents: agents}
+			s.cfg.AgentName = tc.agent
+			s.cfg.spawn.rolePromptOverride = tc.existing
+			s.applyAgentRolePromptOverride()
+			if got := s.cfg.spawn.rolePromptOverride; got != tc.want {
+				t.Fatalf("role prompt override = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

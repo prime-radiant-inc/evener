@@ -77,7 +77,7 @@ func TestNotesAndUrlsCarriersReplaceSeededRootState(t *testing.T) {
 			SessionURLs: []schema.SessionURL{{ID: "old", URL: "https://old.test/"}},
 		},
 	})
-	metaCalls := source.metaCalls
+	metaCalls := source.metaCalls.Load()
 
 	feedBridge(srv,
 		events.SessionEvent{Kind: events.EventNotesUpdated, SessionID: "th_1", Data: events.NotesUpdatedData{
@@ -94,8 +94,8 @@ func TestNotesAndUrlsCarriersReplaceSeededRootState(t *testing.T) {
 	if len(thread.Evener.SessionURLs) != 1 || thread.Evener.SessionURLs[0].ID != "u1" || thread.Evener.SessionURLs[0].URL != "https://x.test/y" {
 		t.Fatalf("carrier urls = %+v, want the pushed entry", thread.Evener.SessionURLs)
 	}
-	if source.metaCalls != metaCalls {
-		t.Fatalf("carrier events re-pulled the meta store: meta calls %d→%d", metaCalls, source.metaCalls)
+	if source.metaCalls.Load() != metaCalls {
+		t.Fatalf("carrier events re-pulled the meta store: meta calls %d→%d", metaCalls, source.metaCalls.Load())
 	}
 	// Leave the source deliberately stale: the direct carrier must win.
 	if source.meta.HumanNote != "stale human" {

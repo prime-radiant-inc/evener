@@ -17,6 +17,8 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"primeradiant.com/evener/agent/execenv"
+	modelinput "primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	apilog "primeradiant.com/evener/llm/apilog"
@@ -83,10 +85,6 @@ func TestSession_OpenAIResponsesContinuationPhase12PublicLiveProof(t *testing.T)
 	}
 	drainSessionEvents(sess)
 
-	// TRIPWIRE: this is a live, opt-in proof against the real public OpenAI
-	// Responses API (skipped unless EVENER_OPENAI_RESPONSES_PHASE12_E2E=1). Two
-	// sequential real round trips share this budget; 240s is generous
-	// headroom over normal latency and only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "Reply exactly: anchor ok. Marker: "+priorMarker, nil); err != nil {
@@ -117,7 +115,7 @@ func TestSession_OpenAIResponsesContinuationPhase12PublicLiveProof(t *testing.T)
 	// its own call frame, never on the request, so rebuild it here from the
 	// history as it stood when the delta round was planned — the delta's own
 	// system prefix plus every turn up to the last user input.
-	fullHistory := responsesContinuationDeltaMessages(deltaReq.Messages, phase12HistoryThroughLastUserInput(sess.history))
+	fullHistory := modelinput.ContinuationDeltaMessages(deltaReq.Messages, phase12HistoryThroughLastUserInput(sess.history))
 	if !requestMessagesContainText(fullHistory, priorMarker) ||
 		!requestMessagesContainText(fullHistory, currentMarker) {
 		t.Fatalf("rebuilt full history missing proof markers: %+v", fullHistory)
@@ -154,7 +152,7 @@ func TestSession_OpenAIResponsesContinuationPhase12PublicLiveProof(t *testing.T)
 	}
 	closed = true
 
-	transcriptData, err := readTranscriptFull(context.Background(), transcriptPath, "")
+	transcriptData, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath, "")
 	if err != nil {
 		t.Fatalf("read semantic transcript: %v", err)
 	}

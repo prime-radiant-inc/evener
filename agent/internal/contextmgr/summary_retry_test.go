@@ -529,3 +529,20 @@ func TestForkSummarizeFallsBackWhenCheapRouteTriggersToolsForbidden(t *testing.T
 		}
 	}
 }
+
+// A cheap-route failure that is not a refusal of the model is the summary's
+// failure: the session model is not tried, and the error is returned.
+func TestSummarizationDoesNotTryTheSessionModelAfterAnOrdinaryCheapRouteError(t *testing.T) {
+	t.Parallel()
+	cheapErr := errors.New("cheap route unavailable")
+	client, calls := summarizerScript(func(int, llm.Request) (llm.Response, error) {
+		return llm.Response{}, cheapErr
+	})
+	profile := WithCheapModel(testProfile("openai", "active-fixture", 1000), "cheap-fixture")
+	cm := retryTestManager(client, profile)
+	_, err := cm.completeSummarization(context.Background(), profile, "prompt", summaryAccept(""))
+	if !errors.Is(err, cheapErr) {
+		t.Fatalf("completeSummarization error = %v, want the cheap route's error", err)
+	}
+	assertCallSequence(t, calls(), "cheap-fixture")
+}

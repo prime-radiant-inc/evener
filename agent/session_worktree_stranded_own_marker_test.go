@@ -13,30 +13,6 @@ import (
 	"primeradiant.com/evener/agent/internal/worktree"
 )
 
-// withStrandedLaneRunner installs a git-runner seam for the test, chaining any
-// seam already installed and falling back to the production runner otherwise.
-// intercept may observe or perturb a command; when it reports handled true its
-// result is used and the command is not run again, otherwise the command runs
-// normally. It is how these tests reach the exact git call the residue pass
-// issues against one lane without a second production seam.
-func withStrandedLaneRunner(t *testing.T, r *wtRepo, intercept func(inner worktree.GitRunner, args []string) (out string, err error, handled bool)) {
-	t.Helper()
-	base := r.s.cfg.testOnly.worktreeGitRunner
-	t.Cleanup(func() { r.s.cfg.testOnly.worktreeGitRunner = base })
-	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := gitRunner(ctx, env)
-		if base != nil {
-			inner = base(ctx, env)
-		}
-		return func(args ...string) (string, error) {
-			if out, err, handled := intercept(inner, args); handled {
-				return out, err
-			}
-			return inner(args...)
-		}
-	}
-}
-
 // laneCommandIs reports whether args is the git command listTree issues against
 // lanePath, i.e. `git -C <lane> <verb> ...`.
 func laneCommandIs(args []string, lanePath, verb string) bool {
@@ -51,7 +27,7 @@ func laneCommandIs(args []string, lanePath, verb string) bool {
 //
 // They build on the wtRepo harness from session_tools_worktree_create_test.go.
 
-// TestWorktreePrune_ReclaimsStrandedOwnMarker pins the fix for the stranded
+// TestWorktreeSweep_ReclaimsStrandedOwnMarker pins the fix for the stranded
 // lane: prune skips a lane locked with ANY marker (the occupancy rule), so a
 // lane carrying the pruning session's own stale marker could never be reclaimed
 // by prune at all — the documented recovery (`git worktree unlock`, then prune)
@@ -61,7 +37,7 @@ func laneCommandIs(args []string, lanePath, verb string) bool {
 //
 // The session's own CURRENT lane must stay protected: prune must not unlock or
 // collect the lane the session is standing in.
-func TestWorktreePrune_ReclaimsStrandedOwnMarker(t *testing.T) {
+func TestWorktreeSweep_ReclaimsStrandedOwnMarker(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	first, err := r.create(t, map[string]any{"name": "stranded"})
@@ -82,15 +58,15 @@ func TestWorktreePrune_ReclaimsStrandedOwnMarker(t *testing.T) {
 		t.Fatal("stranded lane not locked by the test setup")
 	}
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
 
-	if e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "stranded"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "stranded"); e != nil {
 		t.Errorf("stranded lane skipped by prune with reason %v; its own-session marker must not block reclamation", e["reason"])
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "stranded") == nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "stranded") == nil {
 		t.Fatalf("stranded lane not reclaimed by prune: %+v", out)
 	}
 	if _, locked, reason := r.laneLocked(t, strandedPath); locked {
@@ -110,7 +86,7 @@ func TestWorktreePrune_ReclaimsStrandedOwnMarker(t *testing.T) {
 	}
 }
 
-// TestWorktreePrune_StrandedOwnMarkerOnASkippedLaneKeepsItsLock is the safety
+// TestWorktreeSweep_StrandedOwnMarkerOnASkippedLaneKeepsItsLock is the safety
 // half of the fix, and the reason the release is not done during evaluation: a
 // lane the pass then SKIPS must keep its lock. Letting eligibility treat the
 // marker as absent and unlocking eagerly would leave a lane this session's own
@@ -120,7 +96,7 @@ func TestWorktreePrune_ReclaimsStrandedOwnMarker(t *testing.T) {
 // Both skip rungs that could strand a live lane are covered: the dirty-lane
 // rung (unverifiable-by-anyone would be a different story; a dirty lane is
 // simply not collectible) and the live-work rung.
-func TestWorktreePrune_StrandedOwnMarkerOnASkippedLaneKeepsItsLock(t *testing.T) {
+func TestWorktreeSweep_StrandedOwnMarkerOnASkippedLaneKeepsItsLock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -156,11 +132,11 @@ func TestWorktreePrune_StrandedOwnMarkerOnASkippedLaneKeepsItsLock(t *testing.T)
 			wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(r.s.id), strandedPath)
 			tc.prepare(t, r, strandedPath)
 
-			out, err := r.pruneOp(t)
+			out, err := r.sweepOp(t)
 			if err != nil {
 				t.Fatalf("prune: %v", err)
 			}
-			skipped := findPruneEntry(t, pruneEntries(t, out, "skipped"), "stranded")
+			skipped := findSweepEntry(t, sweepEntries(t, out, "skipped"), "stranded")
 			if skipped == nil {
 				t.Fatalf("stranded lane was not skipped: %+v", out)
 			}
@@ -174,12 +150,12 @@ func TestWorktreePrune_StrandedOwnMarkerOnASkippedLaneKeepsItsLock(t *testing.T)
 	}
 }
 
-// TestWorktreePrune_LeavesAnotherSessionsMarkerAlone pins the bound on the
+// TestWorktreeSweep_LeavesAnotherSessionsMarkerAlone pins the bound on the
 // fix: only the pruning session's OWN marker is residue it may clear. Another
 // session's marker is not the sweeper's to release, dead or alive, so prune
 // must still skip it (spec §5: occupancy protects other sessions with no
 // liveness guess).
-func TestWorktreePrune_LeavesAnotherSessionsMarkerAlone(t *testing.T) {
+func TestWorktreeSweep_LeavesAnotherSessionsMarkerAlone(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	first, err := r.create(t, map[string]any{"name": "other"})
@@ -194,11 +170,11 @@ func TestWorktreePrune_LeavesAnotherSessionsMarkerAlone(t *testing.T) {
 	// session's marker while this session occupies the second lane.
 	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker("some_other_session"), otherPath)
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "other")
+	e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "other")
 	if e == nil {
 		t.Fatalf("another session's lane was not skipped by prune: %+v", out)
 	}
@@ -239,7 +215,7 @@ func TestLaneResidueSweep_LeavesOwnMarkerAlone(t *testing.T) {
 	}
 }
 
-// TestWorktreePrune_FailedCollectionKeepsTheStrandedMarker: the stranded marker
+// TestWorktreeSweep_FailedCollectionKeepsTheStrandedMarker: the stranded marker
 // is released to make way for a collection. When that collection then FAILS with
 // the worktree still in place, the marker has to go back: prune reports the lane
 // it could not collect, and an unlocked lane is one another session's prune may
@@ -247,7 +223,7 @@ func TestLaneResidueSweep_LeavesOwnMarkerAlone(t *testing.T) {
 //
 // The failure is injected at `git worktree remove`, which is exactly the
 // transient refusal the release has to survive.
-func TestWorktreePrune_FailedCollectionKeepsTheStrandedMarker(t *testing.T) {
+func TestWorktreeSweep_FailedCollectionKeepsTheStrandedMarker(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	first, err := r.create(t, map[string]any{"name": "stranded"})
@@ -260,7 +236,7 @@ func TestWorktreePrune_FailedCollectionKeepsTheStrandedMarker(t *testing.T) {
 	}
 	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(r.s.id), strandedPath)
 
-	withStrandedLaneRunner(t, r, func(inner worktree.GitRunner, args []string) (string, error, bool) {
+	withWorktreeGitRunner(t, r.s, func(_ context.Context, inner worktree.GitRunner, args []string) (string, error, bool) {
 		if len(args) >= 4 && args[0] == "worktree" && args[1] == "remove" &&
 			filepath.Clean(args[len(args)-1]) == filepath.Clean(strandedPath) {
 			return "", errors.New("injected transient remove failure"), true
@@ -268,8 +244,12 @@ func TestWorktreePrune_FailedCollectionKeepsTheStrandedMarker(t *testing.T) {
 		return "", nil, false
 	})
 
-	if _, err := r.pruneOp(t); err == nil {
-		t.Fatal("prune reported success despite the injected remove failure")
+	out, err := r.sweepOp(t)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if findSweepEntry(t, sweepEntries(t, out, "skipped"), "stranded") == nil {
+		t.Fatalf("prune did not report the lane it could not remove as skipped: %+v", out)
 	}
 	if _, statErr := os.Stat(strandedPath); statErr != nil {
 		t.Fatalf("the lane should still exist after a refused remove: %v", statErr)
@@ -282,7 +262,7 @@ func TestWorktreePrune_FailedCollectionKeepsTheStrandedMarker(t *testing.T) {
 	}
 }
 
-// TestWorktreePrune_AbandonsTheReleaseWhenTheMarkerChanged: the residue verdict
+// TestWorktreeSweep_AbandonsTheReleaseWhenTheMarkerChanged: the residue verdict
 // comes from one `worktree list` snapshot taken at the top of the pass, and the
 // lane can change hands before its turn — the documented manual `git worktree
 // unlock` recovery, or a second process on the same session id, releases the
@@ -292,7 +272,7 @@ func TestWorktreePrune_FailedCollectionKeepsTheStrandedMarker(t *testing.T) {
 // The window is recreated at the lane's own disposability check (after the
 // snapshot, before the release): the marker is released and another session
 // locks the lane there.
-func TestWorktreePrune_AbandonsTheReleaseWhenTheMarkerChanged(t *testing.T) {
+func TestWorktreeSweep_AbandonsTheReleaseWhenTheMarkerChanged(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	first, err := r.create(t, map[string]any{"name": "stranded"})
@@ -307,7 +287,7 @@ func TestWorktreePrune_AbandonsTheReleaseWhenTheMarkerChanged(t *testing.T) {
 	foreign := worktree.FormatSessionMarker("another_session")
 
 	var swapped sync.Once
-	withStrandedLaneRunner(t, r, func(inner worktree.GitRunner, args []string) (string, error, bool) {
+	withWorktreeGitRunner(t, r.s, func(_ context.Context, inner worktree.GitRunner, args []string) (string, error, bool) {
 		if laneCommandIs(args, strandedPath, "status") {
 			swapped.Do(func() {
 				_, _ = inner("worktree", "unlock", strandedPath)
@@ -317,11 +297,11 @@ func TestWorktreePrune_AbandonsTheReleaseWhenTheMarkerChanged(t *testing.T) {
 		return "", nil, false
 	})
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "removed"), "stranded"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "stranded"); e != nil {
 		t.Fatalf("prune collected a lane another session had taken: %+v", e)
 	}
 	if _, statErr := os.Stat(strandedPath); statErr != nil {
@@ -333,13 +313,13 @@ func TestWorktreePrune_AbandonsTheReleaseWhenTheMarkerChanged(t *testing.T) {
 	}
 }
 
-// TestWorktreePrune_NeverReleasesAMarkerThatChangedAfterItWasConfirmed: the fresh
+// TestWorktreeSweep_NeverReleasesAMarkerThatChangedAfterItWasConfirmed: the fresh
 // listing that confirms the marker is this session's and the release that follows
 // are separate steps, so another process can release the marker and a second
 // session lock the lane in between. The release must act on the marker it
 // actually removes, never unlocking the second session's lock and handing its
 // lane to removal.
-func TestWorktreePrune_NeverReleasesAMarkerThatChangedAfterItWasConfirmed(t *testing.T) {
+func TestWorktreeSweep_NeverReleasesAMarkerThatChangedAfterItWasConfirmed(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	first, err := r.create(t, map[string]any{"name": "stranded"})
@@ -358,11 +338,11 @@ func TestWorktreePrune_NeverReleasesAMarkerThatChangedAfterItWasConfirmed(t *tes
 		wtGit(t, r.mainRoot, "worktree", "lock", "--reason", foreign, lanePath)
 	}
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "removed"), "stranded"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "stranded"); e != nil {
 		t.Fatalf("prune collected a lane another session had taken: %+v", e)
 	}
 	if _, statErr := os.Stat(strandedPath); statErr != nil {
@@ -374,12 +354,12 @@ func TestWorktreePrune_NeverReleasesAMarkerThatChangedAfterItWasConfirmed(t *tes
 	}
 }
 
-// TestWorktreePrune_KeepsTheLaneTheSessionIsRootedInEvenWithoutARecordedPath: a
+// TestWorktreeSweep_KeepsTheLaneTheSessionIsRootedInEvenWithoutARecordedPath: a
 // session launched directly inside a managed lane is rooted there without
 // create/switch having recorded the lane as current. The lane's own marker is
 // then occupancy, not residue, so prune must neither release it nor remove the
 // lane under the session.
-func TestWorktreePrune_KeepsTheLaneTheSessionIsRootedInEvenWithoutARecordedPath(t *testing.T) {
+func TestWorktreeSweep_KeepsTheLaneTheSessionIsRootedInEvenWithoutARecordedPath(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	made, err := r.create(t, map[string]any{"name": "rooted"})
@@ -391,11 +371,11 @@ func TestWorktreePrune_KeepsTheLaneTheSessionIsRootedInEvenWithoutARecordedPath(
 	r.s.worktreeCurrentPath = ""
 	r.s.mu.Unlock()
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "removed"), "rooted"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "rooted"); e != nil {
 		t.Fatalf("prune removed the lane the session is rooted in: %+v", e)
 	}
 	if _, statErr := os.Stat(rootedPath); statErr != nil {
@@ -429,12 +409,12 @@ func TestLaneResidueSweep_LeavesAnAgedDelegateLaneCarryingOwnMarkerAlone(t *test
 	}
 }
 
-// TestWorktreePrune_RestoresTheMarkerWhenGitIsUnreachableAfterTheFailure: a
+// TestWorktreeSweep_RestoresTheMarkerWhenGitIsUnreachableAfterTheFailure: a
 // collection can fail because the prune request was cancelled, and every git
 // query the request's runner issues after that fails the same way. The marker
 // must still go back, or the surviving lane is left open to another session's
 // prune.
-func TestWorktreePrune_RestoresTheMarkerWhenGitIsUnreachableAfterTheFailure(t *testing.T) {
+func TestWorktreeSweep_RestoresTheMarkerWhenGitIsUnreachableAfterTheFailure(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	first, err := r.create(t, map[string]any{"name": "stranded"})
@@ -448,7 +428,7 @@ func TestWorktreePrune_RestoresTheMarkerWhenGitIsUnreachableAfterTheFailure(t *t
 	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(r.s.id), strandedPath)
 
 	var cancelled atomic.Bool
-	withStrandedLaneRunner(t, r, func(inner worktree.GitRunner, args []string) (string, error, bool) {
+	withWorktreeGitRunner(t, r.s, func(_ context.Context, inner worktree.GitRunner, args []string) (string, error, bool) {
 		if cancelled.Load() {
 			return "", context.Canceled, true
 		}
@@ -460,7 +440,7 @@ func TestWorktreePrune_RestoresTheMarkerWhenGitIsUnreachableAfterTheFailure(t *t
 		return "", nil, false
 	})
 
-	if _, err := r.pruneOp(t); err == nil {
+	if _, err := r.sweepOp(t); err == nil {
 		t.Fatal("prune reported success despite the injected cancellation")
 	}
 	_, locked, reason := r.laneLocked(t, strandedPath)
@@ -469,10 +449,10 @@ func TestWorktreePrune_RestoresTheMarkerWhenGitIsUnreachableAfterTheFailure(t *t
 	}
 }
 
-// TestWorktreePrune_KeepsTheLaneTheSessionIsRootedInsideOf: a session resumed in
+// TestWorktreeSweep_KeepsTheLaneTheSessionIsRootedInsideOf: a session resumed in
 // a subdirectory of a lane, with no lane path recorded as current, still works in
 // that lane; its own marker is occupancy and prune must not remove the lane.
-func TestWorktreePrune_KeepsTheLaneTheSessionIsRootedInsideOf(t *testing.T) {
+func TestWorktreeSweep_KeepsTheLaneTheSessionIsRootedInsideOf(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	made, err := r.create(t, map[string]any{"name": "rooted"})
@@ -489,11 +469,11 @@ func TestWorktreePrune_KeepsTheLaneTheSessionIsRootedInsideOf(t *testing.T) {
 	r.s.env = r.s.env.(*execenv.LocalExecutionEnvironment).WithWorkingDirectory(sub)
 	r.s.mu.Unlock()
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "removed"), "rooted"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "rooted"); e != nil {
 		t.Fatalf("prune removed the lane the session works inside: %+v", e)
 	}
 	if _, statErr := os.Stat(rootedPath); statErr != nil {
@@ -502,45 +482,5 @@ func TestWorktreePrune_KeepsTheLaneTheSessionIsRootedInsideOf(t *testing.T) {
 	_, locked, reason := r.laneLocked(t, rootedPath)
 	if want := worktree.FormatSessionMarker(r.s.id); !locked || reason != want {
 		t.Errorf("lane lock = locked=%v reason=%q, want the session's marker kept (%q)", locked, reason, want)
-	}
-}
-
-// denyingLockFiles is a control environment whose policy refuses every write, as
-// a read-only session's does; reads still work.
-type denyingLockFiles struct{ execenv.FileMutator }
-
-func (denyingLockFiles) WriteFileRaw(string, []byte, os.FileMode) error {
-	return errors.New("denied by the control policy")
-}
-func (denyingLockFiles) RemovePath(string) error { return errors.New("denied by the control policy") }
-func (denyingLockFiles) RenamePath(string, string) error {
-	return errors.New("denied by the control policy")
-}
-
-// TestReleaseStrandedOwnMarker_HonorsTheControlPolicy: the lock file is part of
-// the worktree registry, so releasing a marker needs the same write authority
-// the sandboxed `git worktree remove` that follows needs. Without it the marker
-// stays put.
-func TestReleaseStrandedOwnMarker_HonorsTheControlPolicy(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	first, err := r.create(t, map[string]any{"name": "stranded"})
-	if err != nil {
-		t.Fatalf("create stranded lane: %v", err)
-	}
-	strandedPath := first["path"].(string)
-	if _, err := r.create(t, map[string]any{"name": "current"}); err != nil {
-		t.Fatalf("create current lane: %v", err)
-	}
-	own := worktree.FormatSessionMarker(r.s.id)
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", own, strandedPath)
-
-	files := denyingLockFiles{FileMutator: r.s.currentEnv().(*execenv.LocalExecutionEnvironment)}
-	released, err := r.s.releaseStrandedOwnMarker(files, strandedPath)
-	if released || err == nil {
-		t.Fatalf("release = (%v, %v), want a refusal", released, err)
-	}
-	if _, locked, reason := r.laneLocked(t, strandedPath); !locked || reason != own {
-		t.Errorf("lane lock = locked=%v reason=%q, want the marker untouched (%q)", locked, reason, own)
 	}
 }

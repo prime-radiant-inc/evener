@@ -11,11 +11,11 @@ removes one by id over the wire; and the `evener/urls/updated` push keeps
 every client converged (step 5 pins the web client's answer).
 
 The Go layer covers the store and the gate with unit tests
-(`agent/session_notes_test.go:TestAddSessionURLDedupsCanonically`,
+(`agent/session_notes_urls_test.go:TestAddSessionURLDedupsCanonically`,
 `TestAddSessionURLRejectsOverCapAndBadScheme`,
-`agent/session_tools_notes_test.go:98` `TestUrlsAddRemoveTool`,
-`cmd/evener-hub/app_rpc_test.go:1525`
-`TestHubRPCUrlsRemoveGatedByCapability`); this is the live-stack counterpart
+`agent/session_tools_notes_test.go:TestUrlsAddRemoveTool`,
+`cmd/evener-hub/app_rpc_test.go:1489`
+`TestHubRPCCapabilityGatedActionsRejectBeforeReachingSource`); this is the live-stack counterpart
 that proves the add→render→remove→converge loop actually works. It exercises
 four things in one run:
 
@@ -34,8 +34,7 @@ four things in one run:
 - **Canonical dedup keeps the list honest.** Re-adding the same URL (modulo
   fragment, case, default port — `TestCanonicalSessionURLNormalizesHTTP`)
   keeps one entry and updates its label; `docs/x.md` and `./docs/x.md`
-  collide (`TestAddSessionURLDedupsCanonically`,
-  `agent/session_notes_test.go:39`).
+  collide (`agent/session_notes_urls_test.go:TestAddSessionURLDedupsCanonically`).
 - **Removal converges everywhere.** The push folds through the reducer and
   the store (the `evener/urls/updated` case in `reducer.ts:503` replaces
   `sessionUrls` wholesale, and `threads.ts:7095` keeps a urls push from
@@ -296,7 +295,7 @@ above is what keeps this run's sessions out of them.
   Shared notes section, and use the doctor — not DOM counts — for the
   step-7 history shape.
 - **The pure add/remove logic is already unit-tested** —
-  `TestUrlsAddRemoveTool` (`agent/session_tools_notes_test.go:98`) pins the
+  `agent/session_tools_notes_test.go:TestUrlsAddRemoveTool` pins the
   add→event→remove→empty loop including the id round-trip. If those pass and
   this card fails, the break is in the wiring (projection, push fold, or
   render), not the store.

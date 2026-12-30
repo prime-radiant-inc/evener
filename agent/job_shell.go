@@ -5,18 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 const (
-	defaultShellBlockTimeoutMS = 120000
-	minShellBlockTimeoutMS     = 1000
-	maxShellBlockTimeoutMS     = 600000
 	// shellRideWholeBytes is the ride-whole threshold: completed output at or below
 	// this rides back inline (ephemeral, no durable job); above it the output
 	// becomes a navigable handle (job_id + a small peek tail). Kept small so the
@@ -28,10 +24,7 @@ const (
 	shellDefaultTailBytes = 1024
 	// shellInlineOutputBytes is the read budget for delegate report output
 	// (a bounded final result, not raw logs); shell peeks use shellDefaultTailBytes.
-	shellInlineOutputBytes     = 64 * 1024
-	shellFinalizeAttempts      = 5
-	shellFinalizeRetryDelay    = 20 * time.Millisecond
-	shellFinalizeMaxRetryDelay = 50 * time.Millisecond
+	shellInlineOutputBytes = 64 * 1024
 )
 
 var errDelayedShellStartForwardFailed = errors.New("delayed shell start forward failed")
@@ -68,7 +61,7 @@ type shellArgs struct {
 	// runs in: env.WorkingDirectory() by default, or the shell tool's
 	// optional model-supplied `cwd` argument once resolved and checked against
 	// the active command policy (resolveShellWorkingDir). It rides onto the
-	// job record so manage_worktree remove/prune's live-work guard can see
+	// job record so manage_worktree remove/sweep's live-work guard can see
 	// which worktree, if any, a background shell job is running under (spec
 	// §5 remove step 4, §7 liveWorkUnder).
 	WorkingDir string
@@ -99,10 +92,30 @@ type shellResult struct {
 	settle func(keep bool) string
 }
 
-type shellWaitResult struct {
-	exitCode   int
-	signalName string
-	err        error
+// shellNotStarted is the result of a command Evener could not start. Its text is
+// all that tells the model and the person why.
+func shellNotStarted(err error) shellResult {
+	return shellStartFailure(fmt.Sprintf("shell start failed: %v", err))
+}
+
+// shellNotRecorded settles run, whose start commitDelayedShell could not record
+// for err, and is its result. The command is not kept, but what it did stands.
+func (jm *jobManager) shellNotRecorded(run *runningJob, err error) shellResult {
+	if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
+		go jm.shellFinalization(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil).UntilDurable(jm.clock)
+	} else if !errors.Is(err, errDelayedShellStartForwardFailed) {
+		jm.discardDelayedShell(run)
+	}
+	return shellStartFailure(fmt.Sprintf("The command started, but Evener could not record its job and stopped it: %v\nIt may already have changed something: check before you run it again.", err))
+}
+
+func shellStartFailure(text string) shellResult {
+	return shellResult{
+		Type:   string(jobstore.JobShell),
+		Status: string(jobstore.StatusFailed),
+		Reason: "start_failed",
+		Output: text,
+	}
 }
 
 type delegateShellReceipt struct {
@@ -175,78 +188,40 @@ func (w shellOutputWriter) Write(b []byte) (int, error) {
 }
 
 func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor, args shellArgs) shellResult {
-	blockTimeout := time.Duration(clampShellBlockTimeoutMS(args.BlockTimeoutMS)) * time.Millisecond
+	blockTimeout := time.Duration(job.ClampBlockTimeoutMS(args.BlockTimeoutMS)) * time.Millisecond
 	if ctx != nil {
 		select {
 		case <-ctx.Done():
-			return shellResult{Type: string(jobstore.JobShell), Status: string(jobstore.StatusFailed), Reason: "start_failed"}
+			return shellNotStarted(ctx.Err())
 		default:
 		}
 	}
 
 	run, err := jm.newDelayedShell(args)
 	if err != nil {
-		return shellResult{Type: string(jobstore.JobShell), Status: string(jobstore.StatusFailed), Reason: "start_failed"}
+		return shellNotStarted(err)
 	}
 
-	startCtx, detachStartCtx := newStartOnlyContext(ctx)
-	handle, err := se.StreamCommand(startCtx, args.Command, args.WorkingDir, nil, shellOutputWriter{jm: jm, jobID: run.rec.JobID, output: run.output})
-	detachStartCtx()
+	writer := shellOutputWriter{jm: jm, jobID: run.rec.JobID, output: run.output}
+	process, err := job.Start(ctx, jm.clock, se, args.Command, args.WorkingDir, args.MaxRuntimeMS, writer, func(signal func(), pid int) {
+		jm.setShellSignal(run, signal)
+		jm.setShellProcessIdentity(run, pid)
+	})
 	if err != nil {
+		if process.TimedOut.Load() {
+			return jm.finishForegroundRuntimeTimeout(run, job.WaitResult{ExitCode: 124, Err: err})
+		}
 		jm.discardDelayedShell(run)
-		return shellResult{
-			Type:   string(jobstore.JobShell),
-			Status: string(jobstore.StatusFailed),
-			Reason: "start_failed",
-			Output: fmt.Sprintf("shell start failed: %v", err),
-		}
-	}
-
-	jm.setShellSignal(run, handle.Signal)
-	jm.setShellProcessIdentity(run, handle.Pid)
-	waitCh := make(chan shellWaitResult, 1)
-	processDone := make(chan struct{})
-	var runtimeTimeoutCh <-chan struct{}
-	var runtimeTimedOut atomic.Bool
-
-	go func() {
-		code, err := handle.Wait()
-		signalName := ""
-		if handle.SignalName != nil {
-			signalName = handle.SignalName()
-		}
-		close(processDone)
-		waitCh <- shellWaitResult{exitCode: code, signalName: signalName, err: err}
-	}()
-
-	if args.MaxRuntimeMS > 0 {
-		timeoutCh := make(chan struct{})
-		runtimeTimeoutCh = timeoutCh
-		timer := jm.clock.NewTimer(time.Duration(args.MaxRuntimeMS) * time.Millisecond)
-		go func() {
-			defer timer.Stop()
-			select {
-			case <-timer.C():
-				runtimeTimedOut.Store(true)
-				handle.Signal()
-				close(timeoutCh)
-			case <-processDone:
-			}
-		}()
+		return shellNotStarted(err)
 	}
 
 	if args.Background {
 		if err := jm.commitDelayedShell(run); err != nil {
-			handle.Signal()
-			if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
-				go jm.finalizeShellUntilDurable(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil)
-			} else if !errors.Is(err, errDelayedShellStartForwardFailed) {
-				jm.discardDelayedShell(run)
-			}
-			return shellResult{Type: string(jobstore.JobShell), Status: string(jobstore.StatusFailed), Reason: "start_failed"}
+			process.Signal()
+			return jm.shellNotRecorded(run, err)
 		}
 		jm.armLongRunningReminder()
-		go jm.finalizeShellWhenDone(run, waitCh, &runtimeTimedOut)
+		go jm.finalizeShellWhenDone(run, process)
 		return shellResult{
 			JobID:               run.rec.JobID,
 			Type:                string(run.rec.Type),
@@ -255,30 +230,19 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 		}
 	}
 
-	// waitStarted is measured on the same clock that arms the wait timer, so
-	// the elapsed wait reported to the model is the real interval the mockable
-	// clock observed, not the command's own intended duration (#501).
-	waitStarted := jm.clock.Now()
-	var blockTimerCh <-chan time.Time
-	if !args.WaitForRuntimeDeadline || args.MaxRuntimeMS <= 0 {
-		timer := jm.clock.NewTimer(blockTimeout)
-		defer timer.Stop()
-		blockTimerCh = timer.C()
-	}
-	var ctxDone <-chan struct{}
-	if ctx != nil {
-		ctxDone = ctx.Done()
-	}
-	select {
-	case wait := <-waitCh:
+	wake := process.WaitForeground(ctx, blockTimeout, args.WaitForRuntimeDeadline)
+	defer wake.Stop()
+	wait := wake.Result
+	switch wake.Reason {
+	case job.Exited:
 		if jm.shellBeforeWaitTimeoutDecision != nil {
-			jm.shellBeforeWaitTimeoutDecision(&runtimeTimedOut)
+			jm.shellBeforeWaitTimeoutDecision(&process.TimedOut)
 		}
-		if runtimeTimedOut.Load() {
+		if process.TimedOut.Load() {
 			return jm.finishForegroundRuntimeTimeout(run, wait)
 		}
-		status, reason, exitCode := jm.shellTerminalWithSignal(run, wait.exitCode, wait.signalName, runtimeTimedOut.Load(), wait.err)
-		output, total, truncated, _ := fullOutput(run.output)
+		status, reason, exitCode := jm.shellTerminalWithSignal(run, wait.ExitCode, wait.SignalName, process.TimedOut.Load(), wait.Err)
+		output, total, truncated, _ := job.FullOutput(run.output)
 		// complete-or-handle (spec §0.6): defer keep/discard so marshalShellToolResult
 		// can apply both layers (embed budget + tool-result char bound) before deciding.
 		settle := func(keep bool) string {
@@ -295,14 +259,15 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 				// handle in the outer reply, so arm the durable terminal
 				// notification and let outer-round settlement consume it only
 				// when surfaced.
-				if err := jm.finalizeShellWithRetry(run.rec.JobID, status, reason, exitCode); err != nil {
-					go jm.finalizeShellUntilDurable(run.rec.JobID, status, reason, exitCode)
+				finalize := jm.shellFinalization(run.rec.JobID, status, reason, exitCode)
+				if err := finalize.WithRetry(jm.clock); err != nil {
+					go finalize.UntilDurable(jm.clock)
 				}
 			} else if err := jm.finalizeKeptSync(run, status, reason, exitCode); err != nil {
 				// finalizeKeptSync writes the terminal event without arming owner
 				// notification (spec §6.4d: synchronous completion needs no duplicate
 				// terminal notification). Retry that same no-notification path on error.
-				go jm.finalizeKeptSyncUntilDurable(run, status, reason, exitCode)
+				go jm.keptSyncFinalization(run, status, reason, exitCode).UntilDurable(jm.clock)
 			}
 			return run.rec.JobID
 		}
@@ -311,7 +276,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 			Status:              string(status),
 			Reason:              reason,
 			RunningInBackground: false,
-			TimedOut:            runtimeTimedOut.Load(),
+			TimedOut:            process.TimedOut.Load(),
 			ExitCode:            exitCode,
 			Output:              output,
 			Truncated:           truncated,
@@ -319,32 +284,25 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 			DroppedBytes:        run.output.RetainedStart(),
 			settle:              settle,
 		}
-	case <-runtimeTimeoutCh:
-		wait := <-waitCh
+	case job.RuntimeDeadline:
 		return jm.finishForegroundRuntimeTimeout(run, wait)
-	case <-blockTimerCh:
+	case job.BlockDeadline:
 		if jm.shellBeforeBlockTimeoutDecision != nil {
-			jm.shellBeforeBlockTimeoutDecision(&runtimeTimedOut)
+			jm.shellBeforeBlockTimeoutDecision(&process.TimedOut)
 		}
-		if runtimeTimedOut.Load() {
-			wait := <-waitCh
-			return jm.finishForegroundRuntimeTimeout(run, wait)
+		if process.TimedOut.Load() {
+			return jm.finishForegroundRuntimeTimeout(run, process.Wait())
 		}
 		jm.mu.Lock()
 		run.rec.Background = true
 		jm.mu.Unlock()
 		if err := jm.commitDelayedShell(run); err != nil {
-			handle.Signal()
-			if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
-				go jm.finalizeShellUntilDurable(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil)
-			} else if !errors.Is(err, errDelayedShellStartForwardFailed) {
-				jm.discardDelayedShell(run)
-			}
-			return shellResult{Type: string(jobstore.JobShell), Status: string(jobstore.StatusFailed), Reason: "start_failed"}
+			process.Signal()
+			return jm.shellNotRecorded(run, err)
 		}
-		output, total, truncated, _ := tailOutput(run.output, shellDefaultTailBytes)
+		output, total, truncated, _ := job.TailOutput(run.output, shellDefaultTailBytes)
 		jm.armLongRunningReminder()
-		go jm.finalizeShellWhenDone(run, waitCh, &runtimeTimedOut)
+		go jm.finalizeShellWhenDone(run, process)
 		return shellResult{
 			JobID:               run.rec.JobID,
 			Type:                string(run.rec.Type),
@@ -352,16 +310,14 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 			Reason:              "foreground_timeout",
 			RunningInBackground: true,
 			TimedOut:            true,
-			WaitElapsedMS:       jm.clock.Now().Sub(waitStarted).Milliseconds(),
+			WaitElapsedMS:       jm.clock.Now().Sub(wake.Started).Milliseconds(),
 			Output:              output,
 			Truncated:           truncated,
 			TotalBytes:          total,
 			DroppedBytes:        run.output.RetainedStart(),
 		}
-	case <-ctxDone:
-		handle.Signal()
-		wait := <-waitCh
-		output, total, truncated, _ := fullOutput(run.output)
+	case job.Cancelled:
+		output, total, truncated, _ := job.FullOutput(run.output)
 		jm.discardDelayedShell(run)
 		return shellResult{
 			Type:                string(run.rec.Type),
@@ -369,126 +325,26 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 			Reason:              "cancelled",
 			RunningInBackground: false,
 			TimedOut:            false,
-			ExitCode:            &wait.exitCode,
+			ExitCode:            &wait.ExitCode,
 			Output:              output,
 			Truncated:           truncated,
 			TotalBytes:          total,
 			DroppedBytes:        run.output.RetainedStart(),
 		}
 	}
+	panic("unknown foreground wake reason")
 }
 
-func fullOutput(output *jobstore.OutputStore) (string, int64, bool, error) {
-	_, total, _, err := output.Tail(0)
-	if err != nil {
-		return "", total, false, err
-	}
-	if total == 0 {
-		return "", 0, false, nil
-	}
-	return tailOutput(output, int(total))
-}
-
-type startOnlyContext struct {
-	parent     context.Context
-	done       chan struct{}
-	detach     chan struct{}
-	cancelOnce sync.Once
-	detachOnce sync.Once
-	mu         sync.Mutex
-	err        error
-	detached   bool
-}
-
-func newStartOnlyContext(parent context.Context) (*startOnlyContext, func()) {
-	if parent == nil {
-		parent = context.Background()
-	}
-	ctx := &startOnlyContext{
-		parent: parent,
-		done:   make(chan struct{}),
-		detach: make(chan struct{}),
-	}
-	if err := parent.Err(); err != nil {
-		ctx.cancel(err)
-		return ctx, ctx.detachStart
-	}
-	go func() {
-		select {
-		case <-parent.Done():
-			ctx.cancel(parent.Err())
-		case <-ctx.detach:
-		}
-	}()
-	return ctx, ctx.detachStart
-}
-
-func (c *startOnlyContext) Deadline() (time.Time, bool) {
-	return c.parent.Deadline()
-}
-
-func (c *startOnlyContext) Done() <-chan struct{} {
-	return c.done
-}
-
-func (c *startOnlyContext) Err() error {
-	select {
-	case <-c.done:
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return c.err
-	default:
-		return nil
-	}
-}
-
-func (c *startOnlyContext) Value(key any) any {
-	return c.parent.Value(key)
-}
-
-func (c *startOnlyContext) DetachAfterStart() {
-	c.detachStart()
-}
-
-func (c *startOnlyContext) cancel(err error) {
-	if err == nil {
-		err = context.Canceled
-	}
-	c.cancelOnce.Do(func() {
-		c.mu.Lock()
-		if c.detached {
-			c.mu.Unlock()
-			return
-		}
-		c.err = err
-		c.mu.Unlock()
-		close(c.done)
-	})
-}
-
-func (c *startOnlyContext) detachStart() {
-	c.detachOnce.Do(func() {
-		c.mu.Lock()
-		c.detached = true
-		c.mu.Unlock()
-		close(c.detach)
-	})
-}
-
-func (jm *jobManager) finishForegroundRuntimeTimeout(run *runningJob, wait shellWaitResult) shellResult {
-	status, reason, exitCode := jm.shellTerminalWithSignal(run, wait.exitCode, wait.signalName, true, wait.err)
+func (jm *jobManager) finishForegroundRuntimeTimeout(run *runningJob, wait job.WaitResult) shellResult {
+	status, reason, exitCode := jm.shellTerminalWithSignal(run, wait.ExitCode, wait.SignalName, true, wait.Err)
 	if err := jm.commitDelayedShell(run); err != nil {
-		if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
-			go jm.finalizeShellUntilDurable(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil)
-		} else if !errors.Is(err, errDelayedShellStartForwardFailed) {
-			jm.discardDelayedShell(run)
-		}
-		return shellResult{Type: string(jobstore.JobShell), Status: string(jobstore.StatusFailed), Reason: "start_failed"}
+		return jm.shellNotRecorded(run, err)
 	}
-	output, total, truncated, _ := tailOutput(run.output, shellDefaultTailBytes)
+	output, total, truncated, _ := job.TailOutput(run.output, shellDefaultTailBytes)
 	dropped := run.output.RetainedStart()
-	if err := jm.finalizeShellWithRetry(run.rec.JobID, status, reason, exitCode); err != nil {
-		go jm.finalizeShellUntilDurable(run.rec.JobID, status, reason, exitCode)
+	finalize := jm.shellFinalization(run.rec.JobID, status, reason, exitCode)
+	if err := finalize.WithRetry(jm.clock); err != nil {
+		go finalize.UntilDurable(jm.clock)
 		return shellResult{
 			JobID:               run.rec.JobID,
 			Type:                string(run.rec.Type),
@@ -518,22 +374,16 @@ func (jm *jobManager) finishForegroundRuntimeTimeout(run *runningJob, wait shell
 	}
 }
 
-func clampShellBlockTimeoutMS(timeoutMS int) int {
-	if timeoutMS == 0 {
-		return defaultShellBlockTimeoutMS
-	}
-	if timeoutMS < minShellBlockTimeoutMS {
-		return minShellBlockTimeoutMS
-	}
-	if timeoutMS > maxShellBlockTimeoutMS {
-		return maxShellBlockTimeoutMS
-	}
-	return timeoutMS
-}
-
 func (jm *jobManager) newDelayedShell(args shellArgs) (*runningJob, error) {
+	if args.Background {
+		// A background command owes its record as soon as it runs, so a journal
+		// that cannot take one keeps the command from running at all.
+		if err := jm.appendEvents(nil); err != nil {
+			return nil, err
+		}
+	}
 	startedAt := jm.now()
-	jobID, outputPath, output, err := jm.createJobOutput()
+	jobID, outputPath, output, err := job.CreateOutput(jm.store, jm.dir, jm.sessionID, maxJobOutputRetentionBytes, jm.newJobID, jm.createOutput)
 	if err != nil {
 		return nil, err
 	}
@@ -640,32 +490,6 @@ func (jm *jobManager) setShellProcessIdentity(run *runningJob, pid int) {
 	jm.mu.Unlock()
 }
 
-// jobStartedEvent is the durable EventJobStarted for a freshly created shell
-// job record.
-func jobStartedEvent(rec *jobstore.JobRecord) jobstore.Event {
-	startedAt := rec.StartedAt
-	return jobstore.Event{
-		Kind:             jobstore.EventJobStarted,
-		TS:               startedAt,
-		JobID:            rec.JobID,
-		Type:             rec.Type,
-		Command:          rec.Command,
-		Background:       rec.Background,
-		Intent:           rec.Intent,
-		Description:      rec.Description,
-		OwnerSessionID:   rec.OwnerSessionID,
-		VisibleToSession: rec.VisibleToSession,
-		ParentJobID:      rec.ParentJobID,
-		ParentDelegateID: rec.ParentDelegateID,
-		StartedAt:        &startedAt,
-		OutputPath:       rec.OutputPath,
-		WorkingDir:       rec.WorkingDir,
-		ProcessGroupID:   rec.ProcessGroupID,
-		ProcessStartTime: rec.ProcessStartTime,
-		Provenance:       provenance.Clone(rec.Provenance),
-	}
-}
-
 func (jm *jobManager) commitDelayedShell(run *runningJob) error {
 	jm.mu.Lock()
 	if jm.running[run.rec.JobID] != run {
@@ -686,7 +510,7 @@ func (jm *jobManager) commitDelayedShell(run *runningJob) error {
 	}
 	rec := run.rec.Clone()
 
-	started := jobStartedEvent(rec)
+	started := job.StartedEvent(rec)
 	if err := jm.appendEvent(started); err != nil {
 		jm.mu.Unlock()
 		return err
@@ -695,7 +519,7 @@ func (jm *jobManager) commitDelayedShell(run *runningJob) error {
 		if closeErr := run.output.Close(); closeErr != nil {
 			err = errors.Join(err, closeErr)
 		}
-		if terminalErr := jm.appendStartForwardFailure(rec.JobID, run.output, rec.Provenance); terminalErr != nil {
+		if terminalErr := job.AppendStartForwardFailure(rec, run.output, jm.now, jm.appendEvent); terminalErr != nil {
 			run.forwardDisabled = true
 			jm.mu.Unlock()
 			return errors.Join(errDelayedShellStartForwardTerminalFailed, err, terminalErr)
@@ -703,7 +527,7 @@ func (jm *jobManager) commitDelayedShell(run *runningJob) error {
 		err = errors.Join(errDelayedShellStartForwardFailed, err)
 		leavingRunning := false
 		if jm.running[run.rec.JobID] == run {
-			delete(jm.running, run.rec.JobID)
+			jm.leaveRunningLocked(run)
 			leavingRunning = true
 		}
 		owner := jm.stableOwner
@@ -731,7 +555,7 @@ func (jm *jobManager) discardDelayedShell(run *runningJob) {
 	jm.mu.Lock()
 	leavingRunning := false
 	if jm.running[run.rec.JobID] == run {
-		delete(jm.running, run.rec.JobID)
+		jm.leaveRunningLocked(run)
 		leavingRunning = true
 	}
 	owner := jm.stableOwner
@@ -746,50 +570,18 @@ func (jm *jobManager) discardDelayedShell(run *runningJob) {
 	run.closeDone()
 }
 
-func (jm *jobManager) finalizeShellWhenDone(run *runningJob, waitCh <-chan shellWaitResult, runtimeTimedOut *atomic.Bool) {
-	wait := <-waitCh
-	status, reason, exitCode := jm.shellTerminalWithSignal(run, wait.exitCode, wait.signalName, runtimeTimedOut.Load(), wait.err)
-	jm.finalizeShellUntilDurable(run.rec.JobID, status, reason, exitCode)
+func (jm *jobManager) finalizeShellWhenDone(run *runningJob, process *job.Process) {
+	wait := process.Wait()
+	status, reason, exitCode := jm.shellTerminalWithSignal(run, wait.ExitCode, wait.SignalName, process.TimedOut.Load(), wait.Err)
+	jm.shellFinalization(run.rec.JobID, status, reason, exitCode).UntilDurable(jm.clock)
 }
 
-func (jm *jobManager) finalizeShellWithRetry(jobID string, status jobstore.Status, reason string, exitCode *int) error {
-	var err error
-	for attempt := range shellFinalizeAttempts {
-		err = jm.finalize(jobID, status, reason, exitCode)
-		if err == nil {
-			return nil
-		}
-		if attempt+1 < shellFinalizeAttempts {
-			jm.clock.Sleep(shellFinalizeBackoff(attempt))
-		}
-	}
-	return err
+func (jm *jobManager) shellFinalization(jobID string, status jobstore.Status, reason string, exitCode *int) job.Finalization {
+	return func() error { return jm.finalize(jobID, status, reason, exitCode) }
 }
 
-func (jm *jobManager) finalizeShellUntilDurable(jobID string, status jobstore.Status, reason string, exitCode *int) {
-	attempt := 0
-	for {
-		if err := jm.finalize(jobID, status, reason, exitCode); err == nil || errors.Is(err, jobstore.ErrStoreClosed) {
-			return
-		}
-		jm.clock.Sleep(shellFinalizeBackoff(attempt))
-		attempt++
-	}
-}
-
-func (jm *jobManager) finalizeKeptSyncUntilDurable(run *runningJob, status jobstore.Status, reason string, exitCode *int) {
-	attempt := 0
-	for {
-		if err := jm.finalizeKeptSync(run, status, reason, exitCode); err == nil || errors.Is(err, jobstore.ErrStoreClosed) {
-			return
-		}
-		jm.clock.Sleep(shellFinalizeBackoff(attempt))
-		attempt++
-	}
-}
-
-func shellFinalizeBackoff(attempt int) time.Duration {
-	return backoffDelay(attempt, shellFinalizeRetryDelay, shellFinalizeMaxRetryDelay)
+func (jm *jobManager) keptSyncFinalization(run *runningJob, status jobstore.Status, reason string, exitCode *int) job.Finalization {
+	return func() error { return jm.finalizeKeptSync(run, status, reason, exitCode) }
 }
 
 func (jm *jobManager) shellTerminalWithSignal(run *runningJob, exitCode int, signalName string, timedOut bool, waitErr error) (jobstore.Status, string, *int) {
@@ -797,31 +589,6 @@ func (jm *jobManager) shellTerminalWithSignal(run *runningJob, exitCode int, sig
 	jm.mu.Lock()
 	stopStatus, stopReason := run.stopStatus, run.stopReason
 	jm.mu.Unlock()
-	status, reason := shellTerminalDecisionWithSignal(stopStatus, stopReason, exitCode, signalName, timedOut, waitErr)
+	status, reason := job.TerminalDecision(stopStatus, stopReason, exitCode, signalName, timedOut, waitErr)
 	return status, reason, &code
-}
-
-func shellTerminalDecisionWithSignal(stopStatus jobstore.Status, stopReason string, exitCode int, signalName string, timedOut bool, waitErr error) (jobstore.Status, string) {
-	if stopStatus != "" {
-		return stopStatus, stopReason
-	}
-	if timedOut {
-		return jobstore.StatusStopped, "run_timeout"
-	}
-	if waitErr != nil {
-		return jobstore.StatusFailed, "wait_failed"
-	}
-	if exitCode == 0 {
-		return jobstore.StatusCompleted, "exit_zero"
-	}
-	// A signalled or nonzero exit is the COMMAND's outcome, not the job
-	// system's failure: the machinery launched, supervised, and reaped the
-	// process fine. Only the wait/supervision arms above stay StatusFailed.
-	if exitCode < 0 {
-		if signalName == "" {
-			return jobstore.StatusCommandKilled, "killed_by_signal"
-		}
-		return jobstore.StatusCommandKilled, "killed_by_signal: " + signalName
-	}
-	return jobstore.StatusCommandExitedNonzero, "exit_nonzero"
 }

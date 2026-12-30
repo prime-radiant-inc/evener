@@ -161,8 +161,7 @@
  * word-level min-content intact so short columns size naturally without being
  * starved by wide prose cells, while .tableWrap catches genuine horizontal
  * overflow on very wide desktop tables. Below 559px, wide tables (5+ columns
- * with body rows) reflow into list-style record cards. Pinned by the
- * markdown-table-column-floor layoutguard case. */
+ * with body rows) reflow into list-style record cards. */
 .root :where(table) {
   margin: 0 0 var(--space-3);
   border-collapse: collapse;
@@ -204,8 +203,7 @@
  * otherwise set their column's min-content to the token's full width and push
  * the table into a sideways scroll. The renderer tags only tokens long enough
  * to need this (data-long-token), so a column of short code tokens keeps its
- * content-sized width instead of collapsing toward a one-character floor.
- * Pinned by the markdown-table-column-floor layoutguard case. */
+ * content-sized width instead of collapsing toward a one-character floor. */
 .root :where(th, td) :where(code, a)[data-long-token] {
   overflow-wrap: anywhere;
 }

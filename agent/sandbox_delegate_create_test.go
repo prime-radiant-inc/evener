@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -13,70 +14,9 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/llm"
 )
-
-func delegateTestClient(step func(llm.Request) llm.Response) *llm.Client {
-	client := llm.NewClient()
-	client.Register(newFakeAdapter("openai", step))
-	return client
-}
-
-// sandboxScratchDirs lists the session scratch dirs under base: disposable ones
-// (evener-sandbox-*) directly under it and named ones (evener-scratch-<root>/<id>)
-// inside a root's tree. It is the leak surface for a per-delegate sandbox whose
-// spawn fails after EnableSandbox provisioned one.
-func sandboxScratchDirs(t *testing.T, base string) []string {
-	t.Helper()
-	entries, err := os.ReadDir(base)
-	if err != nil {
-		t.Fatalf("read tmp base %q: %v", base, err)
-	}
-	var out []string
-	for _, e := range entries {
-		switch {
-		case !e.IsDir():
-		case strings.HasPrefix(e.Name(), "evener-sandbox-"):
-			out = append(out, e.Name())
-		case strings.HasPrefix(e.Name(), "evener-scratch-"):
-			sessions, err := os.ReadDir(filepath.Join(base, e.Name()))
-			if err != nil {
-				t.Fatalf("read scratch tree %q: %v", e.Name(), err)
-			}
-			for _, sess := range sessions {
-				if sess.IsDir() {
-					out = append(out, filepath.Join(e.Name(), sess.Name()))
-				}
-			}
-		}
-	}
-	return out
-}
-
-// sbxSetParentMode sets the session's currentEnv() to a resolved sandbox policy of
-// the given mode (no kernel wrapper — the floor path only reads mode/network), so a
-// createDelegate floor test can run under a concrete parent box.
-func sbxSetParentMode(t *testing.T, s *Session, facts sandbox.HostFacts, cwd string, mode sandbox.Mode) {
-	t.Helper()
-	net := true
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: mode, Network: &net}, facts, cwd)
-	if err != nil {
-		t.Fatalf("resolve parent mode %v: %v", mode, err)
-	}
-	env := execenv.NewLocalExecutionEnvironment(cwd)
-	env.Sandbox = &rp
-	s.mu.Lock()
-	s.env = env
-	s.mu.Unlock()
-}
-
-// prepareWithDelegateSandbox prepares a stable delegate child with a
-// per-delegate sandbox policy on a lane working dir, returning the prepared
-// run. Disposal is registered with t.Cleanup.
-func prepareWithDelegateSandbox(t *testing.T, s *Session, lane string, pol *sandbox.SandboxPolicy) *preparedSubagentRun {
-	t.Helper()
-	return prepareStableChildOnLane(t, s, delegateArgs{Task: "child task", DelegationAllowance: new(0)}, committedDelegateLane{dir: lane, sandbox: pol})
-}
 
 // TestDelegate_PerDelegateSandboxEnforced verifies that a delegate under
 // an OFF parent that requests its own restricted box gets an environment enforced
@@ -233,7 +173,7 @@ func TestDelegate_PerDelegateSandboxCleansScratchOnSpawnFailure(t *testing.T) {
 		t.Fatal("the failed start kept no scratch, so the lease check below would prove nothing")
 	}
 	for _, dir := range kept {
-		if scratchLeaseHeld(t, filepath.Join(isolated, dir)) {
+		if scratchLeaseHeld(t, filepath.Join(sandbox.UserTempDir(isolated), dir)) {
 			t.Errorf("per-delegate sandbox scratch %s still holds its lease after the failed start", dir)
 		}
 	}
@@ -272,7 +212,7 @@ func TestParentCloseKeepsPerDelegateSandboxScratch(t *testing.T) {
 	if len(got) == 0 {
 		t.Fatalf("expected a per-delegate sandbox scratch dir after spawn, found none in %s", isolated)
 	}
-	tree := "evener-scratch-" + s.id + string(filepath.Separator)
+	tree := filepath.Join("scratch", s.id) + string(filepath.Separator)
 	for _, dir := range got {
 		if !strings.HasPrefix(dir, tree) {
 			t.Errorf("delegate scratch %s is outside the root's tree %s", dir, tree)
@@ -308,7 +248,7 @@ func TestSandboxPromptLine(t *testing.T) {
 // provisioned a real kernel wrapper (Wrapper != nil), the workspace section
 // must also tell the model where its scratch directory is. The model's file
 // tools have no other way to discover it: a spawned shell command learns it
-// through $TMPDIR/$EVENER_SCRATCH_DIR (agent/sandbox/env_floor.go), but the model's
+// through $EVENER_SCRATCH_DIR (agent/sandbox/env_floor.go), but the model's
 // own write_file/read_file calls never see process environment variables.
 // sbxSetParentMode (used by TestSandboxPromptLine above) deliberately builds an
 // env with no Wrapper "so a createDelegate floor test can run under a concrete
@@ -332,7 +272,7 @@ func TestSandboxPromptLineIncludesScratchDir(t *testing.T) {
 	if !strings.Contains(got, "workspace-write (network on) — fixed for this session") {
 		t.Fatalf("sandbox prompt line lost the mode/network text: %q", got)
 	}
-	scratch := local.Wrapper.SessionTmp()
+	scratch := local.Wrapper.ScratchDir()
 	if scratch == "" {
 		t.Fatal("EnableSandbox must provision a session scratch dir")
 	}
@@ -360,30 +300,44 @@ func TestSandboxPromptLineReadOnlyDelegateScratchGuidance(t *testing.T) {
 	if !strings.Contains(got, "read-only (network on) — fixed for this session") {
 		t.Fatalf("read-only prompt line lost the mode/network text: %q", got)
 	}
-	scratch := local.Wrapper.SessionTmp()
+	scratch := local.Wrapper.ScratchDir()
 	if scratch == "" {
 		t.Fatal("EnableSandbox must provision a session scratch dir")
 	}
 	if !strings.Contains(got, scratch) {
 		t.Fatalf("read-only prompt line must name the scratch directory: got %q, want it to contain %q", got, scratch)
 	}
-	if !strings.Contains(got, "Read-only delegates may write only inside this scratch directory; all other writes are denied.") {
-		t.Fatalf("read-only prompt line must explain its write boundary: %q", got)
+	if !strings.Contains(got, "$"+envvars.TmpDir.Name) {
+		t.Fatalf("read-only prompt line must name the other writable directory: %q", got)
+	}
+
+	// A read-only box also states where writes are allowed, which names $TMPDIR
+	// again; a writable box names it only as a directory that exists.
+	writable, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, Network: &net}, host, root)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	other := execenv.NewLocalExecutionEnvironment(root)
+	t.Cleanup(func() { other.Cleanup(); other.DisposeSandboxScratch() })
+	if err := other.EnableSandbox(&writable); err != nil {
+		t.Fatalf("EnableSandbox: %v", err)
+	}
+	tmpVar := "$" + envvars.TmpDir.Name
+	writableLine := sandboxPromptLine(other)
+	if strings.Count(got, tmpVar) <= strings.Count(writableLine, tmpVar) {
+		t.Fatalf("read-only prompt line must add a write boundary naming %s:\nread-only: %q\nwritable: %q", tmpVar, got, writableLine)
 	}
 }
 
 func TestReadOnlyDelegateDumbModelWritesOnlyToPromptNamedScratch(t *testing.T) {
-	const (
-		scratchMarker = "Scratch directory (read-write even in this sandbox; also $TMPDIR / $EVENER_SCRATCH_DIR for shell commands): "
-		guidance      = "Read-only delegates may write only inside this scratch directory; all other writes are denied."
-	)
+	// The absolute path the prompt gives alongside the scratch variable.
+	namedScratch := regexp.MustCompile(regexp.QuoteMeta("$"+envvars.EVENERScratchDir.Name) + `[^\n]*?: (/[^\n]+?)\.(?:\s|$)`)
 
 	root := t.TempDir()
 	t.Setenv("TMPDIR", t.TempDir())
 	host := sandbox.HostFacts{OS: "linux", Home: t.TempDir(), BwrapPath: "/usr/bin/bwrap", BwrapCapable: true, OverlaySupported: true}
 	var chosenPath string
 	var sawGuidance bool
-	var modelError string
 	childFinished := make(chan struct{}, 1)
 	childClient := llm.NewClient()
 	childAdapter := newFakeAdapter("openai", func(req llm.Request) llm.Response {
@@ -393,29 +347,13 @@ func TestReadOnlyDelegateDumbModelWritesOnlyToPromptNamedScratch(t *testing.T) {
 			prompt.WriteByte('\n')
 		}
 		promptText := prompt.String()
-		sawGuidance = strings.Contains(promptText, guidance)
-		if !sawGuidance {
-			// This intentionally literal model has no recovery strategy: without
-			// the explicit rule, it tries the obvious relative path in the
-			// worktree and the real read-only file tool must reject it.
-			chosenPath = "dumb-report.md"
-		} else {
-			_, scratch, found := strings.Cut(promptText, scratchMarker)
-			if !found {
-				modelError = "prompt had the write-boundary sentence but no scratch path"
-				chosenPath = "dumb-report.md"
-			} else {
-				if before, _, found := strings.Cut(scratch, ". "+guidance); found {
-					scratch = before
-				}
-				scratch = strings.TrimSpace(strings.SplitN(scratch, "\n", 2)[0])
-				if scratch == "" {
-					modelError = "prompt named an empty scratch path"
-					chosenPath = "dumb-report.md"
-				} else {
-					chosenPath = filepath.Join(scratch, "dumb-report.md")
-				}
-			}
+		// This intentionally literal model has no recovery strategy: without
+		// the scratch path, it tries the obvious relative path in the
+		// worktree and the real read-only file tool must reject it.
+		chosenPath = "dumb-report.md"
+		if match := namedScratch.FindStringSubmatch(promptText); match != nil {
+			sawGuidance = true
+			chosenPath = filepath.Join(match[1], "dumb-report.md")
 		}
 
 		args, _ := json.Marshal(map[string]string{
@@ -472,10 +410,7 @@ func TestReadOnlyDelegateDumbModelWritesOnlyToPromptNamedScratch(t *testing.T) {
 	}
 	waitForTestSignal(t, childFinished, "read-only delegate completion")
 	if !sawGuidance {
-		t.Fatal("the literal delegate did not find the read-only scratch write rule in its system prompt")
-	}
-	if modelError != "" {
-		t.Fatal(modelError)
+		t.Fatal("the literal delegate did not find the scratch directory in its system prompt")
 	}
 	if filepath.Base(chosenPath) != "dumb-report.md" || !filepath.IsAbs(chosenPath) {
 		t.Fatalf("literal delegate chose %q, want an absolute scratch report path", chosenPath)

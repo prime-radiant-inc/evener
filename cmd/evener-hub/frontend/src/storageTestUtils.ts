@@ -1,10 +1,11 @@
 /**
  * MemoryStorage is an in-memory Storage for tests. Node's own experimental
  * Web Storage global is disabled in every worker (vite.config.ts passes
- * --no-experimental-webstorage), so jsdom's localStorage works; a test file
- * installs a MemoryStorage anyway so each file starts from empty, isolated
- * storage it controls, and so it can subclass or spy on it (FailingStorage,
- * the prefs tests). Install it with installLocalStorage below.
+ * --no-experimental-webstorage), so jsdom's localStorage works and each test
+ * file starts with the empty, isolated local storage its own context gives
+ * it. A test installs a MemoryStorage only when it needs to subclass or spy
+ * on the storage (FailingStorage, the prefs tests) or to reset the storage
+ * between the tests of one file. Install it with installLocalStorage below.
  */
 export class MemoryStorage implements Storage {
   private store = new Map<string, string>();

@@ -60,7 +60,7 @@ func TestRemoveTreeDoesNotFollowSymlinks(t *testing.T) {
 }
 
 func TestSessionScratchCleanupRemovesAReadOnlyModuleCache(t *testing.T) {
-	scratch, err := NewSessionScratch(t.TempDir(), t.TempDir())
+	scratch, err := NewSessionScratch(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewSessionScratch: %v", err)
 	}

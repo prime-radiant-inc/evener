@@ -168,29 +168,15 @@ func TestServeAsk_StatusAwaitingAtRest(t *testing.T) {
 		"--run-dir", runDir,
 	}
 
-	done := make(chan error, 1)
-	go func() {
-		done <- runServe(args)
-	}()
-
-	entry := waitForServeTestRendezvous(t, runDir)
+	daemon := startServeTestDaemon(t, runDir, func() error { return runServe(args) })
+	entry := daemon.entry
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		t.Fatalf("DialWebSocket: %v", err)
-	}
-	client := appwire.NewClient(transport)
-	client.Start(context.WithoutCancel(ctx))
+	client := daemon.dial(ctx, "serve-ask-at-rest-test")
 	defer client.Close()
 
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "serve-ask-at-rest-test", Version: "test"},
-	}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
 	ref := appwire.Ref{SourceID: "local", ThreadID: entry.SessionID}.String()
 
 	if _, err := client.TurnStart(ctx, appwire.TurnStartParams{
@@ -234,18 +220,8 @@ func TestServeAsk_StatusAwaitingAtRest(t *testing.T) {
 		t.Fatalf("state settled idle before reply turn advanced: turns=%d, want > %d", afterReply.Turns, turnsBeforeReply)
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
-		t.Fatalf("thread/shutdown: %v", err)
-	}
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runServe returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("runServe did not exit after thread/shutdown")
-	}
+	daemon.shutdown(context.Background())
+	daemon.awaitExit(10 * time.Second)
 }
 
 // TestServeAsk_NoFlickerOnJobCompletion proves spec §5.3's entry gate holds at
@@ -286,29 +262,15 @@ func TestServeAsk_NoFlickerOnJobCompletion(t *testing.T) {
 		"--run-dir", runDir,
 	}
 
-	done := make(chan error, 1)
-	go func() {
-		done <- runServe(args)
-	}()
-
-	entry := waitForServeTestRendezvous(t, runDir)
+	daemon := startServeTestDaemon(t, runDir, func() error { return runServe(args) })
+	entry := daemon.entry
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		t.Fatalf("DialWebSocket: %v", err)
-	}
-	client := appwire.NewClient(transport)
-	client.Start(context.WithoutCancel(ctx))
+	client := daemon.dial(ctx, "serve-ask-no-flicker-test")
 	defer client.Close()
 
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "serve-ask-no-flicker-test", Version: "test"},
-	}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
 	ref := appwire.Ref{SourceID: "local", ThreadID: entry.SessionID}.String()
 
 	if _, err := client.TurnStart(ctx, appwire.TurnStartParams{
@@ -350,18 +312,8 @@ func TestServeAsk_NoFlickerOnJobCompletion(t *testing.T) {
 	}
 	t.Logf("status stayed %q across %d reads over %s; job completion observed mid-window", "awaiting", reads, pollWindow)
 
-	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
-		t.Fatalf("thread/shutdown: %v", err)
-	}
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runServe returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("runServe did not exit after thread/shutdown")
-	}
+	daemon.shutdown(context.Background())
+	daemon.awaitExit(10 * time.Second)
 }
 
 // TestServeAsk_RestoreReportsAwaitingImmediately proves spec §5.4's restore
@@ -400,25 +352,9 @@ func TestServeAsk_RestoreReportsAwaitingImmediately(t *testing.T) {
 		"--run-dir", runDir,
 	}
 
-	done1 := make(chan error, 1)
-	go func() {
-		done1 <- runServe(firstArgs)
-	}()
-
-	entry1 := waitForServeTestRendezvous(t, runDir)
-
-	transport, err := dialServeEntry(ctx, entry1)
-	if err != nil {
-		t.Fatalf("DialWebSocket: %v", err)
-	}
-	client := appwire.NewClient(transport)
-	client.Start(context.WithoutCancel(ctx))
-
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "serve-ask-restore-test", Version: "test"},
-	}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
+	firstDaemon := startServeTestDaemon(t, runDir, func() error { return runServe(firstArgs) })
+	entry1 := firstDaemon.entry
+	client := firstDaemon.dial(ctx, "serve-ask-restore-test")
 	ref := appwire.Ref{SourceID: "local", ThreadID: entry1.SessionID}.String()
 
 	if _, err := client.TurnStart(ctx, appwire.TurnStartParams{
@@ -434,17 +370,8 @@ func TestServeAsk_RestoreReportsAwaitingImmediately(t *testing.T) {
 	client.Close()
 
 	// Kill the daemon with the ask still pending at the transcript tail.
-	if err := shutdownServeTestDaemon(context.Background(), entry1); err != nil {
-		t.Fatalf("thread/shutdown: %v", err)
-	}
-	select {
-	case err := <-done1:
-		if err != nil {
-			t.Fatalf("first runServe returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("first runServe did not exit after thread/shutdown")
-	}
+	firstDaemon.shutdown(context.Background())
+	firstDaemon.awaitExit(10 * time.Second)
 
 	// Restart, resuming the SAME session by ID from the SAME state dir.
 	secondArgs := []string{
@@ -456,12 +383,8 @@ func TestServeAsk_RestoreReportsAwaitingImmediately(t *testing.T) {
 		"--run-dir", runDir,
 	}
 
-	done2 := make(chan error, 1)
-	go func() {
-		done2 <- runServe(secondArgs)
-	}()
-
-	entry2 := waitForServeTestRendezvous(t, runDir)
+	secondDaemon := startServeTestDaemon(t, runDir, func() error { return runServe(secondArgs) })
+	entry2 := secondDaemon.entry
 	if entry2.SessionID != entry1.SessionID {
 		t.Fatalf("resumed session id = %q, want %q (same session restored)", entry2.SessionID, entry1.SessionID)
 	}
@@ -474,15 +397,6 @@ func TestServeAsk_RestoreReportsAwaitingImmediately(t *testing.T) {
 		t.Fatalf("first thread/read after restore = %q, want %q (no idle-until-next-turn window)", first.State, "awaiting")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry2); err != nil {
-		t.Fatalf("thread/shutdown (second daemon): %v", err)
-	}
-	select {
-	case err := <-done2:
-		if err != nil {
-			t.Fatalf("second runServe returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("second runServe did not exit after thread/shutdown")
-	}
+	secondDaemon.shutdown(context.Background())
+	secondDaemon.awaitExit(10 * time.Second)
 }

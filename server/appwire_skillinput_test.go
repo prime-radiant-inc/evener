@@ -1,8 +1,6 @@
 package server
 
 import (
-	"context"
-	"errors"
 	"slices"
 	"testing"
 
@@ -38,11 +36,12 @@ func TestTurnMutationsConsumeSkillInputWhenWired(t *testing.T) {
 		},
 	})
 	skillSelection := []appwire.InputItem{{Type: "skill", Name: "pkg:probe"}}
+	conn := newAppWireTestConn(t, srv)
 
-	assertConsumed := func(t *testing.T, method string, err error, reached bool) {
+	assertConsumed := func(t *testing.T, method string, resp appwire.Message, reached bool) {
 		t.Helper()
-		if err != nil {
-			t.Fatalf("%s with skill input error = %T %v, want the seam to consume it", method, err, err)
+		if resp.Kind() != appwire.MessageResponse {
+			t.Fatalf("%s with skill input error = %v %+v, want the seam to consume it", method, resp.Kind(), resp.Error)
 		}
 		if !reached {
 			t.Fatalf("%s seam never ran for a skill-only selection", method)
@@ -50,41 +49,41 @@ func TestTurnMutationsConsumeSkillInputWhenWired(t *testing.T) {
 	}
 
 	t.Run("turn/start", func(t *testing.T) {
-		_, err := srv.handleAppTurnStart(context.Background(), appwire.TurnStartParams{
+		resp := conn.send(appwire.MethodTurnStart, appwire.TurnStartParams{
 			Ref:                "local:th_1",
 			ClientMutationID:   "skill-start",
 			ExpectedInstanceID: "th_1",
 			Input:              skillSelection,
 		})
-		assertConsumed(t, appwire.MethodTurnStart, err, called["start"])
+		assertConsumed(t, appwire.MethodTurnStart, resp, called["start"])
 	})
 	t.Run("turn/steer", func(t *testing.T) {
-		_, err := srv.handleAppTurnSteer(context.Background(), appwire.TurnSteerParams{
+		resp := conn.send(appwire.MethodTurnSteer, appwire.TurnSteerParams{
 			Ref:                "local:th_1",
 			ClientMutationID:   "skill-steer",
 			ExpectedInstanceID: "th_1",
 			Input:              skillSelection,
 		})
-		assertConsumed(t, appwire.MethodTurnSteer, err, called["steer"])
+		assertConsumed(t, appwire.MethodTurnSteer, resp, called["steer"])
 	})
 	t.Run("turn/queue", func(t *testing.T) {
-		_, err := srv.handleAppTurnQueue(context.Background(), appwire.TurnQueueParams{
+		resp := conn.send(appwire.MethodTurnQueue, appwire.TurnQueueParams{
 			Ref:                "local:th_1",
 			ClientMutationID:   "skill-queue",
 			ExpectedInstanceID: "th_1",
 			Input:              skillSelection,
 		})
-		assertConsumed(t, appwire.MethodTurnQueue, err, called["queue"])
+		assertConsumed(t, appwire.MethodTurnQueue, resp, called["queue"])
 	})
 	t.Run("turn/drainAsSteer", func(t *testing.T) {
-		_, err := srv.handleAppTurnDrainAsSteer(context.Background(), appwire.TurnDrainAsSteerParams{
+		resp := conn.send(appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{
 			Ref:                   "local:th_1",
 			ClientMutationID:      "skill-drain",
 			ExpectedInstanceID:    "th_1",
 			ExpectedQueueRevision: 1,
 			Input:                 skillSelection,
 		})
-		assertConsumed(t, appwire.MethodTurnDrainAsSteer, err, called["drain"])
+		assertConsumed(t, appwire.MethodTurnDrainAsSteer, resp, called["drain"])
 	})
 
 	if caps := srv.appCapabilities("idle", false); !caps.SkillInput {
@@ -138,18 +137,19 @@ func TestSkillInputValidationMatchesAdvertisedCapability(t *testing.T) {
 		t.Fatal("advertised ThreadCapabilities.SkillInput is true with only part of the input surface wired")
 	}
 	skillSelection := []appwire.InputItem{{Type: "skill", Name: "pkg:probe"}}
+	conn := newAppWireTestConn(t, partial)
 
 	// The WIRED endpoint keeps consuming selections at the claim even while
 	// the thread-level capability is unadvertised: per-endpoint truth, not
 	// the literal true that also spoke for the unwired siblings.
-	_, err := partial.handleAppTurnQueue(context.Background(), appwire.TurnQueueParams{
+	resp := conn.send(appwire.MethodTurnQueue, appwire.TurnQueueParams{
 		Ref:                "local:th_3",
 		ClientMutationID:   "skill-queue-partial",
 		ExpectedInstanceID: "th_3",
 		Input:              skillSelection,
 	})
-	if err != nil {
-		t.Fatalf("turn/queue skill input error = %T %v, want the wired seam to consume it", err, err)
+	if resp.Kind() != appwire.MessageResponse {
+		t.Fatalf("turn/queue skill input error = %v %+v, want the wired seam to consume it", resp.Kind(), resp.Error)
 	}
 	if !queueReached {
 		t.Fatal("turn/queue seam never ran for a skill-only selection on the wired endpoint")
@@ -160,38 +160,36 @@ func TestSkillInputValidationMatchesAdvertisedCapability(t *testing.T) {
 	// that would conflate "endpoint not wired" with "input unsupported" —
 	// and worse, before the fix, the literal true asserted support the
 	// endpoint never had.
-	_, err = partial.handleAppTurnStart(context.Background(), appwire.TurnStartParams{
+	werr := appWireCallError(t, conn, appwire.MethodTurnStart, appwire.TurnStartParams{
 		Ref:                "local:th_3",
 		ClientMutationID:   "skill-start-partial",
 		ExpectedInstanceID: "th_3",
 		Input:              skillSelection,
 	})
-	var wire appwire.WireError
-	if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
-		t.Fatalf("turn/start skill input error = %T %v, want InvalidParams, not the unwired seam's Unavailable", err, err)
+	if werr.Code != appwire.CodeInvalidParams {
+		t.Fatalf("turn/start skill input error = %+v, want InvalidParams, not the unwired seam's Unavailable", werr)
 	}
 
 	// The gate only rejects SKILL items: an unwired endpoint keeps its bare
 	// Unavailable for ordinary text, and a wired one consumes it.
-	_, err = partial.handleAppTurnStart(context.Background(), appwire.TurnStartParams{
+	werr = appWireCallError(t, conn, appwire.MethodTurnStart, appwire.TurnStartParams{
 		Ref:                "local:th_3",
 		ClientMutationID:   "text-start-partial",
 		ExpectedInstanceID: "th_3",
 		Input:              []appwire.InputItem{{Type: "text", Text: "plain text"}},
 	})
-	var unavailable appwire.WireError
-	if !errors.As(err, &unavailable) || unavailable.Code != appwire.CodeUnavailable {
-		t.Fatalf("turn/start text input error = %T %v, want the endpoint's own Unavailable", err, err)
+	if werr.Code != appwire.CodeUnavailable {
+		t.Fatalf("turn/start text input error = %+v, want the endpoint's own Unavailable", werr)
 	}
 	queueReached = false
-	_, err = partial.handleAppTurnQueue(context.Background(), appwire.TurnQueueParams{
+	resp = conn.send(appwire.MethodTurnQueue, appwire.TurnQueueParams{
 		Ref:                "local:th_3",
 		ClientMutationID:   "text-queue-partial",
 		ExpectedInstanceID: "th_3",
 		Input:              []appwire.InputItem{{Type: "text", Text: "plain text"}},
 	})
-	if err != nil {
-		t.Fatalf("turn/queue text input error = %v, want the wired seam to consume it", err)
+	if resp.Kind() != appwire.MessageResponse {
+		t.Fatalf("turn/queue text input error = %v %+v, want the wired seam to consume it", resp.Kind(), resp.Error)
 	}
 	if !queueReached {
 		t.Fatal("turn/queue seam never ran for ordinary text input")
@@ -216,16 +214,8 @@ func TestThreadReadAdvertisesRealSkillControls(t *testing.T) {
 		}}
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	data, ok := resp.Response.Result.(appwire.ThreadReadResponse)
-	if !ok {
-		t.Fatalf("result=%T", resp.Response.Result)
-	}
+	conn := newAppWireTestConn(t, srv)
+	data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
 	diagnostics := data.Thread.Evener.Diagnostics
 	if diagnostics == nil || len(diagnostics.Skills) != 3 {
 		t.Fatalf("diagnostics skills = %+v, want 3 entries", diagnostics)
@@ -281,16 +271,8 @@ func TestThreadReadCarriesSkillDiagnostics(t *testing.T) {
 		}
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("resp=%v", resp.Kind())
-	}
-	data, ok := resp.Response.Result.(appwire.ThreadReadResponse)
-	if !ok {
-		t.Fatalf("result=%T", resp.Response.Result)
-	}
+	conn := newAppWireTestConn(t, srv)
+	data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
 	diagnostics := data.Thread.Evener.Diagnostics
 	if diagnostics == nil || len(diagnostics.SkillDiagnostics) != 1 {
 		t.Fatalf("wire skill diagnostics = %+v, want the one collision entry", diagnostics)

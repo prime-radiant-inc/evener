@@ -80,36 +80,14 @@ func TestServeModelSwitch_ThreadReadReflectsNewModelWithNoInterveningTurn(t *tes
 		"--run-dir", runDir,
 	}
 
-	done := make(chan error, 1)
-	go func() {
-		done <- runServe(args)
-	}()
-	t.Cleanup(func() {
-		select {
-		case <-done:
-		default:
-			// best-effort; the thread/shutdown below normally drains this.
-		}
-	})
-
-	entry := waitForServeTestRendezvous(t, runDir)
+	daemon := startServeTestDaemon(t, runDir, func() error { return runServe(args) })
+	entry := daemon.entry
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		t.Fatalf("DialWebSocket: %v", err)
-	}
-	client := appwire.NewClient(transport)
-	client.Start(context.WithoutCancel(ctx))
+	client := daemon.dial(ctx, "serve-model-switch-test")
 	defer client.Close()
-
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "serve-model-switch-test", Version: "test"},
-	}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
 
 	ref := appwire.Ref{SourceID: "local", ThreadID: entry.SessionID}.String()
 
@@ -148,18 +126,8 @@ func TestServeModelSwitch_ThreadReadReflectsNewModelWithNoInterveningTurn(t *tes
 			after.Thread.ModelProvider, "gpt-switched")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
-		t.Fatalf("thread/shutdown: %v", err)
-	}
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runServe: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("runServe did not exit after thread/shutdown")
-	}
+	daemon.shutdown(context.Background())
+	daemon.awaitExit(5 * time.Second)
 }
 
 // collectServeModelSwitchFrames drains the client's notifications and reports
@@ -231,39 +199,22 @@ func TestServeModelSwitch_SubscribedClientLearnsSwitchAtRest(t *testing.T) {
 	stateDir := t.TempDir()
 	runDir := t.TempDir()
 
-	done := make(chan error, 1)
-	go func() {
-		done <- runServe([]string{
+	daemon := startServeTestDaemon(t, runDir, func() error {
+		return runServe([]string{
 			"--model", "openai/gpt-initial",
 			"--addr", "127.0.0.1:0",
 			"--dir", workDir,
 			"--state-dir", stateDir,
 			"--run-dir", runDir,
 		})
-	}()
-	entry := waitForServeTestRendezvous(t, runDir)
-	t.Cleanup(func() {
-		select {
-		case <-done:
-		default:
-			_ = shutdownServeTestDaemon(context.Background(), entry)
-		}
 	})
+	entry := daemon.entry
+	t.Cleanup(func() { daemon.stopIfRunning(context.Background()) })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		t.Fatalf("DialWebSocket: %v", err)
-	}
-	client := appwire.NewClient(transport)
-	client.Start(context.WithoutCancel(ctx))
+	client := daemon.dial(ctx, "serve-model-switch-push-test")
 	defer client.Close()
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "serve-model-switch-push-test", Version: "test"},
-	}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
 
 	ref := appwire.Ref{SourceID: "local", ThreadID: entry.SessionID}.String()
 	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
@@ -287,17 +238,8 @@ func TestServeModelSwitch_SubscribedClientLearnsSwitchAtRest(t *testing.T) {
 		t.Fatalf("thread/model/changed ModelProvider = %q, want %q", params.ModelProvider, "openai")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
-		t.Fatalf("thread/shutdown: %v", err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runServe: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("runServe did not exit after thread/shutdown")
-	}
+	daemon.shutdown(context.Background())
+	daemon.awaitExit(5 * time.Second)
 }
 
 // TestServeModelSwitch_MidTurnSetQueuesUntilNextTurn pins the composer's
@@ -332,42 +274,27 @@ func TestServeModelSwitch_MidTurnSetQueuesUntilNextTurn(t *testing.T) {
 	workDir := t.TempDir()
 	stateDir := t.TempDir()
 	runDir := t.TempDir()
-	done := make(chan error, 1)
-	go func() {
-		done <- runServe([]string{
+	daemon := startServeTestDaemon(t, runDir, func() error {
+		return runServe([]string{
 			"--model", "openai/gpt-initial",
 			"--addr", "127.0.0.1:0",
 			"--dir", workDir,
 			"--state-dir", stateDir,
 			"--run-dir", runDir,
 		})
-	}()
-	entry := waitForServeTestRendezvous(t, runDir)
+	})
+	entry := daemon.entry
 	t.Cleanup(func() {
 		// An early failure strands the provider step on releaseFirst; release
 		// it exactly once alongside the daemon shutdown.
 		releaseFirstNow()
-		select {
-		case <-done:
-		default:
-			_ = shutdownServeTestDaemon(context.Background(), entry)
-		}
+		daemon.stopIfRunning(context.Background())
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		t.Fatalf("DialWebSocket: %v", err)
-	}
-	client := appwire.NewClient(transport)
-	client.Start(context.WithoutCancel(ctx))
+	client := daemon.dial(ctx, "serve-mid-turn-switch-test")
 	defer client.Close()
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "serve-mid-turn-switch-test", Version: "test"},
-	}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
 
 	ref := appwire.Ref{SourceID: "local", ThreadID: entry.SessionID}.String()
 	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
@@ -470,17 +397,8 @@ func TestServeModelSwitch_MidTurnSetQueuesUntilNextTurn(t *testing.T) {
 		t.Fatalf("thread/read ModelProvider = %q, want %q", read.Thread.ModelProvider, "gpt-queued")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
-		t.Fatalf("thread/shutdown: %v", err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runServe: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("runServe did not exit after thread/shutdown")
-	}
+	daemon.shutdown(context.Background())
+	daemon.awaitExit(5 * time.Second)
 }
 
 func TestServeModelSwitch_ProviderFailureRestoresCapability(t *testing.T) {
@@ -508,27 +426,17 @@ func TestServeModelSwitch_ProviderFailureRestoresCapability(t *testing.T) {
 	workDir := t.TempDir()
 	stateDir := t.TempDir()
 	runDir := t.TempDir()
-	done := make(chan error, 1)
-	go func() {
-		done <- runServe([]string{
+	daemon := startServeTestDaemon(t, runDir, func() error {
+		return runServe([]string{
 			"--model", "kimi-anthropic/k3",
 			"--addr", "127.0.0.1:0",
 			"--dir", workDir,
 			"--state-dir", stateDir,
 			"--run-dir", runDir,
 		})
-	}()
-
-	entry := waitForServeTestRendezvous(t, runDir)
-	t.Cleanup(func() {
-		select {
-		case <-done:
-		default:
-			if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
-				return
-			}
-		}
 	})
+	entry := daemon.entry
+	t.Cleanup(func() { daemon.stopIfRunning(context.Background()) })
 
 	// One context spans the whole flow: dial, two full turns, and every
 	// milestone wait. Each wait is event-driven, so the budget only has to be
@@ -537,18 +445,8 @@ func TestServeModelSwitch_ProviderFailureRestoresCapability(t *testing.T) {
 	// loaded 2-core CI runner under -race has blown through 30s here.
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		t.Fatalf("DialWebSocket: %v", err)
-	}
-	client := appwire.NewClient(transport)
-	client.Start(context.WithoutCancel(ctx))
+	client := daemon.dial(ctx, "serve-provider-failure-test")
 	defer client.Close()
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "serve-provider-failure-test", Version: "test"},
-	}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
 
 	ref := appwire.Ref{SourceID: "local", ThreadID: entry.SessionID}.String()
 	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
@@ -618,7 +516,7 @@ func TestServeModelSwitch_ProviderFailureRestoresCapability(t *testing.T) {
 		}
 	}()
 
-	_, err = client.TurnStart(ctx, appwire.TurnStartParams{
+	_, err := client.TurnStart(ctx, appwire.TurnStartParams{
 		ClientMutationID:   "provider-failure-turn",
 		ExpectedInstanceID: entry.SessionID,
 		Ref:                ref,
@@ -675,20 +573,11 @@ func TestServeModelSwitch_ProviderFailureRestoresCapability(t *testing.T) {
 			openaiRequests[0].Provider, openaiRequests[0].Model, "openai", "gpt-5.6-sol")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
-		t.Fatalf("thread/shutdown: %v", err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runServe: %v", err)
-		}
-	// Comfortably past serve's own 30s shutdown drain budget, so this only
-	// fires on a daemon that is genuinely stuck, never on a starved runner
-	// still inside its teardown contract.
-	case <-time.After(60 * time.Second):
-		t.Fatal("runServe did not exit after thread/shutdown")
-	}
+	daemon.shutdown(context.Background())
+	// Comfortably past serve's own 30s shutdown drain budget, so the helper's
+	// budget only fires on a daemon that is genuinely stuck, never on a
+	// starved runner still inside its teardown contract.
+	daemon.awaitExit(60 * time.Second)
 }
 
 // serveSwitchSession boots the real `serve` daemon over the scripted registry
@@ -701,41 +590,27 @@ func serveSwitchSession(t *testing.T, launchModel string) (*appwire.Client, stri
 	workDir := t.TempDir()
 	stateDir := t.TempDir()
 	runDir := t.TempDir()
-	done := make(chan error, 1)
-	go func() {
-		done <- runServe([]string{
+	daemon := startServeTestDaemon(t, runDir, func() error {
+		return runServe([]string{
 			"--model", launchModel,
 			"--addr", "127.0.0.1:0",
 			"--dir", workDir,
 			"--state-dir", stateDir,
 			"--run-dir", runDir,
 		})
-	}()
-	entry := waitForServeTestRendezvous(t, runDir)
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		t.Fatalf("DialWebSocket: %v", err)
-	}
-	client := appwire.NewClient(transport)
-	client.Start(context.WithoutCancel(ctx))
+	client := daemon.dial(ctx, "serve-explicit-provider-test")
 	t.Cleanup(func() { _ = client.Close() })
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "serve-explicit-provider-test", Version: "test"},
-	}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
 
 	var shutdownOnce sync.Once
 	shutdown := func() {
 		shutdownOnce.Do(func() {
-			if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
-				t.Errorf("thread/shutdown: %v", err)
-			}
+			daemon.shutdownErrorf(context.Background())
 			select {
-			case err := <-done:
+			case err := <-daemon.done:
 				if err != nil {
 					t.Errorf("runServe: %v", err)
 				}
@@ -745,7 +620,7 @@ func serveSwitchSession(t *testing.T, launchModel string) (*appwire.Client, stri
 		})
 	}
 	t.Cleanup(shutdown)
-	return client, appwire.Ref{SourceID: "local", ThreadID: entry.SessionID}.String(), shutdown
+	return client, appwire.Ref{SourceID: "local", ThreadID: daemon.entry.SessionID}.String(), shutdown
 }
 
 // TestServeModelSwitch_ExplicitProviderLeavesOpenRouterForAnthropic pins the
@@ -849,40 +724,25 @@ func TestServeModelSwitch_QueuedExplicitProviderLeavesOpenRouterForAnthropic(t *
 	installServeScriptedProviders(t, openrouter, anthropic)
 
 	workDir, stateDir, runDir := t.TempDir(), t.TempDir(), t.TempDir()
-	done := make(chan error, 1)
-	go func() {
-		done <- runServe([]string{
+	daemon := startServeTestDaemon(t, runDir, func() error {
+		return runServe([]string{
 			"--model", "openrouter/anthropic/claude-opus-5",
 			"--addr", "127.0.0.1:0",
 			"--dir", workDir,
 			"--state-dir", stateDir,
 			"--run-dir", runDir,
 		})
-	}()
-	entry := waitForServeTestRendezvous(t, runDir)
+	})
+	entry := daemon.entry
 	t.Cleanup(func() {
 		releaseFirstNow()
-		select {
-		case <-done:
-		default:
-			_ = shutdownServeTestDaemon(context.Background(), entry)
-		}
+		daemon.stopIfRunning(context.Background())
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		t.Fatalf("DialWebSocket: %v", err)
-	}
-	client := appwire.NewClient(transport)
-	client.Start(context.WithoutCancel(ctx))
+	client := daemon.dial(ctx, "serve-queued-explicit-provider-test")
 	defer client.Close()
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "serve-queued-explicit-provider-test", Version: "test"},
-	}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
 
 	ref := appwire.Ref{SourceID: "local", ThreadID: entry.SessionID}.String()
 	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
@@ -976,15 +836,6 @@ func TestServeModelSwitch_QueuedExplicitProviderLeavesOpenRouterForAnthropic(t *
 		t.Fatalf("thread/read profile = %q, want %q", read.Thread.Evener.Profile, "anthropic")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
-		t.Fatalf("thread/shutdown: %v", err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runServe: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("runServe did not exit after thread/shutdown")
-	}
+	daemon.shutdown(context.Background())
+	daemon.awaitExit(30 * time.Second)
 }

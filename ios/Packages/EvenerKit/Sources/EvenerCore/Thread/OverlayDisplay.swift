@@ -207,13 +207,13 @@ extension ThreadSyncState {
     mutating func withDisplay(history: HistoryState, overlay: OverlayRecord) {
         let shown = pruneCoveredOverlay(history.turns, overlay)
         setOverlay(shown)
-        let turns = displayTurns(
+        let turns = model.settlingCutOffCalls(displayTurns(
             history.turns,
             shown,
             imageSessionRoute: model.imageSessionRoute,
             runningTurnId: model.runningTurnId,
             transcriptStartLoaded: model.olderHistoryExhausted
-        )
+        ))
         if !sameTurns(turns, model.turns) { turnsChanged() }
         update { model in
             model.history = history
@@ -263,6 +263,32 @@ func sameTurns(_ left: [TurnModel], _ right: [TurnModel]) -> Bool {
 }
 
 extension ThreadModel {
+    /// Whether no daemon can finish a call this model shows as running: the
+    /// session is shut down, on the word of a read its owner's absence backs.
+    /// A saved read that stands in for an unanswered daemon says nothing
+    /// about that daemon.
+    private var callsAreCutOff: Bool {
+        shutDownStatuses.contains(status.type) && servingFacts?.isHistoryFallback != true
+    }
+
+    /// Recorded turns as they show: a cut-off call has the status its
+    /// interruption is recorded with once the session is restored. History
+    /// keeps the call as recorded, because versions, not statuses, decide
+    /// which copy of an item wins, and only the session's records settle it.
+    func settlingCutOffCalls(_ turns: [TurnModel]) -> [TurnModel] {
+        guard callsAreCutOff else { return turns }
+        return turns.map { turn in
+            var turn = turn
+            for index in turn.items.indices
+            where turn.items[index].type == ThreadWireValues.ItemType.commandExecution
+                && isInProgressStatus(turn.items[index].status)
+            {
+                turn.items[index].status = TurnStatus.interrupted
+            }
+            return turn
+        }
+    }
+
     /// True only when a source read or page named the end of older history:
     /// no cursor and a recorded frontier of none.
     var olderHistoryExhausted: Bool {

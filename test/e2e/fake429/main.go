@@ -16,7 +16,7 @@
 // stderr. [retry-after-seconds] is the value sent in the 429 response's
 // Retry-After header; it defaults to 8.
 //
-// See scripts/e2e-ratelimited-provider.sh for the full HOME-isolated hub
+// See scripts/e2e/e2e-ratelimited-provider.sh for the full HOME-isolated hub
 // launch recipe this fixture is built for.
 package main
 

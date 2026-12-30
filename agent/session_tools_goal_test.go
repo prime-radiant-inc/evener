@@ -205,9 +205,9 @@ func TestUpdateGoal_VisibilityFollowsGoalConfiguration(t *testing.T) {
 	t.Parallel()
 	sess := testGoalSession(t)
 
-	// Goal-less session at launch: update_goal must NOT be advertised in cachedToolDefs or ToolDefinitions.
-	if hasToolDef(sess.cachedToolDefs, "update_goal") {
-		t.Fatal("update_goal should not be advertised in cachedToolDefs when no goal is configured")
+	// Goal-less session at launch: update_goal must NOT be advertised by ToolDefinitions.
+	if hasToolDef(sess.ToolDefinitions(), "update_goal") {
+		t.Fatal("update_goal should not be advertised when no goal is configured")
 	}
 	if hasToolDef(sess.ToolDefinitions(), "update_goal") {
 		t.Fatal("update_goal should not be advertised in ToolDefinitions() when no goal is configured")
@@ -218,8 +218,8 @@ func TestUpdateGoal_VisibilityFollowsGoalConfiguration(t *testing.T) {
 	if _, err := sess.SetGoal(ctx, "dynamic objective"); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	if !hasToolDef(sess.cachedToolDefs, "update_goal") {
-		t.Fatal("update_goal should be advertised in cachedToolDefs after SetGoal")
+	if !hasToolDef(sess.ToolDefinitions(), "update_goal") {
+		t.Fatal("update_goal should be advertised after SetGoal")
 	}
 	if !hasToolDef(sess.ToolDefinitions(), "update_goal") {
 		t.Fatal("update_goal should be advertised in ToolDefinitions() after SetGoal")
@@ -229,8 +229,8 @@ func TestUpdateGoal_VisibilityFollowsGoalConfiguration(t *testing.T) {
 	if err := sess.ClearGoal(); err != nil {
 		t.Fatalf("ClearGoal: %v", err)
 	}
-	if hasToolDef(sess.cachedToolDefs, "update_goal") {
-		t.Fatal("update_goal should not be advertised in cachedToolDefs after ClearGoal")
+	if hasToolDef(sess.ToolDefinitions(), "update_goal") {
+		t.Fatal("update_goal should not be advertised after ClearGoal")
 	}
 	if hasToolDef(sess.ToolDefinitions(), "update_goal") {
 		t.Fatal("update_goal should not be advertised in ToolDefinitions() after ClearGoal")

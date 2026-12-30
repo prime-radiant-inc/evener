@@ -106,7 +106,7 @@ func TestRequestFreshnessRefreshIsBoundedByTheTurnContext(t *testing.T) {
 	}()
 	select {
 	case <-returned:
-	case <-time.After(10 * time.Second): // TRIPWIRE: an unbounded refresh, not a slow environment
+	case <-time.After(10 * time.Second):
 		t.Fatal("request freshness refresh outlived its context against a stalled environment: preparation can be wedged with no interruption")
 	}
 	select {
@@ -158,7 +158,7 @@ func TestSpawnProbeIsBoundedByTheCallersContext(t *testing.T) {
 	}()
 	select {
 	case <-returned:
-	case <-time.After(10 * time.Second): // TRIPWIRE: the waiter ignored its caller's context
+	case <-time.After(10 * time.Second):
 		t.Fatal("a spawn probe outlived its caller's context: a delegate call can be held past Stop by a probe it started")
 	}
 }
@@ -188,7 +188,7 @@ func TestWorktreeSpawnDoesNotProbeAtAll(t *testing.T) {
 		if got {
 			t.Error("a worktree spawn reported an exclusion; its lane may declare any server")
 		}
-	case <-time.After(10 * time.Second): // TRIPWIRE: a worktree spawn probed
+	case <-time.After(10 * time.Second):
 		t.Fatal("a worktree spawn probed reachability, whose answer its ceiling ignores")
 	}
 	select {

@@ -329,8 +329,7 @@ func TestAtomicRejoinShowsARecordedAnswerOnce(t *testing.T) {
 }
 
 func TestAtomicProjectionCommitStampsAuthoritativeNotificationTarget(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "authoritative")
+	srv := newIdentifiedTestServer(t, "local", "authoritative")
 	srv.mu.Lock()
 	srv.appProjector = appprojector.NewAppEventProjector("stale", "remote:stale")
 	srv.mu.Unlock()

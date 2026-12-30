@@ -107,8 +107,6 @@ func TestManagerProviderSchemasAgainstCopilotGeminiLive(t *testing.T) {
 // contract under test is that the endpoint accepts the emitted tool schemas.
 func liveCopilotGeminiSchemaAccepted(parent context.Context, t *testing.T, client *llm.Client, model string, tools []llm.ToolDefinition) {
 	t.Helper()
-	// TRIPWIRE: a live model turn answers in seconds; this only stops a hung
-	// stream from holding the opt-in gate.
 	ctx, cancel := context.WithTimeout(parent, liveCopilotGeminiRequestTimeout)
 	defer cancel()
 	stream, err := client.Stream(ctx, llm.Request{

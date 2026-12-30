@@ -228,3 +228,26 @@ func TestWebNextUnmatchedPathsServeSPAShell(t *testing.T) {
 		}
 	}
 }
+
+// The handler itself refuses any path containing "..", even though the router
+// normally cleans such a path before the handler sees it. Without the guard the
+// file server would clean the path and serve the file outside webassets/.
+func TestWebassetsHandlerRefusesDotDotPaths(t *testing.T) {
+	dist := fstest.MapFS{
+		"PLACEHOLDER":      &fstest.MapFile{Data: []byte("outside webassets\n")},
+		"webassets/app.js": &fstest.MapFile{Data: []byte("console.log(1)")},
+	}
+	handler := webassetsHandler(dist)
+	req := httptest.NewRequest(http.MethodGet, "/webassets/../PLACEHOLDER", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("code=%d body=%q, want 404", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, "/webassets/app.js", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") == "" {
+		t.Fatalf("GET /webassets/app.js: code=%d cache=%q, want 200 with a cache header", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+}

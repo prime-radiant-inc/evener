@@ -78,16 +78,9 @@ func (s *Session) wakeQuotaWait() {
 // a request still retries for it.
 func (s *Session) wakeQuotaWaitForSteer() {
 	s.mu.Lock()
-	s.steerArrivals++
+	s.inbox.NoteSteerArrival()
 	s.wakeQuotaWaitLocked()
 	s.mu.Unlock()
-}
-
-// noteSteeringDrainLocked records that a steering drain begins: user
-// steering accepted before now is in the drain or already delivered. The
-// caller holds s.mu.
-func (s *Session) noteSteeringDrainLocked() {
-	s.steerArrivalsDrained = s.steerArrivals
 }
 
 // waitingForQuota reports whether a model call is waiting out a usage limit.
@@ -150,7 +143,7 @@ func (s *Session) waitOutUsageLimit(ctx context.Context, callErr error, model st
 	// A wake that came while the request was in flight, a switch already
 	// picked, or a steer that arrived after the last steering drain began
 	// (and so may not be in this request) retries at once.
-	if s.quotaWakes != wakesBefore || len(s.pendingModels) > 0 || s.steerArrivals != s.steerArrivalsDrained {
+	if s.quotaWakes != wakesBefore || s.modelSelection.hasAnyQueued() || s.inbox.SteerArrivedSinceDrain() {
 		wait.wake <- struct{}{}
 	}
 	s.mu.Unlock()
@@ -274,7 +267,7 @@ func (s *Session) applyModelSwitchPickedDuringWait() {
 		// Explicit in-flight-only divergence from the paired boundaries:
 		// replay provenance moves to the present, while image ownership stays
 		// at the opening user turn (#7719).
-		s.turnBoundaries.inFlight = len(s.history)
+		s.turnBoundaries.InFlight = len(s.history)
 	}
 	s.mu.Unlock()
 }

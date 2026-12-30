@@ -6,6 +6,7 @@ import react from "@vitejs/plugin-react";
 import { runnerImport, searchForWorkspaceRoot } from "vite";
 import { configDefaults, defineConfig, type Plugin } from "vitest/config";
 import { glassWorker } from "./scripts/glassWorker.mjs";
+import { stallWatchdog } from "./scripts/stallWatchdog.mjs";
 
 // The dev server proxies every hub-owned route to a locally running evener-hub.
 // Cookies are port-agnostic on localhost, so the /auth/<token> capability flow
@@ -96,8 +97,20 @@ if (Object.hasOwn(process.env, "EVENER_HUB_ADDR"))
   throw new Error("EVENER_HUB_ADDR has been removed; set EVENER_HUB_URL to an HTTP(S) origin.");
 const hub = parseHubOrigin(process.env.EVENER_HUB_URL ?? "http://127.0.0.1:9180");
 
+// A test file that reports nothing for this long fails the run
+// (scripts/stallWatchdog.mjs). It is the suite's longest test timeout (120s)
+// plus two minutes, roughly five times the slowest import observed under heavy
+// CPU contention, so a test or hook still hits its own deadline first.
+const STALL_LIMIT_MS = 240_000;
+
 export default defineConfig({
-  plugins: [react(), glassWorker(__dirname), restoreDistPlaceholder(), largeChunksStayLazy()],
+  plugins: [
+    react(),
+    glassWorker(__dirname),
+    restoreDistPlaceholder(),
+    largeChunksStayLazy(),
+    stallWatchdog({ limitMs: STALL_LIMIT_MS }),
+  ],
   // Keep the dep-optimizer cache inside this checkout by default. Vite defaults
   // it to node_modules/.vite, and fleet worktrees symlink node_modules to ONE
   // shared install (docs/developing-evener/conventions/agent-fleets.md), so
@@ -277,25 +290,28 @@ export default defineConfig({
     isolate: true,
     // Vitest 4 moved threads.maxThreads/minThreads to this top-level,
     // single-value option (poolOptions.threads.* is deprecated - a
-    // `test.poolOptions` warning fires if used). This ceiling protects direct
-    // Vitest use on many-core hosts; the canonical npm test command instead
-    // sizes itself from the host's spare capacity (scripts/lib/load-aware-workers.sh),
-    // keeping four workers on an idle host so the root gate retains capacity
-    // for its Go streams. Never fewer than two, whatever the entry point: with
-    // one worker vitest shares a single VM context across every file (see
-    // src/testSetup.ts), so a one-CPU container must still get two.
-    maxWorkers: Math.max(2, Math.min(os.availableParallelism(), 12)),
+    // `test.poolOptions` warning fires if used). Direct Vitest invocations
+    // (`npx vitest run`) size from the host's spare capacity like the
+    // canonical npm test command does (scripts/lib/load-aware-workers.sh): up
+    // to four workers on an idle host and backing off as load rises, so a
+    // loaded host is not oversubscribed. Never fewer than two, whatever the
+    // entry point: with one worker vitest shares a single VM context across
+    // every file (see src/testSetup.ts), so a one-CPU container must still get
+    // two.
+    maxWorkers: Math.max(2, Math.min(4, os.availableParallelism() - Math.ceil(os.loadavg()[0]))),
     setupFiles: ["./src/testSetup.ts"],
-    // A handful of shell suites must import the real pane modules from inside
-    // beforeAll rather than statically: those modules transitively pull in
-    // stores/prefs, whose createStore initializer reads localStorage at module
-    // scope, so the in-memory storage stub has to be installed first. That
-    // puts Vite's transform of the whole dockview/session/welcome graph
-    // (measured at ~4.1s idle) inside a hook, where the default 10s ceiling is
-    // a coin flip on a loaded machine - it fired repeatedly with a dozen
-    // concurrent vitest processes. The work is real and awaitable, so the
-    // ceiling is the wrong lever to leave at its default; it stays a tripwire
-    // for a genuine hang, just one sized for the transform it has to cover.
+    // Vitest skips stylesheets. ProseMirror reads its editor's computed
+    // white-space and warns when it collapses, so that one is loaded.
+    css: { include: [/skilleditor\.module\.css/] },
+    // A handful of shell suites import the real pane modules from inside
+    // beforeAll rather than statically: the transform of the pane graph
+    // belongs in a hook whose ceiling covers it. That puts Vite's transform of
+    // the whole dockview/session/welcome graph (measured at ~4.1s idle) inside
+    // a hook, where the default 10s ceiling is a coin flip on a loaded machine
+    // - it fired repeatedly with a dozen concurrent vitest processes. The work
+    // is real and awaitable, so the ceiling is the wrong lever to leave at its
+    // default; it stays a tripwire for a genuine hang, just one sized for the
+    // transform it has to cover.
     hookTimeout: 60_000,
     coverage: {
       provider: "v8",
@@ -319,17 +335,21 @@ export default defineConfig({
         "src/**/*.test.{ts,tsx}",
         "src/**/*.d.ts",
         `${appwirePackageDir}/**/*.test.{ts,tsx}`,
-        // Fixture and harness modules exist to feed tests, and scoring them
-        // measures the test rig rather than the app. The package's testing/
-        // directory holds the fake client, fake socket and stream harnesses
-        // the suites drive.
+        // Fixtures, harnesses, the setup file and its guards exist to feed
+        // tests, and scoring them measures the test rig rather than the app.
+        // They are named by the conventions they follow, so a new helper is
+        // left out without an entry here.
         `${appwirePackageDir}/fixtures/**`,
         `${appwirePackageDir}/testing/**`,
-        "src/testSetup.ts",
-        // Test rigging, and the one-line reload seam every test spies on so
-        // no test can execute it: both would only ever score 0%.
-        "src/storageTestUtils.ts",
-        "src/resizeObserverTestUtils.ts",
+        `${appwirePackageDir}/state/mutation/testing.ts`,
+        `${appwirePackageDir}/**/*TestUtils.ts`,
+        "src/**/testing/**",
+        "src/**/*TestUtils.{ts,tsx}",
+        "src/**/*.testFixture.ts",
+        "src/**/*.testSupport.ts",
+        "src/test[A-Z]*.ts",
+        // The one-line reload seam every test spies on, so no test can execute
+        // it.
         "src/shell/pageReload.ts",
         // A benchmark is not run by `vitest run`, so counting it only ever
         // reports 0% for code no test was ever meant to execute.
@@ -337,16 +357,16 @@ export default defineConfig({
         `${appwirePackageDir}/**/*.bench.ts`,
         // The dev harness, gallery, and their standalone entry points back
         // the layout/overflow/spawn guard pages, not shipped runtime - the
-        // same carve-out scripts/fuzzcov-ignore.txt grants dev-only tooling.
+        // same carve-out scripts/coverage/fuzzcov-ignore.txt grants dev-only tooling.
         "src/dev/**",
       ],
       reportsDirectory: "coverage",
-      // json-summary is what scripts/coverage/coverage-floor.sh's web row
-      // ratchets against;
+      // json-summary is what scripts/coverage/coverage-floor.sh's web and
+      // client rows read;
       // text-summary keeps the terminal readable; html is for reading a miss.
       reporter: ["text-summary", "json-summary", "html"],
-      // Report even on failure so a red suite still yields a coverage number
-      // to compare, instead of losing the whole measurement to one bad test.
+      // Report even on failure so the html report is there to read beside a
+      // red test. coverage-floor.sh prints no percentage for a failed suite.
       reportOnFailure: true,
     },
   },

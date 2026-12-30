@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // TestHookCommandEnvScrubsSecrets covers reconciliation #5: hook commands built
@@ -42,20 +44,14 @@ func TestHookCommandEnvScrubsSecrets(t *testing.T) {
 
 func realBwrapWrapper(t *testing.T, home, cwd, sessionTmp string) *sandbox.Wrapper {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("real-bwrap integration test skipped under -short")
-	}
-	facts := sandbox.RealProber{}.Probe()
-	if facts.OS != "linux" || !facts.BwrapCapable || facts.BwrapPath == "" {
-		t.Skip("bwrap not capable on this host")
-	}
+	facts := sandboxtest.RealBwrap(t)
 	facts.Home = home
 	net := true
 	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, Network: &net}, facts, cwd)
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	w, err := sandbox.NewWrapper(rp, facts.BwrapPath, sessionTmp)
+	w, err := sandbox.NewWrapper(rp, facts.BwrapPath, sandbox.SessionDirs{Scratch: t.TempDir(), Tmp: sessionTmp})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -93,7 +89,7 @@ func TestHookCommandConfined(t *testing.T) {
 
 // A session started in a nested package runs its hooks at the Git worktree
 // root, so the env floor must judge npm's project config there. A root .npmrc
-// naming an unserved external cache has to fall back to the session scratch
+// naming an unserved external cache has to fall back to the session temp
 // (#4542 review).
 func TestHookCommandFloorUsesTheConfinedWorktreeDir(t *testing.T) {
 	worktree := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
@@ -116,7 +112,7 @@ func TestHookCommandFloorUsesTheConfinedWorktreeDir(t *testing.T) {
 	writeFile(filepath.Join(worktree, ".npmrc"), "cache="+rootCache+"\n")
 
 	home := t.TempDir()
-	sessionTmp := t.TempDir()
+	sessionTmp := testfs.CanonicalTempDir(t)
 	net := true
 	rp, err := sandbox.Resolve(
 		sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, Network: &net},
@@ -137,7 +133,7 @@ func TestHookCommandFloorUsesTheConfinedWorktreeDir(t *testing.T) {
 	if !slices.Contains(rp.CacheRoots, packageCache) || slices.Contains(rp.CacheRoots, rootCache) {
 		t.Fatalf("test premise: cache roots = %v, want the package cache only", rp.CacheRoots)
 	}
-	w, err := sandbox.NewWrapper(rp, "/usr/bin/bwrap", sessionTmp)
+	w, err := sandbox.NewWrapper(rp, "/usr/bin/bwrap", sandbox.SessionDirs{Scratch: t.TempDir(), Tmp: sessionTmp})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -162,7 +158,54 @@ func TestHookCommandFloorUsesTheConfinedWorktreeDir(t *testing.T) {
 	if workdir != worktree {
 		t.Fatalf("hook workdir = %q, want the worktree root %q", workdir, worktree)
 	}
-	if want := filepath.Join(sessionTmp, "npm"); got != want {
-		t.Fatalf("npm_config_cache = %q, want the session scratch %q", got, want)
+	if want := filepath.Join(sessionTmp, ".evener-cache", "npm"); got != want {
+		t.Fatalf("npm_config_cache = %q, want the session temp %q", got, want)
+	}
+}
+
+func TestSandboxedHookKeepsOnlyAbsolutePathEntries(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	worktree := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
+	rp, err := sandbox.Resolve(
+		sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite},
+		sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true},
+		worktree)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	w, err := sandbox.NewWrapper(rp, "/usr/bin/bwrap", sandbox.SessionDirs{Scratch: t.TempDir(), Tmp: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewWrapper: %v", err)
+	}
+
+	gotPath := ""
+	inspect := systemCommandHookRuntime{run: func(_ context.Context, _ commandHookInvocation, cmd *exec.Cmd) error {
+		gotPath = sandboxtest.ConfinedChildEnv(t, cmd)["PATH"]
+		return nil
+	}}
+	if _, err := inspect.Run(context.Background(), commandHookInvocation{
+		Program: "sh", Timeout: time.Second,
+		Env: []string{"PATH=:/usr/bin:.:./node_modules/.bin:/bin:", "HOME=" + home}, SandboxWrapper: w,
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if gotPath != "/usr/bin:/bin" {
+		t.Fatalf("confined hook PATH = %q, want /usr/bin:/bin", gotPath)
+	}
+
+	var startErr error
+	checkStart := systemCommandHookRuntime{run: func(_ context.Context, _ commandHookInvocation, cmd *exec.Cmd) error {
+		startErr = cmd.Err
+		return nil
+	}}
+	if _, err := checkStart.Run(context.Background(), commandHookInvocation{
+		Program: "sh", Timeout: time.Second,
+		Env: []string{"PATH=.:./node_modules/.bin", "HOME=" + home}, SandboxWrapper: w,
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !errors.Is(startErr, exec.ErrNotFound) {
+		t.Fatalf("confined hook cmd.Err with relative-only PATH = %v, want exec.ErrNotFound", startErr)
 	}
 }

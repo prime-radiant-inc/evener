@@ -1,10 +1,12 @@
 package launchconfig
 
 import (
+	"errors"
+	"io"
 	"testing"
 )
 
-func checkCanonicalHash_StableAcrossWhitespace(t *testing.T) {
+func TestCanonicalHash_StableAcrossWhitespace(t *testing.T) {
 	a := `model = "x"
 skills_dirs = ["/a"]
 `
@@ -28,7 +30,7 @@ skills_dirs = ["/a"]
 	}
 }
 
-func checkCanonicalHash_DetectsSemanticChange(t *testing.T) {
+func TestCanonicalHash_DetectsSemanticChange(t *testing.T) {
 	a := `model = "x"`
 	b := `model = "y"`
 	ha, _ := CanonicalHashTOML([]byte(a))
@@ -38,7 +40,7 @@ func checkCanonicalHash_DetectsSemanticChange(t *testing.T) {
 	}
 }
 
-func checkCanonicalHash_DistinguishesExplicitEmptyModelFallbacks(t *testing.T) {
+func TestCanonicalHash_DistinguishesExplicitEmptyModelFallbacks(t *testing.T) {
 	absent := `model = "openai/gpt-5.2"`
 	explicitEmpty := `model = "openai/gpt-5.2"
 model_fallbacks = []
@@ -56,7 +58,7 @@ model_fallbacks = []
 	}
 }
 
-func checkComputeTrustState(t *testing.T) {
+func TestComputeTrustState(t *testing.T) {
 	// File absent.
 	if got := ComputeTrustState("", MetaTrust{}); got != TrustAbsent {
 		t.Errorf("absent: got %q, want %q", got, TrustAbsent)
@@ -91,5 +93,22 @@ func checkComputeTrustState(t *testing.T) {
 	// Hash not in the set → changed (prompt again).
 	if got := ComputeTrustState("hash-3", multiTrusted.Trust); got != TrustChanged {
 		t.Errorf("multi changed hash-3: got %q, want %q", got, TrustChanged)
+	}
+}
+
+func TestCanonicalHashEncodeError(t *testing.T) {
+	sentinel := errors.New("encode failed")
+	_, err := canonicalHashTOML([]byte("model = \"x\""), func(io.Writer, Layer) error {
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("canonicalHashTOML error = %v, want the encode failure", err)
+	}
+}
+
+func TestComputeTrustStateUnknownDecision(t *testing.T) {
+	meta := Meta{Trust: MetaTrust{Hashes: []string{"hash"}, Decision: "pending"}}
+	if got := ComputeTrustState("hash", meta.Trust); got != TrustUntrusted {
+		t.Fatalf("ComputeTrustState = %q, want %q", got, TrustUntrusted)
 	}
 }

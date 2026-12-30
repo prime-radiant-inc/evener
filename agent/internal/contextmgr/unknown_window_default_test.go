@@ -24,15 +24,36 @@ import (
 type emitSpy struct {
 	warnings   []events.WarningData
 	compaction []events.ContextCompactionData
+	kinds      []events.EventKind
 }
 
-func (s *emitSpy) fn(_ events.EventKind, data events.EventData) {
-	if w, ok := data.(events.WarningData); ok {
-		s.warnings = append(s.warnings, w)
+func (s *emitSpy) fn(kind events.EventKind, data events.EventData) {
+	s.kinds = append(s.kinds, kind)
+	if kind == events.EventWarning {
+		if w, ok := data.(events.WarningData); ok {
+			s.warnings = append(s.warnings, w)
+		}
 	}
-	if c, ok := data.(events.ContextCompactionData); ok {
-		s.compaction = append(s.compaction, c)
+	if kind == events.EventContextCompaction {
+		if c, ok := data.(events.ContextCompactionData); ok {
+			s.compaction = append(s.compaction, c)
+		}
 	}
+}
+
+func (s *emitSpy) layers() []string {
+	layers := make([]string, len(s.compaction))
+	for i, c := range s.compaction {
+		layers[i] = c.Layer
+	}
+	return layers
+}
+
+func (s *emitSpy) lastKind() events.EventKind {
+	if len(s.kinds) == 0 {
+		return ""
+	}
+	return s.kinds[len(s.kinds)-1]
 }
 
 func (s *emitSpy) disclosures() int {
@@ -322,15 +343,10 @@ func TestDisclosureClaimRejectsStaleProfile(t *testing.T) {
 	}, nil)
 	cm.SetProfile(modelB)
 
-	var emitted []events.WarningData
-	emit := func(kind events.EventKind, data events.EventData) {
-		if w, ok := data.(events.WarningData); ok {
-			emitted = append(emitted, w)
-		}
-	}
-	discloseAssumedWindow(cm, staleCaller, emit)
-	if len(emitted) != 0 {
-		t.Fatalf("stale caller emitted %d disclosures after the switch, want 0", len(emitted))
+	staleSpy := &emitSpy{}
+	discloseAssumedWindow(cm, staleCaller, staleSpy.fn)
+	if len(staleSpy.warnings) != 0 {
+		t.Fatalf("stale caller emitted %d disclosures after the switch, want 0", len(staleSpy.warnings))
 	}
 
 	// The latch must still be unset for the switched-to model: its own pass
@@ -372,15 +388,10 @@ func TestDisclosureClaimRejectsKnownWindowArrival(t *testing.T) {
 	staleCaller := unknownGatewayProfile()
 	cm.SetProfile(knownWindowArrival())
 
-	var emitted []events.WarningData
-	emit := func(kind events.EventKind, data events.EventData) {
-		if w, ok := data.(events.WarningData); ok {
-			emitted = append(emitted, w)
-		}
-	}
-	discloseAssumedWindow(cm, staleCaller, emit)
-	if len(emitted) != 0 {
-		t.Fatalf("announced an unknown window for a model whose current profile knows it: %d disclosures, want 0", len(emitted))
+	staleSpy := &emitSpy{}
+	discloseAssumedWindow(cm, staleCaller, staleSpy.fn)
+	if len(staleSpy.warnings) != 0 {
+		t.Fatalf("announced an unknown window for a model whose current profile knows it: %d disclosures, want 0", len(staleSpy.warnings))
 	}
 }
 

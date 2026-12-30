@@ -969,3 +969,18 @@ func TestRunMainDrainsPendingMCPOAuthRefreshesOnShutdown(t *testing.T) {
 		t.Fatalf("stored token after hub shutdown = (%+v, found=%v, err=%v), want ok rotated-hub-shutdown", stored, found, err)
 	}
 }
+
+func TestCurrentExecutableFallsBackToTheFirstProcessArg(t *testing.T) {
+	previousExe, previousArgs := hubExecutable, hubProcessArgs
+	t.Cleanup(func() { hubExecutable, hubProcessArgs = previousExe, previousArgs })
+	hubExecutable = func() (string, error) { return "", errors.New("no executable path") }
+
+	hubProcessArgs = func() []string { return []string{"relative-hub", "hub"} }
+	if got := currentExecutable(); got != "relative-hub" {
+		t.Fatalf("currentExecutable with no os.Executable = %q, want the first process arg", got)
+	}
+	hubProcessArgs = func() []string { return nil }
+	if got := currentExecutable(); got != "" {
+		t.Fatalf("currentExecutable with no os.Executable and no args = %q, want empty", got)
+	}
+}

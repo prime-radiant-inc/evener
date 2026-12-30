@@ -443,13 +443,17 @@ struct MutationOutboxStoreTests {
         #expect(store.accepted(late.clientMutationId) != nil)
     }
 
-    @Test func discardUndeliveredRemovesOnlyHeldOrUncertainRows() throws {
+    @Test func discardUndeliveredKeepsOnlyRowsThatAreOut() throws {
         let store = try conformanceStore()
+        let unsent = try store.enqueue(textIntent("not gone out"))
         let owed = try store.enqueue(textIntent("still owed"))
+        try store.markAttempted(owed.clientMutationId)
         let uncertain = try store.enqueue(textIntent("uncertain"))
         try store.markAttempted(uncertain.clientMutationId)
         try store.markUnknown(uncertain.clientMutationId)
         #expect(try !store.discardUndelivered(owed.clientMutationId, targetRef: target))
+        #expect(try store.discardUndelivered(unsent.clientMutationId, targetRef: target))
+        #expect(store.outbox(for: target).map(\.clientMutationId) == [owed.clientMutationId, uncertain.clientMutationId])
         #expect(try !store.discardUndelivered(uncertain.clientMutationId, targetRef: otherTarget))
         #expect(try store.discardUndelivered(uncertain.clientMutationId, targetRef: target))
         #expect(store.outbox(uncertain.clientMutationId) == nil)

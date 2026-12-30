@@ -16,13 +16,13 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
-// TestHubRPCThreadReasoningEffortSetNotifiesColdSubscriber pins the delivery
-// half of the cold pick: a pane subscribed while the session was exited must
-// learn the new effort the same way a live one does — thread/reasoning-effort/
-// changed through a relay attached to the resumed daemon — because the web
-// footer only re-renders from that frame. A frame emitted before the relay
-// attaches is lost, leaving the control showing the old level.
-func TestHubRPCThreadReasoningEffortSetNotifiesColdSubscriber(t *testing.T) {
+// coldEffortSubscriberHub builds a hub with a past local thread, a fake
+// daemon whose thread-read handler advertises the given capabilities and
+// current reasoning effort, and a notification pump started before any
+// mutation. It returns the initialized client, the past session id, and the
+// notification stream.
+func coldEffortSubscriberHub(t *testing.T, capabilities appwire.ThreadCapabilities, further func(*appserver.Server)) (*appwire.Client, string, <-chan appwire.Notification) {
+	t.Helper()
 	root := t.TempDir()
 	workingDir := t.TempDir()
 	stateDir := filepath.Join(root, "projects", "project-past-0000000000")
@@ -42,10 +42,14 @@ func TestHubRPCThreadReasoningEffortSetNotifiesColdSubscriber(t *testing.T) {
 			Source:    "local",
 			Evener: appwire.EvenerThread{
 				Ref:             params.Ref,
+				Capabilities:    capabilities,
 				ReasoningEffort: currentEffort.Load().(string),
 			},
 		}}, nil
 	})
+	if further != nil {
+		further(daemon)
+	}
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadReasoningEffortSet, func(_ context.Context, params appwire.ThreadReasoningEffortSetParams) (appwire.EmptyResponse, error) {
 		currentEffort.Store(params.ReasoningEffort)
 		// The live daemon emits this from Session.SetReasoningEffort; the hub's
@@ -60,7 +64,7 @@ func TestHubRPCThreadReasoningEffortSetNotifiesColdSubscriber(t *testing.T) {
 		return appwire.EmptyResponse{}, nil
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
+	t.Cleanup(daemonHTTP.Close)
 
 	runDir := t.TempDir()
 	spawner := &fakeRPCSpawner{
@@ -80,9 +84,9 @@ func TestHubRPCThreadReasoningEffortSetNotifiesColdSubscriber(t *testing.T) {
 	}
 	roster := hubcore.NewRoster(runDir, nil)
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{RunDir: runDir, Roster: roster, Spawner: spawner, Past: past})
-	defer hub.Close()
+	t.Cleanup(hub.Close)
 	client := dialHubRPC(t, hub)
-	defer client.Close()
+	t.Cleanup(func() { _ = client.Close() })
 
 	mustInitializeHubClient(t, client)
 	// The pane is open on the exited session, so it subscribed while cold.
@@ -98,6 +102,17 @@ func TestHubRPCThreadReasoningEffortSetNotifiesColdSubscriber(t *testing.T) {
 			notifications <- notification
 		}
 	}()
+	return client, sessionID, notifications
+}
+
+// TestHubRPCThreadReasoningEffortSetNotifiesColdSubscriber pins the delivery
+// half of the cold pick: a pane subscribed while the session was exited must
+// learn the new effort the same way a live one does — thread/reasoning-effort/
+// changed through a relay attached to the resumed daemon — because the web
+// footer only re-renders from that frame. A frame emitted before the relay
+// attaches is lost, leaving the control showing the old level.
+func TestHubRPCThreadReasoningEffortSetNotifiesColdSubscriber(t *testing.T) {
+	client, sessionID, notifications := coldEffortSubscriberHub(t, appwire.ThreadCapabilities{}, nil)
 
 	if err := client.ThreadReasoningEffortSet(context.Background(), appwire.ThreadReasoningEffortSetParams{
 		Ref:             "local:" + sessionID,
@@ -146,77 +161,11 @@ func TestHubRPCThreadReasoningEffortSetNotifiesColdSubscriber(t *testing.T) {
 // so its after-resume hook does not run; the hub must still have a relay
 // listening or the change frame is lost and the footer keeps the old level.
 func TestHubRPCThreadReasoningEffortSetReachesSubscriberAfterColdModelSet(t *testing.T) {
-	root := t.TempDir()
-	workingDir := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-past-0000000000")
-	sessionID := buildRPCParentSessionWithWorkingDir(t, stateDir, workingDir)
-	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
-
-	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
-	var currentEffort atomic.Value
-	currentEffort.Store("")
-	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-		return appwire.ThreadReadResponse{Thread: appwire.Thread{
-			ID:        sessionID,
-			SessionID: sessionID,
-			Source:    "local",
-			Evener: appwire.EvenerThread{
-				Ref:             params.Ref,
-				Capabilities:    appwire.ThreadCapabilities{ChangeModel: true},
-				ReasoningEffort: currentEffort.Load().(string),
-			},
-		}}, nil
-	})
-	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadModelSet, func(_ context.Context, _ appwire.ThreadModelSetParams) (appwire.EmptyResponse, error) {
-		return appwire.EmptyResponse{}, nil
-	})
-	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadReasoningEffortSet, func(_ context.Context, params appwire.ThreadReasoningEffortSetParams) (appwire.EmptyResponse, error) {
-		currentEffort.Store(params.ReasoningEffort)
-		daemon.BroadcastAll(appwire.NotifyThreadReasoningEffortChanged, appwire.ThreadReasoningEffortChangedParams{
-			ThreadID:        sessionID,
-			Ref:             "local:" + sessionID,
-			ReasoningEffort: params.ReasoningEffort,
+	client, sessionID, notifications := coldEffortSubscriberHub(t, appwire.ThreadCapabilities{ChangeModel: true}, func(daemon *appserver.Server) {
+		appserver.HandleTyped(daemon.Router(), appwire.MethodThreadModelSet, func(_ context.Context, _ appwire.ThreadModelSetParams) (appwire.EmptyResponse, error) {
+			return appwire.EmptyResponse{}, nil
 		})
-		return appwire.EmptyResponse{}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-
-	runDir := t.TempDir()
-	spawner := &fakeRPCSpawner{
-		resume: func(_ context.Context, _ hubcore.ResumeRequest) (rendezvous.Entry, error) {
-			entry := rendezvous.Entry{
-				PID:        106,
-				Protocol:   appwire.ProtocolVersion,
-				Endpoint:   "ws" + daemonHTTP.URL[len("http"):],
-				SourceID:   "local",
-				ThreadID:   sessionID,
-				SessionID:  sessionID,
-				WorkingDir: workingDir,
-			}
-			writeRendezvous(t, runDir, entry)
-			return entry, nil
-		},
-	}
-	roster := hubcore.NewRoster(runDir, nil)
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{RunDir: runDir, Roster: roster, Spawner: spawner, Past: past})
-	defer hub.Close()
-	client := dialHubRPC(t, hub)
-	defer client.Close()
-
-	mustInitializeHubClient(t, client)
-	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "local:" + sessionID, Subscribe: true}); err != nil {
-		t.Fatalf("thread/read subscribe on the cold session: %v", err)
-	}
-	notifications := make(chan appwire.Notification, 32)
-	go func() {
-		for notification := range client.Notifications() {
-			notifications <- notification
-		}
-	}()
 
 	// The model pick resumes the session. Its own frame is not what this test
 	// follows; the point is that it leaves a live daemon without a relay.
@@ -284,7 +233,8 @@ func TestHubRPCThreadReasoningEffortSetResumesPastThread(t *testing.T) {
 	effortCalled := ""
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadReasoningEffortSet, func(_ context.Context, params appwire.ThreadReasoningEffortSetParams) (appwire.EmptyResponse, error) {
 		if params.Ref != "local:"+sessionID {
-			t.Fatalf("effort ref=%q", params.Ref)
+			t.Errorf("effort ref=%q", params.Ref)
+			return appwire.EmptyResponse{}, errCallbackCheckFailed
 		}
 		effortCalled = params.ReasoningEffort
 		return appwire.EmptyResponse{}, nil
@@ -297,7 +247,8 @@ func TestHubRPCThreadReasoningEffortSetResumesPastThread(t *testing.T) {
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.SessionID != sessionID || req.StateDir != stateDir || req.WorkingDir != workingDir {
-				t.Fatalf("resume request=%+v", req)
+				t.Errorf("resume request=%+v", req)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			resumeCalls++
 			entry := rendezvous.Entry{

@@ -1,4 +1,4 @@
-import { SteeringWheel } from "lucide-react";
+import SteeringWheel from "lucide-react/icons/steering-wheel";
 import styles from "../../../styles/actionSymbol.module.css";
 import { ICON_STROKE } from "../../../widgets/internal/iconStroke";
 

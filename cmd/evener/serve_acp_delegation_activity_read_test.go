@@ -61,15 +61,8 @@ func openDelegationActivityRoot(t *testing.T, mode string) (*appwire.Client, ren
 	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
 		f.delegationChildHarness("child-alpha", recordDir, mode) +
 		"\n[mcp.fixture]\nchildren = [\"child-alpha\"]\n")
-	client, entry, _ := f.boot("--acp-harness", "fixture")
-	held := f.startHeldTurn(client, entry)
-	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-	session := launchMCPHelperAfterBinding(t, stdio)
-	initializeMCPHelper(t, session)
-	return client, entry, session, func() {
-		f.cancelHeldTurn(client, entry, held.Turn)
-		session.close()
-	}
+	client, entry, session, closeRoot := bootDelegationRootCancelFirst(t, f)
+	return client, entry, session, closeRoot
 }
 
 // startActivityDelegation admits one child on the opened root and returns the

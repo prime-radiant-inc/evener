@@ -38,7 +38,7 @@ func TestRemoteThreadCacheGenerationAvoidsSnapshotContract(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRemoteThreadCacheReadReturnsLastStored(t *testing.T) {
+func TestRemoteThreadCacheReadReturnsLastStored(t *testing.T) {
 	c := &RemoteThreadCache{}
 	if got := c.Get(); got != nil {
 		t.Fatalf("empty cache should return nil, got %v", got)
@@ -56,7 +56,7 @@ func fuzzScenarioRemoteThreadCacheReadReturnsLastStored(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRemoteThreadCacheSnapshotTracksAuthorityGeneration(t *testing.T) {
+func TestRemoteThreadCacheSnapshotTracksAuthorityGeneration(t *testing.T) {
 	c := &RemoteThreadCache{}
 	c.Store(RemoteThreadSnapshot{Threads: []appwire.Thread{{ID: "stale"}}, Complete: false}, nil)
 	first := c.Snapshot()

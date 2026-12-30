@@ -3,8 +3,10 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,9 +34,14 @@ type sessionOperations struct {
 	schedules  *hubSchedules
 	// messageRates limits how fast each session messages others.
 	messageRates sessionMessageRates
+	controllers  controllerHubs
 
 	canonicalItemsOnce sync.Once
 	canonicalItems     *transcriptCanonicalStore
+
+	peerIdentityOnce sync.Once
+	peerPub          string
+	peerPriv         ed25519.PrivateKey
 }
 
 func (o *sessionOperations) canonicalItemStore() *transcriptCanonicalStore {
@@ -306,19 +313,6 @@ func (o *sessionOperations) installSource(source appsource.Source) {
 	}
 }
 
-func registerSessionToolsPeer(server *appserver.Server, hubID string) {
-	appserver.HandleTyped(server.Router(), appwire.MethodHubSessionToolsIdentify, func(ctx context.Context, params appwire.SessionToolsPeerParams) (appwire.SessionToolsPeerResponse, error) {
-		var out appwire.SessionToolsPeerResponse
-		if hostRoutingOrigin(ctx) != hostRoutingOriginBridge || hubID == "" {
-			return out, appwire.InvalidRequest("authenticated hub bridge required for peer identity")
-		}
-		if err := appserver.IdentifySessionToolsPeer(ctx, params.HubID); err != nil {
-			return out, err
-		}
-		return appwire.SessionToolsPeerResponse{HubID: hubID}, nil
-	})
-}
-
 func (o *sessionOperations) registerRemoteInput() {
 	appserver.HandleTyped(o.server.Router(), appwire.MethodHubSessionToolsInput, func(ctx context.Context, input appwire.SessionToolsInput) (any, error) {
 		if hostRoutingOrigin(ctx) != hostRoutingOriginBridge {
@@ -509,6 +503,15 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 		}
 		response.Actor = appwire.SessionActor{Kind: "peer"}
 		response.Message = &message
+		return response, nil
+	}
+	if request.Spawn != nil {
+		created, err := o.spawnSession(ctx, caller, *request.Spawn)
+		if err != nil {
+			return response, err
+		}
+		response.Actor = appwire.SessionActor{Kind: "peer"}
+		response.Create = &created
 		return response, nil
 	}
 	// The authenticated connection resolves the caller and its start-time
@@ -900,7 +903,11 @@ func fetchSavedTranscriptItem(
 	// the session it was minted for. journal is the session that answered the
 	// read which minted this cursor, so the fetch opens it; the ref still
 	// decides whether this hub's saved index answers at all.
-	entry, ok := pastEntryForRead(cfg, appwire.ThreadReadParams{Ref: ref, ThreadID: journal})
+	params := namedSessionParams(appwire.ThreadReadParams{Ref: ref, ThreadID: journal})
+	entry, ok := pastEntryForRead(cfg, params)
+	if !ok {
+		entry, ok = derivedEntryForFollowUp(ctx, cfg, params)
+	}
 	if !ok {
 		return appwire.SessionFetchResponse{}, appwire.TranscriptItemCursorStale()
 	}
@@ -990,17 +997,17 @@ const liveReadRetryBudget = 2 * time.Second
 // silently (see savedFallbackAnswers). Each attempt acquires the relay again,
 // so a dropped daemon connection reconnects; the caller's ownership recovery
 // still runs once the attempts or the budget are spent.
-func liveThreadRead(
+func liveThreadRead[T any](
 	ctx context.Context,
 	relays *hubRelay,
 	source appsource.Source,
 	params appwire.ThreadReadParams,
-	liveOnly bool,
-	read func(context.Context) (*hubThreadReadResult, error),
-) (*hubThreadReadResult, error) {
+	read func(context.Context) (T, error),
+) (T, error) {
 	if !savedFallbackAnswers(source, params) {
 		return read(ctx)
 	}
+	var zero T
 	started := time.Now()
 	var err error
 	for attempt := range liveReadAttempts {
@@ -1011,7 +1018,7 @@ func liveThreadRead(
 				break
 			}
 			if waitErr := relays.retryClock.Wait(ctx, min(liveReadRetryDelay, remaining)); waitErr != nil {
-				return nil, waitErr
+				return zero, waitErr
 			}
 		}
 		if attempt > 0 {
@@ -1027,23 +1034,23 @@ func liveThreadRead(
 			return read, nil
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return zero, ctx.Err()
 		}
-		if liveOnly && err != nil && errors.Is(readErr, context.DeadlineExceeded) {
+		if params.LiveOnly && err != nil && errors.Is(readErr, context.DeadlineExceeded) {
 			// The retry attempt died on the budget while the previous attempt's
 			// failure was retryable. Keep that failure: the caller's context is
 			// still live, and replacing it with DeadlineExceeded would turn a
 			// transient outage into a terminal one. A terminal verdict that
 			// happened to land as the deadline fired is not a budget death and
 			// is returned below.
-			return nil, err
+			return zero, err
 		}
 		err = readErr
 		if !retryableLiveReadFailure(err) {
-			return nil, readErr
+			return zero, readErr
 		}
 	}
-	return nil, err
+	return zero, err
 }
 
 // liveReadDaemonless reports a successful read answered from persisted history
@@ -1299,6 +1306,19 @@ func (o *sessionOperations) Read(ctx context.Context, params appwire.ThreadReadP
 	// bridge-connection subscription no hub owns a consumer for and no side
 	// can retire.
 	if hostRoutingOrigin(ctx) == hostRoutingOriginBridge && !params.Subscribe {
+		// Manager needs a snapshot for serving facts and the execution frontier.
+		// Normalization keeps its diagnostics preference in the request context.
+		if appserver.IsMessageWindowSnapshot(ctx, params) {
+			ctx, timing := startMessageWindowTiming(ctx)
+			read, err := o.readCore(ctx, params, false, readMessageWindow)
+			// The bridge owns the selection even if its source supplied a full
+			// snapshot. Leave the source's overlay intact for other readers.
+			read.Thread.Evener.Diagnostics = nil
+			read.Overlay = slices.Clone(read.Overlay)
+			appwire.ProjectMessageOverlay(read.Overlay)
+			timing.log(o.relays, read.Thread.Turns, err != nil)
+			return read, err
+		}
 		return o.read(ctx, params, false)
 	}
 	return o.read(ctx, params, true)
@@ -1319,7 +1339,7 @@ func isMetadataRead(ctx context.Context) bool {
 // readMetadata answers evener/thread/metadata/read with one non-subscribing
 // metadata snapshot (without turns, overlays, or diagnostics). It reuses the
 // shared read ladder (validation, deletion fence, roster/restart recovery,
-// saved-history fallback, and response normalization) in directSnapshot mode so
+// saved-history fallback, and response normalization) in readDirectSnapshot mode so
 // live sources read with Subscribe:false without spawning or mutating any hub
 // relay session.
 func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.ThreadMetadataReadParams) (appwire.ThreadReadResponse, error) {
@@ -1335,7 +1355,7 @@ func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.Thr
 		IncludeTurns: false,
 		Subscribe:    false,
 	}
-	resp, err := o.readCore(withMetadataRead(ctx), readParams, false, true)
+	resp, err := o.readCore(withMetadataRead(ctx), readParams, false, readDirectSnapshot)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, err
 	}
@@ -1408,10 +1428,18 @@ func (o *sessionOperations) retainedFetchRead(ctx context.Context, params appwir
 }
 
 func (o *sessionOperations) read(ctx context.Context, params appwire.ThreadReadParams, capture bool) (appwire.ThreadReadResponse, error) {
-	return o.readCore(ctx, params, capture, false)
+	return o.readCore(ctx, params, capture, readThread)
 }
 
-func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadReadParams, capture, directSnapshot bool) (appwire.ThreadReadResponse, error) {
+type threadReadMode uint8
+
+const (
+	readThread threadReadMode = iota
+	readDirectSnapshot
+	readMessageWindow
+)
+
+func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadReadParams, capture bool, mode threadReadMode) (appwire.ThreadReadResponse, error) {
 	appserver.MarkSlowRead(ctx, "resolve", appwire.Ref{})
 	cfg, sources, relays := o.cfg, o.sources, o.relays
 	if err := params.ValidateAnswerContinuation(); err != nil {
@@ -1435,24 +1463,31 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	if err := deletionFenceError(cfg, params.Ref, params.ThreadID, ""); err != nil {
 		return appwire.ThreadReadResponse{}, err
 	}
+	ctx = renewSessionConnection(ctx, cfg, params.Ref, params.ThreadID)
 	if cfg.Roster != nil {
-		if _, required, ownershipErr := restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID); required || ownershipErr != nil {
+		if _, required, ownershipErr := threadReadOwner(ctx, cfg, params.Ref, params.ThreadID); required || ownershipErr != nil {
 			if err := refreshReadRoster(ctx, cfg.Roster, "resolve"); err != nil {
 				// Refresh may fail on an unrelated marker. Recheck the target
 				// before allowing its saved, non-authoritative projection.
-				_, required, ownershipErr = restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID)
+				_, required, ownershipErr = threadReadOwner(ctx, cfg, params.Ref, params.ThreadID)
 				if ctx.Err() != nil || (!required && !isDaemonDiscoveryError(ownershipErr)) {
 					return appwire.ThreadReadResponse{}, appwire.Unavailable(err.Error())
 				}
 			}
 		}
 	}
+	// Every saved path needs the attachment roots, including when no live
+	// source resolves. Keep the message page's diagnostics preference there.
+	savedParams := params
+	if mode == readMessageWindow {
+		savedParams.ThreadContentParams = appwire.MessageContent()
+	}
 	source, err := resolveReadSource(ctx, cfg, sources, params)
 	if err != nil {
 		if isTargetDeletedError(err) || params.IsPendingAskPage() {
 			return appwire.ThreadReadResponse{}, err
 		}
-		resp, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, params, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
+		resp, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedParams, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
 			o.retainCanonicalWindowOptions(options)
 		})
 		if pastErr != nil {
@@ -1491,24 +1526,20 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	// source: older daemons and remote hubs decode thread/read params strictly.
 	sourceParams := params
 	sourceParams.LiveOnly = false
-	hubCompatibility := params.TurnWindow != nil && !sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
-	remoteSavedWindowAttempt := false
+	// A remote hub owns saved windows even when there is no live daemon.
+	// Its roster matters only for deciding whether to rebuild a refused page.
+	_, remoteHub := source.(*appsource.RemoteHubSource)
+	remoteWindowRequest := remoteHub && params.TurnWindow != nil
+	hubCompatibility := params.TurnWindow != nil && !remoteHub && !sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
 	if hubCompatibility {
-		if _, ok := source.(*appsource.RemoteHubSource); ok {
-			// A stopped remote session has no live daemon to advertise the window
-			// capability, but its owning hub can still serve the saved window.
-			// Ask it for every selector form and pass its typed failure through
-			// unchanged, instead of rebuilding the window here.
-			hubCompatibility = false
-			remoteSavedWindowAttempt = true
-		} else if params.TurnWindow.Latest <= 0 {
+		if params.TurnWindow.Latest <= 0 {
 			if daemon, ok := source.(*appsource.LocalDaemonSource); ok {
 				_, admissionErr := daemon.ResolveSubscriptionAdmission(params)
 				if isDeadSessionError(admissionErr) {
 					// The admission refusal is a local route miss, which also
 					// happens for a confirmed incompatible owner the route
 					// lookup skips. The roster decides whether that is absence.
-					saved, found, savedErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, params, savedHistoryStampFor(ctx, cfg, params, admissionErr), func(options *transcriptWindowPackOptions) {
+					saved, found, savedErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedParams, savedHistoryStampFor(ctx, cfg, params, admissionErr), func(options *transcriptWindowPackOptions) {
 						o.retainCanonicalWindowOptions(options)
 					})
 					if savedErr != nil {
@@ -1522,13 +1553,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			}
 			return appwire.ThreadReadResponse{}, appwire.WindowUnsupportedOnDaemon()
 		}
-		if hubCompatibility {
-			sourceParams.ThreadWindowParams = appwire.ThreadWindowParams{}
-			sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
-		}
+		sourceParams.ThreadWindowParams = appwire.ThreadWindowParams{}
+		sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
 	}
 	readSource := func(readCtx context.Context, target appsource.Source, readParams appwire.ThreadReadParams) (*hubThreadReadResult, error) {
-		if directSnapshot {
+		if mode == readDirectSnapshot {
 			readParams.Subscribe = false
 			var response appwire.ThreadReadResponse
 			var err error
@@ -1550,13 +1579,36 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			response.Thread.Turns = nil
 			return &hubThreadReadResult{response: response}, nil
 		}
-		return relays.readThreadWithSubscription(readCtx, target, readParams, capture)
+		// Carry the conversation selection across a snapshot bridge as well
+		// as on the owning hub's daemon read. The owner still packs the page.
+		if mode == readMessageWindow && readParams.MessagesOnly() {
+			readParams.ThreadContentParams = savedParams.ThreadContentParams
+		}
+		timing, _ := readCtx.Value(messageWindowTimingKey{}).(*messageWindowTiming)
+		var started time.Time
+		if timing != nil {
+			started = time.Now()
+		}
+		result, err := relays.readThreadWithSubscription(readCtx, target, readParams, capture)
+		if timing != nil {
+			var turns []appwire.Turn
+			var overlay []appwire.OverlayItem
+			if result != nil {
+				turns = result.response.Thread.Turns
+				overlay = result.response.Overlay
+			}
+			timing.record(target, started, turns, overlay)
+		}
+		return result, err
 	}
-	read, err := liveThreadRead(ctx, relays, source, sourceParams, params.LiveOnly, func(readCtx context.Context) (*hubThreadReadResult, error) {
+	readStart := relays.beginRead(ctx, source, sourceParams)
+	read, err := liveThreadRead(ctx, relays, source, params, func(readCtx context.Context) (*hubThreadReadResult, error) {
 		return readSource(readCtx, source, sourceParams)
 	})
-	if remoteSavedWindowAttempt && params.TurnWindow.Latest > 0 &&
-		((err != nil && isOlderPeerWindowRefusal(err)) || (err == nil && read.response.Window == nil)) {
+	remoteNeedsCompatibility := remoteWindowRequest &&
+		((params.TurnWindow.Latest > 0 && isOlderPeerWindowRefusal(err)) || (err == nil && read.response.Window == nil)) &&
+		!sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
+	if remoteNeedsCompatibility && params.TurnWindow.Latest > 0 {
 		// An older remote hub cannot serve window fields for a live session.
 		// Rebuild the latest window from its legacy pages, exactly as a local
 		// older daemon's latest window is rebuilt; non-latest reads keep the
@@ -1565,7 +1617,6 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			read.finish(false)
 			read = nil
 		}
-		remoteSavedWindowAttempt = false
 		hubCompatibility = true
 		sourceParams.ThreadWindowParams = appwire.ThreadWindowParams{}
 		sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
@@ -1621,7 +1672,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		allowPast := allowsPastFallbackAfterLiveReadFailure(source, params, err)
 		if _, local := localPastThreadID(params); local && cfg.Roster != nil && daemonOwnershipMayHaveChanged(err) {
 			refreshErr := refreshReadRoster(ctx, cfg.Roster, "hub")
-			_, required, ownershipErr := restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID)
+			_, required, ownershipErr := threadReadOwner(ctx, cfg, params.Ref, params.ThreadID)
 			if ctx.Err() != nil {
 				return appwire.ThreadReadResponse{}, ctx.Err()
 			}
@@ -1655,6 +1706,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 					if err == nil {
 						read, err = readSource(ctx, source, sourceParams)
 						recovered = err == nil
+						// A refusal from the discovered owner is judged as a first
+						// read's would be: that owner is serving the session.
+						if isLiveOwnerAnswer(err) {
+							allowPast = false
+						}
 					}
 					if ctx.Err() != nil {
 						if read != nil {
@@ -1682,13 +1738,13 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			// shape or asked for ServingFacts; an ordinary saved fallback takes
 			// no roster snapshot.
 			wantAbsence := needsOwnSavedReadShape(params) || appwire.HistoryServingFactsRequested(ctx)
-			absenceConfirmed := wantAbsence && rosterEstablishesAbsence(ctx, cfg, params)
+			absenceConfirmed := wantAbsence && threadReadAbsence(ctx, cfg, params)
 			archived := needsOwnSavedReadShape(params) && absenceConfirmed
-			savedParams := savedFallbackReadParams(params)
-			if archived {
-				savedParams = params
+			fallbackParams := savedParams
+			if !archived {
+				fallbackParams = savedFallbackReadParams(savedParams)
 			}
-			saved, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedParams, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
+			saved, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, fallbackParams, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
 				o.retainCanonicalWindowOptions(options)
 			})
 			if pastErr != nil {
@@ -1714,7 +1770,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		read.response.ServingFacts = resp.ServingFacts
 	}
 	var compatibilityCandidates *transcriptItemCandidateResult
-	if remoteSavedWindowAttempt && resp.Window == nil {
+	if remoteNeedsCompatibility && !hubCompatibility && resp.Window == nil {
 		read.finish(false)
 		return appwire.ThreadReadResponse{}, appwire.WindowUnsupportedOnDaemon()
 	}
@@ -1736,7 +1792,6 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 
 	// Clear keeps the workspace ref. Enrich a ref-only read from the journal
 	// of the session that answered, not the session that minted the ref.
-	savedParams := params
 	if source.ID() == appwire.LocalSourceID && strings.TrimSpace(params.ThreadID) == "" {
 		savedParams.ThreadID = resp.Thread.SessionID
 	}
@@ -1927,7 +1982,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		// An answer-continuation read is a verdict-only query: it must never
 		// attach a relay, because SubscribeThread reissues the read with a
 		// subscription the query's own validation forbids.
-		if err := relays.startRelay(ctx, source, sourceParams, resp.Thread); err != nil {
+		if err := relays.startRelayAfterRead(ctx, source, sourceParams, resp.Thread, readStart); err != nil {
 			return appwire.ThreadReadResponse{}, err
 		}
 	}

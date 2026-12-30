@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/server"
 )
@@ -76,15 +77,9 @@ func TestServeReturnsFromAStalledStartupDiagnostic(t *testing.T) {
 		t.Fatal("serve never wrote its startup diagnostic; this test cannot measure the stall")
 	}
 
-	select {
-	case err := <-served:
-		if err != nil {
-			t.Fatalf("serve: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("serve never returned with its diagnostic sink stalled: the startup line is still " +
-			"written on the goroutine that runs and joins the daemon, so a reader that stopped " +
-			"draining its stderr holds the whole teardown")
+	err := testwait.Receive(t, "the serve to return with its diagnostic sink stalled", served)
+	if err != nil {
+		t.Fatalf("serve: %v", err)
 	}
 	stalled.unblock()
 }
@@ -106,16 +101,8 @@ func TestServeDiagnosticSpoolOfferNeverBlocks(t *testing.T) {
 		}
 	}()
 
-	select {
-	case <-offered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("a spool offer blocked on the stalled worker: the input loop would wait on its own log")
-	}
-	select {
-	case <-w.entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the spool worker never reached the stalled writer; the drop path was not exercised")
-	}
+	testwait.Receive(t, "the spool offer to return on a stalled worker", offered)
+	testwait.Receive(t, "the spool worker to reach the stalled writer", w.entered)
 	w.unblock()
 	spool.Close()
 }
@@ -244,14 +231,9 @@ func TestServeShutdownDoesNotJoinAnInputLoopStalledOnADiagnostic(t *testing.T) {
 	}
 
 	stop()
-	select {
-	case err := <-served:
-		if err != nil {
-			t.Fatalf("serve: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("serve never returned: the input loop is parked inside a diagnostic write, so the " +
-			"shutdown pass that joins it waits on the sink instead of closing the session")
+	err := testwait.Receive(t, "the serve to return with its input loop parked in a diagnostic write", served)
+	if err != nil {
+		t.Fatalf("serve: %v", err)
 	}
 	stalled.unblock()
 }

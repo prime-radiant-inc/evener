@@ -2,21 +2,24 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { WireError } from "./errors";
 import { projectSessionActivity } from "./sessionActivityPresentation";
-import { type SessionActivitySnapshot, SessionActivityStore } from "./sessionActivityStore";
+import { SessionActivityStore } from "./sessionActivityStore";
 import {
   activityChanged,
   activityClient,
   activityContext,
   activityRef,
   activityState,
+  createOwnedStore,
   delegateFixture,
+  disposeOwnedStores,
   jobFixture,
   jobsFixture,
   summaryFixture,
   threadFixture,
+  trackOwnedStore,
 } from "./sessionActivityTestUtils";
 import { deferred } from "./testing/deferred";
-import { callsTo } from "./testing/fakeClient";
+import { callsTo, type FakeClient } from "./testing/fakeClient";
 import { acquireThreadSubscription } from "./threadSubscription";
 import type {
   SessionActivitySummary,
@@ -27,36 +30,37 @@ import type {
   ThreadReadResponse,
 } from "./types.gen";
 
-const owners: SessionActivityStore[] = [];
-
-const owner = (
-  client = activityClient(),
-  scope: "session" | "subtree" = "session",
-  retained?: SessionActivitySnapshot,
-) => {
-  const store = new SessionActivityStore(client, activityRef, {
-    scope,
-    retained,
-    clock: {
-      setTimeout: (callback, ms) => setTimeout(callback, ms),
-      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-    },
-  });
-  owners.push(store);
-  return store;
-};
-
 beforeEach(() => vi.useFakeTimers());
 
 afterEach(() => {
-  for (const store of owners.splice(0)) store.dispose();
+  disposeOwnedStores();
   vi.useRealTimers();
 });
+
+function wireThread(overrides: Partial<ThreadReadResponse["thread"]> = {}): ThreadReadResponse["thread"] {
+  return { ...threadFixture().thread, id: "wire-root", sessionId: "root-session", ...overrides };
+}
+
+function escalation(escalationId: string) {
+  return {
+    threadId: "wire-root",
+    ref: activityRef,
+    escalationId,
+    mode: "read-only",
+    tool: "read_file",
+    kind: "file",
+    deniedPath: "/outside",
+  };
+}
+
+function resync(client: FakeClient, threadId = "wire-root") {
+  client.emitNotification({ method: "evener/thread/resync", params: { ref: activityRef, threadId } });
+}
 
 function runtimeClient() {
   const client = activityClient();
   client.on("thread/read", () => ({
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session" },
+    thread: wireThread(),
   }));
   client.on("evener/thread/activity/read", () => ({
     ...summaryFixture(),
@@ -67,7 +71,7 @@ function runtimeClient() {
 
 test("summary-only runtime is qualified by resolved session without adding any wire reads", async () => {
   const client = runtimeClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   expect(store.getSnapshot().runtime).toBeNull();
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
@@ -89,31 +93,19 @@ test("summary-only runtime is qualified by resolved session without adding any w
 
 test("escalation frames clear one approval at a time from the activity runtime", async () => {
   const client = activityClient();
-  const escalation = (escalationId: string) => ({
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId,
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  });
   client.on("thread/read", () => ({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: wireThread({
       evener: {
         ...threadFixture().thread.evener,
         pendingEscalations: [escalation("esc_1"), escalation("esc_2")],
       },
-    },
+    }),
   }));
   client.on("evener/thread/activity/read", () => ({
     ...summaryFixture(),
     context: { ...activityContext(), sessionId: "root-session", ref: "remote:canonical-root" },
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   expect(store.getSnapshot().runtime).toMatchObject({
@@ -152,7 +144,7 @@ test("a status frame before the initial read keeps askPending in the activity ru
     ...summaryFixture(),
     context: { ...activityContext(), sessionId: "root-session", ref: "remote:canonical-root" },
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await entered.promise;
   client.emitNotification({
@@ -160,12 +152,9 @@ test("a status frame before the initial read keeps askPending in the activity ru
     params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, askPending: true },
   });
   late.resolve({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: wireThread({
       evener: { ...threadFixture().thread.evener, askPending: false },
-    },
+    }),
   });
   await activityState(store, () => store.getSnapshot().runtime?.askPending === true);
   expect(store.getSnapshot().runtime?.askPending).toBe(true);
@@ -174,7 +163,7 @@ test("a status frame before the initial read keeps askPending in the activity ru
 
 test("a status frame askPending updates runtime before the registry listener", async () => {
   const client = runtimeClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().runtime?.askPending === false);
   client.emitNotification({
@@ -189,7 +178,7 @@ test("a status frame askPending updates runtime before the registry listener", a
 // snapshot both keep their identity, and no subscriber wakes.
 test("a status frame with unchanged content keeps the runtime identity and wakes no subscriber", async () => {
   const client = runtimeClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().runtime?.askPending === false);
   const before = store.getSnapshot();
@@ -222,7 +211,7 @@ test("a status frame with unchanged content keeps the runtime identity and wakes
 
 test("a status frame awaitingAnswer updates runtime before the registry listener and survives activity refreshes", async () => {
   const client = runtimeClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().runtime?.askPending === false);
   client.emitNotification({
@@ -248,15 +237,6 @@ test("a resolved frame before the initial response keeps the other approval in t
   const client = activityClient(),
     late = deferred<ThreadReadResponse>(),
     entered = deferred<void>();
-  const escalation = (escalationId: string) => ({
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId,
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  });
   client.on("thread/read", () => {
     entered.resolve();
     return late.promise;
@@ -265,7 +245,7 @@ test("a resolved frame before the initial response keeps the other approval in t
     ...summaryFixture(),
     context: { ...activityContext(), sessionId: "root-session", ref: "remote:canonical-root" },
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await entered.promise;
   client.emitNotification({
@@ -273,15 +253,12 @@ test("a resolved frame before the initial response keeps the other approval in t
     params: { threadId: "wire-root", ref: activityRef, escalationId: "esc_1" },
   });
   late.resolve({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: wireThread({
       evener: {
         ...threadFixture().thread.evener,
         pendingEscalations: [escalation("esc_1"), escalation("esc_2")],
       },
-    },
+    }),
   });
   await activityState(store, () => store.getSnapshot().runtime?.approvalPending === true);
   expect(store.getSnapshot().runtime).toMatchObject({
@@ -292,98 +269,56 @@ test("a resolved frame before the initial response keeps the other approval in t
 
 test("a resync keeps an approval that remains pending in the activity runtime", async () => {
   const client = activityClient();
-  const escalation = {
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId: "esc_1",
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  };
   client.on("thread/read", () => ({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      evener: { ...threadFixture().thread.evener, pendingEscalations: [escalation] },
-    },
+    thread: wireThread({
+      evener: { ...threadFixture().thread.evener, pendingEscalations: [escalation("esc_1")] },
+    }),
   }));
   client.on("evener/thread/activity/read", () => ({
     ...summaryFixture(),
     context: { ...activityContext(), sessionId: "root-session", ref: "remote:canonical-root" },
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().runtime?.approvalPending === true);
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-root" },
-  });
+  resync(client);
   expect(store.getSnapshot().runtime?.approvalPending).toBe(true);
   expect(store.getSnapshot().runtime?.pendingEscalationIds).toEqual(["esc_1"]);
 });
 
 test("a resync with no pending approvals clears the activity runtime approval", async () => {
   const client = activityClient();
-  const escalation = {
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId: "esc_1",
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  };
   let pending = true;
   client.on("thread/read", () => ({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: wireThread({
       evener: {
         ...threadFixture().thread.evener,
-        ...(pending ? { pendingEscalations: [escalation] } : {}),
+        ...(pending ? { pendingEscalations: [escalation("esc_1")] } : {}),
       },
-    },
+    }),
   }));
   client.on("evener/thread/activity/read", () => ({
     ...summaryFixture(),
     context: { ...activityContext(), sessionId: "root-session", ref: "remote:canonical-root" },
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().runtime?.approvalPending === true);
   pending = false;
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-root" },
-  });
+  resync(client);
   await activityState(store, () => store.getSnapshot().runtime?.approvalPending === false);
   expect(store.getSnapshot().runtime?.pendingEscalationIds).toEqual([]);
 });
 
 test("a collection runtime seeds pending approvals before the summary recovers", async () => {
   const client = activityClient();
-  const escalation = (escalationId: string) => ({
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId,
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  });
   client.on("thread/read", () => ({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: wireThread({
       evener: {
         ...threadFixture().thread.evener,
         pendingEscalations: [escalation("esc_1"), escalation("esc_2")],
       },
-    },
+    }),
   }));
   client.on("evener/thread/activity/read", () => {
     throw new WireError("summary failed", -32014, { retryDisposition: "automatic" });
@@ -394,7 +329,7 @@ test("a collection runtime seeds pending approvals before the summary recovers",
     jobs: [jobFixture()],
     page: { complete: true, issues: [] },
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().runtime?.approvalPending === true);
@@ -409,7 +344,7 @@ test("a collection runtime seeds pending approvals before the summary recovers",
 
 test("a same-thread resync lets the recovery read replace a cached idle status", async () => {
   const client = runtimeClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().runtime?.status.type === "idle");
   client.emitNotification({
@@ -417,18 +352,12 @@ test("a same-thread resync lets the recovery read replace a cached idle status",
     params: { ref: activityRef, threadId: "wire-root", status: { type: "idle" } },
   });
   client.on("thread/read", () => ({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: wireThread({
       status: { type: "awaiting" },
       evener: { ...threadFixture().thread.evener, askPending: true },
-    },
+    }),
   }));
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-root" },
-  });
+  resync(client);
   await activityState(store, () => store.getSnapshot().runtime?.askPending === true);
   expect(store.getSnapshot().runtime?.status.type).toBe("awaiting");
   await store.refresh("summary");
@@ -437,7 +366,7 @@ test("a same-thread resync lets the recovery read replace a cached idle status",
 
 test("a resync refreshes thread metadata even when the summary read had failed", async () => {
   const client = activityClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   const before = callsTo(client, "thread/read");
@@ -456,10 +385,7 @@ test("a resync refreshes thread metadata even when the summary read had failed",
       evener: { ...threadFixture().thread.evener, askPending: true },
     },
   }));
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "session" },
-  });
+  resync(client, "session");
   await vi.waitFor(() => expect(store.getSnapshot().runtime?.askPending).toBe(true));
   expect(store.getSnapshot().runtime?.status.type).toBe("awaiting");
   expect(callsTo(client, "thread/read")).toBe(before + 1);
@@ -467,16 +393,14 @@ test("a resync refreshes thread metadata even when the summary read had failed",
 
 test.each(["resync", "reconnect"])("session and subtree share one refresh and fence it across %s", async (boundary) => {
   const client = activityClient();
-  const stores = [owner(client), owner(client, "subtree")];
+  const stores = [createOwnedStore(client), createOwnedStore(client, "subtree")];
   for (const store of stores) store.start();
   await Promise.all(stores.map((store) => activityState(store, () => store.getSnapshot().runtime !== null)));
   expect(callsTo(client, "thread/read")).toBe(1);
 
-  const resync = () =>
-    client.emitNotification({ method: "evener/thread/resync", params: { ref: activityRef, threadId: "session" } });
   const pending = deferred<ThreadReadResponse>();
   client.on("thread/read", () => pending.promise);
-  resync();
+  resync(client, "session");
   await vi.advanceTimersByTimeAsync(0);
   const refresh = { ref: activityRef, includeTurns: false, subscribe: false, replaceSubscription: false };
   expect(
@@ -490,7 +414,7 @@ test.each(["resync", "reconnect"])("session and subtree share one refresh and fe
   client.on("thread/read", () => ({
     thread: { ...fresh.thread, evener: { ...fresh.thread.evener, askPending: true } },
   }));
-  if (boundary === "resync") resync();
+  if (boundary === "resync") resync(client, "session");
   else {
     client.emitStateChange("reconnecting");
     client.emitReady();
@@ -504,7 +428,7 @@ test.each(["resync", "reconnect"])("session and subtree share one refresh and fe
   for (const store of stores) expect(store.getSnapshot().runtime?.askPending).toBe(true);
 
   client.on("thread/read", () => threadFixture());
-  resync();
+  resync(client, "session");
   await Promise.all(
     stores.map((store) => activityState(store, () => store.getSnapshot().runtime?.askPending === false)),
   );
@@ -516,8 +440,8 @@ test.each([false, true])(
   "the surviving scope recovers after the first resync reader leaves (retry: %s)",
   async (retry) => {
     const client = activityClient();
-    const session = owner(client),
-      subtree = owner(client, "subtree");
+    const session = createOwnedStore(client),
+      subtree = createOwnedStore(client, "subtree");
     session.start();
     subtree.start();
     await activityState(subtree, () => subtree.getSnapshot().runtime !== null);
@@ -525,7 +449,7 @@ test.each([false, true])(
     client.on("thread/read", ({ includeTurns, requestGeneration }) =>
       includeTurns || requestGeneration ? threadFixture() : pending.promise,
     );
-    client.emitNotification({ method: "evener/thread/resync", params: { ref: activityRef, threadId: "session" } });
+    resync(client, "session");
     await vi.advanceTimersByTimeAsync(0);
     session.dispose();
     expect(callsTo(client, "thread/read")).toBe(2);
@@ -565,7 +489,7 @@ test.each([false, true])(
 
 test("a resync retries recovery metadata after a transient read failure", async () => {
   const client = runtimeClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().runtime?.status.type === "idle");
   let reads = 0;
@@ -582,10 +506,7 @@ test("a resync retries recovery metadata after a transient read failure", async 
       },
     };
   });
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-root" },
-  });
+  resync(client);
   await vi.advanceTimersByTimeAsync(1000);
   await activityState(store, () => store.getSnapshot().runtime?.askPending === true);
   expect(reads).toBe(2);
@@ -593,7 +514,7 @@ test("a resync retries recovery metadata after a transient read failure", async 
 
 test("a resync during the initial metadata read still recovers runtime", async () => {
   const seedClient = activityClient();
-  const seed = owner(seedClient);
+  const seed = createOwnedStore(seedClient);
   seed.start();
   await activityState(seed, () => seed.getSnapshot().summary !== null);
   const retained = seed.getSnapshot();
@@ -602,13 +523,11 @@ test("a resync during the initial metadata read still recovers runtime", async (
   const initial = deferred<ThreadReadResponse>(),
     entered = deferred<void>();
   const question: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
+    thread: wireThread({
       sessionId: "session",
       status: { type: "awaiting" },
       evener: { ...threadFixture().thread.evener, askPending: true },
-    },
+    }),
   };
   let reads = 0;
   client.on("thread/read", () => {
@@ -619,15 +538,12 @@ test("a resync during the initial metadata read still recovers runtime", async (
     }
     return question;
   });
-  const store = owner(client, "session", retained);
+  const store = createOwnedStore(client, "session", retained);
   store.start();
   await entered.promise;
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-root" },
-  });
+  resync(client);
   initial.resolve({
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "session" },
+    thread: wireThread({ sessionId: "session" }),
   });
   await activityState(store, () => store.getSnapshot().runtime?.askPending === true);
   expect(reads).toBe(2);
@@ -635,7 +551,7 @@ test("a resync during the initial metadata read still recovers runtime", async (
 
 test("a replacement resync fences a recovery read already in flight", async () => {
   const client = runtimeClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().runtime?.status.type === "idle");
   const recovery = deferred<ThreadReadResponse>(),
@@ -645,18 +561,12 @@ test("a replacement resync fences a recovery read already in flight", async () =
     entered.resolve();
     return recovery.promise.finally(() => settled.resolve());
   });
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-root" },
-  });
+  resync(client);
   await entered.promise;
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-replacement" },
-  });
+  resync(client, "wire-replacement");
   expect(store.getSnapshot().runtime).toBeNull();
   recovery.resolve({
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session" },
+    thread: wireThread(),
   });
   await settled.promise;
   await vi.advanceTimersByTimeAsync(0);
@@ -665,7 +575,7 @@ test("a replacement resync fences a recovery read already in flight", async () =
 
 test("a replacement summary does not discard recovery metadata", async () => {
   const seedClient = activityClient();
-  const seed = owner(seedClient);
+  const seed = createOwnedStore(seedClient);
   seed.start();
   await activityState(seed, () => seed.getSnapshot().summary !== null);
   const retained = seed.getSnapshot();
@@ -676,21 +586,18 @@ test("a replacement summary does not discard recovery metadata", async () => {
     entered = deferred<void>(),
     recoveryEntered = deferred<void>();
   const old: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
+    thread: wireThread({
       id: "wire-old",
-      sessionId: "root-session",
       evener: { ...threadFixture().thread.evener, askPending: false },
-    },
+    }),
   };
   const fresh: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
+    thread: wireThread({
       id: "wire-new",
       sessionId: "replacement-session",
       status: { type: "awaiting" },
       evener: { ...threadFixture().thread.evener, askPending: true },
-    },
+    }),
   };
   let reads = 0;
   client.on("thread/read", () => {
@@ -709,13 +616,10 @@ test("a replacement summary does not discard recovery metadata", async () => {
     ...summaryFixture(),
     context: { ...activityContext(), sessionId: "replacement-session", ref: "remote:replacement" },
   }));
-  const store = owner(client, "session", retained);
+  const store = createOwnedStore(client, "session", retained);
   store.start();
   await entered.promise;
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-new" },
-  });
+  resync(client, "wire-new");
   first.resolve(old);
   await recoveryEntered.promise;
   await activityState(store, () => store.getSnapshot().context?.sessionId === "replacement-session");
@@ -726,7 +630,7 @@ test("a replacement summary does not discard recovery metadata", async () => {
 
 test("a replacement summary keeps recovery after a transient metadata failure", async () => {
   const seedClient = activityClient();
-  const seed = owner(seedClient);
+  const seed = createOwnedStore(seedClient);
   seed.start();
   await activityState(seed, () => seed.getSnapshot().summary !== null);
   const retained = seed.getSnapshot();
@@ -736,21 +640,18 @@ test("a replacement summary keeps recovery after a transient metadata failure", 
     failed = deferred<void>(),
     entered = deferred<void>();
   const old: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
+    thread: wireThread({
       id: "wire-old",
-      sessionId: "root-session",
       evener: { ...threadFixture().thread.evener, askPending: false },
-    },
+    }),
   };
   const fresh: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
+    thread: wireThread({
       id: "wire-new",
       sessionId: "replacement-session",
       status: { type: "awaiting" },
       evener: { ...threadFixture().thread.evener, askPending: true },
-    },
+    }),
   };
   let reads = 0;
   client.on("thread/read", () => {
@@ -767,13 +668,10 @@ test("a replacement summary keeps recovery after a transient metadata failure", 
   });
   const replacement = deferred<SessionActivitySummary>();
   client.on("evener/thread/activity/read", () => replacement.promise);
-  const store = owner(client, "session", retained);
+  const store = createOwnedStore(client, "session", retained);
   store.start();
   await entered.promise;
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-new" },
-  });
+  resync(client, "wire-new");
   first.resolve(old);
   await failed.promise;
   replacement.resolve({
@@ -788,7 +686,7 @@ test("a replacement summary keeps recovery after a transient metadata failure", 
 
 test("replacement activity identity retires the previous runtime atomically", async () => {
   const client = runtimeClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   expect(store.getSnapshot().runtime?.sessionId).toBe("root-session");
@@ -817,7 +715,7 @@ test.each([activityRef, "remote:canonical-root"])(
   "qualified status on %s changes runtime without collection demand",
   async (ref) => {
     const client = runtimeClient(),
-      store = owner(client);
+      store = createOwnedStore(client);
     store.start();
     await activityState(store, () => store.getSnapshot().summary !== null);
     const calls = client.calls.length;
@@ -847,7 +745,7 @@ test.each([
   { ref: "remote:former-alias", threadId: "wire-root" },
 ])("mismatched status identity %o cannot replace the qualified runtime", async ({ ref, threadId }) => {
   const client = runtimeClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   const before = store.getSnapshot().runtime;
@@ -860,13 +758,13 @@ test.each([
 test("a reopened activity store reads a released status from the reused subscription, not stale metadata", async () => {
   const client = runtimeClient();
   client.on("thread/read", () => ({
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session", status: { type: "active" } },
+    thread: wireThread({ status: { type: "active" } }),
   }));
   // A transcript owner holds the same ref across the inspector's lifetime, so
   // the subscription survives close and re-open and no fresh read confirms it.
   const transcript = acquireThreadSubscription(client, activityRef);
   await transcript.ensure();
-  const closed = owner(client);
+  const closed = createOwnedStore(client);
   closed.start();
   await activityState(closed, () => closed.getSnapshot().summary !== null);
   expect(closed.getSnapshot().runtime?.status).toEqual({ type: "active" });
@@ -877,7 +775,7 @@ test("a reopened activity store reads a released status from the reused subscrip
   expect(closed.getSnapshot().runtime?.status).toEqual({ type: "idle" });
 
   closed.dispose();
-  const reopened = owner(client);
+  const reopened = createOwnedStore(client);
   reopened.start();
   await activityState(reopened, () => reopened.getSnapshot().summary !== null);
   expect(reopened.getSnapshot().runtime?.status).toEqual({ type: "idle" });
@@ -887,7 +785,7 @@ test("a reopened activity store reads a released status from the reused subscrip
 
 test("disconnect publishes unknown runtime and refuses status from the disconnected generation", async () => {
   const client = runtimeClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   expect(store.getSnapshot().runtime?.sessionId).toBe("root-session");
@@ -903,7 +801,7 @@ test("disconnect publishes unknown runtime and refuses status from the disconnec
 
 test("a reconnect snapshot begun before a matching status cannot overwrite the newer status", async () => {
   const client = runtimeClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   const older = deferred<ThreadReadResponse>(),
@@ -920,7 +818,7 @@ test("a reconnect snapshot begun before a matching status cannot overwrite the n
     params: { ref: activityRef, threadId: "wire-root", status: { type: "active" } },
   });
   older.resolve({
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session", status: { type: "idle" } },
+    thread: wireThread({ status: { type: "idle" } }),
   });
   await activityState(
     store,
@@ -939,7 +837,7 @@ test("a reconnect snapshot begun before a matching status cannot overwrite the n
 
 test("a status before the first lean reply waits for both wire and activity identity", async () => {
   const client = runtimeClient(),
-    store = owner(client),
+    store = createOwnedStore(client),
     read = deferred<ThreadReadResponse>(),
     entered = deferred<void>();
   client.on("thread/read", () => {
@@ -954,7 +852,7 @@ test("a status before the first lean reply waits for both wire and activity iden
   });
   expect(store.getSnapshot().runtime).toBeNull();
   read.resolve({
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session", status: { type: "idle" } },
+    thread: wireThread({ status: { type: "idle" } }),
   });
   await activityState(store, () => store.getSnapshot().summary !== null);
   expect(store.getSnapshot().runtime).toEqual({
@@ -969,7 +867,7 @@ test("a status before the first lean reply waits for both wire and activity iden
 
 test("alias resync retires runtime before replacement evidence and refuses the old status", async () => {
   const client = runtimeClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   const replacement = deferred<SessionActivitySummary>(),
@@ -978,10 +876,7 @@ test("alias resync retires runtime before replacement evidence and refuses the o
     entered.resolve();
     return replacement.promise;
   });
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: "wire-replacement" },
-  });
+  resync(client, "wire-replacement");
   expect(store.getSnapshot().runtime).toBeNull();
   client.emitNotification({
     method: "thread/status/changed",
@@ -1003,7 +898,7 @@ test("alias resync retires runtime before replacement evidence and refuses the o
 
 test("replacement status waits for its context and survives retirement of the former identity", async () => {
   const client = runtimeClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   const transcript = acquireThreadSubscription(client, activityRef);
@@ -1015,19 +910,15 @@ test("replacement status waits for its context and survives retirement of the fo
       entered.resolve();
       return replacement.promise;
     });
-    client.emitNotification({
-      method: "evener/thread/resync",
-      params: { ref: activityRef, threadId: "wire-replacement" },
-    });
+    resync(client, "wire-replacement");
     await entered.promise;
     client.on("thread/read", () => ({
-      thread: {
-        ...threadFixture().thread,
+      thread: wireThread({
         id: "wire-replacement",
         sessionId: "replacement-session",
         status: { type: "idle" },
         turns: [],
-      },
+      }),
     }));
     await transcript.read({ includeTurns: true });
     client.emitNotification({
@@ -1060,7 +951,7 @@ test("replacement status waits for its context and survives retirement of the fo
 
 test("same-session opaque summary epoch changes retain qualified live status", async () => {
   const client = runtimeClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   client.emitNotification({
@@ -1085,7 +976,7 @@ test("same-session opaque summary epoch changes retain qualified live status", a
 
 test("a subscriber reacquiring on final runtime release keeps its new notification owner", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   let sawRuntime = false,
     reacquired = false;
   store.subscribe(() => {
@@ -1111,7 +1002,7 @@ test("a subscriber reacquiring on final runtime release keeps its new notificati
 
 test("pre-ready mount starts summary only and acquires a lean additive subscription", async () => {
   const client = activityClient("connecting"),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   expect(client.calls).toHaveLength(0);
   client.emitReady();
@@ -1130,7 +1021,7 @@ test("pre-ready mount starts summary only and acquires a lean additive subscript
 
 test("opening one collection coalesces duplicate demand and releases retry interest", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   const leave = store.observe("jobs"),
@@ -1160,7 +1051,7 @@ test("coalesces invalidations behind one request and refreshes only observed res
     entered.resolve();
     return callsTo(client, "evener/thread/jobs/list") === 1 ? first.promise : jobsFixture([jobFixture("shell-2")]);
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   store.observe("jobs");
@@ -1185,7 +1076,7 @@ test("merges keyset pages by identity while counts stay independent of loaded ro
       ? jobsFixture([jobFixture("shell-1", "completed"), jobFixture("shell-2")])
       : jobsFixture([jobFixture()], "page-2"),
   );
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   store.observe("jobs");
@@ -1211,7 +1102,7 @@ test("advances empty incomplete scan pages automatically without authoritative e
   client.on("evener/thread/jobs/list", ({ cursor }) =>
     cursor === "scan-2" ? jobsFixture() : jobsFixture([], "scan-2"),
   );
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().jobs.complete);
   expect(store.getSnapshot().jobs.rows).toHaveLength(1);
@@ -1220,7 +1111,7 @@ test("advances empty incomplete scan pages automatically without authoritative e
 
 test("observed failure retains useful rows and retries through the 30 second cap", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   const leave = store.observe("jobs");
   await activityState(store, () => store.getSnapshot().jobs.complete);
   client.on("evener/thread/jobs/list", () => {
@@ -1244,7 +1135,7 @@ test("observed failure retains useful rows and retries through the 30 second cap
 
 test("one-shot loads do not acquire retry or invalidation demand", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   await store.load("jobs");
   client.on("evener/thread/jobs/list", () => {
     throw new Error("temporary");
@@ -1259,7 +1150,7 @@ test("one-shot loads do not acquire retry or invalidation demand", async () => {
 
 test("a quiet-time sample cannot delay or undo a job settlement", async () => {
   const client = activityClient(),
-    store = owner(client),
+    store = createOwnedStore(client),
     held = deferred<SessionJobsResponse>();
   store.observe("jobs");
   await store.settleForTests("jobs");
@@ -1279,7 +1170,7 @@ test("a quiet-time sample cannot delay or undo a job settlement", async () => {
 
 test("a stale sample cursor recovers through a fresh membership read", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   client.on("evener/thread/jobs/list", ({ cursor }) =>
     cursor ? jobsFixture([jobFixture("live")]) : jobsFixture([jobFixture("first", "completed")], "older"),
   );
@@ -1309,7 +1200,7 @@ test("stale cursor restarts only that collection and keeps useful rows until roo
     refreshing.resolve();
     return refreshed.promise;
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   store.observe("jobs");
@@ -1329,7 +1220,7 @@ test("partial issues preserve successful rows and retry while observed", async (
     ...jobsFixture(),
     page: { complete: false, issues: [{ ref: "remote:child", code: "unavailable" }] },
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("jobs");
   await activityState(store, () => !store.getSnapshot().jobs.loading && store.getSnapshot().jobs.issues.length > 0);
   expect(store.getSnapshot().jobs).toMatchObject({ complete: false, hasMore: false, unavailable: false });
@@ -1350,7 +1241,7 @@ test.each([
   client.on("evener/thread/jobs/list", () => {
     throw error;
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().jobs.permanent);
   await vi.advanceTimersByTimeAsync(120000);
@@ -1366,7 +1257,7 @@ test("reconnect and explicit refresh wake pending retries", async () => {
   client.on("evener/thread/jobs/list", () => {
     throw new Error("offline");
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().jobs.error !== null);
   client.on("evener/thread/jobs/list", () => jobsFixture([jobFixture("reconnected")]));
@@ -1393,8 +1284,8 @@ test("session invalidation checks affected owner while subtree accepts routed de
     page: { complete: true, issues: [] },
     delegates: [delegateFixture()],
   }));
-  const own = owner(client),
-    subtree = owner(client, "subtree");
+  const own = createOwnedStore(client),
+    subtree = createOwnedStore(client, "subtree");
   own.start();
   subtree.start();
   own.observe("delegates");
@@ -1424,14 +1315,14 @@ test("disposal ignores late old-client results when scope changes", async () => 
     entered.resolve();
     return late.promise;
   });
-  const oldStore = owner(oldClient);
+  const oldStore = createOwnedStore(oldClient);
   oldStore.observe("jobs");
   await entered.promise;
   oldStore.dispose();
   const oldSnapshot = oldStore.getSnapshot();
   const freshClient = activityClient();
   freshClient.on("evener/thread/jobs/list", () => ({ ...jobsFixture([jobFixture("new-scope")]), scope: "subtree" }));
-  const fresh = owner(freshClient, "subtree");
+  const fresh = createOwnedStore(freshClient, "subtree");
   await fresh.load("jobs");
   late.resolve(jobsFixture([jobFixture("obsolete")]));
   await late.promise;
@@ -1451,7 +1342,7 @@ test("a page from a different epoch is never grafted into retained rows", async 
         ? jobsFixture([jobFixture()], "page-2")
         : jobsFixture([jobFixture("fresh-root")], undefined, "epoch-2"),
   );
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().jobs.hasMore);
   await store.loadMore("jobs");
@@ -1464,7 +1355,7 @@ test("pending ancestry uses bounded paced progress without error backoff", async
     ...summaryFixture(),
     context: { ...activityContext(), ancestryKnown: callsTo(client, "evener/thread/activity/read") >= 4 },
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   expect(store.getSnapshot().context?.ancestryKnown).toBe(false);
@@ -1478,7 +1369,7 @@ test("pending ancestry uses bounded paced progress without error backoff", async
 
 test("releasing pre-ready collection demand prevents a late read", async () => {
   const client = activityClient("connecting"),
-    store = owner(client);
+    store = createOwnedStore(client);
   const release = store.observe("jobs");
   expect(store.getSnapshot().jobs.pending).toBe(true);
   release();
@@ -1495,7 +1386,7 @@ test("transient page failure retries its cursor and preserves loaded membership"
     if (++pageAttempts === 1) throw new Error("page connection lost");
     return jobsFixture([jobFixture("page-2")]);
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().jobs.hasMore);
   await store.loadMore("jobs");
@@ -1514,7 +1405,7 @@ test("existing missing-thread subscription refusal is permanent", async () => {
   client.on("thread/read", () => {
     throw new WireError("thread not found: session", -32012, { evenerErrorInfo: "sessionUnavailable" });
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().jobs.error !== null);
   expect(store.getSnapshot().jobs).toMatchObject({ permanent: true, unavailable: true });
@@ -1534,7 +1425,7 @@ test("observed unknown counts refresh after bounded collection progress without 
     reconstructed = true;
     return jobsFixture([jobFixture("last")]);
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   expect(store.getSnapshot().context?.ancestryKnown).toBe(true);
@@ -1558,16 +1449,359 @@ test("observed unknown counts refresh after bounded collection progress without 
   await vi.advanceTimersByTimeAsync(30000);
   expect(callsTo(client, "evener/thread/activity/read")).toBe(3);
 
-  const unobserved = owner(client);
+  const unobserved = createOwnedStore(client);
   await unobserved.load("jobs");
   await unobserved.loadMore("jobs");
   await vi.advanceTimersByTimeAsync(30000);
   expect(callsTo(client, "evener/thread/activity/read")).toBe(3);
 });
 
+// The saved session that answers after a daemon died has no count of its own
+// until a list read builds it, and the list it serves is as complete as the one
+// already shown.
+test("a list read again from a replaced source refreshes the count it warmed", async () => {
+  const client = activityClient();
+  const store = createOwnedStore(client);
+  let epoch = "live";
+  let warmed = true;
+  client.on("evener/thread/activity/read", () => ({
+    ...summaryFixture(),
+    context: activityContext(epoch),
+    delegates: { known: warmed, total: 0, active: 0, failed: 0, completed: 0 },
+  }));
+  client.on("evener/thread/delegates/list", () => {
+    warmed = true;
+    return {
+      context: activityContext(epoch),
+      scope: "session",
+      delegates: [],
+      page: { complete: true, issues: [] },
+    };
+  });
+  store.start();
+  store.observe("delegates");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summary?.delegates.known).toBe(true);
+  expect(store.getSnapshot().delegates.complete).toBe(true);
+
+  epoch = "retained";
+  warmed = false;
+  resync(client, "session");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summary?.context.epoch).toBe("retained");
+  expect(store.getSnapshot().summary?.delegates.known).toBe(true);
+  const reads = callsTo(client, "evener/thread/activity/read");
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(reads);
+});
+
+test("a count answered before a list warmed it is read again when the answer arrives after the list", async () => {
+  const client = activityClient();
+  const early = deferred<SessionActivitySummary>();
+  const known = (value: boolean): SessionActivitySummary => ({
+    ...summaryFixture(),
+    delegates: { known: value, total: value ? 1 : 0, active: 0, failed: 0, completed: value ? 1 : 0 },
+  });
+  client.on("evener/thread/activity/read", () => early.promise);
+  const store = createOwnedStore(client);
+  store.start();
+  store.observe("delegates");
+  await activityState(store, () => store.getSnapshot().delegates.complete);
+  client.on("evener/thread/activity/read", () => known(true));
+  early.resolve(known(false));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summary?.delegates).toMatchObject({ known: true, total: 1 });
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(2);
+});
+
+/** A session without subagents or jobs whose daemon can exit: the live source
+ * counts its subagents, and the saved one that replaces it counts a collection
+ * only once a list read has built it. */
+function exitingSession() {
+  const client = activityClient();
+  const listed = new Set<"delegates" | "jobs">();
+  const source = {
+    epoch: "live",
+    known: (name: "delegates" | "jobs") => source.epoch === "live" || listed.has(name),
+    exit: () => {
+      source.epoch = "retained";
+      listed.clear();
+    },
+    summary: (): SessionActivitySummary => ({
+      ...summaryFixture("subtree"),
+      context: activityContext(source.epoch),
+      delegates: { known: source.known("delegates"), total: 0, active: 0, failed: 0, completed: 0 },
+      jobs: { known: source.known("jobs"), total: 0, active: 0, failed: 0, completed: 0 },
+    }),
+  };
+  client.on("evener/thread/activity/read", () => source.summary());
+  client.on("evener/thread/delegates/list", () => {
+    listed.add("delegates");
+    return {
+      context: activityContext(source.epoch),
+      scope: "subtree",
+      delegates: [],
+      page: { complete: true, issues: [] },
+    };
+  });
+  client.on("evener/thread/jobs/list", () => {
+    listed.add("jobs");
+    return { ...jobsFixture([], undefined, source.epoch), scope: "subtree" };
+  });
+  return { client, source };
+}
+const missingThread = () =>
+  new WireError("thread not found: session", -32012, { evenerErrorInfo: "sessionUnavailable" });
+
+test("lists served after a refused summary read the counts again", async () => {
+  const { client, source } = exitingSession();
+  const store = createOwnedStore(client, "subtree");
+  store.start();
+  await activityState(store, () => store.getSnapshot().summary !== null);
+
+  client.emitStateChange("reconnecting");
+  source.exit();
+  client.on("evener/thread/activity/read", () => {
+    throw missingThread();
+  });
+  client.emitReady();
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(store.getSnapshot()).toMatchObject({ summary: null, summaryState: { permanent: true } });
+
+  client.on("evener/thread/activity/read", () => source.summary());
+  store.observe("delegates");
+  store.observe("jobs");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot()).toMatchObject({
+    delegates: { complete: true },
+    jobs: { complete: true },
+    summary: { context: { epoch: "retained" }, delegates: { known: true, total: 0 }, jobs: { known: true, total: 0 } },
+    summaryState: { permanent: false, error: null },
+  });
+  const reads = callsTo(client, "evener/thread/activity/read");
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(reads);
+});
+
+test("a summary refused after a list was served is asked for once more", async () => {
+  const { client, source } = exitingSession();
+  const early = deferred<SessionActivitySummary>();
+  client.on("evener/thread/activity/read", () => early.promise);
+  const store = createOwnedStore(client, "subtree");
+  store.start();
+  store.observe("jobs");
+  await activityState(store, () => store.getSnapshot().jobs.complete);
+  client.on("evener/thread/activity/read", () => source.summary());
+  early.reject(missingThread());
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summary?.jobs.known).toBe(true);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(2);
+});
+
+test.each([
+  ["refused", missingThread(), 2],
+  ["unsupported", new WireError("method not found", -32601, { evenerErrorInfo: "methodNotFound" }), 1],
+])("a summary that stays %s is not read endlessly beside a served list", async (_name, error, reads) => {
+  const { client } = exitingSession();
+  client.on("evener/thread/activity/read", () => {
+    throw error;
+  });
+  const store = createOwnedStore(client, "subtree");
+  store.start();
+  store.observe("delegates");
+  await activityState(store, () => store.getSnapshot().summaryState.permanent);
+  store.observe("jobs");
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(reads);
+  // The agents are read when they are observed and after the first refusal.
+  expect(callsTo(client, "evener/thread/delegates/list")).toBe(2);
+  expect(store.getSnapshot()).toMatchObject({
+    delegates: { complete: true },
+    jobs: { complete: true },
+    summaryState: { permanent: true },
+  });
+});
+
+test("agents whose change was left to a summary that stays refused are read again", async () => {
+  const { client } = exitingSession();
+  const context = { ...activityContext("live"), reportPreview: true };
+  client.on("evener/thread/activity/read", () => {
+    throw missingThread();
+  });
+  client.on("evener/thread/delegates/list", () => ({
+    context,
+    scope: "subtree",
+    delegates: [],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/jobs/list", () => ({ ...jobsFixture([]), context, scope: "subtree" }));
+  const store = createOwnedStore(client, "subtree");
+  store.start();
+  store.observe("delegates");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summaryState.permanent).toBe(true);
+  const agentReads = callsTo(client, "evener/thread/delegates/list");
+
+  const again = deferred<SessionActivitySummary>();
+  client.on("evener/thread/activity/read", () => again.promise);
+  store.observe("jobs");
+  await vi.advanceTimersByTimeAsync(100);
+  expect(store.getSnapshot().summaryState.loading).toBe(true);
+  activityChanged(client, ["summary", "delegates"]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(callsTo(client, "evener/thread/delegates/list")).toBe(agentReads);
+  client.on("evener/thread/activity/read", () => {
+    throw missingThread();
+  });
+  again.reject(missingThread());
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(callsTo(client, "evener/thread/delegates/list")).toBe(agentReads + 1);
+  expect(store.getSnapshot().summaryState.permanent).toBe(true);
+});
+
+/** What the hub answers a subscribing read while it cannot reach the daemon. */
+const unverifiedOwner = () =>
+  new WireError("daemon ownership unverified", -32014, { evenerErrorInfo: "actionUnavailable" });
+
+/** A store whose loaded lists and summary were all refused on reconnect,
+ * because the read that subscribes to the session was. */
+async function refusedSubscription() {
+  const { client } = exitingSession();
+  client.on("evener/thread/jobs/list", () => ({ ...jobsFixture([jobFixture()], undefined, "live"), scope: "subtree" }));
+  const store = createOwnedStore(client, "subtree");
+  const transcript = acquireThreadSubscription(client, activityRef);
+  store.start();
+  const releaseJobs = store.observe("jobs");
+  store.observe("delegates");
+  await activityState(store, () => store.getSnapshot().jobs.complete && store.getSnapshot().delegates.complete);
+  await vi.advanceTimersByTimeAsync(1000);
+  client.emitStateChange("reconnecting");
+  client.on("thread/read", () => {
+    throw unverifiedOwner();
+  });
+  client.emitReady();
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(store.getSnapshot()).toMatchObject({
+    summaryState: { permanent: true },
+    delegates: { permanent: true },
+    jobs: { permanent: true, rows: [{ jobId: "shell-1" }] },
+  });
+  client.calls.length = 0;
+  const subscribe = () => {
+    client.on("thread/read", () => threadFixture());
+    return transcript.read({ includeTurns: false });
+  };
+  return { client, store, releaseJobs, subscribe };
+}
+
+test("another reader's subscription asks once for everything the refused one parked", async () => {
+  const { client, store, subscribe } = await refusedSubscription();
+  await subscribe();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot()).toMatchObject({
+    summary: { jobs: { known: true } },
+    summaryState: { permanent: false, error: null },
+    delegates: { complete: true, permanent: false, unavailable: false, error: null },
+    jobs: { complete: true, permanent: false, unavailable: false, error: null, rows: [{ jobId: "shell-1" }] },
+  });
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(callsTo(client, "evener/thread/jobs/list")).toBe(1);
+  expect(callsTo(client, "evener/thread/delegates/list")).toBe(1);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(1);
+});
+
+test("a refused subscription is not sent again by the lists served before it", async () => {
+  const { client } = await refusedSubscription();
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(callsTo(client, "thread/read")).toBe(0);
+});
+
+test("a list closed before the subscription recovered is read when it opens again", async () => {
+  const { client, store, releaseJobs, subscribe } = await refusedSubscription();
+  releaseJobs();
+  await subscribe();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(callsTo(client, "evener/thread/jobs/list")).toBe(0);
+  store.observe("jobs");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(callsTo(client, "evener/thread/jobs/list")).toBe(1);
+  expect(store.getSnapshot().jobs).toMatchObject({ complete: true, permanent: false });
+});
+
+test.each([
+  ["unsupported", new WireError("method not found", -32601, { evenerErrorInfo: "methodNotFound" })],
+  ["without a source", missingThread()],
+])("a list that is itself %s is not asked for again by later subscriptions", async (_name, error) => {
+  const { client, store, subscribe } = await refusedSubscription();
+  client.on("evener/thread/jobs/list", () => {
+    throw error;
+  });
+  await subscribe();
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(store.getSnapshot().jobs).toMatchObject({ permanent: true, error });
+  client.emitStateChange("reconnecting");
+  client.emitReady();
+  await subscribe();
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(callsTo(client, "evener/thread/jobs/list")).toBe(1);
+  expect(store.getSnapshot().delegates).toMatchObject({ complete: true, permanent: false });
+});
+
+test("a refusal that lands after a newer read subscribed parks nothing", async () => {
+  const client = activityClient(),
+    superseded = deferred<ThreadReadResponse>();
+  client.on("thread/read", () => superseded.promise);
+  const transcript = acquireThreadSubscription(client, activityRef),
+    store = createOwnedStore(client);
+  store.start();
+  store.observe("jobs");
+  await vi.advanceTimersByTimeAsync(0);
+  transcript.retirePendingAcquisition();
+  client.on("thread/read", () => threadFixture());
+  await transcript.read({ includeTurns: false });
+  superseded.reject(unverifiedOwner());
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().jobs).toMatchObject({ complete: true, permanent: false });
+  expect(store.getSnapshot().summary).not.toBeNull();
+  expect(callsTo(client, "evener/thread/jobs/list")).toBe(1);
+});
+
+test("a list from a replacement source retires counts the replaced one knew", async () => {
+  const { client, source } = exitingSession();
+  const store = createOwnedStore(client, "subtree");
+  store.start();
+  await activityState(store, () => store.getSnapshot().summary !== null);
+  expect(store.getSnapshot().summary?.jobs.known).toBe(true);
+  source.exit();
+  store.observe("jobs");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summary).toMatchObject({ context: { epoch: "retained" }, jobs: { known: true } });
+  const reads = callsTo(client, "evener/thread/activity/read");
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(reads);
+});
+
+test("a replaced source's summary answered after the replacement's list is read again", async () => {
+  const { client, source } = exitingSession();
+  const early = deferred<SessionActivitySummary>();
+  const replaced = source.summary();
+  client.on("evener/thread/activity/read", () => early.promise);
+  const store = createOwnedStore(client, "subtree");
+  store.start();
+  await vi.advanceTimersByTimeAsync(0);
+  source.exit();
+  store.observe("jobs");
+  await activityState(store, () => store.getSnapshot().jobs.complete);
+  client.on("evener/thread/activity/read", () => source.summary());
+  early.resolve(replaced);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summary?.context.epoch).toBe("retained");
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(2);
+});
+
 test("rapid delegate pages keep the first warm count deadline", async () => {
   const client = activityClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   client.on("evener/thread/activity/read", () => ({
@@ -1599,7 +1833,7 @@ test("summary-only warm recovery polls typed demand without collection scans and
     refreshPending: recovering,
     jobs: { known: !recovering, total: recovering ? 0 : 6, active: recovering ? 0 : 2, failed: 1, completed: 3 },
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   expect(store.getSnapshot().summaryState.pending).toBe(true);
@@ -1622,7 +1856,7 @@ test("summary-only warm recovery polls typed demand without collection scans and
 
 test("automatic warm summary failure revokes count trust but preserves context and collection rows", async () => {
   const client = activityClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   await store.load("jobs");
@@ -1647,7 +1881,7 @@ test("automatic warm summary failure revokes count trust but preserves context a
 test("warm summary polling pauses offline and resumes through the existing ready owner", async () => {
   const client = activityClient();
   client.on("evener/thread/activity/read", () => ({ ...summaryFixture(), refreshPending: true }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   client.emitStateChange("reconnecting");
@@ -1667,7 +1901,7 @@ test("warm summary polling pauses offline and resumes through the existing ready
 
 test("summary failure publication is atomic and cannot publish or retry across subscriber resync", async () => {
   const client = activityClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   await store.load("jobs");
@@ -1693,7 +1927,7 @@ test("summary failure publication is atomic and cannot publish or retry across s
     if (!resynced && state.summary === null) {
       clearedErrors.push(state.summaryState.error);
       resynced = true;
-      client.emitNotification({ method: "evener/thread/resync", params: { ref: activityRef, threadId: "session" } });
+      resync(client, "session");
     } else if (resynced) postFenceErrors.push(state.summaryState.error);
   });
   const refresh = store.refresh("summary");
@@ -1710,7 +1944,7 @@ test("summary failure publication is atomic and cannot publish or retry across s
 
 test("warm summary publication cannot install an old poll across subscriber resync", async () => {
   const client = activityClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   let reads = 0;
@@ -1719,7 +1953,7 @@ test("warm summary publication cannot install an old poll across subscriber resy
   store.subscribe(() => {
     if (!resynced && store.getSnapshot().summary?.refreshPending) {
       resynced = true;
-      client.emitNotification({ method: "evener/thread/resync", params: { ref: activityRef, threadId: "session" } });
+      resync(client, "session");
     }
   });
   await store.refresh("summary");
@@ -1734,7 +1968,7 @@ test.each(["failure", "warm success"])(
   "subscriber disposal during summary %s preserves its atomic publication and stops recovery",
   async (result) => {
     const client = activityClient();
-    const store = owner(client);
+    const store = createOwnedStore(client);
     store.start();
     await activityState(store, () => store.getSnapshot().summary !== null);
     await store.load("jobs");
@@ -1791,7 +2025,7 @@ test("alias resync fences delayed pre-clear summary and collection replies", asy
   });
   const ref = "remote:workspace";
   const store = new SessionActivityStore(client, ref);
-  owners.push(store);
+  trackOwnedStore(store);
   store.start();
   store.observe("delegates");
   await entered.promise;
@@ -1828,7 +2062,7 @@ test.each(["replacement-job", "shell-1"])(
   "replacement identity retires prior rows, cursors and counts before %s arrives",
   async (replacementJobID) => {
     const client = activityClient(),
-      store = owner(client);
+      store = createOwnedStore(client);
     client.on("evener/thread/delegates/list", () => ({
       context: activityContext(),
       scope: "session",
@@ -1855,7 +2089,7 @@ test.each(["replacement-job", "shell-1"])(
     client.on("evener/thread/activity/read", () => ({ ...summaryFixture(), context }));
     client.on("evener/thread/delegates/list", () => pending.promise);
     client.on("evener/thread/jobs/list", () => jobs.promise);
-    client.emitNotification({ method: "evener/thread/resync", params: { ref: activityRef, threadId: "replacement" } });
+    resync(client, "replacement");
     await activityState(store, () => store.getSnapshot().context?.sessionId === "replacement");
     expect(store.getSnapshot().delegates).toMatchObject({
       rows: [],
@@ -1902,7 +2136,7 @@ test.each(["replacement-job", "shell-1"])(
 
 test("a replacement collection retires the former summary before its replacement arrives", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().jobs.complete && store.getSnapshot().summary !== null);
@@ -1913,10 +2147,7 @@ test("a replacement collection retires the former summary before its replacement
     ...jobsFixture([{ ...jobFixture("new-job"), ownerSessionId: replacement.sessionId, ownerRef: replacement.ref }]),
     context: replacement,
   }));
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: replacement.sessionId },
-  });
+  resync(client, replacement.sessionId);
   await activityState(store, () => store.getSnapshot().jobs.rows[0]?.jobId === "new-job");
   expect(store.getSnapshot().summary).toBeNull();
   expect(store.getSnapshot().summaryState.loading).toBe(true);
@@ -1927,7 +2158,7 @@ test("a replacement collection retires the former summary before its replacement
 
 test("same-session opaque epoch recovery retains other useful rows and its retry owner", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   store.observe("jobs");
   store.observe("delegates");
@@ -1947,7 +2178,7 @@ test("same-session opaque epoch recovery retains other useful rows and its retry
   client.on("evener/thread/jobs/list", () => {
     throw new Error("source temporarily unavailable");
   });
-  client.emitNotification({ method: "evener/thread/resync", params: { ref: activityRef, threadId: "session" } });
+  resync(client, "session");
   await activityState(
     store,
     () => store.getSnapshot().context?.epoch === "opaque-cache-reset" && store.getSnapshot().jobs.error !== null,
@@ -1967,7 +2198,7 @@ test("same-session opaque epoch recovery retains other useful rows and its retry
 
 test("resync during replacement context publication cannot bless the fenced completion", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   const context = { ...activityContext(), sessionId: "replacement" };
@@ -1984,10 +2215,7 @@ test("resync during replacement context publication cannot bless the fenced comp
     if (state.summary?.context.sessionId === context.sessionId) published.push(state.summary.jobs.total);
     if (state.context?.sessionId === context.sessionId && !state.summary && !resynced) {
       resynced = true;
-      client.emitNotification({
-        method: "evener/thread/resync",
-        params: { ref: activityRef, threadId: context.sessionId },
-      });
+      resync(client, context.sessionId);
     }
   });
   await store.refresh("summary");
@@ -1997,7 +2225,7 @@ test("resync during replacement context publication cannot bless the fenced comp
 
 test("alias resync rearms demanded reads after the former target became unavailable", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   client.on("evener/thread/activity/read", () => {
@@ -2007,10 +2235,7 @@ test("alias resync rearms demanded reads after the former target became unavaila
   expect(store.getSnapshot().summaryState.permanent).toBe(true);
   const context = { ...activityContext(), sessionId: "replacement" };
   client.on("evener/thread/activity/read", () => ({ ...summaryFixture(), context }));
-  client.emitNotification({
-    method: "evener/thread/resync",
-    params: { ref: activityRef, threadId: context.sessionId },
-  });
+  resync(client, context.sessionId);
   await activityState(store, () => store.getSnapshot().summary?.context.sessionId === context.sessionId);
   expect(store.getSnapshot().summaryState).toMatchObject({ error: null, permanent: false, unavailable: false });
   expect(callsTo(client, "evener/thread/delegates/list")).toBe(0);
@@ -2018,7 +2243,7 @@ test("alias resync rearms demanded reads after the former target became unavaila
 
 test("automatic source failures revoke summary trust and retain rows with paced retry", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   const leave = store.observe("jobs");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().jobs.complete);
@@ -2058,7 +2283,7 @@ test("automatic source failures revoke summary trust and retain rows with paced 
 
 test("typed activity invalidation heals automatic source failure before its retry deadline", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().jobs.complete);
   client.on("evener/thread/jobs/list", () => {
@@ -2078,7 +2303,7 @@ test("typed activity invalidation heals automatic source failure before its retr
 
 test("automatic source failure loses retry and invalidation demand when released", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   const error = new WireError("source unavailable", -32014, {
     evenerErrorInfo: "actionUnavailable",
     retryDisposition: "automatic",
@@ -2105,7 +2330,7 @@ test.each([
   { evenerErrorInfo: "actionUnavailable", mutationOutcome: "targetDeleted", retryDisposition: "automatic" },
 ])("definitive unavailable activity remains parked with %o", async (data) => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   const error = new WireError("unavailable", -32014, data);
   client.on("evener/thread/jobs/list", () => {
     throw error;
@@ -2147,7 +2372,7 @@ test("background history retains a visible third-page boundary across refresh an
       next,
     );
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().jobs.hasMore && !store.getSnapshot().jobs.loading);
   await store.loadMore("jobs");
@@ -2201,7 +2426,7 @@ test("reconnect rejects an old third-page reply before replaying terminal histor
     const next = id === "first" ? "second" : id === "second" ? "third" : undefined;
     return jobsFixture([{ ...jobFixture(id, version === "new" ? "stopped" : "running"), description: version }], next);
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().jobs.hasMore && !store.getSnapshot().jobs.loading);
   await store.loadMore("jobs");
@@ -2260,7 +2485,7 @@ test("partial subtree background history recovers its owner without inferring kn
     scope: "subtree",
     page: { complete: recovered, issues: recovered ? [] : [{ ref: child.ownerRef, code: "unavailable" }] },
   }));
-  const store = owner(client, "subtree");
+  const store = createOwnedStore(client, "subtree");
   store.start();
   store.observe("jobs");
   await activityState(
@@ -2315,7 +2540,7 @@ test.each(["delegates", "jobs", "watches"] as const)(
     previousClient.on("evener/thread/delegates/list", previousPage);
     previousClient.on("evener/thread/jobs/list", previousPage);
     previousClient.on("evener/thread/watches/list", previousPage);
-    const previous = owner(previousClient);
+    const previous = createOwnedStore(previousClient);
     previous.start();
     previous.observe(resource);
     await activityState(
@@ -2355,7 +2580,7 @@ test.each(["delegates", "jobs", "watches"] as const)(
     client.on("evener/thread/delegates/list", freshPage);
     client.on("evener/thread/jobs/list", freshPage);
     client.on("evener/thread/watches/list", freshPage);
-    const store = owner(client, "session", retained);
+    const store = createOwnedStore(client, "session", retained);
     expect(store.getSnapshot().runtime).toBeNull();
     expect(store.getSnapshot()[resource]).toMatchObject({
       rows: retained[resource].rows,
@@ -2402,14 +2627,14 @@ test.each([
   { ref: "remote:other", scope: "session" as const },
   { ref: activityRef, scope: "subtree" as const },
 ])("replacement owner ignores retained evidence for $ref/$scope", async ({ ref, scope }) => {
-  const previous = owner();
+  const previous = createOwnedStore();
   previous.start();
   await previous.load("jobs");
   const retained = previous.getSnapshot();
   expect(retained.jobs.rows).toHaveLength(1);
   expect(retained.summary).not.toBeNull();
   const store = new SessionActivityStore(activityClient(), ref, { scope, retained });
-  owners.push(store);
+  trackOwnedStore(store);
   expect(store.getSnapshot()).toMatchObject({
     ref,
     scope,
@@ -2424,7 +2649,7 @@ test.each([
 
 test("replacement owner retains healthy partial rows without inheriting a read refusal", async () => {
   const previousClient = activityClient(),
-    previous = owner(previousClient);
+    previous = createOwnedStore(previousClient);
   previous.start();
   previousClient.on("evener/thread/jobs/list", () => ({
     ...jobsFixture([jobFixture("healthy")]),
@@ -2440,7 +2665,7 @@ test("replacement owner retains healthy partial rows without inheriting a read r
   expect(retained.summary?.jobs.known).toBe(true);
   previous.dispose();
   const client = activityClient(),
-    store = owner(client, "session", retained);
+    store = createOwnedStore(client, "session", retained);
   expect(store.getSnapshot().jobs).toMatchObject({
     rows: [{ jobId: "healthy" }],
     issues: [{ ref: "remote:child", code: "unavailable" }],
@@ -2458,7 +2683,7 @@ test("replacement owner retains healthy partial rows without inheriting a read r
 });
 
 test("replacement resolved session retires retained membership before publishing new evidence", async () => {
-  const previous = owner();
+  const previous = createOwnedStore();
   previous.start();
   await previous.load("jobs");
   const retained = previous.getSnapshot();
@@ -2466,14 +2691,14 @@ test("replacement resolved session retires retained membership before publishing
   const client = activityClient(),
     context = { ...activityContext("epoch-2"), sessionId: "replacement", ref: "remote:replacement" };
   client.on("thread/read", () => ({
-    thread: { ...threadFixture().thread, id: "replacement-thread", sessionId: "replacement" },
+    thread: wireThread({ id: "replacement-thread", sessionId: "replacement" }),
   }));
   client.on("evener/thread/activity/read", () => ({ ...summaryFixture(), context }));
   client.on("evener/thread/jobs/list", () => ({
     ...jobsFixture([{ ...jobFixture("new"), ownerRef: "remote:replacement", ownerSessionId: "replacement" }]),
     context,
   }));
-  const store = owner(client, "session", retained),
+  const store = createOwnedStore(client, "session", retained),
     replacementRows: string[][] = [];
   expect(store.getSnapshot().jobs.rows.map((row) => row.jobId)).toEqual(["shell-1"]);
   store.subscribe(() => {
@@ -2495,7 +2720,7 @@ test.each(["delegates", "jobs", "watches"] as const)(
   "%s invalidation preserves loaded later-page work throughout a bounded fresh walk",
   async (resource) => {
     const client = activityClient(),
-      store = owner(client);
+      store = createOwnedStore(client);
     const initialFirst = Array.from({ length: 50 }, (_, index) => index + 1);
     const initialSecond = Array.from({ length: 10 }, (_, index) => index + 51);
     const next = deferred<ReturnType<typeof retentionPage>>(),
@@ -2560,7 +2785,7 @@ test.each(["delegates", "jobs", "watches"] as const)(
 
 test("failed refresh continuation retains later rows and retries only its fresh cursor", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   let refreshing = false,
     attempts = 0;
   client.on("evener/thread/jobs/list", ({ cursor }) => {
@@ -2598,7 +2823,7 @@ test("failed refresh continuation retains later rows and retries only its fresh 
 
 test("same-session epoch reset with partial issues cannot prove old membership absent", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   client.on("evener/thread/jobs/list", ({ cursor }) =>
     jobsFixture([jobFixture(cursor ? "older" : "newer")], cursor ? undefined : "old-second"),
   );
@@ -2620,7 +2845,7 @@ test("same-session epoch reset with partial issues cannot prove old membership a
 
 function pagedJobs() {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   const jobs = Array.from({ length: 300 }, (_, index) => jobFixture(`job-${index}`));
   const sizes: number[] = [];
   client.on("evener/thread/jobs/list", ({ cursor, limit = 50 }) => {
@@ -2701,7 +2926,7 @@ test("a missing last job resumes full pages after the short refresh misses it", 
 
 test("refresh follows the former last identity past inserted rows instead of stopping at the old count", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   client.on("evener/thread/jobs/list", ({ cursor }) =>
     jobsFixture([jobFixture(cursor ? "older" : "newer")], cursor ? "old-rest" : "old-second"),
   );
@@ -2726,7 +2951,7 @@ test("refresh follows the former last identity past inserted rows instead of sto
 
 test("a removed boundary remains useful until paced fresh completion proves it absent", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   client.on("evener/thread/jobs/list", ({ cursor }) =>
     jobsFixture([jobFixture(cursor ? "removed-boundary" : "newer")], cursor ? "old-rest" : "old-second"),
   );
@@ -2757,7 +2982,7 @@ test("a removed boundary remains useful until paced fresh completion proves it a
 
 test("invalidations coalesce behind the admitted refresh so later rows are not starved", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   client.on("evener/thread/jobs/list", ({ cursor }) =>
     jobsFixture([jobFixture(cursor ? "older" : "newer")], cursor ? "old-rest" : "old-second"),
   );
@@ -2796,7 +3021,7 @@ test.each(["release", "dispose", "offline"] as const)(
   "%s stops automatic refresh continuation while retaining visible rows",
   async (action) => {
     const client = activityClient(),
-      store = owner(client);
+      store = createOwnedStore(client);
     client.on("evener/thread/jobs/list", ({ cursor }) =>
       jobsFixture([jobFixture(cursor ? "older" : "newer")], cursor ? "old-rest" : "old-second"),
     );
@@ -2819,7 +3044,7 @@ test.each(["release", "dispose", "offline"] as const)(
 
 test("loadMore admitted during refresh advances from its fresh remainder without mixing walks", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   client.on("evener/thread/jobs/list", ({ cursor }) =>
     jobsFixture([jobFixture(cursor ? "older" : "newer")], cursor ? "old-rest" : "old-second"),
   );
@@ -2854,7 +3079,7 @@ test("loadMore admitted during refresh advances from its fresh remainder without
 
 test("empty refresh scan pages advance at the paced boundary without dropping displayed rows", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   client.on("evener/thread/jobs/list", ({ cursor }) =>
     jobsFixture([jobFixture(cursor ? "older" : "newer")], cursor ? "old-rest" : "old-second"),
   );
@@ -2879,7 +3104,7 @@ test("empty refresh scan pages advance at the paced boundary without dropping di
 
 test("a stale cursor during refresh starts a new walk and never reuses its provisional membership", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   client.on("evener/thread/jobs/list", ({ cursor }) =>
     jobsFixture([jobFixture(cursor ? "older" : "newer")], cursor ? "old-rest" : "old-second"),
   );
@@ -2904,7 +3129,7 @@ test("a stale cursor during refresh starts a new walk and never reuses its provi
 
 test("reconnect fences an interrupted refresh and rebuilds its displayed extent with a new epoch", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   client.on("evener/thread/jobs/list", ({ cursor }) =>
     jobsFixture([jobFixture(cursor ? "older" : "newer")], cursor ? "old-rest" : "old-second"),
   );
@@ -2942,7 +3167,7 @@ test("reconnect fences an interrupted refresh and rebuilds its displayed extent 
 
 test("explicit paging retains unresolved root issues and rearms authoritative reconciliation", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   client.on("evener/thread/jobs/list", () => jobsFixture([jobFixture("deleted"), jobFixture("boundary")], "old-rest"));
   store.observe("jobs");
   await activityState(store, () => !store.getSnapshot().jobs.loading && store.getSnapshot().jobs.hasMore);
@@ -2974,7 +3199,7 @@ test("explicit paging retains unresolved root issues and rearms authoritative re
 
 test("fresh accumulator replaces duplicate rows in their original order without clearing unresolved issues early", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   client.on("evener/thread/jobs/list", () =>
     jobsFixture([jobFixture("deleted"), jobFixture("newer"), jobFixture("boundary")], "old-rest"),
   );
@@ -3022,7 +3247,7 @@ test("an authoritative refresh keeps two served rows that share a delegate id", 
     page: { complete: true, issues: [] },
     delegates: twins(),
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   expect(store.getSnapshot().delegates.rows.map((row) => row.childRef)).toEqual([
@@ -3040,7 +3265,7 @@ test.each([false, true])(
   "explicit later-page coverage survives root recovery (queued during refresh: %s)",
   async (queued) => {
     const client = activityClient(),
-      store = owner(client);
+      store = createOwnedStore(client);
     client.on("evener/thread/jobs/list", () =>
       jobsFixture([jobFixture("deleted"), jobFixture("boundary")], "old-rest"),
     );
@@ -3096,7 +3321,7 @@ test("partial summary issues retain healthy counts and back off until source res
     issues: unavailable ? [{ ref: "local:child", code: "unavailable" }] : [],
     watches: { known: !unavailable, total: 0, active: 0, failed: 0, completed: 0 },
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   expect(store.getSnapshot().summary?.jobs.known).toBe(true);
@@ -3122,7 +3347,7 @@ test("partial summary issues retain healthy counts and back off until source res
 for (const transition of ["dispose", "resync"] as const) {
   test(`partial summary publication fences recovery after listener ${transition}`, async () => {
     const client = activityClient();
-    const store = owner(client);
+    const store = createOwnedStore(client);
     store.start();
     await activityState(store, () => store.getSnapshot().summary !== null);
     let reads = 0;
@@ -3134,11 +3359,7 @@ for (const transition of ["dispose", "resync"] as const) {
       if (!changed && store.getSnapshot().summary?.issues?.length) {
         changed = true;
         if (transition === "dispose") store.dispose();
-        else
-          client.emitNotification({
-            method: "evener/thread/resync",
-            params: { ref: activityRef, threadId: "session" },
-          });
+        else resync(client, "session");
       }
     });
     await store.refresh("summary");
@@ -3154,7 +3375,7 @@ test("partial summary unavailable recovery pauses offline without collection dem
     ...summaryFixture(),
     issues: [{ ref: "local:child", code: "unavailable" }],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   client.emitStateChange("reconnecting");
@@ -3170,7 +3391,7 @@ test("partial summary unavailable recovery pauses offline without collection dem
 
 test("legacy activity events do not duplicate scoped reads or refresh unrelated collections", async () => {
   const client = activityClient(),
-    store = owner(client);
+    store = createOwnedStore(client);
   client.on("evener/thread/activity/read", () => ({
     ...summaryFixture(),
     delegates: { known: true, total: 1, active: 0, failed: 0, completed: 1 },

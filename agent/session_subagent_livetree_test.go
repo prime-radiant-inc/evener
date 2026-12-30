@@ -11,7 +11,7 @@ import (
 
 // injectRunningShell inserts a synthetic running background-shell job into a
 // session's own job manager rooted at dir, mirroring the shape a real
-// runShell(Background:true) leaves in jm.running (jobs.go liveWorkHandles). It
+// runShell(Background:true) leaves in jm.running (jobs.go liveShellHandles). It
 // returns the job id and registers cleanup.
 func injectRunningShell(t *testing.T, s *Session, jobID, dir string) string {
 	t.Helper()

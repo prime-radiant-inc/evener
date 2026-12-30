@@ -71,8 +71,10 @@ Command-specific private code lives under `cmd/<command>/internal/`.
 `evener-dev` is checkout development tooling and is not installed with the product.
 
 [Session activity](../product/session-activity.md) follows the same process
-boundaries: the agent projects existing delegate/job/watch authorities, daemon
-and hub handlers route the typed reads, and the shared TypeScript store owns
+boundaries: the agent projects existing delegate/job/watch authorities.
+[`activityquery`](../../agent/internal/activityquery) reads retained journals,
+tracks page membership and validates cursors. Daemon and hub handlers route
+the typed reads, and the shared TypeScript store owns
 observed demand and recovery. Navigation carries compact session summaries.
 Rendering adapters do not own network requests or lifecycle state.
 
@@ -144,6 +146,12 @@ lower layer imports a higher one.
   `memorypages` (memory page parsing, generated index rendering, legacy index migration).
 - **Engine internals** (`agent/internal/…`, off the public surface) — `contextmgr`
   (context-pressure management: compaction + the pluggable strategies + recall),
+  [`workspace`](../../agent/internal/workspace) (environment and Git snapshots,
+  including resource limits, directory tree and build hints, without a live session),
+  [`filetool`](../../agent/internal/filetool) (file handlers that report reads and
+  changes to the session’s file history),
+  [`tasktool`](../../agent/internal/tasktool) (task arguments and results, with
+  one decoder for native and ACP calls; the session applies store changes),
   `sessionlog` (the shared session-action-log substrate), `hooks` (the plugin/hook
   runner — see [`hooks.md`](../hooks.md) for authoring), `mcp` (MCP
   client manager), `atif` (trajectory export).
@@ -208,11 +216,11 @@ round posts one or more `ask_user` questions, or the round budget runs out. Each
 flowchart TD
     PI["Session.ProcessInput"] --> AUI["acceptUserInput<br/>intake + drain queued steering"]
     AUI --> R{{"round loop<br/>round &lt; MaxToolRoundsPerInput"}}
-    R --> PR["prepareModelRequest<br/>(runs strategy.ManageContext = compaction)"]
-    PR --> MC["callModelWithFallback → consumeModelStream<br/>session_model_call.go · session_stream.go"]
+    R --> PR["prepareModelRequestWithError<br/>(runs strategy.ManageContext = compaction)"]
+    PR -->|preparedModelCall| MC["callModelWithFallback → consumeModelStream<br/>session_model_call.go · session_stream.go"]
     MC --> RU["recordResponseUsage + emitAssistantResponse"]
     RU --> TC{"tool calls?"}
-    TC -->|no| HN["handleNoToolCalls<br/>nudge/retry, else finish"]
+    TC -->|no| HN["Rounds.DecideNoToolCalls<br/>nudge/retry, else finish"]
     HN --> R
     TC -->|yes| EX["execToolBatch → persistToolResults<br/>session_tool_round.go · session_tools_*.go"]
     EX --> AA["notifyStrategyAfterAction (strategy.AfterAction)<br/>+ injectPostToolSteering"]
@@ -222,39 +230,97 @@ flowchart TD
     DL -->|no| R
 ```
 
-The phase names map onto the files in `package agent` that the turn loop was split into:
-`session_model_call.go` (request build + call), `session_stream.go` (streaming decode),
-`session_tool_round.go` + `session_tools_*.go` (tool execution), and the
-`ManageContext` compaction step backed by `agent/internal/contextmgr`.
+The [round driver](../../agent/internal/turn/rounds.go) runs one input under
+a single budget. The [session](../../agent/session_lifecycle.go) executes each
+round and returns whether to finish, advance or retry the same round.
+A goal continuation can impose a tighter cap. A server pause spends
+the consecutive continuation budget but leaves the tool round available.
+Tool calls reset consecutive empty and bare-text retries, while totals
+still bound repeated bursts across the input.
 
-A round that posts `ask_user` questions ends the turn at the same `AA --> DL` boundary a
-delivered `communicate` does, but leaves the session resting in `SessionAwaiting` ("awaiting")
-instead of idle — the session waits, visibly, until the user's next message answers the
-questions. `ask_user` and `communicate` compose rather than collide: a `communicate` in the
-same round still delivers its message, and the boundary state is awaiting whenever the round
-posted questions, regardless of the communicate's own end-turn value. `ask_user` is
-interactive-root-only — invisible in non-interactive sessions and in every subagent — so this
-branch never applies to a delegate.
+Each [provider attempt](../../agent/turn_attempt.go) passes a
+[prepared call](../../agent/prepared_model_call.go) directly from request
+assembly to dispatch. It carries the primary request and its priced route.
+If a fallback runs, it can project the original messages for its own model,
+including images the primary could not use.
 
-`communicate` shares one uniform schema across interactive roots, one-shot CLI runs, and
-subagents: `(content: string, next?: enum = "send_and_end_turn", output?)` with `content` always
-required (`{}` and legacy `end_turn` are rejected). `next="send_and_end_turn"` (default) delivers
-user- or parent-visible text, enforces any configured `result_schema` on `output`, fires
-`EventCommunicate`, and ends the turn; `next="send_and_continue"` sends a progress update and
-continues working in the next round; `next="log_quietly_and_end_turn"` records `content` as an
-untruncated muted transcript note (`communicate_quiet_note` in `ToolState`, no `output`
-allowed) and ends the current turn without emitting `EventCommunicate`, recording a
-`TurnCommunicate`, or waking a parent: on an unanswered user turn it requires wakeable work (and
-in one-shot `TurnEndsProcess` runs, drainable work rather than an unfired self-timer alone), while
-on an admitted notification or attention-only wake it acknowledges the wake silently. Untyped
-roots and untyped idle subagents with no drainable owned work accept a clean tool-free `stop`
-response on `EntryUserInput` as the final reply when `communicate` was not called. Bare-text `stop`
-responses park quietly automatically (`Turn.QuietYield`) on subagents with live owned work,
-attention-only delegate wakes (`canQuietlyYield == nil`), and one-shot `TurnEndsProcess`
-shutdown-drain notifications after an accepted terminal reply; interactive
-notification wakes and structured-schema sessions steer via `no-tool-calls` so the model calls
-`communicate` explicitly. `SessionAwaiting` belongs solely to pending `ask_user` questions; every other clean turn boundary rests `SessionIdle`, and restore derives the same
-state from the transcript.
+The session copies the history it needs under its lock. After it releases
+the lock, [the transcript reader](../../agent/internal/transcriptview)
+restores missing payloads from recorded byte ranges. The resident turn
+keeps its identity. Request preparation can reuse decoded bodies across
+rounds of one turn. Metadata saves and manual compaction can read that
+cache but never add to it.
+
+[Conversation provenance](../../agent/session_conversation_provenance.go)
+captures which inputs each history summary covers alongside the copied
+turns. Each provider attempt freezes the input IDs it presents. Later
+steering or compaction cannot change which inputs that attempt saw.
+
+`requestMeasurement` ties the answering model's input count to the history
+prefix sent with the request. The session records which tool images that
+count includes. When a new image displaces one of them, admission replaces
+the old image's estimated cost with the cost of its omission note. Appended
+turns count separately. Rewriting the prefix or changing the prompt or tool
+list invalidates the measurement.
+
+[Responses continuation](../../agent/internal/model/continuation.go)
+can send only the turns after a [matching response](../../agent/internal/model/continuation_anchor.go).
+If the provider reports that response missing or expired, the session
+retries with the full history before trying a fallback model. It remembers
+the rejection for that route.
+
+For each attempt, [replay](../../agent/internal/model/replay) projects the
+captured turns for that model and protocol. A model switch during a quota
+wait can change which prior reasoning the provider can use. The opening
+user turn still owns the same images.
+
+The session keeps [media replay decisions](../../agent/internal/model/replay/media.go)
+across calls. A retry can omit a suspect document provisionally. Success
+confirms the omission; an unrelated failure rolls it back. Each request
+also captures one [tool advertisement](../../agent/internal/toolcatalog/advertisement.go),
+so the list sent to the model and the byte count used for admission agree.
+
+`session_model_call.go` builds and dispatches the request and `session_stream.go`
+routes stream events. The [preview decoder](../../agent/internal/model/preview.go)
+and [partial response reader](../../agent/internal/model/salvage.go) share a
+scanner for strings split across argument fragments.
+The [model round](../../agent/internal/model/round.go)
+keeps evidence from the primary, continuation recovery and fallbacks. If
+the round fails, [settlement](../../agent/internal/model/settlement.go) considers
+all those attempts so a short fallback cannot displace a longer partial reply.
+`session_tool_round.go` and `session_tools_*.go` execute tools. The native run
+tracks [repeated calls](../../agent/internal/turn/tool_loops.go) in execution
+order until the input ends.
+`agent/internal/contextmgr` backs `ManageContext` compaction.
+
+[Code Mode result history](../../agent/internal/codemode/result_history.go)
+keeps up to 64 settled outer tool calls and 8 MiB of inline output. The
+session checks access and reads artifacts when a caller requests a result.
+
+Compaction changes what the model has seen in its current context. It
+doesn't erase everything the session knows:
+
+- [File history](../../agent/internal/readhistory) forgets repeat-read
+  ranges but keeps read-before-write evidence and file stamps.
+- The [memory view](../../agent/internal/memoryview) drops index baselines
+  and rejects older refreshes. It keeps tracking pages the session read.
+- [Shared notes](../../agent/internal/notes/state.go) forget the last projection so
+  the next round can show the saved notes and links again. Readers keep
+  seeing the last committed snapshot while a save is pending.
+
+The [result tool](../product/session-replies.md) takes `content`,
+`next`, and optional `output`. An update lets the agent continue. A
+quiet wait ends the turn with a muted transcript note. A final reply
+offers a result to the caller. A root that can take answers and will
+outlive the turn can also request a free-form reply. The session can
+then rest in `SessionAwaiting`, as it can for a pending `ask_user`
+question. A new question takes precedence even when the same round
+delivers a message. See [session questions](../product/session-questions.md).
+
+The runtime checks for a possible wake before allowing an unanswered
+turn to yield. The check differs for a served root, a one-shot run, and
+a delegate. Keep [that check](../product/session-replies.md#check-what-can-wake-the-session)
+separate from goal scheduling and the hub's display of waiting sessions.
 
 ### The repeated-call breaker
 
@@ -319,34 +385,55 @@ watches, persist durable state, append to a queue, and kick a wake — nothing m
 may **not** append turns, steer a session, resume a delegate, or otherwise deliver a
 message. Delivery is the owning loop's job, done at a named boundary.
 
+**Stop and claim settlement.** Native and headless owners sample live work
+outside the mutation store's serializer. Inside it, admission reserves
+[turn starts](../../agent/internal/admission/start.go) and applies
+[queue and steering commands](../../agent/internal/admission/commands.go).
+When a user stops a turn, [admission](../../agent/internal/admission/stop.go)
+selects the interrupted turn, fences new input and parks the queue and pending
+steering. The owner cancels the runner outside the serializer. In a second
+durable update, admission uses the owner's transcript evidence to return
+unrecorded claims to the held queue and retire recorded claims, even if the
+incorporation mark failed. It settles steering and clears the fence in that
+same update.
+
 **The three queues.** A session has three durable/in-memory mailboxes. Each has many
 appenders and exactly one drainer:
 
-- **Steering queue** (`steeringQueue`, guarded by `mu`) — runtime guidance for the next
-  round. Appended by anyone holding only `mu` (tools, `Steer`, the warning-notification
-  hook); drained by the loop at round boundaries (`drainSteering`).
-- **Job notifications** (`pendingJobNotifs`, guarded by `pendingJobNotifsMu`) — durable
-  job-completion records and watch-send wake tokens. Appended by the `jobManager`'s
-  `enqueue` upcall from observation paths (`enqueueJobNotificationAndNotify`); drained
-  by the loop in the notification-accept path (`acceptNotificationInput`,
-  `agent/session_notifications.go`).
+- **Steering queue.** Tools, `Steer`, and the warning hook append guidance to the
+  [session inbox](../../agent/internal/admission/inbox.go) under `mu`. The loop calls `drainSteering`
+  at round boundaries.
+- **Job notifications.** The `jobManager` calls `enqueueJobNotificationAndNotify`.
+  Under `pendingJobNotifsMu`, the [job inbox](../../agent/internal/delivery/inbox.go)
+  coalesces watch ticks and tracks retries. The [session loop](../../agent/session_notifications.go)
+  drains the inbox and normally records a completion as delivered when the model
+  client sends a request carrying its reminder. [Session](../../agent/session.go)
+  schedules retries. If two admitted turns end without dispatch, the session
+  [stops retrying](job-control.md#choose-a-lifetime) that completion and leaves
+  its reminder in the transcript.
 - **Watch outbox** — the durable pending watch sends (jobstore `watch_send_pending`
   records). Appended by the `jobManager`'s observation paths (`onSessionEvent`,
-  `feedJobOutput`, `fireProgressTick`, `armFinalizedJob`) taking only leaf locks;
+  `feedJobOutputWithProvenance`, `fireProgressTick`, `armFinalizedJob`) taking only leaf locks;
   drained by `drainPendingWatchSends` (`agent/session_watch_drain.go`), the **sole** executor
   of watch-send delivery.
+
+Each queue decides when to retry and schedules its own wake. The shared
+[retry timer](../../agent/internal/backoff/backoff.go) tracks the delay and
+generation under the lock that protects the pending work. Resetting the timer
+invalidates an outstanding wake. Resetting only the delay keeps that wake armed.
 
 Stable child-delegate attention is a durable queue in the root delegate journal
 (`delegatestore.Aggregate.PendingAttention`). The same journal `Apply` that
 queues or resolves a row also derives `NeedsAttention`, so no second pass can
 leave a resolved row arming a wake or a lowered flag hiding a row. Delegate,
 quiet, observer, and shell attention is still appended to the receiver
-transcript as the rendered message history a request presents; the queue rows,
-not the transcript, decide what is pending. Successful notification turns
-append exact consumed markers and journal a resolved row, failures leave the
-rows queued, and restore re-arms from the journal without constructing a
-provider runtime. Root receivers, which have no delegate aggregate, keep the
-transcript rail.
+transcript as the rendered message history a request presents. The queue rows
+decide what is pending. [Attention coverage](../../agent/internal/delivery/attention.go)
+tracks which messages reached the model on the successful attempt of each round.
+A leased delegate resolves those rows at turn exit even if a later step failed.
+Restore re-arms pending rows from the journal without constructing a provider
+runtime. Root receivers have no delegate aggregate and write consumed markers
+to the transcript only when the turn succeeds.
 
 **Who drains where.** `drainPendingWatchSends` runs only from loop-owned boundaries:
 between tool rounds (`injectPostToolSteering`, `agent/session_tool_round.go`), at the
@@ -373,7 +460,7 @@ zero model turns; model-bound transcript attention always runs the owner turn.
 list and the ordered lock pairs live in the `Session` struct comment
 (`agent/session.go`). Ordered pairs, outermost first: `responseSideEffectsMu > mu`,
 `delegateDeliveryMu > mu`, `metaSaveMu > mu`, `goalUpdateMu > mu`,
-`notesUpdateMu > mu`. `drainAbandonedMu` and `childCommittedSendMu` are leaves.
+`notesUpdateMu > mu`. `delegateDrain` and `childCommittedSendMu` are leaves.
 
 **The forbidden re-entry.** `responseSideEffectsMu` is held across event emits
 (`emitAssistantResponse`, the tool-call-end emit). Observation paths and the `jobManager`'s
@@ -439,17 +526,17 @@ an agent is never interrupted about a *subagent's* children: attention escalates
 level (the `child unreachable:` fallback when a child cannot be driven,
 `renderUnreachableChildPendings`, `agent/session_watch_drain.go`).
 
-**Shell forwarding is single-hop.** A shell job's events forward exactly one level: a child's `jm.forward`
-is its direct parent's `forwardEvent`, which appends the event to the parent's store and
-returns **without** re-forwarding to its own parent (`agent/jobs_nested.go`). So a descendant's
-forwarded copy lives only in its **direct parent's** store — it is not propagated up to
-grandparents or the root. Two consequences that are easy to get wrong: an ancestor sees deeper
-descendants only by walking the live tree (`job_list(include_descendants=true)`), not from
-forwarded copies sitting at the root; and a depth-≥2 job output read
-(`read_transcript(transcript_ref="job:<job_id>")`) whose owner store closes mid-read falls back
-to the **owner's parent** store (where the single-hop copy lives), not the root caller's store.
-Stable delegates are never forwarded JobRecords: their `dlg_...` hierarchy and
-projection come from the root delegate journal/controller.
+**Shell events travel one hop.** A child's `jm.forward` calls its direct
+parent's `forwardEvent` in [jobs_nested.go](../../agent/jobs_nested.go).
+The parent keeps a journal copy. It does not forward that event to the
+grandparent. For deeper discovery `job_list(include_descendants=true)`
+walks live sessions. Stable delegate identities and state come from
+the root delegate journal and controller.
+
+A [shell output read](job-control.md#reading-job-output) takes a different
+path. Given the full job ID, `read_transcript` looks up the owner's
+journal and retained bytes even after the process exits. A forwarded
+record alone cannot recover missing output.
 
 ## Keeping architecture current
 

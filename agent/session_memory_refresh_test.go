@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/memoryview"
 	"primeradiant.com/evener/agent/memorypages"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/apptranscript"
@@ -366,8 +367,8 @@ func TestMemoryRefreshBaselineIsTheFullRenderedIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	baseline, known := s.memoryBaselineFor("personal")
-	if want := memorypages.RenderIndex(pages); !known || baseline.index != want || len(want) <= memorypages.ProjectionCap {
-		t.Fatalf("baseline known=%t holds %d bytes, want the whole %d-byte rendering past the %d-byte budget", known, len(baseline.index), len(want), memorypages.ProjectionCap)
+	if want := memorypages.RenderIndex(pages); !known || baseline.Index != want || len(want) <= memorypages.ProjectionCap {
+		t.Fatalf("baseline known=%t holds %d bytes, want the whole %d-byte rendering past the %d-byte budget", known, len(baseline.Index), len(want), memorypages.ProjectionCap)
 	}
 }
 
@@ -424,13 +425,11 @@ func (r *stalledMemoryRefresh) boundary() {
 
 // stalledBoundary runs a turn-start refresh whose personal read stalls past
 // the boundary budget, and returns that read's flight.
-func (r *stalledMemoryRefresh) stalledBoundary(t *testing.T) *memoryIndexFlight {
+func (r *stalledMemoryRefresh) stalledBoundary(t *testing.T) *memoryview.IndexFlight {
 	t.Helper()
 	r.stall.Store(true)
 	done := make(chan struct{})
 	go func() { r.boundary(); close(done) }()
-	// TRIPWIRE: the fixture settles on its own channels; only a genuine hang
-	// reaches these bounds (see stalledRefreshTripwire).
 	awaitWithin(t, stalledRefreshTripwire, "the stalled personal index read reaching the boundary's I/O seam", func() { <-r.started })
 	// The 250ms is a literal, not memoryBoundaryBudget: the fixture advances
 	// exactly the production budget, so raising that budget leaves the boundary
@@ -439,16 +438,17 @@ func (r *stalledMemoryRefresh) stalledBoundary(t *testing.T) *memoryIndexFlight 
 	awaitWithin(t, stalledRefreshTripwire, "the turn-start memory boundary returning over the stalled personal index read (memoryBoundaryBudget no longer expires)", func() { <-done })
 	r.s.memoryMu.Lock()
 	defer r.s.memoryMu.Unlock()
-	return r.s.memoryIndexFlights["personal"]
+	flight, _ := r.s.memoryView.Flight("personal")
+	return flight
 }
 
 // finish lets the stalled read complete and waits for it.
-func (r *stalledMemoryRefresh) finish(t *testing.T, flight *memoryIndexFlight) {
+func (r *stalledMemoryRefresh) finish(t *testing.T, flight *memoryview.IndexFlight) {
 	t.Helper()
 	r.stall.Store(false)
 	close(r.release)
 	if flight != nil {
-		awaitWithin(t, stalledRefreshTripwire, "the stalled personal index read completing after release", func() { <-flight.done })
+		awaitWithin(t, stalledRefreshTripwire, "the stalled personal index read completing after release", func() { <-flight.Done })
 	}
 }
 
@@ -651,7 +651,7 @@ func TestMemoryRefreshCapsLargeIndexDelta(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
 		t.Fatal(err)
 	}
-	if delta == "" || len(delta) > memoryIndexDeltaCap || strings.Contains(delta, "opaque-bulk-line-") {
+	if delta == "" || len(delta) > memoryview.DeltaCap || strings.Contains(delta, "opaque-bulk-line-") {
 		t.Fatalf("large delta len=%d lists its lines or is missing: %q", len(delta), delta)
 	}
 }
@@ -1052,7 +1052,7 @@ func TestMemoryRefreshDiscardsAStaleReadEvenWhenComplete(t *testing.T) {
 	}
 }
 
-// The session tracks at most memoryReadPageLimit pages per scope, dropping the
+// The session tracks at most memoryview.ReadPageLimit pages per scope, dropping the
 // least recently read: a page pushed out gets no notice, a page still tracked
 // does.
 func TestMemoryRefreshTracksAtMostTheMostRecentlyReadPages(t *testing.T) {
@@ -1061,7 +1061,7 @@ func TestMemoryRefreshTracksAtMostTheMostRecentlyReadPages(t *testing.T) {
 	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
 	r := newStalledMemoryRefresh(t, root)
 	r.boundary()
-	pages := memoryReadPageLimit + 1
+	pages := memoryview.ReadPageLimit + 1
 	for i := range pages {
 		name := fmt.Sprintf("opaque-capped-%02d.md", i)
 		writeMemoryPage(t, root, name, "opaque-capped-body-1\n")
@@ -1069,8 +1069,8 @@ func TestMemoryRefreshTracksAtMostTheMostRecentlyReadPages(t *testing.T) {
 			t.Fatal(res.Output)
 		}
 	}
-	if got := len(r.s.memoryReadPagesFor("personal")); got != memoryReadPageLimit {
-		t.Fatalf("tracked %d pages, want %d", got, memoryReadPageLimit)
+	if got := len(r.s.memoryReadPagesFor("personal")); got != memoryview.ReadPageLimit {
+		t.Fatalf("tracked %d pages, want %d", got, memoryview.ReadPageLimit)
 	}
 	writeMemoryPage(t, root, "opaque-capped-00.md", "opaque-capped-body-2\n")
 	last := fmt.Sprintf("opaque-capped-%02d.md", pages-1)
@@ -1173,7 +1173,9 @@ func TestMemoryRefreshUnreadablePageStaysUntracked(t *testing.T) {
 	root := t.TempDir()
 	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
 	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
-	s.recordMemoryContent("personal", "opaque-unreadable.md", nil, os.ErrPermission, true)
+	s.memoryMu.Lock()
+	s.memoryView.RecordContent("personal", "opaque-unreadable.md", nil, os.ErrPermission, true)
+	s.memoryMu.Unlock()
 	if got := s.memoryReadPagesFor("personal"); len(got) != 0 {
 		t.Fatalf("tracked %v, want nothing", got)
 	}
@@ -1192,7 +1194,7 @@ func TestMemoryRefreshPageNoticeNotAppendedAfterClose(t *testing.T) {
 	}
 	before := memoryContextCount(s)
 	s.Close()
-	s.appendMemoryContext([]memoryContextSection{s.memoryPageChangesSection("personal", map[string]memoryPageRecord{"opaque-closing-page.md": {absent: true}})})
+	s.appendMemoryContext([]memoryContextSection{s.memoryPageChangesSection("personal", map[string]memoryview.PageRecord{"opaque-closing-page.md": {Absent: true}})})
 	if got := memoryContextCount(s); got != before {
 		t.Fatalf("closed session appended %d page notices", got-before)
 	}

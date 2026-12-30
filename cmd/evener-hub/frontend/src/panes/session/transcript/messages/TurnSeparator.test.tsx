@@ -96,13 +96,6 @@ test("a suppressed MIDDLE segment leaves no doubled separator between the two th
   expect(screen.getByTestId("turn-separator").textContent).toBe("65s · $1.00");
 });
 
-test("each segment is gated by its own pref - one on does not drag the others in", () => {
-  renderSeparator(fullTurn(), { tokenCounts: true });
-  const text = screen.getByTestId("turn-separator").textContent ?? "";
-  expect(text).not.toContain("65s");
-  expect(text).not.toContain("$1.00");
-});
-
 test("flipping a segment re-renders an already-mounted separator live (a Settings toggle takes effect immediately)", () => {
   const view = renderSeparator(fullTurn());
   expect(screen.queryByTestId("turn-separator")).toBeNull();

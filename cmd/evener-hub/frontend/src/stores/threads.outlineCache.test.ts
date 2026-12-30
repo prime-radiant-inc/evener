@@ -13,6 +13,7 @@ import type {
   OverlayItem,
   ThreadItem,
   ThreadModel,
+  ThreadReadParams,
   ThreadReadResponse,
   ThreadTurnsListResponse,
   Turn,
@@ -33,7 +34,7 @@ import {
   wireItemToModel,
   withDisplay,
 } from "@evener/appwire-client";
-import { deferred } from "@evener/appwire-client/testing/deferred";
+import { type Deferred, deferred } from "@evener/appwire-client/testing/deferred";
 import { callsTo, type FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
@@ -89,6 +90,7 @@ import {
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
 import { SESSION_CACHE_DATABASE_NAME } from "./sessionCacheSchema";
+import { holdCachedOpenDeadline } from "./testing/cachedOpenDeadline";
 import { CACHE_STATE_STORE, holdNextTransaction, holdNextTranscriptWrite } from "./testing/stalledIndexedDB";
 import {
   acquireBackgroundThread,
@@ -411,6 +413,33 @@ class RecordingPort extends MemoryTranscriptCachePort {
   readonly outlines: OutlineCacheWrite[] = [];
   readonly bodies: string[] = [];
   readonly readFences: string[] = [];
+  private heldGate: Deferred<void> | undefined;
+  private releaseHeldGate: (() => void) | undefined;
+  gateReached = false;
+
+  // Holds the next gated cache operation (a delta write or cached-outline
+  // lookup, depending on the subclass hook) until releaseGate(). Taking the
+  // gate clears it, so a second operation arriving meanwhile bypasses it.
+  holdGate(): void {
+    this.gateReached = false;
+    const gate = deferred<void>();
+    this.heldGate = gate;
+    this.releaseHeldGate = gate.resolve;
+  }
+
+  releaseGate(): void {
+    this.releaseHeldGate?.();
+    this.releaseHeldGate = undefined;
+  }
+
+  protected async awaitGate(): Promise<void> {
+    const gate = this.heldGate;
+    if (gate === undefined) return;
+    this.heldGate = undefined;
+    this.gateReached = true;
+    await gate.promise;
+  }
+
   override async readFence(hubScope: string, refs: readonly string[]) {
     this.readFences.push(refs.join(","));
     return super.readFence(hubScope, refs);
@@ -460,29 +489,8 @@ class AbortOncePort extends RecordingPort {
 }
 
 class GatedWritePort extends RecordingPort {
-  private gate: Promise<void> | undefined;
-  private releaseGate: (() => void) | undefined;
-  gateReached = false;
-
-  holdNextDelta(): void {
-    this.gateReached = false;
-    this.gate = new Promise((resolve) => {
-      this.releaseGate = resolve;
-    });
-  }
-
-  releaseDelta(): void {
-    this.releaseGate?.();
-    this.releaseGate = undefined;
-  }
-
   override async putOutline(write: OutlineCacheWrite) {
-    if (this.gate !== undefined && write.mode === "delta") {
-      const gate = this.gate;
-      this.gate = undefined;
-      this.gateReached = true;
-      await gate;
-    }
+    if (write.mode === "delta") await this.awaitGate();
     return super.putOutline(write);
   }
 }
@@ -510,29 +518,8 @@ class FailingArchivePort extends MemoryTranscriptCachePort {
 // second ensureThread claim can supersede the first while it is still looking
 // up the durable row.
 class GatedOpenPort extends AbortOncePort {
-  private gate: Promise<void> | undefined;
-  private releaseGate: (() => void) | undefined;
-  gateReached = false;
-
-  holdNextOpen(): void {
-    this.gateReached = false;
-    this.gate = new Promise((resolve) => {
-      this.releaseGate = resolve;
-    });
-  }
-
-  openReleased(): void {
-    this.releaseGate?.();
-    this.releaseGate = undefined;
-  }
-
   override async getSessionByRef(hubScope: string, ref: string) {
-    const gate = this.gate;
-    if (gate !== undefined) {
-      this.gate = undefined;
-      this.gateReached = true;
-      await gate;
-    }
+    await this.awaitGate();
     return super.getSessionByRef(hubScope, ref);
   }
 }
@@ -635,6 +622,7 @@ describe("cached outline open", () => {
   it.each(["cold", "cached", "cached delta", "cached with live append"])(
     "keeps the mounted window when the %s opening write trims the shared tail",
     async (open) => {
+      holdCachedOpenDeadline();
       resetThreadsStoreForTests();
       const rows = Array.from({ length: 65 }, (_, entry) => outlineRow(entry));
       if (open !== "cold") {
@@ -649,7 +637,6 @@ describe("cached outline open", () => {
           return responseFixture({
             snapshot,
             response: {
-              requestGeneration: params.requestGeneration,
               deltaOnly: true,
               changes: { items: rows.slice(40) },
             },
@@ -743,6 +730,7 @@ describe("cached outline open", () => {
   });
 
   it.each(["delta", "replace", "repair"])("reconciles a scrolled offline reader on reconnect: %s", async (mode) => {
+    holdCachedOpenDeadline();
     resetThreadsStoreForTests();
     const keys = await seedLocalPages(125);
     await previewCachedThread(REF);
@@ -763,22 +751,24 @@ describe("cached outline open", () => {
       let client!: FakeClient;
       await act(async () => {
         client = connectOutlineClient((fake) => {
-          fake.on("thread/read", (params) =>
+          fake.on("thread/read", () =>
             mode === "replace"
               ? responseFixture({
                   snapshot: { incarnation: INCARNATION, length: keys.length },
-                  response: { requestGeneration: params.requestGeneration, replacedHeldHistory: true },
+                  response: { replacedHeldHistory: true },
                   turns: [turnFixture("turn", [itemFixture({ id: "replacement", turnId: "turn" })])],
                 })
               : responseFixture({
                   snapshot: { incarnation: INCARNATION, length: keys.length },
-                  response: { requestGeneration: params.requestGeneration, deltaOnly: true, changes: { items: [] } },
+                  response: { deltaOnly: true, changes: { items: [] } },
                 }),
           );
         });
         await threadsStore.getState().ensureThread(REF);
         await settleOutlineWritesForTests();
       });
+      // The page is open, and the cache repair below waits on a timer.
+      vi.useRealTimers();
       if (mode === "replace") {
         expect(shown(1)).toEqual(["replacement"]);
         expect(shown(0)).toEqual(["replacement"]);
@@ -794,7 +784,17 @@ describe("cached outline open", () => {
           await repair.promise;
           return responseFixture({
             snapshot: { incarnation: INCARNATION, length: keys.length + 1 },
-            response: { requestGeneration: params.requestGeneration, deltaOnly: true, changes: { items: [edited] } },
+            ...(params.heldSnapshot
+              ? {
+                  response: {
+                    deltaOnly: true,
+                    changes: { items: [edited] },
+                  },
+                }
+              : {
+                  response: {},
+                  turns: turnsFromRows(keys.map((_, entry) => (entry === 2 ? edited : outlineRow(entry)))),
+                }),
           });
         });
       }
@@ -1923,6 +1923,87 @@ describe("cached outline open", () => {
     }
   });
 
+  it("keeps a joined reader's row when another tab saved it first and the tail trims past it", async () => {
+    resetThreadsStoreForTests();
+    const indexedDB = new IDBFactory();
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB }));
+    const rows = Array.from({ length: 90 }, (_, entry) => outlineRow(entry));
+    const later = [outlineRow(90), outlineRow(91)];
+    const opened = 45;
+    const client = connectOutlineClient((fake) =>
+      fake.on("thread/read", () =>
+        responseFixture({
+          snapshot: { incarnation: INCARNATION, length: opened },
+          turns: turnsFromRows(rows.slice(0, opened)),
+        }),
+      ),
+    );
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const { result, unmount } = renderHook(() => useTranscript(REF));
+    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+    const otherTab = new IndexedDBTranscriptCachePort({ indexedDB });
+    try {
+      await act(() => result.current.loadOlder());
+      const session = liveSession();
+      const saved = await otherTab.putOutline({
+        hubScope: HUB,
+        cacheKey: session.cacheKey,
+        mode: "delta",
+        fence: session.fence,
+        sourceAuthority: { ...session.storedAuthority, snapshotLength: rows.length },
+        baseSnapshotLength: opened,
+        meta: metaFor(session.cacheKey, rows.length),
+        items: rows.slice(opened).map((row) => ({
+          transcriptKey: row.id,
+          position: row.position as NonNullable<ThreadItem["position"]>,
+          version: 1,
+          item: wireItemToModel(row),
+        })),
+        turns: [],
+      });
+      expect(saved).toBe("applied");
+      const readDelta = (length: number, items: ThreadItem[]) =>
+        act(async () => {
+          client.on("thread/read", () =>
+            responseFixture({
+              snapshot: { incarnation: INCARNATION, length },
+              response: { deltaOnly: true, changes: { items, turns: [] } },
+            }),
+          );
+          await threadsStore.getState().refreshThread(REF);
+          await settleOutlineWritesForTests();
+        });
+      await readDelta(opened + 1, rows.slice(opened, opened + 1));
+      expect(session.cacheSnapshotLength).toBe(opened);
+      expect(shown()?.at(-1)).toBe(rows[opened]?.id);
+      await act(async () => {
+        emitHistory(client, { length: rows.length, items: rows.slice(opened + 1) });
+        expect(await flushLiveWrite(session)).toBe("applied");
+      });
+      expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.id).toBe(rows[50]?.id);
+      expect(shown()).toEqual(rows.map((row) => row.id));
+      // The tail still owns a temporary row that is present when it trims.
+      const preview = itemFixture({
+        id: "preview",
+        turnId: "turn",
+        position: { entry: 90, item: 0xffffffff },
+        ephemeralFlush: true,
+      });
+      await readDelta(91, [...later.slice(0, 1), preview]);
+      expect(shown()?.at(-1)).toBe(preview.id);
+      await act(async () => {
+        emitHistory(client, { length: 92, items: later.slice(1) });
+        expect(await flushLiveWrite(session)).toBe("applied");
+      });
+      expect(shown()).toEqual([...rows, ...later].map((row) => row.id));
+    } finally {
+      otherTab.close();
+      unmount();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
   it("retires a temporary communicate preview from pinned and paged readers and Find", async () => {
     resetThreadsStoreForTests();
     setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() }));
@@ -1969,6 +2050,61 @@ describe("cached outline open", () => {
       }
     } finally {
       unmount();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
+  it.each(["delta", "full"])("keeps the updates that overtake an older %s answer, also on disk", async (mode) => {
+    const rows = Array.from({ length: 5 }, (_, entry) => outlineRow(entry, entry + 1));
+    const snapshot = (length: number) => ({ incarnation: INCARNATION, length });
+    const client = connectOutlineClient((fake) =>
+      fake.on("thread/read", () => responseFixture({ snapshot: snapshot(2), turns: turnsFromRows(rows.slice(0, 2)) })),
+    );
+    const shown = () =>
+      threadsStore
+        .getState()
+        .threads.get(REF)
+        ?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+    try {
+      await threadsStore.getState().ensureThread(REF);
+      await settleOutlineWritesForTests();
+      const answer = deferred<ThreadReadResponse>();
+      let asked: ThreadReadParams | undefined;
+      client.on("thread/read", (params) => {
+        asked = params;
+        return answer.promise;
+      });
+      const refreshed = threadsStore.getState().refreshThread(REF);
+      await flushUntil(() => asked !== undefined, "the read");
+      // The source answered at 3 and recorded one more row, which arrives first.
+      emitHistory(client, { length: 3, items: rows.slice(2, 3) });
+      client.emitNotification({
+        method: "thread/status/changed",
+        params: { ref: REF, threadId: THREAD_ID, status: { type: "active" } },
+      });
+      emitHistory(client, { length: 4, items: rows.slice(3, 4) });
+      answer.resolve(
+        mode === "delta"
+          ? responseFixture({
+              snapshot: snapshot(3),
+              response: { deltaOnly: true, changes: { items: rows.slice(2, 3), turns: [] } },
+            })
+          : responseFixture({
+              snapshot: snapshot(3),
+              turns: turnsFromRows(rows.slice(0, 3)),
+            }),
+      );
+      await refreshed;
+      expect(shown()).toEqual(rows.slice(0, 4).map((row) => row.id));
+      expect(threadsStore.getState().threads.get(REF)?.status.type).toBe("active");
+      emitHistory(client, { length: 5, items: rows.slice(4) });
+      expect(shown()).toEqual(rows.map((row) => row.id));
+      await settleOutlineWritesForTests();
+      await flushLiveWrite(liveSession());
+      const saved = (await port.getSessionByRef(HUB, REF)).session;
+      expect(saved?.meta.snapshotLength).toBe(5);
+      expect(saved?.items.map((row) => row.transcriptKey).sort()).toEqual(rows.map((row) => row.id));
+    } finally {
       threadsStore.getState().releaseThread(REF);
     }
   });
@@ -2083,11 +2219,10 @@ describe("cached outline open", () => {
       const appended = Array.from({ length: count }, (_, i) => row(85 + i));
       const replacement = [...rows, ...appended].slice(-40);
       if (owner === "replaced") {
-        client.on("thread/read", (params) =>
+        client.on("thread/read", () =>
           responseFixture({
             turns: turnsFromRows(replacement),
             response: {
-              requestGeneration: params.requestGeneration,
               replacedHeldHistory: true,
               olderCursor: "earlier",
             },
@@ -2320,9 +2455,9 @@ describe("cached outline open", () => {
   it("retires an outstanding older page when a refresh keeps the same cursor", async () => {
     const late = deferred<ThreadTurnsListResponse>();
     const client = connectOutlineClient((fake) => {
-      fake.on("thread/read", ({ requestGeneration }) =>
+      fake.on("thread/read", () =>
         responseFixture({
-          response: { olderCursor: "first", requestGeneration },
+          response: { olderCursor: "first" },
           turns: turnsFromRows([outlineRow(2)]),
         }),
       );
@@ -2636,7 +2771,7 @@ describe("cached outline open", () => {
         const snapshot = { incarnation: INCARNATION, length };
         const items = rows.filter((row) => row.position.entry >= (start ?? 0) && row.position.entry < length);
         const turn = { ...turnFixture("turn_1", []), version: length, status: "inProgress" };
-        const response = { requestGeneration: params.requestGeneration, overlay: [] };
+        const response = { overlay: [] };
         return start === undefined
           ? responseFixture({ snapshot, response, turns: [{ ...turn, items }] })
           : responseFixture({
@@ -2697,13 +2832,13 @@ describe("cached outline open", () => {
     setTranscriptCachePortForTests(gated);
     await seedCachedOutline(gated);
     const lookups = vi.spyOn(gated, "getSessionByRef");
-    if (pending) gated.holdNextOpen();
+    if (pending) gated.holdGate();
     const preview = previewCachedThread(REF);
     if (!pending) await preview;
     const cut = deferred<void>();
     const fake = connectOutlineClient((client) => {
-      client.on("thread/read", ({ requestGeneration }) => ({
-        ...responseFixture({ response: { requestGeneration, deltaOnly: true } }),
+      client.on("thread/read", (params) => ({
+        ...responseFixture({ response: { requestGeneration: params.requestGeneration, deltaOnly: true } }),
         get olderCursor() {
           cut.resolve();
           return undefined;
@@ -2712,7 +2847,7 @@ describe("cached outline open", () => {
     });
     const ready = threadsStore.getState().ensureThread(REF);
     releaseCachedThreadPreview(REF);
-    gated.openReleased();
+    gated.releaseGate();
     await cut.promise;
     expect(threadsStore.getState().threads.get(REF)?.status.type).toBe("");
     const newer = itemFixture({ id: "newer", turnId: "turn_0", position: { entry: 9, item: 0 }, text: `text-${REF}` });
@@ -2726,12 +2861,12 @@ describe("cached outline open", () => {
     expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[1]?.text).toBe(newer.text);
   });
 
-  function previewResponse(answer: string, requestGeneration: number | undefined, newer: ThreadItem) {
+  function previewResponse(answer: string, newer: ThreadItem) {
     return responseFixture({
       snapshot: { incarnation: answer === "other-incarnation" ? "inc-2" : INCARNATION, length: 40 },
       turns: [turnFixture("turn_1", [newer])],
       response: {
-        requestGeneration,
+        bootGeneration: "1",
         ...(answer === "authoritative"
           ? { servedFrom: "live-daemon" }
           : { servedFrom: "saved-index", fallbackReason: "live-read-failed", bootGeneration: "daemonless" }),
@@ -2754,13 +2889,13 @@ describe("cached outline open", () => {
     const wire = deferred<void>();
     const client = connectFakeClient(state, (fake) => {
       fake.scriptHandshake(outlineFeatureInitialize() as never);
-      fake.on("thread/read", async ({ requestGeneration }) => {
+      fake.on("thread/read", async () => {
         await wire.promise;
         const newer = itemFixture({ id: "newer", turnId: "turn_1", position: { entry: 9, item: 0 } });
-        return previewResponse(answer, requestGeneration, newer);
+        return previewResponse(answer, newer);
       });
     });
-    gated.holdNextOpen();
+    gated.holdGate();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const pane = renderHook(() => useThreadClaim(REF));
     try {
@@ -2773,7 +2908,7 @@ describe("cached outline open", () => {
       expect(reads()).toHaveLength(1);
       expect(reads()[0]?.params).not.toHaveProperty("heldSnapshot");
       expect(threadsStore.getState().threads.has(REF)).toBe(false);
-      gated.openReleased();
+      gated.releaseGate();
       await vi.advanceTimersByTimeAsync(1);
       const preview = threadsStore.getState().threads.get(REF);
       if (answer === "disconnect") {
@@ -2791,7 +2926,7 @@ describe("cached outline open", () => {
       expect(preview?.status.type).toBe("");
       expect(preview?.turns[0]?.items[0]?.id).toBe("item_cached");
     } finally {
-      gated.openReleased();
+      gated.releaseGate();
       pane.unmount();
       vi.useRealTimers();
     }
@@ -2823,7 +2958,7 @@ describe("cached outline open", () => {
     ]);
     expect((await port.getSessionByRef(HUB, REF)).session).toBeUndefined();
 
-    fake.on("thread/read", ({ requestGeneration }) => responseFixture({ response: { requestGeneration } }));
+    fake.on("thread/read", () => responseFixture());
     fake.emitNotification({ method: "evener/thread/resync", params: { ref: REF, threadId: THREAD_ID } });
     await settleEntryTranscriptForTests(REF);
     expect((await port.getSessionByRef(HUB, alias)).session?.meta.requestedRefs).toEqual(requestedRefs);
@@ -2886,14 +3021,14 @@ describe("cached outline open", () => {
     const fake = connectOutlineClient((client) => {
       client.on("thread/read", () => responseFixture({ thread: { name: "Live" } }));
     });
-    gated.holdNextOpen();
+    gated.holdGate();
     const staleEnsure = threadsStore.getState().ensureThread(REF);
     await flushUntil(() => gated.gateReached, "the stale claim's cached-outline lookup");
     // A close/reopen releases the pane and claims the ref again while the
     // stale claim's lookup is still unsettled; the newer answer owns the pane.
     threadsStore.getState().releaseThread(REF);
     await threadsStore.getState().ensureThread(REF);
-    gated.openReleased();
+    gated.releaseGate();
     await staleEnsure;
     await nextMacrotask();
     expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
@@ -2987,9 +3122,9 @@ describe("cached outline open", () => {
       const reads: unknown[] = [];
       const newer = itemFixture({ id: "newer", turnId: "turn_1", position: { entry: 9, item: 0 } });
       connectOutlineClient((client) => {
-        client.on("thread/read", ({ heldSnapshot, requestGeneration }) => {
+        client.on("thread/read", ({ heldSnapshot }) => {
           reads.push(heldSnapshot);
-          return previewResponse(answer, requestGeneration, newer);
+          return previewResponse(answer, newer);
         });
       });
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -3257,13 +3392,13 @@ describe("cached outline open", () => {
     });
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     try {
-      gated.holdNextOpen();
+      gated.holdGate();
       const opening = threadsStore.getState().ensureThread(REF);
       await vi.advanceTimersByTimeAsync(49);
       expect(gated.gateReached).toBe(true);
       if (outcome === "deleted") markCacheSessionsDeleted([REF]);
       await vi.advanceTimersByTimeAsync(1);
-      gated.openReleased();
+      gated.releaseGate();
       await vi.advanceTimersByTimeAsync(0);
       expect(retries).toEqual([]);
       await opening;
@@ -3275,7 +3410,7 @@ describe("cached outline open", () => {
         expect(model?.turns[0]?.items[0]?.id).toBe("item_cached");
       }
     } finally {
-      gated.openReleased();
+      gated.releaseGate();
       vi.useRealTimers();
       restore();
     }
@@ -3292,13 +3427,13 @@ describe("cached outline open", () => {
         return responseFixture({ thread: { name: "Live" } });
       });
     });
-    gated.holdNextOpen();
+    gated.holdGate();
     const ensuring = threadsStore.getState().ensureThread(REF);
     await flushUntil(() => reads === 1, "the hub read");
     expect(gated.gateReached).toBe(true);
     await ensuring;
     expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
-    gated.openReleased();
+    gated.releaseGate();
     await nextMacrotask();
     expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
   });
@@ -3333,12 +3468,12 @@ describe("cached outline open", () => {
     threadsStore.getState().releaseThread(REF);
     putThreadModel(REF, pruneBackgroundHistoryBodies(live));
     reads = 0;
-    gated.holdNextOpen();
+    gated.holdGate();
     const ensuring = threadsStore.getState().ensureThread(REF);
     await flushUntil(() => reads === 1, "the reopen read");
     expect(gated.gateReached).toBe(true);
     await ensuring;
-    gated.openReleased();
+    gated.releaseGate();
     await nextMacrotask();
     expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
   });
@@ -3350,12 +3485,12 @@ describe("cached outline open", () => {
     connectOutlineClient((client) => {
       client.on("thread/read", () => responseFixture({ thread: { name: "Live" } }));
     });
-    gated.holdNextOpen();
+    gated.holdGate();
     const ensuring = threadsStore.getState().ensureThread(REF);
     await flushUntil(() => threadsStore.getState().threads.get(REF)?.name === "Live", "the authoritative answer");
     await ensuring;
     expect(gated.gateReached).toBe(true);
-    gated.openReleased();
+    gated.releaseGate();
     await nextMacrotask();
     await nextMacrotask();
     expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
@@ -3380,20 +3515,14 @@ describe("cached outline open", () => {
   it("discards a cached open whose fence a concurrent Clear changed", async () => {
     await seedCachedOutline(port);
     setTranscriptCachePortForTests(new ClearOnFencePort());
-    let resolveRead: ((value: ThreadReadResponse) => void) | undefined;
-    connectOutlineClient((client) => {
-      client.on(
-        "thread/read",
-        () =>
-          new Promise<ThreadReadResponse>((resolve) => {
-            resolveRead = resolve;
-          }),
-      );
+    const read = deferred<ThreadReadResponse>();
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", () => read.promise);
     });
     const ensuring = threadsStore.getState().ensureThread(REF);
-    await flushUntil(() => resolveRead !== undefined, "network read");
+    await flushUntil(() => fake.calls.some((call) => call.method === "thread/read"), "network read");
     expect(threadsStore.getState().threads.get(REF)?.name).not.toBe("Cached");
-    resolveRead?.(responseFixture({ response: { deltaOnly: true } }));
+    read.resolve(responseFixture({ response: { deltaOnly: true } }));
     await ensuring;
   });
 });
@@ -4524,14 +4653,8 @@ describe("outline live history", () => {
     const serverLog: Array<{ readonly length: number; readonly item: ThreadItem }> = [];
     const readHeldLengths: Array<number | undefined> = [];
     let holdRepair = false;
-    let releaseRepair: (() => void) | undefined;
-    const repairStarted = new Promise<void>((resolve) => {
-      releaseRepair = resolve;
-    });
-    let repairGateResolve: (() => void) | undefined;
-    const repairGate = new Promise<void>((resolve) => {
-      repairGateResolve = resolve;
-    });
+    const repairStarted = deferred<void>();
+    const repairGate = deferred<void>();
 
     const fake = connectOutlineClient((client) => {
       client.on("thread/read", async (params) => {
@@ -4540,8 +4663,8 @@ describe("outline live history", () => {
         if (heldLen === undefined) return servedOutline(abortPort);
         if (holdRepair) {
           holdRepair = false;
-          releaseRepair?.();
-          await repairGate;
+          repairStarted.resolve();
+          await repairGate.promise;
         }
         const currentLength = serverLog.at(-1)?.length ?? 40;
         const changedItems = serverLog.filter((entry) => entry.length > heldLen).map((entry) => entry.item);
@@ -4563,7 +4686,7 @@ describe("outline live history", () => {
     // Batch 1 arrives live at length 41, stays visible in memory, and aborts its durable write.
     serverLog.push({ length: 41, item: itemAborted });
     abortPort.abortNext = true;
-    abortPort.holdNextOpen();
+    abortPort.holdGate();
     holdRepair = true;
     emitHistory(fake, { length: 41, items: [itemAborted] });
     const abortedOutcome = await flushLiveWrite(session as never);
@@ -4573,7 +4696,7 @@ describe("outline live history", () => {
       expect(readHeldLengths).toEqual([40, 40]);
       expect(abortPort.gateReached).toBe(false);
     } finally {
-      abortPort.openReleased();
+      abortPort.releaseGate();
     }
     expect(
       (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id)),
@@ -4599,9 +4722,9 @@ describe("outline live history", () => {
     expect(midStored.session?.items.map((row) => row.transcriptKey)).not.toContain("key_later");
 
     // The cache repair read must reconcile from the last committed cache snapshot (40), not 41/42.
-    await repairStarted;
+    await repairStarted.promise;
     expect(readHeldLengths.at(-1)).toBe(40);
-    repairGateResolve?.();
+    repairGate.resolve();
     await flushUntil(
       () => outlineSessionForTests(REF)?.paused === false && outlineSessionForTests(REF)?.cacheSnapshotLength === 42,
       "outline cache repair to finish",
@@ -4882,7 +5005,7 @@ describe("outline live history", () => {
 
     // Start a live write at length 41 and hold it inside putOutline.
     serverLog.push({ length: 41, item: itemFirst });
-    gatedPort.holdNextDelta();
+    gatedPort.holdGate();
     emitHistory(fake, { length: 41, items: [itemFirst] });
     const firstFlush = flushLiveWrite(session as never);
     await flushUntil(() => gatedPort.gateReached, "first live delta write to enter putOutline");
@@ -4909,7 +5032,7 @@ describe("outline live history", () => {
     emitHistory(fake, { length: 44, items: [itemLater] });
     const laterFlush = flushLiveWrite(session as never);
 
-    gatedPort.releaseDelta();
+    gatedPort.releaseGate();
     await Promise.all([firstFlush, waitingFlush, laterFlush]);
     await settleOutlineWritesForTests();
 
@@ -5013,7 +5136,7 @@ describe("outline live history", () => {
     expect(oldSession?.incarnation).toBe(INCARNATION);
 
     // Hold an old-incarnation live write in flight.
-    gatedPort.holdNextDelta();
+    gatedPort.holdGate();
     emitHistory(fake, { length: 41, items: [itemOldLive] });
     const oldFlush = flushLiveWrite(oldSession as never);
     await flushUntil(() => gatedPort.gateReached, "old incarnation write to enter putOutline");
@@ -5028,7 +5151,7 @@ describe("outline live history", () => {
     const interveningSession = outlineSessionForTests(REF);
     const interveningFlush = flushLiveWrite(interveningSession as never);
 
-    gatedPort.releaseDelta();
+    gatedPort.releaseGate();
     await Promise.all([oldFlush, interveningFlush]);
     await settleOutlineWritesForTests();
 
@@ -5538,7 +5661,7 @@ describe("outline watches", () => {
   });
 });
 
-describe("outline review regressions", () => {
+describe("outline regressions", () => {
   it("subscribes a background owner after painting a complete cached outline so live updates arrive", async () => {
     await seedCachedOutline(port, 40);
 
@@ -5719,7 +5842,6 @@ describe("outline review regressions", () => {
         return responseFixture({
           snapshot,
           response: {
-            requestGeneration: params.requestGeneration,
             deltaOnly: true,
             changes: { items: reply === "delta" ? [added] : [] },
           },
@@ -6067,14 +6189,8 @@ describe("outline review regressions", () => {
 
   it("reuses a prefetched older page when only a newer live watermark prevented caching it", async () => {
     const listCursors: string[] = [];
-    let releaseOlderOne: (() => void) | undefined;
-    const olderOneGate = new Promise<void>((resolve) => {
-      releaseOlderOne = resolve;
-    });
-    let olderOneStartedResolve: (() => void) | undefined;
-    const olderOneStarted = new Promise<void>((resolve) => {
-      olderOneStartedResolve = resolve;
-    });
+    const olderOneGate = deferred<void>();
+    const olderOneStarted = deferred<void>();
     const fake = connectOutlineClient((client) => {
       client.on("thread/read", () =>
         responseFixture({
@@ -6090,8 +6206,8 @@ describe("outline review regressions", () => {
         const cursor = String(params.cursor ?? "");
         listCursors.push(cursor);
         if (cursor === "older-1") {
-          olderOneStartedResolve?.();
-          await olderOneGate;
+          olderOneStarted.resolve();
+          await olderOneGate.promise;
           return {
             data: [
               turnFixture("turn_1", [
@@ -6132,7 +6248,7 @@ describe("outline review regressions", () => {
 
     // Start prefetching older-1 (stamped at length 40), then commit a live write at length 41 before it stores.
     const prefetchPromise = prefetchOlderOutlineChunk(REF, "older-1");
-    await olderOneStarted;
+    await olderOneStarted.promise;
     emitHistory(fake, {
       length: 41,
       items: [
@@ -6146,11 +6262,11 @@ describe("outline review regressions", () => {
       ],
     });
     await flushLiveWrite(session as never);
-    releaseOlderOne?.();
+    olderOneGate.resolve();
     const outcome = await prefetchPromise;
     expect(outcome).toBe("source-authority");
 
-    // Durable cache freshness check is preserved: older-1 was not prepended past watermark 41.
+    // Durable cache freshness: older-1 is not prepended past watermark 41.
     const cachedAfterLive = await port.getSessionByRef(HUB, REF);
     expect(cachedAfterLive.session?.meta.snapshotLength).toBe(41);
     expect(cachedAfterLive.session?.meta.oldestOutlinePosition).toEqual({ entry: 20, item: 0 });

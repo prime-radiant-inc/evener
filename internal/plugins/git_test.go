@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // makeGitRepo initialises a git repo at dir with one file and returns its HEAD sha.
@@ -121,6 +122,92 @@ func TestGitClone_RejectsFlagLikeArgs(t *testing.T) {
 	}
 	if err := gitClone(context.Background(), "https://example/x.git", dst, "-x", ""); err == nil {
 		t.Fatal("gitClone accepted a flag-like ref; want rejection")
+	}
+}
+
+func TestGitSparseClone_ChecksOutTheNamedRef(t *testing.T) {
+	skipWithoutGit(t)
+	src := filepath.Join(t.TempDir(), "src")
+	makeGitRepo(t, src, "README.md", "root")
+	testfs.WriteFile(t, filepath.Join(src, "plugins", "plugin.txt"), "v1")
+	gittest.Run(t, src, "add", "plugins")
+	gittest.Run(t, src, "commit", "-qm", "v1")
+	gittest.Run(t, src, "tag", "release")
+	testfs.WriteFile(t, filepath.Join(src, "plugins", "plugin.txt"), "v2")
+	gittest.Run(t, src, "commit", "-qam", "v2")
+
+	dst := filepath.Join(t.TempDir(), "dst")
+	if err := gitSparseClone(context.Background(), src, dst, "plugins", "release", ""); err != nil {
+		t.Fatalf("gitSparseClone: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "plugins", "plugin.txt"))
+	if err != nil || string(got) != "v1" {
+		t.Fatalf("cloned file = %q, %v; want the tagged revision's v1", got, err)
+	}
+}
+
+// A clone that cannot start (no parent directory can be made, or no
+// repository is there) is an error, never a half-made destination.
+func TestGitClones_FailWhenTheyCannotBeMadeOrFound(t *testing.T) {
+	skipWithoutGit(t)
+	src := filepath.Join(t.TempDir(), "src")
+	makeGitRepo(t, src, "README.md", "root")
+	blocker := filepath.Join(t.TempDir(), "file")
+	testfs.WriteFile(t, blocker, "x")
+	missing := filepath.Join(t.TempDir(), "missing")
+	clones := map[string]func(url, dst string) error{
+		"clone": func(url, dst string) error { return gitClone(context.Background(), url, dst, "", "") },
+		"sparse clone": func(url, dst string) error {
+			return gitSparseClone(context.Background(), url, dst, "plugins", "", "")
+		},
+	}
+	for name, clone := range clones {
+		t.Run(name+" below a file", func(t *testing.T) {
+			if err := clone(src, filepath.Join(blocker, "dst")); err == nil {
+				t.Fatal("cloned below a regular file")
+			}
+		})
+		t.Run(name+" of a repository that is not there", func(t *testing.T) {
+			dst := filepath.Join(t.TempDir(), "dst")
+			if err := clone(missing, dst); err == nil {
+				t.Fatal("cloned a repository that is not there")
+			}
+		})
+	}
+}
+
+// Every value that reaches git's argument list comes from a marketplace
+// manifest, so each one that git would read as an option is refused before
+// anything is run or created.
+func TestGitClonesRefuseAnyArgumentThatLooksLikeAFlag(t *testing.T) {
+	const flag = "--upload-pack=evil"
+	for _, test := range []struct {
+		name string
+		call func(dst string) error
+	}{
+		{"clone url", func(dst string) error { return gitClone(context.Background(), flag, dst, "", "") }},
+		{"clone ref", func(dst string) error { return gitClone(context.Background(), "https://example/x.git", dst, flag, "") }},
+		{"clone sha", func(dst string) error { return gitClone(context.Background(), "https://example/x.git", dst, "", flag) }},
+		{"sparse clone url", func(dst string) error { return gitSparseClone(context.Background(), flag, dst, "sub", "", "") }},
+		{"sparse clone subdir", func(dst string) error {
+			return gitSparseClone(context.Background(), "https://example/x.git", dst, flag, "", "")
+		}},
+		{"sparse clone ref", func(dst string) error {
+			return gitSparseClone(context.Background(), "https://example/x.git", dst, "sub", flag, "")
+		}},
+		{"sparse clone sha", func(dst string) error {
+			return gitSparseClone(context.Background(), "https://example/x.git", dst, "sub", "", flag)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			parent := filepath.Join(t.TempDir(), "parent")
+			if err := test.call(filepath.Join(parent, "dst")); err == nil {
+				t.Fatal("a flag-like argument was accepted")
+			}
+			if _, err := os.Stat(parent); !os.IsNotExist(err) {
+				t.Fatalf("the clone's parent directory was created before the argument was refused: %v", err)
+			}
+		})
 	}
 }
 

@@ -1,20 +1,6 @@
 package llm
 
-import (
-	"net/http"
-	"slices"
-)
-
-// sortedHeaderKeys returns m's keys sorted, so header resolution reports a
-// missing-variable error deterministically regardless of map iteration order.
-func sortedHeaderKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
-}
+import "net/http"
 
 // MergeHeaders overlays override onto base, returning a new map. Keys in
 // override win over the same key in base; keys only in base survive. Keys

@@ -21,9 +21,21 @@ func backpressureFixture(t *testing.T, queueCapacity int, blockedEnqueue func())
 	*Server, func() string, *Connection, *appwire.WSTransport, <-chan appwire.Message, chan<- struct{},
 ) {
 	t.Helper()
+	return queueFixture(t, queueCapacity, blockedEnqueue, 1, nil)
+}
+
+// queueFixture is backpressureFixture with a configurable first request ID and
+// an optional server configuration hook run before the server starts serving.
+func queueFixture(t *testing.T, queueCapacity int, blockedEnqueue func(), firstID int64, configure func(*Server)) (
+	*Server, func() string, *Connection, *appwire.WSTransport, <-chan appwire.Message, chan<- struct{},
+) {
+	t.Helper()
 	server, logged := captureLogfServer()
 	server.requestQueueCapacity = queueCapacity
 	server.blockedEnqueue = blockedEnqueue
+	if configure != nil {
+		configure(server)
+	}
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	parked := make(chan struct{})
@@ -41,7 +53,7 @@ func backpressureFixture(t *testing.T, queueCapacity int, blockedEnqueue func())
 
 	// Park the serial worker on the first request; from here the queue is
 	// the only thing that fills.
-	sendRaw(t, transport, rawRequest(t, 1, appwire.MethodThreadList, appwire.ThreadListParams{}))
+	sendRaw(t, transport, rawRequest(t, firstID, appwire.MethodThreadList, appwire.ThreadListParams{}))
 	waitFor(t, "the worker to park in its handler", parked)
 	return server, logged, conn, transport, frames, release
 }
@@ -306,48 +318,5 @@ func TestServeWebSocketRefusedMutationRetriesIntoAFreedHub(t *testing.T) {
 	case extra := <-turnStarts:
 		t.Fatalf("the retried send executed a second time: %+v", extra)
 	default:
-	}
-}
-
-// TestConnectionHighWaterRefusalOnFullOutboundBufferCancels pins the
-// nonblocking reply rule: full output cancels the connection and leaves the
-// rejected mutation out of the request queue.
-func TestConnectionHighWaterRefusalOnFullOutboundBufferCancels(t *testing.T) {
-	server, logged := captureLogfServer()
-	server.requestQueueCapacity = 2 // high water at 1 frame
-	conn := server.NewConnection("test-conn")
-
-	// No send loop runs for this bare connection, so the outbound buffer
-	// stays as full as the test fills it.
-	for i := range cap(conn.send) {
-		conn.send <- appwire.ResponseMessage(appwire.NewIntID(int64(i)), appwire.EmptyResponse{})
-	}
-	conn.requests <- admittedRequest{}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	conn.setCancel(cancel)
-	done := make(chan bool, 1)
-	go func() {
-		done <- conn.enqueueRequest(ctx, rawRequest(t, 6, appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "cmid-6"}))
-	}()
-
-	// The refusal cannot enter the full outbound buffer: the reader returns.
-	select {
-	case ok := <-done:
-		if ok {
-			t.Fatal("enqueueRequest kept the connection alive after refusing full output")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("reader parked on full outbound buffer")
-	}
-	if ctx.Err() == nil {
-		t.Fatal("failed refusal did not cancel the connection")
-	}
-	if depth := len(conn.requests); depth != 1 {
-		t.Fatalf("queue depth = %d, want 1 (the refused mutation never queued)", depth)
-	}
-	if lines := countAdvisoryLines(logged, "high-water"); lines != 1 {
-		t.Fatalf("high-water advisories = %d, want exactly 1:\n%s", lines, logged())
 	}
 }

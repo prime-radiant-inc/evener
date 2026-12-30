@@ -33,28 +33,6 @@ const (
 	gcTargetPercent = 200
 )
 
-// serveMaxProcs bounds the processors a session daemon's Go code runs on. A
-// daemon spends its life waiting on a provider, a tool or a disk, and the
-// collector starts a mark worker on every idle processor, so on a wide host
-// dozens of workers contend over a small heap. Resuming and closing a
-// 63,817-entry session on 36 cores took 9.8 s of CPU on all of them, 8.3 s on 8
-// and 7.5 s on 4, and no longer to finish on 4 than on 36.
-const serveMaxProcs = 4
-
-// limitServeProcs applies serveMaxProcs unless the operator exported a
-// GOMAXPROCS, which the Go runtime has already applied. A host or container
-// with fewer processors keeps its own count.
-//
-// procs is runtime.GOMAXPROCS in production and a recorder in tests.
-func limitServeProcs(procs func(n int) int) {
-	if envvars.GoMaxProcs.Getenv() != "" {
-		return
-	}
-	if procs(0) > serveMaxProcs {
-		procs(serveMaxProcs)
-	}
-}
-
 // tuneGCTarget raises the collector's target for this process unless the
 // operator named one. A non-empty value is the test, not the value itself:
 // GOGC=100 is how an operator asks for Go's own default back on a memory-tight

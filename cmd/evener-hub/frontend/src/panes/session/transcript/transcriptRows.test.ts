@@ -55,6 +55,16 @@ function preset(level: "chat" | "intent" | "tools" | "activity" | "full", advanc
   return makeTranscriptDisplayConfig({ kind: "preset", level }, { systemEvents: true, ...advanced });
 }
 
+function intentRows(turns: TurnModel[], advanced: Record<string, unknown> = {}) {
+  return transcriptRowsForProjection(projectThread(threadWith(turns), preset("intent", advanced)));
+}
+
+function groupIds(row: TranscriptBodyRow | undefined): string[] {
+  return row?.kind === "intentGroup" || row?.kind === "quietYieldGroup" || row?.kind === "systemGroup"
+    ? row.entries.map((entry) => entry.item.id)
+    : [];
+}
+
 let turnSequence = 0;
 function rowId(prefix: string): string {
   turnSequence += 1;
@@ -159,8 +169,7 @@ describe("transcriptRowsForProjection item rows", () => {
       status: "inProgress",
       reasoningSummaries: [],
     });
-    const liveModel = threadWith([turn("turn_1", [liveThought], { status: "inProgress" })]);
-    const liveRows = transcriptRowsForProjection(projectThread(liveModel, preset("intent")));
+    const liveRows = intentRows([turn("turn_1", [liveThought], { status: "inProgress" })]);
     expect(liveRows.some((row) => row.kind === "item" && row.item.id === liveThought.id)).toBe(true);
 
     const settledThought = item(rowId("settled-thought"), "reasoning", {
@@ -168,8 +177,7 @@ describe("transcriptRowsForProjection item rows", () => {
       status: "completed",
       reasoningSummaries: [],
     });
-    const settledModel = threadWith([turn("turn_2", [settledThought])]);
-    const settledRows = transcriptRowsForProjection(projectThread(settledModel, preset("intent")));
+    const settledRows = intentRows([turn("turn_2", [settledThought])]);
     expect(settledRows.some((row) => row.kind === "item" && row.item.id === settledThought.id)).toBe(false);
   });
 
@@ -181,8 +189,7 @@ describe("transcriptRowsForProjection item rows", () => {
       bodyOmitted: true,
       outlineMeta: { thoughtPreview: "Pondered the seam" },
     });
-    const model = threadWith([turn("turn_3", [omittedThought])]);
-    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+    const rows = intentRows([turn("turn_3", [omittedThought])]);
 
     expect(rows.some((row) => row.kind === "item" && row.item.id === omittedThought.id)).toBe(true);
   });
@@ -352,7 +359,7 @@ describe("transcriptRowsForProjection action groups", () => {
     item(id, "reasoning", { reasoningSummaries: [["a thought"]], ...overrides });
 
   test("lists adjacent thoughts inside one action group, uncounted and in order", () => {
-    const model = threadWith([
+    const rows = intentRows([
       turn("turn_1", [
         thought("first-thought"),
         readCall("call_1", "turn_1"),
@@ -361,7 +368,6 @@ describe("transcriptRowsForProjection action groups", () => {
         thought("last-thought"),
       ]),
     ]);
-    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
 
     expect(rows.map((row) => row.kind)).toEqual(["intentGroup"]);
     const group = rows[0];
@@ -369,21 +375,14 @@ describe("transcriptRowsForProjection action groups", () => {
     // The group is keyed by its first call, not a thought that preceded it.
     expect(group.id).toBe("intent-group:intent:call_1");
     expect(group.entries.map((entry) => entry.kind)).toEqual(["thinking", "intent", "thinking", "intent", "thinking"]);
-    expect(group.entries.map((entry) => entry.item.id)).toEqual([
-      "first-thought",
-      "call_1",
-      "middle-thought",
-      "call_2",
-      "last-thought",
-    ]);
+    expect(groupIds(group)).toEqual(["first-thought", "call_1", "middle-thought", "call_2", "last-thought"]);
   });
 
   test("leaves a thought with no action in its stretch as its own row", () => {
-    const model = threadWith([
+    const rows = intentRows([
       turn("turn_1", [thought("only-thought")]),
       turn("turn_2", [item("reply", "agentMessage", { text: "done" }), thought("after-reply")]),
     ]);
-    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
 
     expect(rows.map((row) => row.kind)).toEqual(["item", "item", "item"]);
     expect(rows.map((row) => (row.kind === "item" ? row.item.id : null))).toEqual([
@@ -394,7 +393,7 @@ describe("transcriptRowsForProjection action groups", () => {
   });
 
   test("a reply ends the stretch so a following thought joins only the next action group", () => {
-    const model = threadWith([
+    const rows = intentRows([
       turn("turn_1", [
         readCall("call_1", "turn_1"),
         item("reply", "agentMessage", { text: "between" }),
@@ -402,19 +401,17 @@ describe("transcriptRowsForProjection action groups", () => {
         readCall("call_2", "turn_1"),
       ]),
     ]);
-    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
 
     expect(rows.map((row) => row.kind)).toEqual(["intentGroup", "item", "intentGroup"]);
     const second = rows[2];
     if (second?.kind !== "intentGroup") throw new Error("expected a second action group");
     expect(second.id).toBe("intent-group:intent:call_2");
-    expect(second.entries.map((entry) => entry.item.id)).toEqual(["later-thought", "call_2"]);
+    expect(groupIds(second)).toEqual(["later-thought", "call_2"]);
   });
 
   test("keeps a failed thought inside the action group as a redacted critical row", () => {
     const failedThought = thought("failed-thought", { status: "failed", error: "cut short" });
-    const model = threadWith([turn("turn_1", [readCall("call_1", "turn_1"), failedThought])]);
-    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+    const rows = intentRows([turn("turn_1", [readCall("call_1", "turn_1"), failedThought])]);
 
     expect(rows.map((row) => row.kind)).toEqual(["intentGroup"]);
     const group = rows[0];
@@ -427,29 +424,30 @@ describe("transcriptRowsForProjection action groups", () => {
 
   test("an empty settled thought neither joins nor breaks the action stretch", () => {
     const emptyThought = item("empty-thought", "reasoning", { reasoningSummaries: [] });
-    const model = threadWith([
+    const rows = intentRows([
       turn("turn_1", [readCall("call_1", "turn_1"), emptyThought, readCall("call_2", "turn_1")]),
     ]);
-    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
 
     expect(rows.map((row) => row.kind)).toEqual(["intentGroup"]);
     const group = rows[0];
     if (group?.kind !== "intentGroup") throw new Error("expected a coalesced action group");
-    expect(group.entries.map((entry) => entry.item.id)).toEqual(["call_1", "call_2"]);
+    expect(groupIds(group)).toEqual(["call_1", "call_2"]);
   });
 
   test("a trailing empty thought does not hide a cross-turn group's separator ownership", () => {
     const emptyThought = item("empty-thought", "reasoning", { reasoningSummaries: [] });
-    const model = threadWith([
-      turn("turn_1", [readCall("call_1", "turn_1"), emptyThought], { durationMs: 1000 }),
-      turn("turn_2", [readCall("call_2", "turn_2")], { durationMs: 1000 }),
-    ]);
-    const rows = transcriptRowsForProjection(projectThread(model, preset("intent", { roundTimings: true })));
+    const rows = intentRows(
+      [
+        turn("turn_1", [readCall("call_1", "turn_1"), emptyThought], { durationMs: 1000 }),
+        turn("turn_2", [readCall("call_2", "turn_2")], { durationMs: 1000 }),
+      ],
+      { roundTimings: true },
+    );
 
     expect(rows.map((row) => row.kind)).toEqual(["intentGroup", "turnFooter"]);
     const group = rows[0];
     if (group?.kind !== "intentGroup") throw new Error("expected a coalesced action group");
-    expect(group.entries.map((entry) => entry.item.id)).toEqual(["call_1", "call_2"]);
+    expect(groupIds(group)).toEqual(["call_1", "call_2"]);
     const footer = rows[1];
     if (footer?.kind !== "turnFooter") throw new Error("expected the final turn's footer");
     expect(footer.id).toBe("turn-footer:turn_2");
@@ -476,7 +474,7 @@ describe("transcriptRowsForProjection action groups", () => {
     const [group] = rows;
     if (group?.kind !== "intentGroup") throw new Error("missing appended action group");
     expect(group.id).toBe(initial.id);
-    expect(group.entries.map((entry) => entry.item.id)).toEqual(["first", "middle", "last", "next"]);
+    expect(groupIds(group)).toEqual(["first", "middle", "last", "next"]);
     expect(counter.reads).toBe(0);
   });
 
@@ -500,7 +498,7 @@ describe("transcriptRowsForProjection action groups", () => {
     const members = (projection: TranscriptProjection) => {
       const [group] = plan(projection);
       if (group?.kind !== "intentGroup") throw new Error("missing action group");
-      return group.entries.map((entry) => entry.item.id);
+      return groupIds(group);
     };
     reads = 0;
     expect(members(initial)).toEqual([call.id]);
@@ -517,9 +515,7 @@ describe("transcriptRowsForProjection action groups", () => {
       toolName: "task_list",
       argumentsJSON: JSON.stringify({ action: "view" }),
     });
-    const rows = transcriptRowsForProjection(
-      projectThread(threadWith([turn("turn_1", [thought, view])]), preset("intent")),
-    );
+    const rows = intentRows([turn("turn_1", [thought, view])]);
 
     expect(rows.map((row) => row.kind)).toEqual(["item"]);
     const row = rows[0];
@@ -534,32 +530,29 @@ describe("transcriptRowsForProjection action groups", () => {
     });
     const thought = item("thought", "reasoning", { reasoningSummaries: [["a thought"]] });
     const call = readCall("call_1", "turn_1");
-    const rows = transcriptRowsForProjection(
-      projectThread(threadWith([turn("turn_1", [view, thought, call])]), preset("intent")),
-    );
+    const rows = intentRows([turn("turn_1", [view, thought, call])]);
 
     expect(rows.map((row) => row.kind)).toEqual(["intentGroup"]);
     const group = rows[0];
     if (group?.kind !== "intentGroup") throw new Error("expected an action group");
     expect(group.id).toBe("intent-group:intent:call_1");
-    expect(group.entries.map((entry) => entry.item.id)).toEqual(["thought", "call_1"]);
+    expect(groupIds(group)).toEqual(["thought", "call_1"]);
   });
 
   test("a thought in a coalesced quiet wake does not strand an action group starting there", () => {
     const quiet = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
     const thought = item("thought", "reasoning", { reasoningSummaries: [["a thought"]] });
-    const model = threadWith([
+    const rows = intentRows([
       turn("turn_1", [quiet("quiet_1")]),
       turn("turn_2", [quiet("quiet_2"), thought]),
       turn("turn_3", [readCall("call_1", "turn_3")]),
     ]);
-    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
 
     expect(rows.map((row) => row.kind)).toEqual(["quietYieldGroup", "intentGroup"]);
     const group = rows[1];
     if (group?.kind !== "intentGroup") throw new Error("expected the call's action group");
     expect(group.id).toBe("intent-group:intent:call_1");
-    expect(group.entries.map((entry) => entry.item.id)).toEqual(["call_1"]);
+    expect(groupIds(group)).toEqual(["call_1"]);
   });
 
   test.each([
@@ -572,18 +565,34 @@ describe("transcriptRowsForProjection action groups", () => {
     ],
     ["an empty settled thought", item("ignored", "reasoning", { reasoningSummaries: [] })],
   ])("an intermediate turn holding only %s does not emit an extra separator", (_name, ignored) => {
-    const model = threadWith([
-      turn("turn_0", [readCall("call_1", "turn_0")], { durationMs: 1000 }),
-      turn("turn_1", [ignored], { durationMs: 1000 }),
-      turn("turn_2", [readCall("call_2", "turn_2")], { durationMs: 1000 }),
-    ]);
-    const rows = transcriptRowsForProjection(projectThread(model, preset("intent", { roundTimings: true })));
+    const rows = intentRows(
+      [
+        turn("turn_0", [readCall("call_1", "turn_0")], { durationMs: 1000 }),
+        turn("turn_1", [ignored], { durationMs: 1000 }),
+        turn("turn_2", [readCall("call_2", "turn_2")], { durationMs: 1000 }),
+      ],
+      { roundTimings: true },
+    );
 
     expect(rows.map((row) => row.kind)).toEqual(["intentGroup", "turnFooter"]);
     const footer = rows[1];
     if (footer?.kind !== "turnFooter") throw new Error("expected the final turn's footer");
     expect(footer.id).toBe("turn-footer:turn_2");
     expect(footer.showTurnSeparator).toBe(true);
+  });
+
+  test("a hidden-steering turn does not split the action group around it", () => {
+    const model = threadWith([
+      turn("turn_1", [readCall("call_1", "turn_1")]),
+      turn("turn_hidden", [item("steer_hidden", "steering", { steeringKind: "notification", text: "tick" })]),
+      turn("turn_2", [readCall("call_2", "turn_2")]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("chat")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup"]);
+    const group = rows[0];
+    if (group?.kind !== "intentGroup") throw new Error("expected one action group");
+    expect(groupIds(group)).toEqual(["call_1", "call_2"]);
   });
 
   test("a growing turn rechecks a notification only when the item changes", () => {
@@ -623,12 +632,11 @@ describe("transcriptRowsForProjection action groups", () => {
   test("a coalesced quiet wake keeps a preceding thought in the action group and out of the quiet group", () => {
     const thought = item("thought", "reasoning", { reasoningSummaries: [["a thought"]] });
     const quiet = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
-    const model = threadWith([
+    const rows = intentRows([
       turn("turn_0", [readCall("call_1", "turn_0")]),
       turn("turn_1", [thought, quiet("quiet_1")]),
       turn("turn_2", [quiet("quiet_2")]),
     ]);
-    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
 
     expect(rows.map((row) => row.kind)).toEqual(["intentGroup", "quietYieldGroup"]);
     const group = rows[0];
@@ -636,42 +644,34 @@ describe("transcriptRowsForProjection action groups", () => {
     if (group?.kind !== "intentGroup" || quietGroup?.kind !== "quietYieldGroup") {
       throw new Error("expected an action group followed by a quiet group");
     }
-    expect(group.entries.map((entry) => entry.item.id)).toEqual(["call_1", "thought"]);
-    expect(quietGroup.entries.map((entry) => entry.item.id)).toEqual(["quiet_1", "quiet_2"]);
+    expect(groupIds(group)).toEqual(["call_1", "thought"]);
+    expect(groupIds(quietGroup)).toEqual(["quiet_1", "quiet_2"]);
   });
 
   test("a lone quiet wake keeps a thought before its yield in the preceding action group", () => {
     const thought = item("thought", "reasoning", { reasoningSummaries: [["a thought"]] });
     const quiet = item("quiet_1", "systemMessage", { eventKind: "quiet_yield", text: "" });
-    const model = threadWith([
+    const rows = intentRows([
       turn("turn_0", [readCall("call_1", "turn_0")]),
       turn("turn_1", [thought, quiet]),
       turn("turn_2", [readCall("call_2", "turn_2")]),
     ]);
-    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
 
     const groups = rows.filter((row) => row.kind === "intentGroup");
-    expect(groups.map((group) => group.entries.map((entry) => entry.item.id))).toEqual([
-      ["call_1", "thought"],
-      ["call_2"],
-    ]);
+    expect(groups.map((group) => groupIds(group))).toEqual([["call_1", "thought"], ["call_2"]]);
   });
 
   test("a lone quiet wake keeps a thought after its yield in the following action group", () => {
     const thought = item("thought", "reasoning", { reasoningSummaries: [["a thought"]] });
     const quiet = item("quiet_1", "systemMessage", { eventKind: "quiet_yield", text: "" });
-    const model = threadWith([
+    const rows = intentRows([
       turn("turn_0", [readCall("call_1", "turn_0")]),
       turn("turn_1", [quiet, thought]),
       turn("turn_2", [readCall("call_2", "turn_2")]),
     ]);
-    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
 
     const groups = rows.filter((row) => row.kind === "intentGroup");
-    expect(groups.map((group) => group.entries.map((entry) => entry.item.id))).toEqual([
-      ["call_1"],
-      ["thought", "call_2"],
-    ]);
+    expect(groups.map((group) => groupIds(group))).toEqual([["call_1"], ["thought", "call_2"]]);
   });
 
   test.each(["intent", "tools"] as const)(
@@ -694,7 +694,51 @@ describe("transcriptRowsForProjection action groups", () => {
       if (group?.kind !== "quietYieldGroup") throw new Error("expected a coalesced quiet-yield group");
       expect(group.sourceTurnIds).toEqual(["turn_1", "turn_2", "turn_3"]);
       expect(group.quietCount).toBe(3);
-      expect(group.entries.map((entry) => entry.item.id)).toEqual(["quiet_1", "quiet_2", "quiet_3"]);
+      expect(groupIds(group)).toEqual(["quiet_1", "quiet_2", "quiet_3"]);
+    },
+  );
+});
+
+describe("transcriptRowsForProjection quiet yield groups", () => {
+  function watchUserTurn(): TurnModel {
+    return turn("turn_u", [item("u1", "userMessage", { text: "watch" })]);
+  }
+
+  test.each(["intent", "tools", "activity", "full"] as const)(
+    "breaks quiet yield grouping on a failed job notification while grouping routine wakes at %s preset",
+    (level) => {
+      const completedNotif = notificationWireItem("job-shell-completed");
+      const failedNotif = notificationWireItem("job-shell-failed");
+      const watchNotif = notificationWireItem("job-watch-send");
+      const wake = (id: string, notif: typeof completedNotif, suffix: string): TurnModel =>
+        turn(id, [
+          item(`steer_${id}_${suffix}`, "steering", {
+            steeringKind: notif.steeringKind,
+            text: notif.text ?? "",
+          }),
+          {
+            id: `qy_${id}_${suffix}`,
+            turnId: id,
+            type: "systemMessage",
+            text: "quiet-sentinel",
+            eventKind: "quiet_yield",
+          },
+        ]);
+      const model = threadWith([
+        watchUserTurn(),
+        wake("turn_fail", failedNotif, "f"),
+        wake("turn_ok1", completedNotif, "1"),
+        wake("turn_ok2", watchNotif, "2"),
+      ]);
+
+      const rows = transcriptRowsForProjection(projectThread(model, preset(level, { systemEvents: false })));
+      // The failed wake is rendered outside the group, before it.
+      expect(rows.filter((row) => row.kind === "item" && row.entry.turnId === "turn_fail")).not.toHaveLength(0);
+      expect(rows.at(-1)?.kind).toBe("quietYieldGroup");
+      const last = rows.at(-1);
+      if (last?.kind !== "quietYieldGroup") throw new Error("expected a quiet-yield group");
+      expect(last.sourceTurnIds).toEqual(["turn_ok1", "turn_ok2"]);
+      expect(last.quietCount).toBe(2);
     },
   );
 });
@@ -781,7 +825,7 @@ describe("transcriptRowsForProjection system groups", () => {
     expect(rows.map((row) => row.kind)).toEqual(["systemGroup"]);
     const group = rows[0];
     if (group?.kind !== "systemGroup") throw new Error("expected a system group");
-    expect(group.entries.map((entry) => entry.item.id)).toEqual([first.id, repair.id, third.id]);
+    expect(groupIds(group)).toEqual([first.id, repair.id, third.id]);
   });
 });
 
@@ -1067,9 +1111,6 @@ describe("transcript row indexes and disclosure ids", () => {
 
 describe("createTranscriptRowPlanner row reuse", () => {
   const quietYield = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
-  const groupIds = (row: TranscriptBodyRow | undefined): string[] =>
-    row?.kind === "intentGroup" || row?.kind === "quietYieldGroup" ? row.entries.map((entry) => entry.item.id) : [];
-
   function expectMatchesFreshRows(
     rows: readonly TranscriptBodyRow[],
     projection: TranscriptProjection,

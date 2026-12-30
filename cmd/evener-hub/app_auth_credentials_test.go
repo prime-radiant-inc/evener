@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/tokenauth"
 	"primeradiant.com/evener/llm/registry"
@@ -456,6 +457,41 @@ func TestAuthTestCredentialsSuppressesDuplicateSameInstance(t *testing.T) {
 	}
 }
 
+// A caller that joined a probe keeps its verdict when the caller that started
+// the probe leaves.
+func TestAuthTestCredentialsJoinerOutlivesTheStarter(t *testing.T) {
+	client := &credentialProbeFakeClient{started: make(chan struct{}), release: make(chan struct{})}
+	c := newCredentialProbeController(t, client, map[string]registry.Provider{"custom": {
+		Base:      "openai-compatible",
+		APIKey:    "configured",
+		Transport: registry.Transport{BaseURL: "http://provider.test/v1"},
+	}}, nil)
+	test := func(ctx context.Context) <-chan string {
+		status := make(chan string, 1)
+		go func() {
+			resp, _ := c.TestCredentials(ctx, appwire.AuthTestParams{Provider: "custom"})
+			status <- resp.Status
+		}()
+		return status
+	}
+	starting, leave := context.WithCancel(t.Context())
+	starter := test(starting)
+	<-client.started
+	joined := make(chan struct{})
+	c.credentialTestJoined = func() { close(joined) }
+	joiner := test(t.Context())
+	<-joined
+	leave()
+	if err := client.requestContext().Err(); err != nil {
+		t.Fatalf("the shared probe ended with its starter: %v", err)
+	}
+	close(client.release)
+	if got := <-joiner; got != appwire.AuthTestStatusSuccess {
+		t.Fatalf("joined caller's status = %q, want success", got)
+	}
+	<-starter
+}
+
 // TestAuthTestCredentialsSupersededByStoredWrite covers a probe whose stored
 // key is replaced by another client at the same instance and destination while
 // the probe is pending. The redacted row and its configuration revision stay
@@ -507,11 +543,7 @@ func TestAuthTestCredentialsSupersededByStoredWrite(t *testing.T) {
 		joined := make(chan struct{})
 		c.credentialTestJoined = func() { close(joined) }
 		second := run(c)
-		select {
-		case <-joined:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the second caller did not join the pending probe; this case cannot prove joined callers see the refusal")
-		}
+		testwait.Receive(t, "the second caller joining the pending probe", joined)
 		release()
 
 		for i, got := range []outcome{<-first, <-second} {

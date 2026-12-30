@@ -1,11 +1,39 @@
 package cmdutil
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 
 	"primeradiant.com/evener/llm/registry"
 )
+
+func TestModelDescriptorFromResolvedDefaultEffort(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		caps registry.Caps
+		want string
+	}{
+		{"stated", registry.Caps{EffortValues: []string{"low", "high", "max"}, DefaultEffort: new("high")}, "high"},
+		{"unvouched", registry.Caps{Reasoning: new(true)}, ""},
+		{"disabled", registry.Caps{Reasoning: new(false), DefaultEffort: new("high")}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := registry.Resolved{Protocol: registry.ProtocolOpenAIResponses, Caps: tc.caps}
+			data, err := json.Marshal(ModelDescriptorFromResolved(res))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var row map[string]any
+			if err := json.Unmarshal(data, &row); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := row["defaultReasoningEffort"]; ok != (tc.want != "") || (ok && got != tc.want) {
+				t.Errorf("descriptor %s, want default effort %q (omit if empty)", data, tc.want)
+			}
+		})
+	}
+}
 
 // A resolved row's warnings (e.g. Vertex's "regional location cannot call a
 // global-only model" note) must survive the mapping to the wire descriptor so

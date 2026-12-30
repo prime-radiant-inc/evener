@@ -246,15 +246,11 @@ type ServerOutcome struct {
 	Err   error
 }
 
-// failedConn builds a conn recording a connect-stage failure for cfg. session,
+// failedConnWithAuth builds a conn recording a connect-stage failure for cfg. session,
 // tools, and origNames stay at their zero values: a failed conn has no live
 // session and contributes no tools to ToolDefinitions/RegisterTools. dial is
 // still stored — and connectFailed records that a dial is what heals it — so
 // RetryFailed can connect the server again later in the session.
-func failedConn(cfg mcpconfig.ServerConfig, dial func(context.Context) (mcpsdk.Transport, error), err error) conn {
-	return failedConnWithAuth(cfg, dial, err, nil, "")
-}
-
 func failedConnWithAuth(cfg mcpconfig.ServerConfig, dial func(context.Context) (mcpsdk.Transport, error), err error, observer *authRefusalObserver, preDialFP string) conn {
 	status := "failed"
 	var typedAuth *mcpauth.AuthError
@@ -387,16 +383,13 @@ func connectOneWithFingerprint(ctx context.Context, client *mcpsdk.Client, cfg m
 		return failedConnWithAuth(cfg, dial, err, nil, preDialFP)
 	}
 	transport, observer := instrumentAuthRefusal(transport)
-	if err := lifetime.Err(); err != nil {
-		stopSetup()
-		lifeCancel()
-		return failedConnWithAuth(cfg, dial, err, observer, preDialFP)
-	}
 
 	// Connect and tools/list run on the lifetime context so a successful setup
 	// leaves an SSE hanging GET stream alive; the setup watchdog cancels that
-	// context if the whole setup exceeds its deadline.
-	session, err := connectAndRelease(lifetime, client, transport)
+	// context if the whole setup exceeds its deadline. A lifetime that has
+	// already ended connects nothing, and connectAndAdmit still releases the
+	// dialed command.
+	session, err := connectAndAdmit(lifetime, client, transport)
 	if err != nil {
 		err = observedAuthError(err, observer)
 		stopSetup()
@@ -516,32 +509,34 @@ func (c *setupLifetimeContext) Err() error {
 	return nil
 }
 
-// releaseChildEnvChannel closes the private child-env fd the sandbox attached
-// to a stdio transport's command. It is a no-op for a remote transport and for
-// a spawn that needed no child env (the command carries no extra files then).
-func releaseChildEnvChannel(t mcpsdk.Transport) {
-	ct, ok := t.(*mcpsdk.CommandTransport)
-	if !ok || ct.Command == nil {
-		return
+// admittedTransport starts a stdio server and admits it (sandbox.Admit)
+// before the client sends its first message, which a sandbox still holding
+// the server would never answer.
+type admittedTransport struct{ *mcpsdk.CommandTransport }
+
+func (t admittedTransport) Connect(ctx context.Context) (mcpsdk.Connection, error) {
+	conn, err := t.CommandTransport.Connect(ctx)
+	if admitErr := sandbox.Admit(ctx, t.Command); admitErr != nil && err == nil {
+		_ = conn.Close()
+		return nil, admitErr
 	}
-	sandbox.ReleaseChildEnv(ct.Command)
+	return conn, err
 }
 
-// connectAndRelease starts transport and connects to it, then closes this
-// process's copy of the private child-env fd the sandbox attached to the
-// transport's command. Connect has started the launcher by then, and the
-// launcher owns its own copy of the fd from the exec on, so the parent's copy
-// is dead weight — one leaked fd per stdio server for the session's lifetime if
-// it were left open. Every connect site goes through here, on success and on
-// error alike: a launcher that started and then failed still inherited the fd.
-func connectAndRelease(ctx context.Context, client *mcpsdk.Client, transport mcpsdk.Transport) (*mcpsdk.ClientSession, error) {
+// connectAndAdmit starts transport and connects to it. A stdio server's
+// command is admitted once it starts, which also closes this process's copies
+// of the fds the sandbox attached to it; the launcher owns its own copies from
+// the exec on. Every connect site goes through here, and the fds are released
+// whether the server started or not.
+func connectAndAdmit(ctx context.Context, client *mcpsdk.Client, transport mcpsdk.Transport) (*mcpsdk.ClientSession, error) {
+	if ct, ok := transport.(*mcpsdk.CommandTransport); ok && ct.Command != nil {
+		defer func() { _ = sandbox.Admit(ctx, ct.Command) }()
+		transport = admittedTransport{ct}
+	}
 	if err := ctx.Err(); err != nil {
-		releaseChildEnvChannel(transport)
 		return nil, err
 	}
-	session, err := client.Connect(ctx, transport, nil)
-	releaseChildEnvChannel(transport)
-	return session, err
+	return client.Connect(ctx, transport, nil)
 }
 
 // Option configures NewManager. It is the non-breaking seam for threading a
@@ -685,10 +680,10 @@ func confineCommandUnderSandbox(cmd *exec.Cmd, cfg mcpconfig.ServerConfig, w *sa
 	// The floor must judge npm's project config from the directory the server
 	// is confined to, not the session's launch dir.
 	workingDir := w.Policy().Git.WorktreeRoot
-	cmd.Env = sandbox.ApplyEnvFloor(mergeEnvInto(sandbox.ScrubSecretEnv(environ()), cfg.Env), w.Policy(), w.SessionTmp(), workingDir)
+	cmd.Env = sandbox.ApplyEnvFloor(mergeEnvInto(sandbox.ScrubSecretEnv(environ()), cfg.Env), w.Policy(), w.SessionDirs(), workingDir)
 	// fd hygiene first: a sandboxed MCP server inherits no evener fds beyond
-	// stdio. The only extra fd it gains is Confine's private child-env channel,
-	// which the launcher reads and this spawn site releases once it has started.
+	// stdio. The only extra fds it gains are Confine's private ones, which
+	// connectAndAdmit releases once the launcher has started.
 	cmd.ExtraFiles = nil
 	// Confinement wraps the argv and, for Seatbelt, sets cmd.Dir to the worktree
 	// so a macOS MCP server starts in the same directory a Linux (bwrap, via
@@ -1172,7 +1167,7 @@ func (m *Manager) connectIfRetryable(ctx context.Context, c *conn) (attempted, n
 // failed, and commit reports false.
 //
 // The client is installed with the session because it is what a LATER reconnect
-// needs: a conn built by failedConn has no client, so without this the lazy
+// needs: a conn built by failedConnWithAuth has no client, so without this the lazy
 // reconnect after a recovered connection drops would call Connect on a nil
 // client.
 func (c *conn) commit(client *mcpsdk.Client, connected *conn, fingerprint string) bool {
@@ -2254,7 +2249,7 @@ func (c *conn) attemptReconnect(ctx context.Context, mode reconnectMode, joinExi
 			// The lazy redial builds a fresh confined command with its own private
 			// child-env fd, so its parent copy is released exactly like the first
 			// connect's.
-			newSess, err = connectAndRelease(lifetime, client, transport)
+			newSess, err = connectAndAdmit(lifetime, client, transport)
 			if err == nil {
 				stopSetup()
 				if lifetime.Err() != nil {
@@ -2569,6 +2564,15 @@ func transportForConfigWithEnvAuth(cfg mcpconfig.ServerConfig, environ func() []
 		// deterministic construction seam, this makes an empty configured map
 		// mean "inherit this supplied environment", never the caller's ambient one.
 		cmd.Env = mergeEnvInto(environ(), cfg.Env)
+		if cfg.Command != "" && !strings.ContainsAny(cfg.Command, `/\`) {
+			if resolved := sandbox.LookPathInEnv(cfg.Command, cmd.Env); resolved != "" {
+				cmd.Path = resolved
+				cmd.Err = nil
+			} else {
+				cmd.Path = cfg.Command
+				cmd.Err = &exec.Error{Name: cfg.Command, Err: exec.ErrNotFound}
+			}
+		}
 		return &mcpsdk.CommandTransport{Command: cmd, TerminateDuration: commandTerminateDuration}, nil
 
 	case "sse", "http":

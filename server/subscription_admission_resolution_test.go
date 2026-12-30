@@ -48,7 +48,6 @@ func TestLocalSubscriptionAdmissionDispositions(t *testing.T) {
 			srv := NewServer(ServerConfig{})
 			t.Cleanup(srv.Close)
 			setAppIdentity(t, srv, "local", "th_1")
-			installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{})
 			client := dialServerAppWire(t, srv)
 			err := client.Request(context.Background(), tc.method, tc.params, nil)
 			if got := requestOutcome(err); got != tc.wantOutcome {
@@ -64,7 +63,6 @@ func TestLocalSubscriptionAdmissionDispositions(t *testing.T) {
 func TestLocalSubscriptionAdmissionUnsubscribe(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
-	installProjectedMutationCallbacksForTest(srv, RetrySafeTurnFunctions{})
 	client := dialServerAppWire(t, srv)
 	ctx := context.Background()
 	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: "local:th_1", Subscribe: true}); err != nil {

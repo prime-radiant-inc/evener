@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -25,8 +28,11 @@ func newStartupFrontierPhase(t *testing.T, constructing bool) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{
 		id: identifier.MustNewSessionID(), stateDir: t.TempDir(),
-		events:     make(chan events.SessionEvent, 256),
-		sessionCtx: ctx, cancelFunc: cancel, frontierStartupPending: constructing,
+		stream:     newEventStream(256),
+		sessionCtx: ctx, cancelFunc: cancel,
+	}
+	if constructing {
+		s.announcements = conversation.NewExecutionAnnouncements()
 	}
 	w, err := transcript.NewWriter(transcriptPath(s.stateDir, s.id), transcript.Header{SessionID: s.id})
 	if err != nil {
@@ -67,10 +73,11 @@ func joinStartupFrontier(t *testing.T, s *Session) {
 	case <-tripwireCtx(t).Done():
 		t.Fatal("pre-start emitter did not finish")
 	}
-	s.executionFrontierMu.Lock()
-	defer s.executionFrontierMu.Unlock()
-	if !s.frontierStopped || len(s.frontierPending) != 0 {
-		t.Fatalf("pre-start cleanup retained worker state: stopped=%v pending=%v", s.frontierStopped, s.frontierPending)
+	// The worker has joined. Drain hides held IDs, so check that neither
+	// queue retains them even if publication never opened.
+	a := reflect.ValueOf(&s.announcements).Elem()
+	if !a.FieldByName("stopped").Bool() || a.FieldByName("pending").Len() != 0 || a.FieldByName("deferred").Len() != 0 {
+		t.Fatal("pre-start cleanup retained worker state")
 	}
 }
 
@@ -93,8 +100,8 @@ func TestExecutionFrontierStartupCleanup(t *testing.T) {
 				s.cancelFunc()
 			case "start-not-delivered":
 				// A best-effort stream with no consumer can reject the start.
-				for range cap(s.events) {
-					s.events <- events.SessionEvent{Kind: events.EventPromptLoaded}
+				for range cap(s.Events()) {
+					s.stream.queue <- events.SessionEvent{Kind: events.EventPromptLoaded}
 				}
 				s.emitSessionStartEnvelope(events.SessionStartData{CurrentWork: &events.CurrentWorkSeedData{}}, nil)
 			}
@@ -125,8 +132,8 @@ func TestExecutionFrontierStartupDescendantPublication(t *testing.T) {
 			forwarded <- ev
 		}
 	}
-	for range cap(s.events) {
-		s.events <- events.SessionEvent{Kind: events.EventPromptLoaded}
+	for range cap(s.Events()) {
+		s.stream.queue <- events.SessionEvent{Kind: events.EventPromptLoaded}
 	}
 	if _, _, delivered := s.sendEventContext(context.Background(), events.PromptLoadedData{}, nil); delivered {
 		t.Fatal("channel-only delivery reported success for a full local channel")
@@ -142,12 +149,6 @@ func TestExecutionFrontierStartupDescendantPublication(t *testing.T) {
 	if first.Kind != events.EventSessionStart {
 		t.Fatalf("descendant callback did not introduce session first: %+v", first)
 	}
-	s.executionFrontierMu.Lock()
-	stopped := s.frontierStopped
-	s.executionFrontierMu.Unlock()
-	if stopped {
-		t.Fatal("SessionStart reached the descendant callback but permanently stopped frontier publication")
-	}
 	await := func(want string) {
 		t.Helper()
 		select {
@@ -162,6 +163,9 @@ func TestExecutionFrontierStartupDescendantPublication(t *testing.T) {
 	}
 	await("turn_m601")
 	await("turn_m602")
+	if pending, stopped, held := s.announcements.Drain(); stopped || held || len(pending) != 0 {
+		t.Fatalf("after startup delivery: stopped=%t held=%t pending=%v", stopped, held, pending)
+	}
 	s.beginExecution("turn_m603")
 	rec, err := s.attachedTranscript().Record(schema.Turn{Kind: schema.TurnCheckpoint}, transcript.RecordOptions{Place: transcript.PlaceSession})
 	if err != nil || !rec.Recorded || rec.Turn.TurnKind != schema.TurnSpanExecution {
@@ -302,7 +306,7 @@ func TestExecutionFrontierStartupRecoveryPublication(t *testing.T) {
 		if sample == nil {
 			t.Fatal("constructor did not register its transcript")
 		}
-		onDisk, err := readTranscriptFull(context.Background(), original.TranscriptPath(), original.stateDir)
+		onDisk, err := transcriptview.ReadTranscriptFull(context.Background(), original.TranscriptPath(), original.stateDir)
 		if err != nil {
 			t.Fatal(err)
 		}

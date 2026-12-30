@@ -19,11 +19,6 @@ const SurfaceGallery = import.meta.env.DEV ? lazy(() => import("./dev/SurfaceGal
 // rendered from the real tokens so a ramp change is reviewed as a picture
 // rather than a diff - see dev/TypeSpecimen.tsx's own header.
 const TypeSpecimen = import.meta.env.DEV ? lazy(() => import("./dev/TypeSpecimen")) : null;
-// PluginsMockups is the same dev-only shape again, at /dev/plugins-mockups:
-// the plugins UI redesign mockups (settings lists, plugin detail sheet with
-// contents, session launcher) rendered from the real widgets with fixture
-// data - see dev/PluginsMockups.tsx's own header.
-const PluginsMockups = import.meta.env.DEV ? lazy(() => import("./dev/PluginsMockups")) : null;
 // Real session transcripts and composers at phone, tablet and desktop widths.
 const ComposerResponsiveDemo = import.meta.env.DEV ? lazy(() => import("./dev/ComposerResponsiveDemo")) : null;
 // DevHarness is a named export (dev/DevHarness.tsx), not a default one -
@@ -40,7 +35,6 @@ const devRoutes: ReadonlyArray<{ path: string; Component: ComponentType | null }
   { path: "/dev/widgets", Component: WidgetGallery },
   { path: "/dev/surfaces", Component: SurfaceGallery },
   { path: "/dev/type", Component: TypeSpecimen },
-  { path: "/dev/plugins-mockups", Component: PluginsMockups },
   { path: "/dev/composer-responsive", Component: ComposerResponsiveDemo },
   { path: "/dev/harness", Component: DevHarnessRoute },
 ];

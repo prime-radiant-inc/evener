@@ -8,6 +8,9 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -56,9 +59,7 @@ func (s *Session) State() SessionState {
 func (s *Session) awaitingDrainGates() (askAwaiting, awaitingAnswer bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	awaitingAnswer = s.awaitingAnswer
-	askAwaiting = (s.state == SessionAwaiting && !awaitingAnswer) || len(s.askPending) > 0
-	return askAwaiting, awaitingAnswer
+	return s.questions.DrainGates(s.state == SessionAwaiting)
 }
 
 // hasPendingAskOrAnswer reports whether either human-wait boundary (an
@@ -67,7 +68,7 @@ func (s *Session) awaitingDrainGates() (askAwaiting, awaitingAnswer bool) {
 func (s *Session) hasPendingAskOrAnswer() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.askPending) > 0 || s.awaitingAnswer
+	return s.questions.HasPendingAskOrAnswer()
 }
 
 // WireState is the externally-reported session state: restingWireState, with
@@ -75,8 +76,13 @@ func (s *Session) hasPendingAskOrAnswer() bool {
 // undelivered job notifications or claimable queued input reads as "active",
 // because work the session owns can start its next turn without user input. A
 // queue parked by a Stop is not claimable and reads as resting -- nothing will
-// move it until the user acts (kata wms7). Live child activity belongs to the
-// child's wire state, not the settled parent's.
+// move it until the user acts (kata wms7). News for an idle delegate counts
+// when the delegate can be woken for it now, so not while a Stop holds it back,
+// and the session's own news not while a hook-stopped prompt does.
+// Live child activity belongs to the child's wire state, not the settled
+// parent's, also while the child has news unread.
+// Work a stopped session holds (failClosed) cannot start until the stop ends, so
+// the session reads as resting until then.
 //
 // Precedence: the override raises a resting state ONLY. A session awaiting
 // its user projects as awaiting even with autonomy in flight: a session that
@@ -86,7 +92,7 @@ func (s *Session) hasPendingAskOrAnswer() bool {
 // told to give. TestWireState_AwaitingOutranksAutonomy pins this.
 func (s *Session) WireState() string {
 	state := s.restingWireState()
-	if appwire.IsRestingThreadStatus(state) && s.sessionWorkPending() {
+	if appwire.IsRestingThreadStatus(state) && s.failedClosedRefusal() == nil && s.sessionWorkPending() {
 		return string(SessionProcessing)
 	}
 	return state
@@ -153,7 +159,7 @@ func (s *Session) RestingFailure() *appwire.ThreadFailure {
 // failure (historyTurnFailure). The caller holds s.mu.
 func (s *Session) restingFailureLocked() (schema.Turn, bool) {
 	resting := s.state == SessionIdle || s.state == SessionAwaiting
-	if !resting || len(s.askPending) != 0 {
+	if !resting || s.questions.HasQuestions() {
 		return schema.Turn{}, false
 	}
 	return historyTurnFailure(s.history)
@@ -184,12 +190,52 @@ func historyTurnFailure(history []schema.Turn) (schema.Turn, bool) {
 // sessionWorkPending reports whether work owned by this session can resume it
 // without user input. Child activity is excluded because it is projected on
 // the child session, while its eventual notification is included once queued.
+// A start that waits behind leftover steering counts, though the steering's
+// turn has to run before it can.
 func (s *Session) sessionWorkPending() bool {
-	return s.nonMutationWorkPending() || s.hasRunnableClientMutationStart()
+	return s.nonMutationWorkPending() || s.hasRunnableClientMutationStart() || s.hasWakeableClientMutationStart()
 }
 
 func (s *Session) nonMutationWorkPending() bool {
-	return s.pendingQueueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.pendingRootDelegateAttention() || s.hasPendingDelegateAttentionArmRetry() || s.hasPendingDelegateAttention() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) || s.peekNotifications() > 0
+	return s.pendingQueueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.hasPendingDelegateAttentionArmRetry() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) || s.notificationWakeOwed()
+}
+
+// notificationWakeOwed reports whether a notification wake has something to pass
+// on: a report for this session, news for one of its delegates, or the notice of
+// a job or a watch. Whoever sends such a wake for work already owed, or sends one
+// again that was turned away, asks this.
+//
+// A prompt that a hook kept from the model (hookStoppedTheInput) holds back what
+// takes a turn of this session, because the model would read the prompt in that
+// turn. It waits for the person's next input.
+func (s *Session) notificationWakeOwed() bool {
+	return s.delegateAttentionWakeOwed() || !s.hookStoppedTheInput() && (s.pendingRootDelegateAttention() || s.peekNotifications() > 0)
+}
+
+// endsWithStoppedPrompt reports whether the last thing said in entries is a message
+// that a hook kept from the model: its turn completed without a reply.
+func endsWithStoppedPrompt(entries *transcript.Entries) bool {
+	completed := false
+	for _, entry := range entries.Backward() {
+		switch turn := entry.Turn; turn.Kind {
+		case schema.TurnUserInput:
+			return completed
+		case schema.TurnAssistant, schema.TurnFailure:
+			return false
+		case schema.TurnCompletion:
+			if completed = turn.Completion.Status == schema.TurnCompleted; !completed {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+// delegateAttentionWakeOwed reports whether a notification input of the root
+// would wake a delegate for news now. News a Stop holds back waits for the
+// person, and a delegate that already runs with its news unread needs no wake.
+func (s *Session) delegateAttentionWakeOwed() bool {
+	return s.hasPendingDelegateAttention() && s.delegateController.hasRunnableDelegateAttention() && !s.rootAttentionRailParked()
 }
 
 func (s *Session) hasPendingDelegateAttention() bool {
@@ -213,21 +259,13 @@ func (s *Session) hasPendingStableSteering() bool {
 	return s != nil && s.owningDelegateID != "" && s.delegateController != nil && s.delegateController.generationOwesSteering(s.owningDelegateID)
 }
 
-// pendingDelegateUpdateAttentionIDs lists the updates from this session's own
-// delegates that no turn has consumed and an automatic drive may still
-// present. A delegate run parked in its finalization drain reads this to run
-// a turn for them: a parent waiting on its delegates is idle, and an update
-// wakes an idle parent, so a delegate's mid-work question is not hidden
-// until that delegate finishes. The list is the automatic drive's own, so a
-// row a user's stop holds out of the drives is owed no drain turn either —
-// the drain's turn presents exactly what a drive presents, and a held row is
-// filtered from every leased request, so a turn run for it would neither
-// present nor consume it and the drain would never fall quiet; the row waits
-// for its hold's release. A child's report waits for the generation's end,
-// where the next attention generation takes it with everything else pending.
-// The root's attention has its own rail, so this is always empty there. A
-// failed transcript read reads as no update: the drain keeps waiting, and the
-// generation's end still delivers the attention.
+// pendingDelegateUpdateAttentionIDs selects child notifications that can
+// start a turn in the coordinator's drain. Before the coordinator reports,
+// it takes both reports and updates. Afterward it takes only updates.
+// A leased request cannot present or consume a held row, so the drain
+// uses the automatic drive's list to exclude those rows. The root has
+// its own attention path. A read error leaves attention for a later check
+// or the end of the generation.
 func (s *Session) pendingDelegateUpdateAttentionIDs() []string {
 	if s == nil || s.owningDelegateID == "" {
 		return nil
@@ -251,8 +289,8 @@ func (s *Session) pendingDelegateUpdateAttentionIDs() []string {
 }
 
 // presentedDelegateUpdateAttentionIDs lists the updates the turn that just ran
-// showed the model: the ones its settled requests credited
-// (attentionCoveredIDs). An update that arrived after the turn's last request
+// showed the model: the ones its settled requests credited as coverage. An
+// update that arrived after the turn's last request
 // is not among them. Coverage alone answers, with no transcript read to fail,
 // so an update already marked consumed may be listed too.
 func (s *Session) presentedDelegateUpdateAttentionIDs() []string {
@@ -260,7 +298,7 @@ func (s *Session) presentedDelegateUpdateAttentionIDs() []string {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
 	var updates []string
-	for id := range s.attentionCoveredIDs {
+	for _, id := range s.attentionCov.CoveredIDs() {
 		if keepAll || isDelegateUpdateAttentionID(id) {
 			updates = append(updates, id)
 		}
@@ -295,9 +333,8 @@ func (s *Session) autonomyInFlight() bool {
 // communicate to refuse a quiet yield only when nothing can wake it. Producers
 // are read before queues, with notifications last among queue terms, so a
 // retirement-to-enqueue handoff cannot fall between reads. Detached processes,
-// Stop-held steering, and daemon nudges never count; watch and emission terms
-// overcount on purpose because refusing too little is safe. See the spec for
-// the full source list.
+// Stop-held steering, and daemon nudges never count. Watch and emission
+// checks allow a possible wake even when the receiver is uncertain.
 func (s *Session) hasWakeableWork() bool {
 	if len(sessionRunningJobIDs(s)) > 0 {
 		return true
@@ -423,12 +460,8 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 	// scratch owner, not this session's own id.
 	scratchDirSessionID := ""
 	// The base recorded is the one the session's scratch was actually allocated
-	// in — allocation refuses a temp base inside the session's workspace and
-	// falls back to the user cache dir, and a hub that searched the refused
-	// base first would find a retained old tree there instead of the session's
-	// current scratch — or this process's temp dir while no scratch exists yet,
-	// which the archive removal path still needs to find a tree an earlier run
-	// recorded.
+	// in, or this process's temp dir while no scratch exists yet, which the
+	// archive removal path still needs to find a tree an earlier run recorded.
 	scratchTempDir := sandbox.ProcessScratchTempDir()
 	// This runs under s.mu, so it reads s.env directly rather than through
 	// currentEnv.
@@ -460,6 +493,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 	if lastInputTokens > 0 {
 		lastInputLenPtr = &lastInputMeasuredLen
 	}
+	title := s.naming.Status()
 	return schema.SessionMeta{
 		ID:                       s.id,
 		ProfileID:                s.profile.ID(),
@@ -480,13 +514,14 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		LastInputTarget:          lastInputTarget,
 		ContextWindow:            contextWindow,
 		ContextWindowSource:      contextWindowSource,
-		Name:                     s.naming.value,
-		NameSource:               s.naming.source,
-		NameUpdatedAt:            s.naming.updated,
+		Name:                     title.Name,
+		NameSource:               title.Source,
+		NameUpdatedAt:            title.UpdatedAt,
 		OriginalPrompt:           originalPrompt,
 		ParentSessionID:          parentID,
 		DivergenceTurn:           divergence,
 		ForkLabel:                s.fork.label,
+		WorkspaceRef:             s.workspaceRef,
 		IsSubagent:               isSubagent,
 		MemorySaveUnavailable:    memorySaveUnavailable,
 		DisplayHTMLAvailable:     displayHTMLAvailable,
@@ -616,7 +651,7 @@ func (s *Session) transitionProcessingAtBoundaryLocked(state SessionState) (tran
 func (s *Session) finishProcessingAtBoundaryEvents(ctx context.Context, transitioned bool, turnMS int64) {
 	if transitioned {
 		s.emit(events.TurnEndedData{TurnDurationMS: turnMS})
-		if err := s.drainPendingWatchSendsAtBoundary(ctx); err != nil {
+		if err := s.drainPendingWatchSends(ctx); err != nil {
 			s.emit(events.WarningData{Message: "watch send retry at processing boundary failed: " + err.Error()})
 		}
 		s.finishActiveProvenance()
@@ -650,25 +685,19 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 	// parse duration. The path is rare (only a rejected interrupt marker)
 	// and matches the existing convention (snapshotDelegateContext reads
 	// under the same door); if it ever matters in practice, derive the
-	// decisive tail from the last compaction anchor (retainedFrom already
+	// decisive tail from the last compaction anchor (conversation.RetainedFrom already
 	// identifies it) instead of the full file.
-	var restoredHistory []schema.Turn
-	var restoredRepairInsertions []int
+	var recovered conversation.Recovery
 	var restoredEntries *transcript.Entries
-	// The superseded attention identities the history build and the
-	// coordinate mappers below share: the transcript folds for them once,
-	// not once per reopen marker and boundary they map.
-	var restoredSuperseded map[string]bool
 	path := s.TranscriptPath()
 	s.attentionMu.Lock()
 	if path != "" {
 		// The interrupt that sends us here already cancelled ctx; the durable
 		// transcript must still be read to reconcile the boundary.
-		_, entries, _, err := readTranscript(context.Background(), path, s.stateDir)
+		_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, s.stateDir)
 		if err == nil {
 			restoredEntries = transcript.EntriesOf(entries)
-			restoredSuperseded = supersededDelegateAttentionIDs(restoredEntries)
-			restoredHistory, restoredRepairInsertions = resumeHistoryIndexedWithSuperseded(restoredEntries, restoredSuperseded)
+			recovered = conversation.Resume(restoredEntries, verifiedAttention(restoredEntries))
 		}
 	}
 	release := func(transitioned bool, turnMS int64) {
@@ -682,26 +711,26 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 
 	s.mu.Lock()
 	divergence := s.fork.divergence
-	if restoredHistory != nil {
+	if recovered.Turns != nil {
 		// Map the immutable full-transcript divergence into the resumed
 		// history's coordinates (retained window, skipped transcript-only
 		// entries and repair insertions) before consulting journal provenance.
-		divergence = resumedDivergence(restoredEntries, divergence, restoredRepairInsertions, restoredSuperseded)
+		divergence = recovered.Divergence(divergence)
 	}
-	origins := s.clientMutations.steeringOrigins()
-	if restoredHistory == nil {
+	origins := clientMutationSteeringOrigins(s.clientMutations)
+	if recovered.Turns == nil {
 		// Without a readable transcript there is no confirmed replacement for
 		// the live history. Preserve the existing pending-aware failure rule.
 		state := SessionIdle
-		if len(s.askPending) > 0 || s.awaitingAnswer {
+		if s.questions.HasPendingAskOrAnswer() {
 			state = SessionAwaiting
 		}
 		transitioned, turnMS := s.transitionProcessingAtBoundaryLocked(state)
 		release(transitioned, turnMS)
 		return
 	}
-	state, pending, isAskRound := deriveRestoredState(restoredHistory, divergence, origins)
-	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(restoredEntries, s.resultToolName(), s.fork.divergence, origins)
+	state, pending, isAskRound := admission.DeriveRestoredState(recovered.Turns, divergence, origins)
+	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(restoredEntries, communicateToolMatcher(s.resultToolName()), s.fork.divergence, origins)
 	if awaitingAnswer {
 		state = SessionAwaiting
 	}
@@ -710,11 +739,12 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// The settlement is atomic with the state publication: a no-op
 		// transition (already settled, or closing) leaves the live pending
 		// set untouched rather than half-settling it against an unchanged
-		// state. setAskPendingLocked also clears askPendingCallArgs: pending
+		// state. replace also clears the live call arguments: pending
 		// is a re-derivation from the transcript, carrying no raw call
 		// arguments of its own to keep in step with it.
-		s.setAskPendingLocked(pending)
-		s.applyAwaitingAnswerLocked(awaitingAnswer, awaitingAnswerTurnID)
+		s.questions.Replace(pending)
+		s.questions.SetAwaitingAnswer(awaitingAnswer, awaitingAnswerTurnID)
+		s.syncIdleBlockedLocked()
 	}
 	release(transitioned, turnMS)
 	if transitioned && isAskRound && len(pending) == 0 {
@@ -724,7 +754,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// inert. On a no-op transition the live pending set was left
 		// untouched, so the holds still apply and the warning would be
 		// false. An operator hitting that on the interrupt-rejection path
-		// gets the same diagnostic a restart emits (session_init.go), and
+		// gets the same diagnostic a restart emits (session_restore.go), and
 		// neither may ever fail the boundary.
 		s.emit(events.WarningData{Message: "interrupt boundary: found a pending ask_user round but could not parse any of its questions; the pending-ask holds will not apply this session"})
 	}
@@ -813,7 +843,7 @@ func (s *Session) isClosingOrClosed() bool {
 func (s *Session) armAwaitingAtSettle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if (len(s.askPending) > 0 || s.awaitingAnswer) && s.state == SessionIdle && !s.closingOrClosedLocked() {
+	if s.questions.HasPendingAskOrAnswer() && s.state == SessionIdle && !s.closingOrClosedLocked() {
 		s.state = SessionAwaiting
 	}
 }

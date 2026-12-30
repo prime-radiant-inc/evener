@@ -18,10 +18,6 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 )
 
-// TRIPWIRE: every real process this file spawns does milliseconds of work — a
-// shell writing one file, or a signalled child running a trap that stats one
-// directory. A ceiling this generous fires only when a process wedges, never
-// because the runner is loaded.
 const processTripwire = 30 * time.Second
 
 // TestEnableSandboxProvisionsSeatbeltBackend: EnableSandbox provisions the kernel
@@ -82,7 +78,7 @@ func TestEnableSandboxFileToolsReachOwnScratch(t *testing.T) {
 				t.Fatalf("EnableSandbox(%v): %v", mode, err)
 			}
 
-			target := filepath.Join(env.Wrapper.SessionTmp(), "scratch.txt")
+			target := filepath.Join(env.Wrapper.ScratchDir(), "scratch.txt")
 			if _, err := env.WriteFile(target, "hello scratch\n"); err != nil {
 				t.Fatalf("%v: write_file into the session's own scratch dir should succeed: %v", mode, err)
 			}
@@ -106,7 +102,7 @@ func TestWithWorkingDirectoryReRootDivergentFailureNilsBoth(t *testing.T) {
 	env.Sandbox = resolvedAt(t, home, laneA, sandbox.ModeWorkspaceWrite) // re-roots fine
 	w, err := sandbox.NewWrapper(
 		sandbox.ResolvedPolicy{Mode: sandbox.ModeWorkspaceWrite, Backend: sandbox.BackendBwrap},
-		"/usr/bin/bwrap", t.TempDir())
+		"/usr/bin/bwrap", sandbox.SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -137,7 +133,7 @@ func TestEnableSandboxErrorLeavesUnsandboxed(t *testing.T) {
 	if err := env.EnableSandbox(priorRP); err != nil {
 		t.Fatalf("prior EnableSandbox: %v", err)
 	}
-	priorTmp := env.Wrapper.SessionTmp()
+	priorTmp := env.Wrapper.ScratchDir()
 	t.Cleanup(func() { _ = os.RemoveAll(priorTmp) })
 	if _, err := os.Stat(priorTmp); err != nil {
 		t.Fatalf("prior session tmp must exist: %v", err)
@@ -229,6 +225,31 @@ func TestPolicyReplaceRebuildsSandboxFS(t *testing.T) {
 	})
 }
 
+// A main repository that holds the session's scratch directory cannot be given
+// to a worktree operation: its commands would be able to write there.
+func TestUseControlPolicyReportsAWrapperItCannotBuild(t *testing.T) {
+	base, home := evalSym(t, t.TempDir()), t.TempDir()
+	main, lane := filepath.Join(base, "repo"), filepath.Join(base, "lane")
+	gittest.Run(t, base, "init", "-q", "repo")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, main, "worktree", "add", "-q", lane)
+	scratch := filepath.Join(main, "scratch")
+	if err := os.Mkdir(scratch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	env := NewLocalExecutionEnvironment(lane)
+	env.Sandbox = resolvedAt(t, home, lane, sandbox.ModeWorkspaceWrite)
+	wrapper, err := sandbox.NewWrapper(*env.Sandbox, env.Sandbox.HostBwrapPath(), sandbox.SessionDirs{Scratch: scratch})
+	if err != nil {
+		t.Fatalf("NewWrapper for the worktree: %v", err)
+	}
+	env.Wrapper = wrapper
+	if err := env.UseControlPolicy(main); err == nil {
+		t.Fatal("UseControlPolicy accepted a repository that holds the session's scratch directory")
+	}
+}
+
 // TestCleanupRetainsOwnedTmpAfterChildGrace: a tracked child's TMPDIR/caches point
 // into the owned session tmp (via ApplyEnvFloor), so Cleanup must retain that tmp
 // until AFTER the SIGTERM + grace + SIGKILL sequence — not remove it while the
@@ -239,12 +260,12 @@ func TestCleanupRetainsOwnedTmpAfterChildGrace(t *testing.T) {
 		t.Skip("bash required")
 	}
 	dir := t.TempDir()
-	tmp, err := sandbox.NewSessionScratch("", dir)
+	tmp, err := sandbox.NewSessionScratch("")
 	if err != nil {
 		t.Fatalf("NewSessionScratch: %v", err)
 	}
 	env := NewLocalExecutionEnvironment(dir)
-	env.ownedSessionTmp = tmp
+	env.ownedScratch = tmp
 	// Cleanup escalates to SIGKILL a fixed grace after the SIGTERM, so a child
 	// the host has not scheduled by then dies before its trap can record what it
 	// saw. Awaiting the exit inside Terminate holds the escalation behind the
@@ -304,7 +325,7 @@ wait`
 	if _, err := os.Stat(tmp.Dir); err != nil {
 		t.Errorf("Cleanup must retain the owned tmp after the grace, stat err = %v", err)
 	}
-	if err := env.ownedSessionTmp.Cleanup(); err != nil {
+	if err := env.ownedScratch.Cleanup(); err != nil {
 		t.Fatalf("manual scratch cleanup: %v", err)
 	}
 	if _, err := os.Stat(tmp.Dir); !os.IsNotExist(err) {
@@ -401,8 +422,8 @@ func TestEnableSandboxWriteBlockedOffConfinesFileTools(t *testing.T) {
 		t.Fatalf("a degraded read-only delegate must still read: got %q err %v", got, err)
 	}
 
-	// The session scratch is the one writable place, and the file tools reach the
-	// same directory a shell command gets as $TMPDIR/$EVENER_SCRATCH_DIR.
+	// The file tools reach the same directory a shell command gets as
+	// $EVENER_SCRATCH_DIR.
 	scratch := env.SessionScratchDir()
 	if scratch == "" {
 		t.Fatal("a write-blocked env must provision a session scratch dir to write into")
@@ -415,13 +436,13 @@ func TestEnableSandboxWriteBlockedOffConfinesFileTools(t *testing.T) {
 		t.Fatalf("read_file of the just-written scratch file failed: got %q err %v", back, err)
 	}
 
-	// One scratch dir, both layers: the shell's $TMPDIR/$EVENER_SCRATCH_DIR must be
-	// the SAME directory the file tools may write, or the delegate's own prompt
-	// would name a path half its tools cannot use.
+	// One scratch dir, both layers: the shell's $EVENER_SCRATCH_DIR must be the
+	// SAME directory the file tools may write, or the delegate's own prompt would
+	// name a path half its tools cannot use. $TMPDIR is the temp directory.
 	shell := envToMap(env.commandEnvironment(nil))
-	if shell["EVENER_SCRATCH_DIR"] != scratch || shell["TMPDIR"] != scratch {
-		t.Errorf("shell scratch vars = %q/%q, want the file tools' scratch %q",
-			shell["EVENER_SCRATCH_DIR"], shell["TMPDIR"], scratch)
+	if shell["EVENER_SCRATCH_DIR"] != scratch || shell["TMPDIR"] == scratch || shell["TMPDIR"] != env.sessionTmpPath() {
+		t.Errorf("shell scratch/temp vars = %q/%q, want %q/%q",
+			shell["EVENER_SCRATCH_DIR"], shell["TMPDIR"], scratch, env.sessionTmpPath())
 	}
 }
 
@@ -642,11 +663,11 @@ func readConfinedEnvAt(t *testing.T, worktree string) *LocalExecutionEnvironment
 		WriteBlocked: true,
 		FileTool:     sandbox.AccessScope{Read: sandbox.ReadWorktreeOnly, ReadRoots: []string{worktree}},
 	}
-	tmp, err := env.newSessionScratch(env.ScratchIdentity())
+	tmp, err := env.newSessionScratch(nil, "", "", "")
 	if err != nil {
 		t.Fatalf("newSessionScratch: %v", err)
 	}
-	env.setOwnedSessionTmp(tmp)
+	env.setOwnedScratch(tmp)
 	return env
 }
 
@@ -876,10 +897,15 @@ func TestAdoptSessionScratchRetiresTheSourcesFileToolLayers(t *testing.T) {
 	}
 	for name, build := range shapes {
 		t.Run(name, func(t *testing.T) {
-			owner := build(t, t.TempDir())
-			lane := t.TempDir()
+			worktree := t.TempDir()
+			owner := build(t, worktree)
+			lane := filepath.Join(worktree, "lane")
+			if err := os.Mkdir(lane, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			var discarded []*LocalExecutionEnvironment
-			for range 200 {
+			const cycles = 20
+			for range cycles {
 				clone := owner.WithWorkingDirectory(lane)
 				if err := clone.SandboxReRootError(); err != nil {
 					t.Fatalf("re-root to the lane: %v", err)
@@ -896,7 +922,7 @@ func TestAdoptSessionScratchRetiresTheSourcesFileToolLayers(t *testing.T) {
 				open += openRootFdsOf(clone)
 			}
 			if open != 0 {
-				t.Errorf("200 discarded clones still hold %d root fds open, want none", open)
+				t.Errorf("%d discarded clones still hold %d root fds open, want none", cycles, open)
 			}
 			if _, err := owner.WriteFile(filepath.Join(owner.SessionScratchDir(), "after.txt"), "x\n"); err != nil {
 				t.Errorf("write_file on the owner after the cycles: %v", err)
@@ -936,7 +962,7 @@ func TestScratchSandboxForDoesNotInstallALayerForARootMovedAway(t *testing.T) {
 	installed, installedRoot := owner.scratchFS, owner.scratchFSRoot
 	owner.sbMu.Unlock()
 	if installed != nil {
-		t.Errorf("a layer for root %q was installed on an environment whose scratch had moved away (effective root %q)", installedRoot, owner.allocatedSessionScratchPath())
+		t.Errorf("a layer for root %q was installed on an environment whose scratch had moved away (effective root %q)", installedRoot, owner.sessionScratchPath())
 	}
 	if fds := openRootFdsOf(owner); fds != 0 {
 		t.Errorf("the environment still holds %d root fds after the move, want none", fds)

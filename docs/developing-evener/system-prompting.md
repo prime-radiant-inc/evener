@@ -17,7 +17,7 @@ flowchart LR
   Replay[Full assistant reasoning replay] --> Tail
 ```
 
-At session startup, [`agent/session_prompts.go`](../../agent/session_prompts.go) renders [`agent/prompts/system.md.tmpl`](../../agent/prompts/system.md.tmpl) once from live capabilities and freezes it (`systemPromptFrozen`). `rebuildToolDefsCache` in [`agent/session_tool_definitions.go`](../../agent/session_tool_definitions.go) builds one cached wire `req.Tools` list (`cachedToolDefs`) carrying full schemas for preloaded tools and bare open-object stubs for deferred tools, preserving provider-specific tool selection (such as advertising only the active profile's `apply_patch` or `edit_file` while keeping both registered for model switching) so `req.Tools` stays unchanged across schema discovery and disclosure rounds. Runtime changes, concise lifecycle and paging instructions (such as `formatShellResult` in [`agent/session_tools_shell.go`](../../agent/session_tools_shell.go)), job completions, and loaded skills append to the conversation tail, preserving the prefix cache.
+At session startup, [`agent/session_prompts.go`](../../agent/session_prompts.go) renders [`agent/prompts/system.md.tmpl`](../../agent/prompts/system.md.tmpl) once from live capabilities and freezes it (`systemPromptFrozen`). `rebuildToolDefsCache` in [`agent/session_tool_definitions.go`](../../agent/session_tool_definitions.go) publishes one [tool advertisement](../../agent/internal/toolcatalog/advertisement.go): the wire `req.Tools` list, its JSON byte count, a generation and the full schemas behind deferred tools. The list carries full schemas for preloaded tools and bare open-object stubs for deferred tools. It reflects the active profile: for example, a session can advertise just one of `apply_patch` and `edit_file` while keeping both registered for model switching. Runtime changes, concise lifecycle and paging instructions (such as `formatShellResult` in [`agent/session_tools_shell.go`](../../agent/session_tools_shell.go)), job completions, and loaded skills append to the conversation tail, preserving the prefix cache.
 
 ## Identity and original prose
 
@@ -105,7 +105,7 @@ Every prompt line, section, and environment block must reflect the session's act
 Provider prompt prefix KV-caches across Anthropic, OpenAI Responses, Chat Completions, and Gemini require byte-identical prefixes: the system prompt, the `req.Tools` array (order, names, and schemas), and all prior messages.
 
 - **Order launch inputs by expected reuse:** Start with rules shared across roles. Then render host facts, applicable instruction files (personal first, then repository root to subdirectory), build information, and the available skill catalog. Put tool and model guidance, the role, and its activated skills next. The date, checkout snapshot, worktree path, sandbox, delegation allowance, and commit trailer follow. The explicit user override and root-only CLI appends stay last. A different role or a new day can then reuse the earlier matching text. Provider routing and tool schemas still determine whether a real request hits the cache; Evener sends no warm-up request.
-- **Freeze the launch prefix and cache `req.Tools`:** Evener freezes the rendered system prompt at launch (`systemPromptFrozen` in [`agent/session_prompts.go`](../../agent/session_prompts.go)) and serves one cached wire tool list (`cachedToolDefs` built by `rebuildToolDefsCache` in [`agent/session_tool_definitions.go`](../../agent/session_tool_definitions.go)) containing full schemas for preloaded tools and bare open-object stubs for deferred tools. Schema discovery and disclosure leave that list byte-identical across rounds; only genuine session-capability changes rebuild it. Avoid mutating `req.Tools` mid-session to swap deferred schemas in or out, because mid-session tool-array mutations bust the prompt prefix cache and convert cheap cached reads into expensive uncached prefills.
+- **Freeze the launch prefix and cache `req.Tools`:** Evener freezes the rendered system prompt at launch (`systemPromptFrozen` in [`agent/session_prompts.go`](../../agent/session_prompts.go)). Schema discovery and disclosure use the [advertisement's deferred schemas](../../agent/internal/toolcatalog/advertisement.go) and leave the wire list byte-identical across rounds. Rebuild it only when session capabilities change. Swapping schemas into `req.Tools` mid-session invalidates the prompt prefix cache and forces an uncached prefill.
 - **Never elide or prune earlier reasoning replay:** Preserve full assistant reasoning history across all wire adapters (`llm/providers/anthropic/`, `llm/providers/responses/`, `llm/providers/chatcompletions/`, and `llm/providers/google/`). Dropping or window-pruning earlier reasoning blocks invalidates the prompt prefix KV-cache and breaks continuity on reasoning models. Achieve input-token reductions by cutting static Turn-1 prompt weight, schema size, tool-result boilerplate, and unnecessary rounds while leaving history intact.
 
 The offline prompt evaluator captures only built-in guidance before `<environment>`. It skips the whole `<launch-context>` block, including instruction files, even when a file quotes an environment marker.
@@ -125,7 +125,7 @@ Five design invariants govern the deferred tool surface:
 2. **Additive preloading respects policy ceilings:** Configurable `PreloadTools` (`--preload-tool` / `preload_tools` in [`agent/session_config.go`](../../agent/session_config.go)) promotes permitted deferred tools to preloaded for workflows that invoke them heavily. Preloading stays strictly inside the session's policy and denied tool ceilings; it never makes a denied or excluded tool callable.
 3. **Direct open-object stubs beat wrapper indirection:** Keeping every deferred tool in `req.Tools` under its own name lets the model call the tool directly without `call_tool` wrapper keys. Direct calls avoid double-encoded JSON errors, keep transcripts and UI rows legible, and keep `req.Tools` byte-identical across schema discovery and disclosure rounds (rebuilding only on genuine capability changes).
 4. **Empty stub descriptions prevent blind bypass calls:** Deferred stubs carry empty descriptions on purpose. Putting a short summary on a deferred stub tempts models to guess parameters and skip `tool_search`. Leaving the stub bare guides the model to inspect the full schema with `tool_search` first, while one-time live-schema self-disclosure on invalid arguments recovers cleanly if the model calls a deferred tool with bad parameters.
-5. **Disclose deferred schemas when needed:** A matching skill, background job, delegate launch, or output artifact can deliver a deferred tool's full schema in a tail notification without changing `req.Tools`. [Disclosure](../../agent/session_tools_deferred.go) compares the exact wired definition with its latest retained delivery or pending notice. A fold that keeps the carrier keeps its delivery evidence; a fold or output cut that loses it lets the next matching trigger retry. A clipped terminal inbox counts an item only if the complete item survives at its original location in a genuine notice. A quotation elsewhere in the inbox cannot count. Explicit `tool_search` still returns the requested definitions, and a complete lookup satisfies argument recovery in the same tool batch.
+5. **Disclose deferred schemas when needed:** A matching skill, background job, delegate launch, or output artifact can deliver a deferred tool's full schema in a tail notification without changing `req.Tools`. The [catalog](../../agent/internal/toolcatalog/disclosure.go) compares the exact wired definition with its latest retained delivery or pending notice. The [session](../../agent/session_tools_deferred.go) queues missing definitions. A fold that keeps the carrier keeps its delivery evidence; a fold or output cut that loses it lets the next matching trigger retry. A clipped terminal inbox counts an item only if the complete item survives at its original location in a genuine notice. A quotation elsewhere in the inbox cannot count. Explicit `tool_search` still returns the requested definitions, and a complete lookup satisfies argument recovery in the same tool batch.
 
 ### Preserve delegation discoverability
 
@@ -165,13 +165,28 @@ Runtime tool results teach the model how Evener's machinery works at the exact m
 
 Auto-backgrounding a long foreground shell command is the canonical example. Running builds and tests in the foreground by default avoids spurious background jobs, while Evener's 120-second foreground wait (`DefaultCommandTimeoutMS` in [`agent/session_config.go`](../../agent/session_config.go)) promotes genuinely long commands automatically. Raising foreground timeouts blindly traps wedged or interactive commands for minutes without feedback, while unexplained promotions cause models to mistake a healthy build or computation for a hang.
 
-When a foreground shell command promotes to a background job, the tool result rendered by `formatShellResult` in [`agent/session_tools_shell.go`](../../agent/session_tools_shell.go) must make three facts unmistakable:
+[Shell result text](../../agent/session_tools_shell.go) explains
+why a promoted command can still be healthy. Keep its job ID and
+measured wait visible. Explain how to wait through the tools this
+session actually offers.
 
-1. **The command is still running:** State the `job_...` ID, explain that the foreground wait ended while the process continues, and note that empty or quiet output commonly reflects normal stdout or pipe buffering from an active process.
-2. **How completion surfaces:** Explain that completion wakes the session automatically through `<job-notification>` ([`agent/job_notify.go`](../../agent/job_notify.go)), carrying exit status, a bounded head+tail or retained output excerpt, and the `job:<job_id>` `transcript_ref` for paging full output via `read_transcript`.
-3. **The exact wait sequence:** Spell out how to wait cleanly once no independent work remains:
-   - In **persistent sessions**, yield quietly with `communicate` (`next="log_quietly_and_end_turn"`, brief wait note).
-   - In **one-shot (`TurnEndsProcess`) runs**, attach `job_watch` first (for example `progress_interval_ms` of a few minutes or `output_match`) so the background job survives turn end, then yield quietly with `communicate` (`next="log_quietly_and_end_turn"`). Avoid calling `sleep`, polling `job_status`, or stopping a healthy buffered job.
+- A persistent native session normally gets a completion notice.
+  Use the configured result tool to yield quietly once independent
+  work runs out.
+- In [one-shot runs](../internals/job-control.md#one-shot-runs),
+  watch each needed job through completion. A progress watch
+  survives its own ticks. Use an output match for readiness.
+- An ACP tool host has no Evener result tool. A delegated ACP
+  child also has no automatic wake or `job_watch`. Keep its
+  foreground checks within the [prompt deadline](../internals/acp-children.md).
+  Give this instruction in the `ToolsOnlyChild` branch of the launch
+  template. The skill can arrive too late. The parent should own
+  longer checks. The child's two-minute
+  budget can expire before the foreground wait yields a job ID.
+
+Use the environment's [detach capability](../internals/job-control.md#detached-launch)
+when describing services. The template omits the detached instruction
+when the capability is absent.
 
 ## Testing and evaluating prompt changes
 

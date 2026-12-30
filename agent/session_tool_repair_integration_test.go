@@ -65,7 +65,7 @@ func drainToolCallStartEvents(sess *Session) <-chan []events.ToolCallStartData {
 }
 
 // TestExecTool_RepairableMalformedArgsPreserveOriginalInEvents proves that when
-// prepareToolCall repairs malformed (but repairable) tool arguments, the live
+// toolexec.PrepareToolCall repairs malformed (but repairable) tool arguments, the live
 // tool-call events carry the model's ORIGINAL argument bytes, not the repaired
 // form -- so live display matches reload (SentArguments). The Description (intent)
 // must also be empty for invalid-JSON originals, matching reload which skips
@@ -112,14 +112,14 @@ func TestExecTool_RepairableMalformedArgsPreserveOriginalInEvents(t *testing.T) 
 	}
 }
 
-// TestExecTool_InvalidJSONWithValidLeadingMemberDivergesIntent is a regression
+// TestExecTool_InvalidJSONWithValidLeadingMemberHidesIntent is a regression
 // guard for finding A direction 1: invalid JSON with a valid leading member (a
 // missing comma after "intent"). Go's json.Unmarshal discards the map on any
 // syntax error (no partial population), so live does NOT show intent today --
 // which already agrees with reload (RawArguments is set, intent skipped). The
 // json.Valid gate the fix adds preserves this: it skips the unmarshal of
 // known-invalid bytes entirely, keeping the two paths semantically identical.
-func TestExecTool_InvalidJSONWithValidLeadingMemberDivergesIntent(t *testing.T) {
+func TestExecTool_InvalidJSONWithValidLeadingMemberHidesIntent(t *testing.T) {
 	// Missing comma between members: {"intent":"foo" "bar":"baz"}.
 	// json.Unmarshal stores "intent" then errors at the missing separator.
 	const originalArgs = `{"intent":"foo" "bar":"baz"}`
@@ -147,7 +147,6 @@ func TestExecTool_InvalidJSONWithValidLeadingMemberDivergesIntent(t *testing.T) 
 	}, "")
 	// The call is correctly rejected (invalid JSON is not repairable), but
 	// execTool still emits a ToolCallStart event before the PrevalErr dispatch.
-	// The divergence is in that start event's Description (intent).
 	_ = res
 	s.Close()
 
@@ -293,7 +292,7 @@ func TestSession_RepairsAliasedArgAndEmitsEvent(t *testing.T) {
 
 	repairedCh := drainRepairedEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "call widget", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -346,7 +345,7 @@ func TestSession_RepairedThenDeniedCallStillEmitsRepairedEvent(t *testing.T) {
 
 	repairedCh := drainRepairedEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "call widget", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -385,7 +384,7 @@ func TestSession_RepairedThenDeniedCallStillEmitsRepairedEvent(t *testing.T) {
 func TestExecTool_RejectedCommunicateLiveVsReload(t *testing.T) {
 	t.Parallel()
 	// Trailing comma is unrepairable by RepairJSON (it deliberately does not fix
-	// trailing commas), so prepareToolCall sets PrevalErr → execTool returns a
+	// trailing commas), so toolexec.PrepareToolCall sets PrevalErr → execTool returns a
 	// PrevalOnly error result without calling the communicate Exec function.
 	const malformedArgs = `{"content":"hi","next":"send_and_end_turn",}`
 	rejectedCall := llm.ToolCallData{
@@ -427,7 +426,7 @@ func TestExecTool_RejectedCommunicateLiveVsReload(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "call communicate", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

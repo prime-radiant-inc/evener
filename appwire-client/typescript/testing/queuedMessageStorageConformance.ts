@@ -343,7 +343,7 @@ export function describeWebQueuedMessageStorage(name: string, create: () => WebQ
     // a parked row: an innocent blocked row settles terminal "superseded"
     // (its id and attempt evidence kept for the receipt its real in-flight
     // attempt can still bring) and a FRESH row carries the work, inheriting
-    // the predecessor's wire id, queued at the ref's tail, fenced at birth by
+    // the predecessor's wire id, in the predecessor's place, fenced at birth by
     // construction - barrier-free like §4's recovery resends. The returned id
     // is the fresh row's: the row that dispatches.
     test("aProvenAbsentRequeueMintsAFreshRowAndSettlesThePredecessor", async () => {
@@ -417,9 +417,8 @@ export function describeWebQueuedMessageStorage(name: string, create: () => WebQ
     });
 
     // RoboRev round-2 H1: a note save is per-session state, not FIFO work,
-    // and a reconcile mint queues at the ref's TAIL - minting an OLDER
-    // blocked note save behind a newer queued save would dispatch the stale
-    // text AFTER the newer note and overwrite it. The older row settles
+    // so a newer queued save for the same note already carries the truth and an
+    // OLDER blocked save has nothing left to deliver. The older row settles
     // superseded WITHOUT minting when a newer save for the same note is
     // already queued or waiting.
     test("a reconcile of an older blocked note save never re-queues it behind a newer save", async () => {

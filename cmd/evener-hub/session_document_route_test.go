@@ -110,9 +110,7 @@ func TestDocFileRouteReadsARemoteSessionThroughItsHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := sessionDocumentServer(t, cwd)
-	client := dialHubRPC(t, host)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, host)
 	controller := controllerOverHost(t, hubcore.WebConfig{}, client)
 
 	resp, body := getRemoteDoc(t, controller, "plans%2Fplan.md", nil)
@@ -289,9 +287,7 @@ func TestDocDownloadRouteReadsAWholeRemoteFile(t *testing.T) {
 	modified := time.UnixMilli(1_790_000_000_123)
 	writeDocAt(t, filepath.Join(cwd, "onboarding.mp4"), content, modified)
 	host := sessionDocumentServer(t, cwd)
-	client := dialHubRPC(t, host)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, host)
 	controller := controllerOverHost(t, hubcore.WebConfig{}, client)
 
 	preview, head := getRemoteDoc(t, controller, "onboarding.mp4", nil)
@@ -329,9 +325,7 @@ func TestDocDownloadRouteSuggestsTheDisplayName(t *testing.T) {
 	content := []byte("gamma,3\n")
 	writeDocAt(t, filepath.Join(cwd, "report-cfb8a6b9.csv"), content, time.UnixMilli(1_790_000_000_123))
 	host := sessionDocumentServer(t, cwd)
-	client := dialHubRPC(t, host)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, host)
 	controller := controllerOverHost(t, hubcore.WebConfig{}, client)
 
 	u := controller.URL + "/doc/file?format=download&session=h1%3A" + sessionImageTestSession +
@@ -362,9 +356,7 @@ func TestDocDownloadRouteRemoteHeadAndEmptyFile(t *testing.T) {
 	writeDocAt(t, filepath.Join(cwd, "clip.mp4"), content, time.UnixMilli(1_790_000_000_123))
 	writeDocAt(t, filepath.Join(cwd, "empty.mp4"), nil, time.UnixMilli(1_790_000_000_123))
 	host := sessionDocumentServer(t, cwd)
-	client := dialHubRPC(t, host)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, host)
 	controller := controllerOverHost(t, hubcore.WebConfig{}, client)
 
 	headResp, headBody, err := getRemoteFile(t, controller, http.MethodHead, "download", "clip.mp4", nil)

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -50,8 +52,9 @@ func TestReleasedEntriesAnswerRestoreLikeFullOnes(t *testing.T) {
 		releaseSupersededEntry("finish", failures)(&released[i])
 	}
 
-	awaiting, turnID := deriveRestoredAwaitingAnswer(transcript.EntriesOf(released), "finish", 0, nil)
-	if wantAwaiting, wantTurnID := deriveRestoredAwaitingAnswer(transcript.EntriesOf(full), "finish", 0, nil); !wantAwaiting || awaiting != wantAwaiting || turnID != wantTurnID {
+	isCommunicate := communicateToolMatcher("finish")
+	awaiting, turnID := admission.DeriveRestoredAwaitingAnswer(transcript.EntriesOf(released), isCommunicate, 0, nil)
+	if wantAwaiting, wantTurnID := admission.DeriveRestoredAwaitingAnswer(transcript.EntriesOf(full), isCommunicate, 0, nil); !wantAwaiting || awaiting != wantAwaiting || turnID != wantTurnID {
 		t.Errorf("awaiting answer = %v %q, want %v %q", awaiting, turnID, wantAwaiting, wantTurnID)
 	}
 	wantFailures := transcript.NewFailureCounter(0)
@@ -61,15 +64,15 @@ func TestReleasedEntriesAnswerRestoreLikeFullOnes(t *testing.T) {
 	if got, want := failures.Count(), wantFailures.Count(); want == 0 || got != want {
 		t.Errorf("failed tool calls = %d, want %d", got, want)
 	}
-	gotFold, err := foldDelegateAttention(released)
+	gotFold, err := attentionfold.FromEntries(released)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantFold, err := foldDelegateAttention(full)
+	wantFold, err := attentionfold.FromEntries(full)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(wantFold.pendingIDs()) != 1 || len(wantFold.deliveryCommits) != 1 || !reflect.DeepEqual(gotFold, wantFold) {
+	if len(wantFold.PendingIDs()) != 1 || len(wantFold.DeliveryCommits) != 1 || !reflect.DeepEqual(gotFold, wantFold) {
 		t.Errorf("attention fold = %+v, want %+v", gotFold, wantFold)
 	}
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -410,7 +411,7 @@ func TestStubSweep_RestubsAHydratedFullTurn(t *testing.T) {
 	if stub.BodyStub == nil {
 		t.Fatal("the fixture turn was not stubbed")
 	}
-	hydrated, err := s.hydrateTurn(context.Background(), stub)
+	hydrated, err := s.hydration.HydrateTurn(context.Background(), s.TranscriptPath(), s.stateDir, stub, true)
 	if err != nil {
 		t.Fatalf("hydrateTurn: %v", err)
 	}
@@ -439,7 +440,7 @@ func TestEstimate_StubbedEqualsHydrated(t *testing.T) {
 	sweepResidentHistory(t, s)
 
 	stubbed := residentHistoryCopy(s)
-	hydrated, err := s.hydrateCapturedTurns(context.Background(), stubbed)
+	hydrated, err := s.hydration.HydrateTurns(context.Background(), s.TranscriptPath(), s.stateDir, stubbed, true)
 	if err != nil {
 		t.Fatalf("hydrateCapturedTurns: %v", err)
 	}
@@ -467,7 +468,7 @@ func TestEstimate_StubbedEqualsHydratedAcrossTargets(t *testing.T) {
 	recordResidentTurns(t, s, plainTurns(9)...)
 	sweepResidentHistory(t, s)
 	stubbed := residentHistoryCopy(s)
-	hydrated, err := s.hydrateCapturedTurns(context.Background(), stubbed)
+	hydrated, err := s.hydration.HydrateTurns(context.Background(), s.TranscriptPath(), s.stateDir, stubbed, true)
 	if err != nil {
 		t.Fatalf("hydrateCapturedTurns: %v", err)
 	}
@@ -493,13 +494,13 @@ func TestContextStatus_StubbedHistoryOpensNoTranscript(t *testing.T) {
 	recordResidentTurns(t, s, plainTurns(9)...)
 	sweepResidentHistory(t, s)
 
-	originalOpen := openTranscriptFile
+	originalOpen := transcriptview.OpenTranscriptFile
 	opens := 0
-	openTranscriptFile = func(path, root string) (io.ReadCloser, error) {
+	transcriptview.OpenTranscriptFile = func(path, root string) (io.ReadCloser, error) {
 		opens++
 		return originalOpen(path, root)
 	}
-	t.Cleanup(func() { openTranscriptFile = originalOpen })
+	t.Cleanup(func() { transcriptview.OpenTranscriptFile = originalOpen })
 
 	metrics, _ := s.ContextStatus()
 	if opens != 0 {

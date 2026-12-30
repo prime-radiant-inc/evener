@@ -11,6 +11,7 @@ import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { setTranscriptCachePortForTests, settleOutlineWritesForTests } from "./outlineTranscriptSync";
+import { holdCachedOpenDeadline } from "./testing/cachedOpenDeadline";
 import {
   acquireBackgroundThread,
   backgroundTranscriptSnapshotForTests,
@@ -571,6 +572,7 @@ describe("background thread claims", () => {
   }
 
   test("an offline preview cannot release a queued send before history confirmation", async () => {
+    holdCachedOpenDeadline();
     const ref = "local:offline";
     const storage = new MutationOutboxIndexedDB({ databaseName: crypto.randomUUID() });
     setMutationStorageForTests(storage);

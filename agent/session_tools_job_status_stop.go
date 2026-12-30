@@ -11,14 +11,16 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 )
 
 func jobStatusTool(s *Session, args map[string]any, maxChars int) (any, error) {
 	if _, hub := args["hub"]; hub {
 		return nil, errors.New("hub status requires authenticated dispatch")
 	}
-	target := strings.TrimSpace(stringArg(args, "job_id"))
+	target := strings.TrimSpace(tool.StringArg(args, "job_id"))
 	if target == "" {
 		return "", errors.New("invalid_request: job_id is required")
 	}
@@ -119,14 +121,14 @@ func consumeTerminalJobNotification(s *Session, jm *jobManager, rec *jobstore.Jo
 }
 
 func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
-	target := strings.TrimSpace(stringArg(args, "job_id"))
+	target := strings.TrimSpace(tool.StringArg(args, "job_id"))
 	if target == "" {
 		return "", errors.New("invalid_request: job_id is required")
 	}
 	// max_wait_ms: 0/absent = request stop and return; positive = wait up to N;
 	// negative = invalid_request. Zero reads as unset (strict-provider safe).
 	maxWaitMS := 0
-	if n, ok := shellIntArg(args, "max_wait_ms"); ok && n != 0 {
+	if n, ok := tool.IntArg(args, "max_wait_ms"); ok && n != 0 {
 		if n < 0 {
 			return "", errors.New("invalid_request: max_wait_ms must be non-negative")
 		}
@@ -148,14 +150,14 @@ func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars 
 		targetJM = routed
 	}
 	var childStopErr error
-	if shellBoolArg(args, "include_children") {
+	if tool.BoolArg(args, "include_children") {
 		_, childStopErr = s.stopChildren(target)
 	}
 	var previousStatus jobstore.Status
 	if _, pre, lookupErr := s.nestedOrLocalJobManager(target); lookupErr == nil && pre != nil {
 		previousStatus = pre.Status
 	}
-	rec, err := stopNestedOrLocalForJobStop(s, target)
+	rec, err := s.stopNestedOrLocal(target)
 	if err != nil {
 		return "", errors.Join(childStopErr, err)
 	}
@@ -206,6 +208,7 @@ func stopDelegate(ctx context.Context, s *Session, delegateID string, maxWaitMS 
 	// descendant watches live too.
 	executeDelegateCancelPlan(cancelPlan)
 	s.stopSubtreeDrives(delegateID)
+	s.endSubtreeOwnTimers(delegateID)
 	if err := s.executeDelegateMutationPlans(plans); err != nil {
 		return "", err
 	}
@@ -242,7 +245,7 @@ func populateDelegateStopEvidence(stop *jobStopResult, s *Session, delegateID st
 				stop.ScratchPath = metadata.ScratchPath
 				if wt := metadata.Worktree; wt != nil {
 					stop.Worktree = &delegateWorktreeReport{
-						Path: wt.Path, Branch: wt.Branch, HeadSHA: wt.HeadSHA, Ahead: wt.Ahead, Dirty: wt.Dirty,
+						Path: wt.Path, Branch: wt.Branch, HeadSHA: wt.HeadSHA, Ahead: wt.Ahead, Dirty: wt.Dirty, Unchanged: wt.Unchanged,
 					}
 				}
 			}
@@ -288,10 +291,6 @@ func delegateStopJobResult(result delegateStopResult, completed bool, requestedB
 		Outcome:        outcome,
 		RequestedBy:    requestedBy,
 	}
-}
-
-var stopNestedOrLocalForJobStop = func(s *Session, jobID string) (*jobstore.JobRecord, error) {
-	return s.stopNestedOrLocal(jobID)
 }
 
 type jobStatusResult struct {
@@ -351,7 +350,7 @@ func projectDelegateStatus(now time.Time, snapshot delegateSnapshot, nameMap ...
 	descriptor := snapshot.descriptor
 	tools := append([]string(nil), descriptor.ToolNameCeiling...)
 	if len(nameMap) > 0 && nameMap[0] != nil {
-		tools = providerVisibleToolNames(tools, nameMap[0])
+		tools = toolcatalog.ProviderVisibleNames(tools, nameMap[0])
 	}
 	out := delegateStatusResult{
 		ID:                 snapshot.id,
@@ -479,8 +478,7 @@ func formatJobStop(out jobStopResult) string {
 		fmt.Fprintf(&b, "\nscratch: %s", out.ScratchPath)
 	}
 	if out.Worktree != nil {
-		fmt.Fprintf(&b, "\nworktree: path=%s, branch=%s, head=%s, %d commits ahead, dirty=%t",
-			out.Worktree.Path, out.Worktree.Branch, out.Worktree.HeadSHA, out.Worktree.Ahead, out.Worktree.Dirty)
+		b.WriteString("\n" + out.Worktree.line())
 	}
 	if n := len(out.LiveWatches); n > 0 {
 		fmt.Fprintf(&b, "\nlive watches: %d still armed and delivering to this delegate", n)
@@ -526,7 +524,7 @@ func findJobRecord(jm *jobManager, jobID string) (*jobstore.JobRecord, error) {
 		return live, nil
 	}
 	if rec == nil {
-		return nil, errJobNotFound(jobID)
+		return nil, jobview.NotFound(jobID)
 	}
 	return rec, nil
 }
@@ -564,10 +562,6 @@ func publicJobKind(t jobstore.JobType) string {
 	return jobKindShell
 }
 
-func shellTranscriptRef(jobID string) string {
-	return "job:" + jobID
-}
-
 func defaultJobPhase(rec *jobstore.JobRecord) string {
 	if rec == nil || rec.Status.IsTerminal() {
 		return ""
@@ -581,16 +575,6 @@ func defaultJobPhase(rec *jobstore.JobRecord) string {
 	default:
 		return ""
 	}
-}
-
-func jobTranscriptRef(rec *jobstore.JobRecord) string {
-	if rec == nil {
-		return ""
-	}
-	if rec.Type == jobstore.JobShell && rec.JobID != "" {
-		return shellTranscriptRef(rec.JobID)
-	}
-	return ""
 }
 
 func projectJobStatus(now time.Time, rec *jobstore.JobRecord) jobStatusResult {
@@ -615,7 +599,7 @@ func projectJobStatus(now time.Time, rec *jobstore.JobRecord) jobStatusResult {
 		StartedAt:        rec.StartedAt.Format(time.RFC3339Nano),
 		EndedAt:          timePtrOrNil(rec.EndedAt),
 		LastEventAt:      timePtrOrNil(&last),
-		TranscriptRef:    jobTranscriptRef(rec),
+		TranscriptRef:    jobstore.JobTranscriptRef(rec),
 		ExitCode:         rec.ExitCode,
 	}
 	if rec.Status.IsTerminal() {

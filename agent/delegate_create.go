@@ -8,10 +8,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
+	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
@@ -45,30 +51,8 @@ func (s *Session) createDelegate(ctx context.Context, args delegateArgs) delegat
 	return (delegateRuntime{owner: s}).create(ctx, args)
 }
 
-// requestedDelegateSandbox resolves the sandbox policy a delegate create asks
-// for: a read-only tool scope derives its own, an explicit request is
-// narrowed against the parent's, and no request leaves the policy to the
-// descriptor's defaults (nil).
 func (s *Session) requestedDelegateSandbox(args delegateArgs, toolNameCeiling []string) (*sandbox.SandboxPolicy, error) {
-	explicitSandbox := strings.TrimSpace(args.Sandbox) != "" || args.SandboxNet != nil
-	if explicitSandbox && args.SandboxNet != nil && strings.TrimSpace(args.Sandbox) == "" && !delegateSandboxBackendAvailable(s.sandboxHostFacts()) {
-		return nil, newDelegateSandboxRequestError(
-			errors.New("invalid_request: sandbox cannot be enforced on this host because no sandbox backend is available; omit the sandbox parameter"),
-			"sandbox",
-		)
-	}
-	if subagentToolScopeIsReadOnly(false, toolNameCeiling) {
-		return s.resolveReadOnlyDelegateSandboxRequest(args.Sandbox, args.SandboxNet)
-	}
-	if !explicitSandbox {
-		return nil, nil
-	}
-	parentMode, parentNetwork := s.parentSandboxModeNet()
-	requested, err := resolveDelegateSandboxRequest(args.Sandbox, args.SandboxNet, parentMode, parentNetwork)
-	if err != nil {
-		return nil, err
-	}
-	return s.applyParentWriteBlockedFloor(args.Sandbox, requested)
+	return delegatebox.Requested(args.Sandbox, args.SandboxNet, toolNameCeiling, s.currentEnv, s.delegateSandboxHost, s.delegateFileToolEnforceable)
 }
 
 func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) delegateResult {
@@ -211,7 +195,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 	}
 	isolation, err := runtime.prepareIsolation(ctx, reservation, worktreeProject, requestedSandbox)
 	if err != nil {
-		err = delegateSandboxFallbackHint(s, args, err)
+		err = delegatebox.FallbackHint(args.SandboxNet, err, s.delegateSandboxHost)
 		abortErr := s.delegateController.AbortStart(reservation)
 		isolation.cleanup(s, reservation.delegateID)
 		return delegateStartFailed(errors.Join(err, abortErr))
@@ -256,7 +240,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 		if artifactsCleanupWarning != "" {
 			result.Warnings = append(result.Warnings, artifactsCleanupWarning)
 		}
-		result.Worktree = s.descriptorWorktreeReport(started.descriptor)
+		result.Worktree = s.descriptorWorktreeReport(started.descriptor, true)
 		// Advertise the artifacts directory only when it still exists: a failure
 		// path that disposed the child removed it, and the result must not name a
 		// path that is gone. A retained candidate keeps its directory and so keeps
@@ -264,39 +248,47 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 		result.ArtifactsDir = advertiseArtifactsDir(artifactsDir)
 		return result
 	}
+	// A start that fails answers the inline caller from this result, so its
+	// waiter must not claim the report: nobody would commit it.
+	withdrawInline := func() {
+		s.delegateController.withdrawInlineWaiter(started.lease.delegateID, started.lease.generation, inlineWaiter)
+	}
 	// ReserveCreate always mints a child session id, so an empty one is a bug:
 	// fail closed rather than silently skip the per-delegation artifacts dir.
 	artifactsDir, err = ensureDelegateArtifactsDir(s.stateDir, started.descriptor.ChildSessionID)
 	if err != nil {
+		withdrawInline()
 		return createResult(runtime.failCommittedStart(started, isolation, nil, false, err, "artifacts_dir_failed"))
 	}
 	s.delegateController.emitDelegateUpdate(started.plan)
 	prepared, err := runtime.construct(ctx, args, selection, started, isolation)
 	if err != nil {
 		removeArtifacts()
+		withdrawInline()
 		return createResult(runtime.failCommittedStart(started, isolation, nil, false, err, "construction_failed"))
 	}
 	if err := s.delegateController.AttachRuntime(started.lease, prepared.sub.sess); err != nil {
+		withdrawInline()
 		return createResult(runtime.failCommittedStart(started, isolation, prepared, false, err, "construction_failed"))
 	}
 	if err := runtime.adopt(prepared); err != nil {
+		withdrawInline()
 		return createResult(runtime.failCommittedStart(started, isolation, prepared, true, err, "construction_failed"))
 	}
 	claim, err := s.delegateController.BeginStartInput(started.lease)
 	if err != nil {
+		withdrawInline()
 		return createResult(runtime.failAdoptedStart(started, isolation, prepared, err, "input_admission_failed"))
 	}
 	preseedErr := runtime.preseedInput(prepared.sub.sess, task, started.transcriptPath, s.transcriptAuthor())
 	if preseedErr != nil {
-		finish := delegatePermanentStartFailure(preseedErr, "input_persist_failed")
+		withdrawInline()
+		finish := delegatePermanentStartFailure(preseedErr, delegatestore.ReasonInputPersistFailed)
 		plans, completeErr := s.delegateController.CompleteStartInput(claim, false, finish)
-		s.delegateController.emitDelegateUpdates(plans)
-		if completeErr != nil {
-			runtime.retainAdoptedWithoutLaunch(prepared)
-			return createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(preseedErr, completeErr)))
-		}
+		s.announceSettledGeneration(plans)
 		runtime.retainAdoptedWithoutLaunch(prepared)
-		return createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, preseedErr))
+		s.scheduleFailedStartRetry(started.lease, backoff.InitialDelay)
+		return createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(preseedErr, completeErr)))
 	}
 	plans, err := s.delegateController.CompleteStartInput(claim, true, delegateFinish{})
 	s.delegateController.emitDelegateUpdates(plans)
@@ -362,6 +354,10 @@ func (s *Session) delegateActor(ctx context.Context) (delegateActor, error) {
 // resume tell a role denial (permanent) from a reachability denial, which is a
 // fact about the workspace the ceiling was computed in.
 //
+// The caller's requested tools narrow the durable grant before reachability is
+// applied, so the recorded reachability half stays inside that grant and a
+// workspace change can never re-admit a tool the caller withheld.
+//
 // The reachability half is decided HERE, from a bounded probe of this session's
 // current workspace, and the outcome is used locally: it reaches the descriptor
 // this spawn records and nothing else. A worktree lane skips the probe entirely,
@@ -372,11 +368,23 @@ func (s *Session) delegateActor(ctx context.Context) (delegateActor, error) {
 // wait past Stop cancelling the turn. An expired probe answers "unknown", which
 // keeps the names eligible and lets the spawn proceed.
 func (s *Session) delegateEffectiveToolNameCeiling(ctx context.Context, selection subagentModelSelection, args delegateArgs, isolationName string) (ceiling, reachabilityExcluded []string) {
-	ceiling, reachabilityExcluded = s.subagentToolNameCeilingAndExcluded(ctx, selection.agent, args.grantsDelegation(), isolationName)
-	if len(args.Tools) > 0 {
-		ceiling = s.narrowSubagentToolCeiling(ceiling, args.Tools)
+	excludeCLIMCP := s.probeExclusionForSpawn(ctx, isolationName)
+	var registered map[string]bool
+	if s.reg != nil {
+		registered = s.reg.RegisteredNames()
 	}
-	return ceiling, reachabilityExcluded
+	grant := newSubagentToolGrant(selection.agent, args.grantsDelegation(), isolationName,
+		s.registeredWithOneShotOmitted(registered), s.reg, s.resultToolName())
+	var nameMap map[string]string
+	if len(args.Tools) > 0 {
+		nameMap = s.currentToolNameMap()
+	}
+	durable := grant.ceiling(args.Tools, nameMap)
+	kept := s.removeChildUnreachableTools(durable, isolationName, excludeCLIMCP)
+	if s.cfg.TurnEndsProcess {
+		kept = removeStrings(kept, oneShotCeremonyToolNames)
+	}
+	return kept, diffToolNames(durable, kept)
 }
 
 func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, brief, isolationName string, requestedSandbox *sandbox.SandboxPolicy, selection subagentModelSelection, toolNameCeiling []string) (delegatestore.Descriptor, identifier.Project, error) {
@@ -411,7 +419,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 				// descriptor whose role preloads are silently missing.
 				return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("persisting the skill operation identity for role preload %q: %w", name, err)
 			}
-			batch, err := s.prepareSkillActivations(ctx, []skillInvocation{{
+			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{{
 				Name: name, Route: "role_preload",
 				InvocationID: invocationID, AtomicGroupID: invocationID,
 			}})
@@ -422,7 +430,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 			if strings.TrimSpace(item.Rendered.Content) != "" {
 				frozenSkillNames = append(frozenSkillNames, item.Loaded.Descriptor.CatalogName)
 				frozenSkillBodies = append(frozenSkillBodies, item.Rendered.Content)
-				frozenSkillMetadata = append(frozenSkillMetadata, frozenPreloadRecord(item))
+				frozenSkillMetadata = append(frozenSkillMetadata, skillstate.FrozenPreload(item))
 			}
 		}
 	}
@@ -443,19 +451,18 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("invalid result schema: %w", err)
 		}
 	}
-	sandboxSnapshot := delegateSandboxSnapshot(requestedSandbox)
+	sandboxSnapshot := delegatebox.Snapshot(requestedSandbox)
 	if requestedSandbox == nil {
-		if local, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment); ok && local.Sandbox != nil && local.Sandbox.Enforced() {
-			inherited := local.Sandbox.Inputs()
-			sandboxSnapshot = delegateSandboxSnapshot(&inherited)
-		}
+		sandboxSnapshot = delegatebox.SnapshotFromEnv(s.currentEnv())
 	}
 	childConfig.MaxTurns = 500
 	// Owned delegates are ordinary sessions, including when this descriptor resumes.
 	childConfig.Manager = false
+	childConfig.SessionSpawning = false
 	childConfig.AgentName = agentName
 	childConfig.ReasoningEffort = reasoningEffort
 	childConfig.MCPConfigFiles = nil
+	childConfig.ProjectMCPConfigFiles = nil
 	childConfig.MCPInline = nil
 	// Resolve inherited ToolMode/CodeMode after the child's final effective tool
 	// ceiling: when the ceiling or explicit role allowlist omits run_code, fall
@@ -534,18 +541,22 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 		if err := s.worktreeAnchorGone(); err != nil {
 			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("delegate isolation: %w", err)
 		}
-		resolvedProject, err := resolveWorktreeProject(local, local.WorkingDirectory())
+		resolvedProject, err := worktree.ResolveProject(local, local.WorkingDirectory())
 		if err != nil {
 			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("delegate isolation: resolve project: %w", err)
 		}
 		// Assign the outer `project`, which describe() returns; `:=` here
 		// would shadow it and return the zero Project.
 		project = resolvedProject
-		root, err := s.worktreeRootForProject(s.currentStateDir(), project)
+		root, err := s.worktreeRecordsRootForProject(s.currentStateDir(), project)
 		if err != nil {
 			return delegatestore.Descriptor{}, identifier.Project{}, err
 		}
-		descriptor.WorkingDir = filepath.Join(root, project.ID)
+		dir, err := worktree.CreationDir(root, project, s.cfg.WorktreeDir)
+		if err != nil {
+			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("delegate isolation: %w", err)
+		}
+		descriptor.WorkingDir = dir
 		// Only a worktree lane has a branch to name; everywhere else the name
 		// stays the display label the descriptor already carries.
 		descriptor.WorktreeBranch = args.Name
@@ -564,25 +575,6 @@ func delegateRole(selection subagentModelSelection, childCanDelegate bool, s *Se
 		return "subagent", subagentAgent.SystemPrompt
 	}
 	return "subagent", defaultSubagentInstructions
-}
-
-func delegateSandboxSnapshot(policy *sandbox.SandboxPolicy) *delegatestore.SandboxSnapshot {
-	if policy == nil || policy.Mode == sandbox.ModeOff {
-		return nil
-	}
-	result := &delegatestore.SandboxSnapshot{
-		Mode:               policy.Mode.String(),
-		WriteBlocked:       policy.WriteBlocked,
-		DenylistAdd:        append([]string(nil), policy.DenylistAdd...),
-		DenylistRemove:     append([]string(nil), policy.DenylistRemove...),
-		ExtraWritableRoots: append([]string(nil), policy.ExtraWritableRoots...),
-		ExtraReadRoots:     append([]string(nil), policy.ExtraReadRoots...),
-	}
-	if policy.Network != nil {
-		network := *policy.Network
-		result.Network = &network
-	}
-	return result
 }
 
 func (runtime delegateRuntime) prepareIsolation(ctx context.Context, reservation *delegateStartReservation, project identifier.Project, requestedSandbox *sandbox.SandboxPolicy) (delegateIsolation, error) {
@@ -641,7 +633,7 @@ func (runtime delegateRuntime) prepareIsolation(ctx context.Context, reservation
 			return delegateIsolation{}, fmt.Errorf("delegate isolation path %q does not match reserved path %q", path, workingDir)
 		}
 	}
-	env, ownsFresh, err := s.prepareSubagentEnvironmentFor(workingDir, requestedSandbox, reservation.descriptor.ChildSessionID)
+	env, ownsFresh, err := s.prepareSubagentEnvironmentFor(workingDir, requestedSandbox, reservation.descriptor.ChildSessionID, "")
 	if err != nil {
 		rollback()
 		return delegateIsolation{}, err
@@ -649,24 +641,6 @@ func (runtime delegateRuntime) prepareIsolation(ctx context.Context, reservation
 	isolation.env = env
 	isolation.ownsFreshEnv = ownsFresh
 	return isolation, nil
-}
-
-// delegateSandboxFallbackHint closes the host-capability repair loop in the
-// first rejection. When no backend can enforce a requested sandbox and the
-// caller also supplied sandbox_net, the only enforceable fallback is
-// sandbox="off" with sandbox_net omitted. The explicit value is never dropped;
-// this only makes the rejection actionable before a retry.
-func delegateSandboxFallbackHint(s *Session, args delegateArgs, err error) error {
-	if err == nil || s == nil || args.SandboxNet == nil || delegateSandboxBackendAvailable(s.sandboxHostFacts()) {
-		return err
-	}
-	if _, ok := errors.AsType[*sandbox.RefusalError](err); !ok {
-		return err
-	}
-	return newDelegateSandboxRequestError(
-		fmt.Errorf(`%w; change sandbox to "off" and omit sandbox_net`, err),
-		"sandbox", "sandbox_net",
-	)
 }
 
 // cleanup runs every rollback the isolation step owes: prepareIsolation's own
@@ -715,7 +689,7 @@ func (runtime delegateRuntime) construct(_ context.Context, args delegateArgs, s
 		ownsFresh: isolation.ownsFreshEnv,
 	})
 	if requested := started.descriptor.Sandbox; requested != nil {
-		ctx = context.WithValue(ctx, ctxDelegateSandboxPolicy, sandboxPolicyFromStableSnapshot(requested))
+		ctx = context.WithValue(ctx, ctxDelegateSandboxPolicy, delegatebox.PolicyFromSnapshot(requested))
 	}
 	if started.descriptor.Isolation != "" {
 		ctx = context.WithValue(ctx, ctxIsolation, started.descriptor.Isolation)
@@ -797,7 +771,7 @@ func (runtime delegateRuntime) preseedInput(child *Session, input, transcriptPat
 	); err != nil {
 		return err
 	}
-	data, err := readStrictChildTranscript(transcriptPath, child.stateDir, child.ID(), child.strictTranscriptMaxLineBytes)
+	data, err := transcriptview.ReadStrictChildTranscript(transcriptPath, child.stateDir, child.ID(), child.strictTranscriptMaxLineBytes)
 	if err != nil {
 		return fmt.Errorf("read back child input transcript: %w", err)
 	}
@@ -820,7 +794,7 @@ func (runtime delegateRuntime) failCommittedStart(started delegateStartCommit, i
 		runtimeForClose = prepared.sub.sess
 	}
 	plans, claimedForClose, finishErr := runtime.owner.delegateController.FailCommittedStart(started.lease, finish, reason, runtimeForClose)
-	runtime.owner.delegateController.emitDelegateUpdates(plans)
+	runtime.owner.announceSettledGeneration(plans)
 	if committedStartFailureDisposition(finishErr) == delegateCommittedStartFailureStopWon {
 		// The stop settled the generation, so this exit owns the rollback of
 		// whatever nobody else holds: the unadopted child, unless the controller
@@ -838,6 +812,14 @@ func (runtime delegateRuntime) failCommittedStart(started delegateStartCommit, i
 	}
 	if finishErr != nil {
 		retainErr := runtime.retainFailedStartCandidate(prepared)
+		retained := prepared
+		if retainErr != nil {
+			retained = nil
+		}
+		runtime.owner.delegateController.discardStartOnceSettled(started.lease, func() {
+			runtime.discardRetainedStart(started, isolation, retained)
+		})
+		runtime.owner.scheduleFailedStartRetry(started.lease, backoff.InitialDelay)
 		return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(constructionErr, finishErr, retainErr))
 	}
 	if prepared != nil {
@@ -865,12 +847,62 @@ func (runtime delegateRuntime) retainFailedStartCandidate(prepared *preparedSuba
 	return errDelegateTargetBusy
 }
 
+// announceSettledGeneration publishes a generation's settlement and delivers its
+// report to the delegate's owner. A delivery that cannot land yet stays queued.
+func (s *Session) announceSettledGeneration(plans delegateMutationPlans) {
+	if err := s.executeDelegateMutationPlans(plans); err != nil {
+		s.emit(warningDataFromError("delegate result delivery incomplete", err))
+	}
+}
+
+// scheduleFailedStartRetry settles a committed start whose failure the journal
+// refused, once the journal takes it. A stop or a close that comes first owns
+// the generation and ends the retries. It does nothing when the start owes no
+// failure.
+func (s *Session) scheduleFailedStartRetry(lease delegateLease, delay time.Duration) {
+	if !s.delegateController.failedStartOwed(lease) {
+		return
+	}
+	s.sclock().AfterFunc(delay, func() {
+		plans, settled := s.delegateController.retryFailedStart(lease)
+		if !settled {
+			s.scheduleFailedStartRetry(lease, min(delay*2, backoff.MaxDelay))
+			return
+		}
+		s.announceSettledGeneration(plans)
+	})
+}
+
+// discardRetainedStart takes back what a failed start kept until the journal
+// held its end: its child, when it has one, and its isolation. A session
+// that is closing refuses the lane rollback and leaves the lane to the sweep.
+func (runtime delegateRuntime) discardRetainedStart(started delegateStartCommit, isolation delegateIsolation, prepared *preparedSubagentRun) {
+	if prepared != nil {
+		runtime.owner.delegateController.discardStartRuntime(started.lease.delegateID, prepared.sub.sess)
+		runtime.owner.subagents.removeSession(prepared.sub.id, prepared.sub.sess)
+		prepared.disposeUnadopted()
+	}
+	if isolation.worktreePath != "" {
+		admission, fenced := runtime.owner.beginEnvWork("delegate lane rollback for " + isolation.worktreePath)
+		if !fenced {
+			return
+		}
+		defer runtime.owner.endEnvWork(admission)
+		isolation.laneAdmission, isolation.laneFenced = admission, true
+	}
+	isolation.cleanup(runtime.owner, started.lease.delegateID)
+}
+
 func (runtime delegateRuntime) failAdoptedStart(started delegateStartCommit, isolation delegateIsolation, prepared *preparedSubagentRun, startErr error, reason string) delegateResult {
 	finish := delegatePermanentStartFailure(startErr, reason)
 	plans, _, finishErr := runtime.owner.delegateController.FailCommittedStart(started.lease, finish, reason, nil)
-	runtime.owner.delegateController.emitDelegateUpdates(plans)
+	runtime.owner.announceSettledGeneration(plans)
 	if finishErr != nil {
 		runtime.retainAdoptedWithoutLaunch(prepared)
+		runtime.owner.delegateController.discardStartOnceSettled(started.lease, func() {
+			runtime.discardRetainedStart(started, isolation, prepared)
+		})
+		runtime.owner.scheduleFailedStartRetry(started.lease, backoff.InitialDelay)
 		return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(startErr, finishErr))
 	}
 	runtime.discardAdopted(prepared)
@@ -895,9 +927,7 @@ func delegatePermanentStartFailure(err error, reason string) delegateFinish {
 	if err != nil {
 		message = err.Error()
 	}
-	if len(message) > 512 {
-		message = message[:512]
-	}
+	message = cutFinishText(message)
 	raw, _ := json.Marshal(message)
 	packet := &delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Message: raw}
 	return delegateFinish{

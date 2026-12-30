@@ -21,7 +21,11 @@ actor ConversationCache {
 
     private struct Entry: Codable, Equatable {
         let hubID: UUID
-        let namespace: String
+        /// The binding that may read this entry.
+        var namespace: String
+        /// The namespace its files are named under, once a new credential has
+        /// taken the entry over; nil while that is still `namespace`.
+        var filedUnder: String?
         let conversation: SavedConversation
         let instanceID: String
         var size: Int
@@ -30,7 +34,7 @@ actor ConversationCache {
 
         var recordKey: String { revision.map { key + ".manifest." + $0.uuidString } ?? key }
         func bodyKey(_ part: Part) -> String { key + ".item." + instanceID + "." + part.digest }
-        var key: String { ConversationCache.key(namespace, conversation.ref) }
+        var key: String { ConversationCache.key(filedUnder ?? namespace, conversation.ref) }
     }
 
     private struct Part: Codable, Hashable {
@@ -108,10 +112,14 @@ actor ConversationCache {
         self.byteLimit = byteLimit
     }
 
-    nonisolated func bind(_ hub: SavedHub) -> Access {
+    private static func namespace(for hub: SavedHub) -> String {
         let identity = [hub.id.uuidString, hub.origin.serialized, hub.token].joined(separator: "\u{0}")
-        let namespace = SHA256.hash(data: Data(identity.utf8))
+        return SHA256.hash(data: Data(identity.utf8))
             .map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated func bind(_ hub: SavedHub) -> Access {
+        let namespace = Self.namespace(for: hub)
         return access.withLock { bindings in
             if let active = bindings[hub.id], active.namespace == namespace { return active }
             let active = Access(hubID: hub.id, namespace: namespace, lease: UUID())
@@ -221,11 +229,11 @@ actor ConversationCache {
         var staged: [String] = []
         do {
             let existing = try index()
-            var entry = Entry(hubID: binding.hubID, namespace: binding.namespace,
+            let prior = existing.firstIndex { $0.namespace == binding.namespace && $0.conversation.ref == record.ref }
+            let previous = prior.map { existing[$0] }
+            var entry = Entry(hubID: binding.hubID, namespace: binding.namespace, filedUnder: previous?.filedUnder,
                 conversation: SavedConversation(ref: record.ref, title: record.title),
                 instanceID: record.instanceID, size: byteLimit, revision: UUID(), mark: record.boardMark)
-            let prior = existing.firstIndex { $0.key == entry.key }
-            let previous = prior.map { existing[$0] }
             let baseline = residents[entry.key].flatMap { $0.entry == previous && $0.entry.instanceID == entry.instanceID ? $0 : nil }
             let oldManifest = try previous.flatMap { try self.manifest(of: $0) }
             let carried = previous?.instanceID == entry.instanceID ? oldManifest?.parts ?? [] : []
@@ -335,6 +343,25 @@ actor ConversationCache {
             }
             try persistence.remove(forKey: Self.indexKey)
         }
+    }
+
+    /// Hands the hub's saved conversations to its new credential. Writes the old
+    /// binding already asked for finish first; it can read and write nothing after.
+    /// Only the index changes, so a carry is whole or has not happened.
+    func carry(from old: SavedHub, to new: SavedHub) async {
+        let former = Self.namespace(for: old)
+        let pending = writes.withLock { writes in
+            writes.filter { $0.key.hasPrefix(Self.key(former, "")) }.map(\.value.task)
+        }
+        for task in pending { _ = await task.value }
+        let binding = bind(new)
+        guard var entries = try? index() else { return }
+        for position in entries.indices where entries[position].namespace == former {
+            entries[position].filedUnder = entries[position].filedUnder ?? former
+            entries[position].namespace = binding.namespace
+            residents[entries[position].key]?.entry = entries[position]
+        }
+        try? setIndex(entries)
     }
 
     func purge(hubID: UUID) {

@@ -171,7 +171,7 @@ test("describeAppImports names every line that reaches into the app", () => {
     [files[1]]: 'import type { T } from "../../cmd/evener-hub/frontend/src/shell/palette/commands";\n',
   };
   const message = describeAppImports(files, (file) => sources[file], dir);
-  assert.match(message, /must not import from the app or the mobile trees/);
+  assert.match(message, /must not import from the app tree/);
   assert.match(message, /a\.test\.ts: imports .*panes\/session\/Session/);
   assert.match(message, /b\.ts: imports .*shell\/palette\/commands/);
 });
@@ -180,16 +180,8 @@ test("describeAppImports flags a reach into the app's tooling, not only its src"
   const files = [path.join(dir, "a.test.ts")];
   const sources = { [files[0]]: 'import { x } from "../../cmd/evener-hub/frontend/scripts/x.mjs";\n' };
   const message = describeAppImports(files, (file) => sources[file], dir);
-  assert.match(message, /must not import from the app or the mobile trees/);
+  assert.match(message, /must not import from the app tree/);
   assert.match(message, /a\.test\.ts: imports .*frontend\/scripts\/x\.mjs/);
-});
-
-test("describeAppImports flags a relative import into the mobile trees, not only the app", () => {
-  const files = [path.join(dir, "a.test.ts")];
-  const sources = { [files[0]]: 'import { x } from "../../mobile-native/src/conversation/state/conversation";\n' };
-  const message = describeAppImports(files, (file) => sources[file], dir);
-  assert.match(message, /must not import from the app or the mobile trees/);
-  assert.match(message, /a\.test\.ts: imports .*mobile-native\/src\/conversation\/state\/conversation/);
 });
 
 test("describeAppImports catches a side-effect import, a require and a dynamic import", () => {
@@ -264,6 +256,81 @@ test("sourceFilesOnDisk sees the package's non-test sources, not only its tests"
   assert(!found.some((file) => file.includes(`${path.sep}node_modules${path.sep}`)));
 });
 
+const acceptedCwdRelativeReads = [
+  [
+    "accepts a read resolved against the module's own URL",
+    'import { readFileSync } from "node:fs";\nimport { fileURLToPath } from "node:url";\nconst p = fileURLToPath(new URL("../testdata/x.json", import.meta.url));\n',
+  ],
+  [
+    "ignores ordinary relative imports beside an absolute read",
+    'import { readFileSync } from "node:fs";\nimport { join } from "node:path";\nimport type { ThreadModel } from "../model";\nexport * from "../testdata/shim";\nconst legacy = require("../fixtures/old");\nconst text = readFileSync("/absolute/path/x.json", "utf8");\n',
+  ],
+  ["ignores a module that never touches the filesystem", 'const rel = "../testdata/x.json";\n'],
+  [
+    "ignores a path literal that no filesystem call reads",
+    'import { readFileSync } from "node:fs";\nconst label = "../testdata/x.json";\n',
+  ],
+];
+
+for (const [name, source] of acceptedCwdRelativeReads) {
+  test(`describeCwdRelativeReads ${name}`, () => {
+    const file = path.join(dir, "a.ts");
+    assert.equal(
+      describeCwdRelativeReads([file], () => source, dir),
+      "",
+    );
+  });
+}
+
+const flaggedCwdRelativeReads = [
+  [
+    "catches a call whose relative argument is wrapped onto the next line",
+    'import { readFileSync } from "node:fs";\nconst text = readFileSync(\n  "../testdata/x.json",\n);\n',
+    /a\.ts:2: const text = readFileSync\(/,
+  ],
+  [
+    "covers node:fs/promises too",
+    'import { readFile } from "node:fs/promises";\nconst text = await readFile("../testdata/x.json", "utf8");\n',
+    /a\.ts:2/,
+  ],
+  [
+    "sees fs reached through require of fs",
+    'const fs = require("fs");\nconst text = fs.readFileSync(join("..", "testdata", "x.json"), "utf8");\n',
+    /a\.ts:2/,
+  ],
+  [
+    "sees fs reached through require of node:fs",
+    'const fs = require("node:fs");\nconst text = fs.readFileSync(join("..", "testdata", "x.json"), "utf8");\n',
+    /a\.ts:2/,
+  ],
+  [
+    "sees fs reached through dynamic import of node:fs/promises",
+    'const fs = await import("node:fs/promises");\nconst text = fs.readFileSync(join("..", "testdata", "x.json"), "utf8");\n',
+    /a\.ts:2/,
+  ],
+  [
+    "sees fs reached through a default import of fs",
+    'import fs from "fs";\nconst text = fs.readFileSync(join("..", "testdata", "x.json"), "utf8");\n',
+    /a\.ts:2/,
+  ],
+  [
+    "also catches a ./-prefixed literal",
+    'import { readFileSync } from "node:fs";\nconst text = readFileSync("./responses.json", "utf8");\n',
+    /a\.ts:2/,
+  ],
+];
+
+for (const [name, source, expected] of flaggedCwdRelativeReads) {
+  test(`describeCwdRelativeReads ${name}`, () => {
+    const file = path.join(dir, "a.ts");
+    assert.match(
+      describeCwdRelativeReads([file], () => source, dir),
+      expected,
+      name,
+    );
+  });
+}
+
 test("describeCwdRelativeReads names the working-directory read hubWireFixtures.ts used to carry", () => {
   const file = path.join(dir, "testing", "hubWireFixtures.ts");
   const source = [
@@ -275,29 +342,6 @@ test("describeCwdRelativeReads names the working-directory read hubWireFixtures.
   const message = describeCwdRelativeReads([file], () => source, dir);
   assert.match(message, /must not read a path resolved against the working directory/);
   assert.match(message, /hubWireFixtures\.ts:3: const FIXTURE_PATH/);
-});
-
-test("describeCwdRelativeReads catches a call whose relative argument is wrapped onto the next line", () => {
-  const file = path.join(dir, "a.ts");
-  const source = ['import { readFileSync } from "node:fs";', "const text = readFileSync(", '  "../testdata/x.json",', ");", ""].join(
-    "\n",
-  );
-  const message = describeCwdRelativeReads([file], () => source, dir);
-  assert.match(message, /a\.ts:2: const text = readFileSync\(/);
-});
-
-test("describeCwdRelativeReads accepts a read resolved against the module's own URL", () => {
-  const file = path.join(dir, "a.ts");
-  const source = [
-    'import { readFileSync } from "node:fs";',
-    'import { fileURLToPath } from "node:url";',
-    'const p = fileURLToPath(new URL("../testdata/x.json", import.meta.url));',
-    "",
-  ].join("\n");
-  assert.equal(
-    describeCwdRelativeReads([file], () => source, dir),
-    "",
-  );
 });
 
 test("describeCwdRelativeReads still flags a cwd read in a file that elsewhere uses import.meta.url", () => {
@@ -312,77 +356,6 @@ test("describeCwdRelativeReads still flags a cwd read in a file that elsewhere u
   const message = describeCwdRelativeReads([file], () => source, dir);
   assert.match(message, /a\.ts:4: const bad/);
   assert.doesNotMatch(message, /ok\.json/);
-});
-
-test("describeCwdRelativeReads ignores ordinary relative imports beside an absolute read", () => {
-  const file = path.join(dir, "a.ts");
-  const source = [
-    'import { readFileSync } from "node:fs";',
-    'import { join } from "node:path";',
-    'import type { ThreadModel } from "../model";',
-    'export * from "../testdata/shim";',
-    'const legacy = require("../fixtures/old");',
-    'const text = readFileSync("/absolute/path/x.json", "utf8");',
-    "",
-  ].join("\n");
-  assert.equal(
-    describeCwdRelativeReads([file], () => source, dir),
-    "",
-  );
-});
-
-test("describeCwdRelativeReads ignores a module that never touches the filesystem", () => {
-  const file = path.join(dir, "a.ts");
-  const source = 'const rel = "../testdata/x.json";\n';
-  assert.equal(
-    describeCwdRelativeReads([file], () => source, dir),
-    "",
-  );
-});
-
-test("describeCwdRelativeReads covers node:fs/promises too", () => {
-  const file = path.join(dir, "a.ts");
-  const source =
-    'import { readFile } from "node:fs/promises";\nconst text = await readFile("../testdata/x.json", "utf8");\n';
-  assert.match(
-    describeCwdRelativeReads([file], () => source, dir),
-    /a\.ts:2/,
-  );
-});
-
-test("describeCwdRelativeReads ignores a path literal that no filesystem call reads", () => {
-  const file = path.join(dir, "a.ts");
-  const source = 'import { readFileSync } from "node:fs";\nconst label = "../testdata/x.json";\n';
-  assert.equal(
-    describeCwdRelativeReads([file], () => source, dir),
-    "",
-  );
-});
-
-test("describeCwdRelativeReads sees fs reached through require and dynamic import", () => {
-  const file = path.join(dir, "a.ts");
-  for (const header of [
-    'const fs = require("fs");',
-    'const fs = require("node:fs");',
-    'const fs = await import("node:fs/promises");',
-    'import fs from "fs";',
-  ]) {
-    const source = `${header}\nconst text = fs.readFileSync(join("..", "testdata", "x.json"), "utf8");\n`;
-    assert.match(
-      describeCwdRelativeReads([file], () => source, dir),
-      /a\.ts:2/,
-      header,
-    );
-  }
-});
-
-test("describeCwdRelativeReads also catches a ./-prefixed literal", () => {
-  const file = path.join(dir, "a.ts");
-  const source = 'import { readFileSync } from "node:fs";\nconst text = readFileSync("./responses.json", "utf8");\n';
-  assert.match(
-    describeCwdRelativeReads([file], () => source, dir),
-    /a\.ts:2/,
-  );
 });
 
 test("describeProofRun matches when one side reaches the file through a symlink", (t) => {

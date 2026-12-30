@@ -5,11 +5,11 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 )
 
-// acceptTerminalCommunicate records that the model has explicitly ended the
-// turn that ends the process: a communicate with end_turn=true was accepted
-// while TurnEndsProcess. It is sticky for the life of the session.
+// acceptTerminalCommunicate remembers a delivered reply in a one-shot run,
+// including accepted tool-free prose. Later turns leave the flag set.
 func (s *Session) acceptTerminalCommunicate() {
 	s.mu.Lock()
 	s.terminalCommunicateAccepted = true
@@ -34,16 +34,11 @@ func (s *Session) acceptTerminalCommunicate() {
 // communicate.
 func (s *Session) discardTerminalWatchLeftovers() {
 	s.pendingJobNotifsMu.Lock()
-	kept := s.pendingJobNotifs[:0]
-	var dropped []string
-	for _, n := range s.pendingJobNotifs {
-		if !n.isWatch() {
-			kept = append(kept, n)
-			continue
-		}
+	droppedNotifs := s.jobNotifs.DropQueuedWatch()
+	dropped := make([]string, 0, len(droppedNotifs))
+	for _, n := range droppedNotifs {
 		dropped = append(dropped, describeWatchLeftover(n))
 	}
-	s.pendingJobNotifs = kept
 	s.pendingJobNotifsMu.Unlock()
 	if len(dropped) == 0 {
 		return
@@ -53,7 +48,7 @@ func (s *Session) discardTerminalWatchLeftovers() {
 		len(dropped), strings.Join(dropped, ", "))})
 }
 
-func describeWatchLeftover(n jobNotification) string {
+func describeWatchLeftover(n delivery.JobNotification) string {
 	subject := n.JobID
 	if n.WatchID != "" {
 		subject = "timer " + n.WatchID
@@ -67,9 +62,8 @@ func describeWatchLeftover(n jobNotification) string {
 	return subject + " (" + n.Reason + ")"
 }
 
-// hasAcceptedTerminalCommunicate reports whether the model has explicitly
-// ended the turn that ends the process. It does not mean no further model
-// turn can run: a completion the model was never shown — one that landed
+// hasAcceptedTerminalCommunicate reports whether a one-shot run has
+// delivered a reply. A completion the model was never shown — one that landed
 // while its answer was being generated, or later during the drain — is still
 // delivered on a notification turn, and that turn's reply becomes the run's
 // answer (#865). What it does settle is residue (pending watch sends, stale

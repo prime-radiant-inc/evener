@@ -1,8 +1,7 @@
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { iPhoneHost } from "../../../shell/iPhoneHost";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
@@ -16,10 +15,6 @@ vi.mock("../../../shell/iPhoneHost", async (importOriginal) => {
     iPhoneHost: vi.fn(() => undefined),
     tellIPhoneHost: vi.fn(),
   };
-});
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
 });
 
 // jsdom does not implement the Notification API at all - a minimal

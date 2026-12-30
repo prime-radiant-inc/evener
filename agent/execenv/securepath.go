@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,10 +19,6 @@ import (
 // platform. The fd-anchored enforcement operations live in
 // securepath_fdops_unix.go (linux/darwin); securepath_other.go supplies
 // fail-closed stand-ins elsewhere.
-
-var (
-	securePathRel = filepath.Rel
-)
 
 // sandboxFS enforces a resolved sandbox policy on file operations using
 // fd-anchored, symlink-refusing primitives. It is the in-process (privileged)
@@ -60,6 +57,10 @@ type sandboxFS struct {
 	// (WithSandboxInvocationGrant) used for one tool re-dispatch, never on a
 	// durable env, so it cannot outlive the invocation.
 	grant invocationGrant
+
+	// refusal, when set, is the stored refusal of an environment whose
+	// sandbox could not be built; every denial reports it instead.
+	refusal error
 
 	// canonicalRecheck mirrors canonicalRecheckRequired by default and lives
 	// per-instance so tests exercising case/normalization-insensitive rechecks
@@ -146,20 +147,22 @@ func (s *sandboxFS) rootDead(root string) bool {
 // newSandboxFS builds a sandboxFS for a file-tool-confining resolved policy. The
 // caller (e.sandbox()) guarantees policy != nil and policy.FileToolConfined().
 //
-// scratchDir, when non-empty, is the concrete per-session scratch directory
-// (agent/sandbox.SessionScratch.Dir, via the env's Wrapper.SessionTmp() or, for a
-// wrapper-less write-blocked env, its own session scratch) folded into the
-// policy's file-tool grants via WithSessionScratch: Resolve ran before the
-// directory existed, so p alone never carries it. A blank scratchDir (an
-// unsandboxed caller, or a policy resolved without a scratch dir) leaves p
-// untouched.
-func newSandboxFS(p *sandbox.ResolvedPolicy, scratchDir string) *sandboxFS {
+// sessionDirs are the concrete session scratch and temp directories (via the
+// env's Wrapper or, for a wrapper-less write-blocked env, the ones it owns)
+// folded into the policy's file-tool grants via WithSessionScratch: Resolve ran
+// before they existed, so p alone never carries them. A caller with neither (an
+// unsandboxed one, or a policy resolved without them) leaves p untouched.
+func newSandboxFS(p *sandbox.ResolvedPolicy, sessionDirs ...string) *sandboxFS {
 	policy := p
-	if scratchDir != "" {
-		granted := p.WithSessionScratch(scratchDir)
+	for _, dir := range sessionDirs {
+		granted := policy.WithSessionScratch(dir)
 		policy = &granted
 	}
-	return &sandboxFS{policy: policy, canonicalRecheck: canonicalRecheckRequired, rootFds: map[string]int{}}
+	return &sandboxFS{
+		policy:           policy,
+		canonicalRecheck: canonicalRecheckRequired || policyNeedsCaseRecheck(policy),
+		rootFds:          map[string]int{},
+	}
 }
 
 // newScratchSandboxFS builds the narrow fd-anchored layer used by an
@@ -176,7 +179,7 @@ func newScratchSandboxFS(root string) *sandboxFS {
 			WriteRoots: []string{root},
 		},
 	}
-	return newSandboxFS(policy, "")
+	return newSandboxFS(policy)
 }
 
 // Denial reasons. A masked (credential/pseudo-fs) reason also marks the denial
@@ -223,7 +226,7 @@ func (s *sandboxFS) isGranted(abs string) bool {
 // underMasked reports whether the resolved policy masks abs (a secrets/pseudo-fs
 // path not inside a root carved out of the mask; see ResolvedPolicy.Masks).
 func (s *sandboxFS) underMasked(abs string) bool {
-	return s.policy.Masks(abs)
+	return s.underMaskedFold(abs, false)
 }
 
 // denyOutsideRoots builds a containment denial for abs. It names, as
@@ -233,8 +236,11 @@ func (s *sandboxFS) underMasked(abs string) bool {
 // GrantTarget). The denial the model sees is the plain containment denial
 // either way: what the filesystem outside the roots looks like — a symlink, a
 // masked target, a missing directory — never reaches the model through it.
-func (s *sandboxFS) denyOutsideRoots(tool, abs, reason string, write bool) *sandbox.DeniedError {
-	d := s.deny(tool, abs, reason)
+func (s *sandboxFS) denyOutsideRoots(tool, abs, reason string, write bool) error {
+	if s.refusal != nil {
+		return s.refusal
+	}
+	d := s.denial(tool, abs, reason)
 	d.GrantTarget = s.grantableTarget(abs, write)
 	return d
 }
@@ -281,11 +287,20 @@ func (s *sandboxFS) grantableTarget(abs string, write bool) string {
 	return target
 }
 
-// deny builds a typed *sandbox.DeniedError for a file-tool denial. Its Redacted
-// method is the ONE rule that turns the path into an audit-safe form.
+// deny reports a file-tool denial: the layer's stored refusal when it has one,
+// otherwise a typed *sandbox.DeniedError (denial).
+func (s *sandboxFS) deny(tool, denyPath, reason string) error {
+	if s.refusal != nil {
+		return s.refusal
+	}
+	return s.denial(tool, denyPath, reason)
+}
+
+// denial builds a typed *sandbox.DeniedError for a file-tool denial. Its
+// Redacted method is the ONE rule that turns the path into an audit-safe form.
 // Command/OutputSoFar are left empty — those belong to the shell/kernel denials
 // M3 populates.
-func (s *sandboxFS) deny(tool, denyPath, reason string) *sandbox.DeniedError {
+func (s *sandboxFS) denial(tool, denyPath, reason string) *sandbox.DeniedError {
 	// A masked (credential/pseudo-fs) denial is Sensitive: neither the model
 	// message nor DeniedError.Redacted may echo even the basename (id_rsa,
 	// credentials, environ would reveal which secret was probed). Other reasons —
@@ -371,7 +386,7 @@ func (s *sandboxFS) symlinkDenialDiagnostic(deniedPath string) string {
 	}
 
 	cur := root
-	for _, comp := range relComponents(rel) {
+	for _, comp := range sandbox.RelComponents(rel) {
 		cur = filepath.Join(cur, comp)
 		info, lerr := os.Lstat(cur)
 		if lerr != nil {
@@ -418,18 +433,138 @@ func denialReasonKind(reason string) sandbox.DenialReason {
 // underMaskedForWrite is underMasked for a write: the carve-outs are read-only,
 // so a write into one is denied like a write into the rest of the mask.
 func (s *sandboxFS) underMaskedForWrite(abs string) bool {
-	return s.policy.MasksWrite(abs)
+	return s.underMaskedFold(abs, true)
 }
 
-// underProtected reports whether abs is at or beneath any git config/hook surface
-// the resolved policy protects (write-denied even inside a writable root).
-func (s *sandboxFS) underProtected(abs string) bool {
-	for _, p := range s.policy.Git.ProtectedPaths {
-		if abs == p || identifier.PathUnder(abs, p) {
+// underMaskedFold checks exact policy masking and, when canonicalRecheck is
+// active, also matches masked paths under Unicode case folding while preserving
+// unmasked read-only carve-outs (and keeping .git masked inside them). This
+// closes case-insensitive mounts whose kernel fd path echoes lookup casing
+// (e.g. "/work/.ENV" or "/home/u/.SSH/id_rsa").
+func (s *sandboxFS) underMaskedFold(abs string, write bool) bool {
+	if !s.canonicalRecheck {
+		if write {
+			return s.policy.MasksWrite(abs)
+		}
+		return s.policy.Masks(abs)
+	}
+	clean := sandbox.StripDataVolumeAlias(filepath.Clean(abs))
+	if write {
+		if s.policy.MasksWrite(abs) {
+			return true
+		}
+		return slices.ContainsFunc(s.policy.MaskedPaths, func(m string) bool {
+			return equalOrUnderFold(clean, sandbox.StripDataVolumeAlias(filepath.Clean(m)))
+		})
+	}
+	exactMasked := s.policy.Masks(abs)
+	if !exactMasked {
+		matched := slices.ContainsFunc(s.policy.MaskedPaths, func(m string) bool {
+			return equalOrUnderFold(clean, sandbox.StripDataVolumeAlias(filepath.Clean(m)))
+		})
+		if !matched {
+			return false
+		}
+	}
+	for _, root := range s.policy.UnmaskedRoots {
+		cr := sandbox.StripDataVolumeAlias(filepath.Clean(root))
+		prefix, ok := foldPrefix(clean, cr)
+		if !ok {
+			continue
+		}
+		if exactMasked && identifier.PathUnder(clean, cr) {
+			// Exact match already evaluated inside Masks (e.g. .git or live overlap).
+			return true
+		}
+		if !identifier.PathUnder(clean, cr) && !sameInode(prefix, cr) {
+			// On a case-sensitive volume a sibling directory differing only in
+			// letter case is distinct from the unmasked carve-out.
+			continue
+		}
+		return s.policy.Masks(cr) || hasGitSegmentBelowFold(clean, cr)
+	}
+	return true
+}
+
+// sameInode compares two path spellings without following symlinks to confirm
+// they name the same filesystem entry. Tests swap it to simulate case-folding
+// aliases on a case-sensitive host.
+var sameInode = sameInodeOnDisk
+
+func sameInodeOnDisk(a, b string) bool {
+	fa, aerr := os.Lstat(a)
+	fb, berr := os.Lstat(b)
+	return aerr == nil && berr == nil && os.SameFile(fa, fb)
+}
+
+// foldPrefix returns the prefix of p matching root's path depth when
+// equalOrUnderFold(p, root) is true.
+func foldPrefix(p, root string) (string, bool) {
+	const sep = string(filepath.Separator)
+	p, root = filepath.Clean(p), filepath.Clean(root)
+	if !equalOrUnderFold(p, root) {
+		return "", false
+	}
+	if root == sep {
+		return sep, true
+	}
+	depth := strings.Count(root, sep)
+	if !strings.HasPrefix(p, sep) {
+		depth++
+	}
+	pos := 0
+	for i := range depth + 1 {
+		idx := strings.Index(p[pos:], sep)
+		if idx < 0 {
+			return p, true
+		}
+		if i == depth {
+			return p[:pos+idx], true
+		}
+		pos += idx + 1
+	}
+	return p, true
+}
+
+// hasGitSegmentBelowFold reports whether p contains a .git component (in any
+// letter case) strictly beneath root, given equalOrUnderFold(p, root) is true.
+func hasGitSegmentBelowFold(p, root string) bool {
+	const sep = string(filepath.Separator)
+	p, root = filepath.Clean(p), filepath.Clean(root)
+	if strings.EqualFold(p, root) {
+		return false
+	}
+	if root != sep {
+		for {
+			_, pRest, pMore := strings.Cut(p, sep)
+			_, rRest, rMore := strings.Cut(root, sep)
+			if !rMore {
+				p = pRest
+				break
+			}
+			if !pMore {
+				return false
+			}
+			p, root = pRest, rRest
+		}
+	} else {
+		p = strings.TrimPrefix(p, sep)
+	}
+	for seg := range strings.SplitSeq(p, sep) {
+		if strings.EqualFold(seg, ".git") {
 			return true
 		}
 	}
 	return false
+}
+
+// underProtected reports whether abs is at or beneath any git config/hook surface
+// the resolved policy protects (write-denied even inside a writable root), or in
+// a worktree registry that refuses it.
+func (s *sandboxFS) underProtected(abs string) bool {
+	holds := func(p string) bool { return identifier.PathUnder(abs, p) }
+	return slices.ContainsFunc(s.policy.GitSurfacesHolding(abs), holds) ||
+		slices.ContainsFunc(s.policy.RegistriesRefusing(abs, false), holds)
 }
 
 // equalOrUnderFold reports whether p equals or lies beneath root under Unicode
@@ -474,7 +609,7 @@ func (s *sandboxFS) denyPathPolicy(tool, orig, target string, fold, subtree bool
 	if match(s.policy.MaskedPaths) {
 		return s.deny(tool, orig, denyReasonMasked)
 	}
-	if match(s.policy.Git.ProtectedPaths) {
+	if match(s.policy.GitSurfacesHolding(t)) || match(s.policy.RegistriesRefusing(t, subtree)) {
 		return s.deny(tool, orig, denyReasonProtected)
 	}
 	return nil
@@ -503,7 +638,7 @@ func containingRoot(roots []string, abs string) (root, rel string, ok bool) {
 			return r, ".", true
 		}
 		if identifier.PathUnder(abs, r) {
-			rl, err := securePathRel(r, abs)
+			rl, err := filepath.Rel(r, abs)
 			if err != nil {
 				continue
 			}
@@ -518,6 +653,45 @@ func containingRoot(roots []string, abs string) (root, rel string, ok bool) {
 	return "", "", false
 }
 
+// readAnchor returns the granted root a read of abs is anchored at, and the
+// slash-relative path from that root to abs. In the read-anywhere modes the
+// writable roots come first (the worktree and any extra writable roots). The
+// write-blocked shapes, read-only and the degraded read-only delegate, have none,
+// so their worktree arrives as a READ root instead: without an anchor, a workspace
+// reached through a symlinked ancestor would be entirely unreadable. Anchoring
+// widens nothing there, since reads are already allowed anywhere minus the denylist.
+func (s *sandboxFS) readAnchor(abs string) (root, rel string, ok bool) {
+	if s.policy.FileTool.Read != sandbox.ReadWorktreeOnly {
+		if root, rel, ok = containingRoot(s.policy.FileTool.WriteRoots, abs); ok {
+			return root, rel, true
+		}
+	}
+	return containingRoot(s.policy.FileTool.ReadRoots, abs)
+}
+
+// realPathIn returns the real path of rel beneath root: root with its links
+// resolved, then rel, which is opened with no link anywhere in it. The policy's
+// masked and protected paths include their real paths, so judging this one finds
+// them however the caller spelled the root, without the kernel's report of an
+// opened fd.
+func (s *sandboxFS) realPathIn(root, rel string) string {
+	canon, ok := s.policy.FileToolRootAt(root)
+	if !ok {
+		canon = resolveDanglingSymlinks(root)
+	}
+	return filepath.Join(canon, filepath.FromSlash(rel))
+}
+
+// realReadPath returns the real path openRead opens for the directory abs. Outside
+// every granted root that is the path itself, which is opened with no link in it. A
+// per-invocation grant names one file, never a directory.
+func (s *sandboxFS) realReadPath(abs string) string {
+	if root, rel, ok := s.readAnchor(abs); ok {
+		return s.realPathIn(root, rel)
+	}
+	return abs
+}
+
 // relUnderRealAncestor reports whether abs lies under root when only their ANCESTOR
 // spelling differs (a symlinked ancestor of the root), returning the slash-relative
 // tail from root to abs. It resolves root to its real path, then walks up abs's
@@ -528,6 +702,12 @@ func containingRoot(roots []string, abs string) (root, rel string, ok bool) {
 // symlink-resolved path, so no in-root component is ever followed here. A root that
 // cannot be resolved (does not exist) contains nothing by real path.
 func relUnderRealAncestor(root, abs string) (rel string, ok bool) {
+	// A root that is itself a link now (a directory replaced by one, or a
+	// missing root created as one) is not the directory the policy named, so
+	// it contains nothing by real path; its own open refuses the link.
+	if fi, err := os.Lstat(root); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", false
+	}
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return "", false
@@ -582,14 +762,4 @@ func dirOrDot(dir string) string {
 		return "."
 	}
 	return dir
-}
-
-// relComponents splits a cleaned slash-relative path into components, returning
-// nil for "" or ".".
-func relComponents(rel string) []string {
-	rel = path.Clean(rel)
-	if rel == "." || rel == "" {
-		return nil
-	}
-	return strings.Split(rel, "/")
 }

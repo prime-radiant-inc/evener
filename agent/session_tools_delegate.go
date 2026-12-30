@@ -7,7 +7,10 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -68,18 +71,18 @@ func registerDelegateTool(reg *tool.Registry, s *Session) error {
 func delegateSandboxPrevalidator(reg *tool.Registry) func(args map[string]any) error {
 	return func(args map[string]any) error {
 		if t := reg.Get("delegate"); t != nil {
-			return rejectUnavailableDelegateSandboxControls("delegate", t.Definition.Parameters, args)
+			return delegatebox.RejectUnavailableControls("delegate", t.Definition.Parameters, args)
 		}
 		return nil
 	}
 }
 
 func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
-	target := strings.TrimSpace(stringArg(args, "to"))
-	if target == runtimeMessageAliasCaller {
+	target := strings.TrimSpace(tool.StringArg(args, "to"))
+	if target == watch.Caller {
 		return nil, errors.New(`invalid_request: delegate_send reaches only your own delegates; to message your parent, call communicate with next="send_and_continue"`)
 	}
-	message := strings.TrimSpace(stringArg(args, "content"))
+	message := strings.TrimSpace(tool.StringArg(args, "content"))
 	// Inline agents.send inside run_code supplies its send spec through
 	// context and can unwrap StructuredResult with exact StructuredResultSource
 	// fidelity.
@@ -88,7 +91,7 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 		return s.sendToPeer(ctx, args)
 	}
 	wait := 0
-	if n, ok := shellIntArg(args, "max_wait_ms"); ok {
+	if n, ok := tool.IntArg(args, "max_wait_ms"); ok {
 		if n < 0 {
 			return nil, errors.New("invalid_request: max_wait_ms must be non-negative")
 		}
@@ -133,7 +136,7 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 		}
 	}
 	if len(outcome.result.Tools) > 0 {
-		outcome.result.Tools = providerVisibleToolNames(outcome.result.Tools, s.currentToolNameMap())
+		outcome.result.Tools = toolcatalog.ProviderVisibleNames(outcome.result.Tools, s.currentToolNameMap())
 	}
 	return marshalDelegateSendResult(outcome.result, maxChars, s.currentToolNameMap())
 }
@@ -169,7 +172,7 @@ func delegateCreateTool(ctx context.Context, s *Session, args map[string]any, ma
 		Status:         string(result.Status),
 		Name:           result.Name,
 		AgentType:      result.AgentType,
-		Tools:          providerVisibleToolNames(result.Tools, s.currentToolNameMap()),
+		Tools:          toolcatalog.ProviderVisibleNames(result.Tools, s.currentToolNameMap()),
 		Reason:         result.Reason,
 		Resumable:      result.Resumable,
 		TranscriptRef:  result.TranscriptRef,

@@ -16,7 +16,7 @@ import (
 // session cannot join caller-owned goroutines, so before the fix emit() relied
 // on a defer-recover() to swallow the resulting send-on-closed-channel — a real
 // DATA RACE the detector flags. After the fix, emit and close are mutually
-// excluded by eventsMu, so the send never races the close and recover() is gone.
+// excluded by eventStream.mu, so the send never races the close and recover() is gone.
 // This hammers emit() directly (the mechanism under test) for a reliable repro.
 func TestSession_Close_NoRaceWithConcurrentEmit(t *testing.T) {
 	if !raceDetectorEnabled {

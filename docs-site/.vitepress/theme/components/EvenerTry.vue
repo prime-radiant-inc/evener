@@ -6,7 +6,7 @@ import DemoFrame from "./DemoFrame.vue";
   <main class="ev-try">
     <header class="ev-try-bar">
       <a href="/index.html">evener.org</a>
-      <h1>Scripted demo</h1>
+      <h1>Scripted demo (no model)</h1>
       <a href="/install.html">Install</a>
     </header>
     <DemoFrame />

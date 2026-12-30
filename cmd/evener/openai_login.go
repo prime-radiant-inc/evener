@@ -23,51 +23,35 @@ import (
 // instance named openai is the platform API and never reads that record.
 const codexInstance = "openai-codex"
 
-type openAILoginService interface {
-	Login(context.Context, string, string) (authopenai.AuthStatus, error)
-}
-
-type openAIDeviceLoginService interface {
-	LoginWithDevice(context.Context, string, string, func(authopenai.DeviceCode)) (authopenai.AuthStatus, error)
-}
-
-var openAILoginServiceFactory = func(openBrowser func(string) error, readRedirectURL func(context.Context) (string, error)) openAILoginService {
+var openAILoginAction = func(ctx context.Context, stateDir, instanceName string, openBrowser func(string) error, readRedirectURL func(context.Context) (string, error)) (authopenai.AuthStatus, error) {
 	return authopenai.NewService(authopenai.DefaultConfig(), nil).
 		WithBrowserOpener(openBrowser).
-		WithManualRedirectReader(readRedirectURL)
-}
-
-var openAILoginAction = func(ctx context.Context, stateDir, instanceName string, openBrowser func(string) error, readRedirectURL func(context.Context) (string, error)) (authopenai.AuthStatus, error) {
-	return openAILoginServiceFactory(openBrowser, readRedirectURL).Login(ctx, stateDir, instanceName)
-}
-
-var openAIDeviceLoginServiceFactory = func(notifyConcurrentLogin func()) openAIDeviceLoginService {
-	return authopenai.NewService(authopenai.DefaultConfig(), nil).
-		WithConcurrentLoginNotifier(notifyConcurrentLogin)
+		WithManualRedirectReader(readRedirectURL).
+		Login(ctx, stateDir, instanceName)
 }
 
 var openAIDeviceLoginAction = func(ctx context.Context, stateDir, instanceName string, showPrompt func(authopenai.DeviceCode), notifyConcurrentLogin func()) (authopenai.AuthStatus, error) {
-	return openAIDeviceLoginServiceFactory(notifyConcurrentLogin).LoginWithDevice(ctx, stateDir, instanceName, showPrompt)
+	return authopenai.NewService(authopenai.DefaultConfig(), nil).
+		WithConcurrentLoginNotifier(notifyConcurrentLogin).
+		LoginWithDevice(ctx, stateDir, instanceName, showPrompt)
 }
 
-var (
-	openAIRuntimeGOOS           = runtime.GOOS
-	openAIExecCommand           = exec.Command
-	resolveOpenAIStateDirAction = resolveOpenAIStateDir
-	isHeadlessLoginAction       = isHeadlessLogin
-)
+// browserOpenCommand names the command that opens rawURL in the default
+// browser on goos.
+func browserOpenCommand(goos, rawURL string) (name string, args []string) {
+	switch goos {
+	case "darwin":
+		return "open", []string{rawURL}
+	case "windows":
+		return "rundll32", []string{"url.dll,FileProtocolHandler", rawURL}
+	default:
+		return "xdg-open", []string{rawURL}
+	}
+}
 
 var openAIBrowserOpener = func(rawURL string) error {
-	var cmd *exec.Cmd
-	switch openAIRuntimeGOOS {
-	case "darwin":
-		cmd = openAIExecCommand("open", rawURL)
-	case "windows":
-		cmd = openAIExecCommand("rundll32", "url.dll,FileProtocolHandler", rawURL)
-	default:
-		cmd = openAIExecCommand("xdg-open", rawURL)
-	}
-	return cmd.Start()
+	name, args := browserOpenCommand(runtime.GOOS, rawURL)
+	return exec.Command(name, args...).Start()
 }
 
 var (
@@ -137,7 +121,7 @@ func runOpenAILogin(args []string, stdin io.Reader, stdout, stderr io.Writer) er
 		return errConflictingLoginFlows
 	}
 
-	resolvedStateDir, err := resolveOpenAIStateDirAction(*workDir, *stateDir)
+	resolvedStateDir, err := resolveOpenAIStateDir(*workDir, *stateDir)
 	if err != nil {
 		return err
 	}
@@ -187,7 +171,7 @@ func chooseLoginMode(forceDevice, forceBrowser bool) (mode, reason string) {
 	case forceBrowser:
 		return "browser", "forced"
 	}
-	if isHeadlessLoginAction() {
+	if isHeadlessLogin() {
 		return "device", "auto_no_display"
 	}
 	return "browser", "auto"

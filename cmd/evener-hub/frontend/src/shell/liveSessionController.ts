@@ -6,13 +6,9 @@ import { adjacentLiveSessionRef } from "./rail/liveSessionCycle";
 // of the world comes through LiveSessionDeps, so it runs without stores or a
 // DOM.
 //
-// The live section pages forward like needs_you. At the last LOADED live row,
-// next demand-loads the following page and continues into it rather than
-// wrapping over the loaded subset, which would skip every live session behind
-// the remaining count. previous wraps within loaded rows (pages only page
-// forward, so the true tail is unknowable until every page is in); an
-// UNLOADED section instead demand-loads through the remaining pages to the
-// tail.
+// Live pages forward. Next at the last loaded ref reads until a new ref
+// arrives or Live runs out. Previous from outside the list or its first
+// row reads to the end before choosing the last session in display order.
 export interface LiveSessionDeps {
   generation(): string;
   liveRefs(): readonly string[];

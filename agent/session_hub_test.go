@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -57,9 +58,7 @@ func TestManagerAdmissionOrdinaryForgedDiscovery(t *testing.T) {
 		return agenttest.ToolCallResponse(llm.ToolCallData{ID: "forged-discovery", Name: "job_list", Arguments: json.RawMessage(`{"hub":{"mode":"discovery"}}`), Type: "function"})
 	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("done") })
 	root := newMessagingRoot(t, adapter, nil)
-	// TRIPWIRE: scripted responses complete immediately; this only guards a hung request.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -211,12 +210,7 @@ func TestManagerModeKeepsRunningAndIdleOwnedDelegateSend(t *testing.T) {
 			if start.result.Err != nil || start.result.Action != "started" {
 				t.Fatalf("start owned delegate: %+v", start.result)
 			}
-			select {
-			case <-entered:
-			// TRIPWIRE: scripted model request blocks at this signal only.
-			case <-time.After(10 * time.Second):
-				t.Fatal("owned delegate never reached running state")
-			}
+			testwait.Receive(t, "the owned delegate to reach running state", entered)
 			send := func(message string) {
 				t.Helper()
 				args, err := json.Marshal(map[string]any{"to": fixture.delegateID, "content": message})
@@ -290,7 +284,6 @@ func TestManagerRequestActualPolicyMatrix(t *testing.T) {
 					root.SetHubClient(&managerStateForUnit{})
 					return root, adapter
 				}
-				// TRIPWIRE: scripted responses finish promptly; this guards a hung request.
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
 				for _, manager := range []bool{false, true} {

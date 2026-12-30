@@ -188,7 +188,18 @@ func TestHostPushCredentialsDisposableHostE2E(t *testing.T) {
 	// the test-owned directory and runs the host hub from it. The host's real
 	// install at ~/.local/bin/evener is never touched (hashed before/after in the
 	// guard just above).
-	host.writeFile(hostBin, stageHostTargetBinary(t, goos, goarch))
+	// Unstamped, so its reported version ("dev") matches the controller's own
+	// unstamped test build: the version ladder compares the strings, so a stamped
+	// artifact would be refused rather than bridged to.
+	stagedBin, err := buildHostTargetBinary(goos, goarch, goos+"-"+goarch)
+	if err != nil {
+		t.Fatalf("stage the disposable-host binary: %v", err)
+	}
+	stagedBytes, err := os.ReadFile(stagedBin)
+	if err != nil {
+		t.Fatalf("read staged binary %s: %v", stagedBin, err)
+	}
+	host.writeFile(hostBin, stagedBytes)
 	host.mustRun("chmod 700 " + shellquote.RemoteWord(hostBin))
 
 	// The disposable host config root: the provider instance the push joins

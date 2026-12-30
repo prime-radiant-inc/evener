@@ -93,6 +93,10 @@ var (
 func testRegistryWith(extra map[string]registry.Provider) (*registry.Registry, error) {
 	instances := testRegistryInstances()
 	maps.Copy(instances, extra)
+	return testRegistryOf(instances)
+}
+
+func testRegistryOf(instances map[string]registry.Provider) (*registry.Registry, error) {
 	key, err := json.Marshal(instances)
 	if err != nil {
 		return nil, err
@@ -129,6 +133,17 @@ func testRegistry(t *testing.T) *registry.Registry {
 // *testing.T: a fixture registry that fails to load is a broken fixture.
 func mustTestRegistry(extra map[string]registry.Provider) *registry.Registry {
 	r, err := testRegistryWith(extra)
+	if err != nil {
+		panic("agent: test registry: " + err.Error())
+	}
+	return r
+}
+
+// mustTestRegistryOnly is mustTestRegistry without the fixture instances. A
+// session with real I/O asks every instance it can delegate to for its models,
+// and the fixtures name public endpoints.
+func mustTestRegistryOnly(instances map[string]registry.Provider) *registry.Registry {
+	r, err := testRegistryOf(instances)
 	if err != nil {
 		panic("agent: test registry: " + err.Error())
 	}

@@ -5,47 +5,29 @@ import (
 	"testing"
 )
 
-// TestMessageKind covers every Kind() branch.
-func TestMessageKind(t *testing.T) {
-	id := NewIntID(1)
-	cases := []struct {
-		name string
-		msg  Message
-		want MessageKind
-	}{
-		{"request", RequestMessage(id, "m", nil), MessageRequest},
-		{"notification", NotificationMessage("m", nil), MessageNotification},
-		{"response", ResponseMessage(id, "ok"), MessageResponse},
-		{"error", ErrorMessage(id, InternalError("x")), MessageError},
-		{"empty", Message{}, MessageInvalid},
-	}
-	for _, c := range cases {
-		if got := c.msg.Kind(); got != c.want {
-			t.Errorf("%s: Kind() = %d, want %d", c.name, got, c.want)
-		}
-	}
-}
-
-// TestMessageIDString covers every IDString() branch:
-// request, response, and error frames return their id; a notification (and an
-// empty message) returns "".
-func TestMessageIDString(t *testing.T) {
+func TestMessageKindAndIDString(t *testing.T) {
 	id := NewIntID(42)
 	cases := []struct {
-		name string
-		msg  Message
-		want string
+		name     string
+		msg      Message
+		wantKind MessageKind
+		wantID   string
 	}{
-		{"request", RequestMessage(id, "m", nil), "42"},
-		{"response", ResponseMessage(id, "ok"), "42"},
-		{"error", ErrorMessage(id, InternalError("x")), "42"},
-		{"notification", NotificationMessage("m", nil), ""},
-		{"empty", Message{}, ""},
+		{"request", RequestMessage(id, "m", nil), MessageRequest, "42"},
+		{"notification", NotificationMessage("m", nil), MessageNotification, ""},
+		{"response", ResponseMessage(id, "ok"), MessageResponse, "42"},
+		{"error", ErrorMessage(id, InternalError("x")), MessageError, "42"},
+		{"empty", Message{}, MessageInvalid, ""},
 	}
 	for _, c := range cases {
-		if got := c.msg.IDString(); got != c.want {
-			t.Errorf("%s: IDString() = %q, want %q", c.name, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.msg.Kind(); got != c.wantKind {
+				t.Errorf("Kind() = %d, want %d", got, c.wantKind)
+			}
+			if got := c.msg.IDString(); got != c.wantID {
+				t.Errorf("IDString() = %q, want %q", got, c.wantID)
+			}
+		})
 	}
 }
 

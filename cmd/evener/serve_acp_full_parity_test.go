@@ -47,6 +47,7 @@ func TestValidateACPLaunchFullModeFlags(t *testing.T) {
 		fs.Int("app-replay-size", 0, "")
 		fs.Bool("non-interactive", false, "")
 		fs.Bool("manager", false, "")
+		fs.Bool("session-spawning", false, "")
 		fs.Bool("peer-messaging", false, "")
 		fs.String("plugin-root", "", "")
 		fs.String("agents-doc", "", "")
@@ -64,6 +65,7 @@ func TestValidateACPLaunchFullModeFlags(t *testing.T) {
 		{"--acp-harness=claude", "--skills-dir=/tmp/skills"},
 		{"--acp-harness=claude", "--plugin-dir=/tmp/p", "--enabled-plugins=foo", "--plugin-root=/tmp/pr"},
 		{"--acp-harness=claude", "--mcp=ext:/bin/true", "--mcp-config=/tmp/mcp.json"},
+		{"--acp-harness=claude", "--trust-project-mcp"},
 		{"--acp-harness=claude", "--system-prompt=/tmp/sys.md", "--system-prompt-append=/tmp/app.md", "--agents-doc=/tmp/AGENTS.md", "--agent=explorer"},
 		{"--acp-harness=claude", "--non-interactive", "--manager"},
 		{"--acp-harness=claude", "--preload-tool=grep", "--code-mode", "--tool-mode=hybrid"},
@@ -86,6 +88,7 @@ func TestValidateACPLaunchFullModeFlags(t *testing.T) {
 		{"--acp-harness=claude", "--context-strategy=session-log"},
 		{"--acp-harness=claude", "--code-llm-model=openai/gpt-5"},
 		{"--acp-harness=claude", "--share-task-store"},
+		{"--acp-harness=claude", "--session-spawning"},
 	}
 	for _, args := range alwaysRejected {
 		fs := newServeFlagSet(args)
@@ -102,13 +105,9 @@ func TestPiFullAdapterRejectsUnsupportedVersion(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	oldPi := filepath.Join(dir, "pi-old")
-	if err := os.WriteFile(oldPi, []byte("#!/bin/sh\necho 'pi 0.9.8'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, oldPi, "#!/bin/sh\necho 'pi 0.9.8'\n")
 	newPi := filepath.Join(dir, "pi-new")
-	if err := os.WriteFile(newPi, []byte("#!/bin/sh\necho 'pi 1.10.0'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, newPi, "#!/bin/sh\necho 'pi 1.10.0'\n")
 
 	adapter := piFullAdapter{}
 	cmdOld := exec.Command("/bin/true")
@@ -444,6 +443,9 @@ func TestServeACPFullParityAskUserPluginsAndToolState(t *testing.T) {
 	}
 	if threadAfter.Thread.Evener.Manager {
 		t.Fatalf("expected non-manager ACP root to report Manager=false")
+	}
+	if threadAfter.Thread.Evener.SessionSpawning {
+		t.Fatalf("expected ACP root to report SessionSpawning=false")
 	}
 
 	// Publishing Manager on a full-mode ACP server exposes Evener.Manager=true

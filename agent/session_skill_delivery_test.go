@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
@@ -279,7 +280,7 @@ func TestSkillDelivery_UserReinvocationRecordsAuthorization(t *testing.T) {
 	// authorization keeps a compaction reload of the recorded source allowed.
 	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\ndisable-model-invocation: true\n---\n"+body)
 	identity := ordinary.Identity
-	if _, err := s.prepareSkillActivations(context.Background(), []skillInvocation{{
+	if _, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{
 		Name: "opaque", Source: &identity, Route: "compaction_reload",
 	}}); err != nil {
 		t.Fatalf("authorized compaction reload denied after the source disabled model invocation: %v", err)
@@ -918,7 +919,8 @@ func TestSkillDelivery_RestoreRechecksAvailability(t *testing.T) {
 		if len(carriers) != 1 {
 			t.Fatalf("restored carrier envelopes=%d, want one", len(carriers))
 		}
-		_, _, _, planReq, _, _, err := restored.prepareModelRequestWithError(context.Background(), 0, &events.RoundTimings{})
+		prepared, err := restored.prepareModelRequestWithError(context.Background(), 0, &events.RoundTimings{})
+		planReq := prepared.request
 		if err != nil {
 			t.Fatalf("prepare a capable dispatch: %v", err)
 		}
@@ -1050,7 +1052,7 @@ func recordedSkillEnvelopes(t *testing.T, s *Session) []skillEnvelope {
 	s.mu.Unlock()
 	// A turn past the preserve tail carries a stub between turns, so the
 	// envelope scan reads the history hydrated.
-	turns = s.hydrateCapturedTurnsBestEffort(turns)
+	turns = s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, turns)
 	var envelopes []skillEnvelope
 	for _, turn := range turns {
 		envelopes = append(envelopes, messageSkillEnvelopes(t, turn.Message)...)
@@ -1245,7 +1247,7 @@ func TestSkillDelivery_FrozenPlusOrdinary(t *testing.T) {
 	}
 	select {
 	case <-sub.done:
-	case <-time.After(30 * time.Second): // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for child")
 	}
 	child := sub.sess
@@ -1402,32 +1404,6 @@ func (a *skillContinuationAdapter) Stream(context.Context, llm.Request) (llm.Str
 
 func (a *skillContinuationAdapter) PlanResponsesContinuation(req llm.Request) (llm.ResponsesContinuationPlan, error) {
 	return phase4DIContinuationPlan(req), nil
-}
-
-// Scripting the next turn beside a running drive must not race: the step is
-// read under the engine's mutex and run outside it, and setSteps writes under
-// the same mutex.
-func TestSkillContinuationAdapterScriptingIsRaceFreeUnderConcurrentDrive(t *testing.T) {
-	adapter := &skillContinuationAdapter{}
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		for range 100 {
-			_, _ = adapter.Complete(context.Background(), llm.Request{})
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for range 100 {
-			adapter.setSteps([]func(req llm.Request) (llm.Response, error){
-				func(llm.Request) (llm.Response, error) {
-					return agenttest.FinalResponse("done"), nil
-				},
-			})
-		}
-	}()
-	wg.Wait()
 }
 
 func (a *skillContinuationAdapter) Requests() []llm.Request {
@@ -1809,23 +1785,8 @@ func TestSkillDelivery_CommitSaveFailureKeepsObligationsPending(t *testing.T) {
 		t.Fatalf("seed the pending obligation: %v", err)
 	}
 
-	activation := schema.OrdinarySkillActivation{
-		Identity:     identity,
-		Route:        "model_tool",
-		InvocationID: obligation.InvocationID,
-	}
-	commit := skillDeliveryCommit{
-		Revision: revision,
-		Outcomes: []schema.SkillActivationOutcome{{
-			SessionID:    s.id,
-			InvocationID: obligation.InvocationID,
-			ToolCallID:   obligation.ToolCallID,
-			Identity:     identity,
-			Status:       "delivered",
-			Activation:   &activation,
-		}},
-		SatisfiedInvocationIDs: []string{obligation.InvocationID},
-	}
+	commit := skillstate.DeliveryCommit{Revision: revision}
+	commit.PlanDelivery(s.id, obligation, nil)
 
 	repair := breakSessionMetaPath(t, s)
 	if _, err := s.commitSkillDelivery(context.Background(), commit); err == nil {
@@ -1968,7 +1929,7 @@ func TestSkillDelivery_SaveFailureNotificationReconciledAtRestore(t *testing.T) 
 				t.Fatalf("remove the fixture source: %v", err)
 			}
 		})
-		reconcileSkillCompactionReceipts(slices.All(entries), stale, s.id)
+		skillstate.Reconcile(slices.All(entries), stale, s.id)
 		if len(stale.Obligations) != 0 {
 			t.Fatalf("reconciled obligations = %+v, want none: the durable failure notification already finalized it", stale.Obligations)
 		}
@@ -1999,7 +1960,7 @@ func TestSkillDelivery_SaveFailureNotificationReconciledAtRestore(t *testing.T) 
 		if delivered.Identity == before {
 			t.Fatal("test setup: the source change did not produce a new identity")
 		}
-		reconcileSkillCompactionReceipts(slices.All(entries), stale, s.id)
+		skillstate.Reconcile(slices.All(entries), stale, s.id)
 		if len(stale.Obligations) != 1 {
 			t.Fatalf("reconciled obligations = %+v, want the one corrected obligation", stale.Obligations)
 		}

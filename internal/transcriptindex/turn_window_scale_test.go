@@ -3,6 +3,9 @@ package transcriptindex
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -84,4 +87,68 @@ func writeTurnWindowSession(t *testing.T, turns int) string {
 		)
 	}
 	return writeFixture(t, fixture{header: transcript.Header{SessionID: "turn_window_scale"}, lines: lines})
+}
+
+type measuredTranscript struct {
+	transcriptFile
+	bytes int
+}
+
+func (f *measuredTranscript) ReadAt(buf []byte, off int64) (int, error) {
+	n, err := f.transcriptFile.ReadAt(buf, off)
+	f.bytes += n
+	return n, err
+}
+
+func TestMessageWindowSkipsToolBodies(t *testing.T) {
+	lines := outlineLines()
+	human := steering(bigOutput())
+	human.SteeringSource = "user"
+	lines = append(lines, entryLine(human), entryLine(steering(bigOutput())))
+	output := strings.Repeat("x", 512<<10)
+	lines = append(lines, entryLine(assistant(call("huge", "shell", "{}"))),
+		entryLine(results(result("huge", "shell", output))))
+	path := writeOutlineFixture(t, outlineHeader(), lines)
+	x := openIndex(t, path, DirFor(path))
+	selector := appwire.ThreadTurnWindow{Latest: 2}
+	full, err := x.ResolveTurnWindow(selector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := &measuredTranscript{transcriptFile: x.transcript}
+	x.transcript = file
+	var got ResolvedTurnWindow
+	err = x.ReadAt(x.meta.Length, func(s *Snapshot) error {
+		got, err = s.ResolveMessageWindow(selector)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("message window read %d journal bytes", file.bytes)
+	if file.bytes >= len(output) {
+		t.Errorf("read %d journal bytes for a window with a %d-byte excluded result", file.bytes, len(output))
+	}
+	if len(got.Candidates) != len(full.Candidates) || !slices.Equal(got.TurnIDs, full.TurnIDs) {
+		t.Fatalf("lost a candidate or turn: %d/%d, %v/%v", len(got.Candidates), len(full.Candidates), got.TurnIDs, full.TurnIDs)
+	}
+	messages := appwire.ThreadWindowParams{ItemTypes: []string{"messages"}}
+	var tool, steeringSeen bool
+	for i, c := range full.Candidates {
+		item := got.Candidates[i].Item
+		if messages.IncludesItem(c.Item) {
+			steeringSeen = steeringSeen || item.Type == "steering"
+			if !reflect.DeepEqual(item, c.Item) {
+				t.Errorf("changed selected %s at %d", c.Item.Type, i)
+			}
+			continue
+		}
+		tool = tool || len(c.Item.Output) >= len(output)
+		if messages.IncludesItem(item) || item.Type != c.Item.Type || item.TranscriptKey != c.Item.TranscriptKey || item.Version != c.Item.Version || item.Position == nil || *item.Position != c.Position || item.Output != "" || item.Text != "" || item.ArgumentsJSON != "" {
+			t.Errorf("bad exclusion for %s at %d", c.Item.Type, i)
+		}
+	}
+	if !tool || !steeringSeen {
+		t.Fatalf("fixture missing tool=%t or human steering=%t", tool, steeringSeen)
+	}
 }

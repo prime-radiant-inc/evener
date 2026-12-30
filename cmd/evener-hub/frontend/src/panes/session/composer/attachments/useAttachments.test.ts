@@ -1,157 +1,32 @@
 import { MAX_ATTACHMENT_BYTES, MAX_FILE_BYTES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS } from "@evener/appwire-client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { installImageDecode } from "../../testing/imageEncoding";
 import * as ImageEncoding from "./encodeImage";
 import { type TextEditor, useAttachments } from "./useAttachments";
 
-// Same jsdom canvas-stub technique as encodeImage.test.ts (see that file's
-// own header comment) - useAttachments calls the REAL encodeImage
-// internally, so its tests exercise the real orchestration end to end
-// rather than mocking the module it depends on.
+// useAttachments calls the REAL encodeImage internally, so its tests exercise
+// the real orchestration end to end rather than mocking the module it depends
+// on. The encode spy records each call so flush() can await the pipeline and
+// the controlled decode stub can await the matching encode.
 const realEncodeImage = ImageEncoding.encodeImage;
-let originalGetContext: typeof HTMLCanvasElement.prototype.getContext;
-let originalToBlob: typeof HTMLCanvasElement.prototype.toBlob;
-let originalImage: typeof Image;
-let originalCreateObjectURL: typeof URL.createObjectURL;
-let originalRevokeObjectURL: typeof URL.revokeObjectURL;
-let decodes: Promise<void>[];
 let pendingEncodes: Promise<unknown>[];
 let encodeSpy: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
-  decodes = [];
   pendingEncodes = [];
   encodeSpy = vi.spyOn(ImageEncoding, "encodeImage").mockImplementation((blob) => {
     const completion = realEncodeImage(blob);
     pendingEncodes.push(completion);
     return completion;
   });
-  originalGetContext = HTMLCanvasElement.prototype.getContext;
-  originalToBlob = HTMLCanvasElement.prototype.toBlob;
-  originalImage = globalThis.Image;
-  originalCreateObjectURL = URL.createObjectURL;
-  originalRevokeObjectURL = URL.revokeObjectURL;
-  URL.createObjectURL = () => "blob:fake";
-  URL.revokeObjectURL = () => {};
-
-  HTMLCanvasElement.prototype.getContext = (() => ({
-    drawImage() {},
-    fillRect() {},
-  })) as unknown as typeof originalGetContext;
-  HTMLCanvasElement.prototype.toBlob = function (this: HTMLCanvasElement, callback: BlobCallback, type?: string): void {
-    callback(new Blob([new Uint8Array([1, 2, 3])], { type: type ?? "image/png" }));
-  };
-  class FakeImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    width = 8;
-    height = 4;
-    private _src = "";
-    set src(value: string) {
-      this._src = value;
-      decodes.push(Promise.resolve().then(() => this.onload?.()));
-    }
-    get src(): string {
-      return this._src;
-    }
-  }
-  // @ts-expect-error stubbing the global Image constructor for this test file only
-  globalThis.Image = FakeImage;
+  installImageDecode({ mode: "settle", width: 8, bytes: [1, 2, 3] });
 });
 
 afterEach(() => {
-  HTMLCanvasElement.prototype.getContext = originalGetContext;
-  HTMLCanvasElement.prototype.toBlob = originalToBlob;
-  globalThis.Image = originalImage;
-  URL.createObjectURL = originalCreateObjectURL;
-  URL.revokeObjectURL = originalRevokeObjectURL;
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
-
-function installImageDimensionsStub(width: number, height: number): void {
-  class SizedImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    naturalWidth = width;
-    naturalHeight = height;
-    width = width;
-    height = height;
-    private _src = "";
-    set src(value: string) {
-      this._src = value;
-      decodes.push(Promise.resolve().then(() => this.onload?.()));
-    }
-    get src(): string {
-      return this._src;
-    }
-  }
-  // @ts-expect-error stubbing the global Image constructor for this test file only
-  globalThis.Image = SizedImage;
-}
-
-function installDecodeErrorStub(): void {
-  class FailingImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    private _src = "";
-    set src(value: string) {
-      this._src = value;
-      Promise.resolve().then(() => this.onerror?.());
-    }
-    get src(): string {
-      return this._src;
-    }
-  }
-  // @ts-expect-error stubbing the global Image constructor for this test file only
-  globalThis.Image = FailingImage;
-}
-
-function installControlledImageStub(): {
-  resolve(index?: number): Promise<void>;
-  reject(index?: number): Promise<void>;
-  count(): number;
-} {
-  const images: ControlledImage[] = [];
-  const baseEncodeIndex = pendingEncodes.length;
-  class ControlledImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    width = 8;
-    height = 4;
-    src = "";
-
-    constructor() {
-      images.push(this);
-    }
-  }
-  // @ts-expect-error stubbing the global Image constructor for this test file only
-  globalThis.Image = ControlledImage;
-  return {
-    count: () => images.length,
-    resolve: (index = images.length - 1) => {
-      const image = images[index];
-      if (!image) throw new Error(`No controlled image at ${index}`);
-      const completion = pendingEncodes[baseEncodeIndex + index];
-      image.onload?.();
-      return Promise.resolve(completion).then(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-    },
-    reject: (index = images.length - 1) => {
-      const image = images[index];
-      if (!image) throw new Error(`No controlled image at ${index}`);
-      const completion = pendingEncodes[baseEncodeIndex + index];
-      image.onerror?.();
-      return Promise.resolve(completion)
-        .catch(() => {})
-        .then(async () => {
-          await Promise.resolve();
-          await Promise.resolve();
-        });
-    },
-  };
-}
 
 // A fake TextEditor backed by a plain in-memory variable - useAttachments'
 // own contract (see its header comment) is that it never touches a DOM
@@ -218,10 +93,9 @@ async function flush(): Promise<void> {
       await Promise.resolve();
       await Promise.resolve();
       await new Promise((resolve) => setTimeout(resolve, 0));
-      const settledDecodes = decodes.splice(0);
       const settledEncodes = pendingEncodes.splice(0);
-      if (settledDecodes.length === 0 && settledEncodes.length === 0) break;
-      await Promise.allSettled([...settledDecodes, ...settledEncodes]);
+      if (settledEncodes.length === 0) break;
+      await Promise.allSettled(settledEncodes);
     }
   });
 }
@@ -316,7 +190,7 @@ test("reset clears settled items and restarts markers at one", async () => {
 });
 
 test("reset invalidates a pending encode success", async () => {
-  const gate = installControlledImageStub();
+  const gate = installImageDecode({ mode: "controlled", encodeCompletions: pendingEncodes });
   const editor = makeFakeEditor();
   const { result } = renderHook(() => useAttachments(editor));
   act(() => result.current.ingestFiles([makeFile("old.png")], () => {}));
@@ -334,7 +208,7 @@ test("reset invalidates a pending encode success", async () => {
 });
 
 test("reset invalidates a pending encode failure without stripping replacement text or reporting rejection", async () => {
-  const gate = installControlledImageStub();
+  const gate = installImageDecode({ mode: "controlled", encodeCompletions: pendingEncodes });
   const editor = makeFakeEditor();
   const onRejected = vi.fn();
   const { result } = renderHook(() => useAttachments(editor));
@@ -353,7 +227,7 @@ test("reset invalidates a pending encode failure without stripping replacement t
 });
 
 test("a rejected pending encode strips its remapped marker, not a literal marker", async () => {
-  const gate = installControlledImageStub();
+  const gate = installImageDecode({ mode: "controlled", encodeCompletions: pendingEncodes });
   const editor = makeFakeEditor();
   const onRejected = vi.fn();
   const { result } = renderHook(() => useAttachments(editor));
@@ -389,7 +263,7 @@ test("a rejected pending encode strips its remapped marker, not a literal marker
 });
 
 test("removing a remapped pending encode prevents its later completion from resurrecting it", async () => {
-  const gate = installControlledImageStub();
+  const gate = installImageDecode({ mode: "controlled", encodeCompletions: pendingEncodes });
   const editor = makeFakeEditor();
   const onRejected = vi.fn();
   const { result } = renderHook(() => useAttachments(editor));
@@ -557,21 +431,6 @@ test("a mixed image and PDF batch uses one monotonic counter", async () => {
   expect(result.current.items.every((item) => !item.pending)).toBe(true);
 });
 
-test("an oversized image is rejected before decode, naming the file", () => {
-  const editor = makeFakeEditor("", 0);
-  const { result } = renderHook(() => useAttachments(editor));
-  const onRejected = vi.fn();
-
-  act(() => {
-    result.current.ingestFiles([makeFile("big.png", "image/png", MAX_SOURCE_BYTES + 1)], onRejected);
-  });
-
-  expect(result.current.items).toHaveLength(0);
-  expect(onRejected).toHaveBeenCalledTimes(1);
-  expect(onRejected.mock.calls[0]?.[0]).toContain("big.png");
-  expect(encodeSpy).not.toHaveBeenCalled();
-});
-
 test("a mixed accept+reject batch combines all rejections into one onRejected call while still accepting the good files", async () => {
   const editor = makeFakeEditor("", 0);
   const { result } = renderHook(() => useAttachments(editor));
@@ -620,7 +479,7 @@ test("the 9th image in one session is rejected on the count cap, naming the file
 
 test("a decode failure settles a raster image as a file and rewrites its marker without touching prose", async () => {
   const editor = makeFakeEditor("keep ", 5);
-  installDecodeErrorStub();
+  installImageDecode({ mode: "fail" });
   const { result } = renderHook(() => useAttachments(editor));
   const onRejected = vi.fn();
 
@@ -644,7 +503,7 @@ test("a decode failure settles a raster image as a file and rewrites its marker 
 // decode) must be silently swallowed instead of reported.
 test("removing a pending attachment before its decode fails suppresses the later rejection entirely", async () => {
   const editor = makeFakeEditor("", 0);
-  installDecodeErrorStub();
+  installImageDecode({ mode: "fail" });
   const { result } = renderHook(() => useAttachments(editor));
   const onRejected = vi.fn();
 
@@ -1179,7 +1038,7 @@ test("renumberOff gives each moved tile its own number", () => {
 // A moved tile keeps its identity through the move: the encode continuation
 // that is still in flight must settle the MOVED tile, not leave it pending.
 test("renumberOff preserves an in-flight encode's identity across the move", async () => {
-  const gate = installControlledImageStub();
+  const gate = installImageDecode({ mode: "controlled", encodeCompletions: pendingEncodes });
   const editor = makeFakeEditor("");
   const { result } = renderHook(() => useAttachments(editor));
   act(() => result.current.ingestFiles([makeFile("pending.png")], () => {}));
@@ -1229,7 +1088,7 @@ test("renumberOff leaves the numbering high-water mark above every number it ass
 });
 
 test("a 10 MB JPEG passes pre-decode admission and settles with image/jpeg mediaType and resized dimensions", async () => {
-  installImageDimensionsStub(4032, 3024);
+  installImageDecode({ mode: "settle", width: 4032, height: 3024, bytes: [1, 2, 3] });
   const editor = makeFakeEditor("", 0);
   const onRejected = vi.fn();
   const { result } = renderHook(() => useAttachments(editor));
@@ -1274,13 +1133,13 @@ test("a 10 MB JPEG passes pre-decode admission and settles with image/jpeg media
   ]);
 });
 
-test("a 26 MB JPEG fails pre-decode admission with zero staged markers", () => {
+test("an image one byte over the source limit fails pre-decode admission with zero staged markers", () => {
   const editor = makeFakeEditor("keep ", 5);
   const onRejected = vi.fn();
   const { result } = renderHook(() => useAttachments(editor));
 
   act(() => {
-    result.current.ingestFiles([makeFile("huge.jpg", "image/jpeg", 26 * 1024 * 1024)], onRejected);
+    result.current.ingestFiles([makeSizedFile("huge.jpg", "image/jpeg", MAX_SOURCE_BYTES + 1)], onRejected);
   });
 
   expect(editor.getText()).toBe("keep ");
@@ -1298,14 +1157,14 @@ test("post-decode ImageEncodeError maps tooManyPixels, tooLarge, and decodeFaile
     try {
       if (mode === "tooManyPixels") {
         expect(8064 * 6049).toBeGreaterThan(MAX_SOURCE_PIXELS);
-        installImageDimensionsStub(8064, 6049);
+        installImageDecode({ mode: "settle", width: 8064, height: 6049, bytes: [1, 2, 3] });
       } else if (mode === "tooLarge") {
-        installImageDimensionsStub(800, 600);
+        installImageDecode({ mode: "settle", width: 800, height: 600, bytes: [1, 2, 3] });
         HTMLCanvasElement.prototype.toBlob = (callback: BlobCallback): void => {
           callback(new Blob([new Uint8Array(MAX_ATTACHMENT_BYTES + 1)], { type: "image/jpeg" }));
         };
       } else {
-        installDecodeErrorStub();
+        installImageDecode({ mode: "fail" });
       }
 
       const editor = makeFakeEditor("keep ", 5);
@@ -1336,7 +1195,7 @@ test("post-decode ImageEncodeError maps tooManyPixels, tooLarge, and decodeFaile
 });
 
 test("a multi-file batch runs one encodeImage call at a time in FIFO order", async () => {
-  const gate = installControlledImageStub();
+  const gate = installImageDecode({ mode: "controlled", encodeCompletions: pendingEncodes });
   const editor = makeFakeEditor("", 0);
   const onRejected = vi.fn();
   const { result } = renderHook(() => useAttachments(editor));
@@ -1377,7 +1236,7 @@ test("a multi-file batch runs one encodeImage call at a time in FIFO order", asy
 });
 
 test("removing a queued attachment before its serial turn starts skips encodeImage and suppresses onRejected", async () => {
-  const gate = installControlledImageStub();
+  const gate = installImageDecode({ mode: "controlled", encodeCompletions: pendingEncodes });
   const editor = makeFakeEditor("", 0);
   const onRejected = vi.fn();
   const { result } = renderHook(() => useAttachments(editor));
@@ -1415,7 +1274,7 @@ test("removing a queued attachment before its serial turn starts skips encodeIma
 });
 
 test("resetting before queued attachments start skips encodeImage, preserves replacement text, and suppresses onRejected", async () => {
-  const gate = installControlledImageStub();
+  const gate = installImageDecode({ mode: "controlled", encodeCompletions: pendingEncodes });
   const editor = makeFakeEditor("", 0);
   const onRejected = vi.fn();
   const { result } = renderHook(() => useAttachments(editor));
@@ -1442,7 +1301,7 @@ test("resetting before queued attachments start skips encodeImage, preserves rep
 });
 
 test("resetting while an encode is in flight still serializes a subsequent ingest behind it", async () => {
-  const gate = installControlledImageStub();
+  const gate = installImageDecode({ mode: "controlled", encodeCompletions: pendingEncodes });
   const editor = makeFakeEditor("", 0);
   const onRejected = vi.fn();
   const { result } = renderHook(() => useAttachments(editor));
@@ -1532,7 +1391,7 @@ test("restores replaced selection when a staged image fails pixel-limit encoding
 });
 
 test("keeps replaced selection removed when a staged image encodes successfully", async () => {
-  const gate = installControlledImageStub();
+  const gate = installImageDecode({ mode: "controlled", encodeCompletions: pendingEncodes });
   const initial = "before replace me after";
   const selectionStart = "before ".length;
   const selectionEnd = "before replace me".length;

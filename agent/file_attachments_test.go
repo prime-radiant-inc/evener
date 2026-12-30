@@ -19,13 +19,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
+
+	"primeradiant.com/evener/agent/internal/model/replay"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
@@ -377,92 +377,29 @@ func TestFileAttachmentsSteeringManifestPairsMarkers(t *testing.T) {
 // placeholder.
 func TestFileAttachmentsQueuedPreviewNamesFiles(t *testing.T) {
 	t.Parallel()
-	single := queuedEntryPreviewLine(queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}}})
+	single := queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}}}.PreviewLine()
 	if single == "" {
 		t.Fatal("a file-only queued entry rendered a blank preview")
 	}
-	multiple := queuedEntryPreviewLine(queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}, {Name: "two.csv"}}})
+	multiple := queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}, {Name: "two.csv"}}}.PreviewLine()
 	if multiple == "" {
 		t.Fatal("a two-file queued entry rendered a blank preview")
 	}
 	if single == multiple {
 		t.Errorf("single-file preview %q and two-file preview %q are identical, want distinct previews", single, multiple)
 	}
-	if got := queuedEntryPreviewLine(queuedInput{
+	if got := (queuedInput{
 		Text:   "please review",
 		Images: []ImageAttachment{{MediaType: "image/png"}},
 		Files:  []schema.AttachedFile{{Name: "one.csv"}},
-	}); got != "please review" {
+	}).PreviewLine(); got != "please review" {
 		t.Errorf("text-plus-attachments preview = %q, want the text to win", got)
 	}
-	if got := queuedEntryPreviewLine(queuedInput{
+	if got := (queuedInput{
 		Images: []ImageAttachment{{MediaType: "image/png"}},
 		Files:  []schema.AttachedFile{{Name: "one.csv"}},
-	}); got == "" {
+	}).PreviewLine(); got == "" {
 		t.Error("an image-plus-file queued entry rendered a blank preview")
-	}
-}
-
-// TestFileAttachmentsForkAtFileOnlyTurnReturnsEmptyInput pins the fork
-// projection: a file-only divergence turn hands the hub an empty prefill, never
-// the machinery manifest. Fork is the one projection site with no filename
-// fallback, so a regression to UserFacingTextForTurn there would leak the
-// <system-notification> block into the fork/edit surface.
-func TestFileAttachmentsForkAtFileOnlyTurnReturnsEmptyInput(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	parentID := "01PARENTFILES00000000002"
-	tw, err := transcript.NewWriter(schema.SessionTranscriptPath(stateDir, parentID), transcript.Header{
-		SessionID:  parentID,
-		CreatedAt:  time.Now().UTC(),
-		ProfileID:  "openai",
-		Model:      "gpt-5.2",
-		WorkingDir: "/tmp/test",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	file := schema.AttachedFile{
-		Name:      "report.csv",
-		MediaType: "text/csv",
-		Size:      int64(len("a,b\n")),
-		Path:      "/state/scratch/uploads/report.csv",
-		Marker:    1,
-	}
-	fileTurn := schema.NewTurn(schema.TurnUserInput, buildUserInputMessage("", nil, []schema.AttachedFile{file}))
-	fileTurn.Files = []schema.AttachedFile{file}
-	for _, turn := range []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("first task")),
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("first reply")),
-		fileTurn,
-	} {
-		if _, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatalf("Record turn: %v", err)
-		}
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("Close transcript: %v", err)
-	}
-	meta := schema.SessionMeta{
-		ID:        parentID,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    schema.ConfigSnapshot{MaxToolRoundsPerInput: 50},
-		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/tmp/test"},
-		CreatedAt: time.Now().UTC(),
-		UpdatedAt: time.Now().UTC(),
-		TurnCount: 1,
-	}
-	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-		t.Fatalf("SaveSessionMeta: %v", err)
-	}
-
-	if _, originalInput, err := ForkSessionAtUserTurn(stateDir, parentID, 3, ""); err != nil {
-		t.Fatalf("ForkSessionAtUserTurn: %v", err)
-	} else if originalInput != "" {
-		// Empty is the whole contract: any text here is either the machinery
-		// manifest or prose the file-only turn never had.
-		t.Fatalf("fork prefill = %q, want empty for a file-only turn", originalInput)
 	}
 }
 
@@ -512,7 +449,7 @@ func TestFileOnlySteerIsUserInitiatedForCopilot(t *testing.T) {
 		Name:      "report.csv",
 		MediaType: "text/csv",
 		Size:      12,
-		Path:      "/tmp/evener-scratch-a/s1/uploads/report.csv",
+		Path:      "/tmp/evener-1000/scratch/a/s1/uploads/report.csv",
 		Marker:    1,
 	}
 	toolCall := schema.NewTurn(schema.TurnAssistant, llm.Message{
@@ -540,7 +477,7 @@ func TestFileOnlySteerIsUserInitiatedForCopilot(t *testing.T) {
 	copilot := &tokenauth.Copilot{}
 	checkInitiator := func(turns []schema.Turn, want string) {
 		t.Helper()
-		msgs := expandHistory(turns, replayScope{})
+		msgs := replay.Expand(turns, replay.Scope{})
 		httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://api.githubcopilot.com/chat/completions", nil)
 		if err != nil {
 			t.Fatalf("NewRequest: %v", err)
@@ -563,7 +500,7 @@ func TestFileOnlySteerIsUserInitiatedForCopilot(t *testing.T) {
 
 	// The projected provider message must keep the manifest flagged as machinery
 	// while adding a user-authored non-machinery part.
-	projected := expandHistory(append(slices.Clone(baseTurns), fileSteer), replayScope{})
+	projected := replay.Expand(append(slices.Clone(baseTurns), fileSteer), replay.Scope{})
 	last := projected[len(projected)-1]
 	var hasUserPart, hasMachineryManifest bool
 	for _, part := range last.Content {

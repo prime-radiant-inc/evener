@@ -100,9 +100,6 @@ func TestDelegateReadOnly_NoSessionProviderOrWritableOpen(t *testing.T) {
 	}
 	want := mustReadonlyFileState(t, path)
 
-	if _, err := LoadSessionHistoricalJobRecords(stateDir, sessionID); err != nil {
-		t.Fatalf("historical record projection constructed writable state: %v", err)
-	}
 	if _, err := LoadSessionJobActivityTree(context.Background(), stateDir, sessionID, appwire.JobsListParams{}); err != nil {
 		t.Fatalf("historical activity projection constructed writable state: %v", err)
 	}

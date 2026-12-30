@@ -474,43 +474,6 @@ api_key = "voice-fixture-not-a-secret"
 	}
 }
 
-func voiceJourneyInspection(t *testing.T, call *fakellm.Call, toolCallID string) appwire.SessionOperationResponse {
-	t.Helper()
-	messages, _ := call.Body["messages"].([]any)
-	for _, raw := range messages {
-		message, _ := raw.(map[string]any)
-		if message["role"] != "tool" || message["tool_call_id"] != toolCallID {
-			continue
-		}
-		body, _ := message["content"].(string)
-		var result appwire.SessionOperationResponse
-		// Loop protection may append a warning after the operation's JSON.
-		if err := json.NewDecoder(strings.NewReader(body)).Decode(&result); err != nil {
-			t.Fatalf("decode correlated manager inspection: %v", err)
-		}
-		return result
-	}
-	t.Fatal("manager request has no result for the current inspection call")
-	return appwire.SessionOperationResponse{}
-}
-
-// A quiet socket is only a control connection. Provider startup belongs to Talk.
-func voiceJourneyConnect(ctx context.Context, t *testing.T, endpoint string, headers http.Header) *websocket.Conn {
-	t.Helper()
-	device, response, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{HTTPHeader: headers})
-	if err != nil {
-		status := 0
-		if response != nil {
-			status = response.StatusCode
-			if response.Body != nil {
-				_ = response.Body.Close()
-			}
-		}
-		t.Fatalf("voice socket boundary: durable Arm passed, scoped-grant WebSocket upgrade returned HTTP %d instead of 101; Talk/PCM and later phases were not exercised", status)
-	}
-	return device
-}
-
 func voiceJourneyTalk(ctx context.Context, t *testing.T, device *websocket.Conn, peers <-chan realtimePeer) (realtimePeer, map[string]any) {
 	t.Helper()
 	type deviceResult struct {
@@ -562,30 +525,4 @@ func voiceJourneyTalk(ctx context.Context, t *testing.T, device *websocket.Conn,
 		}
 	}
 	return peer, inputStarted
-}
-
-// Match native ready handling: every connection reports its retained playback
-// floor, even a fresh Arm whose minimum is still zero.
-func voiceJourneyAcknowledgeReady(t *testing.T, device realtimePeer, ready map[string]any, minimum uint64) {
-	t.Helper()
-	generation, ok := ready["generation"].(float64)
-	if !ok || generation < 1 || generation >= voiceMaxGeneration || generation != float64(uint64(generation)) {
-		t.Fatal("ready did not advertise a representable positive generation")
-	}
-	device.send(fmt.Sprintf(`{"type":"interrupt","generation":%d,"playedSamples":{}}`, max(uint64(generation), minimum)-1))
-}
-
-func voiceJourneyEvent(t *testing.T, device realtimePeer, want string) map[string]any {
-	t.Helper()
-	for {
-		event := device.read()
-		kind, _ := event["type"].(string)
-		if kind == want {
-			return event
-		}
-		switch kind {
-		case "error", "speech_start", "audio", "speech_text", "speech_end", "delivery_end":
-			t.Fatalf("device event %q (code=%v) before expected %q", kind, event["code"], want)
-		}
-	}
 }

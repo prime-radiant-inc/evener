@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -33,7 +35,6 @@ func FuzzJobManagerErrorRecoveryProgram(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		p := decodeJobManagerErrorProgram(data)
-		runAgentJobsSeed100(t, p.output)
 		first := runJobManagerErrorProgram(t, p)
 		if replay := runJobManagerErrorProgram(t, p); !reflect.DeepEqual(first, replay) {
 			t.Fatalf("job-manager error replay changed:\nfirst:  %#v\nreplay: %#v", first, replay)
@@ -153,7 +154,7 @@ func assertJobManagerCreateFailures(t *testing.T, p jobManagerErrorProgram) {
 		if rec, err := jm.createShell(createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, want) {
 			t.Fatalf("create with output failure = (%+v, %v)", rec, err)
 		}
-		if len(jm.running) != 0 || len(jm.list(listFilter{})) != 0 {
+		if len(jm.running) != 0 || len(jm.list(jobview.Filter{})) != 0 {
 			t.Fatal("output-open failure left a job behind")
 		}
 	})
@@ -184,7 +185,7 @@ func assertJobManagerCreateFailures(t *testing.T, p jobManagerErrorProgram) {
 		if rec, err := jm.createShell(createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, want) {
 			t.Fatalf("create with append failure = (%+v, %v)", rec, err)
 		}
-		if len(jm.running) != 0 || len(jm.list(listFilter{})) != 0 {
+		if len(jm.running) != 0 || len(jm.list(jobview.Filter{})) != 0 {
 			t.Fatal("start-append failure left a durable or running job")
 		}
 	})
@@ -241,8 +242,8 @@ func assertJobManagerLostRuntimeRecovery(t *testing.T, p jobManagerErrorProgram)
 		t.Fatalf("close recovery source store: %v", err)
 	}
 
-	var notifications []jobNotification
-	restarted, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(n jobNotification) {
+	var notifications []delivery.JobNotification
+	restarted, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
 		notifications = append(notifications, n)
 	})
 	if err != nil {

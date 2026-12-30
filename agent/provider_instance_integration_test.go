@@ -99,7 +99,7 @@ func TestProviderInstance_RenamedOpenAI_IdentityAndBehavior(t *testing.T) {
 	defer sess.Close()
 
 	// ── Assertion 1: session turn completes with the right response ──
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hello", nil)
 	if err != nil {
@@ -231,7 +231,7 @@ func TestProviderInstance_GoogleSwitchDoesNotWireWebSearch(t *testing.T) {
 	defer sess.Close()
 
 	hasWireTool := func(name string) bool {
-		for _, td := range sess.allToolDefinitions(0) {
+		for _, td := range sess.ToolDefinitions() {
 			if td.Name == name {
 				return true
 			}

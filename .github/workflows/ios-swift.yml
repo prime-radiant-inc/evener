@@ -44,8 +44,8 @@ permissions:
   contents: read
 
 env:
-  # The verdict, as ci.yml's aggregates read it: each lane succeeded, or was
-  # skipped because the changes job named it.
+  # The verdict, in the words of ci.yml's aggregates: each lane succeeded, or
+  # was skipped because the changes job named it.
   REQUIRE_LANES: >-
     (.changes.outputs.skip // "") as $s
     | (if .changes.result == "success" and $s != "" then $s | fromjson else [] end) as $skipped
@@ -54,15 +54,19 @@ env:
 
 jobs:
   # Names the lanes to skip: on a pull request, each lane the change cannot
-  # affect; in a merge group, all of them or none. A push and a dispatch have
-  # no base to compare with and run every lane, and so does a run whose changes
-  # job fails. main does not require this workflow, so the merge queue does not
-  # wait for it: a lane skipped wrongly on a pull request shows on main.
+  # affect; in a merge group, all of them or none; and in both, the lanes that
+  # a push to main already passed on the same files (the step `passed`). A push
+  # and a dispatch have no base to compare with and run every lane, and so does
+  # a run whose changes job fails. main does not require this workflow, so the
+  # merge queue does not wait for it: a lane skipped wrongly on a pull request
+  # shows on main.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions: { contents: read, actions: read }
     outputs:
-      skip: ${{ steps.lanes.outputs.skip }}
+      skip: ${{ steps.passed.outputs.skip || steps.lanes.outputs.skip }}
+      key: ${{ steps.passed.outputs.key }}
       kit-reads: ${{ steps.lanes.outputs.kit-reads }}
     steps:
       # On a pull request this is the merge commit, and its first parent is
@@ -76,11 +80,15 @@ jobs:
             /ios/scripts/ci-lanes.py
           sparse-checkout-cone-mode: false
       - id: lanes
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push'
         env:
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME:-}" = push ]; then
+            ios/scripts/ci-lanes.py --skip all </dev/null | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
           base='HEAD^1' skip=each
           if [ -n "$QUEUE_BASE" ]; then
             # A queue candidate can span several pull requests, so its base is
@@ -90,6 +98,38 @@ jobs:
           fi
           git diff --name-only --no-renames -z "$base" HEAD > "$RUNNER_TEMP/changed"
           ios/scripts/ci-lanes.py --skip "$skip" < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
+      # Skips kit, archive and simulator if a push to main passed all three on
+      # exactly these files, all in ios/ or kit-reads. Any pull request can
+      # upload an artifact under this name, and GitHub lists a push of a tag
+      # named main as a main push too: only a commit that refs/heads/main holds
+      # ran main's code.
+      - id: passed
+        if: steps.lanes.outputs.kit-reads
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIT_READS: ${{ steps.lanes.outputs.kit-reads }}
+          SKIP: ${{ steps.lanes.outputs.skip }}
+        run: |
+          set -euo pipefail
+          key="ios-passed-$(sed 's|^/||' <<<"${KIT_READS:?}" | tr '\n' '\0' | xargs -0 git ls-tree -r HEAD ios/ | git hash-object --stdin)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          [ "${GITHUB_EVENT_NAME:-}" != push ] || exit 0
+          [ "$GITHUB_RUN_ATTEMPT" = 1 ] || exit 0
+          actions="repos/$GITHUB_REPOSITORY/actions"
+          runs="$(gh api "$actions/workflows/ios-swift.yml/runs?branch=main&event=push&per_page=10" \
+            --jq '.workflow_runs[] | select(.event == "push" and .head_branch == "main") | "\(.id) \(.head_sha)"')"
+          while read -r run commit; do
+            [ -n "$run" ] && [ -n "$commit" ] || continue
+            artifact="$(gh api "$actions/runs/$run/artifacts?name=$key" \
+              --jq '[.artifacts[] | select(.expired | not)][0].id // empty')"
+            [ -n "$artifact" ] || continue
+            place="$(gh api "repos/$GITHUB_REPOSITORY/compare/refs/heads/main...$commit?per_page=1" --jq .status 2>/dev/null || true)"
+            [ "$place" = identical ] || [ "$place" = behind ] || continue
+            echo "skip=$(jq -c '. + ["kit", "archive", "simulator"] | unique' <<<"$SKIP")" >> "$GITHUB_OUTPUT"
+            echo "kit, archive and simulator passed on these files in run $run." >> "$GITHUB_STEP_SUMMARY"
+            break
+          done <<<"$runs"
 
   distribution:
     needs: [changes]
@@ -107,7 +147,7 @@ jobs:
       - &toolchain
         name: Select the distribution toolchain
         run: sudo xcode-select --switch /Applications/Xcode_27.2.app
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1
+      - uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e # v1
         with:
           ruby-version: "3.3.6"
           bundler: "2.7.2"
@@ -124,6 +164,9 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'kit') }}
     runs-on: xcode-27
     timeout-minutes: 45
+    env:
+      SAVED_BUILD: kit
+      SAVES: ${{ github.event_name == 'push' }}
     steps:
       # Only what ios/ci-lanes.json says the kit reads is checked out, so a
       # test that reads anything else fails here instead of going unrun when
@@ -137,6 +180,22 @@ jobs:
       - *toolchain
       - name: Check client behavior
         run: ios/scripts/test-kit.sh
+      - &pack_build
+        name: Pack this build for the runs after it
+        id: pack
+        if: env.SAVES == 'true'
+        continue-on-error: true
+        run: ios/scripts/saved-build.sh pack "$SAVED_BUILD" >> "$GITHUB_OUTPUT"
+      - &upload_build
+        name: Save this build
+        if: steps.pack.outputs.name
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: ios/build/saved-build.tar
+          if-no-files-found: error
+          retention-days: 7
       - name: Save failed iPhone kit diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -153,6 +212,8 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'pairing') }}
     runs-on: xcode-27
     timeout-minutes: 45
+    permissions: { contents: read, actions: read }
+    env: { SAVED_BUILD: kit }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -163,8 +224,19 @@ jobs:
         with:
           go-version-file: go.work
           cache: false
-      - name: Pair the Swift client and read the Board from the Go hub
-        run: ios/scripts/test-live.sh --filter 'AppModelLiveTests/(onlyTheApprovedReceiverCanCollectTheHubCredentialAfterThePairingScreenCloses|theAppModelConnectsAndLoadsTheHubsEmptyBoard)'
+      # Whatever goes wrong here costs time and nothing else: the build after
+      # it then compiles everything. A push to main always does, and so does a
+      # dispatch, which is how to check a saved build under suspicion.
+      - &restore_build
+        name: Start from a saved build
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ios/scripts/saved-build.sh restore "$SAVED_BUILD"
+      - name: Check the Swift client against the Go hub
+        run: ios/scripts/test-live.sh
       - name: Save failed iPhone pairing diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -179,12 +251,21 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'archive') }}
     runs-on: xcode-27
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SAVED_BUILD: archive
+      SAVES: ${{ github.event_name == 'push' }}
     steps:
       - *checkout_ios
       - *toolchain
       - uses: ./.github/actions/ios-swift-project
+      - *restore_build
       - name: Archive the iPhone application and share extension
         run: ios/scripts/archive-release.sh
+      - *pack_build
+      - *upload_build
       - name: Save failed iPhone archive diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -199,6 +280,12 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'simulator') }}
     runs-on: xcode-27
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SAVED_BUILD: simulator
+      SAVES: ${{ github.event_name == 'push' && matrix.part == 'session' }}
     strategy:
       fail-fast: false
       matrix:
@@ -211,8 +298,11 @@ jobs:
       - *checkout_ios
       - *toolchain
       - uses: ./.github/actions/ios-swift-project
+      - *restore_build
       - name: Verify incoming files, the views' logic, and sending from a session in the simulator
         run: ios/scripts/test-ci-simulator.sh ${{ matrix.part }} ${{ matrix.tests }}
+      - *pack_build
+      - *upload_build
       - name: Save failed iPhone simulator diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -234,5 +324,13 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          echo "$RESULTS"
+          echo "$RESULTS" | tee results.json
           test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
+      - name: Record that the lanes passed on these files
+        if: ${{ github.event_name == 'push' && !cancelled() && needs.changes.outputs.key && needs.kit.result == 'success' && needs.archive.result == 'success' && needs.simulator.result == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.changes.outputs.key }}
+          path: results.json
+          retention-days: 7

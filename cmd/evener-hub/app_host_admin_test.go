@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,227 +18,6 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/testwait"
 )
-
-// hostAdminCall is one request the scripted remote hub received.
-type hostAdminCall struct {
-	method string
-	params json.RawMessage
-}
-
-// hostAdminReply is the scripted remote hub's canned answer for one request.
-type hostAdminReply struct {
-	result  any
-	wireErr *appwire.WireError
-	// closeConn closes the connection instead of answering, simulating a
-	// response lost after the remote may or may not have applied the request.
-	closeConn bool
-}
-
-// recordingBroadcaster captures the controller's browser fan-out instead of
-// standing up real connections.
-type recordingBroadcaster struct {
-	mu   sync.Mutex
-	sent []recordedBroadcast
-	ch   chan recordedBroadcast
-}
-
-type recordedBroadcast struct {
-	method string
-	params any
-}
-
-func newRecordingBroadcaster() *recordingBroadcaster {
-	return &recordingBroadcaster{ch: make(chan recordedBroadcast, 16)}
-}
-
-func (r *recordingBroadcaster) BroadcastAll(method string, params any) {
-	record := recordedBroadcast{method: method, params: params}
-	r.mu.Lock()
-	r.sent = append(r.sent, record)
-	r.mu.Unlock()
-	r.ch <- record
-}
-
-func (r *recordingBroadcaster) broadcasts() []recordedBroadcast {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]recordedBroadcast, len(r.sent))
-	copy(out, r.sent)
-	return out
-}
-
-// assertBroadcastMethods fails t unless b recorded at least one broadcast
-// for each of methods.
-func assertBroadcastMethods(t *testing.T, b *recordingBroadcaster, methods ...string) {
-	t.Helper()
-	got := b.broadcasts()
-	found := make(map[string]bool, len(got))
-	for _, r := range got {
-		found[r.method] = true
-	}
-	for _, method := range methods {
-		if !found[method] {
-			t.Fatalf("broadcasts = %+v, want %v", got, methods)
-		}
-	}
-}
-
-// assertOneBroadcast fails t unless b recorded exactly one broadcast, for
-// method.
-func assertOneBroadcast(t *testing.T, b *recordingBroadcaster, method string) {
-	t.Helper()
-	got := b.broadcasts()
-	if len(got) != 1 || got[0].method != method {
-		t.Fatalf("broadcasts = %+v, want exactly one %s", got, method)
-	}
-}
-
-// newScriptedAdminClient is a scriptedAdminRemote that answers one request
-// at a time, in order.
-func newScriptedAdminClient(
-	t *testing.T,
-	handle func(method string, params json.RawMessage) hostAdminReply,
-) (*appwire.Client, func() []hostAdminCall, func(method string, params any)) {
-	t.Helper()
-	return scriptedAdminRemote(t, handle, false)
-}
-
-// scriptedAdminRemote builds an initialized AppWire client backed by an
-// in-memory stream pair whose peer answers canned responses, records every
-// request, and can push notifications on demand. No SSH, no network, no host —
-// the component-05 test harness's shape, local to this package. With
-// concurrent set it answers each request through handle on a goroutine of its
-// own, so a request held in handle never hides a later one and the recorded
-// calls are what the client sent, in the order it sent them; otherwise it
-// answers one request at a time, in order.
-func scriptedAdminRemote(
-	t *testing.T,
-	handle func(method string, params json.RawMessage) hostAdminReply,
-	concurrent bool,
-) (*appwire.Client, func() []hostAdminCall, func(method string, params any)) {
-	t.Helper()
-	clientConn, serverConn := net.Pipe()
-	server := appwire.NewStreamTransport(serverConn)
-
-	var mu sync.Mutex
-	var calls []hostAdminCall
-
-	ctx, cancel := context.WithCancel(context.Background())
-	// answer reports whether the remote should keep serving.
-	answer := func(req *appwire.Request) bool {
-		var result any = appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		if req.Method != appwire.MethodInitialize {
-			reply := handle(req.Method, req.Params)
-			if reply.closeConn {
-				_ = serverConn.Close()
-				return false
-			}
-			if reply.wireErr != nil {
-				return server.Send(ctx, appwire.ErrorMessage(req.ID, *reply.wireErr)) == nil
-			}
-			result = reply.result
-		}
-		data, err := json.Marshal(result)
-		if err != nil {
-			// A reply the script cannot encode is a broken test, not a
-			// dropped answer the client would only see as a timeout.
-			t.Errorf("encode scripted reply to %s: %v", req.Method, err)
-			return false
-		}
-		return server.Send(ctx, appwire.ResponseMessage(req.ID, json.RawMessage(data))) == nil
-	}
-	done := make(chan struct{})
-	// answers tracks the concurrent answers, so cleanup waits for them and a
-	// late one cannot report into a finished test. A handler a test holds
-	// must be released by a cleanup the test registers, which runs first.
-	var answers sync.WaitGroup
-	go func() {
-		defer close(done)
-		for {
-			msg, err := server.Recv(ctx)
-			if err != nil {
-				return
-			}
-			if msg.Request == nil {
-				continue
-			}
-			mu.Lock()
-			calls = append(calls, hostAdminCall{method: msg.Request.Method, params: msg.Request.Params})
-			mu.Unlock()
-			if concurrent {
-				answers.Go(func() { answer(msg.Request) })
-				continue
-			}
-			if !answer(msg.Request) {
-				return
-			}
-		}
-	}()
-
-	client := appwire.NewClient(appwire.NewStreamTransport(clientConn))
-	client.Start(ctx)
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{}); err != nil {
-		cancel()
-		t.Fatalf("initialize scripted remote: %v", err)
-	}
-	t.Cleanup(func() {
-		cancel()
-		_ = client.Close()
-		<-done
-		answers.Wait()
-	})
-
-	emit := func(method string, params any) {
-		sendCtx, sendCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer sendCancel()
-		if err := server.Send(sendCtx, appwire.NotificationMessage(method, params)); err != nil {
-			t.Errorf("emit %s: %v", method, err)
-		}
-	}
-
-	return client, func() []hostAdminCall {
-		mu.Lock()
-		defer mu.Unlock()
-		out := make([]hostAdminCall, len(calls))
-		copy(out, calls)
-		return out
-	}, emit
-}
-
-// scriptedHostAdmin wires a hubHostAdminController to a scripted remote host.
-// online controls the component-05 attachment signal.
-func scriptedHostAdmin(
-	t *testing.T,
-	online bool,
-	handle func(method string, params json.RawMessage) hostAdminReply,
-) (*hubHostAdminController, *recordingBroadcaster, func() []hostAdminCall) {
-	t.Helper()
-	client, calls, _ := newScriptedAdminClient(t, handle)
-	sources, hosts := scriptedRemoteHost(t, client, online)
-	recorder := newRecordingBroadcaster()
-	return newHubHostAdminController(recorder, hosts, sources), recorder, calls
-}
-
-// scriptedRemoteHost registers client as remote host m4's component-05
-// source; online controls the attachment signal.
-func scriptedRemoteHost(t *testing.T, client *appwire.Client, online bool) (*appsource.Registry, *hostreg.Registry) {
-	t.Helper()
-	source := appsource.NewRemoteHubSource("m4", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
-	source.SetHostOnline(func() bool { return online })
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	hosts, err := hostreg.New([]hostreg.Host{{Name: "m4", SSH: "m4.example"}})
-	if err != nil {
-		t.Fatalf("hostreg.New: %v", err)
-	}
-	return sources, hosts
-}
-
-func okReply() hostAdminReply {
-	return hostAdminReply{result: map[string]any{"ok": true}}
-}
 
 func TestHostAdminRequestForwardsAllowedMethodAndReturnsResult(t *testing.T) {
 	controller, recorder, calls := scriptedHostAdmin(t, true, func(method string, _ json.RawMessage) hostAdminReply {
@@ -494,6 +271,8 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		// Private Manager input requires the caller's authenticated bridge
 		// binding and must never be available through the generic admin proxy.
 		"evener/hub/session-tools/input": false,
+		// A hub asks a connected hub itself, under its own identity.
+		"evener/hub/session-tools/peer": false,
 		// evener/host/attach is controller-LOCAL: it dials a host this
 		// controller owns through the Ensure-backed seam. There is no host to
 		// forward to until the attach succeeds, so it is never a proxied call,
@@ -738,75 +517,6 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 	}
 }
 
-// TestHostAdminAllowListNamesEverySettingsPaneMethod makes the spec's explicit
-// requirement local to the test rather than implied by the table above.
-func TestHostAdminAllowListNamesEverySettingsPaneMethod(t *testing.T) {
-	for _, name := range []string{
-		appwire.MethodEvenerPluginDisable,
-		appwire.MethodEvenerPluginSetAutoUpgrade,
-		appwire.MethodEvenerSettingsAgentsDocGet,
-		appwire.MethodEvenerSettingsAgentsDocSet,
-		appwire.MethodEvenerSettingsSkillDirsGet,
-		appwire.MethodEvenerInstanceList,
-		appwire.MethodEvenerInstanceCreate,
-		appwire.MethodEvenerInstanceEdit,
-		appwire.MethodEvenerInstanceRemove,
-		appwire.MethodEvenerInstanceSetDefault,
-		appwire.MethodEvenerLaunchResolve,
-		appwire.MethodEvenerLaunchSchema,
-		appwire.MethodEvenerLaunchGetLayer,
-		appwire.MethodEvenerLaunchSetLayer,
-		appwire.MethodEvenerLaunchTrustRepo,
-		appwire.MethodEvenerMarketplaceList,
-		appwire.MethodEvenerMarketplaceAdd,
-		appwire.MethodEvenerMarketplaceRemove,
-		appwire.MethodEvenerMarketplaceRefresh,
-		appwire.MethodEvenerMarketplaceEdit,
-		appwire.MethodEvenerMarketplaceBrowse,
-		appwire.MethodEvenerPluginList,
-		appwire.MethodEvenerPluginInstall,
-		appwire.MethodEvenerPluginUpgrade,
-		appwire.MethodEvenerPluginRemove,
-		appwire.MethodEvenerPluginEnable,
-		appwire.MethodEvenerPluginPreview,
-		appwire.MethodEvenerPluginCheckNow,
-		appwire.MethodEvenerAuthStatus,
-		appwire.MethodEvenerAuthTest,
-		appwire.MethodEvenerAuthList,
-		appwire.MethodEvenerAuthLoginStart,
-		appwire.MethodEvenerAuthLoginComplete,
-		appwire.MethodEvenerAuthLogout,
-		appwire.MethodEvenerAuthApiKeySet,
-		appwire.MethodEvenerAuthApiKeyClear,
-		appwire.MethodEvenerAuthApiKeyConditionalSet,
-		appwire.MethodEvenerAuthCredentialJsonSet,
-		appwire.MethodEvenerAuthDeviceStart,
-		appwire.MethodEvenerAuthDevicePoll,
-		// Host-dependent discovery: the remote settings panes' filesystem
-		// helpers and the spawn form's discovery calls (specs round seven).
-		appwire.MethodEvenerPathsComplete,
-		appwire.MethodEvenerPathValidate,
-		appwire.MethodEvenerDirsCreate,
-		appwire.MethodEvenerProjectsRecent,
-		appwire.MethodEvenerHarnessesList,
-		appwire.MethodEvenerHarnessList,
-		appwire.MethodEvenerHarnessAction,
-		appwire.MethodEvenerHarnessSetMode,
-		appwire.MethodEvenerHarnessDiagnostic,
-		appwire.MethodEvenerSpawnSlashCatalog,
-		appwire.MethodEvenerGitHead,
-		appwire.MethodEvenerMCPOverview,
-		appwire.MethodMCPServerOAuthLogin,
-		appwire.MethodMCPServerOAuthComplete,
-		appwire.MethodMCPServerOAuthLogout,
-		appwire.MethodModelList,
-	} {
-		if !appwire.IsHostRequestMethod(name) {
-			t.Errorf("settings-pane method %q is not in the proxy allow-list", name)
-		}
-	}
-}
-
 // TestHostAdminRequestForwardsDiscoveryMethodAndReturnsResult is the round-seven
 // regression for the settings panes and spawn form: a newly allowed discovery
 // method must reach the selected remote hub and return that hub's own answer.
@@ -921,30 +631,26 @@ func TestHostAdminFanOutReEmitsOnlyConfigNotifications(t *testing.T) {
 	emit(appwire.NotifyThreadStatusChanged, map[string]any{"threadId": "t1"})
 	emit(appwire.NotifyEvenerAuthUpdated, appwire.EvenerAuthUpdatedParams{Provider: "openai", ActiveSource: "store"})
 
-	select {
-	case record := <-recorder.ch:
-		if record.method != appwire.NotifyEvenerHostNotification {
-			t.Fatalf("broadcast method = %q, want %q", record.method, appwire.NotifyEvenerHostNotification)
-		}
-		envelope, ok := record.params.(appwire.HostNotificationParams)
-		if !ok {
-			t.Fatalf("broadcast params = %T, want appwire.HostNotificationParams", record.params)
-		}
-		if envelope.Host != "m4" {
-			t.Errorf("envelope host = %q, want m4", envelope.Host)
-		}
-		if envelope.Method != appwire.NotifyEvenerAuthUpdated {
-			t.Errorf("envelope method = %q, want %q", envelope.Method, appwire.NotifyEvenerAuthUpdated)
-		}
-		var payload appwire.EvenerAuthUpdatedParams
-		if err := json.Unmarshal(envelope.Params, &payload); err != nil {
-			t.Fatalf("decode envelope params %s: %v", envelope.Params, err)
-		}
-		if payload.Provider != "openai" || payload.ActiveSource != "store" {
-			t.Errorf("envelope params = %+v, want the remote's payload unchanged", payload)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the host-tagged fan-out")
+	record := testwait.Receive(t, "the host-tagged fan-out broadcast", recorder.ch)
+	if record.method != appwire.NotifyEvenerHostNotification {
+		t.Fatalf("broadcast method = %q, want %q", record.method, appwire.NotifyEvenerHostNotification)
+	}
+	envelope, ok := record.params.(appwire.HostNotificationParams)
+	if !ok {
+		t.Fatalf("broadcast params = %T, want appwire.HostNotificationParams", record.params)
+	}
+	if envelope.Host != "m4" {
+		t.Errorf("envelope host = %q, want m4", envelope.Host)
+	}
+	if envelope.Method != appwire.NotifyEvenerAuthUpdated {
+		t.Errorf("envelope method = %q, want %q", envelope.Method, appwire.NotifyEvenerAuthUpdated)
+	}
+	var payload appwire.EvenerAuthUpdatedParams
+	if err := json.Unmarshal(envelope.Params, &payload); err != nil {
+		t.Fatalf("decode envelope params %s: %v", envelope.Params, err)
+	}
+	if payload.Provider != "openai" || payload.ActiveSource != "store" {
+		t.Errorf("envelope params = %+v, want the remote's payload unchanged", payload)
 	}
 
 	// Exactly one broadcast: the thread-status notification was not wrapped.
@@ -1434,11 +1140,7 @@ func TestHostAdminFanOutStopSparesWakeRegisteredMidTeardown(t *testing.T) {
 		defer close(stopped)
 		controller.stopFanOut("m4")
 	}()
-	select {
-	case <-inTeardown:
-	case <-time.After(5 * time.Second):
-		t.Fatal("stopFanOut never reached the removed generation's cancel handle")
-	}
+	testwait.Receive(t, "stopFanOut reaching the removed generation's cancel handle", inTeardown)
 
 	// The re-add's launch runs entirely while the removal is mid-teardown —
 	// the interleaving the registry permits and the old unlock-to-delete
@@ -1451,22 +1153,14 @@ func TestHostAdminFanOutStopSparesWakeRegisteredMidTeardown(t *testing.T) {
 	defer cancel2()
 	sources.Add(source)
 	controller.launchFanOut(ctx2, source)
-	select {
-	case <-onlineChecks:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the replacement fan-out never reached its first Online() check")
-	}
+	testwait.Receive(t, "the replacement fan-out's first Online check", onlineChecks)
 
 	// The removal's teardown completes only now, with the replacement already
 	// registered: the old code's wake delete ran here and took the
 	// replacement's entry; the fixed critical section dropped the removed
 	// generation's entry before the launch could register.
 	close(release)
-	select {
-	case <-stopped:
-	case <-time.After(5 * time.Second):
-		t.Fatal("stopFanOut did not finish after its cancel handle returned")
-	}
+	testwait.Receive(t, "stopFanOut completion", stopped)
 
 	// The attach flips the host online and must wake the replacement through
 	// the wake entry the re-add registered. The replacement's first backoff
@@ -1549,11 +1243,7 @@ func TestHostAdminFanOutStaleRemovalCallbackSparesReplacement(t *testing.T) {
 	second, secondOnline, secondChecks := newSource()
 	sources.Add(second)
 	controller.launchFanOut(ctx, second) // the re-add's add callback body
-	select {
-	case <-secondChecks:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the replacement fan-out never reached its first Online() check")
-	}
+	testwait.Receive(t, "the replacement fan-out's first Online check", secondChecks)
 	waitHostSubscribers(t, first, 0) // the replaced loop stood down
 
 	// The delayed removal callback for the removed generation runs now, with
@@ -1733,20 +1423,6 @@ func TestHostAdminForbiddenMethodRefusedBeforeAvailabilityCheck(t *testing.T) {
 		Method: "evener/instance/deleteAll",
 	})
 	assertWireCode(t, err, appwire.CodeInvalidParams)
-}
-
-func assertWireCode(t *testing.T, err error, want int) {
-	t.Helper()
-	if err == nil {
-		t.Fatalf("expected a wire error with code %d, got nil", want)
-	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("error = %T %v, want appwire.WireError", err, err)
-	}
-	if wire.Code != want {
-		t.Fatalf("wire code = %d (%s), want %d", wire.Code, wire.Message, want)
-	}
 }
 
 // TestHostAdminRequestMapsLostResponseByMutationSafety pins the round-three
@@ -2179,14 +1855,6 @@ func TestHostAdminFanOutStopsOnSourceRemoval(t *testing.T) {
 	if got := recorder.broadcasts(); len(got) != 1 {
 		t.Fatalf("broadcasts = %+v, want only the pre-removal fan-out delivery", got)
 	}
-}
-
-// waitHostSubscribers waits until source reports want live host-level
-// subscribers: the observable form of "the fan-out is subscribed" and "the
-// replaced loop stood down".
-func waitHostSubscribers(t *testing.T, source *appsource.RemoteHubSource, want int) {
-	t.Helper()
-	waitForHostNotificationSubscribers(t, source, want, "")
 }
 
 // expectOneHostNotification waits until exactly one host-tagged fan-out

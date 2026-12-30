@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -93,6 +94,9 @@ type retirementResumeOptions struct {
 	// its SessionID, so forceStopAliases yields a multi-alias ownership group —
 	// the grouped shape a force stop persists and confirms across.
 	threadAlias string
+	// stateDir is where the saved session lives; defaults to a directory the
+	// past index does not take for a project.
+	stateDir string
 }
 
 type retirementStartResult struct {
@@ -109,6 +113,9 @@ func newRetirementResumeFixture(t *testing.T, opts retirementResumeOptions) *ret
 		waitEntered: make(chan struct{}),
 		exit:        make(chan struct{}),
 		turnEnded:   make(chan struct{}, 8),
+	}
+	if opts.stateDir != "" {
+		f.stateDir = opts.stateDir
 	}
 
 	// Seed a saved session the replacement daemon will restore.
@@ -302,9 +309,13 @@ func (f *retirementResumeFixture) buildReplacement(_ context.Context, _ hubcore.
 	})
 	// Emulate the serve loop's drain (cmd/evener/serve.go's
 	// SubmitClientMutationStart): an accepted start only reserves the durable
-	// intent — without this wake the runner never claims or executes it.
+	// intent — without this wake the runner never claims or executes it. The
+	// loop runs one input at a time.
+	var loop sync.Mutex
 	sess.SetClientMutationStartWakeFunc(func() {
 		f.wakeWG.Go(func() {
+			loop.Lock()
+			defer loop.Unlock()
 			_, _, _ = sess.ProcessClientMutationStart(context.Background(), nil)
 		})
 	})
@@ -623,7 +634,7 @@ func TestRetirementResumeSameIDReplaysOneStableTurn(t *testing.T) {
 	}
 }
 
-func TestRetirementResumeConcurrentDistinctIDsConflict(t *testing.T) {
+func TestRetirementResumeConcurrentDistinctIDsBothRun(t *testing.T) {
 	f := newRetirementResumeFixture(t, retirementResumeOptions{providerGate: true})
 	first := f.dial(t)
 	second := f.dial(t)
@@ -635,65 +646,44 @@ func TestRetirementResumeConcurrentDistinctIDsConflict(t *testing.T) {
 	doneSecond := f.startAsync(ctx, second, "mutation-b", "second concurrent text")
 
 	f.confirmExit(t)
-	// The winner's provider call is held open, so the loser provably meets an
-	// active turn instead of squeezing in after it finishes.
+	// The provider call of the message that comes first is held open, so the
+	// other one provably meets its turn.
 	select {
 	case <-f.providerEntered:
 	case <-ctx.Done():
 		t.Fatalf("no provider call started after confirmed exit: %v", ctx.Err())
 	}
-	results := []retirementStartResult{<-doneFirst, <-doneSecond}
-
-	var winner *retirementStartResult
-	conflicts := 0
-	for i := range results {
-		result := &results[i]
-		if result.err == nil && result.resp.Receipt.Disposition == appwire.MutationDispositionApplied && result.resp.Turn.ID != "" {
-			if winner != nil {
-				t.Fatal("both concurrent mutations were applied")
-			}
-			winner = result
-			continue
+	turns := map[string]string{}
+	for id, result := range map[string]retirementStartResult{"mutation-a": <-doneFirst, "mutation-b": <-doneSecond} {
+		if result.err != nil || result.resp.Receipt.Disposition != appwire.MutationDispositionApplied || result.resp.Turn.ID == "" {
+			t.Fatalf("concurrent start %s: resp=%+v err=%v, want one applied stable turn", id, result.resp, result.err)
 		}
-		var wire appwire.WireError
-		if errors.As(result.err, &wire) && wire.Code == appwire.CodeConflict {
-			conflicts++
-			continue
-		}
-		t.Fatalf("concurrent loser: resp=%+v err=%v, want a CodeConflict", result.resp, result.err)
+		turns[id] = result.resp.Turn.ID
 	}
-	if winner == nil || conflicts != 1 {
-		t.Fatalf("concurrent distinct ids: winner=%v conflicts=%d, want exactly one of each", winner != nil, conflicts)
+	if turns["mutation-a"] == turns["mutation-b"] {
+		t.Fatalf("both concurrent mutations were promised the turn %q", turns["mutation-a"])
 	}
-
 	journal := f.journal(t)
 	if len(journal) != 2 {
-		t.Fatalf("journal records = %d, want the winner's applied start and the loser's durable rejection: %+v", len(journal), journal)
+		t.Fatalf("journal records = %d, want one for each message: %+v", len(journal), journal)
 	}
-	record, ok := journal[winner.resp.Receipt.ClientMutationID]
-	if !ok || record.StableTurnID == "" || record.StableTurnID != winner.resp.Turn.ID ||
-		record.ExecutionState == "rejected" || len(record.Payload) == 0 {
-		t.Fatalf("winner journal record = %+v (present=%v), want stable turn %q with its payload; journal = %+v", record, ok, winner.resp.Turn.ID, journal)
-	}
-	// The conflicted mutation is journaled too — as durable notAccepted proof
-	// (operationState=rejected, payload and stable turn dropped) — never as a
-	// second executed turn.
-	loserID := "mutation-a"
-	if winner.resp.Receipt.ClientMutationID == "mutation-a" {
-		loserID = "mutation-b"
-	}
-	loser, loserOK := journal[loserID]
-	if !loserOK || loser.ExecutionState != "rejected" || loser.StableTurnID != "" || len(loser.Payload) != 0 {
-		t.Fatalf("loser journal record = %+v (present=%v), want a payload-free rejection with no stable turn; journal = %+v", loser, loserOK, journal)
+	for id, turn := range turns {
+		if record := journal[id]; record.StableTurnID != turn || record.ExecutionState == "rejected" || len(record.Payload) == 0 {
+			t.Fatalf("journal record of %s = %+v, want stable turn %q with its payload", id, record, turn)
+		}
 	}
 
 	close(f.providerGate)
 	f.awaitTurnEnd(ctx, t)
+	f.awaitTurnEnd(ctx, t)
+	if got := f.providerCalls.Load(); got != 2 {
+		t.Fatalf("provider calls = %d, want one for each message", got)
+	}
 	if got := f.launches.Load(); got != 1 {
 		t.Fatalf("replacement launches = %d, want 1", got)
 	}
-	if got := f.accepted.Load(); got != 1 {
-		t.Fatalf("applied mutations on the replacement = %d, want 1", got)
+	if got := f.accepted.Load(); got != 2 {
+		t.Fatalf("applied mutations on the replacement = %d, want 2", got)
 	}
 }
 
@@ -731,9 +721,8 @@ func TestRetirementResumeSequentialDistinctIDsAccepted(t *testing.T) {
 	// The turn-ended event can precede the journal's terminal transition, which
 	// is what clears the session's active-turn fence
 	// (agent/session_client_mutation.go: OperationState=terminal alongside
-	// ActiveTurnID=""). The second distinct start must wait for that reflection
-	// — the plan's "settlement event and journal reflection" — or a loaded host
-	// can hand it a "turn is already active" conflict.
+	// ActiveTurnID=""). The second distinct start waits for that reflection, so
+	// that it meets a session at rest.
 	for {
 		if rec, ok := f.journal(t)["sequential-first"]; ok && rec.OperationState == "terminal" {
 			break
@@ -1543,5 +1532,82 @@ func TestRetirementResumeAdmitsResumeOnlyFoldableGroupedSend(t *testing.T) {
 	}
 	if got := f.accepted.Load(); got != 1 {
 		t.Fatalf("accepted turns = %d, want 1 (the prompt must reach the replacement)", got)
+	}
+}
+
+// TestSteerToAStoppedSessionReachesItOnce covers the message of somebody whose
+// client still shows the session at work: the client steers, and the daemon it
+// steers is gone. The words belong in the session either way, and the client's
+// repeat of a request whose answer it lost must not add them again. The resumed
+// session is idle, so it asks its daemon for a turn that takes the words, as it
+// does for a later steer that finds it idle.
+func TestSteerToAStoppedSessionReachesItOnce(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "projects", "steered-0000000000")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newRetirementResumeFixture(t, retirementResumeOptions{stateDir: stateDir})
+	f.confirmExit(t)
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{
+		RunDir: f.runDir, Roster: f.roster, Spawner: f.spawner, ResumeLocks: f.locks, StateDir: f.stateDir,
+		Past: newRebuiltPastIndex(t, f.stateDir),
+	})
+	t.Cleanup(hub.Close)
+	client := dialHubRPCInitialized(t, hub)
+	steer := func(id, words string, want appwire.MutationDisposition) {
+		t.Helper()
+		var response appwire.TurnSteerResponse
+		if err := client.Request(t.Context(), appwire.MethodTurnSteer, appwire.TurnSteerParams{
+			Ref: f.ref, ClientMutationID: id, ExpectedInstanceID: f.sessionID,
+			Input: []appwire.InputItem{{Type: "text", Text: words}},
+		}, &response); err != nil {
+			t.Fatalf("steer %s: %v", id, err)
+		}
+		if response.Receipt.ClientMutationID != id || response.Receipt.Disposition != want {
+			t.Fatalf("receipt = %+v, want %q for %q", response.Receipt, want, id)
+		}
+	}
+	runPending := func() (turns int) {
+		t.Helper()
+		for {
+			_, ran, err := f.sess.ProcessPendingUserInput(t.Context(), nil)
+			if err != nil {
+				t.Fatalf("run the steered session: %v", err)
+			}
+			if !ran {
+				return turns
+			}
+			turns++
+		}
+	}
+
+	steer("steer-after-exit", "STEERED-WORDS", appwire.MutationDispositionApplied)
+	steer("steer-after-exit", "STEERED-WORDS", appwire.MutationDispositionReplayed)
+	if got := f.launches.Load(); got != 1 {
+		t.Fatalf("resumes = %d, want 1", got)
+	}
+	if got := runPending(); got != 1 {
+		t.Fatalf("the steer ran %d turns, want 1", got)
+	}
+
+	// The daemon runs pending input when the session asks for it.
+	var asked atomic.Bool
+	f.sess.SetPendingUserInputWakeFunc(func() { asked.Store(true) })
+	steer("steer-while-idle", "MORE-WORDS", appwire.MutationDispositionApplied)
+	if !asked.Load() {
+		t.Fatal("an idle session accepted a steer and asked for no turn")
+	}
+	if got := runPending(); got != 1 {
+		t.Fatalf("the steer to the idle session ran %d turns, want 1", got)
+	}
+
+	saved, err := os.ReadFile(schema.SessionTranscriptPath(f.stateDir, f.sessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, words := range []string{"STEERED-WORDS", "MORE-WORDS"} {
+		if got := bytes.Count(saved, []byte(words)); got != 1 {
+			t.Fatalf("the session records %s %d times, want once", words, got)
+		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -144,7 +145,7 @@ func TestSessionGoogleSettlement_NonAuthorizingStatusesSuppressToolsAndSettleOnc
 
 			// Verify .transcript.jsonl persisted TurnAssistant with surviving ContentThinking
 			// (skipHistory=false even with empty text) and zero ContentToolCall parts, plus TurnFailure.
-			entries := readPersistedTranscriptEntries(t, stateDir, sess.ID())
+			entries := transcripttest.ReadPersistedEntries(t, stateDir, sess.ID())
 			var sawAssistant, sawThinking, sawFailure bool
 			for _, entry := range entries {
 				switch entry.Turn.Kind {
@@ -233,13 +234,13 @@ func TestSessionGoogleSettlement_ContentFilterSuppressesToolsAndFallsThroughToNo
 		t.Fatalf("tool handler calls = %d, want 0", got)
 	}
 	if got := modelCalls.Load(); got != 2 {
-		t.Fatalf("model calls = %d, want 2 (fell through to handleNoToolCalls recovery)", got)
+		t.Fatalf("model calls = %d, want 2 (fell through to no-tool-call recovery)", got)
 	}
 	if got := refusalWarnings(captured); len(got) != 0 {
 		t.Fatalf("google content_filter emitted unexpected refusal warnings: %+v", got)
 	}
 
-	entries := readPersistedTranscriptEntries(t, stateDir, sess.ID())
+	entries := transcripttest.ReadPersistedEntries(t, stateDir, sess.ID())
 	for _, entry := range entries {
 		if entry.Turn.Kind == schema.TurnAssistant {
 			for _, p := range entry.Turn.Message.Content {

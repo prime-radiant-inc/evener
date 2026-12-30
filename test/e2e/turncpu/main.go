@@ -362,7 +362,7 @@ func run(o options) error {
 			return err
 		}
 	}
-	// The session's temp containers and its startup crashed-scratch sweep
+	// The session's temp directories and its startup crashed-scratch sweep
 	// stay inside outDir, never the host's /tmp shared with real sessions.
 	if err := os.Chmod(tmpBase, 0o777|os.ModeSticky); err != nil {
 		return err

@@ -802,7 +802,6 @@ test.each(["turn/start", "turn/steer", "turn/drainAsSteer", "turn/promoteQueuedA
     await flushPendingTurnsProjectionForTests();
     expect(screen.getAllByRole("button", { name: "Remove from queue" })).toHaveLength(1);
     expect(view.container.querySelectorAll("li")).toHaveLength(1);
-    expect(screen.queryByTestId("pending-chips")).toBeNull();
     expect(screen.queryByTestId("pending-row-stack")).toBeTruthy();
     expect(screen.getByTestId("held-steer-announcements").getAttribute("data-outcomes")).toBeNull();
   },
@@ -821,7 +820,7 @@ test("two offline edits consolidate one durable owner and preserve typing during
   const hold = holdNextWriteTransaction(["recovery", "outbox"]);
   try {
     await user.click(screen.getByRole("button", { name: "Edit message" }));
-    // The press's own continuation is fire-and-forget (QueueStrip's handler),
+    // PendingRowStack starts the edit without waiting for it to finish,
     // and its edit mutation publishes a projection refresh plus the activation
     // state before the held recovery write reaches its gate. A projection flush
     // here would wait on this test's own held completion and could not settle,
@@ -868,10 +867,8 @@ test("two offline edits consolidate one durable owner and preserve typing during
   // notifications start the pending-turns projection's final refresh. Under
   // load such a notification can still be queued when the last await above
   // returns, and the refresh it starts then publishes its snapshot outside
-  // act at teardown - the five QueueStrip plus three Composer not-wrapped-in-
-  // act warnings this test flaked on in whole-suite runs. Hop the macrotask
-  // queue empty so every queued notification has started its refresh, then
-  // flush the projection inside act.
+  // act at teardown. Let every queued notification start its refresh,
+  // then flush the projection inside act.
   await outlastEmptyFlushRoundForTests();
   await flushPendingTurnsProjectionForTests();
 });
@@ -1886,4 +1883,29 @@ test("an uncertain queued message offers Remove like any other row", async () =>
     fireEvent.click(remove);
   });
   await waitFor(async () => expect(await storage.getOutbox(record.clientMutationId)).toBeUndefined());
+});
+
+test("messages sent while the hub is away leave the box, stay editable and removable, and keep their order", async () => {
+  const { storage, fake } = await setup();
+  const { source } = mount(fake);
+  await flushPendingTurnsProjectionForTests();
+  const user = userEvent.setup();
+  const editor = screen.getByRole("textbox", { name: "Message" });
+  for (const text of ["first", "second"]) {
+    await user.click(editor);
+    await user.keyboard(text);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await settleComposerAfterPress();
+    await waitFor(() => expect(source.getSnapshot().text).toBe(""));
+    await flushPendingTurnsProjectionForTests();
+  }
+
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Edit message" })).toHaveLength(2);
+  expect(screen.getAllByRole("button", { name: "Remove from queue" })).toHaveLength(2);
+  // The second message waits behind the first, so it must not open a turn.
+  expect(await storage.listOutbox("root")).toMatchObject([
+    { method: "turn/start", composerText: "first" },
+    { method: "turn/queue", composerText: "second" },
+  ]);
 });

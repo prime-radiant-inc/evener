@@ -2,11 +2,8 @@ package hub
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,25 +24,11 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/tokenauth"
 	"primeradiant.com/evener/llm/registry"
 )
-
-const copilotDeviceInstanceToml = "[providers.work]\nbase = \"github-copilot\"\n"
-
-// gatewayCopilotDeviceToml is a Copilot instance whose default model generates
-// through a separate API-key gateway. Its connection is still the account, so
-// Settings must offer the Copilot sign-in and not the gateway key.
-const gatewayCopilotDeviceToml = `
-[providers.work]
-base = "github-copilot"
-api_key_env = ["GATEWAY_KEY"]
-default_model = "claude-x"
-[providers.work.models."claude-x"]
-auth = "bearer"
-base_url = "https://gateway.example.com/v1"
-`
 
 // writeCopilotOAuthRecord stores a launchable Copilot record for instance.
 func writeCopilotOAuthRecord(t *testing.T, stateDir, instance, email string) githubcopilot.AuthRecord {
@@ -60,105 +43,6 @@ func writeCopilotOAuthRecord(t *testing.T, stateDir, instance, email string) git
 		t.Fatalf("SaveAuth(%s): %v", instance, err)
 	}
 	return record
-}
-
-// copilotDeviceTransport scripts the GitHub endpoints a Copilot device
-// sign-in uses, so the hub runs its real device-flow code without a network.
-// Requests are counted by path, which is how a test proves a poll stayed
-// local.
-type copilotDeviceTransport struct {
-	mu            sync.Mutex
-	calls         map[string]int
-	device        string
-	polls         []string
-	user          string
-	session       string
-	userEntered   chan struct{}
-	userRelease   chan struct{}
-	userEnterOnce *sync.Once
-}
-
-func newCopilotDeviceTransport() *copilotDeviceTransport {
-	return &copilotDeviceTransport{
-		calls: map[string]int{},
-		device: `{"device_code":"device-code-1","user_code":"USER-1",` +
-			`"verification_uri":"https://github.com/login/device","expires_in":600,"interval":5}`,
-		polls: []string{`{"error":"authorization_pending"}`},
-		user:  `{"id":42,"login":"octocat","email":"octocat@example.test"}`,
-		session: fmt.Sprintf(`{"token":"copilot-session-token","expires_at":%d}`,
-			time.Now().Add(24*time.Hour).Unix()),
-	}
-}
-
-func (t *copilotDeviceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	t.mu.Lock()
-	t.calls[req.URL.Path]++
-	call := t.calls[req.URL.Path]
-	body := ""
-	var entered, release chan struct{}
-	var enterOnce *sync.Once
-	switch req.URL.Path {
-	case "/login/device/code":
-		body = t.device
-	case "/login/oauth/access_token":
-		index := min(call-1, len(t.polls)-1)
-		body = t.polls[index]
-	case "/user":
-		entered, release, enterOnce = t.userEntered, t.userRelease, t.userEnterOnce
-		body = t.user
-	case "/copilot_internal/v2/token":
-		body = t.session
-	default:
-		t.mu.Unlock()
-		return nil, fmt.Errorf("unexpected Copilot request path %q", req.URL.Path)
-	}
-	t.mu.Unlock()
-	if entered != nil {
-		enterOnce.Do(func() { close(entered) })
-	}
-	if release != nil {
-		<-release
-	}
-	return &http.Response{
-		StatusCode: http.StatusOK, Status: "200 OK",
-		Header:  http.Header{"Content-Type": {"application/json"}},
-		Body:    io.NopCloser(strings.NewReader(body)),
-		Request: req,
-	}, nil
-}
-
-func (t *copilotDeviceTransport) callCount(path string) int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.calls[path]
-}
-
-// blockAccountPreparation parks the account request until release runs and
-// returns the channel that reports it arrived.
-func (t *copilotDeviceTransport) blockAccountPreparation() (entered <-chan struct{}, release func()) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	enteredCh := make(chan struct{})
-	releaseCh := make(chan struct{})
-	t.userEntered, t.userRelease = enteredCh, releaseCh
-	t.userEnterOnce = &sync.Once{}
-	var once sync.Once
-	return enteredCh, func() { once.Do(func() { close(releaseCh) }) }
-}
-
-// newCopilotDeviceTestController builds a hermetic controller over providers
-// whose GitHub and Copilot endpoints are the transport's, with a movable clock.
-func newCopilotDeviceTestController(t *testing.T, providers string) (*hubAuthController, *copilotDeviceTransport, *time.Time) {
-	t.Helper()
-	oaitest.IsolateOpenAIAuth(t)
-	dir := t.TempDir()
-	ctrl := newTestAuthController(t, dir, t.TempDir(), writeProvidersToml(t, dir, providers))
-	transport := newCopilotDeviceTransport()
-	ctrl.client = &http.Client{Transport: transport}
-	ctrl.copilotService = githubcopilot.NewService(ctrl.copilotCfg, ctrl.client)
-	now := time.Now()
-	ctrl.now = func() time.Time { return now }
-	return ctrl, transport, &now
 }
 
 // TestAuth_CopilotStatusReportsTheStoredRecord is the signed-in half of the
@@ -484,11 +368,7 @@ func TestAuth_CopilotDevicePollPreparesOutsideTheCredentialLock(t *testing.T) {
 		}
 		polled <- resp
 	}()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the Copilot account request never started")
-	}
+	testwait.Receive(t, "the Copilot account request start", entered)
 
 	// The login is parked in its account request. An unrelated credential
 	// write must not wait behind that network I/O.
@@ -511,11 +391,7 @@ func TestAuth_CopilotDevicePollPreparesOutsideTheCredentialLock(t *testing.T) {
 	// waited behind it finish before the fixture is torn down.
 	release()
 	if blocked {
-		select {
-		case <-writeDone:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the credential write never finished after preparation was released")
-		}
+		testwait.Receive(t, "the credential write to finish", writeDone)
 	}
 	var resp appwire.AuthDevicePollResponse
 	select {
@@ -567,11 +443,7 @@ func TestAuth_CopilotDevicePollConcurrentCompletion(t *testing.T) {
 			return result
 		}
 		first := poll()
-		select {
-		case <-entered:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the Copilot account request never started")
-		}
+		testwait.Receive(t, "the Copilot account request start", entered)
 
 		second := poll()
 		secondAnswered := false
@@ -687,18 +559,7 @@ func TestAuthTestCredentialsBindsTheProbeRegistrysCopilotScope(t *testing.T) {
 
 func TestHubRPCAuthStatusUsesUserScopedOpenAIAuth(t *testing.T) {
 	stateRoot := oaitest.IsolateOpenAIAuth(t)
-	if err := authopenai.SaveAuth(stateRoot, "openai-codex", authopenai.AuthRecord{
-		Version:      1,
-		Provider:     "openai",
-		Source:       authopenai.AuthSourceOAuth,
-		ObtainedAt:   time.Now().Add(-time.Hour),
-		TokenType:    "Bearer",
-		Scope:        "openid profile email",
-		AccessToken:  "stored-access-token",
-		RefreshToken: "stored-refresh-token",
-		Expiry:       time.Now().Add(time.Hour),
-		Email:        "j@example.com",
-	}); err != nil {
+	if err := authopenai.SaveAuth(stateRoot, "openai-codex", makeOAuthRecord("openai-codex", "j@example.com")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -745,18 +606,7 @@ func stateRootAuthConfig(t *testing.T, stateRoot string, env map[string]string) 
 
 func TestHubRPCAuthStatusPrefersStoredOAuthOverEnv(t *testing.T) {
 	stateRoot := oaitest.IsolateOpenAIAuth(t)
-	if err := authopenai.SaveAuth(stateRoot, "openai-codex", authopenai.AuthRecord{
-		Version:      1,
-		Provider:     "openai",
-		Source:       authopenai.AuthSourceOAuth,
-		ObtainedAt:   time.Now().Add(-time.Hour),
-		TokenType:    "Bearer",
-		Scope:        "openid profile email",
-		AccessToken:  "stored-access-token",
-		RefreshToken: "stored-refresh-token",
-		Expiry:       time.Now().Add(time.Hour),
-		Email:        "stored@example.com",
-	}); err != nil {
+	if err := authopenai.SaveAuth(stateRoot, "openai-codex", makeOAuthRecord("openai-codex", "stored@example.com")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -980,17 +830,7 @@ func TestOpenAIStateDirFromEnvReportsNoStateHomeWhenNoHome(t *testing.T) {
 
 func TestHubRPCAuthLogoutRemovesUserScopedOpenAIAuth(t *testing.T) {
 	stateRoot := oaitest.IsolateOpenAIAuth(t)
-	if err := authopenai.SaveAuth(stateRoot, "openai-codex", authopenai.AuthRecord{
-		Version:      1,
-		Provider:     "openai",
-		Source:       authopenai.AuthSourceOAuth,
-		ObtainedAt:   time.Now().Add(-time.Hour),
-		TokenType:    "Bearer",
-		Scope:        "openid profile email",
-		AccessToken:  "stored-access-token",
-		RefreshToken: "stored-refresh-token",
-		Expiry:       time.Now().Add(time.Hour),
-	}); err != nil {
+	if err := authopenai.SaveAuth(stateRoot, "openai-codex", makeOAuthRecord("openai-codex", "")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1136,18 +976,7 @@ func TestHubRPCAuthStoresOAuthWhereTheRegistryReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadStore: %v", err)
 	}
-	if err := authopenai.SaveAuth(registryRoot, "openai-codex", authopenai.AuthRecord{
-		Version:      1,
-		Provider:     "openai",
-		Source:       authopenai.AuthSourceOAuth,
-		ObtainedAt:   time.Now().Add(-time.Hour),
-		TokenType:    "Bearer",
-		Scope:        "openid profile email",
-		AccessToken:  "stored-access-token",
-		RefreshToken: "stored-refresh-token",
-		Expiry:       time.Now().Add(time.Hour),
-		Email:        "stored@example.com",
-	}); err != nil {
+	if err := authopenai.SaveAuth(registryRoot, "openai-codex", makeOAuthRecord("openai-codex", "stored@example.com")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1179,26 +1008,9 @@ func TestHubRPCAuthStoresOAuthWhereTheRegistryReads(t *testing.T) {
 	}
 }
 
-func hubAuthTestJWT(t *testing.T, payload map[string]any) string {
-	t.Helper()
-	headerBytes, err := json.Marshal(map[string]any{"alg": "none", "typ": "JWT"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	payloadBytes, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return base64.RawURLEncoding.EncodeToString(headerBytes) + "." +
-		base64.RawURLEncoding.EncodeToString(payloadBytes) + "."
-}
-
 func TestAuth_List_IncludesAllProviders(t *testing.T) {
 	stateDir := t.TempDir()
-	credsPath := filepath.Join(stateDir, "credentials.toml")
-	store, _ := credentials.LoadStore(credsPath)
-	c := newHubAuthControllerWithStore(stateDir, store)
-	attachTestRegistry(t, c)
+	c := newTestAuthController(t, stateDir, stateDir, "")
 	got, err := c.List(appwire.EmptyParams{})
 	if err != nil {
 		t.Fatalf("List: %v", err)
@@ -1217,9 +1029,7 @@ func TestAuth_List_IncludesAllProviders(t *testing.T) {
 func TestAuth_ApiKeySet_WritesAndReports(t *testing.T) {
 	stateDir := t.TempDir()
 	credsPath := filepath.Join(stateDir, "credentials.toml")
-	store, _ := credentials.LoadStore(credsPath)
-	c := newHubAuthControllerWithStore(stateDir, store)
-	attachTestRegistry(t, c)
+	c := newTestAuthController(t, stateDir, stateDir, "")
 	got, err := c.ApiKeySet(appwire.AuthApiKeySetParams{Provider: "anthropic", Value: "sk-ant-XXX"})
 	if err != nil {
 		t.Fatalf("ApiKeySet: %v", err)
@@ -1262,11 +1072,8 @@ func TestAuth_Status_AnthropicViaStore(t *testing.T) {
 func TestAuth_Codex_StoredKeyIsNotACredential(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c) // empty: no OAuth record
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "") // empty: no OAuth record
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
 	if err := c.reg.Reload(); err != nil {
@@ -1294,19 +1101,11 @@ func TestAuth_Codex_StoredKeyIsNotACredential(t *testing.T) {
 func TestAuth_OpenAI_Status_OAuthShadowsStoredFileKey(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
-	if err := authopenai.SaveAuth(c.stateDir, "openai-codex", authopenai.AuthRecord{
-		Version: 1, Provider: "openai", Source: authopenai.AuthSourceOAuth,
-		ObtainedAt: time.Now().Add(-time.Hour), TokenType: "Bearer",
-		AccessToken: "acc", RefreshToken: "ref",
-		Expiry: time.Now().Add(time.Hour), Email: "o@example.com",
-	}); err != nil {
+	if err := authopenai.SaveAuth(c.stateDir, "openai-codex", makeOAuthRecord("openai-codex", "o@example.com")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
 	got, err := c.Status(appwire.AuthStatusParams{Provider: "openai-codex"})
@@ -1321,11 +1120,8 @@ func TestAuth_OpenAI_Status_OAuthShadowsStoredFileKey(t *testing.T) {
 func TestAuth_Codex_Status_CorruptOAuthIsNoCredential(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
 	authPath := authopenai.AuthFilePath(c.stateDir, "openai-codex")
@@ -1357,10 +1153,7 @@ func TestAuth_Codex_Status_CorruptOAuthIsNoCredential(t *testing.T) {
 func TestAuth_Codex_Status_UnreadableOAuthRecordIsAnErrorRow(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
+	c := newTestAuthController(t, dir, t.TempDir(), "")
 	c.loadAuth = func(string, string) (authopenai.AuthRecord, error) {
 		return authopenai.AuthRecord{}, errors.New("the auth record could not be read")
 	}
@@ -1400,10 +1193,7 @@ func TestAuth_Codex_ApiKeySetIsRefused(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
 	credsPath := filepath.Join(dir, "credentials.toml")
-	store, _ := credentials.LoadStore(credsPath)
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c) // no OAuth record
+	c := newTestAuthController(t, dir, t.TempDir(), "") // no OAuth record
 
 	_, err := c.ApiKeySet(appwire.AuthApiKeySetParams{Provider: "openai-codex", Value: "sk-openai-XXX"})
 	if err == nil {
@@ -1421,11 +1211,8 @@ func TestAuth_Codex_ApiKeySetIsRefused(t *testing.T) {
 func TestAuth_OpenAI_Logout_ClearsStoredFileKey(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c) // no OAuth record
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "") // no OAuth record
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
 	resp, err := c.Logout(appwire.AuthLogoutParams{Provider: "openai-codex"})
@@ -1435,7 +1222,7 @@ func TestAuth_OpenAI_Logout_ClearsStoredFileKey(t *testing.T) {
 	if !resp.Removed || resp.Status.ActiveSource != "none" {
 		t.Fatalf("resp=%+v, want removed + source none", resp)
 	}
-	if v, _ := store.Get("openai"); v != "" {
+	if v, _ := c.creds.Get("openai-codex"); v != "" {
 		t.Errorf("file key still present: %q", v)
 	}
 }
@@ -1443,19 +1230,11 @@ func TestAuth_OpenAI_Logout_ClearsStoredFileKey(t *testing.T) {
 func TestAuth_Codex_Logout_OAuthRemovalLeavesNoCredential(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
-	if err := authopenai.SaveAuth(c.stateDir, "openai-codex", authopenai.AuthRecord{
-		Version: 1, Provider: "openai", Source: authopenai.AuthSourceOAuth,
-		ObtainedAt: time.Now().Add(-time.Hour), TokenType: "Bearer",
-		AccessToken: "acc", RefreshToken: "ref",
-		Expiry: time.Now().Add(time.Hour), Email: "o@example.com",
-	}); err != nil {
+	if err := authopenai.SaveAuth(c.stateDir, "openai-codex", makeOAuthRecord("openai-codex", "o@example.com")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
 	resp, err := c.Logout(appwire.AuthLogoutParams{Provider: "openai-codex"})
@@ -1473,11 +1252,8 @@ func TestAuth_Codex_Logout_OAuthRemovalLeavesNoCredential(t *testing.T) {
 func TestAuth_Codex_Logout_CorruptOAuthDeletedLeavesNoCredential(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
 	authPath := authopenai.AuthFilePath(c.stateDir, "openai-codex")
@@ -1502,11 +1278,8 @@ func TestAuth_Codex_Logout_CorruptOAuthDeletedLeavesNoCredential(t *testing.T) {
 func TestAuth_Codex_Status_ExpiredOAuthStaysTheSource(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
 	// Expired OAuth record (expiry in the past) alongside a stored file key.
@@ -1556,12 +1329,8 @@ func TestAuth_NewControllerWithNilStore_PersistsWritesToDefaultPath(t *testing.T
 func TestAuth_DeviceStart_ReturnsCodeAndStoresFlow(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	attachTestRegistry(t, c)
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "USER-1", VerificationURL: "https://auth.openai.com/codex/device", DeviceAuthID: "dev-1", Interval: 5 * time.Second}, nil
-	}
+	c := newTestAuthController(t, dir, dir, "")
+	scriptCodexDevice(c, codexStartDeviceCode, nil, nil)
 	got, err := c.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "openai-codex"})
 	if err != nil {
 		t.Fatalf("DeviceStart: %v", err)
@@ -1574,12 +1343,8 @@ func TestAuth_DeviceStart_ReturnsCodeAndStoresFlow(t *testing.T) {
 func TestAuth_DeviceStart_ReportsTheFlowTTL(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	attachTestRegistry(t, c)
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "USER-1", VerificationURL: "https://auth.openai.com/codex/device", DeviceAuthID: "dev-1", Interval: 5 * time.Second}, nil
-	}
+	c := newTestAuthController(t, dir, dir, "")
+	scriptCodexDevice(c, codexStartDeviceCode, nil, nil)
 	got, err := c.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "openai-codex"})
 	if err != nil {
 		t.Fatalf("DeviceStart: %v", err)
@@ -1592,9 +1357,7 @@ func TestAuth_DeviceStart_ReportsTheFlowTTL(t *testing.T) {
 func TestAuth_DeviceStart_FallbackWhenNotEnabled(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	attachTestRegistry(t, c)
+	c := newTestAuthController(t, dir, dir, "")
 	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
 		return authopenai.DeviceCode{}, authopenai.ErrDeviceCodeNotEnabled
 	}
@@ -1610,13 +1373,8 @@ func TestAuth_DeviceStart_FallbackWhenNotEnabled(t *testing.T) {
 func TestAuth_DevicePoll_PendingThenAuthorized(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	scriptCodexDevice(c, codexDeviceCode, nil, nil)
 	pending := true
 	c.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
 		if pending {
@@ -1624,9 +1382,6 @@ func TestAuth_DevicePoll_PendingThenAuthorized(t *testing.T) {
 			return authopenai.DeviceCodeSuccess{}, true, nil
 		}
 		return authopenai.DeviceCodeSuccess{AuthorizationCode: "ac", CodeVerifier: "cv"}, false, nil
-	}
-	c.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
-		return authopenai.TokenSet{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
 	}
 	start, err := c.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "openai-codex"})
 	if err != nil {
@@ -1648,9 +1403,7 @@ func TestAuth_DevicePoll_PendingThenAuthorized(t *testing.T) {
 func TestAuth_DevicePoll_UnknownFlowExpired(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	attachTestRegistry(t, c)
+	c := newTestAuthController(t, dir, dir, "")
 	got, err := c.DevicePoll(context.Background(), appwire.AuthDevicePollParams{Provider: "openai-codex", FlowID: "nope"})
 	if err != nil || got.State != "expired" {
 		t.Fatalf("got=%+v err=%v, want expired", got, err)
@@ -1660,14 +1413,10 @@ func TestAuth_DevicePoll_UnknownFlowExpired(t *testing.T) {
 func TestAuth_DevicePoll_ExistingFlowExpiresAfter15Min(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	attachTestRegistry(t, c)
+	c := newTestAuthController(t, dir, dir, "")
 	now := time.Now()
 	c.now = func() time.Time { return now }
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
+	scriptCodexDevice(c, codexDeviceCode, nil, nil)
 	pollCalls := 0
 	c.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
 		pollCalls++
@@ -1698,13 +1447,7 @@ func TestAuth_DevicePoll_ExistingFlowExpiresAfter15Min(t *testing.T) {
 // straight out of it rather than guessing from the instance name.
 func TestAuth_InstanceStatus_EnvVarReportedFromRegistrySource(t *testing.T) {
 	dir := t.TempDir()
-	store, err := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	if err != nil {
-		t.Fatalf("LoadStore: %v", err)
-	}
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	c.reg = newTestRegistry(t, c.stateDir, "", store, map[string]string{"ANTHROPIC_API_KEY": "sk-ant-test"})
+	c := newTestAuthController(t, dir, t.TempDir(), "", map[string]string{"ANTHROPIC_API_KEY": "sk-ant-test"})
 
 	inst, ok := c.reg.Get().Instance("anthropic")
 	if !ok {
@@ -1759,13 +1502,9 @@ base = "openai"
 `)
 	ctrl.credMu.Unlock()
 
-	select {
-	case err := <-done:
-		if !errors.Is(err, errAPIKeyForOAuthInstance) {
-			t.Fatalf("ApiKeySet = %v, want the Codex refusal for the name the rename left behind", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("ApiKeySet never returned after the rename released the lock")
+	err := testwait.Receive(t, "the ApiKeySet return", done)
+	if !errors.Is(err, errAPIKeyForOAuthInstance) {
+		t.Fatalf("ApiKeySet = %v, want the Codex refusal for the name the rename left behind", err)
 	}
 	if v, ok := ctrl.creds.Get("openai-codex"); ok {
 		t.Fatalf("the key landed under openai-codex (%q), which reads OAuth records alone", v)
@@ -1784,18 +1523,11 @@ func TestAuth_LoginCompleteRechecksTheInstanceBeforeItSavesTheRecord(t *testing.
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
 	ctrl.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
 	ctrl.client = &http.Client{}
-	ctrl.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
+	scriptCodexLogin(ctrl, func() {
 		renameProvidersEntry(t, ctrl, tomlPath, `[providers.work2]
 base = "openai-codex"
 `)
-		return authopenai.TokenSet{
-			AccessToken:  "access-token",
-			RefreshToken: "refresh-token",
-			TokenType:    "Bearer",
-			Scope:        "openid profile email",
-			Expiry:       time.Now().Add(time.Hour),
-		}, nil
-	}
+	})
 
 	start, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"})
 	if err != nil {
@@ -1828,18 +1560,11 @@ func TestAuth_DevicePollRechecksTheInstanceBeforeItSavesTheRecord(t *testing.T) 
 	stateDir := t.TempDir()
 	tomlPath := writeProvidersToml(t, dir, codexInstanceToml)
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
-	ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
-	ctrl.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
-		return authopenai.DeviceCodeSuccess{AuthorizationCode: "ac", CodeVerifier: "cv"}, false, nil
-	}
-	ctrl.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
+	scriptCodexDevice(ctrl, codexDeviceCode, nil, func() {
 		renameProvidersEntry(t, ctrl, tomlPath, `[providers.work2]
 base = "openai-codex"
 `)
-		return authopenai.TokenSet{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
-	}
+	})
 
 	start, err := ctrl.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "work"})
 	if err != nil {
@@ -1892,13 +1617,9 @@ base = "openai"
 `)
 	ctrl.credMu.Unlock()
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Logout: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Logout never returned after the rename released the lock")
+	err := testwait.Receive(t, "the Logout return", done)
+	if err != nil {
+		t.Fatalf("Logout: %v", err)
 	}
 	if _, err := authopenai.LoadAuth(stateDir, "openai-codex"); !errors.Is(err, authopenai.ErrAuthNotFound) {
 		t.Fatalf("LoadAuth(openai-codex) err = %v, want ErrAuthNotFound: the OAuth record is the layer the name's scheme clears", err)
@@ -1994,11 +1715,7 @@ func TestAuth_CredentialWriteHoldsListingsUntilItsReloadLands(t *testing.T) {
 		_, err := f.ctl.auth.ApiKeySet(appwire.AuthApiKeySetParams{Provider: "openai", Value: "sk-written"})
 		writeDone <- err
 	}()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("ApiKeySet never reached the credential write's reload seam, so its section was not held")
-	}
+	testwait.Receive(t, "the credential write reload seam", entered)
 
 	// Both listings are asked while the section is held. Neither may return: one
 	// that does reads an instance set the credential write has already changed,
@@ -2036,28 +1753,16 @@ func TestAuth_CredentialWriteHoldsListingsUntilItsReloadLands(t *testing.T) {
 	}
 
 	release()
-	select {
-	case err := <-writeDone:
-		if err != nil {
-			t.Fatalf("ApiKeySet: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("ApiKeySet never finished after its section was released")
+	err := testwait.Receive(t, "the ApiKeySet completion", writeDone)
+	if err != nil {
+		t.Fatalf("ApiKeySet: %v", err)
 	}
 	// Both listings were waiting on the section; join them so neither is still
 	// running when the test's temp dirs are removed.
-	select {
-	case <-instancesDone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("instances List never finished after the section was released")
-	}
-	select {
-	case got := <-authDone:
-		if got.err != nil {
-			t.Fatalf("auth List: %v", got.err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("auth List never finished after the section was released")
+	testwait.Receive(t, "the instances List completion", instancesDone)
+	got := testwait.Receive(t, "the auth List completion", authDone)
+	if got.err != nil {
+		t.Fatalf("auth List: %v", got.err)
 	}
 	if v, ok := f.store.Get("openai"); !ok || v != "sk-written" {
 		t.Fatalf("stored key = %q/%v, want sk-written/true", v, ok)
@@ -2135,11 +1840,7 @@ func TestAuth_StatusWaitsForACredentialWritesReload(t *testing.T) {
 		})
 		writeDone <- err
 	}()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("ApiKeySet never reached the credential write's reload seam, so its section was not held")
-	}
+	testwait.Receive(t, "the credential write reload seam", entered)
 
 	// The status is asked while the section is held. It must not return: one
 	// that does reads an instance set the credential write has already changed,
@@ -2159,24 +1860,16 @@ func TestAuth_StatusWaitsForACredentialWritesReload(t *testing.T) {
 	}
 
 	release()
-	select {
-	case err := <-writeDone:
-		if err != nil {
-			t.Fatalf("ApiKeySet: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("ApiKeySet never finished after its section was released")
+	err = testwait.Receive(t, "the ApiKeySet completion", writeDone)
+	if err != nil {
+		t.Fatalf("ApiKeySet: %v", err)
 	}
-	select {
-	case got := <-statusDone:
-		if got.err != nil {
-			t.Fatalf("Status: %v", got.err)
-		}
-		if !got.resp.SignedIn || got.resp.ActiveSource != "store" || !got.resp.HasStoredFile {
-			t.Fatalf("Status after the reload = signedIn %v activeSource %q hasStoredFile %v, want the written generation", got.resp.SignedIn, got.resp.ActiveSource, got.resp.HasStoredFile)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Status never finished after the section was released")
+	got := testwait.Receive(t, "the Status completion", statusDone)
+	if got.err != nil {
+		t.Fatalf("Status: %v", got.err)
+	}
+	if !got.resp.SignedIn || got.resp.ActiveSource != "store" || !got.resp.HasStoredFile {
+		t.Fatalf("Status after the reload = signedIn %v activeSource %q hasStoredFile %v, want the written generation", got.resp.SignedIn, got.resp.ActiveSource, got.resp.HasStoredFile)
 	}
 }
 
@@ -2218,27 +1911,6 @@ func authRowOf(t *testing.T, resp appwire.AuthListResponse, provider string) app
 	}
 	t.Fatalf("evener/auth/list has no %q entry: %+v", provider, resp.Providers)
 	return appwire.AuthStatusResponse{}
-}
-
-// renameProvidersEntry is what an instance rename leaves behind for a
-// credential write already in flight: providers.toml re-keyed and the
-// registry reloaded onto it.
-func renameProvidersEntry(t *testing.T, c *hubAuthController, path, content string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("rewrite providers.toml: %v", err)
-	}
-	if err := c.reg.Reload(); err != nil {
-		t.Fatalf("Reload: %v", err)
-	}
-}
-
-// attachTestRegistry gives a controller a hermetic registry rooted at its own
-// state dir and credentials store, so instance resolution sees exactly the
-// credential state the test set up and nothing from the machine.
-func attachTestRegistry(t *testing.T, c *hubAuthController) {
-	t.Helper()
-	c.reg = newTestRegistry(t, c.stateDir, "", c.creds, nil)
 }
 
 // mustStateRoot is the Evener state root of the test's isolated environment.
@@ -2320,5 +1992,375 @@ func TestHubInstancesWithoutStateHomeSeeNoOAuthRecords(t *testing.T) {
 	}
 	if _, ok := store.Get("renamed"); !ok {
 		t.Fatal("the renamed instance lost its stored key")
+	}
+}
+
+// A Codex record is signed in until it can no longer be used, and due for a
+// refresh once it expires inside the five-minute window. An expired record is
+// only a refresh when a refresh token is on file to redeem; without one the
+// session cannot be recovered and the user has to sign in again.
+func TestOpenAIStatusFromRecord(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	oauth := func(expiry time.Time, refreshToken string) authopenai.AuthRecord {
+		return authopenai.AuthRecord{Source: authopenai.AuthSourceOAuth, Expiry: expiry, RefreshToken: refreshToken}
+	}
+	for _, tc := range []struct {
+		name            string
+		record          authopenai.AuthRecord
+		refreshRejected bool
+		want            authopenai.AuthStatus
+		wantNeedsRef    bool
+	}{
+		{
+			name:   "no expiry is signed in and never due",
+			record: oauth(time.Time{}, ""),
+			want:   authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth},
+		},
+		{
+			name:   "no expiry with a refresh token is still never due",
+			record: oauth(time.Time{}, "refresh"),
+			want:   authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth},
+		},
+		{
+			name:         "expired without a refresh token needs a new sign-in",
+			record:       oauth(now.Add(-time.Second), ""),
+			want:         authopenai.AuthStatus{Source: authopenai.AuthSourceOAuth, Expiry: now.Add(-time.Second), NeedsLogin: true},
+			wantNeedsRef: true,
+		},
+		{
+			name:         "expired with a refresh token is signed in and due for refresh",
+			record:       oauth(now.Add(-time.Second), "refresh"),
+			want:         authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth, Expiry: now.Add(-time.Second), NeedsRefresh: true},
+			wantNeedsRef: true,
+		},
+		{
+			name:         "expiring in one minute is due for refresh",
+			record:       oauth(now.Add(time.Minute), ""),
+			want:         authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth, Expiry: now.Add(time.Minute), NeedsRefresh: true},
+			wantNeedsRef: true,
+		},
+		{
+			name:         "expiring in three minutes is still inside the refresh window",
+			record:       oauth(now.Add(3*time.Minute), ""),
+			want:         authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth, Expiry: now.Add(3 * time.Minute), NeedsRefresh: true},
+			wantNeedsRef: true,
+		},
+		{
+			name:         "expiring exactly at the window edge is due for refresh",
+			record:       oauth(now.Add(5*time.Minute), ""),
+			want:         authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth, Expiry: now.Add(5 * time.Minute), NeedsRefresh: true},
+			wantNeedsRef: true,
+		},
+		{
+			name:   "expiring just past the window is not due",
+			record: oauth(now.Add(5*time.Minute+time.Second), ""),
+			want:   authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth, Expiry: now.Add(5*time.Minute + time.Second)},
+		},
+		{
+			name:   "an hour left is signed in and not due",
+			record: oauth(now.Add(time.Hour), ""),
+			want:   authopenai.AuthStatus{SignedIn: true, Source: authopenai.AuthSourceOAuth, Expiry: now.Add(time.Hour)},
+		},
+		{
+			name:            "a refused refresh token needs a new sign-in even with time left",
+			record:          oauth(now.Add(time.Hour), "refresh"),
+			refreshRejected: true,
+			want:            authopenai.AuthStatus{Source: authopenai.AuthSourceOAuth, Expiry: now.Add(time.Hour), NeedsLogin: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := openAIStatusFromRecord(now, tc.record, tc.refreshRejected); got != tc.want {
+				t.Fatalf("openAIStatusFromRecord = %+v, want %+v", got, tc.want)
+			}
+			if got := openAIRecordNeedsRefresh(now, tc.record); got != tc.wantNeedsRef {
+				t.Fatalf("openAIRecordNeedsRefresh = %v, want %v", got, tc.wantNeedsRef)
+			}
+		})
+	}
+}
+
+// A sign-in's tokens become the record the hub stores: the refresh token and
+// scope survive, the token type defaults to Bearer, and the record is stamped
+// with the controller's clock.
+func TestAuthRecordFromTokens(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	expiry := now.Add(time.Hour)
+	c := &hubAuthController{now: func() time.Time { return now }}
+
+	got := c.authRecordFromTokens(authopenai.TokenSet{AccessToken: "a", RefreshToken: "r", IDToken: "i", Scope: "s", Expiry: expiry})
+	want := authopenai.AuthRecord{
+		Version: 1, Provider: "openai", Source: authopenai.AuthSourceOAuth, ObtainedAt: now,
+		TokenType: "Bearer", Scope: "s", AccessToken: "a", RefreshToken: "r", IDToken: "i", Expiry: expiry,
+	}
+	if got != want {
+		t.Fatalf("authRecordFromTokens = %+v, want %+v", got, want)
+	}
+
+	got = c.authRecordFromTokens(authopenai.TokenSet{AccessToken: "a", TokenType: "Custom"})
+	if got.TokenType != "Custom" {
+		t.Fatalf("TokenType = %q, want the issuer's explicit type kept", got.TokenType)
+	}
+}
+
+// An unset issuer means the compiled-in defaults; a configured one is used
+// exactly as given.
+func TestHubAuthControllerConfig(t *testing.T) {
+	c := &hubAuthController{}
+	defaults := authopenai.DefaultConfig()
+	if got := c.config(); got.IssuerBaseURL != defaults.IssuerBaseURL || got.ClientID != defaults.ClientID {
+		t.Fatalf("config() with no configuration = %+v, want the defaults %+v", got, defaults)
+	}
+	c.cfg = authopenai.DefaultConfig()
+	c.cfg.ClientID = "configured-client"
+	if got := c.config(); got.ClientID != "configured-client" || got.IssuerBaseURL != defaults.IssuerBaseURL {
+		t.Fatalf("config() = %+v, want the configured value unchanged", got)
+	}
+}
+
+// A launch environment is the hub's own environment plus what the caller
+// passes; the caller's value wins.
+func TestEffectiveHubAuthEnvLaunchValueOverridesAmbient(t *testing.T) {
+	t.Setenv("EVENER_TEST_AUTH_OVERRIDE", "ambient")
+	t.Setenv("EVENER_TEST_AUTH_AMBIENT_ONLY", "kept")
+
+	got := effectiveHubAuthEnv(map[string]string{"EVENER_TEST_AUTH_OVERRIDE": "launch"})
+
+	if got["EVENER_TEST_AUTH_OVERRIDE"] != "launch" {
+		t.Fatalf("override = %q, want the launch value", got["EVENER_TEST_AUTH_OVERRIDE"])
+	}
+	if got["EVENER_TEST_AUTH_AMBIENT_ONLY"] != "kept" {
+		t.Fatalf("ambient-only = %q, want the ambient value kept", got["EVENER_TEST_AUTH_AMBIENT_ONLY"])
+	}
+	if got := effectiveHubAuthEnv(nil)["EVENER_TEST_AUTH_OVERRIDE"]; got != "ambient" {
+		t.Fatalf("without a launch environment = %q, want the ambient value", got)
+	}
+}
+
+// Only an instance on the Codex transport can start the Codex sign-in; the
+// curated openai-codex provider counts, an instance on another base does not,
+// and the refusal is the typed unsupported-OAuth error.
+func TestHubAuthControllerCodexGate(t *testing.T) {
+	oaitest.IsolateOpenAIAuth(t)
+	dir := t.TempDir()
+	tomlPath := writeProvidersToml(t, dir, `
+[providers.work]
+base = "openai-codex"
+[providers.ant]
+base = "anthropic"
+api_key = "placeholder-key"
+`)
+	c := newTestAuthController(t, dir, t.TempDir(), tomlPath)
+
+	for name, want := range map[string]bool{"work": true, "openai-codex": true, "ant": false, "missing": false} {
+		if got := c.instanceIsCodex(name); got != want {
+			t.Errorf("instanceIsCodex(%q) = %v, want %v", name, got, want)
+		}
+		err := c.requiresCodex(name)
+		if want && err != nil {
+			t.Errorf("requiresCodex(%q) = %v, want nil", name, err)
+		}
+		if !want {
+			if !errors.Is(err, errOAuthUnsupported) {
+				t.Errorf("requiresCodex(%q) = %v, want errOAuthUnsupported", name, err)
+			}
+			assertWireCode(t, err, appwire.CodeInvalidParams)
+		}
+	}
+}
+
+// A Codex sign-in that fails at any step stores nothing: whether the hub could
+// not mint the flow's secrets, the browser handed back the wrong redirect, or
+// the issuer refused the exchange, the caller gets the failure and the
+// instance still has no OAuth record.
+func TestAuth_FailedSignInStoresNoRecord(t *testing.T) {
+	boom := errors.New("injected failure")
+	redirect := func(state string) string { return "http://localhost/?code=c&state=" + url.QueryEscape(state) }
+	ctx := context.Background()
+
+	// newCtrl is a Codex controller whose token exchanges fail the test if a
+	// refused step reaches them, and which signs a started flow's redirect
+	// state with the one the start minted.
+	newCtrl := func(t *testing.T) *hubAuthController {
+		t.Helper()
+		oaitest.IsolateOpenAIAuth(t)
+		dir := t.TempDir()
+		ctrl := newTestAuthController(t, dir, t.TempDir(), writeProvidersToml(t, dir, codexInstanceToml))
+		ctrl.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
+			return authopenai.TokenSet{}, boom
+		}
+		ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
+			return authopenai.DeviceCode{DeviceAuthID: "d", UserCode: "u", VerificationURL: "https://verify.example.test", Interval: time.Second}, nil
+		}
+		return ctrl
+	}
+	assertNoRecord := func(t *testing.T, ctrl *hubAuthController) {
+		t.Helper()
+		if _, err := authopenai.LoadAuth(ctrl.stateDir, "work"); !errors.Is(err, authopenai.ErrAuthNotFound) {
+			t.Fatalf("LoadAuth(work) err = %v, want ErrAuthNotFound after a failed sign-in", err)
+		}
+	}
+	startFlow := func(t *testing.T, ctrl *hubAuthController) (flowID, state string) {
+		t.Helper()
+		start, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"})
+		if err != nil {
+			t.Fatalf("LoginStart: %v", err)
+		}
+		authorizeURL, err := url.Parse(start.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return start.FlowID, authorizeURL.Query().Get("state")
+	}
+
+	t.Run("start cannot generate the state", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.generateState = func() (string, error) { return "", boom }
+		if _, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"}); !errors.Is(err, boom) {
+			t.Fatalf("LoginStart = %v, want the generator's failure", err)
+		}
+		if len(ctrl.flows) != 0 {
+			t.Fatalf("flows = %v, want none recorded for a start that failed", ctrl.flows)
+		}
+	})
+	t.Run("start cannot generate the PKCE pair", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.generatePKCE = func() (string, string, error) { return "", "", boom }
+		if _, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"}); !errors.Is(err, boom) {
+			t.Fatalf("LoginStart = %v, want the generator's failure", err)
+		}
+		if len(ctrl.flows) != 0 {
+			t.Fatalf("flows = %v, want none recorded for a start that failed", ctrl.flows)
+		}
+	})
+	t.Run("start cannot build the authorize URL", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.cfg = authopenai.DefaultConfig()
+		ctrl.cfg.IssuerBaseURL = ":bad"
+		if _, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"}); err == nil {
+			t.Fatal("LoginStart = nil, want the unusable issuer refused")
+		}
+		if len(ctrl.flows) != 0 {
+			t.Fatalf("flows = %v, want none recorded for a start that failed", ctrl.flows)
+		}
+	})
+	t.Run("completion without a flow", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work"})
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("completion for an unknown flow", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: "missing"})
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("completion for another instance's flow", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		flowID, state := startFlow(t, ctrl)
+		other := ctrl.flows[flowID]
+		other.Provider = "other"
+		ctrl.flows["other"] = other
+		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: "other", RedirectURL: redirect(state)})
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("completion with an unparseable redirect", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		flowID, _ := startFlow(t, ctrl)
+		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: flowID, RedirectURL: ":bad"})
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("completion with another sign-in's state", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		flowID, _ := startFlow(t, ctrl)
+		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: flowID, RedirectURL: redirect("not-this-flows-state")})
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("the issuer refuses the code", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		flowID, state := startFlow(t, ctrl)
+		if _, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: flowID, RedirectURL: redirect(state)}); !errors.Is(err, boom) {
+			t.Fatalf("LoginComplete = %v, want the exchange failure", err)
+		}
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("device start cannot generate the flow id", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.generateState = func() (string, error) { return "", boom }
+		if _, err := ctrl.DeviceStart(ctx, appwire.AuthDeviceStartParams{Provider: "work"}); !errors.Is(err, boom) {
+			t.Fatalf("DeviceStart = %v, want the generator's failure", err)
+		}
+		if len(ctrl.deviceFlows) != 0 {
+			t.Fatalf("deviceFlows = %v, want none recorded for a start that failed", ctrl.deviceFlows)
+		}
+	})
+	t.Run("device code request fails", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
+			return authopenai.DeviceCode{}, boom
+		}
+		if _, err := ctrl.DeviceStart(ctx, appwire.AuthDeviceStartParams{Provider: "work"}); !errors.Is(err, boom) {
+			t.Fatalf("DeviceStart = %v, want the request failure", err)
+		}
+	})
+	t.Run("device poll fails", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
+			return authopenai.DeviceCodeSuccess{}, false, boom
+		}
+		ds, err := ctrl.DeviceStart(ctx, appwire.AuthDeviceStartParams{Provider: "work"})
+		if err != nil {
+			t.Fatalf("DeviceStart: %v", err)
+		}
+		if _, err := ctrl.DevicePoll(ctx, appwire.AuthDevicePollParams{Provider: "work", FlowID: ds.FlowID}); !errors.Is(err, boom) {
+			t.Fatalf("DevicePoll = %v, want the poll failure", err)
+		}
+		assertNoRecord(t, ctrl)
+	})
+	t.Run("device exchange fails", func(t *testing.T) {
+		ctrl := newCtrl(t)
+		ctrl.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
+			return authopenai.DeviceCodeSuccess{AuthorizationCode: "a", CodeVerifier: "v"}, false, nil
+		}
+		ctrl.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
+			return authopenai.TokenSet{}, boom
+		}
+		ds, err := ctrl.DeviceStart(ctx, appwire.AuthDeviceStartParams{Provider: "work"})
+		if err != nil {
+			t.Fatalf("DeviceStart: %v", err)
+		}
+		if _, err := ctrl.DevicePoll(ctx, appwire.AuthDevicePollParams{Provider: "work", FlowID: ds.FlowID}); !errors.Is(err, boom) {
+			t.Fatalf("DevicePoll = %v, want the exchange failure", err)
+		}
+		assertNoRecord(t, ctrl)
+	})
+}
+
+// A logout whose record cannot be deleted reports the failure and leaves the
+// stored sign-in in place; a blank API key is refused and stores nothing.
+func TestAuth_FailedLogoutKeepsRecordAndBlankKeyStoresNothing(t *testing.T) {
+	oaitest.IsolateOpenAIAuth(t)
+	dir := t.TempDir()
+	ctrl := newTestAuthController(t, dir, t.TempDir(), writeProvidersToml(t, dir, codexInstanceToml+"\n[providers.ant]\nbase = \"anthropic\"\n"))
+	if err := authopenai.SaveAuth(ctrl.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("injected failure")
+	ctrl.deleteAuth = func(string, string) (bool, error) { return false, boom }
+
+	if _, err := ctrl.Logout(appwire.AuthLogoutParams{Provider: "work"}); !errors.Is(err, boom) {
+		t.Fatalf("Logout = %v, want the delete failure", err)
+	}
+	if _, err := authopenai.LoadAuth(ctrl.stateDir, "work"); err != nil {
+		t.Fatalf("the failed logout lost the stored sign-in: %v", err)
+	}
+
+	_, err := ctrl.ApiKeySet(appwire.AuthApiKeySetParams{Provider: "ant", Value: "  "})
+	assertWireCode(t, err, appwire.CodeInvalidParams)
+	if _, ok := ctrl.creds.Get("ant"); ok {
+		t.Fatal("a blank key was stored")
 	}
 }

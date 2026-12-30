@@ -14,7 +14,7 @@ import (
 // for a session the past index has not caught up with, and the NeedsYou row. A
 // subagent row carries none, because an in-process child has no live entry of
 // its own. Each row owns its copy, and so does a tree snapshot.
-func fuzzScenarioBuildTree_CarriesTaskProgressOnEveryRow(t *testing.T) {
+func TestBuildTree_CarriesTaskProgressOnEveryRow(t *testing.T) {
 	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
 	progress := func(description string) *appwire.TaskAggregate {
 		return taskProgress(7, 3, 0, &appwire.TaskSummary{ID: 4, Description: description})

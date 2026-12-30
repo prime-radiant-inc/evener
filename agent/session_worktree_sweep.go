@@ -3,8 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"path/filepath"
-	"strings"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -16,7 +14,7 @@ import (
 // D0-auto-collectible delegate lanes so their original commits become gc-able
 // with nobody in the loop. It runs per top-level session on a local exec env,
 // once at open+laneSweepDelay and once at close after P0 disposal, over the same
-// extracted sweeps `prune` uses — but scoped to delegate sidecars past a grace
+// extracted sweeps `sweep` uses — but scoped to delegate sidecars past a grace
 // window, judged by the local-refs-only D0-auto predicate, marking only its own
 // store's records, and treating every per-lane failure as a lost race.
 
@@ -106,7 +104,7 @@ func (s *Session) disposeLaneResidueAtClose(ctx context.Context) {
 }
 
 // runLaneResidueSweep performs one residue-collection pass over this repo's
-// worktree root using the extracted prune sweeps under the P3 policy. It returns
+// worktree root using the the sweeps extracted from `sweep` under the P3 policy. It returns
 // true when ctx was cancelled during the pass (the close budget expired), so the
 // close caller can warn. A pass that cannot resolve a local git control env is a
 // silent no-op (nothing to collect).
@@ -120,22 +118,22 @@ func (s *Session) runLaneResidueSweep(ctx context.Context) (budgetHit bool) {
 		}
 	}()
 	st := s.worktreeStateSnapshot()
-	if st.env == nil || st.mainRepoRoot == "" || st.worktreeRoot == "" {
+	if st.env == nil || st.mainRepoRoot == "" || st.recordsRoot == "" {
 		return false
 	}
-	run, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
+	run, control, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
 	if err != nil {
 		return false
 	}
 	defer done()
-	projectDir := filepath.Join(st.worktreeRoot, st.project.ID)
-	metaDir := metaDirForProject(projectDir)
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	metaDir := owned.MetaDir
 
 	out, err := run("worktree", "list", "--porcelain")
 	if err != nil {
 		return false
 	}
-	managed := managedPorcelainEntries(worktree.ParsePorcelain(out), projectDir)
+	managed := owned.Entries(worktree.ParsePorcelain(out))
 
 	policy := s.residueSweepPolicy()
 	// Skip-and-continue policy: the sweeps never return an error, so a per-lane
@@ -145,12 +143,12 @@ func (s *Session) runLaneResidueSweep(ctx context.Context) (budgetHit bool) {
 	// worktree remove and its branch delete. Refresh the registry snapshot between
 	// them: sweep 1 may itself create that orphan after its remove succeeds but a
 	// concurrent Git operation makes branch deletion lose the race.
-	_, _, _, _ = s.collectRegisteredLanes(ctx, run, managed, metaDir, policy)
+	_, _, _ = s.collectRegisteredLanes(ctx, run, control, managed, metaDir, policy)
 	out, err = run("worktree", "list", "--porcelain")
 	if err != nil {
 		return false
 	}
-	managed = managedPorcelainEntries(worktree.ParsePorcelain(out), projectDir)
+	managed = owned.Entries(worktree.ParsePorcelain(out))
 	_, _, _ = s.reconcileOrphanSidecars(ctx, run, managed, metaDir, policy)
 	return false
 }
@@ -167,26 +165,7 @@ func (s *Session) residueSweepPolicy() laneSweepPolicy {
 		delegateOnly: true,
 		grace:        laneGrace,
 		abortOnError: false,
-		disposableAt: func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (bool, string, error) {
-			ok, err := laneAutoCollectible(run, lanePath, sc.BaseSHA, sc.MergeTarget)
-			if err != nil {
-				return false, "auto-collectible check failed: " + err.Error(), err
-			}
-			if !ok {
-				return false, "not auto-collectible", nil
-			}
-			return true, "auto-collectible", nil
-		},
-		disposableBranch: func(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (bool, string, error) {
-			ok, err := laneAutoCollectibleBranch(run, tip, baseSHA, mergeTarget)
-			if err != nil {
-				return false, "auto-collectible check failed: " + err.Error(), err
-			}
-			if !ok {
-				return false, "not auto-collectible", nil
-			}
-			return true, "auto-collectible", nil
-		},
+		collection:   worktree.Automatic,
 		prepareDispose: func(delegateID string) error {
 			if owned[delegateID] {
 				return s.prepareStableLaneDisposal(delegateID)
@@ -221,21 +200,4 @@ func (s *Session) prepareStableLaneDisposal(delegateID string) error {
 	}
 	s.delegateController.emitDelegateUpdates(plans)
 	return nil
-}
-
-// laneAutoCollectibleBranch applies the D0-auto predicate to a branch with no
-// registered worktree (spec §P3 sweep-2 arm): collectible when its tip equals
-// the recorded base SHA (never advanced) or is ancestry-merged into its LOCAL
-// merge_target. It never runs the cherry/patch-equivalence arm and never
-// consults remote-tracking refs, so an orphan reclaim can never delete commits
-// unreachable from a local branch. There is no worktree to check for dirtiness.
-func laneAutoCollectibleBranch(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (bool, error) {
-	if strings.TrimSpace(tip) == baseSHA {
-		return true, nil
-	}
-	m, err := worktree.MergedAncestryLocal(run, strings.TrimSpace(tip), mergeTarget)
-	if err != nil {
-		return false, err
-	}
-	return m.Merged, nil
 }

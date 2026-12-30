@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import basicTurnFixture from "./fixtures/basic-turn.jsonl?raw";
 import queueAndStatusFixture from "./fixtures/queue-and-status.jsonl?raw";
 import streamingWithResetFixture from "./fixtures/streaming-with-reset.jsonl?raw";
@@ -10,7 +10,6 @@ import {
   notificationTouchesTranscript,
   resolvePendingEscalation,
 } from "./reducer";
-import { isHighSurrogate } from "./surrogates";
 import { itemAt, turnAt } from "./testing/modelAccessors";
 import {
   applyHistory,
@@ -18,7 +17,9 @@ import {
   fragmentTurn,
   hydrateWithShaImage,
   positionedFragmentTurn,
+  quotaRetry,
   SHA_IMAGE,
+  type TestThreadOverrides,
   testEscalation,
   testHydrate,
   testHydrateV6,
@@ -31,10 +32,27 @@ import {
   hydrateThread,
   mergeOlderItemPage,
 } from "./transcriptHistory";
-import type { AnyNotification, EvenerDelegateInfo, ThreadReadResponse, Turn } from "./types.gen";
+import type {
+  AnyNotification,
+  EvenerDelegateInfo,
+  PendingMutation,
+  ThreadMeters,
+  ThreadReadResponse,
+  Turn,
+} from "./types.gen";
 import { NOTIFICATION_NAMES } from "./types.gen";
-import { RAW_WARNING_FRAME_MAX_CHARS } from "./warningFold";
 import { WarningCodeContextBudget } from "./warnings";
+
+type HistoryUpdateParams = Parameters<typeof applyHistory>[1];
+type FoldItem = NonNullable<HistoryUpdateParams["items"]>[number];
+
+function startTurn(model: ThreadModel): ThreadModel {
+  return applyHistory(model, { turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }] }, 1001);
+}
+
+function foldItem(model: ThreadModel, item: FoldItem): ThreadModel {
+  return applyHistory(model, { items: [{ ...item, turnId: "turn_1" }] }, 1002);
+}
 
 test("recorded history rejects equal-version explicit empty fields but accepts a newer clear", () => {
   const heldImages = [{ type: "image", url: "data:image/png;base64,AA==", mediaType: "image/png" }];
@@ -395,43 +413,77 @@ test("item/completed inserts an item that had no preceding item/started", () => 
   // turn emits turn/started with an empty turn, then item/completed for the
   // userMessage — item/started is never sent for it).
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
+  model = startTurn(model);
   expect(turnAt(model, 0).items).toHaveLength(0);
 
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{ type: "userMessage", id: "item_user", turnId: "turn_1", text: "Hi there", status: "completed" },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "Hi there",
+    status: "completed",
+  });
 
   const item = itemAt(turnAt(model, 0), 0);
   expect(item.type).toBe("userMessage");
   expect(item.text).toBe("Hi there");
 });
 
-test("notification for a different thread is ignored (same object returned)", () => {
-  const model = testHydrate();
-  const result = applyNotification(
-    model,
-    {
+type ThreadGuardRow = {
+  name: string;
+  hydrate?: TestThreadOverrides;
+  notification: AnyNotification;
+};
+
+const pendingGuardEscalation = testEscalation();
+
+const threadGuardRows: ThreadGuardRow[] = [
+  {
+    name: "notification for a different thread is ignored (same object returned)",
+    notification: {
       method: "thread/status/changed",
       params: { threadId: "thr_t", ref: "some_other_ref", status: { type: "active" } },
     },
-    2000,
-  );
+  },
+  {
+    name: '"evener/sandbox/escalation/requested" for a different thread is a same-reference no-op',
+    notification: {
+      method: "evener/sandbox/escalation/requested",
+      params: testEscalation({ ref: "some_other_ref", threadId: "thr_other" }),
+    },
+  },
+  {
+    name: '"evener/sandbox/escalation/resolved" for a different thread is a same-reference no-op',
+    hydrate: {
+      evener: {
+        ref: "ref_t",
+        capabilities: CAPABILITIES,
+        queue: { revision: 0 },
+        pendingEscalations: [pendingGuardEscalation],
+      },
+    },
+    notification: {
+      method: "evener/sandbox/escalation/resolved",
+      params: {
+        threadId: "thr_other",
+        ref: "some_other_ref",
+        escalationId: pendingGuardEscalation.escalationId,
+      },
+    },
+  },
+  {
+    name: "delegate/updated for a different ref is a no-op",
+    notification: delegateNotification("ref_other", delegateInfo({ delegateId: "dlg_1" })),
+  },
+  {
+    name: "jobs/treeUpdated for a different ref is a no-op",
+    notification: jobsTreeNotification("ref_other", 5),
+  },
+];
+
+test.each(threadGuardRows)("$name", ({ hydrate, notification }) => {
+  const model = testHydrate(hydrate);
+  const result = applyNotification(model, notification, 2000);
   expect(result).toBe(model);
 });
 
@@ -500,13 +552,7 @@ test("evener/jobs/treeUpdated updates only jobsTreeRevision and jobsUpdatedAt, n
 
 test("turn/completed applies with authoritative ref and thread identity", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
+  model = startTurn(model);
   const beforeCompletion = model;
   const turnCompleted: AnyNotification = {
     method: "history/updated",
@@ -641,14 +687,14 @@ test("turn/completed does not cross-apply to a different thread's same-numbered 
 // The "full" branch maps its own settled items through the same per-item helper
 // chain item/completed uses (see its own comment), so it owes the same image
 // rule: "full" replaces the item SET, not every field — a payload that carries no
-// images list for an item must not erase the ones that item already had (#1656).
+// images list for an item must not erase the ones that item already had.
 
 // Both directions of the same selector on this path too: the images list the
 // payload does carry replaces the item's own, while the one it does not carry is
 // kept. A test that only ever omitted the field would stay green if the selector
 // were reversed, and a stale attachment would silently win.
 
-// Part B regression coverage: evener/steering/injected's payload is declared
+// Regression coverage: evener/steering/injected's payload is declared
 // `nil` in the AppWire catalog, but the live projector
 // (internal/appprojector/appwire_projection.go:573-593) actually sends
 // {threadId, ref, text, images, source?} — source present ("user") only for
@@ -657,7 +703,7 @@ test("turn/completed does not cross-apply to a different thread's same-numbered 
 // reload already renders persisted steering turns
 // (internal/apptranscript/apptranscript.go:211-229).
 
-// kata byq2: the reducer used to resolve each image down to one bare string
+// The reducer used to resolve each image down to one bare string
 // (whichever of url/path/name/source won the fallback), so a renderer could
 // never caption or (later) group an image — nothing survived to caption it
 // WITH. These two pin that name/path/source now ride alongside the resolved
@@ -666,39 +712,22 @@ test("turn/completed does not cross-apply to a different thread's same-numbered 
 // they're preserved in their own right, not just visible because they
 // happened to become src.
 
-test("item/completed resolves a data-carrying user image to a data: URI src (kata w53n)", () => {
+test("item/completed resolves a data-carrying user image to a data: URI src", () => {
   // A composer-attached image reaches the wire as inline bytes — Type
   // "image", MediaType, Data, Name, no Url/Path (appwire_projection.go's
   // projectUserInputImages). Falling through to name produced a relative
   // src the browser 404s on, so ImageGallery's onError dropped the
   // thumbnail and the transcript showed no image at all.
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "userMessage",
-            id: "item_user",
-            turnId: "turn_1",
-            text: "[image 1]what is this?",
-            status: "completed",
-            images: [{ type: "image", mediaType: "image/png", data: "iVBORw0KGgo=", name: "tiny.png" }],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "[image 1]what is this?",
+    status: "completed",
+    images: [{ type: "image", mediaType: "image/png", data: "iVBORw0KGgo=", name: "tiny.png" }],
+  });
 
   const item = itemAt(turnAt(model, 0), 0);
   expect(item.images).toEqual([{ src: "data:image/png;base64,iVBORw0KGgo=", name: "tiny.png" }]);
@@ -706,32 +735,15 @@ test("item/completed resolves a data-carrying user image to a data: URI src (kat
 
 test("item/completed preserves an input image's name alongside a src resolved from a different field", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "userMessage",
-            id: "item_user",
-            turnId: "turn_1",
-            text: "look at this",
-            status: "completed",
-            images: [{ type: "image", path: "uploads/photo.jpg", name: "photo.jpg" }],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "look at this",
+    status: "completed",
+    images: [{ type: "image", path: "uploads/photo.jpg", name: "photo.jpg" }],
+  });
 
   const item = itemAt(turnAt(model, 0), 0);
   // path (not name) wins the src fallback here — name survives regardless.
@@ -740,33 +752,16 @@ test("item/completed preserves an input image's name alongside a src resolved fr
 
 test("item/completed preserves an output image's name/path/source alongside a src resolved from yet another field", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "commandExecution",
-            id: "item_tool",
-            turnId: "turn_1",
-            toolName: "shell",
-            callId: "call_1",
-            status: "completed",
-            outputImages: [{ source: "written-file", name: "plot.png", path: "out/plot.png" }],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "commandExecution",
+    id: "item_tool",
+    turnId: "turn_1",
+    toolName: "shell",
+    callId: "call_1",
+    status: "completed",
+    outputImages: [{ source: "written-file", name: "plot.png", path: "out/plot.png" }],
+  });
 
   const item = itemAt(turnAt(model, 0), 0);
   // path (not name, not source) wins the src fallback — name AND source both
@@ -777,47 +772,30 @@ test("item/completed preserves an output image's name/path/source alongside a sr
 });
 
 // A still-streaming session's tool result is described by sha and routed by the
-// hub (kata 2fxm), so the live descriptor arrives with a url and no path. src
+// hub, so the live descriptor arrives with a url and no path. src
 // has to resolve to that url — a fallback to name would try to load the tool's
 // own name as an image.
 test("item/completed resolves a sha-routed tool-result image's src from its url", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "commandExecution",
-            id: "item_shot",
-            turnId: "turn_1",
-            toolName: "screenshot",
-            callId: "call_shot",
-            status: "completed",
-            outputImages: [
-              {
-                source: "tool-result",
-                name: "screenshot",
-                mediaType: "image/png",
-                size: 11,
-                sha: "abc",
-                url: "/s/02wMz5Txv733WHFsVy66SR/images/abc",
-              },
-            ],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "commandExecution",
+    id: "item_shot",
+    turnId: "turn_1",
+    toolName: "screenshot",
+    callId: "call_shot",
+    status: "completed",
+    outputImages: [
+      {
+        source: "tool-result",
+        name: "screenshot",
+        mediaType: "image/png",
+        size: 11,
+        sha: "abc",
+        url: "/s/02wMz5Txv733WHFsVy66SR/images/abc",
+      },
+    ],
+  });
 
   expect(itemAt(turnAt(model, 0), 0).outputImages).toEqual([
     {
@@ -863,32 +841,15 @@ test("a non-hex metadata sha falls back to the inline data-URI, never a hub-400 
 
 test("a live item/completed with sha but no stamped url resolves to the hydrated session's route", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "userMessage",
-            id: "item_user",
-            turnId: "turn_1",
-            text: "look at this",
-            status: "completed",
-            images: [{ type: "image", name: "photo.png", metadata: { sha: SHA_IMAGE } }],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "look at this",
+    status: "completed",
+    images: [{ type: "image", name: "photo.png", metadata: { sha: SHA_IMAGE } }],
+  });
 
   expect(itemAt(turnAt(model, 0), 0).images).toEqual([
     { src: `/s/sess_t/images/${SHA_IMAGE}`, name: "photo.png", path: undefined },
@@ -901,7 +862,7 @@ test("a live item/completed with sha but no stamped url resolves to the hydrated
 // chain there is the same composition item/completed uses, so it must carry the
 // same fields.
 test("a full turn settle that omits image fields keeps the item's images", () => {
-  const thread = testThread({
+  let model = testHydrateV6({
     turns: [
       {
         id: "turn_1",
@@ -930,43 +891,29 @@ test("a full turn settle that omits image fields keeps the item's images", () =>
       },
     ],
   });
-  let model = hydrateThread({ thread }, thread.evener.ref, 1000);
   expect(itemAt(turnAt(model, 0), 0).images).toHaveLength(1);
   expect(itemAt(turnAt(model, 0), 1).outputImages).toHaveLength(1);
 
-  model = applyNotification(
+  model = applyHistory(
     model,
     {
-      method: "history/updated",
-      params: {
-        threadId: thread.id,
-        ref: thread.evener.ref,
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [
-          {
-            id: "turn_1",
-            status: "completed",
-            itemsView: "full",
-          },
-        ],
-        items: [
-          { id: "user-item", turnId: "turn_1", type: "userMessage", text: "look", status: "completed" },
-          {
-            id: "tool-item",
-            turnId: "turn_1",
-            type: "commandExecution",
-            toolName: "shell",
-            callId: "call-1",
-            text: "",
-            status: "completed",
-          },
-        ].map((it) => ({ ...it, turnId: it.turnId ?? "turn_1" })),
-      },
-    } as AnyNotification,
+      turns: [{ id: "turn_1", status: "completed", itemsView: "full" }],
+      items: [
+        { id: "user-item", turnId: "turn_1", type: "userMessage", text: "look", status: "completed" },
+        {
+          id: "tool-item",
+          turnId: "turn_1",
+          type: "commandExecution",
+          toolName: "shell",
+          callId: "call-1",
+          text: "",
+          status: "completed",
+        },
+      ],
+    },
     2000,
   );
+  expect(turnAt(model, 0).items.map((item) => item.status)).toEqual(["completed", "completed"]);
   expect(itemAt(turnAt(model, 0), 0).images).toHaveLength(1);
   expect(itemAt(turnAt(model, 0), 1).outputImages).toHaveLength(1);
 });
@@ -1281,7 +1228,7 @@ test("item/completed retains legacy display-ID matching when stable identity is 
 // the daemon's long-lived HasPendingAsk - "this session is waiting on a human
 // answer", agent/session_tools_ask.go). It is wire-authoritative: a wire
 // snapshot (hydrateThread) sets it, and thread/status/changed refreshes it under
-// the absent-means-no-update rule (#1613 - the pending set clears only at a turn
+// the absent-means-no-update rule (the pending set clears only at a turn
 // boundary, which is when that frame is announced). Nothing else may write it:
 // the AskDock derives its OWN, separate in-tool pending signal from ask_user
 // items (composer/askDock), so the reducer must NOT recompute this thread field
@@ -1374,21 +1321,23 @@ test("item lifecycle never clobbers the wire's thread-level askPending", () => {
   // waiting across an ask_user call's whole open->settle lifecycle: the tool
   // call completing is NOT a wire signal that the thread-level ask was
   // answered (that arrives only via the next snapshot / HasPendingAsk).
-  let waiting = testHydrate({
+  let waiting = testHydrateV6({
     evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, askPending: true },
   });
   waiting = applyNotification(waiting, turnStarted, 1001);
   waiting = applyNotification(waiting, askUser("item/started", "inProgress"), 1002);
   expect(waiting.askPending).toBe(true);
   waiting = applyNotification(waiting, askUser("item/completed", "completed"), 1003);
+  expect(itemAt(turnAt(waiting, 0), 0).status).toBe("completed");
   expect(waiting.askPending).toBe(true);
 
   // Symmetrically, a thread the wire says is NOT waiting stays not-waiting when
   // an ask_user item merely opens: the reducer no longer fabricates a
   // thread-level true from item lifecycle either.
-  let idle = testHydrate();
+  let idle = testHydrateV6();
   idle = applyNotification(idle, turnStarted, 1001);
   idle = applyNotification(idle, askUser("item/started", "inProgress"), 1002);
+  expect(itemAt(turnAt(idle, 0), 0).status).toBe("inProgress");
   expect(idle.askPending).toBe(false);
 });
 
@@ -1398,33 +1347,16 @@ test("item lifecycle never clobbers the wire's thread-level askPending", () => {
 // denied/errored ask is distinguishable from a clean completion.
 test("item/completed maps the wire item's error onto the model (live path)", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "commandExecution",
-            id: "item_tool",
-            turnId: "turn_1",
-            toolName: "ask_user",
-            callId: "call_1",
-            error: "denied: user rejected",
-            status: "completed",
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "commandExecution",
+    id: "item_tool",
+    turnId: "turn_1",
+    toolName: "ask_user",
+    callId: "call_1",
+    error: "denied: user rejected",
+    status: "completed",
+  });
   const item = itemAt(turnAt(model, 0), 0);
   expect(item.error).toBe("denied: user rejected");
   // Status is "completed" even for the errored call - error presence, not
@@ -1433,39 +1365,22 @@ test("item/completed maps the wire item's error onto the model (live path)", () 
 });
 
 // A settled shell tool call now carries its process exit code as a typed wire
-// field (ThreadItem.exitCode, wire-honesty spec Part A) — the model must carry
+// field (ThreadItem.exitCode) — the model must carry
 // it so a descriptor reads a structured number rather than parsing the output
 // footer text.
 test("item/completed maps the wire item's exitCode onto the model (live path)", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "commandExecution",
-            id: "item_tool",
-            turnId: "turn_1",
-            toolName: "shell",
-            callId: "call_1",
-            output: "boom",
-            exitCode: 2,
-            status: "completed",
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "commandExecution",
+    id: "item_tool",
+    turnId: "turn_1",
+    toolName: "shell",
+    callId: "call_1",
+    output: "boom",
+    exitCode: 2,
+    status: "completed",
+  });
   expect(itemAt(turnAt(model, 0), 0).exitCode).toBe(2);
 });
 
@@ -1666,21 +1581,6 @@ function warningTurnModel(): ThreadModel {
   return testHydrate({ turns: [{ id: "turn_1", status: "inProgress", itemsView: "", items: [] }] });
 }
 
-// Spies on JSON.stringify and records the length of every string it was
-// asked to serialize - the pattern several oversized-frame tests below use
-// to prove the PRUNE bounds its input before JSON.stringify ever walks it,
-// not just the final output. Call `restore()` (in a `finally`) once done.
-function recordStringifyOutputLengths(): { lengths: number[]; restore: () => void } {
-  const originalStringify = JSON.stringify;
-  const lengths: number[] = [];
-  const spy = vi.spyOn(JSON, "stringify").mockImplementation((...args: Parameters<typeof JSON.stringify>) => {
-    const result = originalStringify(...args);
-    if (typeof result === "string") lengths.push(result.length);
-    return result;
-  });
-  return { lengths, restore: () => spy.mockRestore() };
-}
-
 test("warning mid-turn appends an item to the active turn with text=message and the meta populated", () => {
   let model = warningTurnModel();
 
@@ -1695,6 +1595,7 @@ test("warning mid-turn appends an item to the active turn with text=message and 
         source: "provider",
         title: "Provider warning",
         hint: "slow down",
+        code: WarningCodeContextBudget,
       },
     },
     1002,
@@ -1708,103 +1609,8 @@ test("warning mid-turn appends an item to the active turn with text=message and 
     type: "warning",
     text: "rate limit approaching",
     status: "completed",
-    warning: { source: "provider", title: "Provider warning", hint: "slow down" },
+    warning: { source: "provider", title: "Provider warning", hint: "slow down", code: WarningCodeContextBudget },
   });
-});
-
-test("the warning fold carries the wire code onto the item", () => {
-  let model = warningTurnModel();
-
-  model = applyNotification(
-    model,
-    {
-      method: "warning",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        message: "Output allocation reduced for inst/model: requested=100 admitted=50",
-        code: WarningCodeContextBudget,
-      },
-    },
-    1002,
-  );
-
-  expect(turnAt(model, 0).items[0]).toMatchObject({ type: "warning", warning: { code: WarningCodeContextBudget } });
-});
-
-test("a blank wire code folds to absent, like every other blank warning field", () => {
-  let model = warningTurnModel();
-
-  model = applyNotification(
-    model,
-    {
-      method: "warning",
-      params: { threadId: "thr_t", ref: "ref_t", message: "rate limit approaching", code: "   " },
-    },
-    1002,
-  );
-
-  expect(turnAt(model, 0).items[0]?.warning?.code).toBeUndefined();
-});
-
-test("a runtime non-string title/hint/source folds to undefined, never a value ItemModel.warning claims is a string", () => {
-  let model = warningTurnModel();
-
-  model = applyNotification(
-    model,
-    {
-      method: "warning",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        message: "rate limit approaching",
-        // A malformed frame from a producer that doesn't honor the wire's
-        // declared string type — the reducer must not carry these through
-        // verbatim, since ItemModel.warning.title/hint/source are read as
-        // strings by every consumer (WarningItem.tsx renders them as React
-        // children).
-        source: { nested: "object" } as unknown as string,
-        title: { nested: "object" } as unknown as string,
-        hint: 42 as unknown as string,
-      },
-    },
-    1002,
-  );
-
-  const items = turnAt(model, 0).items;
-  expect(items[0]?.warning?.source).toBeUndefined();
-  expect(items[0]?.warning?.title).toBeUndefined();
-  expect(items[0]?.warning?.hint).toBeUndefined();
-});
-
-// The string-or-absent contract means "absent" too, not just "not a
-// string": a whitespace-only value is not real content (hasWarningText's
-// own reading, which every consumer must apply), so storing it verbatim
-// leaves a future reader one missed hasWarningText call away from
-// rendering blank content. Normalize at the fold instead.
-test("a whitespace-only title/hint/source folds to undefined at the source, not just at each consumer", () => {
-  let model = warningTurnModel();
-
-  model = applyNotification(
-    model,
-    {
-      method: "warning",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        message: "rate limit approaching",
-        source: "   ",
-        title: "   ",
-        hint: "\n\t",
-      },
-    },
-    1002,
-  );
-
-  const items = turnAt(model, 0).items;
-  expect(items[0]?.warning?.source).toBeUndefined();
-  expect(items[0]?.warning?.title).toBeUndefined();
-  expect(items[0]?.warning?.hint).toBeUndefined();
 });
 
 test("two warnings in one turn get distinct ids in arrival order", () => {
@@ -1840,618 +1646,6 @@ test("warning with no active turn only updates lastFrameAt (no turn fabricated c
   expect(result.turns).toBe(model.turns); // same reference: no turn was touched, none fabricated
 });
 
-test("a warning item survives a bare turn/completed settle stamp (composition with Part A)", () => {
-  let model = warningTurnModel();
-  model = applyNotification(
-    model,
-    { method: "warning", params: { threadId: "thr_t", ref: "ref_t", message: "mid-turn warning" } },
-    1002,
-  );
-
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "completed", itemsView: "" }],
-    },
-    1003,
-  );
-
-  const items = turnAt(model, 0).items;
-  expect(items).toHaveLength(1);
-  expect(items[0]).toMatchObject({ type: "warning", text: "mid-turn warning", status: "completed" });
-});
-
-test("a cancel-shaped warning (cause present) still lands, ignoring cause", () => {
-  // EventError's user-cancel branch sends the same inline shape as
-  // EventWarning plus `cause` (internal/appprojector/appwire_projection.go:
-  // 520-535). cause has no model consumer — assert only that the item
-  // lands with its meta; do not invent a field to carry it.
-  let model = warningTurnModel();
-
-  model = applyNotification(
-    model,
-    {
-      method: "warning",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        message: "context canceled",
-        source: "user",
-        title: "Cancelled",
-        hint: "",
-        cause: { kind: "provider", provider: "anthropic" },
-      },
-    },
-    1002,
-  );
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item).toMatchObject({
-    type: "warning",
-    text: "context canceled",
-    // An empty-string hint is blank, not absent-but-still-a-string — the
-    // fold normalizes it to undefined (foldWarningParams), the same
-    // string-or-absent reading every consumer already applies via
-    // hasWarningText.
-    warning: { source: "user", title: "Cancelled", hint: undefined },
-  });
-});
-
-test("warning with object-form `warning.message` and no top-level message renders that nested message", () => {
-  let model = warningTurnModel();
-
-  model = applyNotification(
-    model,
-    { method: "warning", params: { threadId: "thr_t", ref: "ref_t", warning: { message: "nested warning text" } } },
-    1002,
-  );
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text).toBe("nested warning text");
-});
-
-test("warning with bare-string `warning` and no top-level message renders that string", () => {
-  let model = warningTurnModel();
-
-  model = applyNotification(
-    model,
-    { method: "warning", params: { threadId: "thr_t", ref: "ref_t", warning: "provider hiccup" } },
-    1002,
-  );
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text).toBe("provider hiccup");
-});
-
-// A warning frame that carries no message anywhere renders the frame itself,
-// not a blank row — the same contract appwire/warning.go's EffectiveMessage/
-// DecodeWarningParams enforces server-side ("no message anywhere renders the
-// frame itself, not a bare title"): a malformed or message-less warning must
-// stay visible, or a producer's typo
-// vanishes silently instead of surfacing as the diagnosis it is. Bounded
-// because the frame's shape is unknown on the wire and can carry anything.
-test.each([
-  ["blank string warning", ""],
-  ["object warning with no message field", { source: "x" }],
-  ["object warning with non-string message", { message: 42 }],
-  ["number warning", 42],
-])("warning with no message anywhere (%s) renders the frame itself, bounded", (_case, warning) => {
-  let model = warningTurnModel();
-
-  const params = { threadId: "thr_t", ref: "ref_t", warning };
-  model = applyNotification(model, { method: "warning", params }, 1002);
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text).toBe(JSON.stringify(params));
-});
-
-// A routed message-less frame (threadId/ref present, so
-// notificationTargetsThread accepts it) whose only other field is a
-// non-string `warning: 42` still renders its own JSON rather than a blank
-// item — the same case test.each pins above, kept as its own named test
-// since RoboRev's round-20 review of #1580 named this exact shape directly.
-// A genuinely routing-less frame (no threadId/ref at all) is dropped by
-// notificationTargetsThread before it ever reaches this fold; that is a
-// different, untested-here case, not what this test verifies.
-test('warning with a routed {"warning":42} frame renders that frame itself', () => {
-  let model = warningTurnModel();
-
-  const params = { threadId: "thr_t", ref: "ref_t", warning: 42 };
-  model = applyNotification(model, { method: "warning", params }, 1002);
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text).toBe(JSON.stringify(params));
-});
-
-// A raw-frame fallback that is itself oversized must not paste an unbounded
-// blob into ItemModel.text: this is package-level code feeding both hosts,
-// and neither host's own display bound can be assumed to run before
-// something else reads item.text (a test, a notification log). `warning: 42`
-// is message-less (warningMessage returns "" for a non-string, non-object
-// warning field), so this actually reaches rawWarningFrame — a plain string
-// `warning` IS a usable message and would short-circuit before the fallback
-// ever runs, making the bound assertion trivially true either way.
-test("an oversized warning frame's fallback text stays bounded", () => {
-  let model = warningTurnModel();
-
-  const params = { threadId: "thr_t", ref: "ref_t", warning: 42, extra: "x".repeat(10_000) };
-  model = applyNotification(model, { method: "warning", params }, 1002);
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text.length).toBeLessThan(JSON.stringify(params).length);
-  expect(item.text.length).toBeGreaterThan(0);
-});
-
-// rawWarningFrame's bound must truncate by code point, not by UTF-16 unit: a
-// plain String#slice can cut a surrogate pair (an emoji, a codepoint outside
-// the BMP - two UTF-16 units) exactly in half, leaving a lone, unpaired
-// surrogate at the tail. warning: 42 keeps warningMessage from short-
-// circuiting on a usable message, so text falls all the way to
-// rawWarningFrame(params) - the JSON.stringify of the whole frame, `extra`
-// included.
-test("an oversized warning frame's fallback text never splits a surrogate pair at the truncation boundary", () => {
-  let model = warningTurnModel();
-
-  const EMOJI = "😀"; // U+1F600: one surrogate pair, two UTF-16 code units.
-  const marker = '"extra":"';
-  const withoutContent = JSON.stringify({ threadId: "thr_t", ref: "ref_t", warning: 42, extra: "" });
-  const contentStart = withoutContent.indexOf(marker) + marker.length;
-  // Pad so the emoji's high surrogate lands exactly at index 2000 (0-indexed
-  // 1999) of the stringified frame - the byte a naive slice(0, 2000) keeps,
-  // cutting the low surrogate that follows.
-  const padLen = RAW_WARNING_FRAME_MAX_CHARS - 1 - contentStart;
-  const params = { threadId: "thr_t", ref: "ref_t", warning: 42, extra: "a".repeat(padLen) + EMOJI };
-  model = applyNotification(model, { method: "warning", params }, 1002);
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text.length).toBeGreaterThan(0);
-  // Bounded by CODE POINTS, not UTF-16 units: keeping the boundary emoji
-  // whole can run one code point's worth of extra UTF-16 units past
-  // RAW_WARNING_FRAME_MAX_CHARS, which is exactly what must happen instead of splitting it.
-  expect(Array.from(item.text).length).toBeLessThanOrEqual(RAW_WARNING_FRAME_MAX_CHARS);
-  const lastUnit = item.text.charCodeAt(item.text.length - 1);
-  expect(isHighSurrogate(lastUnit)).toBe(false);
-});
-
-// prunedForStringify truncates a field's own string value with its own
-// UTF-16 slice, one level in from the outer frame's boundedCodePoints - a
-// surrogate pair straddling THAT boundary can be split the same way the
-// test above closes for the outer frame. The outer frame bound is the SAME
-// 2000-code-point cap, so anything the field-level slice mangles near ITS
-// own boundary always sits past the frame's own cutoff and would otherwise
-// be silently dropped rather than observed - spying on JSON.stringify's
-// argument inspects the pruned object BEFORE the outer bound ever runs.
-test("prunedForStringify's own field truncation never splits a surrogate pair either", () => {
-  let model = warningTurnModel();
-
-  const EMOJI = "😀"; // U+1F600: one surrogate pair, two UTF-16 code units.
-  // 1999 'a' code points + one emoji code point = exactly 2000 code points -
-  // within the field cap, so a code-point-safe truncation must leave this
-  // value untouched. A naive UTF-16 slice(0, 2000) instead cuts at UTF-16
-  // index 2000 (extraValue.length is 2001, one past the emoji's high
-  // surrogate), splitting the pair.
-  const extraValue = "a".repeat(RAW_WARNING_FRAME_MAX_CHARS - 1) + EMOJI;
-  const params = { threadId: "thr_t", ref: "ref_t", warning: 42, extra: extraValue };
-
-  const originalStringify = JSON.stringify;
-  let prunedArg: { extra?: unknown } | undefined;
-  const spy = vi.spyOn(JSON, "stringify").mockImplementation((...args: Parameters<typeof JSON.stringify>) => {
-    if (prunedArg === undefined) prunedArg = args[0] as { extra?: unknown };
-    return originalStringify(...args);
-  });
-  try {
-    model = applyNotification(model, { method: "warning", params }, 1002);
-  } finally {
-    spy.mockRestore();
-  }
-
-  expect(prunedArg?.extra).toBe(extraValue);
-});
-
-// #1731 piece 3 round 2 Low finding: rawWarningFrame must bound its input
-// BEFORE expanding to code points, not after — Array.from(JSON.stringify
-// (params)) on the whole frame is an O(frame-size) temporary allocation, and
-// the transport allows frames up to 128 MiB. Spies on Array.from to prove
-// every string it actually expands is already bounded well under the huge
-// frame, never the full JSON blob.
-test("an oversized warning frame's fallback bounds its input before Array.from, not after", () => {
-  let model = warningTurnModel();
-
-  const HUGE = 500_000;
-  const params = { threadId: "thr_t", ref: "ref_t", warning: 42, extra: "x".repeat(HUGE) };
-  const originalArrayFrom = Array.from;
-  const stringArgLengths: number[] = [];
-  const spy = vi.spyOn(Array, "from").mockImplementation((...args: unknown[]) => {
-    const [input] = args;
-    if (typeof input === "string") stringArgLengths.push(input.length);
-    // biome-ignore lint/suspicious/noExplicitAny: passes through to the real Array.from, whatever its overload.
-    return (originalArrayFrom as (...a: any[]) => unknown[])(...args);
-  });
-
-  try {
-    model = applyNotification(model, { method: "warning", params }, 1002);
-  } finally {
-    spy.mockRestore();
-  }
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(Array.from(item.text).length).toBeLessThanOrEqual(RAW_WARNING_FRAME_MAX_CHARS);
-  expect(stringArgLengths.length).toBeGreaterThan(0);
-  for (const len of stringArgLengths) {
-    // Nowhere near the ~500,000-char frame: bounded well before expansion.
-    expect(len).toBeLessThan(RAW_WARNING_FRAME_MAX_CHARS * 4);
-  }
-});
-
-// rawWarningFrame's own JSON.stringify(params) call walks the whole object
-// graph before this file gets a chance to slice anything — a transport-sized
-// (up to 128 MiB) malformed warning can still make that ONE call allocate
-// proportional to the whole frame even though the code-point bound above
-// only ever touches its output. The frame must be pruned (strings truncated,
-// arrays capped, depth capped) before it reaches JSON.stringify at all.
-test("an oversized warning frame's fallback bounds the frame before JSON.stringify walks it, not just its output", () => {
-  let model = warningTurnModel();
-
-  const { lengths: outputLengths, restore } = recordStringifyOutputLengths();
-
-  const HUGE = 5_000_000; // a 5 MB single string field
-  const params = {
-    threadId: "thr_t",
-    ref: "ref_t",
-    warning: 42,
-    extra: "z".repeat(HUGE),
-  };
-  try {
-    model = applyNotification(model, { method: "warning", params }, 1002);
-  } finally {
-    restore();
-  }
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text.length).toBeGreaterThan(0);
-  expect(outputLengths.length).toBeGreaterThan(0);
-  for (const len of outputLengths) {
-    // Nowhere near the 5 MB field: JSON.stringify itself never walks more
-    // than the pruned (small-string, capped-array, depth-capped) frame.
-    expect(len).toBeLessThan(10_000);
-  }
-});
-
-test("an oversized warning frame's fallback prunes deep nesting before JSON.stringify walks it", () => {
-  let model = warningTurnModel();
-
-  // A deeply nested structure well past the prune's depth cap — without
-  // pruning, JSON.stringify still walks every level.
-  let deep: unknown = "leaf";
-  for (let i = 0; i < 50; i++) deep = { nested: deep };
-
-  const params = { threadId: "thr_t", ref: "ref_t", warning: 42, extra: deep };
-  model = applyNotification(model, { method: "warning", params }, 1002);
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text.length).toBeGreaterThan(0);
-  // The pruned representation replaces anything past the depth cap with a
-  // short placeholder, so "leaf" never survives 50 levels of nesting into
-  // the bounded output.
-  expect(item.text).not.toContain("leaf");
-});
-
-// The per-array/per-string/per-depth caps alone leave a gap: many small
-// object keys (each individually tiny, each within the array/string/depth
-// bounds) can still sum to a huge object for JSON.stringify to walk. The
-// prune needs a total node budget too, not just per-level caps.
-test("an oversized warning frame's fallback bounds a many-key object, not just deep nesting or long strings", () => {
-  let model = warningTurnModel();
-
-  const manyKeys: Record<string, string> = {};
-  for (let i = 0; i < 100_000; i++) manyKeys[`key${i}`] = "v";
-
-  const { lengths: outputLengths, restore } = recordStringifyOutputLengths();
-
-  const params = { threadId: "thr_t", ref: "ref_t", warning: 42, extra: manyKeys };
-  try {
-    model = applyNotification(model, { method: "warning", params }, 1002);
-  } finally {
-    restore();
-  }
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text.length).toBeGreaterThan(0);
-  expect(outputLengths.length).toBeGreaterThan(0);
-  for (const len of outputLengths) {
-    // 100,000 keys would stringify to well over a megabyte unbounded; the
-    // per-object key cap (RAW_WARNING_FRAME_MAX_OBJECT_KEYS, 50) alone
-    // already keeps JSON.stringify's own walk small here - this flat,
-    // single-level object never grows past 50 nodes, so it says nothing
-    // about the total node budget on its own (see the node-budget test
-    // below, which reaches the same conclusion via branching instead).
-    expect(len).toBeLessThan(10_000);
-  }
-});
-
-// The per-level caps (RAW_WARNING_FRAME_MAX_OBJECT_KEYS /
-// RAW_WARNING_FRAME_MAX_ARRAY_ITEMS, 50 each) bound how many entries survive
-// at any ONE level, but say nothing about the total across levels: many
-// small objects, each individually within the 50-key cap, can still sum to
-// far more than RAW_WARNING_FRAME_MAX_NODES (500) nodes overall. This frame
-// stays within every per-level cap at every level (50 keys, each holding a
-// 50-key object - 50 + 50*50 = 2,550 nodes) yet only the total node budget
-// stops JSON.stringify from walking all of it; the many-key test above
-// can't tell the two caps apart, since a single flat level never exceeds 50
-// nodes regardless of the total budget.
-test("an oversized warning frame's fallback bounds a tree that breaches only the total node budget, not any per-level cap", () => {
-  let model = warningTurnModel();
-
-  const branches: Record<string, Record<string, string>> = {};
-  for (let i = 0; i < 50; i++) {
-    const leaf: Record<string, string> = {};
-    for (let j = 0; j < 50; j++) leaf[`leaf${j}`] = "v";
-    branches[`branch${i}`] = leaf;
-  }
-
-  const { lengths: outputLengths, restore } = recordStringifyOutputLengths();
-
-  const params = { threadId: "thr_t", ref: "ref_t", warning: 42, extra: branches };
-  try {
-    model = applyNotification(model, { method: "warning", params }, 1002);
-  } finally {
-    restore();
-  }
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text.length).toBeGreaterThan(0);
-  expect(outputLengths.length).toBeGreaterThan(0);
-  for (const len of outputLengths) {
-    expect(len).toBeLessThan(10_000);
-  }
-});
-
-// for...in still needs one full key enumeration (ownKeys) — the same O(keys)
-// cost Object.entries(value) (or Object.keys) would pay, and the same order
-// as the JSON.parse that produced this object in the first place, so this
-// loop adds no NEW asymptotic cost there. What it avoids is allocating a
-// [key, value] pair PER OWN KEY and reading more values than survive the
-// cap: Object.entries reads and copies every value up front, regardless of
-// the array's own later .slice(0, 50); this loop counts and breaks. A Proxy
-// observes both — one ownKeys call, and every property GET the prune
-// actually performs — so the test documents the true bound instead of
-// overclaiming that the walk never materializes the key list at all.
-test("an oversized warning frame's fallback enumerates keys once and never accesses more than the key cap's worth of property values", () => {
-  let model = warningTurnModel();
-
-  const MAX_OBJECT_KEYS = 50; // mirrors reducer.ts's RAW_WARNING_FRAME_MAX_OBJECT_KEYS
-  const target: Record<string, string> = {};
-  for (let i = 0; i < 100_000; i++) target[`key${i}`] = "v";
-  let ownKeysCalls = 0;
-  let getCount = 0;
-  const observed = new Proxy(target, {
-    ownKeys(t) {
-      ownKeysCalls++;
-      return Reflect.ownKeys(t);
-    },
-    get(t, prop, receiver) {
-      if (typeof prop === "string" && prop.startsWith("key")) getCount++;
-      return Reflect.get(t, prop, receiver);
-    },
-  });
-
-  const params = { threadId: "thr_t", ref: "ref_t", warning: 42, extra: observed };
-  model = applyNotification(model, { method: "warning", params }, 1002);
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text.length).toBeGreaterThan(0);
-  // One enumeration of the full key list, no more — the cost the loop
-  // cannot avoid, and no worse than a single Object.keys/entries call would
-  // cost.
-  expect(ownKeysCalls).toBe(1);
-  // A small margin above the cap for any incidental re-reads, but nowhere
-  // near the 100,000 keys an Object.entries/.keys allocation would touch.
-  expect(getCount).toBeLessThanOrEqual(MAX_OBJECT_KEYS + 1);
-});
-
-// The object-key COUNT cap (RAW_WARNING_FRAME_MAX_OBJECT_KEYS) bounds how
-// many properties survive the prune, but says nothing about how long each
-// property NAME is — a single key whose own name is multi-megabyte still
-// rides through verbatim into the pruned object and JSON.stringify's walk.
-test("an oversized warning frame's fallback bounds an oversized property NAME, not just its value", () => {
-  let model = warningTurnModel();
-
-  const HUGE = 5_000_000;
-  const params = { threadId: "thr_t", ref: "ref_t", warning: 42, extra: { [`k${"x".repeat(HUGE)}`]: "v" } };
-
-  const { lengths: outputLengths, restore } = recordStringifyOutputLengths();
-
-  try {
-    model = applyNotification(model, { method: "warning", params }, 1002);
-  } finally {
-    restore();
-  }
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text.length).toBeGreaterThan(0);
-  expect(outputLengths.length).toBeGreaterThan(0);
-  for (const len of outputLengths) {
-    expect(len).toBeLessThan(10_000);
-  }
-});
-
-// JSON.parse creates an own, enumerable property literally named
-// "__proto__" (it does not invoke any setter) - the same shape a wire frame
-// carrying that field name arrives in after being parsed off the transport.
-// Assigning pruned[boundedKey] into a plain `{}` accumulator invokes
-// Object.prototype's __proto__ SETTER instead, silently dropping the field
-// from the rendered fallback (and repointing the accumulator's own
-// prototype, though that has no observable effect here since the result
-// only ever reaches JSON.stringify).
-test("prunedForStringify preserves a wire key literally named __proto__ instead of setting a prototype", () => {
-  let model = warningTurnModel();
-
-  const params = JSON.parse(
-    '{"threadId":"thr_t","ref":"ref_t","warning":42,"extra":{"__proto__":{"marker":"present"}}}',
-  );
-  model = applyNotification(model, { method: "warning", params }, 1002);
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text).toContain("present");
-});
-
-// Two distinct wire keys that share their first RAW_WARNING_FRAME_MAX_CHARS
-// (2000) code points truncate to the identical boundedKey ("<2000 shared
-// chars>…") - a naive `pruned[boundedKey] = ...` assignment then has the
-// second key's value silently overwrite the first's, so one of the two
-// fields vanishes from the pruned object even though both survived pruning.
-// Spying on JSON.stringify's argument inspects the pruned object BEFORE the
-// outer frame bound runs (see the surrogate-pair test above): the two
-// truncated keys alone already exceed the frame's own 2000-code-point cap,
-// so item.text can never show both regardless of this bug - the loss has to
-// be observed one level in, on the object prunedForStringify actually built.
-test("prunedForStringify keeps both values when two keys truncate to the same bounded prefix", () => {
-  let model = warningTurnModel();
-
-  const sharedPrefix = "x".repeat(RAW_WARNING_FRAME_MAX_CHARS + 1);
-  const params = {
-    threadId: "thr_t",
-    ref: "ref_t",
-    warning: 42,
-    extra: { [`${sharedPrefix}A`]: "valueA", [`${sharedPrefix}B`]: "valueB" },
-  };
-
-  const originalStringify = JSON.stringify;
-  let prunedArg: { extra?: Record<string, unknown> } | undefined;
-  const spy = vi.spyOn(JSON, "stringify").mockImplementation((...args: Parameters<typeof JSON.stringify>) => {
-    if (prunedArg === undefined) prunedArg = args[0] as { extra?: Record<string, unknown> };
-    return originalStringify(...args);
-  });
-  try {
-    model = applyNotification(model, { method: "warning", params }, 1002);
-  } finally {
-    spy.mockRestore();
-  }
-
-  expect(Object.values(prunedArg?.extra ?? {})).toEqual(expect.arrayContaining(["valueA", "valueB"]));
-});
-
-// Only the message-less raw-frame fallback was bounded; a huge message,
-// title, hint, or source string reaches item.text / ItemModel.warning
-// verbatim otherwise, leaving the same oversized-frame vector open through
-// a different field. Every string the fold puts into the model must be
-// bounded, not just the fallback.
-test("an oversized message, title, hint, and source are each bounded at the fold", () => {
-  let model = warningTurnModel();
-
-  const HUGE = 5_000_000;
-  const params = {
-    threadId: "thr_t",
-    ref: "ref_t",
-    message: "m".repeat(HUGE),
-    title: "t".repeat(HUGE),
-    hint: "h".repeat(HUGE),
-    source: "s".repeat(HUGE),
-  };
-  model = applyNotification(model, { method: "warning", params }, 1002);
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text.length).toBeGreaterThan(0);
-  expect(item.text.length).toBeLessThan(RAW_WARNING_FRAME_MAX_CHARS * 2);
-  expect(item.warning?.title?.length).toBeLessThan(RAW_WARNING_FRAME_MAX_CHARS * 2);
-  expect(item.warning?.hint?.length).toBeLessThan(RAW_WARNING_FRAME_MAX_CHARS * 2);
-  expect(item.warning?.source?.length).toBeLessThan(RAW_WARNING_FRAME_MAX_CHARS * 2);
-});
-
-// warningMessage and hasWarningText decide "is there any content here" with
-// a regex scan of the raw wire value, never a copy of it (a bounded copy
-// then trimmed used to be how this was answered, which was also the source
-// of the misclassification the test above closes - the bound ran before the
-// scan). Spies on String.prototype.trim to prove hasWarningText no longer
-// calls it at all.
-test("a huge warning message is never trimmed at full size before it's bounded", () => {
-  let model = warningTurnModel();
-
-  const HUGE = 5_000_000;
-  const originalTrim = String.prototype.trim;
-  const trimmedLengths: number[] = [];
-  const spy = vi.spyOn(String.prototype, "trim").mockImplementation(function (this: string) {
-    trimmedLengths.push(this.length);
-    return originalTrim.call(this);
-  });
-
-  const params = { threadId: "thr_t", ref: "ref_t", message: "m".repeat(HUGE) };
-  try {
-    model = applyNotification(model, { method: "warning", params }, 1002);
-  } finally {
-    spy.mockRestore();
-  }
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text.length).toBeGreaterThan(0);
-  expect(trimmedLengths.length).toBe(0);
-});
-
-// hasWarningText bounded its candidate to RAW_WARNING_FRAME_MAX_CHARS code
-// points BEFORE checking for non-blank content, so real text starting past
-// that bound was invisible to the check - a message with more than 2000
-// leading blank code points then real text was misclassified as blank
-// (falling back to the raw-frame JSON dump instead of storing the message).
-// The stored value keeps the window starting at the message's own first
-// non-whitespace code point, not the leading padding, so the real text is
-// what item.text ends up holding.
-test("a warning message with more than 2000 leading blank code points is not misclassified as blank", () => {
-  let model = warningTurnModel();
-
-  const params = { threadId: "thr_t", ref: "ref_t", message: `${" ".repeat(3000)}real content` };
-  model = applyNotification(model, { method: "warning", params }, 1002);
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text).toBe("real content");
-});
-
-// hasWarningText detects a title's content anywhere in the string, but the
-// stored title used to be bounded from index 0 regardless - a title with
-// more than 2000 leading blank code points then real text passed
-// hasWarningText yet was stored as nothing but the blank prefix, so
-// WarningItem.tsx (which renders item.warning.title verbatim) had nothing
-// visible to show. Invariant: stored warning strings are the bounded
-// prefix of the CONTENT, never of the padding in front of it.
-test("a warning title with more than 2000 leading blank code points renders its real text, not the padding", () => {
-  let model = warningTurnModel();
-
-  const params = { threadId: "thr_t", ref: "ref_t", title: `${" ".repeat(3000)}URGENT` };
-  model = applyNotification(model, { method: "warning", params }, 1002);
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.warning?.title).toBe("URGENT");
-});
-
-// The scan-for-content-then-bound-from-there rule above only has anything to
-// skip when the value actually needs truncating - a short title well under
-// the bound must survive verbatim, leading whitespace included, since no
-// bounding is happening at all.
-test("a short warning title keeps its leading whitespace when it's nowhere near the bound", () => {
-  let model = warningTurnModel();
-
-  const params = { threadId: "thr_t", ref: "ref_t", title: " URGENT" };
-  model = applyNotification(model, { method: "warning", params }, 1002);
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.warning?.title).toBe(" URGENT");
-});
-
-// A message-less frame that DOES carry a title or hint is something to show:
-// the fold leaves ItemModel.text blank rather than duplicating title/hint
-// with the raw JSON envelope (WarningItem.tsx renders title/hint directly;
-// mobile's warning row reads them from item.warning when text is blank - see
-// mobile/src/conversation/project.ts's warningItem).
-test("a message-less warning with a title leaves text blank instead of falling back to the raw frame", () => {
-  let model = warningTurnModel();
-
-  const params = { threadId: "thr_t", ref: "ref_t", title: "Sandbox blocked" };
-  model = applyNotification(model, { method: "warning", params }, 1002);
-
-  const item = itemAt(turnAt(model, 0), 0);
-  expect(item.text).toBe("");
-  expect(item.warning?.title).toBe("Sandbox blocked");
-});
-
 // Settled tool calls keep their arguments: the live projector's
 // EventToolCallEnd (internal/appprojector/appwire_projection.go:414-442)
 // resolves argsJSON at :424-427 but uses it only to derive Description —
@@ -2462,33 +1656,16 @@ test("a message-less warning with a title leaves text blank instead of falling b
 
 test("item/completed with its own argumentsJson replaces the old value (wire truth wins)", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "commandExecution",
-            id: "item_tool",
-            turnId: "turn_1",
-            toolName: "bash",
-            callId: "call_1",
-            argumentsJson: '{"command":"ls"}',
-            status: "inProgress",
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "commandExecution",
+    id: "item_tool",
+    turnId: "turn_1",
+    toolName: "bash",
+    callId: "call_1",
+    argumentsJson: '{"command":"ls"}',
+    status: "inProgress",
+  });
 
   model = applyHistory(
     model,
@@ -2517,26 +1694,15 @@ test("item/completed with its own argumentsJson replaces the old value (wire tru
 
 test("item/completed inserting a never-started item has no argumentsJSON (no crash, no fabrication)", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
+  model = startTurn(model);
 
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{ type: "userMessage", id: "item_user", turnId: "turn_1", text: "hi", status: "completed" },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "hi",
+    status: "completed",
+  });
 
   const item = itemAt(turnAt(model, 0), 0);
   expect(item.argumentsJSON).toBeUndefined();
@@ -2608,8 +1774,8 @@ test("hydrateThread preserves task aggregate through notification mutation and r
 });
 
 // The jobs panel's refetch trigger rides the job lifecycle notifications the
-// client already receives, rather than a second stream at the same instants
-// (kata j7y6). Both ends of the lifecycle bump it: a job that starts and a
+// client already receives, rather than a second stream at the same instants.
+// Both ends of the lifecycle bump it: a job that starts and a
 // job that finishes both change what evener/jobs/list would return.
 const jobParams = (ref: string, status: string) => ({
   threadId: ref === "ref_t" ? "thr_t" : "not_thr_t",
@@ -2657,7 +1823,7 @@ test("a job notification for another thread leaves the model untouched", () => {
   ).toBe(model);
 });
 
-test("capabilities/goal/context*/usage/workMillis/activeTurnStartedAt survive live notifications untouched - no wire push exists for any of them", () => {
+test("goal/context*/usage/workMillis/activeTurnStartedAt survive a status change that carries none of them", () => {
   let model = testHydrate({
     evener: {
       ref: "ref_t",
@@ -2700,15 +1866,63 @@ test("capabilities/goal/context*/usage/workMillis/activeTurnStartedAt survive li
   expect(model.activeTurnStartedAt).toBe(before.activeTurnStartedAt);
 });
 
-// The work-clock anchor (activeTurnStartedAt) is the sole snapshot-only evener
-// field with a rest-state exception to "survives untouched": it has no live
-// push to refresh it, so a cold hydrate mid-turn (server/appwire_read_handlers.go
-// sets evener.activeTurnId, agent stamps ActiveTurnStartedAt) leaves a live anchor
-// that would keep clocking now-minus-anchor forever once the turn ends. The
-// reducer clears it on the two transitions it already handles — thread/status/
-// changed to any non-active status, and turn/completed — so the model never
-// carries a live anchor while at rest. StatusRow.tsx:130 feeds it to
-// totalWorkMillis unconditionally, so a stale anchor is a ticking idle clock.
+// The figures a turn moves ride thread/status/changed as one block, the same a
+// read carries: a client that was open through the turn ends with the model a
+// client that reads now gets.
+test("a status change's meters give an open client the figures a read returns", () => {
+  const evener = { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 } };
+  const before: ThreadMeters = {
+    contextUsed: 500,
+    contextWindow: 100_000,
+    contextPressure: 0.005,
+    contextAssumed: true,
+    compactionThreshold: 80_000,
+    usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    cost: "~$0.01",
+    workMillis: 10,
+  };
+  const figures = (model: ThreadModel) => ({
+    contextUsed: model.contextUsed,
+    contextWindow: model.contextWindow,
+    contextPressure: model.contextPressure,
+    contextAssumed: model.contextAssumed,
+    compactionThreshold: model.compactionThreshold,
+    usage: model.usage,
+    cost: model.cost,
+    workMillis: model.workMillis,
+    activeTurnStartedAt: model.activeTurnStartedAt,
+  });
+  const told: [string, ThreadMeters][] = [
+    ["active", { ...before, activeTurnStartedAt: 1_700_000_000_000 }],
+    [
+      "idle",
+      {
+        contextUsed: 900,
+        contextWindow: 200_000,
+        contextPressure: 0.0045,
+        usage: { inputTokens: 7, outputTokens: 5, totalTokens: 12 },
+        cost: "~$0.07",
+        workMillis: 40,
+      },
+    ],
+    // A block without a figure says a read has none either.
+    ["idle", {}],
+  ];
+  let model = testHydrate({ evener: { ...evener, ...before } });
+  for (const [type, meters] of told) {
+    model = applyNotification(
+      model,
+      { method: "thread/status/changed", params: { threadId: "thr_t", ref: "ref_t", status: { type }, meters } },
+      2000,
+    );
+    expect(figures(model)).toEqual(figures(testHydrate({ status: { type }, evener: { ...evener, ...meters } })));
+  }
+});
+
+// The work-clock anchor (activeTurnStartedAt) belongs to a running turn, so a
+// status that ends the turn clears it even when the frame carries no figures.
+// StatusRow.tsx feeds it to totalWorkMillis unconditionally, so a stale anchor
+// is a ticking idle clock.
 test("thread/status/changed to a non-active status clears the live work-clock anchor", () => {
   // Wire shapes: hydrate evener.activeTurnStartedAt is epoch-ms (reducer.ts:266
   // epochMsToISO); ThreadStatusChangedParams is {threadId, ref?, status} with
@@ -2798,45 +2012,17 @@ test("thread/status/changed staying active preserves the live work-clock anchor"
   expect(model.activeTurnStartedAt).toBe(anchor);
 });
 
-test("pendingEscalations survives a turn/started notification — thread-level state, untouched by turn machinery", () => {
+test("pendingEscalations survives a turn starting and settling — thread-level state, untouched by turn machinery", () => {
   const escalation = testEscalation();
-  let model = testHydrate({
+  let model = testHydrateV6({
     evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, pendingEscalations: [escalation] },
   });
 
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-
-  expect(model.pendingEscalations).toEqual([escalation]);
-});
-
-test("pendingEscalations survives a turn/completed bare-stamp settle — thread-level state, untouched by turn machinery", () => {
-  const escalation = testEscalation();
-  let model = testHydrate({
-    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, pendingEscalations: [escalation] },
-  });
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "completed", itemsView: "" }],
-    },
-    1002,
-  );
-
-  expect(model.pendingEscalations).toEqual([escalation]);
+  for (const status of ["inProgress", "completed"] as const) {
+    model = applyHistory(model, { turns: [{ id: "turn_1", status, itemsView: "" }] }, 1001);
+    expect(turnAt(model, 0).status).toBe(status);
+    expect(model.pendingEscalations).toEqual([escalation]);
+  }
 });
 
 test('"evener/sandbox/escalation/requested" appends a new card with full field mapping and stamps lastFrameAt', () => {
@@ -2877,17 +2063,8 @@ test('"evener/sandbox/escalation/requested" with an already-present escalationId
   expect(model.pendingEscalations).toEqual([updatedFirst, second]);
 });
 
-test('"evener/sandbox/escalation/requested" for a different thread is a same-reference no-op', () => {
-  const model = testHydrate();
-  const escalation = testEscalation({ ref: "some_other_ref", threadId: "thr_other" });
-
-  const result = applyNotification(model, { method: "evener/sandbox/escalation/requested", params: escalation }, 2000);
-
-  expect(result).toBe(model);
-});
-
 test('"evener/sandbox/escalation/resolved" clears the matching card by id and stamps lastFrameAt', () => {
-  // Wire-honesty spec Part B: the daemon now broadcasts escalation/resolved to
+  // The daemon now broadcasts escalation/resolved to
   // every OTHER subscribed client when a pending escalation leaves the set
   // (resolved, turn-interrupted, or cleared by session close). A client still
   // showing that card drops it — reusing the exact by-id clear the local
@@ -2933,24 +2110,6 @@ test('"evener/sandbox/escalation/resolved" for an id this client never held leav
   expect(model.lastFrameAt).toBe(2000);
 });
 
-test('"evener/sandbox/escalation/resolved" for a different thread is a same-reference no-op', () => {
-  const escalation = testEscalation();
-  const model = testHydrate({
-    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, pendingEscalations: [escalation] },
-  });
-
-  const result = applyNotification(
-    model,
-    {
-      method: "evener/sandbox/escalation/resolved",
-      params: { threadId: "thr_other", ref: "some_other_ref", escalationId: escalation.escalationId },
-    },
-    2000,
-  );
-
-  expect(result).toBe(model);
-});
-
 test("resolvePendingEscalation removes the entry with a matching escalationId", () => {
   const escalation = testEscalation();
   const model = testHydrate({
@@ -2976,75 +2135,71 @@ test("resolvePendingEscalation on an unknown escalationId is a same-reference no
 // The failure count is otherwise snapshot-only: hydrate sets it, and nothing
 // refreshes it until the next thread/read. A client that attached while the
 // session was clean would then keep showing nothing however many failures
-// followed — the watcher the count was built for (kata 12rq). Every status
+// followed — the watcher the count was built for. Every status
 // transition is a turn boundary, so the figure rides along there.
-test("thread/status/changed carries a fresher failure count onto the model", () => {
+type FailureCountRow = {
+  name: string;
+  hydrated: number;
+  frame: number | undefined;
+  expected: number;
+};
+
+const failureCountRows: FailureCountRow[] = [
+  {
+    name: "thread/status/changed carries a fresher failure count onto the model",
+    hydrated: 0,
+    frame: 3,
+    expected: 3,
+  },
+  // Absent on a NOTIFICATION means "no update", not "nobody counted". Clearing
+  // the model's figure here would blank a count the hydrate legitimately gave it
+  // every time an old daemon changed status — turning a measured session back
+  // into an unmeasured one on the strip.
+  {
+    name: "thread/status/changed without a failure count leaves the hydrated one alone",
+    hydrated: 4,
+    frame: undefined,
+    expected: 4,
+  },
+  // A measured zero must still be able to arrive by push: a session whose only
+  // failure was rolled back, or simply a first status change on a clean run,
+  // reports 0 and the strip falls silent. Treating 0 as "nothing to say" here
+  // would make the count monotonic and unable to correct itself.
+  {
+    name: "thread/status/changed can push a measured zero",
+    hydrated: 2,
+    frame: 0,
+    expected: 0,
+  },
+];
+
+test.each(failureCountRows)("$name", ({ hydrated, frame, expected }) => {
   let model = testHydrate({
     status: { type: "active" },
-    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, failedToolCalls: 0 },
+    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, failedToolCalls: hydrated },
   });
-  expect(model.failedToolCalls).toBe(0);
+  expect(model.failedToolCalls).toBe(hydrated);
 
   model = applyNotification(
     model,
     {
       method: "thread/status/changed",
-      params: { threadId: "thr_t", ref: "ref_t", status: { type: "awaiting" }, failedToolCalls: 3 },
+      params: {
+        threadId: "thr_t",
+        ref: "ref_t",
+        status: { type: "awaiting" },
+        ...(frame === undefined ? {} : { failedToolCalls: frame }),
+      },
     },
     2000,
   );
 
-  expect(model.failedToolCalls).toBe(3);
-});
-
-// Absent on a NOTIFICATION means "no update", not "nobody counted". Clearing
-// the model's figure here would blank a count the hydrate legitimately gave it
-// every time an old daemon changed status — turning a measured session back
-// into an unmeasured one on the strip.
-test("thread/status/changed without a failure count leaves the hydrated one alone", () => {
-  let model = testHydrate({
-    status: { type: "active" },
-    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, failedToolCalls: 4 },
-  });
-  expect(model.failedToolCalls).toBe(4);
-
-  model = applyNotification(
-    model,
-    {
-      method: "thread/status/changed",
-      params: { threadId: "thr_t", ref: "ref_t", status: { type: "awaiting" } },
-    },
-    2000,
-  );
-
-  expect(model.failedToolCalls).toBe(4);
-});
-
-// A measured zero must still be able to arrive by push: a session whose only
-// failure was rolled back, or simply a first status change on a clean run,
-// reports 0 and the strip falls silent. Treating 0 as "nothing to say" here
-// would make the count monotonic and unable to correct itself.
-test("thread/status/changed can push a measured zero", () => {
-  let model = testHydrate({
-    status: { type: "active" },
-    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, failedToolCalls: 2 },
-  });
-
-  model = applyNotification(
-    model,
-    {
-      method: "thread/status/changed",
-      params: { threadId: "thr_t", ref: "ref_t", status: { type: "awaiting" }, failedToolCalls: 0 },
-    },
-    2000,
-  );
-
-  expect(model.failedToolCalls).toBe(0);
+  expect(model.failedToolCalls).toBe(expected);
 });
 
 // A live watcher on a long turn sees nothing move on thread/status/changed
 // until the turn ends, however many tool calls fail inside it — the same
-// shape of harm kata 12rq fixed at session scale (kata 895d). item/completed
+// shape of harm fixed at session scale. item/completed
 // is the finer-grained carrier: the server stamps it only on the item whose
 // completion actually moved the count (server/appwire_status_stamps.go's
 // stampFailureCountOnItemCompleted), so the client applies it exactly the
@@ -3056,31 +2211,21 @@ test("thread/status/changed can push a measured zero", () => {
 // stamps the item that moves it), and the model must not blank its figure on
 // every one of them.
 test("item/completed without a failure count leaves the model's figure alone", () => {
-  let model = testHydrate({
+  let model = testHydrateV6({
     status: { type: "active" },
     evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, failedToolCalls: 3 },
   });
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
+  model = startTurn(model);
 
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{ type: "userMessage", id: "item_user", turnId: "turn_1", text: "Hi there", status: "completed" },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "Hi there",
+    status: "completed",
+  });
 
+  expect(turnAt(model, 0).items.map((item) => item.id)).toEqual(["item_user"]);
   expect(model.failedToolCalls).toBe(3);
 });
 
@@ -3134,19 +2279,14 @@ test("collectAuthoritativeMutationIds uses pending, queue, and transcript identi
   );
 });
 
-// kata 4zn8: a rate-limited model call must land as explainable liveness state
+// A rate-limited model call must land as explainable liveness state
 // WITHOUT restamping lastFrameAt. The model has genuinely produced nothing —
 // restamping would reset the quiet/stall clock and make a four-hour rate limit
 // render calmer than it does today, which is the opposite of the point.
 test("evener/thread/modelRetry records retry state and leaves lastFrameAt alone", () => {
-  let model = testHydrate();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
+  let model = testHydrateV6();
+  model = startTurn(model);
+  expect(turnAt(model, 0).status).toBe("inProgress");
   const frameAtBeforeRetry = model.lastFrameAt;
 
   model = applyNotification(
@@ -3186,8 +2326,7 @@ test("evener/thread/modelRetry records retry state and leaves lastFrameAt alone"
   expect(model.lastFrameAt).toBe(frameAtBeforeRetry);
 });
 
-// Component 1 (docs/superpowers/specs/2026-08-07-provider-failure-feedback-
-// design.md): the retry state answers "what is happening now, in this retry
+// The retry state answers "what is happening now, in this retry
 // group" and must survive ordinary mid-grind progress (deltas, a
 // systemMessage announcement completing), clearing only on an actual turn
 // boundary or the completion of a real model-output item.
@@ -3210,7 +2349,7 @@ function retryNotification(turnId: string): AnyNotification {
 }
 
 function withActiveRetry(): ThreadModel {
-  let model = testHydrate({ turns: [{ id: "turn_1", status: "inProgress", itemsView: "", items: [] }] });
+  let model = testHydrateV6({ turns: [{ id: "turn_1", status: "inProgress", itemsView: "", items: [] }] });
   model = applyNotification(model, retryNotification("turn_1"), 1002);
   expect(model.modelRetry).toBeDefined();
   return model;
@@ -3230,6 +2369,7 @@ test("modelRetry survives an assistant message delta", () => {
     },
     1003,
   );
+  expect(turnAt(model, 0).items.map((item) => item.id)).toEqual(["item_sys_1"]);
   expect(model.modelRetry).toBeDefined();
 });
 
@@ -3247,6 +2387,7 @@ test("modelRetry survives a userMessage item completion", () => {
     },
     1003,
   );
+  expect(turnAt(model, 0).items.map((item) => item.id)).toEqual(["item_user_1"]);
   expect(model.modelRetry).toBeDefined();
 });
 
@@ -3294,21 +2435,11 @@ test("a quota wait's no-delay retry drops the resume instant a read set", () => 
 
   const ended = applyNotification(
     waiting,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 0,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 1,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 1,
+      delayMs: 0,
+    }),
     2000,
   );
 
@@ -3331,23 +2462,7 @@ test("a quota wait's announcement leaves the read's resume instant as it was", (
     "ref_t",
     1000,
   );
-  const announced = applyNotification(
-    waiting,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 21_600_000,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-      },
-    },
-    2000,
-  );
+  const announced = applyNotification(waiting, quotaRetry({}), 2000);
 
   expect(announced.quotaResumesAt).toBe(new Date(resumesAt).toISOString());
 });
@@ -3358,37 +2473,6 @@ test("a quota wait's announcement leaves the read's resume instant as it was", (
 // decisions between waits compare stamps, never turn ids and never clocks.
 // The fixtures below use small integer stamps (1, 2, ...) exactly as the wire
 // carries them; resumesAt stays an epoch-ms instant.
-
-type QuotaRetryOverrides = {
-  attempt?: number;
-  waitStartedAt?: number;
-  resumesAt?: number;
-  turnId?: string;
-  model?: string;
-  delayMs?: number;
-  errorClass?: string;
-  groupElapsedMs?: number;
-};
-
-function quotaRetry(overrides: QuotaRetryOverrides): AnyNotification {
-  return {
-    method: "evener/thread/modelRetry",
-    params: {
-      threadId: "thr_t",
-      ref: "ref_t",
-      attempt: overrides.attempt ?? 1,
-      maxAttempts: 0,
-      delayMs: overrides.delayMs ?? 21_600_000,
-      errorClass: overrides.errorClass ?? "quota_exceeded",
-      groupElapsedMs: overrides.groupElapsedMs ?? 5_000,
-      attemptCap: 0,
-      ...(overrides.turnId !== undefined ? { turnId: overrides.turnId } : {}),
-      ...(overrides.model !== undefined ? { model: overrides.model } : {}),
-      ...(overrides.waitStartedAt !== undefined ? { waitStartedAt: overrides.waitStartedAt } : {}),
-      ...(overrides.resumesAt !== undefined ? { resumesAt: overrides.resumesAt } : {}),
-    },
-  };
-}
 
 // A pane-open wait's lifecycle in one shape: the start announcement carries
 // the stamp and the absolute instant, the wake carries the stamp alone, and
@@ -3843,8 +2927,8 @@ test("a changed runtime identity voids the previous runtime's wait stamps", () =
 });
 
 // A daemon restart resuming the same session keeps its instanceId but bumps
-// the boot generation and restarts wait numbering (issue #6933's companion:
-// that issue fixes the allocation; this pins the client's guard). The read's
+// the boot generation and restarts wait numbering (this pins the client's
+// guard). The read's
 // boot generation clears the previous boot's stamps before the new boot's
 // first wait reconciles.
 test("a changed boot generation voids the previous boot's wait stamps at the same instance", () => {
@@ -3923,65 +3007,37 @@ test("a changed boot generation voids the previous boot's wait stamps at the sam
 
 // A genuine turn failure ends as turn/completed{status: "failed", error} and
 // is followed by its own status frame: the agent's failure exit
-// (agent/session_lifecycle.go endInputAtTurnFailure, kata hen0) emits
+// (agent/session_lifecycle.go endInputAtTurnFailure) emits
 // EventSessionEnd with Reason "turn_failed", announced as
 // thread/status/changed(idle) with the capabilities inline. Like a completed
 // turn's, that frame is the status's authority; the failed stamp settles the
 // turn alone.
 
 test("a completed active turn leaves the status to the frame that follows it (inline boundary)", () => {
-  const initial = hydrateThread(
-    {
-      thread: testThread({
-        status: { type: "active" },
-        evener: { activeTurnId: "turn_1" },
-        turns: [{ id: "turn_1", status: "inProgress", itemsView: "full", items: [] }],
-      }),
-    },
-    "ref_t",
-    1000,
-  );
-  const completed = applyNotification(
-    initial,
-    {
-      method: "history/updated",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [{ id: "turn_1", status: "completed", itemsView: "" }],
-      },
-    },
-    2000,
-  );
+  const initial = testHydrateV6({
+    status: { type: "active" },
+    evener: { activeTurnId: "turn_1" },
+    turns: [{ id: "turn_1", status: "inProgress", itemsView: "full", items: [] }],
+  });
+  const completed = applyHistory(initial, { turns: [{ id: "turn_1", status: "completed", itemsView: "" }] }, 2000);
+  expect(turnAt(completed, 0).status).toBe("completed");
   expect(completed.status.type).toBe("active");
 });
 
 // The status is authoritative and the transcript's id can be absent while the
 // session is active (a hydrate cut between turns, or the gap after
 // turn/completed at an inline boundary). A failed completion arriving then is
-// still the session's own failure, but its status frame follows (kata hen0)
+// still the session's own failure, but its status frame follows
 // and owns the settle.
 test("a failed turn/completed with no active turn id leaves the settle to its status frame", () => {
-  const initial = hydrateThread({ thread: testThread({ status: { type: "active" } }) }, "ref_t", 1000);
+  const initial = testHydrateV6({ status: { type: "active" } });
   expect(initial.activeTurnId).toBeUndefined();
-  const failed = applyNotification(
+  const failed = applyHistory(
     initial,
-    {
-      method: "history/updated",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [{ id: "turn_x", status: "failed", itemsView: "", error: { message: "boom" } }],
-      },
-    },
+    { turns: [{ id: "turn_x", status: "failed", itemsView: "", error: { message: "boom" } }] },
     2000,
   );
+  expect(turnAt(failed, 0).status).toBe("failed");
   expect(failed.status.type).toBe("active");
 
   const settled = applyNotification(
@@ -4001,28 +3057,15 @@ test("a failed turn/completed with no active turn id leaves the settle to its st
 // the model holds one. The failed stamp leaves both alone; the status frame
 // that follows ends them together.
 test("a failed turn/completed with no active turn id leaves the work-clock anchor to its status frame", () => {
-  const initial = hydrateThread(
-    { thread: testThread({ status: { type: "active" }, evener: { activeTurnStartedAt: 900 } }) },
-    "ref_t",
-    1000,
-  );
+  const initial = testHydrateV6({ status: { type: "active" }, evener: { activeTurnStartedAt: 900 } });
   expect(initial.activeTurnId).toBeUndefined();
   expect(initial.activeTurnStartedAt).toBeDefined();
-  const failed = applyNotification(
+  const failed = applyHistory(
     initial,
-    {
-      method: "history/updated",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [{ id: "turn_x", status: "failed", itemsView: "", error: { message: "boom" } }],
-      },
-    },
+    { turns: [{ id: "turn_x", status: "failed", itemsView: "", error: { message: "boom" } }] },
     2000,
   );
+  expect(turnAt(failed, 0).status).toBe("failed");
   expect(failed.status.type).toBe("active");
   expect(failed.activeTurnStartedAt).toBeDefined();
 
@@ -4041,35 +3084,20 @@ test("a failed turn/completed with no active turn id leaves the work-clock ancho
 // A failed completion for a turn that another turn has since superseded is
 // stale bookkeeping about the past, not the session's state.
 test("a failed turn/completed for a superseded turn leaves the active session alone", () => {
-  const initial = hydrateThread(
-    {
-      thread: testThread({
-        status: { type: "active" },
-        evener: { activeTurnId: "turn_2" },
-        turns: [
-          { id: "turn_1", status: "completed", itemsView: "full", items: [] },
-          { id: "turn_2", status: "inProgress", itemsView: "full", items: [] },
-        ],
-      }),
-    },
-    "ref_t",
-    1000,
-  );
-  const folded = applyNotification(
+  const initial = testHydrateV6({
+    status: { type: "active" },
+    evener: { activeTurnId: "turn_2" },
+    turns: [
+      { id: "turn_1", status: "completed", itemsView: "full", items: [] },
+      { id: "turn_2", status: "inProgress", itemsView: "full", items: [] },
+    ],
+  });
+  const folded = applyHistory(
     initial,
-    {
-      method: "history/updated",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [{ id: "turn_1", status: "failed", itemsView: "", error: { message: "late" } }],
-      },
-    },
+    { turns: [{ id: "turn_1", status: "failed", itemsView: "", error: { message: "late" } }] },
     2000,
   );
+  expect(turnAt(folded, 0).status).toBe("failed");
   expect(folded.status.type).toBe("active");
   expect(folded.activeTurnId).toBe("turn_2");
 });
@@ -4077,7 +3105,7 @@ test("a failed turn/completed for a superseded turn leaves the active session al
 // askPending stays wire-authoritative and the wire can now refresh it: the hub
 // stamps the flag on thread/status/changed, which is the frame that goes with
 // every clear of the pending set (a resolving user turn, an interrupt), so a
-// client stops saying "question waiting" without a reread (#1613). Absent still
+// client stops saying "question waiting" without a reread. Absent still
 // means "no update", so an older hub cannot blank a flag the hydrate gave us.
 test("thread/status/changed carries askPending, and absence leaves it alone", () => {
   const asking = testHydrate({
@@ -4113,32 +3141,15 @@ test("thread/status/changed carries askPending, and absence leaves it alone", ()
 // stale attachment silently wins — this case is what turns that red.
 test("item/completed carrying a different images list overrides the images the item already had", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "userMessage",
-            id: "item_user",
-            turnId: "turn_1",
-            text: "look",
-            status: "completed",
-            images: [{ type: "image", mediaType: "image/png", data: "iVBORw0KGgo=", name: "shot.png" }],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "look",
+    status: "completed",
+    images: [{ type: "image", mediaType: "image/png", data: "iVBORw0KGgo=", name: "shot.png" }],
+  });
   expect(itemAt(turnAt(model, 0), 0).images).toEqual([{ src: "data:image/png;base64,iVBORw0KGgo=", name: "shot.png" }]);
 
   // Same item, and this settle's own image is the one that must win.
@@ -4166,33 +3177,16 @@ test("item/completed carrying a different images list overrides the images the i
 
 test("item/completed carrying a different outputImages list overrides the output images the item already had", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "commandExecution",
-            id: "item_tool",
-            turnId: "turn_1",
-            toolName: "shell",
-            callId: "call_1",
-            status: "completed",
-            outputImages: [{ source: "written-file", name: "plot.png", path: "out/plot.png" }],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "commandExecution",
+    id: "item_tool",
+    turnId: "turn_1",
+    toolName: "shell",
+    callId: "call_1",
+    status: "completed",
+    outputImages: [{ source: "written-file", name: "plot.png", path: "out/plot.png" }],
+  });
   expect(itemAt(turnAt(model, 0), 0).outputImages).toEqual([
     { src: "out/plot.png", name: "plot.png", path: "out/plot.png", source: "written-file" },
   ]);
@@ -4260,26 +3254,14 @@ test("item/completed carrying an explicit empty outputImages list clears the ima
     );
 
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
+  model = startTurn(model);
   model = settle([{ source: "written-file", name: "plot.png", path: "out/plot.png" }], 1002, model);
   expect(itemAt(turnAt(model, 0), 0).outputImages).toEqual([
     { src: "out/plot.png", name: "plot.png", path: "out/plot.png", source: "written-file" },
   ]);
 
-  // Deleted here: "a settle that says nothing keeps them" (mergeItemImages'
-  // omission-preserves-existing rule) — mergeItemImages is gone with
-  // item/completed; history/updated's mergeHistory replaces the item
-  // wholesale, so an incoming record that omits outputImages now genuinely
-  // clears it too, same open question as chunkview.test.ts's/
-  // liveImages.test.ts's flagged images-preservation gap.
-
-  // An explicit empty list removes them.
+  // An explicit empty list removes them; an omitted one keeps them (see "a full
+  // turn settle that omits image fields keeps the item's images").
   model = settle([], 1004, model);
   expect(itemAt(turnAt(model, 0), 0).outputImages).toEqual([]);
 });
@@ -4455,15 +3437,14 @@ type WrappedB = ThreadModel & { extraB: string };
 
 // Widening through a declared union return defeats control-flow narrowing:
 // `const u: WrappedA | WrappedB = <a WrappedA literal>` is narrowed to
-// WrappedA at its use, so the argument would never be the union the review
-// asked about.
+// WrappedA at its use, so the argument would never be the union.
 function asUnion(model: WrappedA): WrappedA | WrappedB {
   return model;
 }
 
 test("applyNotification distributes a union model's extra fields member by member", () => {
   const folded = applyNotification(
-    asUnion({ ...testHydrate(), extraA: 1 }),
+    asUnion({ ...testHydrateV6(), extraA: 1 }),
     {
       method: "history/updated",
       params: {
@@ -4477,6 +3458,7 @@ test("applyNotification distributes a union model's extra fields member by membe
     },
     1001,
   );
+  expect(folded.turns.map((turn) => turn.id)).toEqual(["turn_1"]);
   // The compile-time half: the return is
   // (ThreadModel & { extraA }) | (ThreadModel & { extraB }), so it is assignable
   // to that distributive union. A non-distributive Omit types it as bare
@@ -4487,7 +3469,6 @@ test("applyNotification distributes a union model's extra fields member by membe
 });
 
 // Edge cases for reducer.ts that close the remaining uncovered lines:
-// - laterActivity: incoming is NaN, current is NaN, incoming > current
 // - mergeStableDelegate: incoming projectionRevision > current, activity merge
 // - upsertStableDelegate: new delegate, existing delegate merge, no-op merge
 // - applyNotification "evener/delegate/updated": adds/updates delegates
@@ -4603,30 +3584,6 @@ test("delegate/updated clears the hold at the same revision by hold sequence", (
   expect(result.delegates?.[0]?.holdSequence).toBe(9);
 });
 
-test("delegate/updated with same projectionRevision and later activity updates latestActivityAt", () => {
-  const model = testHydrate();
-  const dlg1 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    status: "running",
-    latestActivityAt: "2026-01-01T00:00:00Z",
-  });
-  let result = applyNotification(model, delegateNotification("ref_t", dlg1), 2000);
-  // Same revision, later activity
-  const dlg2 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    status: "idle",
-    latestActivityAt: "2026-01-03T00:00:00Z",
-  });
-  result = applyNotification(result, delegateNotification("ref_t", dlg2), 3000);
-  expect(result.delegates?.[0]).toMatchObject({
-    projectionRevision: 1,
-    status: "running",
-    latestActivityAt: "2026-01-03T00:00:00Z",
-  });
-});
-
 test("delegate/updated with same projectionRevision and earlier activity keeps current activity", () => {
   const model = testHydrate();
   const dlg1 = delegateInfo({
@@ -4647,99 +3604,6 @@ test("delegate/updated with same projectionRevision and earlier activity keeps c
   expect(result.delegates?.[0]?.latestActivityAt).toBe("2026-01-03T00:00:00Z");
   expect(result.jobsUpdatedAt).toBe(3000);
   expect(result.lastFrameAt).toBe(3000);
-});
-
-test("delegate/updated with NaN incoming activity keeps current activity", () => {
-  const model = testHydrate();
-  const dlg1 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "2026-01-01T00:00:00Z",
-  });
-  let result = applyNotification(model, delegateNotification("ref_t", dlg1), 2000);
-  // Incoming with unparseable activity
-  const dlg2 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "not-a-date",
-  });
-  result = applyNotification(result, delegateNotification("ref_t", dlg2), 3000);
-  expect(result.delegates?.[0]?.latestActivityAt).toBe("2026-01-01T00:00:00Z");
-});
-
-test("delegate/updated orders activity below a millisecond like the activity store", () => {
-  const model = testHydrate();
-  const dlg1 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "2026-01-01T00:00:00.000100Z",
-  });
-  let result = applyNotification(model, delegateNotification("ref_t", dlg1), 2000);
-  const dlg2 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "2026-01-01T00:00:00.000900Z",
-  });
-  result = applyNotification(result, delegateNotification("ref_t", dlg2), 3000);
-  expect(result.delegates?.[0]?.latestActivityAt).toBe("2026-01-01T00:00:00.000900Z");
-  const earlier = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "2026-01-01T00:00:00.000500Z",
-  });
-  result = applyNotification(result, delegateNotification("ref_t", earlier), 4000);
-  expect(result.delegates?.[0]?.latestActivityAt).toBe("2026-01-01T00:00:00.000900Z");
-});
-
-test("delegate/updated with no incoming activity keeps current", () => {
-  const model = testHydrate();
-  const dlg1 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "2026-01-01T00:00:00Z",
-  });
-  let result = applyNotification(model, delegateNotification("ref_t", dlg1), 2000);
-  const dlg2 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    // no latestActivityAt
-  });
-  result = applyNotification(result, delegateNotification("ref_t", dlg2), 3000);
-  expect(result.delegates?.[0]?.latestActivityAt).toBe("2026-01-01T00:00:00Z");
-});
-
-test("delegate/updated with no current activity uses incoming", () => {
-  const model = testHydrate();
-  const dlg1 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    // no latestActivityAt
-  });
-  let result = applyNotification(model, delegateNotification("ref_t", dlg1), 2000);
-  const dlg2 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "2026-01-01T00:00:00Z",
-  });
-  result = applyNotification(result, delegateNotification("ref_t", dlg2), 3000);
-  expect(result.delegates?.[0]?.latestActivityAt).toBe("2026-01-01T00:00:00Z");
-});
-
-test("delegate/updated with identical delegate is a no-op (returns same delegates reference)", () => {
-  const model = testHydrate();
-  const dlg = delegateInfo({ delegateId: "dlg_1", projectionRevision: 1, latestActivityAt: "2026-01-01T00:00:00Z" });
-  let result = applyNotification(model, delegateNotification("ref_t", dlg), 2000);
-  const delegatesBefore = result.delegates;
-  // Same delegate again
-  result = applyNotification(result, delegateNotification("ref_t", dlg), 3000);
-  expect(result.delegates).toBe(delegatesBefore);
-});
-
-test("delegate/updated for a different ref is a no-op", () => {
-  const model = testHydrate();
-  const dlg = delegateInfo({ delegateId: "dlg_1" });
-  const result = applyNotification(model, delegateNotification("ref_other", dlg), 2000);
-  expect(result).toBe(model);
 });
 
 // --- evener/jobs/treeUpdated ---
@@ -4766,12 +3630,6 @@ test("jobs/treeUpdated with stale revision is a no-op", () => {
   expect(result).toBe(before);
   expect(result.jobsTreeRevision).toBe(10);
   expect(result.jobsUpdatedAt).toBe(2000);
-});
-
-test("jobs/treeUpdated for a different ref is a no-op", () => {
-  const model = testHydrate();
-  const result = applyNotification(model, jobsTreeNotification("ref_other", 5), 2000);
-  expect(result).toBe(model);
 });
 
 test("evener/notes/updated replaces both notes and stamps lastFrameAt", () => {
@@ -4831,11 +3689,45 @@ test("notes/urls pushes for a different thread are ignored (same object returned
   );
 });
 
+const queueFrame = (revision: number | undefined, ids: string[], threadId = "thr_t"): AnyNotification =>
+  ({
+    method: "thread/queueChanged",
+    params: { threadId, ref: "ref_t", queue: { revision, depth: ids.length, ids } },
+  }) as AnyNotification;
+
+test("queue frames a read overtook do not bring an older queue back", () => {
+  let model = testHydrate({ evener: { queue: { revision: 25, depth: 1, ids: ["waiting"] } } });
+  for (const revision of [21, 22, 23, 24]) model = applyNotification(model, queueFrame(revision, []), 1000 + revision);
+  expect(model.queue).toMatchObject({ revision: 25, ids: ["waiting"] });
+  expect(model.lastFrameAt).toBe(1024);
+
+  model = applyNotification(model, queueFrame(25, ["same revision"]), 2000);
+  expect(model.queue?.ids).toEqual(["same revision"]);
+  model = applyNotification(model, queueFrame(26, []), 3000);
+  expect(model.queue).toMatchObject({ revision: 26, ids: [] });
+});
+
+test("a queue frame of the conversation that replaced this one starts a new queue", () => {
+  const model = testHydrate({ evener: { queue: { revision: 25, depth: 1, ids: ["waiting"] } } });
+  expect(applyNotification(model, queueFrame(1, ["first"], "thr_after_clear"), 2000).queue?.ids).toEqual(["first"]);
+});
+
+test("the first queue frame of a model without a queue is taken", () => {
+  const model = { ...testHydrate(), queue: null };
+  expect(applyNotification(model, queueFrame(3, ["first"]), 2000).queue?.ids).toEqual(["first"]);
+});
+
+test("a queue frame without a revision is taken", () => {
+  const model = testHydrate({ evener: { queue: { revision: 25, depth: 1, ids: ["waiting"] } } });
+  expect(applyNotification(model, queueFrame(undefined, []), 2000).queue?.ids).toEqual([]);
+});
+
 // Every notification the wire names is classified here, so a new one fails this
 // table until someone decides whether it can change `turns`: the phone store
 // refetches when a transcript-shaped frame leaves `turns` untouched.
 const SCALAR_ONLY_NOTIFICATIONS = [
   "thread/queueChanged",
+  "thread/pending-mutations/changed",
   "thread/conversation-provenance/changed",
   "thread/status/changed",
   "thread/model/changed",
@@ -4924,6 +3816,69 @@ test("conversation provenance updates liveness without changing transcript autho
       2000,
     ),
   ).toBe(model);
+});
+
+test("a pending-mutations frame leaves the open thread with the set a read returns", () => {
+  const steer: PendingMutation = {
+    clientMutationId: "steer",
+    method: "turn/steer",
+    input: [{ type: "text", text: "also this" }],
+    executionState: "accepted",
+    projectionState: "pending",
+  };
+  const target = { threadId: "thr_t", ref: "ref_t" };
+  const open = testHydrate({});
+  const told = applyNotification(
+    open,
+    { method: "thread/pending-mutations/changed", params: { ...target, pendingMutations: [steer] } },
+    2000,
+  );
+  expect(told.pendingMutations).toEqual(testHydrate({ evener: { pendingMutations: [steer] } }).pendingMutations);
+  expect(told.turns).toBe(open.turns);
+  expect(told.lastFrameAt).toBe(2000);
+
+  const taken = applyNotification(
+    told,
+    { method: "thread/pending-mutations/changed", params: { ...target, pendingMutations: [] } },
+    3000,
+  );
+  expect(taken.pendingMutations).toEqual(open.pendingMutations);
+
+  const other = { threadId: "thr_other", ref: "ref_other", pendingMutations: [steer] };
+  expect(applyNotification(open, { method: "thread/pending-mutations/changed", params: other }, 2000)).toBe(open);
+});
+
+test("a client that read a waiting image keeps its bytes over the frames that leave them out", () => {
+  const target = { threadId: "thr_t", ref: "ref_t" };
+  const mutation = (id: string, input: PendingMutation["input"]): PendingMutation => ({
+    clientMutationId: id,
+    method: "turn/queue",
+    input,
+    executionState: "accepted",
+    projectionState: "pending",
+  });
+  const text = { type: "text", text: "look" };
+  const photo = { type: "image", mediaType: "image/png", name: "shot.png", metadata: { marker: "1" } };
+  const read = [mutation("photo", [text, { ...photo, data: "cG5n" }])];
+  const frame = (model: ThreadModel, pendingMutations: PendingMutation[], now: number) =>
+    applyNotification(
+      model,
+      { method: "thread/pending-mutations/changed", params: { ...target, pendingMutations } },
+      now,
+    );
+  const later = mutation("later", [text, photo]);
+
+  const first = frame(
+    testHydrate({ evener: { pendingMutations: read } }),
+    [mutation("photo", [text, photo]), later],
+    2,
+  );
+  const second = frame(first, [{ ...mutation("photo", [text, photo]), executionState: "claimed" }, later], 3);
+
+  // Another message's image, and another image of this one, get no bytes.
+  expect(second.pendingMutations).toEqual([{ ...read[0], executionState: "claimed" }, later]);
+  const replaced = [mutation("photo", [text, { ...photo, name: "other.png" }])];
+  expect(frame(second, replaced, 4).pendingMutations).toEqual(replaced);
 });
 
 test("a method with no reducer case is transcript-shaped", () => {

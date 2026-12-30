@@ -6,8 +6,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
-	"primeradiant.com/evener/llm"
 )
 
 // BenchmarkDerivedTotals measures the past-thread read's derived-totals call,
@@ -15,11 +13,7 @@ import (
 // which is exactly the path a reader takes: the memo answers every call after
 // the first.
 func BenchmarkDerivedTotals(b *testing.B) {
-	header := transcript.Header{SessionID: "s", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"}
-	usageTurn := func(turn schema.Turn, input, output int) schema.Turn {
-		turn.Usage = llm.Usage{InputTokens: input, OutputTokens: output, TotalTokens: input + output}
-		return turn
-	}
+	header := derivedTotalsHeader()
 	// Fixture setup is outside the measured region.
 	const turns = 2000
 	lines := make([]fixtureLine, 0, turns*2)

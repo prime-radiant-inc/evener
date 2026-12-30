@@ -56,7 +56,7 @@ func TestFallbackChain_ContinuationRejectionRetriesFullHistoryBeforeModelFallbac
 	drainSessionEvents(sess)
 
 	req := phase8DeltaRequest()
-	_, usedReq, attempt, _, err := sess.callModelWithFallback(context.Background(), NewOpenAIProfile("primary"), req, phase8FullHistory(), "", 1)
+	_, usedReq, attempt, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), req, phase8FullHistory(), ""))
 	if err != nil {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestFallbackChain_ContinuationRecoveryFailureThenModelFallback(t *testing.T
 	defer sess.Close()
 	drainSessionEvents(sess)
 
-	_, usedReq, _, _, err := sess.callModelWithFallback(context.Background(), NewOpenAIProfile("primary"), phase8DeltaRequest(), phase8FullHistory(), "", 1)
+	_, usedReq, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), phase8DeltaRequest(), phase8FullHistory(), ""))
 	if err != nil {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestFallbackChain_NonContinuationErrorSkipsFullHistoryRetry(t *testing.T) {
 	defer sess.Close()
 	drainSessionEvents(sess)
 
-	_, _, _, _, err = sess.callModelWithFallback(context.Background(), NewOpenAIProfile("primary"), phase8DeltaRequest(), phase8FullHistory(), "", 1)
+	_, _, _, _, err = sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), phase8DeltaRequest(), phase8FullHistory(), ""))
 	if err != nil {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
@@ -253,7 +253,7 @@ func TestSession_PersistsImageToolResultFromExecResult(t *testing.T) {
 	drainSessionEvents(sess)
 
 	const toolName = "image_fixture"
-	imageBytes := validPNGFixture(t)
+	imageBytes := agenttest.PNG(t)
 	if err := sess.reg.Register(tool.RegisteredTool{
 		Definition: llm.ToolDefinition{
 			Name:        toolName,

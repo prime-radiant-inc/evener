@@ -83,4 +83,35 @@ func TestManagerInputProofAuthenticatesBindingButLabelsCaller(t *testing.T) {
 	if _, _, err := s.inputActor(t.Context(), &bad); err == nil {
 		t.Fatal("forged actor label accepted")
 	}
+
+	s.UpdateSessionInfo(session.ID(), "", "")
+	s.SetState("idle")
+	starter := proof
+	starter.CallerRef = "local:parent"
+	starter.Actor = appwire.SessionActor{Kind: "agent", AgentSessionID: "parent-session"}
+	var got schema.SessionActor
+	s.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{StartAs: func(p appwire.TurnStartParams, actor schema.SessionActor) (appwire.TurnStartResponse, error) {
+		if p.ManagerProof != nil {
+			t.Fatal("proof passed through to turn")
+		}
+		got = actor
+		return appwire.TurnStartResponse{}, nil
+	}})
+	params := appwire.TurnStartParams{ThreadID: session.ID(), ExpectedInstanceID: session.ID(), ClientMutationID: "one", Input: []appwire.InputItem{{Type: "text", Text: "task"}}, ManagerProof: &starter}
+	wantStarter := schema.SessionActor{Kind: "agent", AgentRef: "local:parent", AgentSessionID: "parent-session"}
+	if _, err := s.handleAppTurnStart(t.Context(), params); err != nil || got != wantStarter {
+		t.Fatalf("starter = %+v, err = %v", got, err)
+	}
+	if _, _, err := s.inputActor(t.Context(), &starter); err == nil {
+		t.Fatal("starter gained manager authority")
+	}
+	starter.Actor.AgentRef = "local:forged"
+	if _, err := s.handleAppTurnStart(t.Context(), params); err == nil {
+		t.Fatal("forged starter label accepted")
+	}
+	starter.Actor.AgentRef = ""
+	starter.BindingID = "unbound"
+	if _, err := s.handleAppTurnStart(t.Context(), params); err == nil {
+		t.Fatal("unbound starter accepted")
+	}
 }

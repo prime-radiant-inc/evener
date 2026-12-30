@@ -130,11 +130,11 @@ func (x *Index) turnSlotOf(id string) (uint64, bool, error) {
 		if err != nil {
 			return false, err
 		}
-		name, err := x.strings.get(record.ID)
+		name, err := x.strings.text(record.ID)
 		if err != nil {
 			return false, err
 		}
-		if string(name) != id {
+		if name != id {
 			return false, nil
 		}
 		found, ok = slot, true
@@ -194,11 +194,11 @@ func (x *Index) recordTurnSlot(id string, slot uint64) error {
 				if err != nil {
 					return err
 				}
-				name, err := x.strings.get(record.ID)
+				name, err := x.strings.text(record.ID)
 				if err != nil {
 					return err
 				}
-				if string(name) == id {
+				if name == id {
 					return t.writeBucket(index, uint32(slot))
 				}
 			}
@@ -211,7 +211,9 @@ func (x *Index) recordTurnSlot(id string, slot uint64) error {
 var errTurnSlotsFull = fmt.Errorf("%w: turn slot table is full", errCorrupt)
 
 // buildTurnSlots mints a table naming every recorded turn. A build calls it
-// once the records it names are complete.
+// once the records it names are complete. A table that cannot be filled is
+// dropped with its file: one that lacks turns could answer with an older
+// record of an id, and without a table a lookup reads the turn table.
 func (x *Index) buildTurnSlots() error {
 	capacity := uint64(turnSlotsMinCapacity)
 	for 2*x.turns.n > capacity {
@@ -220,10 +222,19 @@ func (x *Index) buildTurnSlots() error {
 	if err := x.writeTurnSlots(capacity); err != nil {
 		return err
 	}
-	return x.extendTurnSlots(0)
+	if err := x.nameTurns(0); err != nil {
+		path := filepath.Join(x.dir, x.build, x.turnSlots.name)
+		x.closeTurnSlots()
+		x.meta.TurnSlotsFile, x.meta.TurnSlotsCapacity = "", 0
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
 }
 
-// extendTurnSlots names every turn recorded from slot from on.
+// extendTurnSlots names every turn recorded from slot from on. A table that
+// is full or cannot take them is replaced once; a replacement that cannot be
+// filled either is the caller's error.
 func (x *Index) extendTurnSlots(from uint64) error {
 	if x.turnSlots == nil || x.turns.n <= from {
 		return nil
@@ -231,17 +242,25 @@ func (x *Index) extendTurnSlots(from uint64) error {
 	if 2*x.turns.n > x.turnSlots.capacity {
 		return x.buildTurnSlots()
 	}
+	if err := x.nameTurns(from); err != nil {
+		return x.buildTurnSlots()
+	}
+	return nil
+}
+
+// nameTurns records every turn from slot from on in the table as it is.
+func (x *Index) nameTurns(from uint64) error {
 	for slot := from; slot < x.turns.n; slot++ {
 		record, err := x.turnRecordAt(slot)
 		if err != nil {
 			return err
 		}
-		id, err := x.strings.get(record.ID)
+		id, err := x.strings.text(record.ID)
 		if err != nil {
 			return err
 		}
-		if err := x.recordTurnSlot(string(id), slot); err != nil {
-			return x.buildTurnSlots()
+		if err := x.recordTurnSlot(id, slot); err != nil {
+			return err
 		}
 	}
 	x.turnSlotsNamed = x.turns.n
@@ -268,6 +287,7 @@ func (x *Index) writeTurnSlots(capacity uint64) error {
 		n := min(uint64(len(empty)), capacity*4-written)
 		if _, err := f.WriteAt(empty[:n], int64(written)); err != nil {
 			_ = f.Close()
+			_ = os.Remove(f.Name())
 			return fmt.Errorf("write turn slot table: %w", err)
 		}
 		written += n

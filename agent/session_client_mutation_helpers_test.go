@@ -1,0 +1,457 @@
+package agent
+
+// Live sessions and headless stores exercise the same durable mutation journal.
+// The input wrappers mint mutation IDs and call the production handlers.
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/spf13/afero"
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
+)
+
+// SteerWithImages queues a steering message that carries optional image
+// attachments alongside the text. The combined message is appended to
+// session history as a TurnSteering with text + ContentImage parts when
+// the steering queue is drained (kata t5j6).
+func (s *Session) SteerWithImages(msg string, images []ImageAttachment) error {
+	_, err := s.trySteerWithImages(msg, images)
+	return err
+}
+
+func (s *Session) trySteerWithImages(msg string, images []ImageAttachment) (bool, error) {
+	return s.trySteerWithImagesAndProvenance(msg, images, nil, "")
+}
+
+// SteerFromUser queues a text-only steering message sent by the human user
+// mid-turn (the UI steer action). Unlike daemon/system nudges queued via
+// Steer, it is marked Source "user" so UIs render it as a user message
+// rather than a system steering divider (issue #24).
+func (s *Session) SteerFromUser(msg string) error {
+	return s.SteerFromUserWithImages(msg, nil)
+}
+
+// SteerFromUserWithImages is SteerFromUser with optional image attachments,
+// mirroring SteerWithImages for the human-sent path.
+func (s *Session) SteerFromUserWithImages(msg string, images []ImageAttachment) error {
+	if strings.TrimSpace(msg) == "" && len(images) == 0 {
+		return nil
+	}
+	_, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
+		Ref:              s.ID(),
+		ClientMutationID: "legacy_" + newQueueEntryID(),
+		Input:            clientMutationInput(msg, images, nil),
+	})
+	return err
+}
+
+// Enqueue appends a text-only user message to the per-session input queue
+// through AcceptClientMutationQueue. See EnqueueWithImages for the variant that
+// carries image attachments alongside the text. The context is unused: the
+// handler takes none.
+func (s *Session) Enqueue(ctx context.Context, text string) error {
+	return s.EnqueueWithImages(ctx, text, nil)
+}
+
+// EnqueueWithImages appends a user message (text + optional images) to the
+// per-session input queue through AcceptClientMutationQueue, so every refusal
+// is the handler's own.
+func (s *Session) EnqueueWithImages(_ context.Context, text string, images []ImageAttachment) error {
+	_, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		Ref:              s.ID(),
+		ClientMutationID: "legacy_" + newQueueEntryID(),
+		Input:            clientMutationInput(text, images, nil),
+	})
+	return err
+}
+
+// DrainAsSteer drains the whole queue into one steering message through
+// AcceptClientMutationDrainAsSteer, naming the queue revision it read.
+func (s *Session) DrainAsSteer(ctx context.Context) error {
+	return s.DrainAsSteerWithInput(ctx, "", nil)
+}
+
+// DrainAsSteerWithInput is DrainAsSteer with a composer payload the handler
+// appends to the queue before draining it.
+func (s *Session) DrainAsSteerWithInput(_ context.Context, text string, images []ImageAttachment) error {
+	if err := s.ensureClientMutationStore(); err != nil {
+		return err
+	}
+	_, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+		Ref:                   s.ID(),
+		ClientMutationID:      "legacy_" + newQueueEntryID(),
+		ExpectedQueueRevision: s.clientMutations.Snapshot().QueueRevision,
+		Input:                 clientMutationInput(text, images, nil),
+	})
+	return err
+}
+
+// PromoteQueuedAsSteer promotes the queued message at index, or the one named
+// by a non-empty expectedID, through AcceptClientMutationPromoteQueuedAsSteer.
+func (s *Session) PromoteQueuedAsSteer(_ context.Context, index int, expectedID string) error {
+	_, err := s.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
+		Ref:              s.ID(),
+		Index:            index,
+		ClientMutationID: "legacy_" + newQueueEntryID(),
+		ExpectedEntryID:  expectedID,
+	})
+	return err
+}
+
+// CancelQueued removes the queued message at index, or the one named by a
+// non-empty expectedID, through AcceptClientMutationCancelQueued. On success it
+// returns the removed text and image count.
+func (s *Session) CancelQueued(_ context.Context, index int, expectedID string) (string, int, error) {
+	response, err := s.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{
+		Ref:              s.ID(),
+		Index:            index,
+		ClientMutationID: "legacy_" + newQueueEntryID(),
+		ExpectedEntryID:  expectedID,
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	return response.RemovedText, response.RemovedImages, nil
+}
+
+// QueuePreview returns a copy of the queued messages in FIFO order with
+// each entry collapsed to its first line and trimmed of trailing CR. The
+// output is the user-facing preview shape consumed by both UIs via the
+// appwire QueueState (kata r80p); callers that need the raw text should
+// reach into the queue mutators directly. Image-only queue entries surface
+// as a synthetic "[image]" placeholder so the preview row still renders a
+// non-empty line.
+func (s *Session) QueuePreview() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inbox.QueueChangedData().Preview
+}
+
+// QueueIDs returns the stable per-entry ids of the queued messages in FIFO
+// order, aligned with QueuePreview. Callers promoting a queued message by
+// index should read the id from the same snapshot and pass it back as the
+// expected identity so a shifted queue is rejected instead of promoting the
+// wrong entry (review F1, issue #22).
+func (s *Session) QueueIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inbox.QueueChangedData().IDs
+}
+
+// QueueTexts returns the full untruncated text of the queued messages in
+// FIFO order, aligned with QueuePreview and QueueIDs. It backs the edit
+// affordance (issue #23): the client restores the full text into the
+// composer before asking the daemon to remove the entry, so the text is
+// never lost when the removal loses a race against consumption.
+func (s *Session) QueueTexts() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inbox.QueueChangedData().Texts
+}
+
+// WithQueuedInputDrainOnInterrupt marks ctx as a per-turn interrupt context
+// whose queued input may continue under rootCtx after ctx is canceled.
+func WithQueuedInputDrainOnInterrupt(ctx context.Context, rootCtx context.Context) context.Context {
+	return WithQueuedInputDrainOnInterruptHandler(ctx, rootCtx, nil)
+}
+
+// DroppedModelFallbacksFromLastSwitch returns the cfg.ModelFallbacks entries
+// dropped by the most recent SetModel call's post-switch revalidation (nil if
+// none were dropped, or no switch has occurred yet). A later marker (Task 5)
+// surfaces this as a warning line; this method only exposes the names.
+func (s *Session) DroppedModelFallbacksFromLastSwitch() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastDroppedModelFallbacks
+}
+
+// RestoreSessionFromMeta creates a Session from a SessionMeta, recovering
+// history exclusively from the transcript JSONL. If no transcript exists,
+// the session starts with empty history (no snapshot fallback).
+func RestoreSessionFromMeta(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, meta schema.SessionMeta, stateDir string) (*Session, error) {
+	return RestoreSessionFromMetaWithConfig(client, profile, env, meta, RestoreSessionConfig{StateDir: stateDir, testOnly: sharingHostProbe(testConfig{})})
+}
+
+func clientMutationInput(text string, images []ImageAttachment, skillNames []string, commandNames ...[]string) []appwire.InputItem {
+	return clientMutationInputWithMentions(text, images, skillNames, nil, commandNames...)
+}
+
+// SteeringEntry is a read-only snapshot of one entry on the in-memory
+// steering queue. Text, Images and the selection names are copies.
+type SteeringEntry struct {
+	Text         string            // the steering message text
+	Images       []ImageAttachment // any images attached to the steering message
+	SkillNames   []string          // canonical skill identities selected with the steering
+	CommandNames []string          // canonical command identities selected with the steering
+}
+
+// SteeringQueueSnapshot returns a copy of the session's current steering
+// queue.
+func (s *Session) SteeringQueueSnapshot() []SteeringEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries := s.inbox.SteeringSnapshot()
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]SteeringEntry, len(entries))
+	for i, entry := range entries {
+		copyImages := append([]ImageAttachment(nil), entry.Images...)
+		out[i] = SteeringEntry{Text: entry.Text, Images: copyImages, SkillNames: append([]string(nil), entry.SkillNames...), CommandNames: append([]string(nil), entry.CommandNames...)}
+	}
+	return out
+}
+
+func markProcessing(sess *Session) {
+	sess.mu.Lock()
+	sess.state = SessionProcessing
+	sess.mu.Unlock()
+}
+
+func setTestClientMutationActiveTurn(t *testing.T, sess *Session, turnID string) {
+	t.Helper()
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.ActiveTurnID = turnID
+		return nil
+	}); err != nil {
+		t.Fatalf("set active turn: %v", err)
+	}
+}
+
+func assertClientMutationConflict(t *testing.T, err error) appwire.WireError {
+	t.Helper()
+	return requireWireCode(t, err, appwire.CodeConflict)
+}
+
+func requireWireCode(t *testing.T, err error, code int) appwire.WireError {
+	t.Helper()
+	wireErr, ok := errors.AsType[appwire.WireError](err)
+	if !ok || wireErr.Code != code {
+		t.Fatalf("err = %T (%v), want WireError code %d", err, err, code)
+	}
+	return wireErr
+}
+
+// armTestInterruptFence puts the session in the state a Stop leaves behind
+// between acceptance and cancellation. It is the queue's surviving rejection
+// now that control mutations name no turn, and it is reachable: the user
+// presses Stop and sends the next message before the cancel lands.
+func armTestInterruptFence(t *testing.T, sess *Session, clientMutationID string) {
+	t.Helper()
+	if err := sess.ensureClientMutationStore(); err != nil {
+		t.Fatalf("ensureClientMutationStore: %v", err)
+	}
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: clientMutationID}
+		return nil
+	}); err != nil {
+		t.Fatalf("arm interrupt fence: %v", err)
+	}
+}
+
+// disarmTestInterruptFence clears the fence armed by armTestInterruptFence, so a
+// replay assertion can tell a stored rejection from a live one: with the fence
+// still armed the precondition would refuse the retry too, and the test would
+// pass whether the record replayed or was re-evaluated.
+func disarmTestInterruptFence(t *testing.T, sess *Session) {
+	t.Helper()
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = nil
+		return nil
+	}); err != nil {
+		t.Fatalf("disarm interrupt fence: %v", err)
+	}
+}
+
+func projectedClientMutation(sess *Session, clientMutationID string) (appwire.PendingMutation, bool) {
+	_, pending := sess.ClientMutationProjection()
+	for _, mutation := range pending {
+		if mutation.ClientMutationID == clientMutationID {
+			return mutation, true
+		}
+	}
+	return appwire.PendingMutation{}, false
+}
+
+func assertUserInputEventIdentity(t *testing.T, sess *Session, mutationID, stableTurnID string) {
+	t.Helper()
+	for {
+		select {
+		case event := <-sess.Events():
+			if event.Kind != events.EventUserInput {
+				continue
+			}
+			data, ok := event.Data.(events.UserInputData)
+			if !ok {
+				t.Fatalf("user input event data = %T", event.Data)
+			}
+			if data.ClientMutationID != mutationID || data.StableTurnID != stableTurnID {
+				t.Fatalf("user input event identity = (%q,%q)", data.ClientMutationID, data.StableTurnID)
+			}
+			return
+		default:
+			t.Fatal("user input event was not emitted")
+		}
+	}
+}
+
+// skillSelectionFixtureBody returns a sentinel body too large to confuse with
+// any prompt prose, so envelope assertions prove delivery of the complete
+// fixture bytes and never match incidental text.
+func skillSelectionFixtureBody(marker string) string {
+	return strings.Repeat(marker+"\n", 64)
+}
+
+func newServedMutationSession(t *testing.T) *Session {
+	t.Helper()
+	s := newTestSessionForEnvctx(t)
+	serveSessionWithMutationStore(t, s)
+	return s
+}
+
+// newSkillSelectionDiskSession is newQueuePersistTestSession with a scripted
+// adapter, for tests that restart the session from the real on-disk state.
+func newSkillSelectionDiskSession(t *testing.T, dir string, adapter llm.ProviderAdapter) *Session {
+	t.Helper()
+	c := llm.NewClient()
+	c.Register(adapter)
+	sess, err := NewSession(c, newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	return sess
+}
+
+// restoreSkillSelectionDiskSession reconstructs the session the way a real
+// daemon resume does, keeping the same adapter so captured requests survive.
+func restoreSkillSelectionDiskSession(t *testing.T, dir, id string, adapter llm.ProviderAdapter) *Session {
+	t.Helper()
+	meta, err := schema.LoadSessionMeta(dir, id)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	c := llm.NewClient()
+	c.Register(adapter)
+	restored, err := RestoreSessionFromMetaWithConfig(c, newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(dir), meta, RestoreSessionConfig{StateDir: dir})
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	return restored
+}
+
+// findClientMutationTurn copies the first history turn carrying the mutation
+// identity and kind, or nil.
+func findClientMutationTurn(s *Session, mutationID string, kind schema.TurnKind) *schema.Turn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.history {
+		if s.history[i].ClientMutationID == mutationID && s.history[i].Kind == kind {
+			found := s.history[i]
+			return &found
+		}
+	}
+	return nil
+}
+
+func countClientMutationTranscriptTurns(t *testing.T, sess *Session, clientMutationID string) int {
+	t.Helper()
+	var count int
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	for _, turn := range sess.history {
+		if turn.ClientMutationID == clientMutationID {
+			count++
+		}
+	}
+	return count
+}
+
+func testClientMutationRequest(t *testing.T, method, id string, payload any) mutationstore.Request {
+	t.Helper()
+	request, err := mutationstore.NewRequest(method, id, payload)
+	if err != nil {
+		t.Fatalf("new mutation request: %v", err)
+	}
+	return request
+}
+
+const headlessSessionID = "02wMz5TxvEMoJEDTDGOTil"
+
+func newHeadlessStoreForTest(t *testing.T, cfg HeadlessClientMutationConfig) (*HeadlessClientMutationStore, string) {
+	t.Helper()
+	stateDir := t.TempDir()
+	store, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, cfg)
+	if err != nil {
+		t.Fatalf("NewHeadlessClientMutationStore: %v", err)
+	}
+	return store, stateDir
+}
+
+func reopenHeadlessStore(t *testing.T, stateDir string) *HeadlessClientMutationStore {
+	t.Helper()
+	store, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
+	if err != nil {
+		t.Fatalf("reopen headless store: %v", err)
+	}
+	return store
+}
+
+func loadHeadlessSnapshot(t *testing.T, stateDir string) mutationstore.Snapshot {
+	t.Helper()
+	snapshot, err := mutationstore.Load(afero.NewOsFs(), stateDir, headlessSessionID)
+	if err != nil {
+		t.Fatalf("load client mutation snapshot: %v", err)
+	}
+	return snapshot
+}
+
+func headlessTextInput(text string) []appwire.InputItem {
+	return []appwire.InputItem{{Type: "text", Text: text}}
+}
+
+func acceptHeadlessStart(t *testing.T, store *HeadlessClientMutationStore, id, text string, requireIdle bool) appwire.TurnStartResponse {
+	t.Helper()
+	response, err := store.AcceptTurnStart(appwire.TurnStartParams{
+		ClientMutationID:   id,
+		ExpectedInstanceID: headlessSessionID,
+		RequireIdle:        requireIdle,
+		Input:              headlessTextInput(text),
+	}, schema.SessionActor{Kind: "human"}, false)
+	if err != nil {
+		t.Fatalf("AcceptTurnStart(%s): %v", id, err)
+	}
+	return response
+}
+
+// runAcceptedInput runs every accepted start and queued message, as the serve
+// loop does after a wake, and returns the refusal that stopped it, if any.
+func runAcceptedInput(s *Session) error {
+	for {
+		_, ran, err := s.ProcessClientMutationStart(context.Background(), nil)
+		if !ran && err == nil {
+			_, ran, err = s.ProcessPendingUserInput(context.Background(), nil)
+		}
+		if err != nil || !ran {
+			return err
+		}
+	}
+}
+
+func acceptStart(t *testing.T, s *Session, id string) {
+	t.Helper()
+	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: id, ExpectedInstanceID: s.ID(),
+		Input: []appwire.InputItem{{Type: "text", Text: id}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

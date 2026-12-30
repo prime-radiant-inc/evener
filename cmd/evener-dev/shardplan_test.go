@@ -134,15 +134,31 @@ func TestParseSurveyDuplicateNamesKeepOnePlace(t *testing.T) {
 	}
 }
 
+func TestParseSurveyMalformedCostSkipped(t *testing.T) {
+	// The cost matches surveyLine's `[0-9.]+` field but is not a float.
+	got := parseSurvey("--- PASS: TestFoo (1.2.3s)\n")
+	if len(got) != 0 {
+		t.Fatalf("malformed cost should be skipped, got %v", got)
+	}
+}
+
 func TestEqualWeightsFiltersToTestsAndExamples(t *testing.T) {
-	list := "TestAlpha\nBenchmarkNope\nExampleBeta\nFuzzNope\n\nok\tmodule\t0.01s\n"
+	checkEqualWeights(t, "TestAlpha\nBenchmarkNope\nExampleBeta\nFuzzNope\n\nok\tmodule\t0.01s\n")
+}
+
+func TestEqualWeightsDuplicateNamesDeduped(t *testing.T) {
+	checkEqualWeights(t, "TestAlpha\nTestAlpha\nExampleBeta\n")
+}
+
+func checkEqualWeights(t *testing.T, list string) {
+	t.Helper()
 	got := equalWeights(list)
 	want := []testCost{
 		{"TestAlpha", 1.0},
 		{"ExampleBeta", 1.0},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("equalWeights = %v, want %v", got, want)
+		t.Fatalf("equalWeights(%q) = %v, want %v", list, got, want)
 	}
 }
 

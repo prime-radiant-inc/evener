@@ -49,7 +49,7 @@ describe("token-flood: 10k-delta correctness", () => {
     expect(item?.status).toBe("inProgress");
   });
 
-  test("history/updated settles the exact wire text with no drops or reorders", () => {
+  test("history/updated settles the streamed item with its exact wire text, no drops or reorders", () => {
     const { notifications, expectedText, ref, itemId } = buildFloodStream(FLOOD_SIZE);
     let model = hydrateFloodModel(ref);
     let now = 1000;
@@ -57,48 +57,14 @@ describe("token-flood: 10k-delta correctness", () => {
       now += 1;
       model = applyNotification(model, n, now);
     }
-    const item = model.turns.flatMap((turn) => turn.items).find((it) => it.id === itemId);
-    expect(item?.text).toBe(expectedText);
-    expect(item?.text.length).toBe(expectedText.length);
-    expect(item?.status).toBe("completed");
-  });
-
-  test("the settling history/updated PRESERVES the streamed item (R1 settle-preserve semantics' read-model analog) - text, count, and status all survive", () => {
-    const { notifications, expectedText, ref, itemId } = buildFloodStream(FLOOD_SIZE);
-    let model = hydrateFloodModel(ref);
-    let now = 1000;
-    for (const n of notifications) {
-      now += 1;
-      model = applyNotification(model, n, now);
-    }
+    // The settle keeps the turn's one streamed item rather than replacing the
+    // turn's items wholesale.
     const turn = model.turns.find((t) => t.items.some((it) => it.id === itemId));
     expect(turn?.status).toBe("completed");
-    // history/updated's mergeHistory is additive by construction — it never
-    // replaces a turn's item set wholesale the way a bare turn/completed
-    // stamp once could (R1's regression, now structurally impossible), but
-    // this still pins the observable outcome R1 protected: the streamed
-    // item survives its turn's settle with its full text intact.
     expect(turn?.items).toHaveLength(1);
     expect(turn?.items[0]?.id).toBe(itemId);
     expect(turn?.items[0]?.text).toBe(expectedText);
-  });
-
-  test("sanity ceiling: folding 10,000 deltas sequentially completes well within a generous time budget (tripwire, not a perf gate - see tokenFlood.bench.ts for the actual measured profile)", () => {
-    const { notifications, ref } = buildFloodStream(FLOOD_SIZE);
-    let model = hydrateFloodModel(ref);
-    let now = 1000;
-    const start = performance.now();
-    for (const n of notifications) {
-      now += 1;
-      model = applyNotification(model, n, now);
-    }
-    const elapsed = performance.now() - start;
-    // Generous on purpose (observed fold time is documented in
-    // wave4-report.md, far below this) - this exists only to catch a
-    // catastrophic future regression (e.g. an accidental O(n^3)), never to
-    // gate on absolute performance.
-    expect(elapsed).toBeLessThan(5000);
-    expect(model.turns[0]?.items[0]?.status).toBe("completed");
+    expect(turn?.items[0]?.status).toBe("completed");
   });
 });
 

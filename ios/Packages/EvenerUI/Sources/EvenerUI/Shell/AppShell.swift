@@ -206,7 +206,11 @@ private struct MainSplit: View {
         let compactColumn = Binding<NavigationSplitViewColumn>(
             get: { app.router.selectedSession == nil ? .sidebar : .detail },
             set: { column in
-                if column == .sidebar, horizontalSizeClass == .compact { app.router.closeConversation() }
+                // SwiftUI can report the sidebar before it pops a pushed page.
+                // Only Back from the conversation root returns to the Board.
+                if column == .sidebar, horizontalSizeClass == .compact, app.router.conversationStack.isEmpty {
+                    app.router.closeConversation()
+                }
             })
         let collapsed = horizontalSizeClass == .compact
         return NavigationSplitView(columnVisibility: columns, preferredCompactColumn: compactColumn) {
@@ -368,6 +372,7 @@ struct PushedView: View {
 private struct ReadOnlyTranscript: View {
     let scope: SessionScope
     @State private var selecting: MessageSelection?
+    @State private var duoRail = false
 
     var body: some View {
         TranscriptView(scope: scope)
@@ -376,9 +381,12 @@ private struct ReadOnlyTranscript: View {
             .sessionMarkdownLinks(scope: scope)
             .environment(\.messageQuotes, MessageQuoteActions(
                 scope: scope, quoteFocus: nil, selecting: $selecting, quoteFailed: nil))
+            .onGeometryChange(for: Bool.self) { ConversationRail.sitsBeside($0.safeAreaInsets) } action: { rail in
+                duoRail = rail
+            }
             .conversationTitle(scope: scope)
             .toolbarTitleDisplayMode(.inline)
-            .toolbar { TranscriptToolbar(scope: scope) }
+            .toolbar { TranscriptToolbar(scope: scope, rail: duoRail) }
             .sheet(item: $selecting) { QuoteSelectionSheet(source: $0.source, quote: nil) }
     }
 }

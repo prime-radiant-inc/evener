@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/llm"
@@ -39,8 +40,6 @@ func (*managerReadContractPeer) Watch(context.Context, appwire.SessionWatchReque
 
 func managerReadContractTransport(t *testing.T, root *Session) <-chan appwire.SessionOperationRequest {
 	t.Helper()
-	// TRIPWIRE: all requests are local and synchronous, not paced by this bound.
-	// It bounds only the setup handshake; the connection lives for the test.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 	server := appserver.NewServer(appserver.ServerConfig{})
@@ -299,7 +298,7 @@ func TestManagerJobListHubArgumentRefusalNamesProperty(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call := llm.ToolCallData{ID: tc.name, Name: "job_list", Arguments: json.RawMessage(tc.args)}
-			res := prepareToolCall(call, registered, []string{"job_list"}, "job_list", "communicate", "")
+			res := toolexec.PrepareToolCall(call, registered, []string{"job_list"}, "job_list", "communicate", "")
 			if res.PrevalErr == "" {
 				t.Fatalf("%s was accepted", tc.args)
 			}

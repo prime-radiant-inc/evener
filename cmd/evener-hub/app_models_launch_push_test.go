@@ -55,7 +55,7 @@ func TestLaunchRefreshAnnouncesAChangedList(t *testing.T) {
 	if stale.Data[0].Model != "gen-1" {
 		t.Fatalf("precondition: served %q, want the stale gen-1", stale.Data[0].Model)
 	}
-	web.waitLaunchRefreshes()
+	web.waitBackground()
 	if *announced != 1 {
 		t.Fatalf("announced %d times after a refresh that changed the list, want once", *announced)
 	}
@@ -68,7 +68,7 @@ func TestLaunchRefreshOfAnUnchangedListStaysSilent(t *testing.T) {
 	if _, err := web.fetchLaunchModels(context.Background(), "", false); err != nil {
 		t.Fatalf("fetchLaunchModels: %v", err)
 	}
-	web.waitLaunchRefreshes()
+	web.waitBackground()
 	if *announced != 0 {
 		t.Fatalf("announced %d times after a refresh that changed nothing, want none", *announced)
 	}
@@ -81,9 +81,7 @@ func TestLaunchRefreshBroadcastsAuthUpdated(t *testing.T) {
 	spawner := &countLaunchContractSpawner{modelsFn: func(call int, _ string) appwire.ModelListResponse { return changingModels(call) }}
 	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{Spawner: spawner})
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	var resp appwire.ModelListResponse
 	if err := client.Request(context.Background(), appwire.MethodModelList, appwire.ModelListParams{}, &resp); err != nil {
 		t.Fatalf("model/list: %v", err)
@@ -111,9 +109,7 @@ func TestLaunchRefreshBroadcastsAuthUpdated(t *testing.T) {
 func TestOrdinaryAuthAndInstanceBroadcastsCarryNoCatalogReason(t *testing.T) {
 	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{})
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	notifyInstanceUpdated(web.appRPC, "tab-1")
 	if got := waitForAuthUpdated(t, client); got.Reason != "" || got.OriginClientId != "tab-1" {
 		t.Fatalf("instance broadcast = %+v, want the ordinary change form with no catalog reason", got)
@@ -133,7 +129,7 @@ func TestLaunchRefreshThatFailsStaysSilent(t *testing.T) {
 	if _, err := web.fetchLaunchModels(context.Background(), "", false); err != nil {
 		t.Fatalf("fetchLaunchModels: %v", err)
 	}
-	web.waitLaunchRefreshes()
+	web.waitBackground()
 	if *announced != 0 {
 		t.Fatalf("announced %d times after a failed refresh, want none", *announced)
 	}
@@ -162,7 +158,7 @@ func TestLaunchRefreshOfAnEvictedEntryAnnounces(t *testing.T) {
 	delete(web.launchModels.entries, "")
 	web.launchModels.mu.Unlock()
 	close(release)
-	web.waitLaunchRefreshes()
+	web.waitBackground()
 	if *announced != 1 {
 		t.Fatalf("announced %d times after refreshing an evicted entry, want once", *announced)
 	}

@@ -12,11 +12,6 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-// worktreeGitTimeoutMS bounds each git lifecycle subprocess the manage_worktree
-// tool forks. `git worktree add` checks out a fresh tree and `git status` can
-// take real time on a large repo, so the ceiling is generous.
-const worktreeGitTimeoutMS = 300_000
-
 // worktreeTestSeams provides per-session failure injection at filesystem and
 // sandbox boundaries that cannot be made to fail reliably under a temp dir.
 // It lives in cfg.testOnly and is zero in production, so the wrappers below
@@ -58,9 +53,9 @@ func (s *Session) updateWorktreeSidecar(dir, name string, mutate func(*worktree.
 	return worktree.UpdateSidecar(dir, name, mutate)
 }
 
-// worktreeState is the snapshot worktreeGuard.state() returns (spec §7): the
+// worktreeState is the snapshot worktreeStateSnapshot returns: the
 // current env, the saved restore env, the resolved canonical Project, the
-// derived worktree root, and the managed worktree path the session currently
+// records root, and the managed worktree path the session currently
 // occupies (empty when none). env and restoreEnv are nil when the session env
 // is not a LocalExecutionEnvironment.
 type worktreeState struct {
@@ -68,7 +63,7 @@ type worktreeState struct {
 	restoreEnv      *execenv.LocalExecutionEnvironment
 	project         identifier.Project
 	mainRepoRoot    string
-	worktreeRoot    string
+	recordsRoot     string
 	currentWorktree string
 	currentManaged  bool
 	err             error
@@ -192,14 +187,14 @@ type WorktreeListEntry struct {
 	MergeTargetUnknown bool
 }
 
-// WorktreePruneEntry is one worktree or sidecar prune touched or decided to
-// leave alone (spec §5 prune's report shape: "Report removed and skipped
+// WorktreeSweepEntry is one worktree or sidecar the sweep touched or decided to
+// leave alone (spec §5 sweep's report shape: "Report removed and skipped
 // entries with per-entry reasons"). Path is empty for a sweep-2 entry whose
 // worktree directory is already gone — only its sidecar and/or branch remain.
 // An entry with none of the Removed flags set belongs in the tool dispatch's
 // "skipped" bucket; any flag set belongs in "removed" (adopted's
 // sidecar-only removal is a "removed" entry with BranchRemoved false).
-type WorktreePruneEntry struct {
+type WorktreeSweepEntry struct {
 	Name            string
 	Path            string
 	WorktreeRemoved bool
@@ -208,43 +203,25 @@ type WorktreePruneEntry struct {
 	Reason          string
 }
 
-// WorktreePruneResult is the outcome of the prune operation (spec §5 prune,
-// all three sweeps): every entry prune removed something from, every entry it
+// WorktreeSweepResult is the outcome of the sweep operation (spec §5 sweep,
+// all three sweeps): every entry the sweep removed something from, every entry it
 // left alone with a reason, and whether the repo-wide git registry hygiene
 // sweep (sweep 3) ran.
-type WorktreePruneResult struct {
-	Removed []WorktreePruneEntry
-	Skipped []WorktreePruneEntry
+type WorktreeSweepResult struct {
+	Removed []WorktreeSweepEntry
+	Skipped []WorktreeSweepEntry
 	// Unlocked names delegate lanes the orphan arm released without
 	// collecting: their parent provably cannot act as the disposer, and the
 	// lane holds work the ordinary gates kept. The lane stays, unlocked and
 	// visible to the merge and force paths (#5471).
-	Unlocked           []WorktreePruneEntry
+	Unlocked           []WorktreeSweepEntry
 	RegistryPruned     bool
 	RegistrySkipReason string
 }
 
-// worktreeGuard is the toolDeps facade the manage_worktree handler reaches
-// session state through (spec §2 registration; §7 method list), mirroring
-// taskGuard/goalGuard. Its members are closures over the owning Session so the
-// handler never references the concrete *Session type; each forwards to a
-// Session method that preserves the session's locking discipline. Tasks 14-16
-// (switch/exit/remove/list/prune) share this same guard.
+// worktreeGuard gives the handler complete operations. Session owns the
+// environment changes and live-work checks within each operation.
 type worktreeGuard struct {
-	// state snapshots the current worktree occupancy (spec §7 state()).
-	state func() worktreeState
-	// enterWorktree swaps the session env into path, saving the prior env the
-	// first time (spec §7 enterWorktree()). managed records whether path is a
-	// evener-managed worktree, persisted via SessionMeta.WorktreeManaged (spec §7
-	// "Persistence and resume"). It returns an error when the sandbox policy
-	// cannot be re-anchored to path, in which case the session stays in its prior
-	// (confined) env rather than running unconfined in the new worktree.
-	enterWorktree func(path string, managed bool) error
-	// exitWorktree restores the saved pre-worktree env and clears it, returning
-	// the restored root and ok=false when no restore env was saved (spec §7
-	// exitWorktree()), or an error when the swap was refused because the
-	// session is closing.
-	exitWorktree func() (restoredRoot string, ok bool, err error)
 	// beginOp admits a whole manage_worktree call on the session's close fence,
 	// labelled for a fence warning. ok is false when the session is already
 	// closing, in which case the operation runs unfenced — there is nothing left
@@ -252,9 +229,6 @@ type worktreeGuard struct {
 	beginOp func(label string) (envWorkID, bool)
 	// endOp releases an admission obtained from beginOp.
 	endOp func(envWorkID)
-	// liveWorkUnder reports live child/delegate/shell work rooted at or under
-	// path (spec §7 liveWorkUnder()); remove/prune use it.
-	liveWorkUnder func(path string) []string
 	// create runs the create operation (spec §3) and returns its result.
 	create func(ctx context.Context, name, baseRef string) (WorktreeResult, error)
 	// switchByName runs the switch-by-name operation (spec §4 switch, by name).
@@ -265,7 +239,7 @@ type worktreeGuard struct {
 	// adoptOp runs the adopt operation: convert an unmanaged worktree under the
 	// managed root into a managed one by writing its metadata sidecar. It is
 	// the ONLY way anything becomes managed after the fact — nothing in list,
-	// remove or prune ever adopts (spec §6 "Metadata sidecar").
+	// remove or sweep ever adopts (spec §6 "Metadata sidecar").
 	adoptOp func(ctx context.Context, path string) (WorktreeAdoptResult, error)
 	// exitOp runs the exit operation (spec §4 exit): the operation-level
 	// choreography (leave-unlock, restore, idempotent restore-relock) layered
@@ -278,14 +252,14 @@ type worktreeGuard struct {
 	removeOp func(ctx context.Context, name string, force, forceDirty, deleteBranch bool) (WorktreeRemoveResult, error)
 	// listOp runs the list operation (spec §5 list, all three steps).
 	listOp func(ctx context.Context, pagination ...int) (WorktreeListResult, error)
-	// pruneOp runs the prune operation (spec §5 prune, all three sweeps).
+	// sweepOp runs the sweep operation (spec §5 sweep, all three sweeps).
 	// orphanedDelegateDays arms the orphan reclaim arm (#5471) when > 0.
-	pruneOp func(ctx context.Context, orphanedDelegateDays float64) (WorktreePruneResult, error)
+	sweepOp func(ctx context.Context, orphanedDelegateDays float64) (WorktreeSweepResult, error)
 	// disposeOp runs the dispose operation (spec §P1): retire a delegate's
 	// isolation worktree lane by id. force overrides an unmerged-commits refusal;
 	// forceDirty separately overrides an uncommitted-changes refusal (orthogonal,
 	// like remove).
-	disposeOp func(ctx context.Context, id string, force, forceDirty bool) (WorktreeDisposeResult, error)
+	disposeOp func(ctx context.Context, id string, opts worktree.DisposeOptions) (WorktreeDisposeResult, error)
 	// unlockOp runs the unlock operation (issue #481): release a direct
 	// worktree-isolated delegate's evener:dlg: lane lock without retiring the
 	// delegate or touching its resumability, worktree, branch or work.
@@ -312,10 +286,10 @@ func (s *Session) worktreeDisposeOnlySurface() bool {
 // and executor. The executor gates non-dispose operations via the
 // worktreeDisposeOnly flag this method sets. Called from initSessionState for a
 // worktree-isolated coordinator, on both the spawn and restore paths.
-func (s *Session) serveDisposeOnlyWorktreeTool() {
+func (s *Session) serveDisposeOnlyWorktreeTool() error {
 	existing := s.reg.Get("manage_worktree")
 	if existing == nil {
-		return
+		return nil
 	}
 	s.worktreeDisposeOnly = true
 	t := *existing
@@ -324,7 +298,10 @@ func (s *Session) serveDisposeOnlyWorktreeTool() {
 	// parameters.
 	t.Schema = nil
 	t.Execute = nil
-	_ = s.reg.Register(t)
+	if seam := s.cfg.testOnly.registerTool; seam != nil {
+		return seam(s.reg, t)
+	}
+	return s.reg.Register(t)
 }
 
 // errWorktreeOpWhileClosing is what the manage_worktree dispatch, and the
@@ -362,8 +339,8 @@ func worktreeOpLabel(operation string, args map[string]any) string {
 // registry-only, not part of any provider profile's own tool definitions.
 // Register with ReadOnly unset (false) — even the list operation is part of a
 // stateful lifecycle tool and must serialize with env-changing operations.
-func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
-	_ = reg.Register(tool.RegisteredTool{
+func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) error {
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefManageWorktree(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = env // the guard reads/writes the session env under s.mu; the passed env is currentEnv()
@@ -376,7 +353,7 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 			// worktrees would be able to force-remove sibling lanes the parent
 			// created; see rootOnlyWorktreeTools).
 			if operation != "dispose" && deps.worktreeGuard.disposeOnly != nil && deps.worktreeGuard.disposeOnly() {
-				return nil, fmt.Errorf("manage_worktree %s: refused — you run inside your own isolation worktree lane, so you may only dispose your own delegates' lanes (operation=dispose); creating, switching, listing, removing, pruning, or unlocking worktrees could disturb the sibling lanes your parent created", operation)
+				return nil, fmt.Errorf("manage_worktree %s: refused — you run inside your own isolation worktree lane, so you may only dispose your own delegates' lanes (operation=dispose); creating, switching, listing, removing, sweeping, or unlocking worktrees could disturb the sibling lanes your parent created", operation)
 			}
 			// Admit the WHOLE operation on the close fence, here, at the one
 			// entry every operation passes through (worktreeGuard is wired only
@@ -426,7 +403,7 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 					"main_repo_root": res.MainRoot,
 					"message": fmt.Sprintf(
 						"Created and entered worktree %q at %s (branch %s, base %s). Subsequent tools operate inside it; use manage_worktree exit to return to the main checkout.",
-						name, res.Path, res.Branch, shortSHA(res.BaseSHA)),
+						name, res.Path, res.Branch, worktree.ShortSHA(res.BaseSHA)),
 				}, nil
 			case "switch":
 				name, hasName := args["name"].(string)
@@ -476,7 +453,7 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 					"branch":   res.Branch,
 					"base_sha": res.BaseSHA,
 					"message": fmt.Sprintf(
-						"Adopted the worktree at %s as managed worktree %q (branch %s). It is now switchable by name and subject to remove and prune like any worktree evener created.",
+						"Adopted the worktree at %s as managed worktree %q (branch %s). It is now switchable by name and subject to remove and sweep like any worktree evener created.",
 						res.Path, res.Name, res.Branch),
 				}, nil
 			case "exit":
@@ -604,18 +581,25 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 					}
 				}
 				return ret, nil
-			case "prune":
+			case "sweep":
+				// The operation ignores arguments that pick one lane; accepting one would sweep every lane
+				// while the caller believes one lane was named.
+				for _, selector := range []string{"name", "id", "path"} {
+					if value, _ := args[selector].(string); strings.TrimSpace(value) != "" {
+						return nil, fmt.Errorf("manage_worktree sweep: %s is not accepted; sweep covers every managed worktree in this project; to clear one lane use remove with name and delete_branch=true, or dispose with the id of a worktree-isolated delegate this session owns", selector)
+					}
+				}
 				orphanedDays, _ := args["orphaned_delegate_days"].(float64)
 				if orphanedDays > 0 && orphanedDays < minOrphanedDelegateDays {
 					return nil, fmt.Errorf("orphaned_delegate_days %.6g is below the supported minimum %.6g days: a live tree's activity evidence refreshes at most once a minute, so a shorter threshold could release a lane under a running delegate", orphanedDays, minOrphanedDelegateDays)
 				}
-				res, err := deps.worktreeGuard.pruneOp(ctx, orphanedDays)
+				res, err := deps.worktreeGuard.sweepOp(ctx, orphanedDays)
 				if err != nil {
 					return nil, err
 				}
-				removed := worktreePruneEntryMaps(res.Removed)
-				skipped := worktreePruneEntryMaps(res.Skipped)
-				unlocked := worktreePruneEntryMaps(res.Unlocked)
+				removed := worktreeSweepEntryMaps(res.Removed)
+				skipped := worktreeSweepEntryMaps(res.Skipped)
+				unlocked := worktreeSweepEntryMaps(res.Unlocked)
 				msg := fmt.Sprintf("Removed %d, skipped %d.", len(removed), len(skipped))
 				if len(unlocked) > 0 {
 					msg += fmt.Sprintf(" Unlocked %d orphaned delegate lane(s), kept: their work is not disposable.", len(unlocked))
@@ -626,7 +610,7 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 					msg += " Registry hygiene sweep skipped: " + res.RegistrySkipReason
 				}
 				return map[string]any{
-					"status":               "pruned",
+					"status":               "swept",
 					"removed":              removed,
 					"skipped":              skipped,
 					"unlocked":             unlocked,
@@ -638,7 +622,8 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 				id, _ := args["id"].(string)
 				force, _ := args["force"].(bool)
 				forceDirty, _ := args["force_dirty"].(bool)
-				res, err := deps.worktreeGuard.disposeOp(ctx, id, force, forceDirty)
+				keepBranch, _ := args["keep_branch"].(bool)
+				res, err := deps.worktreeGuard.disposeOp(ctx, id, worktree.DisposeOptions{Force: force, ForceDirty: forceDirty, KeepBranch: keepBranch})
 				if err != nil {
 					return nil, err
 				}
@@ -646,13 +631,18 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 				if res.AlreadyDisposed {
 					status = "already_disposed"
 				}
-				return map[string]any{
-					"status":  status,
-					"id":      res.DelegateID,
-					"path":    res.LanePath,
-					"branch":  res.Branch,
-					"message": res.Message,
-				}, nil
+				ret := map[string]any{
+					"status":      status,
+					"id":          res.DelegateID,
+					"path":        res.LanePath,
+					"branch":      res.Branch,
+					"branch_kept": res.BranchKept,
+					"message":     res.Message,
+				}
+				if res.Warning != "" {
+					ret["warning"] = res.Warning
+				}
+				return ret, nil
 			case "unlock":
 				id, _ := args["id"].(string)
 				res, err := deps.worktreeGuard.unlockOp(ctx, id)
@@ -670,5 +660,8 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 				return nil, fmt.Errorf("manage_worktree: unknown operation %q", operation)
 			}
 		},
-	})
+	}); err != nil {
+		return err
+	}
+	return nil
 }

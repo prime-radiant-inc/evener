@@ -17,7 +17,8 @@ const sqliteBusyTimeoutMS = 5000
 // SQLite gives new WAL and shared-memory files the database's mode, so making
 // the database owner-only before the first connection keeps every file of it
 // owner-only from the first byte written. An existing database is tightened
-// too: a configured index can live outside the private state root.
+// too: a configured index can live outside the private state root. A mode that
+// cannot be changed leaves the database usable as it is.
 func prepareSQLiteIndex(path string) error {
 	return prepareSQLiteIndexFS(afero.NewOsFs(), path)
 }
@@ -33,7 +34,8 @@ func prepareSQLiteIndexFS(fs afero.Fs, path string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return fs.Chmod(path, 0o600)
+	_ = fs.Chmod(path, 0o600)
+	return nil
 }
 
 // openSQLiteDB opens the database at path with dsn after preparing it

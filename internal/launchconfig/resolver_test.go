@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,7 +87,7 @@ func TestResolveWithProject_EmptyRootIgnoresRelativeLegacyProjectToml(t *testing
 	}
 }
 
-func checkResolve_LayersMerge(t *testing.T) {
+func TestResolve_LayersMerge(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	writeFile(t, filepath.Join(stateRoot, "launch.toml"), `model = "g"
@@ -132,7 +133,7 @@ decision = "trusted"
 	}
 }
 
-func checkResolve_LegacyProjectLayerFallback(t *testing.T) {
+func TestResolve_LegacyProjectLayerFallback(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	paths, err := PathsFor(stateRoot, cwd)
@@ -153,7 +154,7 @@ func checkResolve_LegacyProjectLayerFallback(t *testing.T) {
 	}
 }
 
-func checkResolve_ProjectLayerPrefersLocalFileOverLegacy(t *testing.T) {
+func TestResolve_ProjectLayerPrefersLocalFileOverLegacy(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	paths, err := PathsFor(stateRoot, cwd)
@@ -179,7 +180,7 @@ func checkResolve_ProjectLayerPrefersLocalFileOverLegacy(t *testing.T) {
 	}
 }
 
-func checkResolve_UntrustedRepoSkipped(t *testing.T) {
+func TestResolve_UntrustedRepoSkipped(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	writeFile(t, filepath.Join(cwd, ".evener", "launch.toml"), `model = "from-repo"`)
@@ -198,7 +199,7 @@ func checkResolve_UntrustedRepoSkipped(t *testing.T) {
 	}
 }
 
-func checkResolve_RejectedRepoSkippedSilently(t *testing.T) {
+func TestResolve_RejectedRepoSkippedSilently(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	writeFile(t, filepath.Join(cwd, ".evener", "launch.toml"), `model = "from-repo"`)
@@ -223,7 +224,7 @@ decision = "rejected"
 	}
 }
 
-func checkResolve_RepoPathsExpandedAndValidated(t *testing.T) {
+func TestResolve_RepoPathsExpandedAndValidated(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	writeFile(t, filepath.Join(cwd, ".evener", "launch.toml"), `skills_dirs = ["../outside", "good/dir"]`)
@@ -256,7 +257,7 @@ decision = "trusted"
 	}
 }
 
-func checkResolve_GlobalProjectInvalidPathsReportDiagnostics(t *testing.T) {
+func TestResolve_GlobalProjectInvalidPathsReportDiagnostics(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	project, err := identifier.ResolveProject(cwd)
@@ -308,7 +309,7 @@ func hasDiagnostic(diags []Diagnostic, layer LayerName, field string) bool {
 	return false
 }
 
-func checkLoadProjectLayer_StatError(t *testing.T) {
+func TestLoadProjectLayer_StatError(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	paths, err := PathsFor(stateRoot, cwd)
@@ -329,7 +330,7 @@ func checkLoadProjectLayer_StatError(t *testing.T) {
 
 // An editor given an empty layer in place of a file it could not read would save
 // over the user's settings.
-func checkLoadProjectLayer_LegacyLoadError(t *testing.T) {
+func TestLoadProjectLayer_LegacyLoadError(t *testing.T) {
 	paths, err := PathsFor(t.TempDir(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -340,7 +341,7 @@ func checkLoadProjectLayer_LegacyLoadError(t *testing.T) {
 	}
 }
 
-func checkLoadRepoFile_ReadFileError(t *testing.T) {
+func TestLoadRepoFile_ReadFileError(t *testing.T) {
 	cwd := t.TempDir()
 	repoPath := filepath.Join(cwd, ".evener", "launch.toml")
 	// Make the parent component (<cwd>/.evener) a regular file so os.ReadFile on
@@ -365,17 +366,17 @@ func checkLoadRepoFile_ReadFileError(t *testing.T) {
 	}
 }
 
-func checkResolvePaths_InvalidRepoPaths(t *testing.T) {
+func TestResolvePaths_InvalidRepoPaths(t *testing.T) {
 	cwd := t.TempDir()
 	in := Layer{
-		SkillsDirs:             []string{"../escape", "ok"},
+		SkillsDirs:             []string{"../escape", "/abs/escape", "ok"},
 		SystemPromptFile:       "../escape",
-		SystemPromptAppendFile: "../escape",
+		SystemPromptAppendFile: "/abs/escape",
 		TraceFile:              "../escape",
-		CPUProfile:             "../escape",
-		ExportATIFPath:         "../escape",
+		CPUProfile:             "/abs/escape",
+		ExportATIFPath:         "~/escape",
 	}
-	got, diags := resolvePaths(LayerRepo, in, func(path string) (string, error) { return projectFilePath(cwd, path) })
+	got, diags := resolvePaths(LayerRepo, in, func(path string) (string, error) { return repoFilePath(afero.NewOsFs(), cwd, path) })
 	wantFields := []string{"skills_dirs", "system_prompt_file", "system_prompt_append_file", "trace_file", "cpu_profile", "export_atif_path"}
 	for _, field := range wantFields {
 		var seen bool
@@ -411,4 +412,62 @@ func checkResolvePaths_InvalidRepoPaths(t *testing.T) {
 	if got.ExportATIFPath != "" {
 		t.Errorf("ExportATIFPath = %q, want empty", got.ExportATIFPath)
 	}
+}
+
+// A launch must not run without settings the user saved, such as a sandbox, so it
+// stops. Listing MCP servers runs nothing under them, so it goes on and names the
+// file it could not read.
+func TestResolveMalformedLegacyProjectFile(t *testing.T) {
+	stateRoot := t.TempDir()
+	cwd := t.TempDir()
+	paths, err := PathsFor(stateRoot, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, paths.LegacyProject, "sandbox = \"restricted\"\ninvalid {{{")
+	writeFile(t, paths.Global, `model = "my/model"`)
+
+	if _, err := Resolve(stateRoot, cwd, Layer{}); !errors.Is(err, errProjectSettingsUnusable) {
+		t.Fatalf("Resolve error = %v, want the launch stopped", err)
+	}
+	got, err := ResolveForMCPListing(stateRoot, cwd)
+	if err != nil || got.Effective.Model != "my/model" {
+		t.Fatalf("model = %q, err = %v, want the rest of the configuration listed", got.Effective.Model, err)
+	}
+	if notes := got.MCPDiagnostics(); len(notes) != 1 || !strings.Contains(notes[0], paths.LegacyProject) {
+		t.Fatalf("MCP diagnostics = %q, want the unusable file named", notes)
+	}
+
+	writeFile(t, paths.Global, "invalid {{{")
+	if _, err := ResolveForMCPListing(stateRoot, cwd); err == nil {
+		t.Fatal("listing hid an unusable global file")
+	}
+}
+
+func TestLoadProjectLayerLegacyStatError(t *testing.T) {
+	stateRoot := t.TempDir()
+	cwd := t.TempDir()
+	paths, err := PathsFor(stateRoot, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel := errors.New("legacy stat failed")
+	fs := &statFailureFS{Fs: afero.NewMemMapFs(), path: paths.LegacyProject, err: sentinel}
+	_, diags, err := loadLegacyProjectLayerFS(fs, paths)
+	if !errors.Is(err, sentinel) || !hasDiagnostic(diags, LayerProject, legacyProjectLaunchFile) {
+		t.Fatalf("error = %v, diagnostics = %#v, want the stat failure reported", err, diags)
+	}
+}
+
+type statFailureFS struct {
+	afero.Fs
+	path string
+	err  error
+}
+
+func (fs *statFailureFS) Stat(name string) (os.FileInfo, error) {
+	if name == fs.path {
+		return nil, fs.err
+	}
+	return fs.Fs.Stat(name)
 }

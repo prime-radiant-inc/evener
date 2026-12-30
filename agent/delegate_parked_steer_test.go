@@ -56,7 +56,7 @@ func TestDelegateSendParkedDelegateSteerIsConsumed(t *testing.T) {
 	fixture.env.releaseJob()
 	select {
 	case <-fixture.runDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job.
+	case <-time.After(30 * time.Second):
 		t.Fatalf("delegate did not settle after its owned shell exited (requests=%d)", len(fixture.adapter.Requests()))
 	}
 }

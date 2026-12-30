@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package agent
 
@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
@@ -39,7 +41,7 @@ func TestEscalationWall_NotTriggerableByAnyTool(t *testing.T) {
 // see (or react to) it.
 func TestEscalationWall_NotModelWatchable(t *testing.T) {
 	t.Parallel()
-	for name, kind := range modelEventKinds {
+	for name, kind := range watch.ModelEventKinds {
 		if kind == events.EventSandboxEscalationRequested {
 			t.Fatalf("the escalation event must not be model-watchable (found under %q)", name)
 		}
@@ -71,7 +73,7 @@ func TestEscalationWall_NotObservableInHistory(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second) // TRIPWIRE: scripted model adapter over a real sandboxed turn (bwrap + fd-anchored grant); only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "read", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -174,16 +176,8 @@ func TestEscalation_NonInteractiveDenialUnchanged(t *testing.T) {
 	sess.SetSubscriberCountFunc(func() int { return 1 })
 
 	var mu sync.Mutex
-	var escalated bool
-	go func() {
-		for ev := range sess.Events() {
-			if ev.Kind == events.EventSandboxEscalationRequested {
-				mu.Lock()
-				escalated = true
-				mu.Unlock()
-			}
-		}
-	}()
+	var evs []events.SessionEvent
+	drained := startEventDrain(sess, &mu, &evs)
 
 	outside := filepath.Join(t.TempDir(), "x.txt")
 	if err := os.WriteFile(outside, []byte("data"), 0o644); err != nil {
@@ -201,10 +195,9 @@ func TestEscalation_NonInteractiveDenialUnchanged(t *testing.T) {
 	if len(pendingIDs(sess)) != 0 {
 		t.Fatal("a non-interactive session must never block on an escalation")
 	}
-	time.Sleep(20 * time.Millisecond) // let any stray event drain
-	mu.Lock()
-	defer mu.Unlock()
-	if escalated {
+	sess.Close()
+	<-drained
+	if slices.ContainsFunc(evs, func(ev events.SessionEvent) bool { return ev.Kind == events.EventSandboxEscalationRequested }) {
 		t.Fatal("a non-interactive session must emit NO escalation event")
 	}
 }

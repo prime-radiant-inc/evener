@@ -370,10 +370,10 @@ func TestSwapSymlinkRefusesUnusableLinkPaths(t *testing.T) {
 	}
 }
 
-// Concurrent stages (a hub self-update and an `evener upgrade` in another
-// process) must not share one temp path and interleave writes: each stages
-// a complete file of its own under a unique name.
-func TestStageExecutableConcurrentStagesNeverMix(t *testing.T) {
+// Two installs of one binary (a hub self-update and an `evener upgrade` in
+// another process) must not share a temp path: each stages a complete file of
+// its own under a unique name.
+func TestEachStageGetsItsOwnTempFile(t *testing.T) {
 	dir := t.TempDir()
 	first := strings.Repeat("A", 1<<20)
 	second := strings.Repeat("B", 1<<20)

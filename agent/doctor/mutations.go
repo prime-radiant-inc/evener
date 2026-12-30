@@ -25,9 +25,9 @@ const clientMutationStoreVersion = 1
 // store. The store journals every client mutation the daemon accepted AND every
 // one it rejected, which makes it the artifact that settles "did the user's
 // input ever reach the daemon": presence shows exactly what happened to the
-// request, and absence means it never arrived or its record settled more than 30
-// days ago and has left the journal, which keeps at least the newest 1000
-// settled records.
+// request, and absence means no durable receipt was recorded (either it never
+// arrived, failed before the first durable write, or was evicted by an older
+// version that enforced retention).
 type MutationReport struct {
 	SessionID     string `json:"session_id"`
 	MutationsPath string `json:"mutations_path"`
@@ -191,27 +191,29 @@ type clientMutationStoreDaemonSteering struct {
 }
 
 type clientMutationStoreRecord struct {
-	ConversationInputIDs []string                                `json:"conversation_input_ids"`
-	Actor                clientMutationStoreActor                `json:"actor"`
-	ClientMutationID     string                                  `json:"client_mutation_id"`
-	Method               string                                  `json:"method"`
-	Payload              json.RawMessage                         `json:"payload"`
-	Preconditions        json.RawMessage                         `json:"preconditions"`
-	StableTurnID         string                                  `json:"stable_turn_id"`
-	StableQueueEntryIDs  []string                                `json:"stable_queue_entry_ids"`
-	AnswerToTurnIDs      []string                                `json:"answer_to_turn_ids"`
-	PayloadHash          string                                  `json:"payload_hash"`
-	OperationState       string                                  `json:"operation_state"`
-	ExecutionState       string                                  `json:"execution_state"`
-	ProjectionState      string                                  `json:"projection_state"`
-	Result               json.RawMessage                         `json:"result"`
-	Rejection            *clientMutationStoreRejection           `json:"rejection"`
-	Failure              json.RawMessage                         `json:"failure"`
-	AttemptGeneration    uint64                                  `json:"attempt_generation"`
-	SettledAt            time.Time                               `json:"settled_at"`
-	SteeringKind         string                                  `json:"steering_kind"`
-	CommandPreparations  []clientMutationStoreCommandPreparation `json:"command_preparations"`
-	Files                []schema.AttachedFile                   `json:"files"`
+	ConversationInputIDs []string                      `json:"conversation_input_ids"`
+	Actor                schema.SessionActor           `json:"actor"`
+	ClientMutationID     string                        `json:"client_mutation_id"`
+	Method               string                        `json:"method"`
+	Payload              json.RawMessage               `json:"payload"`
+	Preconditions        json.RawMessage               `json:"preconditions"`
+	StableTurnID         string                        `json:"stable_turn_id"`
+	StableQueueEntryIDs  []string                      `json:"stable_queue_entry_ids"`
+	AnswerToTurnIDs      []string                      `json:"answer_to_turn_ids"`
+	PayloadHash          string                        `json:"payload_hash"`
+	OperationState       string                        `json:"operation_state"`
+	ExecutionState       string                        `json:"execution_state"`
+	ProjectionState      string                        `json:"projection_state"`
+	Result               json.RawMessage               `json:"result"`
+	Rejection            *clientMutationStoreRejection `json:"rejection"`
+	Failure              json.RawMessage               `json:"failure"`
+	AttemptGeneration    uint64                        `json:"attempt_generation"`
+	// SettledAt keeps stores written while settlement timestamps were persisted
+	// readable under this reader's strict unknown-field check.
+	SettledAt           time.Time                               `json:"settled_at"`
+	SteeringKind        string                                  `json:"steering_kind"`
+	CommandPreparations []clientMutationStoreCommandPreparation `json:"command_preparations"`
+	Files               []schema.AttachedFile                   `json:"files"`
 }
 
 type clientMutationStoreCommandPreparation struct {
@@ -226,19 +228,12 @@ type clientMutationStoreRejection struct {
 	Data    json.RawMessage `json:"data"`
 }
 
-// The forensic reader mirrors the persisted actor shape, rather than dropping
-// a field whose identity distinguishes Manager input from human input.
-type clientMutationStoreActor struct {
-	Kind       string `json:"kind"`
-	ManagerRef string `json:"manager_ref"`
-}
-
 type clientMutationStoreQueueEntry struct {
-	Actor            clientMutationStoreActor `json:"actor"`
-	ID               string                   `json:"id"`
-	ClientMutationID string                   `json:"client_mutation_id"`
-	Input            []json.RawMessage        `json:"input"`
-	Files            []schema.AttachedFile    `json:"files"`
+	Actor            schema.SessionActor   `json:"actor"`
+	ID               string                `json:"id"`
+	ClientMutationID string                `json:"client_mutation_id"`
+	Input            []json.RawMessage     `json:"input"`
+	Files            []schema.AttachedFile `json:"files"`
 }
 
 type clientMutationStorePending struct {

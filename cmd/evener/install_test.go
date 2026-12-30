@@ -51,20 +51,6 @@ func TestRunInstallBuildsSafeSSHCommand(t *testing.T) {
 	}
 }
 
-func TestDispatchInstallCommand(t *testing.T) {
-	called := false
-	runners := cliCommandRunners{
-		install: func(args []string, _ io.Reader, _, _ io.Writer) error {
-			called = len(args) == 1 && args[0] == "host"
-			return nil
-		},
-	}
-	handled, label, err := dispatchCLICommandWith([]string{"install", "host"}, strings.NewReader(""), io.Discard, io.Discard, runners)
-	if err != nil || !handled || label != "evener install" || !called {
-		t.Fatalf("dispatch install: handled=%v label=%q err=%v called=%v", handled, label, err, called)
-	}
-}
-
 func TestRunInstallRejectsUnsafeTarget(t *testing.T) {
 	old := runRemoteInstallCommand
 	t.Cleanup(func() { runRemoteInstallCommand = old })

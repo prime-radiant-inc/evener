@@ -103,25 +103,7 @@ func configFindMeta(t *testing.T, root string, matches func(schema.SessionMeta) 
 	t.Helper()
 	var found schema.SessionMeta
 	var pathFound string
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			// Transcript-index generations are derived sidecars removed and
-			// replaced while the daemon is live. Never descend into them.
-			if strings.Contains(d.Name(), schema.SessionTranscriptSuffix+".index") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(d.Name(), schema.SessionMetaSuffix) {
-			return nil
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
+	err := walkSessionFiles(root, schema.SessionMetaSuffix, func(path string, b []byte) error {
 		var meta schema.SessionMeta
 		if err := json.Unmarshal(b, &meta); err != nil {
 			return err

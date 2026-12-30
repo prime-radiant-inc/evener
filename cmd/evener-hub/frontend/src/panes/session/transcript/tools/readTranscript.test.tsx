@@ -1,15 +1,11 @@
-import type { ItemModel } from "@evener/appwire-client";
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { toolRendererFor } from "../toolRenderers";
 import "./readTranscript";
+import { renderToolBody, toolItem } from "./toolTestUtils";
 
-function item(overrides: Partial<ItemModel> = {}): ItemModel {
-  return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
-}
-
-function call(args: Record<string, unknown>, output?: unknown): ItemModel {
-  return item({
+function call(args: Record<string, unknown>, output?: unknown) {
+  return toolItem({
     toolName: "read_transcript",
     argumentsJSON: JSON.stringify(args),
     output: output === undefined ? undefined : JSON.stringify(output, null, 2),
@@ -130,7 +126,7 @@ test("summary: a live call with no output yet still names its target", () => {
 
 test("summary: non-JSON output degrades to the bare target rather than inventing a count", () => {
   const d = toolRendererFor("read_transcript");
-  const bad = item({
+  const bad = toolItem({
     toolName: "read_transcript",
     argumentsJSON: JSON.stringify({ transcript_ref: "local:01KABC" }),
     output: "not json at all",
@@ -140,7 +136,7 @@ test("summary: non-JSON output degrades to the bare target rather than inventing
 
 test("summary: an api_log read (read_session_transcript's own source) says which evidence it read", () => {
   const d = toolRendererFor("read_session_transcript");
-  const apiLog = item({
+  const apiLog = toolItem({
     toolName: "read_session_transcript",
     argumentsJSON: JSON.stringify({ transcript_ref: "local:01KABC", source: "api_log" }),
     output: "{}",
@@ -151,53 +147,37 @@ test("summary: an api_log read (read_session_transcript's own source) says which
 // --- body: the transcript content, not the envelope ---------------------
 
 test("body renders the envelope's content, not the JSON wrapper", () => {
-  const d = toolRendererFor("read_transcript");
-  const Body = d.body!;
-  const { container } = render(
-    <Body item={call({ transcript_ref: "local:01KABC" }, MARKDOWN_ENVELOPE)} live={false} />,
-  );
+  const { container } = renderToolBody("read_transcript", call({ transcript_ref: "local:01KABC" }, MARKDOWN_ENVELOPE));
   expect(container.textContent).toContain("## Turn 1");
   expect(container.textContent).not.toContain("content_type");
 });
 
 test("body reports an honest truncation from the envelope's own meta", () => {
-  const d = toolRendererFor("read_transcript");
-  const Body = d.body!;
-  render(<Body item={call({ transcript_ref: "local:01KABC" }, MARKDOWN_ENVELOPE)} live={false} />);
+  renderToolBody("read_transcript", call({ transcript_ref: "local:01KABC" }, MARKDOWN_ENVELOPE));
   expect(screen.getByTestId("read-transcript-elision").textContent).toContain("3");
 });
 
 test("body reports no elision when the read was complete", () => {
-  const d = toolRendererFor("read_transcript");
-  const Body = d.body!;
-  render(<Body item={call({ transcript_ref: "x", format: "outline" }, OUTLINE_ENVELOPE)} live={false} />);
+  renderToolBody("read_transcript", call({ transcript_ref: "x", format: "outline" }, OUTLINE_ENVELOPE));
   expect(screen.queryByTestId("read-transcript-elision")).toBe(null);
 });
 
 test("body falls back to the raw output text when the envelope isn't parseable JSON", () => {
-  const d = toolRendererFor("read_transcript");
-  const Body = d.body!;
-  const bad = item({ toolName: "read_transcript", output: "plain text fallback" });
-  render(<Body item={bad} live={false} />);
+  const bad = toolItem({ toolName: "read_transcript", output: "plain text fallback" });
+  renderToolBody("read_transcript", bad);
   expect(screen.getByText("plain text fallback")).toBeTruthy();
 });
 
 test("body renders nothing when there is no output at all", () => {
-  const d = toolRendererFor("read_transcript");
-  const Body = d.body!;
-  const { container } = render(<Body item={item({ toolName: "read_transcript" })} live={false} />);
+  const { container } = renderToolBody("read_transcript");
   expect(container.textContent).toBe("");
 });
 
 test("body head-clips the transcript content at the shared 8,000-char budget", () => {
-  const d = toolRendererFor("read_transcript");
-  const Body = d.body!;
   const overBudget = "y".repeat(8_001);
-  render(
-    <Body
-      item={call({ transcript_ref: "local:01KABC" }, { ...MARKDOWN_ENVELOPE, content: overBudget })}
-      live={false}
-    />,
+  renderToolBody(
+    "read_transcript",
+    call({ transcript_ref: "local:01KABC" }, { ...MARKDOWN_ENVELOPE, content: overBudget }),
   );
   expect(screen.getByText(`${"y".repeat(8_000)}…`)).toBeTruthy();
 });
@@ -205,10 +185,9 @@ test("body head-clips the transcript content at the shared 8,000-char budget", (
 // --- body: the request arguments, so "what range/scope was asked for" is answerable ---
 
 test("body shows the pretty-printed request arguments, above the transcript content", () => {
-  const d = toolRendererFor("read_transcript");
-  const Body = d.body!;
-  const { container } = render(
-    <Body item={call({ transcript_ref: "local:01KABC", range: "last:40" }, MARKDOWN_ENVELOPE)} live={false} />,
+  const { container } = renderToolBody(
+    "read_transcript",
+    call({ transcript_ref: "local:01KABC", range: "last:40" }, MARKDOWN_ENVELOPE),
   );
   const section = screen.getByRole("region", { name: "Tool call arguments" });
   expect(section.textContent).toContain('"range": "last:40"');
@@ -219,14 +198,12 @@ test("body shows the pretty-printed request arguments, above the transcript cont
 });
 
 test("body shows the request arguments above the raw output when the envelope isn't parseable JSON", () => {
-  const d = toolRendererFor("read_transcript");
-  const Body = d.body!;
-  const bad = item({
+  const bad = toolItem({
     toolName: "read_transcript",
     argumentsJSON: JSON.stringify({ transcript_ref: "local:01KABC", range: "last:5" }),
     output: "plain text fallback",
   });
-  const { container } = render(<Body item={bad} live={false} />);
+  const { container } = renderToolBody("read_transcript", bad);
   const section = screen.getByRole("region", { name: "Tool call arguments" });
   expect(section.textContent).toContain('"range": "last:5"');
   const argsIndex = container.textContent!.indexOf('"range"');

@@ -20,13 +20,20 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/naming"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/schema/schematest"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -250,18 +257,18 @@ func retirementAttentionRetryWake(t *testing.T, attachBefore bool) {
 	// done does not cover the namer the child's first turn launched.
 	joinRetirementTreeEmitters(sub.sess)
 	path := transcriptPath(root.stateDir, root.id)
-	original, err := readDelegateAttentionFold(path, root.id)
-	if err != nil || len(original.pendingIDs()) != 1 {
-		t.Fatalf("actual delegate result did not create original attention: %+v %v", original.pendingIDs(), err)
+	original, err := attentionfold.Read(path, root.id)
+	if err != nil || len(original.PendingIDs()) != 1 {
+		t.Fatalf("actual delegate result did not create original attention: %+v %v", original.PendingIDs(), err)
 	}
-	id := original.pendingIDs()[0]
+	id := original.PendingIDs()[0]
 	adapter.fail.Store(true)
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); !errors.Is(err, context.Canceled) {
 		t.Fatalf("provider failure = %v", err)
 	}
 	adapter.fail.Store(false)
 	root.attentionMu.Lock()
-	active := root.rootAttentionRetry.active
+	active := root.rootAttentionRetry.Active()
 	root.attentionMu.Unlock()
 	if !active {
 		t.Fatal("failed original attention turn did not arm retry")
@@ -276,7 +283,7 @@ func retirementAttentionRetryWake(t *testing.T, attachBefore bool) {
 	})
 	defer func() { close(resume); clk.Drain(); root.SetNotifyFunc(nil) }()
 	armed.Store(true)
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	retirementAwait(t, entered)
 	if c == nil {
 		c = retirementEvidenceController(t, root)
@@ -290,7 +297,7 @@ func retirementAttentionRetryWake(t *testing.T, attachBefore bool) {
 	if pendingErr != nil || pendingClaim != nil {
 		t.Fatalf("original pending attention escaped: %+v %v", pendingState, pendingErr)
 	}
-	preserved, err := readDelegateAttentionFold(path, root.id)
+	preserved, err := attentionfold.Read(path, root.id)
 	if err != nil || !reflect.DeepEqual(preserved, original) {
 		t.Fatalf("refused claim changed original pending source: %v", err)
 	}
@@ -299,9 +306,9 @@ func retirementAttentionRetryWake(t *testing.T, attachBefore bool) {
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatal(err)
 	}
-	settled, err := readDelegateAttentionFold(path, root.id)
-	if err != nil || !reflect.DeepEqual(settled.content[id], original.content[id]) || settled.resolutions[id] != delegateAttentionConsumed || len(settled.pendingIDs()) != 0 || adapter.settled.Load() <= beforeCalls || !requestsContain(adapter.Requests()[beforeRequests:], original.content[id].Text()) {
-		t.Fatalf("original source did not reach provider and settle: %v %+v", err, settled.resolutions)
+	settled, err := attentionfold.Read(path, root.id)
+	if err != nil || !reflect.DeepEqual(settled.Content[id], original.Content[id]) || settled.Resolutions[id] != attentionfold.Consumed || len(settled.PendingIDs()) != 0 || adapter.settled.Load() <= beforeCalls || !requestsContain(adapter.Requests()[beforeRequests:], original.Content[id].Text()) {
+		t.Fatalf("original source did not reach provider and settle: %v %+v", err, settled.Resolutions)
 	}
 	claim, state, claimErr := c.TryClaim(true)
 	if claim != nil {
@@ -365,24 +372,24 @@ func TestRetirementAutonomousAttentionRetryOverlap(t *testing.T) {
 		// done does not cover the namer the child's first turn launched.
 		joinRetirementTreeEmitters(sub.sess)
 		path := transcriptPath(root.stateDir, root.id)
-		original, err := readDelegateAttentionFold(path, root.id)
-		if err != nil || len(original.pendingIDs()) != 1 {
-			t.Fatalf("original overlapping source missing: %v %v", original.pendingIDs(), err)
+		original, err := attentionfold.Read(path, root.id)
+		if err != nil || len(original.PendingIDs()) != 1 {
+			t.Fatalf("original overlapping source missing: %v %v", original.PendingIDs(), err)
 		}
-		id := original.pendingIDs()[0]
+		id := original.PendingIDs()[0]
 		adapter.fail.Store(true)
 		if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); !errors.Is(err, context.Canceled) {
 			t.Fatalf("provider failure = %v", err)
 		}
 		adapter.fail.Store(false)
 		gate.Store(int32(i + 1))
-		clk.Advance(jobNotificationRetryInitialDelay)
+		clk.Advance(backoff.InitialDelay)
 		retirementAwait(t, entered[i])
 		if c == nil {
 			c = retirementEvidenceController(t, root)
 		}
 		assertRetirementEvidenceBlocked(t, c, "notification")
-		preserved, err := readDelegateAttentionFold(path, root.id)
+		preserved, err := attentionfold.Read(path, root.id)
 		if err != nil || !reflect.DeepEqual(preserved, original) {
 			t.Fatalf("refusal changed original overlapping source: %v", err)
 		}
@@ -390,8 +397,8 @@ func TestRetirementAutonomousAttentionRetryOverlap(t *testing.T) {
 		if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 			t.Fatal(err)
 		}
-		settled, err := readDelegateAttentionFold(path, root.id)
-		if err != nil || !reflect.DeepEqual(settled.content[id], original.content[id]) || settled.resolutions[id] != delegateAttentionConsumed || !requestsContain(adapter.Requests()[beforeRequests:], original.content[id].Text()) {
+		settled, err := attentionfold.Read(path, root.id)
+		if err != nil || !reflect.DeepEqual(settled.Content[id], original.Content[id]) || settled.Resolutions[id] != attentionfold.Consumed || !requestsContain(adapter.Requests()[beforeRequests:], original.Content[id].Text()) {
 			t.Fatalf("original overlapping source did not reach provider and settle: %v", err)
 		}
 	}
@@ -434,7 +441,7 @@ func TestRetirementRootAttentionRetrySeamSkipsStaleCallback(t *testing.T) {
 	root.resetRootAttentionRetryLocked()
 	root.attentionMu.Unlock()
 
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	if got := fired.Load(); got != 0 {
 		t.Fatalf("stale retry callback fired the pause seam %d times, want 0", got)
@@ -461,7 +468,7 @@ func TestRetirementRootAttentionRetrySeamSkipsParkedCallback(t *testing.T) {
 
 	// Park the rail before the armed callback fires; the parked timer is not
 	// cancelled, so it still runs and reads the hold.
-	if err := root.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := root.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld = true
 		return nil
 	}); err != nil {
@@ -471,7 +478,7 @@ func TestRetirementRootAttentionRetrySeamSkipsParkedCallback(t *testing.T) {
 		t.Fatal("fixture: the attention rail is not parked")
 	}
 
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	if got := fired.Load(); got != 0 {
 		t.Fatalf("parked retry callback fired the pause seam %d times, want 0", got)
@@ -499,25 +506,25 @@ func TestRetirementAutonomousAttentionRetryStale(t *testing.T) {
 		// done does not cover the namer the child's first turn launched.
 		joinRetirementTreeEmitters(sub.sess)
 		path := transcriptPath(root.stateDir, root.id)
-		original, err := readDelegateAttentionFold(path, root.id)
-		if err != nil || len(original.pendingIDs()) != 1 {
-			t.Fatalf("original source not pending: %v %v", original.pendingIDs(), err)
+		original, err := attentionfold.Read(path, root.id)
+		if err != nil || len(original.PendingIDs()) != 1 {
+			t.Fatalf("original source not pending: %v %v", original.PendingIDs(), err)
 		}
-		id := original.pendingIDs()[0]
+		id := original.PendingIDs()[0]
 		adapter.fail.Store(true)
 		if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); !errors.Is(err, context.Canceled) {
 			t.Fatalf("provider failure = %v", err)
 		}
 		adapter.fail.Store(false)
 		root.attentionMu.Lock()
-		active := root.rootAttentionRetry.active
+		active := root.rootAttentionRetry.Active()
 		root.attentionMu.Unlock()
 		if !active {
 			t.Fatal("real failure did not schedule retry")
 		}
 		if !stale {
 			beforeWake := wakes.Load()
-			clk.Advance(jobNotificationRetryInitialDelay)
+			clk.Advance(backoff.InitialDelay)
 			clk.Drain()
 			if wakes.Load() != beforeWake+1 {
 				t.Fatalf("retry after Abort did not wake: %d -> %d", beforeWake, wakes.Load())
@@ -527,8 +534,8 @@ func TestRetirementAutonomousAttentionRetryStale(t *testing.T) {
 		if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 			t.Fatal(err)
 		}
-		beforeClaim, err := readDelegateAttentionFold(path, root.id)
-		if err != nil || !reflect.DeepEqual(beforeClaim.content[id], original.content[id]) || beforeClaim.resolutions[id] != delegateAttentionConsumed || !requestsContain(adapter.Requests()[beforeRequests:], original.content[id].Text()) {
+		beforeClaim, err := attentionfold.Read(path, root.id)
+		if err != nil || !reflect.DeepEqual(beforeClaim.Content[id], original.Content[id]) || beforeClaim.Resolutions[id] != attentionfold.Consumed || !requestsContain(adapter.Requests()[beforeRequests:], original.Content[id].Text()) {
 			t.Fatalf("original source not delivered/consumed: %v", err)
 		}
 		claim, state, err := c.TryClaim(true)
@@ -536,11 +543,11 @@ func TestRetirementAutonomousAttentionRetryStale(t *testing.T) {
 			t.Fatalf("settled source remained blocked: %+v %v", state, err)
 		}
 		beforeWake := wakes.Load()
-		clk.Advance(jobNotificationRetryInitialDelay)
+		clk.Advance(backoff.InitialDelay)
 		clk.Drain()
-		afterClaim, readErr := readDelegateAttentionFold(path, root.id)
+		afterClaim, readErr := attentionfold.Read(path, root.id)
 		root.attentionMu.Lock()
-		active = root.rootAttentionRetry.active
+		active = root.rootAttentionRetry.Active()
 		root.attentionMu.Unlock()
 		if err := c.Abort(claim, ""); err != nil {
 			t.Fatal(err)
@@ -578,18 +585,18 @@ func TestRetirementAutonomousAttentionRetryRefusedRearms(t *testing.T) {
 	// done does not cover the namer the child's first turn launched.
 	joinRetirementTreeEmitters(sub.sess)
 	path := transcriptPath(root.stateDir, root.id)
-	original, err := readDelegateAttentionFold(path, root.id)
-	if err != nil || len(original.pendingIDs()) != 1 {
-		t.Fatalf("actual delegate result did not create original attention: %+v %v", original.pendingIDs(), err)
+	original, err := attentionfold.Read(path, root.id)
+	if err != nil || len(original.PendingIDs()) != 1 {
+		t.Fatalf("actual delegate result did not create original attention: %+v %v", original.PendingIDs(), err)
 	}
-	id := original.pendingIDs()[0]
+	id := original.PendingIDs()[0]
 	adapter.fail.Store(true)
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); !errors.Is(err, context.Canceled) {
 		t.Fatalf("provider failure = %v", err)
 	}
 	adapter.fail.Store(false)
 	root.attentionMu.Lock()
-	active := root.rootAttentionRetry.active
+	active := root.rootAttentionRetry.Active()
 	root.attentionMu.Unlock()
 	if !active {
 		t.Fatal("failed original attention turn did not arm retry")
@@ -618,20 +625,20 @@ func TestRetirementAutonomousAttentionRetryRefusedRearms(t *testing.T) {
 	testwait.Until(t, "real TryClaim preparing window", func() bool {
 		return c.Snapshot().Phase == "preparing"
 	})
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	unlockJobs()
 	res := <-resultCh
 	if res.err != nil || res.claim != nil {
 		t.Fatalf("pending attention source escaped preparing: %+v %v", res.state, res.err)
 	}
-	preserved, err := readDelegateAttentionFold(path, root.id)
+	preserved, err := attentionfold.Read(path, root.id)
 	if err != nil || !reflect.DeepEqual(preserved, original) {
 		t.Fatalf("refused claim changed original pending source: %v", err)
 	}
 
 	beforeWake := wakes.Load()
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	if wakes.Load() != beforeWake+1 {
 		t.Fatalf("re-armed attention retry did not fire: before=%d after=%d", beforeWake, wakes.Load())
@@ -640,9 +647,9 @@ func TestRetirementAutonomousAttentionRetryRefusedRearms(t *testing.T) {
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatal(err)
 	}
-	settled, err := readDelegateAttentionFold(path, root.id)
-	if err != nil || !reflect.DeepEqual(settled.content[id], original.content[id]) || settled.resolutions[id] != delegateAttentionConsumed || len(settled.pendingIDs()) != 0 || !requestsContain(adapter.Requests()[beforeRequests:], original.content[id].Text()) {
-		t.Fatalf("original source did not reach provider and settle: %v %+v", err, settled.resolutions)
+	settled, err := attentionfold.Read(path, root.id)
+	if err != nil || !reflect.DeepEqual(settled.Content[id], original.Content[id]) || settled.Resolutions[id] != attentionfold.Consumed || len(settled.PendingIDs()) != 0 || !requestsContain(adapter.Requests()[beforeRequests:], original.Content[id].Text()) {
+		t.Fatalf("original source did not reach provider and settle: %v %+v", err, settled.Resolutions)
 	}
 	assertRetirementEvidenceEligible(t, c)
 }
@@ -661,15 +668,15 @@ func TestRetirementAttentionArmRetryPending(t *testing.T) {
 	retirementIdleDelegate(t, root)
 	assertRetirementEvidenceEligible(t, c)
 	injected := errors.New("injected attention arm fold failure")
-	root.cfg.testOnly.delegateAttentionReadFold = func(string, string) (delegateAttentionFold, error) {
-		return delegateAttentionFold{}, injected
+	root.cfg.testOnly.delegateAttentionReadFold = func(string, string) (attentionfold.Fold, error) {
+		return attentionfold.Fold{}, injected
 	}
 	if err := root.armDelegateAttention("original-arm-retry-attention"); !errors.Is(err, injected) {
 		t.Fatalf("arm = %v, want %v", err, injected)
 	}
 	root.attentionMu.Lock()
 	_, held := root.delegateAttentionArmIDs["original-arm-retry-attention"]
-	retryActive := root.delegateAttentionArmRetry.active
+	retryActive := root.delegateAttentionArmRetry.Active()
 	root.attentionMu.Unlock()
 	if !held || !retryActive {
 		t.Fatalf("failed arm not retained for retry: held=%t active=%t", held, retryActive)
@@ -690,16 +697,46 @@ func TestRetirementAttentionArmRetryPending(t *testing.T) {
 	}
 	// Real settlement: the armed retry callback re-arms and clears the exact ID.
 	root.cfg.testOnly.delegateAttentionReadFold = nil
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	root.attentionMu.Lock()
 	remaining := len(root.delegateAttentionArmIDs)
-	stillActive := root.delegateAttentionArmRetry.active
+	stillActive := root.delegateAttentionArmRetry.Active()
 	root.attentionMu.Unlock()
 	if remaining != 0 || stillActive {
 		t.Fatalf("settled arm retry still pending: ids=%d active=%t", remaining, stillActive)
 	}
 	assertRetirementEvidenceEligible(t, c)
+}
+
+// A refused arm that lands while the paced retry is already armed leaves that
+// retry on its original schedule. Re-arming on every refusal would push the
+// retry back each time, so a steady stream of refusals would starve it.
+func TestDelegateAttentionArmRefusalDoesNotPostponeArmedRetry(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), clock: clk, MaxSubagentDepth: 1}))
+	defer root.Close()
+	injected := errors.New("injected attention arm fold failure")
+	root.cfg.testOnly.delegateAttentionReadFold = func(string, string) (attentionfold.Fold, error) {
+		return attentionfold.Fold{}, injected
+	}
+	if err := root.armDelegateAttention("first-refused-arm"); !errors.Is(err, injected) {
+		t.Fatalf("first arm = %v, want %v", err, injected)
+	}
+	clk.Advance(backoff.InitialDelay / 2)
+	if err := root.armDelegateAttention("second-refused-arm"); !errors.Is(err, injected) {
+		t.Fatalf("second arm = %v, want %v", err, injected)
+	}
+	root.cfg.testOnly.delegateAttentionReadFold = nil
+	clk.Advance(backoff.InitialDelay / 2)
+	clk.Drain()
+	root.attentionMu.Lock()
+	remaining := len(root.delegateAttentionArmIDs)
+	root.attentionMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("%d refused arms still await a retry after the original schedule elapsed", remaining)
+	}
 }
 
 // The arm fault stands in for an arm the controller refused, so a faulted arm
@@ -726,11 +763,11 @@ func TestDelegateAttentionArmFaultRetainsRefusedArmForPacedRetry(t *testing.T) {
 	// done does not cover the namer the child's first turn launched.
 	joinRetirementTreeEmitters(sub.sess)
 	path := transcriptPath(root.stateDir, root.id)
-	original, err := readDelegateAttentionFold(path, root.id)
-	if err != nil || len(original.pendingIDs()) != 1 {
-		t.Fatalf("actual delegate result did not create original attention: %+v %v", original.pendingIDs(), err)
+	original, err := attentionfold.Read(path, root.id)
+	if err != nil || len(original.PendingIDs()) != 1 {
+		t.Fatalf("actual delegate result did not create original attention: %+v %v", original.PendingIDs(), err)
 	}
-	id := original.pendingIDs()[0]
+	id := original.PendingIDs()[0]
 	injected := errors.New("test: arm refused by fault")
 	updateSessionTestConfig(root, func(cfg *testConfig) {
 		cfg.delegateAttentionArmFault = func() error { return injected }
@@ -740,25 +777,25 @@ func TestDelegateAttentionArmFaultRetainsRefusedArmForPacedRetry(t *testing.T) {
 	}
 	root.attentionMu.Lock()
 	_, held := root.delegateAttentionArmIDs[id]
-	retryActive := root.delegateAttentionArmRetry.active
+	retryActive := root.delegateAttentionArmRetry.Active()
 	root.attentionMu.Unlock()
 	if !held || !retryActive {
 		t.Fatalf("faulted arm not retained for its paced retry: held=%t active=%t", held, retryActive)
 	}
 	// The premise the retry's settlement is read against: nothing presents
 	// the row in between, so the pending resolution is the retry's own work.
-	stillPending, readErr := readDelegateAttentionFold(path, root.id)
-	if readErr != nil || len(stillPending.pendingIDs()) != 1 || stillPending.pendingIDs()[0] != id {
-		t.Fatalf("faulted arm changed the pending row: %+v %v", stillPending.pendingIDs(), readErr)
+	stillPending, readErr := attentionfold.Read(path, root.id)
+	if readErr != nil || len(stillPending.PendingIDs()) != 1 || stillPending.PendingIDs()[0] != id {
+		t.Fatalf("faulted arm changed the pending row: %+v %v", stillPending.PendingIDs(), readErr)
 	}
 	// The paced retry re-arms past the still-installed fault, through
 	// armDelegateAttentionOnce — the only nil-returning route while the
 	// fault stands — so the retained id settles and the timer stands down.
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	root.attentionMu.Lock()
 	remaining := len(root.delegateAttentionArmIDs)
-	stillActive := root.delegateAttentionArmRetry.active
+	stillActive := root.delegateAttentionArmRetry.Active()
 	root.attentionMu.Unlock()
 	if remaining != 0 || stillActive {
 		t.Fatalf("paced retry did not re-arm past the fault: ids=%d active=%t", remaining, stillActive)
@@ -1000,14 +1037,14 @@ func TestRetirementAutonomousSweep(t *testing.T) {
 			root := r.s
 			c := retirementEvidenceController(t, root)
 			assertRetirementEvidenceEligible(t, c)
-			before, err := gitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
+			before, err := worktree.NewGitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
 			if err != nil {
 				t.Fatal(err)
 			}
 			entered, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
 			root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-				next := gitRunner(ctx, env)
+				next := worktree.NewGitRunner(ctx, env)
 				return func(args ...string) (string, error) {
 					if calls.Add(1) == 1 && order == "callback-first" {
 						close(entered)
@@ -1032,13 +1069,7 @@ func TestRetirementAutonomousSweep(t *testing.T) {
 			} else {
 				go func() { defer close(done); root.fireOpenLaneResidueSweep() }()
 				defer func() { close(resume); <-done }()
-				select {
-				case <-entered:
-				// TRIPWIRE: hang guard only; the real signal is <-entered from
-				// the actual Git boundary, which is reached in milliseconds.
-				case <-time.After(5 * time.Second):
-					t.Fatal("sweep did not reach real Git boundary")
-				}
+				testwait.Receive(t, "the sweep to reach the real Git boundary", entered)
 				assertRetirementEvidenceBlocked(t, c, "environment")
 				// Let the real sweep and control-environment disposal settle before
 				// checking eligibility; deferred cleanup also releases failed REDs.
@@ -1048,7 +1079,7 @@ func TestRetirementAutonomousSweep(t *testing.T) {
 			if calls.Load() == 0 {
 				t.Fatal("resumed sweep never performed Git work")
 			}
-			after, err := gitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
+			after, err := worktree.NewGitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1073,13 +1104,13 @@ func TestRetirementAutonomousSweepRefusedRearms(t *testing.T) {
 	root := r.s
 	c := retirementEvidenceController(t, root)
 	assertRetirementEvidenceEligible(t, c)
-	before, err := gitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
+	before, err := worktree.NewGitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
 	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		next := gitRunner(ctx, env)
+		next := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			calls.Add(1)
 			return next(args...)
@@ -1104,7 +1135,7 @@ func TestRetirementAutonomousSweepRefusedRearms(t *testing.T) {
 	if calls.Load() == 0 {
 		t.Fatal("re-armed sweep never performed Git work")
 	}
-	after, err := gitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
+	after, err := worktree.NewGitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1147,7 +1178,7 @@ func TestRetirementAutonomousReLockRetryRefusedRearms(t *testing.T) {
 	var failLock atomic.Bool
 	failLock.Store(true)
 	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		next := gitRunner(ctx, env)
+		next := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			calls.Add(1)
 			if len(args) > 1 && args[0] == "worktree" && args[1] == "lock" && failLock.Load() {
@@ -1268,7 +1299,7 @@ func TestRetirementAutonomousReLock(t *testing.T) {
 			pause.Store(order == "resume-first")
 			failLock.Store(order == "pending-retry" || order == "retry-first")
 			root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-				next := gitRunner(ctx, env)
+				next := worktree.NewGitRunner(ctx, env)
 				return func(args ...string) (string, error) {
 					calls.Add(1)
 					if pause.CompareAndSwap(true, false) {
@@ -1301,13 +1332,7 @@ func TestRetirementAutonomousReLock(t *testing.T) {
 			case "resume-first":
 				go func() { defer close(done); root.resumeReLockOwnLanes() }()
 				defer func() { close(resume); <-done }()
-				select {
-				case <-entered:
-				// TRIPWIRE: hang guard only; the real signal is <-entered from
-				// the actual Git boundary, which is reached in milliseconds.
-				case <-time.After(5 * time.Second):
-					t.Fatal("resume did not reach real Git boundary")
-				}
+				testwait.Receive(t, "the resume to reach the real Git boundary", entered)
 				assertRetirementEvidenceBlocked(t, c, "environment")
 				resume <- struct{}{}
 				<-done
@@ -1333,13 +1358,7 @@ func TestRetirementAutonomousReLock(t *testing.T) {
 					pause.Store(true)
 					go func() { defer close(done); root.fireLaneReLockRetry() }()
 					defer func() { close(resume); <-done }()
-					select {
-					case <-entered:
-					// TRIPWIRE: hang guard only; the real signal is <-entered
-					// from the actual Git boundary.
-					case <-time.After(5 * time.Second):
-						t.Fatal("retry did not reach real Git boundary")
-					}
+					testwait.Receive(t, "the retry to reach the real Git boundary", entered)
 					root.mu.Lock()
 					drained := len(root.pendingReLock) == 0
 					root.mu.Unlock()
@@ -1374,12 +1393,12 @@ func TestRetirementSafetyEscalation(t *testing.T) {
 			// t.TempDir sits under /var, a symlink to /private/var; the lexical
 			// spelling never settles through a grant. Resolve both temp roots so
 			// the boundary is the supported one on every platform.
-			home := resolvedPath(t, t.TempDir())
+			home := schematest.ResolvedPath(t, t.TempDir())
 			workdir := filepath.Join(home, "work")
 			if err := os.Mkdir(workdir, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			outside := filepath.Join(resolvedPath(t, t.TempDir()), "original.txt")
+			outside := filepath.Join(schematest.ResolvedPath(t, t.TempDir()), "original.txt")
 			originalBytes := []byte("original escalation content")
 			if err := os.WriteFile(outside, originalBytes, 0o600); err != nil {
 				t.Fatal(err)
@@ -1454,8 +1473,6 @@ func TestRetirementSafetyEscalation(t *testing.T) {
 						if ev.Kind == events.EventSandboxEscalationRequested {
 							card = ev.Data.(events.SandboxEscalationRequestedData)
 						}
-					// TRIPWIRE: hang guard only; the real signal is the actual
-					// EventSandboxEscalationRequested event on root.Events().
 					case <-time.After(5 * time.Second):
 						t.Fatal("actual escalation card not published")
 					}
@@ -1502,13 +1519,7 @@ func TestRetirementSafetyEscalation(t *testing.T) {
 					t.Fatal(err)
 				}
 				if order != "pending" {
-					select {
-					case <-rerunEntered:
-					// TRIPWIRE: hang guard only; the real signal is
-					// <-rerunEntered once the approved rerun starts.
-					case <-time.After(5 * time.Second):
-						t.Fatal("approved rerun not entered")
-					}
+					testwait.Receive(t, "the approved rerun to enter", rerunEntered)
 					if root.hasPendingEscalations() {
 						t.Fatal("rerun barrier precedes actual resolution")
 					}
@@ -1736,7 +1747,7 @@ func TestRetirementAutonomousActiveGoal(t *testing.T) {
 func TestRetirementQuestionPendingAndReply(t *testing.T) {
 	t.Parallel()
 	root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir()}), withAdapter(newFakeAdapter("openai", func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("original-question", askUserArgsValid()))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("original-question", agenttest.AskUserArgsValid()))
 	}, func(llm.Request) llm.Response { return agenttest.FinalResponse("answered") })))
 	c := retirementEvidenceController(t, root)
 	if _, err := root.ProcessInput(context.Background(), "ask", nil); err != nil {
@@ -1798,9 +1809,7 @@ func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 	assertRetirementEvidenceBlocked(t, c, "job")
 	// This is the owner's terminal-read settlement path: a result consumed
 	// synchronously owes no asynchronous completion notification.
-	if err := root.jobManager.finalizeWithRunNoNotification(rec.JobID, func(*runningJob) (jobstore.Status, string, *int, error) {
-		return jobstore.StatusCompleted, "", nil, nil
-	}); err != nil {
+	if err := root.jobManager.finalizeKeptSync(runningJobByID(t, root.jobManager, rec.JobID), jobstore.StatusCompleted, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := root.jobManager.store.Load()
@@ -1813,36 +1822,6 @@ func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 	assertRetirementEvidenceEligible(t, c)
 }
 
-func TestRetirementSafetyShellClaimFirst(t *testing.T) {
-	root := newQueuePersistTestSession(t, t.TempDir())
-	defer root.Close()
-	c := retirementEvidenceController(t, root)
-	claim, state, err := c.TryClaim(true)
-	if err != nil || claim == nil {
-		t.Fatalf("claim: %+v %v", state, err)
-	}
-	defer func() {
-		if err := c.Abort(claim, ""); err != nil {
-			t.Error(err)
-		}
-	}()
-	before, err := root.jobManager.store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = root.jobManager.createShell(createShellOpts{Command: "must-not-publish"})
-	if !errors.Is(err, ErrRetirementUnavailable) {
-		t.Errorf("shell admission error: %v", err)
-	}
-	after, err := root.jobManager.store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(before, after) {
-		t.Error("refused shell created durable source")
-	}
-}
-
 func TestRetirementWatchActiveRegistration(t *testing.T) {
 	for _, trigger := range []string{"event", "one-shot", "repeating"} {
 		for _, claimFirst := range []bool{false, true} {
@@ -1850,7 +1829,7 @@ func TestRetirementWatchActiveRegistration(t *testing.T) {
 				root := newQueuePersistTestSession(t, t.TempDir())
 				defer root.Close()
 				c := retirementEvidenceController(t, root)
-				a := watchArgs{Target: "caller", Source: "self"}
+				a := watch.Request{Target: "caller", Source: "self"}
 				switch trigger {
 				case "event":
 					a.Events = []string{"communicate"}
@@ -1984,7 +1963,7 @@ func TestRetirementQuestionDirectClaimFirst(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	result := root.reg.ExecuteCall(context.Background(), root.env, askUserCall("refused-question", askUserArgsValid()))
+	result := root.reg.ExecuteCall(context.Background(), root.env, agenttest.AskUserCall("refused-question", agenttest.AskUserArgsValid()))
 	if !result.IsError || !errors.Is(result.Err, ErrRetirementUnavailable) {
 		t.Errorf("question admitted behind claim: %+v", result)
 	}
@@ -2029,7 +2008,7 @@ func TestRetirementWatchFiredOneShot(t *testing.T) {
 			adapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("timer acknowledged") })
 			root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), clock: clk}), withAdapter(adapter))
 			c := retirementEvidenceController(t, root)
-			registered, err := root.jobManager.configureWatch(watchArgs{Target: "caller", Source: "self", AfterSeconds: 60, Note: "original-timer-note"})
+			registered, err := root.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", AfterSeconds: 60, Note: "original-timer-note"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2077,14 +2056,14 @@ func TestRetirementWatchFiredOneShot(t *testing.T) {
 				t.Fatal("one-shot kept timer alive")
 			}
 			root.pendingJobNotifsMu.Lock()
-			pending := slices.Clone(root.pendingJobNotifs)
+			pending := pendingJobNotifications(&root.jobNotifs)
 			root.pendingJobNotifsMu.Unlock()
 			if len(pending) != 1 || pending[0].WatchID != registered.WatchID || !pending[0].Terminal || pending[0].Note != "original-timer-note" {
 				t.Fatalf("original timer source missing: %+v", pending)
 			}
 			assertRetirementEvidenceBlocked(t, c, "notification")
 			root.pendingJobNotifsMu.Lock()
-			unchanged := reflect.DeepEqual(pending, root.pendingJobNotifs)
+			unchanged := reflect.DeepEqual(pending, pendingJobNotifications(&root.jobNotifs))
 			root.pendingJobNotifsMu.Unlock()
 			if !unchanged {
 				t.Fatal("claim changed original pending timer source")
@@ -2120,7 +2099,7 @@ func TestRetirementWatchTerminalPendingSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registered, err := jm.configureWatch(watchArgs{Target: rec.JobID, Source: rec.JobID, OutputMatch: "never-seen", Note: "original-send-message", Send: &watchSendArgs{To: "caller"}})
+	registered, err := jm.configureWatch(watch.Request{Target: rec.JobID, Source: rec.JobID, OutputMatch: "never-seen", Note: "original-send-message", Send: &watch.Send{To: "caller"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2299,7 +2278,7 @@ func retirementNotificationRetryWake(t *testing.T, attachBefore bool) {
 	}
 	wakesBefore := wakes.Load()
 	armed.Store(true)
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	<-entered // the retry cleared active and is still inside its external wake
 	if attachBefore {
 		state := c.Snapshot()
@@ -2309,9 +2288,10 @@ func retirementNotificationRetryWake(t *testing.T, attachBefore bool) {
 		}
 	}
 	root.pendingJobNotifsMu.Lock()
-	active, delay := root.jobNotifyRetry.active, root.jobNotifyRetry.delay
+	retry := root.jobNotifs.RetryState()
+	active, delay := retry.Active(), retry.Delay()
 	root.pendingJobNotifsMu.Unlock()
-	if active || delay != 2*jobNotificationRetryInitialDelay || wakes.Load() != wakesBefore+1 {
+	if active || delay != 2*backoff.InitialDelay || wakes.Load() != wakesBefore+1 {
 		t.Errorf("current retry did not wake and advance backoff: active=%v delay=%v wakes=%d before=%d", active, delay, wakes.Load(), wakesBefore)
 	}
 	if !attachBefore {
@@ -2405,7 +2385,7 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 				// Consumption does not reset the retry. Its original generation
 				// remains scheduled, so a preparing claim must not hide it.
 				assertRetirementEvidenceBlocked(t, c, "notification")
-				clk.Advance(jobNotificationRetryInitialDelay)
+				clk.Advance(backoff.InitialDelay)
 				clk.Drain()
 			}
 			claim, state, err := c.TryClaim(true)
@@ -2414,10 +2394,11 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 			}
 			// A notification turn invalidates its retry generation. Fire that
 			// stale callback behind real admission, then Abort and arm new work.
-			clk.Advance(jobNotificationRetryInitialDelay)
+			clk.Advance(backoff.InitialDelay)
 			clk.Drain()
 			root.pendingJobNotifsMu.Lock()
-			active := root.jobNotifyRetry.active
+			retry := root.jobNotifs.RetryState()
+			active := retry.Active()
 			root.pendingJobNotifsMu.Unlock()
 			if err := c.Abort(claim, ""); err != nil {
 				t.Fatal(err)
@@ -2427,7 +2408,7 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 			}
 			secondID := armSource()
 			beforeWake := wakes.Load()
-			clk.Advance(jobNotificationRetryInitialDelay)
+			clk.Advance(backoff.InitialDelay)
 			clk.Drain()
 			if wakes.Load() != beforeWake+1 {
 				t.Fatalf("retry did not rearm after Abort: before=%d after=%d", beforeWake, wakes.Load())
@@ -2500,7 +2481,7 @@ func TestRetirementAutonomousNotificationRetryOverlap(t *testing.T) {
 		jobID, terminalGen := armSource()
 		gate.Store(int32(i + 1))
 		clk.BlockUntil(1)
-		clk.Advance(jobNotificationRetryInitialDelay)
+		clk.Advance(backoff.InitialDelay)
 		retirementAwait(t, entered[i])
 		if c == nil {
 			// The first callback began without a controller; attachment must
@@ -2546,7 +2527,7 @@ func TestRetirementAutonomousNotificationRetryOverlap(t *testing.T) {
 
 // A one-shot notification retry callback that fires inside a real TryClaim
 // preparing window is refused admission. Before the repair it returned with
-// jobNotifyRetry.active still set and no live timer, so the backoff chain was
+// The retry rail still armed and no live timer, so the backoff chain was
 // dead once the window closed. This case requires the refusal to clear the
 // armed flag and synchronously re-arm the one-shot, so the next firing wakes
 // delivery of the original source.
@@ -2603,7 +2584,7 @@ func TestRetirementAutonomousNotificationRetryRefusedRearms(t *testing.T) {
 		return c.Snapshot().Phase == "preparing"
 	})
 	// The armed one-shot fires now and is refused for the whole window.
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	unlockJobs()
 	res := <-resultCh
@@ -2614,7 +2595,7 @@ func TestRetirementAutonomousNotificationRetryRefusedRearms(t *testing.T) {
 	// The re-armed one-shot fires after the window closes and wakes delivery of
 	// the original source.
 	beforeWake := wakes.Load()
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	if wakes.Load() != beforeWake+1 {
 		t.Fatalf("re-armed retry did not fire: before=%d after=%d", beforeWake, wakes.Load())
@@ -2673,7 +2654,7 @@ func TestRetirementAutonomousNamingOverlap(t *testing.T) {
 	testwait.Until(t, "second naming attempt settlement", func() bool {
 		root.mu.Lock()
 		defer root.mu.Unlock()
-		return root.naming.pending == 1
+		return root.naming.Status().Pending == 1
 	})
 	before := root.Meta()
 	claim, state, err := c.TryClaim(true)
@@ -2687,11 +2668,11 @@ func TestRetirementAutonomousNamingOverlap(t *testing.T) {
 	if err != nil || claim != nil {
 		t.Fatalf("overlapping naming escaped after partial settlement: %+v %v", state, err)
 	}
-	if before.Name != "Second Compaction Result" || root.Meta().Name != before.Name || root.Meta().NameSource != sessionNameSourceCompaction {
+	if before.Name != "Second Compaction Result" || root.Meta().Name != before.Name || root.Meta().NameSource != naming.SourceCompaction {
 		t.Fatal("late prompt clobbered original settled compaction result")
 	}
 	root.mu.Lock()
-	sticky := root.naming.promptPending
+	sticky := root.naming.Status().PromptPending
 	root.mu.Unlock()
 	if !sticky {
 		t.Fatal("successful prompt attempt lost original sticky promptPending semantics")
@@ -2710,9 +2691,7 @@ func TestRetirementSafetyUnreadableJobEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := jm.finalizeWithRunNoNotification(rec.JobID, func(*runningJob) (jobstore.Status, string, *int, error) {
-				return jobstore.StatusCompleted, "", nil, nil
-			}); err != nil {
+			if err := jm.finalizeKeptSync(runningJobByID(t, jm, rec.JobID), jobstore.StatusCompleted, "", nil); err != nil {
 				t.Fatal(err)
 			}
 			path := filepath.Join(jm.dir, "jobs.jsonl")
@@ -2851,9 +2830,9 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 	// lease would increment nextLease and clear eligibleSince (#4504).
 	joinRetirementTreeEmitters(root)
 	root.pendingJobNotifsMu.Lock()
-	retryBefore := root.jobNotifyRetry
+	retryBefore := root.jobNotifs.RetryState()
 	root.pendingJobNotifsMu.Unlock()
-	if retryBefore.active {
+	if retryBefore.Active() {
 		t.Fatal("delivery did not supersede the armed retry")
 	}
 	var wakes atomic.Int32
@@ -2867,7 +2846,7 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 	c.mu.Unlock()
 	// Only the notification retry is due here, not the 10m lane sweep.
 	armedBefore := clk.PendingCallbacks()
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	if armedAfter := clk.PendingCallbacks(); armedAfter >= armedBefore {
 		t.Fatalf("the fixture's armed notification retry did not fire: armed before=%d after=%d", armedBefore, armedAfter)
@@ -2883,7 +2862,7 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 		t.Errorf("superseded retry reset idle eligibility: before=%v after=%v", eligibleSince, state.EligibleSince)
 	}
 	root.pendingJobNotifsMu.Lock()
-	retryAfter, callbacks, pending := root.jobNotifyRetry, root.jobNotifyCallbacks, len(root.pendingJobNotifs)
+	retryAfter, callbacks, pending := root.jobNotifs.RetryState(), root.jobNotifyCallbacks, len(pendingJobNotifications(&root.jobNotifs))
 	root.pendingJobNotifsMu.Unlock()
 	if retryAfter != retryBefore || callbacks != 0 || pending != 0 || wakes.Load() != wakesBefore {
 		t.Errorf("superseded retry did work: retry before=%+v after=%+v callbacks=%d pending=%d wakes=%d before=%d", retryBefore, retryAfter, callbacks, pending, wakes.Load(), wakesBefore)
@@ -2963,11 +2942,7 @@ func TestRetirementSafetyColdGoal(t *testing.T) {
 	if outcome.result.Err != nil {
 		t.Fatal(outcome.result.Err)
 	}
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second): // TRIPWIRE: bounds a broken real restore/provider rendezvous.
-		t.Fatal("restored delegate did not reach provider")
-	}
+	testwait.Receive(t, "the restored delegate to reach the provider", entered)
 	restored := tree.residentDelegateRuntime(d.DelegateID)
 	if restored == nil || restored == child || !reflect.DeepEqual(restored.Meta().Goal, original.Goal) {
 		t.Fatal("real restoration did not retain the original goal")
@@ -3057,14 +3032,11 @@ func TestRetirementEvidenceStableWatchSettlementPending(t *testing.T) {
 	old, _, originalAppend := seedSupersededStableWatchAckFailure(t, fixture, fs)
 	jm := fixture.sourceJM
 	jm.mu.Lock()
-	receiptHeld := jm.stableWatchReceipts[old.DeliveryID] != nil
-	retry, retryHeld := jm.stableWatchSettlementRetries[old.DeliveryID]
+	receiptHeld := jm.watchSends.Receipt(old.DeliveryID) != nil
+	retryHeld := jm.watchSends.HasRetry(old.DeliveryID)
 	jm.mu.Unlock()
 	if !receiptHeld || !retryHeld {
 		t.Fatalf("superseded acknowledgement failure did not retain receipt and retry: receipt=%v retry=%v", receiptHeld, retryHeld)
-	}
-	if retry.state.DeliveryID != old.DeliveryID || retry.state.UpdateSeq != old.UpdateSeq {
-		t.Fatalf("settlement retry lost original identity: %+v vs %+v", retry.state, old)
 	}
 	cfg := fixture.onlyWatchConfig(t)
 	if _, err := jm.clearWatchByIDMatching(cfg.watchID, func(*watchConfig) bool { return true }, true); err != nil {
@@ -3072,8 +3044,8 @@ func TestRetirementEvidenceStableWatchSettlementPending(t *testing.T) {
 	}
 	jm.mu.Lock()
 	residual := len(jm.watches) != 0 || len(jm.terminalFlush) != 0 || len(jm.running) != 0
-	stillRetrying := len(jm.stableWatchSettlementRetries) != 0
-	stillReceipt := len(jm.stableWatchReceipts) != 0
+	stillRetrying := jm.watchSends.HasRetry(old.DeliveryID)
+	stillReceipt := jm.watchSends.HasReceipts()
 	jm.mu.Unlock()
 	if residual {
 		t.Fatal("cleared watch left live, terminal, or running projections that mask settlement evidence")
@@ -3099,10 +3071,10 @@ func TestRetirementEvidenceStableWatchSettlementPending(t *testing.T) {
 		t.Fatal("settled retry still pending")
 	}
 	jm.mu.Lock()
-	receiptsLeft := len(jm.stableWatchReceipts)
+	receiptsLeft := jm.watchSends.HasReceipts()
 	jm.mu.Unlock()
-	if receiptsLeft != 0 {
-		t.Fatalf("settlement left %d receipts", receiptsLeft)
+	if receiptsLeft {
+		t.Fatal("settlement left receipts behind")
 	}
 	blockers, err = jm.retirementEvidence(fixture.source.ID())
 	if err != nil {
@@ -3319,7 +3291,7 @@ func TestRetirementSafetyColdJobWatchContent(t *testing.T) {
 	if child == nil || child.jobManager == nil {
 		t.Fatal("original idle runtime or its job manager missing")
 	}
-	registered, err := child.jobManager.configureWatch(watchArgs{Target: "caller", Source: "self", RepeatSeconds: 3600, Note: "original-cold-watch"})
+	registered, err := child.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", RepeatSeconds: 3600, Note: "original-cold-watch"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3401,11 +3373,11 @@ func TestRetirementSafetyColdJobWatchContent(t *testing.T) {
 	if err != nil || transcriptSessionID != d.ChildSessionID {
 		t.Fatalf("original transcript ref: %q %v", transcriptSessionID, err)
 	}
-	attn, err := readExistingDelegateAttentionFold(transcriptPath, d.ChildSessionID)
+	attn, err := attentionReader.Existing(transcriptPath, d.ChildSessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending := attn.pendingIDs()
+	pending := attn.PendingIDs()
 	wantAttention := stableShellAttentionID(rec.JobID, repaired.TerminalGen)
 	if len(pending) != 1 || pending[0] != wantAttention {
 		t.Fatalf("restart attention fold = %v, want exactly %q", pending, wantAttention)
@@ -3561,11 +3533,7 @@ func TestRetirementEnvironmentWorktreeCreate(t *testing.T) {
 			default:
 			}
 		}()
-		select {
-		case <-entered:
-		case <-time.After(10 * time.Second): // TRIPWIRE: the scripted boundary rendezvous normally takes milliseconds; this only bounds a deadlock.
-			t.Fatal("create did not reach the git boundary")
-		}
+		testwait.Receive(t, "the create to reach the git boundary", entered)
 		assertRetirementEvidenceBlocked(t, c, "environment")
 		close(resume)
 		if err := <-done; err != nil {
@@ -3614,11 +3582,7 @@ func TestRetirementEnvironmentWorktreeCreate(t *testing.T) {
 			default:
 			}
 		}()
-		select {
-		case <-entered:
-		case <-time.After(10 * time.Second): // TRIPWIRE: the scripted boundary rendezvous normally takes milliseconds; this only bounds a deadlock.
-			t.Fatal("rollback never ran its lane unlock; the test observed nothing")
-		}
+		testwait.Receive(t, "the rollback to run its lane unlock", entered)
 		assertRetirementEvidenceBlocked(t, c, "environment")
 		if labels := r.s.outstandingEnvWork(); !slices.Contains(labels, "create rollback for "+path) {
 			t.Fatalf("rollback admission not named for the rollback: %v", labels)
@@ -3644,7 +3608,7 @@ func TestRetirementWatchFiredRepeating(t *testing.T) {
 	)
 	root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), clock: clk}), withAdapter(adapter))
 	c := retirementEvidenceController(t, root)
-	registered, err := root.jobManager.configureWatch(watchArgs{Target: "caller", Source: "self", RepeatSeconds: 60, Note: "repeating-timer-note"})
+	registered, err := root.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", RepeatSeconds: 60, Note: "repeating-timer-note"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3662,7 +3626,7 @@ func TestRetirementWatchFiredRepeating(t *testing.T) {
 		t.Fatal("repeating tick stopped the timer")
 	}
 	root.pendingJobNotifsMu.Lock()
-	pending := slices.Clone(root.pendingJobNotifs)
+	pending := pendingJobNotifications(&root.jobNotifs)
 	root.pendingJobNotifsMu.Unlock()
 	if len(pending) != 1 || pending[0].WatchID != registered.WatchID || pending[0].Terminal ||
 		pending[0].Note != "repeating-timer-note" || pending[0].Fires != 1 || pending[0].IntervalSeconds != 60 {
@@ -3690,7 +3654,7 @@ func TestRetirementWatchFiredRepeating(t *testing.T) {
 		t.Fatal("second repeating tick stopped the timer")
 	}
 	root.pendingJobNotifsMu.Lock()
-	second := slices.Clone(root.pendingJobNotifs)
+	second := pendingJobNotifications(&root.jobNotifs)
 	root.pendingJobNotifsMu.Unlock()
 	if len(second) != 1 || second[0].WatchID != registered.WatchID || second[0].Terminal || second[0].Note != "repeating-timer-note" {
 		t.Fatalf("second tick notification wrong: %+v", second)

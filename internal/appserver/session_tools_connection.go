@@ -3,6 +3,8 @@ package appserver
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -26,6 +28,9 @@ func IdentifySessionToolsPeer(ctx context.Context, id string) error {
 	if strings.TrimSpace(id) == "" {
 		return appwire.InvalidParams("hub identity is required")
 	}
+	if SessionToolsPeerID(ctx) == id {
+		return nil
+	}
 	c.sessionMu.Lock()
 	defer c.sessionMu.Unlock()
 	// A local binding installation in flight has claimed this connection even
@@ -40,7 +45,29 @@ func IdentifySessionToolsPeer(ctx context.Context, id string) error {
 		return appwire.Conflict("connection already identified as another hub")
 	}
 	c.peerHubID = id
+	if c.sessionLifetime != nil {
+		ctx = context.WithValue(c.sessionLifetime, connectionContextKey{}, c)
+	}
+	// The peer answers for its own hub, so its hub ID is the whole binding.
+	c.sessionTools = newSessionToolsConnection(ctx, c, appwire.SessionBinding{HubID: id, BindingID: id})
+	close(c.sessionTools.ready)
 	return nil
+}
+
+// SessionToolsPeerClient sends requests to the identified peer back over the
+// connection the peer opened. The context ends with that connection. Both are
+// nil before identification.
+func SessionToolsPeerClient(ctx context.Context) (appwire.SessionHubClient, context.Context) {
+	c, ok := ctx.Value(connectionContextKey{}).(*Connection)
+	if !ok || SessionToolsPeerID(ctx) == "" {
+		return nil, nil
+	}
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	if c.sessionTools == nil {
+		return nil, nil
+	}
+	return c.sessionTools, c.sessionTools.ctx
 }
 
 // SessionToolsPeerID reads the completed exchange on the current connection.
@@ -52,6 +79,51 @@ func SessionToolsPeerID(ctx context.Context) string {
 	c.peerMu.Lock()
 	defer c.peerMu.Unlock()
 	return c.peerHubID
+}
+
+// SessionToolsPeerChallenge returns a connection-scoped random challenge for
+// proving peer instance possession across bridges.
+func SessionToolsPeerChallenge(ctx context.Context) string {
+	c, ok := ctx.Value(connectionContextKey{}).(*Connection)
+	if !ok {
+		return ""
+	}
+	c.peerMu.Lock()
+	defer c.peerMu.Unlock()
+	if c.peerChallenge == "" {
+		var raw [32]byte
+		if _, err := rand.Read(raw[:]); err == nil {
+			c.peerChallenge = base64.RawURLEncoding.EncodeToString(raw[:])
+		}
+	}
+	return c.peerChallenge
+}
+
+// RecordSessionToolsPeerKey records a cryptographically verified peer instance
+// key on the current connection.
+func RecordSessionToolsPeerKey(ctx context.Context, key string) {
+	if key == "" {
+		return
+	}
+	c, ok := ctx.Value(connectionContextKey{}).(*Connection)
+	if !ok {
+		return
+	}
+	c.peerMu.Lock()
+	defer c.peerMu.Unlock()
+	c.peerKey = key
+}
+
+// SessionToolsPeerKey reads the verified peer instance key on the current
+// connection, or empty when unverified.
+func SessionToolsPeerKey(ctx context.Context) string {
+	c, ok := ctx.Value(connectionContextKey{}).(*Connection)
+	if !ok {
+		return ""
+	}
+	c.peerMu.Lock()
+	defer c.peerMu.Unlock()
+	return c.peerKey
 }
 
 // InstallSessionTools explicitly admits binding on a daemon server. The daemon
@@ -78,6 +150,11 @@ type sessionWatchConsumer struct {
 	done    chan struct{}
 }
 
+func newSessionToolsConnection(ctx context.Context, c *Connection, binding appwire.SessionBinding) *sessionToolsConnection {
+	lifetime, cancel := context.WithCancel(ctx)
+	return &sessionToolsConnection{conn: c, binding: binding, ctx: lifetime, cancel: cancel, ready: make(chan struct{}), pending: map[string]chan appwire.Message{}, watches: map[string]*sessionWatchConsumer{}}
+}
+
 func (c *Connection) bindSessionTools(ctx context.Context, req appwire.Request) appwire.Message {
 	if c.server.sessionToolsBind == nil {
 		return appwire.ErrorMessage(req.ID, appwire.MethodNotFound(req.Method))
@@ -94,8 +171,8 @@ func (c *Connection) bindSessionTools(ctx context.Context, req appwire.Request) 
 	if c.sessionLifetime != nil {
 		ctx = context.WithValue(c.sessionLifetime, connectionContextKey{}, c)
 	}
-	lifetime, cancel := context.WithCancel(ctx)
-	bound := &sessionToolsConnection{conn: c, binding: binding, ctx: lifetime, cancel: cancel, ready: make(chan struct{}), pending: map[string]chan appwire.Message{}, watches: map[string]*sessionWatchConsumer{}}
+	bound := newSessionToolsConnection(ctx, c, binding)
+	lifetime, cancel := bound.ctx, bound.cancel
 	// The installation wait is bounded by the connection lifetime, not by this
 	// request. Holding sessionMu across that wait would park the frame reader,
 	// so reserve the single slot under the lock and install outside it.

@@ -38,10 +38,6 @@ func awaitOrFail(t *testing.T, what string, fn func()) {
 	}()
 	select {
 	case <-done:
-	// TRIPWIRE: fn is a single in-process session call (SetModel,
-	// registerTool, swapEnvAndRefresh) with no real I/O; it normally returns
-	// in well under a second. 30s only fires on a genuine self-deadlock, not
-	// scheduler contention under a loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("%s did not return within 30s: it is deadlocked, not slow", what)
 	}
@@ -136,7 +132,7 @@ func TestConstructionRenderFailureArrivesAfterSessionStart(t *testing.T) {
 	sawStart := false
 	for {
 		select {
-		case ev := <-sess.events:
+		case ev := <-sess.Events():
 			if ev.Kind == events.EventSessionStart {
 				sawStart = true
 				continue
@@ -162,7 +158,7 @@ func TestConstructionRenderFailureArrivesAfterSessionStart(t *testing.T) {
 func sawRenderFailureWarning(s *Session) bool {
 	for {
 		select {
-		case ev := <-s.events:
+		case ev := <-s.Events():
 			if warning, ok := ev.Data.(events.WarningData); ok &&
 				strings.Contains(warning.Message, "forced render failure") {
 				return true
@@ -180,7 +176,7 @@ func promptWarningSession(t *testing.T) *Session {
 		profile: NewOpenAIProfile("gpt-5.2"),
 		reg:     tool.NewRegistry(),
 		env:     execenv.NewLocalExecutionEnvironment(t.TempDir()),
-		events:  make(chan events.SessionEvent, 16),
+		stream:  newEventStream(16),
 	}
 }
 
@@ -208,7 +204,7 @@ func TestRegisterToolReportsRenderFailureWithoutSelfDeadlock(t *testing.T) {
 	// The failure must still be reported. A fix that silences the warning to
 	// dodge the lock would pass a liveness-only assertion.
 	select {
-	case ev := <-s.events:
+	case ev := <-s.Events():
 		warning, ok := ev.Data.(events.WarningData)
 		if !ok {
 			t.Fatalf("emitted %T, want WarningData", ev.Data)
@@ -238,7 +234,7 @@ func TestSwapEnvAndRefreshReportsRenderFailureWithoutSelfDeadlock(t *testing.T) 
 	})
 
 	select {
-	case ev := <-s.events:
+	case ev := <-s.Events():
 		changed, ok := ev.Data.(events.EnvironmentChangedData)
 		if ev.Kind != events.EventEnvironmentChanged || !ok || changed.WorkingDir != next.WorkingDirectory() {
 			t.Fatalf("installed cwd event = %#v, want EnvironmentChangedData for %q", ev, next.WorkingDirectory())
@@ -248,7 +244,7 @@ func TestSwapEnvAndRefreshReportsRenderFailureWithoutSelfDeadlock(t *testing.T) 
 	}
 
 	select {
-	case ev := <-s.events:
+	case ev := <-s.Events():
 		warning, ok := ev.Data.(events.WarningData)
 		if !ok {
 			t.Fatalf("emitted %T, want WarningData", ev.Data)
@@ -260,7 +256,7 @@ func TestSwapEnvAndRefreshReportsRenderFailureWithoutSelfDeadlock(t *testing.T) 
 		t.Fatal("no warning emitted: the render failure was swallowed")
 	}
 	select {
-	case ev := <-s.events:
+	case ev := <-s.Events():
 		t.Fatalf("unexpected event after installed cwd and warning: %#v", ev)
 	default:
 	}

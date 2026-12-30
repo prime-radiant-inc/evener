@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -31,7 +33,7 @@ func runConversationRequestRace(t *testing.T, incorporate bool) {
 	sess = newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(stateDir), withSteps(
 		func(req llm.Request) llm.Response {
 			requests++
-			if !conversationRequestContains(req, alpha) || conversationRequestContains(req, beta) {
+			if !agenttest.RequestContainsUserMarker(req, alpha) || agenttest.RequestContainsUserMarker(req, beta) {
 				t.Fatal("first provider request did not contain only the original input")
 			}
 			if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
@@ -49,7 +51,7 @@ func runConversationRequestRace(t *testing.T, incorporate bool) {
 				}
 				sess.consumeSteeringMessage(messages[0])
 				found := false
-				for _, entry := range readPersistedTranscriptEntries(t, stateDir, sess.ID()) {
+				for _, entry := range transcripttest.ReadPersistedEntries(t, stateDir, sess.ID()) {
 					if entry.Turn.Kind == schema.TurnSteering && entry.Turn.ClientMutationID == "beta-mutation" {
 						found = true
 					}
@@ -59,27 +61,24 @@ func runConversationRequestRace(t *testing.T, incorporate bool) {
 				}
 			}
 			call := communicateCallArgs("alpha-output", map[string]any{"content": "opaque-output-alpha-719", "next": "send_and_continue"})
-			return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}}
+			return agenttest.ToolCallResponse(call)
 		},
 		func(req llm.Request) llm.Response {
 			requests++
-			if !conversationRequestContains(req, beta) {
+			if !agenttest.RequestContainsUserMarker(req, beta) {
 				t.Fatal("second provider request did not consume the correction")
 			}
 			if _, ok := projectedClientMutation(sess, "beta-mutation"); ok {
 				t.Fatal("correction remained pending after real steering append")
 			}
-			call := communicateCall("beta-output", "opaque-output-beta-831")
-			return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}}
+			return agenttest.ToolCallResponse(communicateCall("beta-output", "opaque-output-beta-831"))
 		},
 	))
-	if _, err := sess.ProcessInput(context.Background(), alpha, nil); err != nil {
-		t.Fatal(err)
-	}
+	sendOneUserInput(t, sess, alpha)
 	if requests != 2 {
 		t.Fatalf("provider requests = %d, want 2", requests)
 	}
-	entries := readPersistedTranscriptEntries(t, stateDir, sess.ID())
+	entries := transcripttest.ReadPersistedEntries(t, stateDir, sess.ID())
 	outputs := 0
 	frontiers := map[string]map[string]bool{"": {}}
 	var alphaID string
@@ -145,15 +144,6 @@ func runConversationRequestRace(t *testing.T, incorporate bool) {
 	}
 }
 
-func conversationRequestContains(req llm.Request, sentinel string) bool {
-	for _, message := range req.Messages {
-		if message.Role == llm.RoleUser && strings.Contains(message.Text(), sentinel) {
-			return true
-		}
-	}
-	return false
-}
-
 type conversationRetryAdapter struct {
 	*fakeAdapter
 	complete func(llm.Request) (llm.Response, error)
@@ -172,7 +162,7 @@ func TestConversationProvenance_RetryUsesActualRequest(t *testing.T) {
 	calls := 0
 	s.client.Register(&conversationRetryAdapter{fakeAdapter: &fakeAdapter{name: "openai"}, complete: func(req llm.Request) (llm.Response, error) {
 		calls++
-		if !conversationRequestContains(req, "retry-original") || conversationRequestContains(req, "retry-newer") {
+		if !agenttest.RequestContainsUserMarker(req, "retry-original") || agenttest.RequestContainsUserMarker(req, "retry-newer") {
 			t.Fatal("retry unexpectedly rebuilt its actual request")
 		}
 		if calls == 1 {
@@ -186,18 +176,15 @@ func TestConversationProvenance_RetryUsesActualRequest(t *testing.T) {
 			s.consumeSteeringMessage(messages[0])
 			return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 503, "retry", nil, nil)
 		}
-		call := communicateCall("retried-output", "retried result")
-		return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}}, nil
+		return agenttest.ToolCallResponse(communicateCall("retried-output", "retried result")), nil
 	}})
-	if _, err := s.ProcessInput(context.Background(), "retry-original", nil); err != nil {
-		t.Fatal(err)
-	}
+	sendOneUserInput(t, s, "retry-original")
 	if calls != 2 {
 		t.Fatalf("actual provider attempts=%d, want 2", calls)
 	}
 	state := s.ConversationProvenance()
 	outputs := 0
-	for _, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 		if entry.Turn.Kind != schema.TurnCommunicate {
 			continue
 		}
@@ -213,5 +200,90 @@ func TestConversationProvenance_RetryUsesActualRequest(t *testing.T) {
 	}
 	if outputs != 1 {
 		t.Fatalf("durable retried outputs=%d, want 1", outputs)
+	}
+}
+
+func TestConversationProvenance_IndependentStagingKeepsFirstAttemptCoverage(t *testing.T) {
+	t.Parallel()
+	const sessionID = "conversation-owner"
+	var state conversationState
+	state.beginRun()
+	const seedID = "seed-frontier"
+	seed := schema.Turn{
+		Kind: schema.TurnAssistant,
+		ConversationProvenance: &schema.ConversationOutputProvenance{
+			Version: 1, InstanceID: sessionID, RunGeneration: 1, RequestID: "seed-request", FrontierID: seedID,
+		},
+		ConversationFrontier: &schema.ConversationFrontier{ID: seedID, AddedInputs: []string{"seed-input"}},
+	}
+	if replacement := state.noteTurn(seed, sessionID); replacement.retracted != "" {
+		t.Fatalf("initial frontier unexpectedly replaced a retracted node: %+v", replacement)
+	}
+	if got := state.resolveFrontier(seedID); !slices.Equal(got, []string{"seed-input"}) {
+		t.Fatalf("seed frontier resolved to %v", got)
+	}
+
+	// The first attempt stages its own turns, including a coverage reference
+	// resolved from the canonical chain.
+	state.stageInputs([]schema.Turn{
+		{Kind: schema.TurnUserInput, ConversationInputIDs: []string{"first-input"}},
+		{Kind: schema.TurnSummary, ConversationCoverageRef: seedID},
+	}, nil)
+	first := state.freezeRequest(sessionID)
+	if !slices.Equal(first.inputs, []string{"first-input", "seed-input"}) {
+		t.Fatalf("first staged request inputs = %v", first.inputs)
+	}
+
+	// A later admission and a fold while the attempt runs advance the
+	// canonical frontier without changing what that attempt presented.
+	state.noteTurn(schema.Turn{Kind: schema.TurnUserInput, ConversationInputIDs: []string{"later-input"}}, sessionID)
+	beforeFold := state.inputsForTurns([]schema.Turn{
+		{Kind: schema.TurnUserInput, ConversationInputIDs: []string{"first-input"}},
+		{Kind: schema.TurnUserInput, ConversationInputIDs: []string{"later-input"}},
+		{Kind: schema.TurnSummary, ConversationCoverageRef: seedID},
+	}, nil)
+	foldNode, foldRef := state.foldTransition(beforeFold, []schema.Turn{{Kind: schema.TurnSummary}})
+	if foldNode == nil || foldNode.BaseID != seedID || foldRef != foldNode.ID ||
+		!slices.Equal(foldNode.AddedInputs, []string{"first-input", "later-input"}) || len(foldNode.RemovedInputs) != 0 {
+		t.Fatalf("fold transition node=%+v ref=%q", foldNode, foldRef)
+	}
+	state.noteTurn(schema.Turn{Kind: schema.TurnSummary, ConversationCoverageRef: foldRef, ConversationFrontier: foldNode}, sessionID)
+	if got := state.resolveFrontier(foldRef); !slices.Equal(got, []string{"first-input", "later-input", "seed-input"}) {
+		t.Fatalf("fold frontier resolved to %v", got)
+	}
+
+	// The first attempt still resolves to its actual input IDs, not the later
+	// input admitted while it ran.
+	firstNode, firstOutput := state.outputForRequest(first)
+	if firstNode == nil || firstNode.BaseID != foldRef || firstOutput.FrontierID != firstNode.ID ||
+		len(firstNode.AddedInputs) != 0 || !slices.Equal(firstNode.RemovedInputs, []string{"later-input"}) {
+		t.Fatalf("first attempt transition node=%+v output=%+v", firstNode, firstOutput)
+	}
+	state.noteTurn(schema.Turn{Kind: schema.TurnAssistant, ConversationProvenance: firstOutput, ConversationFrontier: firstNode}, sessionID)
+
+	// A second request stages independently and cannot rewrite the first
+	// attempt's frozen inputs or resolved coverage.
+	state.beginRun()
+	state.stageInputs([]schema.Turn{
+		{Kind: schema.TurnUserInput, ConversationInputIDs: []string{"later-input"}},
+		{Kind: schema.TurnSummary, ConversationCoverageRef: firstNode.ID},
+	}, nil)
+	second := state.freezeRequest(sessionID)
+	if !slices.Equal(first.inputs, []string{"first-input", "seed-input"}) {
+		t.Fatalf("staging later request changed first attempt inputs: %v", first.inputs)
+	}
+	if !slices.Equal(second.inputs, []string{"first-input", "later-input", "seed-input"}) {
+		t.Fatalf("second staged request inputs = %v", second.inputs)
+	}
+	if second.provenance.RunGeneration <= first.provenance.RunGeneration || second.provenance.RequestID == first.provenance.RequestID {
+		t.Fatalf("distinct requests shared provenance identity: first=%+v second=%+v", first.provenance, second.provenance)
+	}
+	snapshot := state.snapshotState(sessionID, mutationstore.Snapshot{})
+	covered, ok := appwire.ResolveConversationFrontier(snapshot, firstOutput.FrontierID)
+	if !ok || !slices.Equal(covered, first.inputs) {
+		t.Fatalf("first attempt resolved coverage = %v, ok=%t, want %v", covered, ok, first.inputs)
+	}
+	if got := state.resolveFrontier(firstNode.ID); !slices.Equal(got, []string{"first-input", "seed-input"}) {
+		t.Fatalf("first attempt frontier changed after independent staging: %v", got)
 	}
 }

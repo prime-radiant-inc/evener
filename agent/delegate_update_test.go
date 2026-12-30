@@ -14,11 +14,15 @@ import (
 	"testing/synctest"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -152,8 +156,8 @@ func TestDelegateControllerPostUpdateRefusals(t *testing.T) {
 			return delegateActor{lease: &running}
 		}, errDelegateTargetBusy},
 		{"settling", "which table?", func(t *testing.T, c *delegateTreeController) delegateActor {
-			if _, _, err := c.BeginSettlement(running); err != nil {
-				t.Fatalf("BeginSettlement: %v", err)
+			if _, _, err := c.BeginRunFinalization(running, delegateSettlementOrdinary, nil); err != nil {
+				t.Fatalf("BeginRunFinalization: %v", err)
 			}
 			return delegateActor{lease: &running}
 		}, errDelegateTargetBusy},
@@ -206,7 +210,7 @@ func TestDelegateUpdateWakesAnIdleRoot(t *testing.T) {
 	if len(pending) != 1 || !strings.HasPrefix(pending[0], delegateAttentionID(fixture.delegateID+"/update/")) {
 		t.Fatalf("root attention = %v, want the delegate's update alone", pending)
 	}
-	frame := rootAttentionFold(t, root).content[pending[0]].Text()
+	frame := rootAttentionFold(t, root).Content[pending[0]].Text()
 	for _, attr := range []string{`delegate_id="` + fixture.delegateID + `"`, `kind="update"`, ">need the heading from you</delegate-notification>"} {
 		if !strings.Contains(frame, attr) {
 			t.Fatalf("update frame %q lacks %q", frame, attr)
@@ -231,7 +235,6 @@ func TestDelegateUpdateWakesAnIdleRoot(t *testing.T) {
 		t.Fatalf("delegate transcript updates = %#v, want the update recorded", checkpoints)
 	}
 
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 		t.Fatalf("root notification turn: %v", err)
@@ -240,7 +243,7 @@ func TestDelegateUpdateWakesAnIdleRoot(t *testing.T) {
 	if !requestContainsText(requests[len(requests)-1], "need the heading from you") {
 		t.Fatal("the root's notification turn did not present the update")
 	}
-	if got := rootAttentionFold(t, root).resolutions[pending[0]]; got != delegateAttentionConsumed {
+	if got := rootAttentionFold(t, root).Resolutions[pending[0]]; got != attentionfold.Consumed {
 		t.Fatalf("update attention = %q, want consumed", got)
 	}
 }
@@ -348,20 +351,19 @@ func TestDelegateUpdateReachesARunningRootAtItsNextModelBoundary(t *testing.T) {
 			}
 		}
 	})
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	fold := rootAttentionFold(t, root)
 	var updateID string
-	for _, id := range fold.order {
+	for _, id := range fold.Order {
 		if isDelegateUpdateAttentionID(id) {
 			updateID = id
 		}
 	}
-	if updateID == "" || fold.resolutions[updateID] != delegateAttentionConsumed {
-		t.Fatalf("update attention %q = %q, want consumed by the turn that presented it", updateID, fold.resolutions[updateID])
+	if updateID == "" || fold.Resolutions[updateID] != attentionfold.Consumed {
+		t.Fatalf("update attention %q = %q, want consumed by the turn that presented it", updateID, fold.Resolutions[updateID])
 	}
 }
 
@@ -419,7 +421,6 @@ func TestDelegateSendWaitCarriesAnUpdateAheadOfTheReport(t *testing.T) {
 			}
 		}
 	})
-	// TRIPWIRE: half the send's wait; a send that sits out its wait fails here.
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -446,7 +447,7 @@ func TestDelegateSendWaitCarriesAnUpdateAheadOfTheReport(t *testing.T) {
 	if pending := rootPendingAttention(root); len(pending) != 0 {
 		t.Fatalf("root attention after the reply = %v, want none", pending)
 	}
-	for _, attentionID := range rootAttentionFold(t, root).order {
+	for _, attentionID := range rootAttentionFold(t, root).Order {
 		if isDelegateUpdateAttentionID(attentionID) {
 			t.Fatalf("the root holds update attention %q, want the update only in the reply", attentionID)
 		}
@@ -465,7 +466,7 @@ func TestDelegateUpdateWaitsForTheAnswerToAPendingQuestion(t *testing.T) {
 			return delegateToolResponse("create", "WORKER-BRIEF: ask your parent which database to use.")
 		},
 		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+			return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
 		},
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("going with Postgres") },
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("noted the worker") },
@@ -478,7 +479,6 @@ func TestDelegateUpdateWaitsForTheAnswerToAPendingQuestion(t *testing.T) {
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("ASK_REPORT") },
 	)
 	root := newMessagingRoot(t, adapter, nil)
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInput(ctx, "pick a database", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -488,7 +488,7 @@ func TestDelegateUpdateWaitsForTheAnswerToAPendingQuestion(t *testing.T) {
 	}
 	close(release)
 	pending := waitForRootAttention(t, root, 2)
-	if !isDelegateUpdateAttentionID(pending[0]) || !strings.Contains(rootAttentionFold(t, root).content[pending[1]].Text(), `kind="report"`) {
+	if !isDelegateUpdateAttentionID(pending[0]) || !strings.Contains(rootAttentionFold(t, root).Content[pending[1]].Text(), `kind="report"`) {
 		t.Fatalf("root attention = %v, want the update, then the report", pending)
 	}
 	before := len(adapter.requestsFor("root"))
@@ -518,8 +518,8 @@ func TestDelegateUpdateWaitsForTheAnswerToAPendingQuestion(t *testing.T) {
 	}
 	fold := rootAttentionFold(t, root)
 	for _, id := range pending {
-		if fold.resolutions[id] != delegateAttentionConsumed {
-			t.Fatalf("attention %q = %q, want consumed after the answer", id, fold.resolutions[id])
+		if fold.Resolutions[id] != attentionfold.Consumed {
+			t.Fatalf("attention %q = %q, want consumed after the answer", id, fold.Resolutions[id])
 		}
 	}
 }
@@ -544,15 +544,14 @@ func TestDelegateUpdatesArriveInOrderBeforeTheReportInOneTurn(t *testing.T) {
 	pending := waitForRootAttention(t, root, 3)
 	fold := rootAttentionFold(t, root)
 	for i, want := range []string{"FIRST_UPDATE", "SECOND_UPDATE", "THE_REPORT"} {
-		if frame := fold.content[pending[i]].Text(); !strings.Contains(frame, want) {
+		if frame := fold.Content[pending[i]].Text(); !strings.Contains(frame, want) {
 			t.Fatalf("attention %d = %q, want %s", i, frame, want)
 		}
 	}
-	if !strings.Contains(fold.content[pending[2]].Text(), `kind="report"`) {
+	if !strings.Contains(fold.Content[pending[2]].Text(), `kind="report"`) {
 		t.Fatal("the last attention item is not the report")
 	}
 	before := len(fixture.adapter.Requests())
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 		t.Fatalf("root notification turn: %v", err)
@@ -562,8 +561,8 @@ func TestDelegateUpdatesArriveInOrderBeforeTheReportInOneTurn(t *testing.T) {
 	}
 	fold = rootAttentionFold(t, root)
 	for _, id := range pending {
-		if fold.resolutions[id] != delegateAttentionConsumed {
-			t.Fatalf("attention %q = %q, want consumed by the one turn", id, fold.resolutions[id])
+		if fold.Resolutions[id] != attentionfold.Consumed {
+			t.Fatalf("attention %q = %q, want consumed by the one turn", id, fold.Resolutions[id])
 		}
 	}
 }
@@ -611,7 +610,6 @@ func TestDelegateUpdateWakesAnIdleParentDelegate(t *testing.T) {
 		)
 		root := newMessagingRoot(t, adapter, nil)
 		serveSupervisionRootWakes(t, root)
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		ctx := tripwireCtx(t)
 		if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 			t.Fatalf("ProcessInput: %v", err)
@@ -629,7 +627,6 @@ func TestDelegateUpdateWakesAnIdleParentDelegate(t *testing.T) {
 			if strings.Contains(text, `kind="report"`) {
 				t.Fatalf("the coordinator's turn presents the worker's report, so the update did not wake it alone:\n%s", text)
 			}
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		case <-time.After(30 * time.Second):
 			t.Fatal("the idle coordinator was never woken by its worker's update")
 		}
@@ -693,7 +690,6 @@ func TestDelegateUpdateFromADrainTurnReachesTheRootBeforeTheReport(t *testing.T)
 		)
 		root := newMessagingRoot(t, adapter, nil)
 		serveSupervisionRootWakes(t, root)
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		ctx := tripwireCtx(t)
 		if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 			t.Fatalf("ProcessInput: %v", err)
@@ -706,18 +702,17 @@ func TestDelegateUpdateFromADrainTurnReachesTheRootBeforeTheReport(t *testing.T)
 			if !strings.Contains(result, `"delivery":"delivered"`) && !strings.Contains(result, `"delivery":"queued"`) {
 				t.Fatalf("the coordinator's relay result = %s, want delivered or queued", result)
 			}
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		case <-time.After(30 * time.Second):
 			t.Fatal("the coordinator's drain turn never relayed")
 		}
 		requireSettledRootReport(t, root)
 		fold := rootAttentionFold(t, root)
-		updateAt := slices.IndexFunc(fold.order, isDelegateUpdateAttentionID)
-		reportAt := slices.IndexFunc(fold.order, func(id string) bool { return !isDelegateUpdateAttentionID(id) })
+		updateAt := slices.IndexFunc(fold.Order, isDelegateUpdateAttentionID)
+		reportAt := slices.IndexFunc(fold.Order, func(id string) bool { return !isDelegateUpdateAttentionID(id) })
 		if updateAt < 0 || reportAt < updateAt {
-			t.Fatalf("root attention order = %v, want the coordinator's update before its report", fold.order)
+			t.Fatalf("root attention order = %v, want the coordinator's update before its report", fold.Order)
 		}
-		frame := fold.content[fold.order[updateAt]].Text()
+		frame := fold.Content[fold.Order[updateAt]].Text()
 		if !strings.Contains(frame, `kind="update"`) || !strings.Contains(frame, "COORD_RELAY") {
 			t.Fatalf("the root's first attention = %q, want the coordinator's relayed update", frame)
 		}
@@ -801,7 +796,6 @@ func drainingCoordinatorWaitsForAnUpdate(t *testing.T, failedMarkerWrites int) {
 	)
 	root := newMessagingRoot(t, adapter, nil)
 	serveSupervisionRootWakes(t, root)
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
@@ -857,7 +851,6 @@ func drainingCoordinatorWaitsForAnUpdate(t *testing.T, failedMarkerWrites int) {
 		if !strings.Contains(text, "SIBLING_REPORT") {
 			t.Fatalf("the update's turn does not carry the sibling's report:\n%s", text)
 		}
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the draining coordinator was never woken by the update")
 	}
@@ -865,9 +858,9 @@ func drainingCoordinatorWaitsForAnUpdate(t *testing.T, failedMarkerWrites int) {
 	if failingWrites != nil {
 		// The coordinator's run was not failed by the bookkeeping error.
 		fold := rootAttentionFold(t, root)
-		for _, id := range fold.order {
-			if !isDelegateUpdateAttentionID(id) && !strings.Contains(fold.content[id].Text(), `"outcome":"completed"`) {
-				t.Fatalf("the coordinator's report = %q, want a completed outcome", fold.content[id].Text())
+		for _, id := range fold.Order {
+			if !isDelegateUpdateAttentionID(id) && !strings.Contains(fold.Content[id].Text(), `"outcome":"completed"`) {
+				t.Fatalf("the coordinator's report = %q, want a completed outcome", fold.Content[id].Text())
 			}
 		}
 	}
@@ -933,7 +926,6 @@ func TestDelegateUpdateArrivingMidTurnIsNotRerunWhenTheMarkerCannotBeWritten(t *
 		)
 		root := newMessagingRoot(t, adapter, nil)
 		serveSupervisionRootWakes(t, root)
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		ctx := tripwireCtx(t)
 		if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 			t.Fatalf("ProcessInput: %v", err)
@@ -1015,7 +1007,6 @@ func TestDelegateUpdateReachesARunningParentDelegate(t *testing.T) {
 		}
 	})
 	serveSupervisionRootWakes(t, root)
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -1025,7 +1016,6 @@ func TestDelegateUpdateReachesARunningParentDelegate(t *testing.T) {
 		if !strings.Contains(text, `kind="update"`) || !strings.Contains(text, "RUNNING_PARENT_UPDATE") {
 			t.Fatalf("the coordinator's next request does not present the update:\n%s", text)
 		}
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the running coordinator never saw its worker's update")
 	}
@@ -1195,7 +1185,6 @@ func TestDelegateUpdateSurvivesRestart(t *testing.T) {
 		if !root.hasPendingRootDelegateAttention() {
 			t.Fatal("restore did not arm the root's wake")
 		}
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := root.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
@@ -1231,7 +1220,6 @@ func TestDelegateUpdateSurvivesRestart(t *testing.T) {
 		if !restored.hasPendingRootDelegateAttention() {
 			t.Fatal("restore did not re-arm the unread update's wake")
 		}
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := restored.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
@@ -1241,7 +1229,7 @@ func TestDelegateUpdateSurvivesRestart(t *testing.T) {
 		if !requestContainsText(requests[len(requests)-1], "UNREAD_UPDATE") {
 			t.Fatal("the restored root's turn did not present the update")
 		}
-		if got := rootAttentionFold(t, restored).resolutions[pending[0]]; got != delegateAttentionConsumed {
+		if got := rootAttentionFold(t, restored).Resolutions[pending[0]]; got != attentionfold.Consumed {
 			t.Fatalf("update attention after restart = %q, want consumed", got)
 		}
 	})
@@ -1287,8 +1275,8 @@ func TestDelegateUpdateAdmitsOnlyATurnThatConsumesIt(t *testing.T) {
 // rootHoldsReport reports whether the root's transcript holds attention for a
 // delegate's report, which is any attention that is not an update.
 func rootHoldsReport(root *Session) bool {
-	fold, err := readDelegateAttentionFold(transcriptPath(root.stateDir, root.ID()), root.ID())
-	return err == nil && slices.ContainsFunc(fold.order, func(id string) bool { return !isDelegateUpdateAttentionID(id) })
+	fold, err := attentionfold.Read(transcriptPath(root.stateDir, root.ID()), root.ID())
+	return err == nil && slices.ContainsFunc(fold.Order, func(id string) bool { return !isDelegateUpdateAttentionID(id) })
 }
 
 // awaitRootReport waits until rootHoldsReport, for a test outside a synctest
@@ -1406,7 +1394,6 @@ func drainingCoordinatorReport(t *testing.T, undisposedJob bool, drainTurns ...f
 	})
 	t.Cleanup(env.releaseJob)
 	serveSupervisionRootWakes(t, root)
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
@@ -1431,11 +1418,11 @@ func drainingCoordinatorReport(t *testing.T, undisposedJob bool, drainTurns ...f
 	release()
 	requireSettledRootReport(t, root)
 	fold := rootAttentionFold(t, root)
-	reportAt := slices.IndexFunc(fold.order, func(id string) bool { return !isDelegateUpdateAttentionID(id) })
-	if id := fold.order[reportAt]; !strings.HasSuffix(id, "/delivery/1") {
+	reportAt := slices.IndexFunc(fold.Order, func(id string) bool { return !isDelegateUpdateAttentionID(id) })
+	if id := fold.Order[reportAt]; !strings.HasSuffix(id, "/delivery/1") {
 		t.Fatalf("the root's first report is %q, want the first generation's delivery", id)
 	}
-	frame = fold.content[fold.order[reportAt]].Text()
+	frame = fold.Content[fold.Order[reportAt]].Text()
 	transcriptRaw, err := os.ReadFile(transcriptPath(coordinator.stateDir, coordinator.ID()))
 	if err != nil {
 		t.Fatalf("read the coordinator's transcript: %v", err)
@@ -1484,8 +1471,8 @@ func TestDelegateDrainTurnWithoutAReportKeepsTheEarlierReport(t *testing.T) {
 		"quiet yield": {func(llm.Request) llm.Response {
 			return quietYieldResponse("drain-no-action", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 		}, 1},
-		"bare text":      {bareTextDrainTurn, maxBareTextRetries + 1},
-		"empty response": {emptyResponse, maxEmptyRetries + 1},
+		"bare text":      {bareTextDrainTurn, turn.MaxBareTextRetries + 1},
+		"empty response": {emptyResponse, turn.MaxEmptyRetries + 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1546,11 +1533,11 @@ func TestIsDelegateUpdateAttentionIDClassifiesReopenedRows(t *testing.T) {
 		want        bool
 	}{
 		{update, true},
-		{delegateAttentionReopenID(update, 1), true},
-		{delegateAttentionReopenID(delegateAttentionReopenID(update, 1), 1), true},
+		{conversation.ReopenID(update, 1), true},
+		{conversation.ReopenID(conversation.ReopenID(update, 1), 1), true},
 		{report, false},
-		{delegateAttentionReopenID(report, 1), false},
-		{delegateAttentionReopenID(delegateAttentionReopenID(report, 1), 1), false},
+		{conversation.ReopenID(report, 1), false},
+		{conversation.ReopenID(conversation.ReopenID(report, 1), 1), false},
 		{delegateAttentionID("dlg_worker/update/7/reopened/not-a-generation"), false},
 	}
 	for _, tc := range cases {

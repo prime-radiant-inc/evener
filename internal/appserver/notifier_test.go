@@ -35,6 +35,18 @@ func TestNotifierReplaysAfterCursor(t *testing.T) {
 	}
 }
 
+func TestNotifierKeepsOnlyTheNewestRecordsUpToItsLimit(t *testing.T) {
+	notifier := NewNotifier(2)
+	for range 3 {
+		notifier.Record("th_1", appwire.NotifyThreadStatusChanged, nil)
+	}
+
+	replayed := notifier.ReplayAfter(0, "")
+	if len(replayed) != 2 || replayed[0].Seq != 2 || replayed[1].Seq != 3 {
+		t.Fatalf("replayed=%+v, want sequences 2 and 3", replayed)
+	}
+}
+
 func TestNewNotifierDefaultsANonPositiveLimit(t *testing.T) {
 	for _, limit := range []int{0, -5} {
 		if n := NewNotifier(limit); n.limit != 1000 {

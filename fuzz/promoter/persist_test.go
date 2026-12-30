@@ -31,7 +31,7 @@ func TestPersistPaths_DefaultOff(t *testing.T) {
 // TestPersistPaths_NonTruthyOff proves only the canonical truthy spellings flip
 // persistence on; anything else keeps the default-off behavior.
 func TestPersistPaths_NonTruthyOff(t *testing.T) {
-	for _, v := range []string{"0", "false", "no", "off", "maybe", " "} {
+	for _, v := range []string{"0", "false", "no", "off", "maybe", " ", " false "} {
 		t.Run(v, func(t *testing.T) {
 			t.Setenv(persistEnv, v)
 			_, _, persist := PersistPaths(t.TempDir(), "e", "b")
@@ -46,7 +46,7 @@ func TestPersistPaths_NonTruthyOff(t *testing.T) {
 // repo root is found, the emit dir is the package dir and the bucket store is
 // the committed repo-root fuzz/state/buckets.json.
 func TestPersistPaths_OnWritesIntoTree(t *testing.T) {
-	for _, v := range []string{"1", "true", "yes", "on", "TRUE"} {
+	for _, v := range []string{"1", "true", "yes", "on", "TRUE", " YES "} {
 		t.Run(v, func(t *testing.T) {
 			root := t.TempDir()
 			if err := os.WriteFile(filepath.Join(root, "go.work"), []byte("go 1.25.0\n"), 0o644); err != nil {
@@ -86,5 +86,13 @@ func TestPersistPaths_OnButNoRootDeclines(t *testing.T) {
 	}
 	if emit != "fb-emit" || buckets != "fb-buckets" {
 		t.Fatalf("declined persistence must return fallbacks, got emit=%q buckets=%q", emit, buckets)
+	}
+}
+
+// TestFindRepoRoot_EmptyStartFindsNothing proves an empty start never falls
+// back to the working directory.
+func TestFindRepoRoot_EmptyStartFindsNothing(t *testing.T) {
+	if got, ok := findRepoRoot(""); ok || got != "" {
+		t.Fatalf("findRepoRoot(\"\") = %q, %v, want no root", got, ok)
 	}
 }

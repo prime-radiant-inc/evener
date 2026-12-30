@@ -35,46 +35,6 @@ func wireACPNotes(t *testing.T, s *Server) {
 	s.SetUrlsRemoveFunc(func(string, string) (bool, error) { return false, nil })
 }
 
-// TestACPThreadAdvertisesSharedNotesWhenBothVerbsWired pins the live ACP
-// advertisement: an opted-in root whose notes and URL verbs are wired answers
-// SharedNotes, the capability every notes/urls relay gates on.
-func TestACPThreadAdvertisesSharedNotesWhenBothVerbsWired(t *testing.T) {
-	s := NewServer(ServerConfig{ACPHarness: "fixture"})
-	defer s.Close()
-	wireACPNotes(t, s)
-	if caps := s.appCapabilities(appwire.ThreadStatusIdle, false); !caps.SharedNotes {
-		t.Fatalf("ACP thread capabilities %+v do not advertise SharedNotes with both verbs wired", caps)
-	}
-}
-
-// TestACPThreadWithholdsSharedNotesWithOneVerbMissing is the wiring control: a
-// half-wired server must not promise a notes surface one of whose verbs it
-// cannot answer.
-func TestACPThreadWithholdsSharedNotesWithOneVerbMissing(t *testing.T) {
-	s := NewServer(ServerConfig{ACPHarness: "fixture"})
-	defer s.Close()
-	s.SetNotesHumanSetFunc(func(string, string) (appwire.NotesHumanSetResponse, error) {
-		return appwire.NotesHumanSetResponse{}, nil
-	})
-	if caps := s.appCapabilities(appwire.ThreadStatusIdle, false); caps.SharedNotes {
-		t.Fatalf("ACP thread capabilities %+v advertise SharedNotes with no URL verb wired", caps)
-	}
-}
-
-// TestACPThreadAdvertisesSharedNotesOnHarnessFailure pins the history-only
-// contract: a root whose harness could not restore its session can accept no
-// future input, but its saved notes and URLs stay readable and human-editable.
-// Only a closed root withholds SharedNotes; a harness failure does not.
-func TestACPThreadAdvertisesSharedNotesOnHarnessFailure(t *testing.T) {
-	s := NewServer(ServerConfig{ACPHarness: "fixture"})
-	defer s.Close()
-	wireACPNotes(t, s)
-	s.SetACPHarnessFailure("fixture")
-	if caps := s.appCapabilities(appwire.ThreadStatusSystemError, false); !caps.SharedNotes {
-		t.Fatalf("ACP history-only capabilities %+v withhold SharedNotes after a failed resume; saved notes stay human-editable", caps)
-	}
-}
-
 func TestACPHarnessDiagnosticServesThreadRead(t *testing.T) {
 	s := NewServer(ServerConfig{ACPHarness: "pi"})
 	defer s.Close()
@@ -127,49 +87,92 @@ func TestACPHarnessDiagnosticAnnouncesProjectedStatusMidTurn(t *testing.T) {
 	}
 }
 
-// A diagnostic that publishes after a client opened the thread reaches that
-// client only as a re-read: the status frame
-// carries no diagnostic fields.
-func TestACPHarnessDiagnosticAsksOpenClientsToReread(t *testing.T) {
-	s := NewServer(ServerConfig{ACPHarness: "pi"})
-	defer s.Close()
-	setAppIdentity(t, s, "local", "th_1")
-	cursor := s.appNotifier.CurrentSequence()
-	s.SetACPHarnessDiagnostic(&appwire.HarnessDiagnostic{Class: "exited"}, "rendered detail")
-	resyncs := 0
-	for _, n := range s.AppNotificationsAfter(cursor, "th_1") {
-		if n.Notification.Method != appwire.NotifyEvenerThreadResync {
-			continue
-		}
-		if p := notificationParams[appwire.ThreadResyncParams](t, n); p.ThreadID != "th_1" || p.Ref != "local:th_1" {
-			t.Fatalf("resync targets %+v", p)
-		}
-		resyncs++
+// TestACPThreadSharedNotesCapability tables the wiring and failure cases for
+// the SharedNotes advertisement.
+// SharedNotes is withheld only for a closed root; a harness failure leaves it advertised while both verbs are wired.
+func TestACPThreadSharedNotesCapability(t *testing.T) {
+	cases := []struct {
+		name      string
+		configure func(*testing.T, *Server)
+		status    string
+		want      bool
+	}{
+		{
+			name:      "advertises with both verbs wired",
+			configure: func(t *testing.T, s *Server) { wireACPNotes(t, s) },
+			status:    appwire.ThreadStatusIdle,
+			want:      true,
+		},
+		{
+			name: "withholds with one verb missing",
+			configure: func(_ *testing.T, s *Server) {
+				s.SetNotesHumanSetFunc(func(string, string) (appwire.NotesHumanSetResponse, error) {
+					return appwire.NotesHumanSetResponse{}, nil
+				})
+			},
+			status: appwire.ThreadStatusIdle,
+			want:   false,
+		},
+		{
+			name: "advertises on harness failure",
+			configure: func(t *testing.T, s *Server) {
+				wireACPNotes(t, s)
+				s.SetACPHarnessFailure("fixture")
+			},
+			status: appwire.ThreadStatusSystemError,
+			want:   true,
+		},
 	}
-	if resyncs != 1 {
-		t.Fatalf("published %d resyncs, want 1", resyncs)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewServer(ServerConfig{ACPHarness: "fixture"})
+			defer s.Close()
+			tc.configure(t, s)
+			if caps := s.appCapabilities(tc.status, false); caps.SharedNotes != tc.want {
+				t.Fatalf("ACP thread capabilities %+v SharedNotes=%v, want %v", caps, caps.SharedNotes, tc.want)
+			}
+		})
 	}
 }
 
-// The failure title is served only by thread/read, so publishing it asks open
-// clients to re-read.
-func TestACPHarnessFailureAsksOpenClientsToReread(t *testing.T) {
-	s := NewServer(ServerConfig{ACPHarness: "pi"})
-	defer s.Close()
-	setAppIdentity(t, s, "local", "th_1")
-	cursor := s.appNotifier.CurrentSequence()
-	s.SetACPHarnessFailure("fixture")
-	resyncs := 0
-	for _, n := range s.AppNotificationsAfter(cursor, "th_1") {
-		if n.Notification.Method != appwire.NotifyEvenerThreadResync {
-			continue
-		}
-		if p := notificationParams[appwire.ThreadResyncParams](t, n); p.ThreadID != "th_1" || p.Ref != "local:th_1" {
-			t.Fatalf("resync targets %+v", p)
-		}
-		resyncs++
+// TestACPHarnessUpdatesAskOpenClientsToReread tables the resync published for
+// a diagnostic and for a harness failure.
+func TestACPHarnessUpdatesAskOpenClientsToReread(t *testing.T) {
+	cases := []struct {
+		name   string
+		update func(*Server)
+	}{
+		{
+			name: "diagnostic",
+			update: func(s *Server) {
+				s.SetACPHarnessDiagnostic(&appwire.HarnessDiagnostic{Class: "exited"}, "rendered detail")
+			},
+		},
+		{
+			name:   "failure",
+			update: func(s *Server) { s.SetACPHarnessFailure("fixture") },
+		},
 	}
-	if resyncs != 1 {
-		t.Fatalf("published %d resyncs, want 1", resyncs)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewServer(ServerConfig{ACPHarness: "pi"})
+			defer s.Close()
+			setAppIdentity(t, s, "local", "th_1")
+			cursor := s.appNotifier.CurrentSequence()
+			tc.update(s)
+			resyncs := 0
+			for _, n := range s.AppNotificationsAfter(cursor, "th_1") {
+				if n.Notification.Method != appwire.NotifyEvenerThreadResync {
+					continue
+				}
+				if p := notificationParams[appwire.ThreadResyncParams](t, n); p.ThreadID != "th_1" || p.Ref != "local:th_1" {
+					t.Fatalf("resync targets %+v", p)
+				}
+				resyncs++
+			}
+			if resyncs != 1 {
+				t.Fatalf("published %d resyncs, want 1", resyncs)
+			}
+		})
 	}
 }

@@ -23,7 +23,7 @@ describe("preflightDir", () => {
   });
 
   test.each(["path is not a directory", "absolute path required", "path is required"])(
-    "a deterministic non-fixable reason (%s) aborts rather than offering to create (floor §1.13)",
+    "a deterministic non-fixable reason (%s) aborts rather than offering to create",
     async (reason) => {
       const fake = new FakeClient("ready");
       fake.on("evener/path/validate", () => ({ path: "/x", valid: false, error: reason }));
@@ -32,7 +32,7 @@ describe("preflightDir", () => {
     },
   );
 
-  test("a not-yet-existing directory offers to create it (any other invalid reason, floor §1.13)", async () => {
+  test("a not-yet-existing directory offers to create it (any other invalid reason)", async () => {
     const fake = new FakeClient("ready");
     // The dir kind's stat failure surfaces the raw os error verbatim
     // (fspaths ValidateLaunchPath returns err.Error() when os.Stat fails).
@@ -52,7 +52,7 @@ describe("preflightDir", () => {
     expect(await preflightDir(fake, "/tmp/new")).toEqual({ kind: "offer-create", path: "/tmp/new" });
   });
 
-  test("fails OPEN when the validate check itself throws (spawn.js:573-580)", async () => {
+  test("fails OPEN when the validate check itself throws", async () => {
     const fake = new FakeClient("ready");
     fake.on("evener/path/validate", () => {
       throw new Error("rpc down");
@@ -62,8 +62,8 @@ describe("preflightDir", () => {
   });
 });
 
-// Component 07b: a remote host's directory is validated and created on that
-// host through evener/host/request, not on the controller.
+// A remote host's directory is validated and created on that host through
+// evener/host/request, not on the controller.
 describe("preflightDir (remote host routing)", () => {
   test("preflightDir wraps path validation for a remote host", async () => {
     const fake = new FakeClient("ready");

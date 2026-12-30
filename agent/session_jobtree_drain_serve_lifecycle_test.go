@@ -102,12 +102,12 @@ func TestServeDrainAbandonsARealStopPendingDelegate(t *testing.T) {
 	d.assertParked(t, "serve drain should initially wait on the real stopped delegate")
 
 	clk.Advance(DrainStallTimeout)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "first interactive grace window must not abandon the real stopped delegate")
 
 	clk.Advance(DrainStallTimeout + time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	<-d.done
 	cancel()

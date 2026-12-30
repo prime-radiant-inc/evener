@@ -13,21 +13,19 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 )
 
-type delegateAttentionResolution string
-
 const (
-	delegateAttentionConsumed  delegateAttentionResolution = "consumed"
-	delegateAttentionDiscarded delegateAttentionResolution = "discarded"
 	// delegateAttentionDiscardUnlessResolved is a resolver mode, never a
 	// recordable disposition: the resolver keeps the transcript's own recorded
 	// resolution when it has one, and records discarded with no resume
 	// generation otherwise.
-	delegateAttentionDiscardUnlessResolved delegateAttentionResolution = "discard-unless-resolved"
+	delegateAttentionDiscardUnlessResolved attentionfold.Resolution = "discard-unless-resolved"
 )
 
 type shellNotificationIdentity struct {
@@ -49,7 +47,7 @@ type delegateAttentionCleanupPlan struct {
 	delegateID      string
 	transcriptRef   string
 	attentionID     string
-	disposition     delegateAttentionResolution
+	disposition     attentionfold.Resolution
 	runtime         *Session
 	stabilize       bool
 }
@@ -62,6 +60,9 @@ type delegateShellRepairPlan struct {
 	terminalWatchJobIDs []string
 	unnotifiedTerminal  []shellNotificationIdentity
 	suppressOwnerNotify bool
+	// ownerRests leaves everything but the end of a running command to the
+	// opening of the delegate, which tells it.
+	ownerRests bool
 }
 
 type delegateReconcileRequirements struct {
@@ -141,7 +142,7 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 		if err != nil {
 			return nil, err
 		}
-		fold, err := readExistingDelegateAttentionFold(path, sessionID)
+		fold, err := attentionReader.Existing(path, sessionID)
 		if err != nil {
 			return nil, fmt.Errorf("delegate %s attention transcript: %w", ref.delegateID, err)
 		}
@@ -149,8 +150,8 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 			attentionID string
 			generation  uint64
 		}
-		resumes := make([]owedResume, 0, len(fold.resumeGenerations))
-		for attentionID, generation := range fold.resumeGenerations {
+		resumes := make([]owedResume, 0, len(fold.ResumeGenerations))
+		for attentionID, generation := range fold.ResumeGenerations {
 			if generation != 0 {
 				resumes = append(resumes, owedResume{attentionID: attentionID, generation: generation})
 			}
@@ -170,7 +171,7 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 			// claim instead would double-present the report, and a chained
 			// refusal's next claim would read as a second owed generation for
 			// one delegate.
-			if _, reopened := fold.content[delegateAttentionReopenID(resume.attentionID, resume.generation)]; reopened {
+			if _, reopened := fold.Content[conversation.ReopenID(resume.attentionID, resume.generation)]; reopened {
 				continue
 			}
 			lease := delegateLease{delegateID: ref.delegateID, generation: resume.generation}
@@ -194,7 +195,7 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 				parentID:    parents[ref.delegateID],
 				attentionID: resume.attentionID,
 				generation:  resume.generation,
-				turns:       fold.pendingTurns(resume.attentionID),
+				turns:       fold.PendingTurns(resume.attentionID),
 			})
 		}
 	}
@@ -311,13 +312,28 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	for id := range c.durable {
 		allIDs = append(allIDs, id)
 	}
-	slices.Sort(allIDs)
+	// A parent's journal copies its delegates' commands, so theirs come first.
+	slices.SortFunc(allIDs, func(a, b string) int {
+		return compareDelegateLeafFirst(c.delegateDepthLocked(a), a, c.delegateDepthLocked(b), b)
+	})
 	for _, id := range allIDs {
+		covered := c.stopCoversLocked(id)
+		// A running delegate settles its own commands, and what its journal does
+		// not say yet is no loss. Only the stop that covers it settles them for it.
+		if live := c.live[id]; !covered && live != nil && live.runtime != nil {
+			continue
+		}
 		shell, known := c.repairableShellEvidenceLocked(id, evidence.shells[id])
 		if !known {
 			continue
 		}
-		covered := c.stopCoversLocked(id)
+		// A delegate that lost its run rests until somebody needs it, and news
+		// would wake it. Its commands get their end; opening it tells it of them.
+		latest := c.durable[id].LatestOutcome
+		ownerRests := !covered && latest != nil && latest.Reason == delegateRuntimeLost
+		if ownerRests {
+			shell = shellRuntimeLossEvidence{runningJobIDs: shell.runningJobIDs}
+		}
 		// A plan must have work to do. A pending notification alone outside a
 		// stop is not work: the notification stays pending by design and only a
 		// terminal watch that is still active needs clearing. Planning an empty
@@ -335,6 +351,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 			terminalWatchJobIDs: append([]string(nil), shell.terminalWatchJobIDs...),
 			unnotifiedTerminal:  append([]shellNotificationIdentity(nil), shell.unnotifiedTerminal...),
 			suppressOwnerNotify: covered,
+			ownerRests:          ownerRests,
 		})
 	}
 	if c.stop == nil {
@@ -421,7 +438,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 				delegateID:      id,
 				transcriptRef:   c.durable[id].Descriptor.TranscriptRef,
 				attentionID:     attentionID,
-				disposition:     delegateAttentionDiscarded,
+				disposition:     attentionfold.Discarded,
 				runtime:         runtime,
 			})
 			return plans, nil
@@ -498,9 +515,8 @@ func (c *delegateTreeController) reconcileRecoveryRequiredStopLocked() (delegate
 		if _, covered := stop.members[lease.delegateID]; !covered {
 			continue
 		}
-		aggregate := c.durable[lease.delegateID]
-		live := c.live[lease.delegateID]
-		if aggregate == nil || aggregate.Generation != lease.generation || !aggregate.CurrentRunOpen || aggregate.Phase != delegatestore.PhaseStopping || aggregate.PendingStopSeq != stop.requestSeq || live == nil || live.binding == nil || live.binding.lease != lease || !live.recoveryRequired {
+		aggregate, live, err := c.exactLeaseLocked(lease)
+		if err != nil || aggregate.Phase != delegatestore.PhaseStopping || aggregate.PendingStopSeq != stop.requestSeq || !live.recoveryRequired {
 			continue
 		}
 		if live.recoveryRunnerPending {
@@ -619,19 +635,9 @@ func (c *delegateTreeController) acknowledgeRetryableStopDeliveriesLocked(stop *
 			if errors.Is(err, errDelegateStaleLease) {
 				continue
 			}
-			if errors.Is(err, errDelegateNotControllable) ||
-				errors.Is(err, delegatestore.ErrStoreUnusable) ||
-				errors.Is(err, delegatestore.ErrStoreClosed) {
-				// Permanent store failures join errDelegateNotControllable:
-				// production never swaps c.store, so the retry would poll
-				// forever.
-				//
-				// The lost-result warnings already accumulated above still ride
-				// this result. They are NOT delivery replay plans -- the pass is
-				// abandoning this receipt's acknowledgment, not replaying any --
-				// but they are news about receipts that are already gone from the
-				// store, so no later pass can rediscover them. Throwing them away
-				// here would discard a finding this same pass had proved.
+			if errors.Is(err, errDelegateNotControllable) || !delegateJournalCanRecover(err) {
+				// A closed store joins errDelegateNotControllable: production
+				// never swaps c.store, so the retry would poll forever.
 				//
 				// The lost-result warnings already accumulated above still ride
 				// this result. They are NOT delivery replay plans -- the pass is
@@ -923,15 +929,15 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 				return fmt.Errorf("delegate %s ancestor %s transcript: %w", plan.sourceDelegateID, plan.targetDelegateID, err)
 			}
 		}
-		fold, err := readDelegateAttentionFold(sourcePath, sourceSessionID)
+		fold, err := attentionfold.Read(sourcePath, sourceSessionID)
 		if err != nil {
 			return fmt.Errorf("delegate %s attention fold: %w", plan.sourceDelegateID, err)
 		}
-		for _, attentionID := range fold.pendingIDs() {
+		for _, attentionID := range fold.PendingIDs() {
 			if _, done := resolved[plan.sourceDelegateID][attentionID]; done {
 				continue
 			}
-			message := fold.content[attentionID]
+			message := fold.Content[attentionID]
 			if _, err := appendColdDelegateAttentionMessageDurablyWithOpen(targetPath, targetSessionID, attentionID, message, now(), open); err != nil {
 				return fmt.Errorf("delegate %s transfer attention %s: %w", plan.sourceDelegateID, attentionID, err)
 			}
@@ -960,18 +966,24 @@ func nearestReachableAttentionAncestorLocked(state delegatestore.State, parentID
 }
 
 // repairableShellEvidenceLocked removes process work that still has an exact
-// live receipt. An uncommitted receipt defers the delegate because the durable
-// job identity is not known yet and therefore cannot be excluded safely.
+// live receipt. A delegate's journal also holds the commands its own delegates
+// run, so a receipt counts whoever owns it. An uncommitted receipt of the
+// delegate or of one it owns defers the delegate because the durable job
+// identity is not known yet and therefore cannot be excluded safely.
 func (c *delegateTreeController) repairableShellEvidenceLocked(delegateID string, evidence shellRuntimeLossEvidence) (shellRuntimeLossEvidence, bool) {
 	liveJobIDs := make(map[string]struct{})
 	for _, work := range c.work {
-		if work == nil || work.owner.delegateID != delegateID {
+		if work == nil {
 			continue
 		}
-		if !work.committed {
+		if work.committed {
+			liveJobIDs[work.jobID] = struct{}{}
+			continue
+		}
+		owner := c.durable[work.owner.delegateID]
+		if work.owner.delegateID == delegateID || owner != nil && owner.Descriptor.ParentDelegateID == delegateID {
 			return shellRuntimeLossEvidence{}, false
 		}
-		liveJobIDs[work.jobID] = struct{}{}
 	}
 	if len(liveJobIDs) == 0 {
 		return evidence, true
@@ -1043,10 +1055,10 @@ func delegateReconcileEvidenceMatchesState(evidence delegateReconcileEvidence, s
 	return true
 }
 
-func (c *delegateTreeController) ReportAttentionResolved(requestSeq, evidenceVersion uint64, delegateID, attentionID string, disposition delegateAttentionResolution, runtime *Session) (delegateMutationPlans, error) {
+func (c *delegateTreeController) ReportAttentionResolved(requestSeq, evidenceVersion uint64, delegateID, attentionID string, disposition attentionfold.Resolution, runtime *Session) (delegateMutationPlans, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stop == nil || c.stop.requestSeq != requestSeq || c.evidenceVersion != evidenceVersion || attentionID == "" || disposition != delegateAttentionDiscarded {
+	if c.stop == nil || c.stop.requestSeq != requestSeq || c.evidenceVersion != evidenceVersion || attentionID == "" || disposition != attentionfold.Discarded {
 		return delegateMutationPlans{}, errDelegateStaleLease
 	}
 	if _, covered := c.stop.members[delegateID]; !covered {
@@ -1129,13 +1141,16 @@ func (c *delegateTreeController) executeDelegateAttentionCleanup(plan delegateAt
 	// repeat forget of an already-resolved row appends nothing. No
 	// child transcript marker is written, so a stop resolves cleanly with no
 	// attached transcript writer.
-	if plan.disposition == delegateAttentionConsumed {
+	if plan.disposition == attentionfold.Consumed {
 		_, err := c.ReportAttentionConsumed(plan.lease, plan.attentionID, plan.runtime)
 		return err
 	}
 	_, err := c.ReportAttentionResolved(plan.requestSeq, plan.evidenceVersion, plan.delegateID, plan.attentionID, plan.disposition, plan.runtime)
 	return err
 }
+
+// delegateRuntimeLost is the outcome reason of a run whose daemon died.
+const delegateRuntimeLost = "runtime_lost"
 
 func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (delegateMutationPlans, error) {
 	plans := delegateMutationPlans{}
@@ -1145,7 +1160,7 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 		if aggregate == nil || !aggregate.CurrentRunOpen || aggregate.Generation != lease.generation {
 			continue
 		}
-		if live := c.live[lease.delegateID]; live != nil && live.binding != nil && live.binding.lease == lease {
+		if live := c.live[lease.delegateID]; live != nil && live.binding != nil && live.binding.Lease() == lease {
 			remaining = append(remaining, lease)
 			continue
 		}
@@ -1159,7 +1174,7 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 				Kind:    delegatestore.PacketTerminalError,
 				Message: json.RawMessage(`"delegate runtime was lost before the generation settled"`),
 			}
-			terminal, finish := terminalFinishBatch(lease, delegatestore.OutcomeFailed, "runtime_lost", endedAt, packet)
+			terminal, finish := terminalFinishBatch(lease, delegatestore.OutcomeFailed, delegateRuntimeLost, endedAt, packet)
 			events = []delegatestore.Event{terminal, finish}
 			if inlineOnly {
 				events = append(events, delegatestore.Event{

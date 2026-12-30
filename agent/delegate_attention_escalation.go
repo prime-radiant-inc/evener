@@ -7,6 +7,8 @@ import (
 	"log/slog"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // errDelegateAttentionSourceMissing marks an escalation that failed because
@@ -29,9 +31,9 @@ func parkedEscalationStandsDown(err error) bool {
 func (s *Session) escalateUnreachableDelegateAttention() bool {
 	progressed, failed := false, false
 	for _, plan := range s.delegateController.permanentlyFencedDelegateAttention() {
-		readFold := readDelegateAttentionFold
+		readFold := attentionfold.Read
 		if plan.parked {
-			readFold = readExistingDelegateAttentionFold
+			readFold = attentionReader.Existing
 		}
 		if err := s.escalateOneUnreachableDelegateAttention(plan, readFold); err != nil {
 			s.warnDelegateAttentionFailed(delegateAttentionEscalateLabel, plan.delegateID, err)
@@ -51,7 +53,7 @@ func (s *Session) escalateUnreachableDelegateAttention() bool {
 
 // escalateOneUnreachableDelegateAttention transfers plan's attention to the
 // root, reading the source transcript's fold with readFold.
-func (s *Session) escalateOneUnreachableDelegateAttention(plan delegateFencedAttentionEscalation, readFold func(path, expectedSessionID string) (delegateAttentionFold, error)) error {
+func (s *Session) escalateOneUnreachableDelegateAttention(plan delegateFencedAttentionEscalation, readFold func(path, expectedSessionID string) (attentionfold.Fold, error)) error {
 	sourcePath, sourceSessionID, err := delegateTranscriptPathFromRef(s.delegateController.stateDir, plan.transcriptRef)
 	if err != nil {
 		return err
@@ -64,8 +66,8 @@ func (s *Session) escalateOneUnreachableDelegateAttention(plan delegateFencedAtt
 		return err
 	}
 	for _, attentionID := range plan.attentionIDs {
-		message, exists := fold.content[attentionID]
-		if _, resolved := fold.resolutions[attentionID]; resolved || !exists {
+		message, exists := fold.Content[attentionID]
+		if _, resolved := fold.Resolutions[attentionID]; resolved || !exists {
 			// Already durably resolved (or never durable): only the stale
 			// process-local wake remains.
 			if err := s.delegateController.forgetDelegateAttention(plan.delegateID, attentionID); err != nil {
@@ -204,14 +206,23 @@ func (s *Session) forgetSettledDelegateAttentionWarnings() {
 // earlier.
 const maxDelegateAttentionRestoreFailures = 64
 
+// removedFromSettings reports whether a restore failed because the settings no
+// longer hold the delegate's account, or switch its model off. An account that
+// is signed out, unreachable or fails to load is still there.
+func removedFromSettings(err error) bool {
+	return errors.Is(err, registry.ErrUnknownInstance) || errors.Is(err, registry.ErrModelDisabled)
+}
+
 // countDelegateAttentionRestoreFailure records a failed restore of
-// delegateID's cold runtime and gives up on it at the limit. A transient
-// failure (isTransientStartFailure) clears on its own and is not counted.
+// delegateID's cold runtime and gives up on it at the limit, or at once when
+// only a change of the settings could make it succeed. A transient failure
+// (isTransientStartFailure) clears on its own and is not counted.
 func (s *Session) countDelegateAttentionRestoreFailure(delegateID string, err error) {
 	if err == nil || isTransientStartFailure(err) {
 		return
 	}
-	if s.delegateController.recordDelegateAttentionRestoreFailure(delegateID) >= s.delegateAttentionGiveUpAfter() {
+	failures := s.delegateController.recordDelegateAttentionRestoreFailure(delegateID)
+	if removedFromSettings(err) || failures >= s.delegateAttentionGiveUpAfter() {
 		s.giveUpDelegateAttention(delegateID, err)
 	}
 }
@@ -241,11 +252,11 @@ func (s *Session) giveUpDelegateAttention(delegateID string, restoreErr error) {
 	// transcript is gone has nothing to hand over, so the hand-over reads it
 	// strictly and a missing transcript fails it, in the same read the
 	// transfer uses.
-	escalateErr := s.escalateOneUnreachableDelegateAttention(plan, readExistingDelegateAttentionFold)
+	escalateErr := s.escalateOneUnreachableDelegateAttention(plan, attentionReader.Existing)
 	if escalateErr == nil {
 		s.delegateController.delegateAttentionRestored(delegateID)
 		s.delegateAttentionWarningResolved(delegateAttentionRestoreLabel, delegateID)
-		slog.Warn("delegate attention handed to the root after repeated restore failures", "session", s.ID(), "delegate", delegateID, "error", restoreErr.Error())
+		slog.Warn("delegate attention handed to the root after failed restores", "session", s.ID(), "delegate", delegateID, "error", restoreErr.Error())
 		return
 	}
 	// Overlapping passes may both give up; only the one that parks says so.

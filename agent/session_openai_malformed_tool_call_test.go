@@ -17,6 +17,7 @@ import (
 
 	"primeradiant.com/evener/agent/doctor"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -131,7 +132,7 @@ func TestSession_OpenAIResponsesMalformedToolCallRecoveryUsesSafeReplay(t *testi
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: loopback httptest server, scripted responses, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	got, err := sess.ProcessInput(ctx, "trigger malformed tool call", nil)
 	if err != nil {
@@ -181,12 +182,12 @@ func TestSession_OpenAIResponsesMalformedToolCallRecoveryUsesSafeReplay(t *testi
 		t.Fatalf("tool result content = %q, want failing-input excerpt", got)
 	}
 
-	_, entries, skipped, err := readTranscript(context.Background(), transcriptPath, "")
+	_, entries, skipped, err := transcriptview.ReadTranscript(context.Background(), transcriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	if skipped != 0 {
-		t.Fatalf("readTranscript skipped %d records, want 0", skipped)
+		t.Fatalf("transcriptview.ReadTranscript skipped %d records, want 0", skipped)
 	}
 	durableHistory := ResumeHistory(entries)
 	type thinkingRecord struct {
@@ -278,7 +279,7 @@ func TestSession_OpenAIResponsesMalformedToolCallRecoveryUsesSafeReplay(t *testi
 		<-restoredEventsDone
 	}()
 
-	restoreCtx, cancelRestore := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: loopback httptest server, scripted responses, no real I/O; only fires on a genuine hang.
+	restoreCtx, cancelRestore := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelRestore()
 	restoredOutput, err := restored.ProcessInput(restoreCtx, "continue after restore", nil)
 	if err != nil {
@@ -469,7 +470,7 @@ func TestSession_OpenAIUnquotedKeyToolCallRecoversAndExecutes(t *testing.T) {
 
 	repairedCh := drainRepairedEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: loopback httptest server, scripted responses, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	got, err := sess.ProcessInput(ctx, "trigger unquoted-key tool call", nil)
 	if err != nil {

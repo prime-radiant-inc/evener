@@ -17,7 +17,7 @@
 // a tool row's summary line), so it owns stopPropagation: a click here must
 // never also toggle the enclosing row.
 
-import { SquareArrowOutUpRight } from "lucide-react";
+import SquareArrowOutUpRight from "lucide-react/icons/square-arrow-up-right-exit";
 import type { MouseEvent } from "react";
 import { IconButton } from "../iconbutton";
 import { ICON_STROKE } from "../internal/iconStroke";

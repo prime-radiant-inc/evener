@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/provider"
@@ -534,21 +535,18 @@ func TestRootBareTextFallbackNotifiesCommunicateWatches(t *testing.T) {
 				return quietYieldResponse("ack-self-watch", `{"content":"noted","next":"log_quietly_and_end_turn"}`)
 			},
 		))
-		installWatchBelowValidation(t, s.jobManager, watchArgs{
-			Target: runtimeMessageAliasCaller,
+		installWatchBelowValidation(t, s.jobManager, watch.Request{
+			Target: watch.Caller,
 			Events: []string{"communicate"},
-			Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+			Send:   &watch.Send{To: watch.Caller},
 		})
 		cfg := onlyWatchConfigForTest(t, s.jobManager)
 		const priorDeliveryID = "wd_prior_1"
 		s.jobManager.mu.Lock()
-		if s.jobManager.deliveredWatchSendIDs == nil {
-			s.jobManager.deliveredWatchSendIDs = make(map[string]struct{})
-		}
-		s.jobManager.deliveredWatchSendIDs[priorDeliveryID] = struct{}{}
+		s.jobManager.watchSends.MarkDelivered(priorDeliveryID)
 		s.jobManager.mu.Unlock()
 
-		inputProv := provenance.WithWatch(nil, cfg.watchID, cfg.generation, priorDeliveryID, s.ID(), runtimeMessageAliasCaller)
+		inputProv := provenance.WithWatch(nil, cfg.watchID, cfg.generation, priorDeliveryID, s.ID(), watch.Caller)
 		evs, evMu, evDone := collectEvents(s)
 		got, err := s.processInputKindWithProvenance(tripwireCtx(t), "Watch follow-up", nil, EntryUserInput, inputProv)
 		if err != nil || got != "Root bare answer" {
@@ -918,7 +916,7 @@ func TestRootBareTextFallbackArmedWatchSteers(t *testing.T) {
 			return agenttest.FinalResponse("Done")
 		},
 	))
-	if _, err := s.jobManager.configureWatch(watchArgs{Target: runtimeMessageAliasCaller, Source: "self", AfterSeconds: 3600}); err != nil {
+	if _, err := s.jobManager.configureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
 		t.Fatal(err)
 	}
 	enqueueCompletedJobNotification(t, s, "watch-wake-job")
@@ -1100,7 +1098,6 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 	t.Run("round_0_unrelated_user_input_delivers_reply", func(t *testing.T) {
 		t.Parallel()
 		env := newHeldJobEnvironment(t.TempDir())
-		t.Cleanup(env.releaseJob)
 		adapter := newFakeAdapter("openai",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
@@ -1117,6 +1114,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			},
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+		t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 		evs, evMu, evDone := collectEvents(s)
 		ctx := tripwireCtx(t)
 
@@ -1128,6 +1126,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			t.Fatalf("turn 2 got=%q communicated=%t quiet=%t reqs=%d err=%v, want \"4\" / true / false / 3 / nil",
 				got, s.communicated(), s.quietlyYielded(), len(adapter.Requests()), err)
 		}
+		releaseHeldJobs(t, env, s)
 		s.Close()
 		<-evDone
 		evMu.Lock()
@@ -1155,7 +1154,6 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 	t.Run("round_1_after_starting_job_delivers_reply", func(t *testing.T) {
 		t.Parallel()
 		env := newHeldJobEnvironment(t.TempDir())
-		t.Cleanup(env.releaseJob)
 		adapter := newFakeAdapter("openai",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
@@ -1169,6 +1167,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			},
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+		t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 		evs, evMu, evDone := collectEvents(s)
 		ctx := tripwireCtx(t)
 
@@ -1177,6 +1176,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			t.Fatalf("got=%q communicated=%t quiet=%t reqs=%d err=%v, want \"Started job_123\" / true / false / 2 / nil",
 				got, s.communicated(), s.quietlyYielded(), len(adapter.Requests()), err)
 		}
+		releaseHeldJobs(t, env, s)
 		s.Close()
 		<-evDone
 		evMu.Lock()
@@ -1205,7 +1205,6 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			t.Fatal(err)
 		}
 		env := newHeldJobEnvironment(dir)
-		t.Cleanup(env.releaseJob)
 		adapter := newFakeAdapter("openai",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
@@ -1229,6 +1228,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			},
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+		t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 		evs, evMu, evDone := collectEvents(s)
 		ctx := tripwireCtx(t)
 
@@ -1240,6 +1240,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			t.Fatalf("turn 2 got=%q communicated=%t quiet=%t reqs=%d err=%v, want \"Port 9180.\" / true / false / 4 / nil",
 				got, s.communicated(), s.quietlyYielded(), len(adapter.Requests()), err)
 		}
+		releaseHeldJobs(t, env, s)
 		s.Close()
 		<-evDone
 		evMu.Lock()
@@ -1272,7 +1273,6 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			t.Fatal(err)
 		}
 		env := newHeldJobEnvironment(dir)
-		t.Cleanup(env.releaseJob)
 		adapter := newFakeAdapter("openai",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
@@ -1299,6 +1299,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			},
 		)
 		s := newSession(t, withProfile(structured), withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+		t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 		ctx := tripwireCtx(t)
 
 		if out, err := s.ProcessInput(ctx, "Start long build", nil); err != nil || out != "" || !s.quietlyYielded() {
@@ -1326,10 +1327,6 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 	t.Run("round_1_starts_second_job_while_first_runs_delivers_reply", func(t *testing.T) {
 		t.Parallel()
 		env := newTwoShellDrainEnvironment(t.TempDir())
-		t.Cleanup(func() {
-			env.finishFirst()
-			env.finishSecond()
-		})
 		adapter := newFakeAdapter("openai",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
@@ -1353,6 +1350,12 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			},
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+		releaseJobs := func() {
+			env.finishFirst()
+			env.finishSecond()
+			waitForAllJobsSettled(t, s.jobManager)
+		}
+		t.Cleanup(releaseJobs)
 		evs, evMu, evDone := collectEvents(s)
 		ctx := tripwireCtx(t)
 
@@ -1364,6 +1367,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			t.Fatalf("turn 2 got=%q quiet=%t communicated=%t reqs=%d err=%v, want \"Started second job.\" / false / true / 4 / nil",
 				got, s.quietlyYielded(), s.communicated(), len(adapter.Requests()), err)
 		}
+		releaseJobs()
 		s.Close()
 		<-evDone
 		evMu.Lock()
@@ -1382,7 +1386,7 @@ func TestQuietYieldRenamedResultToolHasNoProjectedToolCard(t *testing.T) {
 		call.Name = name
 		return agenttest.ToolCallResponse(call)
 	}), withStateDir(t.TempDir()))
-	if _, err := s.jobManager.configureWatch(watchArgs{Target: runtimeMessageAliasCaller, Source: "self", AfterSeconds: 3600}); err != nil {
+	if _, err := s.jobManager.configureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.ProcessInput(tripwireCtx(t), "Wait for work", nil); err != nil || out != "" || !s.quietlyYielded() {

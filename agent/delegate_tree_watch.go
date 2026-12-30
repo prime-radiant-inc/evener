@@ -9,8 +9,10 @@ import (
 	"slices"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/transcript"
 )
 
@@ -40,14 +42,14 @@ func (c *delegateTreeController) ResolveStableWatchSource(actor delegateActor, s
 	}
 	aggregate := c.durable[sourceID]
 	live := c.live[sourceID]
-	if aggregate == nil || !aggregate.CurrentRunOpen || aggregate.Phase != delegatestore.PhaseRunning || live == nil || live.binding == nil || !live.binding.ready || live.binding.runtime == nil {
+	if aggregate == nil || !aggregate.CurrentRunOpen || aggregate.Phase != delegatestore.PhaseRunning || live == nil || live.binding == nil || !live.binding.Ready() || live.binding.Runtime() == nil {
 		return delegateWatchSourceBinding{}, fmt.Errorf("source_not_watchable: stable delegate %q is not running", sourceID)
 	}
 	if c.stopCoversLocked(sourceID) {
 		return delegateWatchSourceBinding{}, errDelegateTargetBusy
 	}
-	lease := live.binding.lease
-	return delegateWatchSourceBinding{lease: &lease, runtime: live.binding.runtime}, nil
+	lease := live.binding.Lease()
+	return delegateWatchSourceBinding{lease: &lease, runtime: live.binding.Runtime()}, nil
 }
 
 func (c *delegateTreeController) ResolveParentWatchSource(actor delegateActor) (delegateWatchSourceBinding, error) {
@@ -72,11 +74,11 @@ func (c *delegateTreeController) ResolveParentWatchSource(actor delegateActor) (
 	}
 	parent := c.durable[parentID]
 	live := c.live[parentID]
-	if parent == nil || !parent.CurrentRunOpen || parent.Phase != delegatestore.PhaseRunning || live == nil || live.binding == nil || !live.binding.ready || live.binding.runtime == nil {
+	if parent == nil || !parent.CurrentRunOpen || parent.Phase != delegatestore.PhaseRunning || live == nil || live.binding == nil || !live.binding.Ready() || live.binding.Runtime() == nil {
 		return delegateWatchSourceBinding{}, fmt.Errorf("source_not_watchable: parent delegate %q is not running", parentID)
 	}
-	lease := live.binding.lease
-	return delegateWatchSourceBinding{lease: &lease, runtime: live.binding.runtime}, nil
+	lease := live.binding.Lease()
+	return delegateWatchSourceBinding{lease: &lease, runtime: live.binding.Runtime()}, nil
 }
 func (c *delegateTreeController) BeginWatchEnqueue(sourceID string, sourceGeneration uint64, receiverID, deliveryID string, updateSeq uint64, terminalSource bool) (*delegateWatchReceipt, error) {
 	retirementRelease, retirementErr := c.beginRetirementMutation()
@@ -315,7 +317,7 @@ func exactUnacknowledgedStableWatchSends(events []jobstore.Event) []jobstore.Wat
 		states = append(states, state)
 	}
 	slices.SortFunc(states, func(a, b jobstore.WatchSendState) int {
-		if c := compareWatchSendState(&a, &b); c != 0 {
+		if c := watch.CompareState(&a, &b); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.DeliveryID, b.DeliveryID)
@@ -430,11 +432,11 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 		if sessionID != receiver.sessionID {
 			return fmt.Errorf("stable watch receiver transcript session %q does not match %q", sessionID, receiver.sessionID)
 		}
-		fold, err := readDelegateAttentionFold(path, sessionID)
+		fold, err := attentionfold.Read(path, sessionID)
 		if err != nil {
 			return err
 		}
-		if _, exists := fold.content[stableWatchAttentionID(state)]; !exists {
+		if _, exists := fold.Content[stableWatchAttentionID(state)]; !exists {
 			continue
 		}
 		now := time.Now().UTC()

@@ -10,7 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -25,7 +27,7 @@ func TestVoicePresentationRetryRestoreAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	params.Input[0].VoicePresentation.Items[0].PlayedSamples = 0
-	pending := s.clientMutations.snapshot().PendingExecutions[params.ClientMutationID]
+	pending := s.clientMutations.Snapshot().PendingExecutions[params.ClientMutationID]
 	if !reflect.DeepEqual(pending.Input[0].VoicePresentation, want) {
 		t.Fatal("caller aliased durable input")
 	}
@@ -45,7 +47,7 @@ func TestVoicePresentationRetryRestoreAndAdmission(t *testing.T) {
 	}
 	wrong := params
 	wrong.ClientMutationID = "wrong-instance"
-	wrong.Input = cloneClientMutationInput(params.Input)
+	wrong.Input = mutationstore.CloneInput(params.Input)
 	wrong.Input[0].VoicePresentation.InstanceID = "other"
 	if _, err := s.AcceptClientMutationStart(wrong); err == nil {
 		t.Fatal("wrong instance admitted")
@@ -73,7 +75,7 @@ func TestVoicePresentationRetryRestoreAndAdmission(t *testing.T) {
 	if reclaimed.ClientMutationID != params.ClientMutationID || !reflect.DeepEqual(reclaimed.VoicePresentation, want) || restored.queueDepth() != 0 {
 		t.Fatal("start restore lost association or entered exposed queue")
 	}
-	steers := clientSteeringFromSnapshot(restored.clientMutations.snapshot())
+	steers := clientSteeringFromSnapshot(restored.clientMutations.Snapshot())
 	if len(steers) != 1 || !reflect.DeepEqual(steers[0].VoicePresentation, want) {
 		t.Fatalf("steer restore: %+v", steers)
 	}
@@ -139,7 +141,7 @@ func TestVoicePresentationFailedStartRecovery(t *testing.T) {
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
 	found := 0
-	for _, entry := range readPersistedTranscriptEntries(t, dir, id) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, id) {
 		turn := entry.Turn
 		if turn.Kind != schema.TurnUserInput || turn.ClientMutationID != "failure-719" {
 			continue
@@ -427,7 +429,7 @@ func TestVoicePresentationActualStartAndSteerRequests(t *testing.T) {
 		t.Fatalf("requests=%d", requests)
 	}
 	inputs := 0
-	for _, entry := range readPersistedTranscriptEntries(t, dir, sess.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, sess.ID()) {
 		turn := entry.Turn
 		if turn.Kind != schema.TurnUserInput && turn.Kind != schema.TurnSteering {
 			continue
@@ -436,7 +438,7 @@ func TestVoicePresentationActualStartAndSteerRequests(t *testing.T) {
 			continue
 		}
 		inputs++
-		if len(turn.Message.Content) != 1 || turn.Message.Content[0].Text != turn.ClientMutationID || turn.Actor.Kind != "human" {
+		if len(turn.Message.Content) != 1 || turn.Message.Content[0].Text != turn.ClientMutationID || turn.Actor == nil || turn.Actor.Kind != "human" {
 			t.Fatalf("stored input changed: %+v", turn)
 		}
 	}

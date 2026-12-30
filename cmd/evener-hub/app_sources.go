@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appserver"
 )
 
 func sourceForThread(sources *appsource.Registry, ref, threadID string) (appsource.Source, error) {
@@ -117,6 +120,13 @@ func daemonOwnershipMayHaveChanged(err error) bool {
 	return isSessionUnavailableError(err) || errors.As(err, &mismatch) || errors.As(err, &initialization)
 }
 
+// isLiveOwnerAnswer reports an error a daemon returned while serving the
+// session, rather than one that leaves its ownership or its reach in doubt.
+func isLiveOwnerAnswer(err error) bool {
+	_, answered := errors.AsType[appwire.WireError](err)
+	return answered && !daemonOwnershipMayHaveChanged(err)
+}
+
 func lockDeletionTarget(ctx context.Context, cfg hubcore.WebConfig, ref, threadID string) (func(), error) {
 	if cfg.ResumeLocks == nil {
 		return func() {}, nil
@@ -205,9 +215,14 @@ func (lookup deletionTargetLookup) fenceError(cfg hubcore.WebConfig, ref, thread
 	if reportRef == "" {
 		reportRef = localAppRef(threadID)
 	}
+	return targetDeletedError(reportRef, clientMutationID)
+}
+
+// targetDeletedError is the hub's typed deletion refusal for ref.
+func targetDeletedError(ref, clientMutationID string) error {
 	return appwire.WireError{
 		Code:    appwire.CodeUnavailable,
-		Message: "target has been deleted: " + reportRef,
+		Message: "target has been deleted: " + ref,
 		Data: appwire.ErrorData{
 			EvenerErrorInfo:  appwire.ErrorActionUnavailable,
 			ClientMutationID: clientMutationID,
@@ -240,7 +255,14 @@ func isTargetDeletedError(err error) bool {
 // legacy pages.
 func isOlderPeerWindowRefusal(err error) bool {
 	wireErr, ok := wireErrorFromError(err)
-	return ok && wireErr.Code == appwire.CodeInvalidParams
+	if !ok || wireErr.Code != appwire.CodeInvalidParams {
+		return false
+	}
+	// A stale cursor or missing turn also uses InvalidParams. Those are
+	// answers about the requested history, not refusals of window fields.
+	data, _ := appwire.DecodedErrorData(wireErr.Data)
+	return data.EvenerErrorInfo == "" || data.EvenerErrorInfo == appwire.ErrorInvalidParams ||
+		data.EvenerErrorInfo == appwire.ErrorWindowUnsupportedOnDaemon
 }
 
 // typedWireErrorData returns the error data carried by a wire error. The wire
@@ -539,25 +561,161 @@ func sessionRequestRecoveryEpoch(ctx context.Context, cfg hubcore.WebConfig, ref
 
 type sessionConnectionRecoveryKey struct{}
 
+// connectionRecoveryState tracks a connection's baseline recovery sequence at
+// connect time plus per-session renewals earned when the client reads a
+// specific session after a forced stop. Renewals are strictly per session so
+// reading an unrelated session neither triggers a peer ping nor lifts the
+// forced-stop fence on another session.
+type connectionRecoveryState struct {
+	connectedAt uint64
+	mu          sync.RWMutex
+	bySession   map[string]uint64
+}
+
+func (s *connectionRecoveryState) snapshot() map[string]uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.bySession) == 0 {
+		return nil
+	}
+	return maps.Clone(s.bySession)
+}
+
+func (s *connectionRecoveryState) renew(ids []string, sequence uint64) {
+	if len(ids) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bySession == nil {
+		s.bySession = make(map[string]uint64, len(ids))
+	}
+	for _, id := range ids {
+		if id != "" && s.bySession[id] < sequence {
+			s.bySession[id] = sequence
+		}
+	}
+}
+
+// connectionRecovery captures the recovery sequences that held on a connection
+// when the hub read the request at hand.
+type connectionRecovery struct {
+	connectedAt uint64
+	bySession   map[string]uint64
+	state       *connectionRecoveryState
+}
+
+func (c connectionRecovery) sequenceFor(sessionID string) uint64 {
+	if seq := c.bySession[sessionID]; seq > c.connectedAt {
+		return seq
+	}
+	return c.connectedAt
+}
+
 func admitSessionConnection(ctx context.Context, cfg hubcore.WebConfig) context.Context {
 	if cfg.ResumeLocks == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, sessionConnectionRecoveryKey{}, cfg.ResumeLocks.RecoverySequence())
+	state := &connectionRecoveryState{connectedAt: cfg.ResumeLocks.RecoverySequence()}
+	return withConnectionRecovery(ctx, state)
+}
+
+func withConnectionRecovery(ctx context.Context, state *connectionRecoveryState) context.Context {
+	return context.WithValue(ctx, sessionConnectionRecoveryKey{}, connectionRecovery{
+		connectedAt: state.connectedAt,
+		bySession:   state.snapshot(),
+		state:       state,
+	})
+}
+
+// admitConnectionRequest keeps for a request what its connection had behind it
+// when the hub read the request.
+func admitConnectionRequest(ctx context.Context) context.Context {
+	if connection, ok := ctx.Value(sessionConnectionRecoveryKey{}).(connectionRecovery); ok && connection.state != nil {
+		return withConnectionRecovery(ctx, connection.state)
+	}
+	return ctx
+}
+
+type staleSessionConnectionError struct {
+	sessionRecoveryAdmissionError
+	required uint64
+}
+
+func (err staleSessionConnectionError) Unwrap() error { return err.sessionRecoveryAdmissionError }
+
+func sessionConnectionAliases(cfg hubcore.WebConfig, targetID string) []string {
+	aliases := cfg.ResumeLocks.RecoveryAliases(targetID)
+	if cfg.Past != nil {
+		if served := cfg.Past.RefSession(targetID); served != "" && served != targetID {
+			aliases = append(aliases, cfg.ResumeLocks.RecoveryAliases(served)...)
+		}
+	}
+	if resolved := cfg.ResumeLocks.ResolvedSessionID(targetID); resolved != "" && resolved != targetID {
+		aliases = append(aliases, cfg.ResumeLocks.RecoveryAliases(resolved)...)
+	}
+	slices.Sort(aliases)
+	return slices.Compact(aliases)
+}
+
+// renewSessionConnection puts the read target's completed recoveries behind
+// the connection of the read that ctx carries, scoped strictly to that session.
+// Sessions without a recovery newer than this connection's current sequence
+// pay no peer ping. When the target session was force-stopped since this
+// connection last observed it, the client answers a ping first so nothing sent
+// before the recovery can still be unread on the socket.
+func renewSessionConnection(ctx context.Context, cfg hubcore.WebConfig, ref, threadID string) context.Context {
+	connection, ok := ctx.Value(sessionConnectionRecoveryKey{}).(connectionRecovery)
+	if !ok || connection.state == nil || cfg.ResumeLocks == nil {
+		return ctx
+	}
+	targetID := deletionThreadID(ref, threadID)
+	if ref != "" {
+		parsed, err := appwire.ParseRef(ref)
+		if err != nil || parsed.SourceID != appwire.LocalSourceID {
+			return ctx
+		}
+		targetID = strings.TrimSpace(parsed.ThreadID)
+	}
+	if targetID == "" {
+		return ctx
+	}
+	err := sessionConnectionRecoveryError(ctx, cfg, ref, threadID)
+	if err == nil {
+		return ctx
+	}
+	stale, isStale := errors.AsType[staleSessionConnectionError](err)
+	if !isStale {
+		return ctx
+	}
+	if err := appserver.ConfirmPeer(ctx); err != nil {
+		return ctx
+	}
+	connection.state.renew(sessionConnectionAliases(cfg, targetID), stale.required)
+	return withConnectionRecovery(ctx, connection.state)
 }
 
 func sessionConnectionRecoveryError(ctx context.Context, cfg hubcore.WebConfig, ref, threadID string) error {
-	sequence, ok := ctx.Value(sessionConnectionRecoveryKey{}).(uint64)
+	connection, ok := ctx.Value(sessionConnectionRecoveryKey{}).(connectionRecovery)
 	if cfg.ResumeLocks == nil {
 		return nil
 	}
+	var required uint64
+	isStale := false
 	stale := func() error {
-		return sessionRecoveryAdmissionError{appwire.Unavailable("session recovery requires Resume on a fresh connection before submitting another action")}
+		return staleSessionConnectionError{
+			sessionRecoveryAdmissionError: sessionRecoveryAdmissionError{appwire.Unavailable("session recovery requires Resume on a fresh connection before submitting another action")},
+			required:                      required,
+		}
 	}
-	if ok && sessionRecoveryState(cfg, ref, threadID).LastRecoverySequence > sequence {
-		return stale()
+	targetID := deletionThreadID(ref, threadID)
+	if ok {
+		if seq := sessionRecoveryState(cfg, ref, threadID).LastRecoverySequence; seq > connection.sequenceFor(targetID) {
+			isStale = true
+			required = seq
+		}
 	}
-	if (!ok || cfg.ResumeLocks.RecoverySequence() <= sequence) && !cfg.ResumeLocks.HasUnconfirmedRecovery() {
+	if !isStale && (!ok || cfg.ResumeLocks.RecoverySequence() <= connection.connectedAt) && !cfg.ResumeLocks.HasUnconfirmedRecovery() {
 		return nil
 	}
 	if ref != "" {
@@ -578,31 +736,41 @@ func sessionConnectionRecoveryError(ctx context.Context, cfg hubcore.WebConfig, 
 		seen[threadID] = true
 		child, found, err := ownershipEntry(ctx, cfg, threadID)
 		if err != nil {
+			if isStale {
+				return stale()
+			}
 			return err
 		}
 		row := child.Row()
 		if !found || (!row.IsSubagent && (row.JobTreeRootSessionID == "" || row.JobTreeRootSessionID == threadID)) {
-			return nil
+			break
 		}
 		parent := row.ParentSessionID
 		if parent == "" {
-			return nil
+			break
 		}
 		owned, err := agent.SessionOwnsDelegate(ctx, child.StateDir, parent, threadID)
 		if err != nil {
+			if isStale {
+				return stale()
+			}
 			return err
 		}
 		if !owned {
-			return nil
+			break
 		}
 		state := cfg.ResumeLocks.RecoveryState(parent)
 		if state.Stopping > 0 || (state.ResumeRequired && !state.ExitConfirmed) {
 			return sessionRecoveryAdmissionError{appwire.Unavailable("delegate owner exit is unconfirmed; recover the owner before submitting another action")}
 		}
-		if ok && state.LastRecoverySequence > sequence {
-			return stale()
+		if ok && state.LastRecoverySequence > max(connection.sequenceFor(targetID), connection.sequenceFor(parent)) {
+			isStale = true
+			required = max(required, state.LastRecoverySequence)
 		}
 		threadID = parent
+	}
+	if isStale {
+		return stale()
 	}
 	return nil
 }

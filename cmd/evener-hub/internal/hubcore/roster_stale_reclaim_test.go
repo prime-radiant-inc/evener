@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -305,4 +306,44 @@ func (p *racingProber) Probe(entry rendezvous.Entry) ProbeResult {
 	}
 	_, p.err = rendezvous.Write(p.dir, p.replacement)
 	return ProbeResult{}
+}
+
+// Two refreshes overlap, and the one that began later publishes first. It
+// learns of a daemon's death from the file the earlier one has read as well, so
+// that file has to stand until one of the two is published.
+func TestRosterOverlappingRefreshesReportAnOldDaemonsCrash(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-2 * crashedFileRetention).UTC()
+	writeRendezvous(t, dir, deadEntry("01CRASHED", 1001, old))
+	live := map[int]bool{1001: true}
+	r := NewRoster(dir, pidProber{sessionID: "01CRASHED", livePIDs: live})
+	var gone []LiveEntry
+	r.SetOnSessionGone(func(entry LiveEntry) { gone = append(gone, entry) })
+	r.Refresh()
+
+	live[1001] = false
+	writeRendezvous(t, dir, deadEntry("01OTHER", 1002, old))
+	var begun atomic.Bool
+	held, release := make(chan struct{}), make(chan struct{})
+	r.SetProcessIdentity(func(entry rendezvous.Entry) ProcessIdentity {
+		// A refresh asks in the order of the files, so the first one stops here
+		// with the crashed daemon's behind it.
+		if entry.PID == 1002 && begun.CompareAndSwap(false, true) {
+			close(held)
+			<-release
+		}
+		return ProcessNotOwner
+	})
+	earlier := make(chan struct{})
+	go func() {
+		defer close(earlier)
+		r.Refresh()
+	}()
+	<-held
+	r.Refresh()
+	close(release)
+	<-earlier
+	if len(gone) != 1 || gone[0].SessionID != "01CRASHED" || !gone[0].Crashed {
+		t.Fatalf("announced gone: %+v, want the session once, as crashed", gone)
+	}
 }

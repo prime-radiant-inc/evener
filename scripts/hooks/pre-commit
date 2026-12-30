@@ -5,7 +5,6 @@
 # Install with `make hooks`. Each tree is formatted by its own pinned Biome and
 # config, run from that tree's directory (never from the repo root, where
 # `npx biome` resolves an unrelated package and checks nothing):
-#   mobile-native/src                          -> mobile-native's Biome
 #   cmd/evener-hub/frontend/src,
 #   appwire-client/typescript                  -> the frontend's Biome
 #
@@ -70,6 +69,7 @@ format_tree() {
 		return 1
 	fi
 
+	# shellcheck disable=SC2033 # xargs runs the git binary, so the wrapper's flags are spelled out here
 	partial=$(printf '%s\n' "$files" | tr '\n' '\0' | xargs -0 git --literal-pathspecs -c core.quotePath=false diff --name-only --)
 	if [ -n "$partial" ]; then
 		echo "pre-commit: these files have unstaged edits on top of what is staged; formatting would stage the edits too:" >&2
@@ -97,17 +97,16 @@ format_tree() {
 if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
 	echo "pre-commit: merge in progress; not formatting (run 'npm run format' in the tree if needed)." >&2
 else
-	native_files=$(formattable 'mobile-native/src/')
 	web_files=$(formattable '(cmd/evener-hub/frontend/src|appwire-client/typescript)/')
 
 	failed=0
-	format_tree mobile-native "$native_files" "format --write" || failed=1
 	format_tree cmd/evener-hub/frontend "$web_files" "check --write --linter-enabled=false" || failed=1
 	[ "$failed" -eq 0 ] || exit 1
 fi
 
 # A copy or symlink of this very hook in .git/hooks would re-exec forever.
 existing="$(git rev-parse --git-common-dir)/hooks/pre-commit"
+# shellcheck disable=SC3013 # -ef is supported by dash and bash, the shells /bin/sh resolves to on the supported platforms
 if [ -x "$existing" ] && [ ! "$existing" -ef "$0" ]; then
 	exec "$existing" "$@"
 fi

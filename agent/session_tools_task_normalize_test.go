@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -173,115 +172,5 @@ func TestTaskTool_PlaceholderEntryWithBadIDRejectsTheCall(t *testing.T) {
 				t.Fatalf("the sibling add committed: %d tasks", n)
 			}
 		})
-	}
-}
-
-func TestTaskIDValue(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		in   any
-		want int
-		ok   bool
-	}{
-		{float64(3), 3, true},
-		{int64(3), 3, true},
-		{json.Number("3"), 3, true},
-		{float64(0), 0, false},
-		{float64(-1), 0, false},
-		{float64(1.5), 0, false},
-		{float64(1e20), 0, false},
-		{int64(0), 0, false},
-		// One bound on every path: ids below 2^53. JSON 2^53+1 decodes to
-		// float64 2^53, so accepting 2^53 would let dispatch take an id the
-		// fingerprint's int64 view rejects.
-		{float64(1<<53 - 1), 1<<53 - 1, true},
-		{int64(1<<53 - 1), 1<<53 - 1, true},
-		{json.Number("9007199254740991"), 1<<53 - 1, true},
-		{float64(1 << 53), 0, false},
-		{int64(1 << 53), 0, false},
-		{float64(1<<53 + 2), 0, false},
-		{int64(1<<53 + 1), 0, false},
-		{int64(math.MaxInt64), 0, false},
-		{json.Number("100000000000000000000"), 0, false},
-		{json.Number("1.5"), 0, false},
-		{"3", 0, false},
-		{nil, 0, false},
-	} {
-		got, ok := taskIDValue(tc.in)
-		if got != tc.want || ok != tc.ok {
-			t.Errorf("taskIDValue(%#v) = %d, %v; want %d, %v", tc.in, got, ok, tc.want, tc.ok)
-		}
-	}
-}
-
-// decodeTaskArgs applies the placeholder rule itself, so a direct caller gets
-// the same reading as dispatch.
-func TestDecodeTaskArgs_NormalizesPlaceholders(t *testing.T) {
-	t.Parallel()
-	_, updates, err := decodeTaskArgs(map[string]any{"update": []any{
-		map[string]any{"id": float64(2), "status": "done", "depends_on": []any{}, "notes": "null"},
-	}})
-	if err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(updates) != 1 || updates[0].DependsOn != nil || updates[0].Notes != "" {
-		t.Fatalf("placeholders should be no change, got %+v", updates)
-	}
-}
-
-// When every update entry is dropped beside real adds, the update key goes
-// too, so the call is the add-only call.
-func TestNormalizeTaskListArgs_DropsEmptiedUpdateKey(t *testing.T) {
-	t.Parallel()
-	add := []any{map[string]any{"type": "verify", "description": "third", "prompt": "p3"}}
-	normalized, err := normalizeTaskListArgs(map[string]any{
-		"add":    add,
-		"update": []any{map[string]any{"id": float64(2), "depends_on": []any{}}},
-	})
-	if err != nil {
-		t.Fatalf("normalize: %v", err)
-	}
-	if _, has := normalized["update"]; has {
-		t.Fatalf("emptied update should be removed: %#v", normalized)
-	}
-}
-
-// read_transcript's NormalizeArgs folds exactly the neutral fields it removes
-// for job refs; other present values keep their own fingerprint. The breaker
-// hashes this normalizer's output, so comparing normalized maps pins the
-// folding without depending on parking (read-only tools are never parked).
-func TestReadTranscriptFingerprintFoldsOnlyNeutralJobDefaults(t *testing.T) {
-	t.Parallel()
-	readTranscript := readTranscriptTool(&toolDeps{})
-	normalize := func(t *testing.T, raw string) map[string]any {
-		t.Helper()
-		var args map[string]any
-		if err := json.Unmarshal([]byte(raw), &args); err != nil {
-			t.Fatalf("decode %s: %v", raw, err)
-		}
-		normalized, err := readTranscript.NormalizeArgs(args)
-		if err != nil {
-			t.Fatalf("normalize %s: %v", raw, err)
-		}
-		return normalized
-	}
-	job := normalize(t, `{"transcript_ref":"job:j1"}`)
-	for _, folded := range []string{
-		`{"transcript_ref":"job:j1","range":""}`,
-		`{"transcript_ref":"job:j1","format":null}`,
-		`{"transcript_ref":"job:j1","context_lines":0}`,
-	} {
-		if got := normalize(t, folded); !reflect.DeepEqual(got, job) {
-			t.Errorf("%s should normalize to %s, got %v", folded, job, got)
-		}
-	}
-	for _, distinct := range [][2]string{
-		{`{"transcript_ref":"job:j1","offset_bytes":0}`, `{"transcript_ref":"job:j1"}`},
-		{`{"transcript_ref":"current","range":""}`, `{"transcript_ref":"current"}`},
-	} {
-		want := normalize(t, distinct[1])
-		if got := normalize(t, distinct[0]); reflect.DeepEqual(got, want) {
-			t.Errorf("%s must keep its own fingerprint, normalized to %v", distinct[0], got)
-		}
 	}
 }

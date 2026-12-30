@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -20,7 +21,7 @@ func (jm *jobManager) createShell(opts createShellOpts) (*jobstore.JobRecord, er
 	}
 	defer release()
 	startedAt := jm.now()
-	jobID, outputPath, output, err := jm.createJobOutput()
+	jobID, outputPath, output, err := job.CreateOutput(jm.store, jm.dir, jm.sessionID, maxJobOutputRetentionBytes, jm.newJobID, jm.createOutput)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +59,7 @@ func (jm *jobManager) createShell(opts createShellOpts) (*jobstore.JobRecord, er
 		_ = jobstore.RemoveOutputArtifacts(outputPath)
 		return nil, errJobManagerClosing
 	}
-	started := jobStartedEvent(rec)
+	started := job.StartedEvent(rec)
 	if err := jm.appendEvent(started); err != nil {
 		jm.mu.Unlock()
 		_ = output.Close()
@@ -67,11 +68,11 @@ func (jm *jobManager) createShell(opts createShellOpts) (*jobstore.JobRecord, er
 	}
 	if err := jm.forwardLocked(started); err != nil {
 		_ = output.Close()
-		if terminalErr := jm.appendStartForwardFailure(rec.JobID, output, rec.Provenance); terminalErr != nil {
+		if terminalErr := job.AppendStartForwardFailure(rec, output, jm.now, jm.appendEvent); terminalErr != nil {
 			run.forwardDisabled = true
 			jm.running[jobID] = run
 			jm.mu.Unlock()
-			go jm.finalizeShellAsync(jobID, jobstore.StatusFailed, "forward_failed", nil)
+			go jm.shellFinalization(jobID, jobstore.StatusFailed, "forward_failed", nil).UntilDurable(jm.clock)
 			return nil, errors.Join(err, terminalErr)
 		}
 		jm.mu.Unlock()

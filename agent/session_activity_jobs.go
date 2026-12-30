@@ -1,15 +1,15 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
-	"time"
 
 	"primeradiant.com/evener/agent/activitybound"
 
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
@@ -47,7 +47,7 @@ func (read *sessionActivityRead) runtime(id string) *Session {
 	}
 	return nil
 }
-func (read *sessionActivityRead) prepareSources(ctx context.Context, walk *sessionActivityWalk, watches bool) (bool, error) {
+func (read *sessionActivityRead) prepareSources(ctx context.Context, walk *activityquery.Walk, watches bool) (bool, error) {
 	if read.index.controller == nil {
 		complete, err := read.advanceDelegates(ctx)
 		if err != nil || !complete {
@@ -62,6 +62,7 @@ func (read *sessionActivityRead) prepareSources(ctx context.Context, walk *sessi
 		if controller != nil {
 			controller.mu.Lock()
 		}
+		admission := read.latestAdmission()
 		owners := read.owners()
 		if watches {
 			owners = map[string]bool{read.rootID: true}
@@ -71,30 +72,12 @@ func (read *sessionActivityRead) prepareSources(ctx context.Context, walk *sessi
 				}
 			}
 		}
-		for owner := range owners {
-			walk.Owners = append(walk.Owners, owner)
-		}
 		if controller != nil {
 			controller.mu.Unlock()
 		}
-		slices.Sort(walk.Owners)
-		for _, owner := range walk.Owners {
-			path := filepath.Join(jobsDir(read.stateDir, owner), "jobs.jsonl")
-			info, err := os.Stat(path)
-			if err != nil && !os.IsNotExist(err) {
-				sourceErr := sessionActivitySourceReadError("session job source unavailable", err)
-				if !read.excludeUnavailableSource(walk, owner, sourceErr) {
-					return false, sourceErr
-				}
-				continue
-			}
-			if info != nil {
-				walk.Cutoffs[owner] = info.Size()
-			} else {
-				walk.Cutoffs[owner] = 0
-			}
+		if err := read.index.BindSources(walk, read.stateDir, owners, admission); err != nil {
+			return false, err
 		}
-		walk.SourcesReady = true
 	}
 	for walk.SourcePosition < len(walk.Owners) {
 		if err := ctx.Err(); err != nil {
@@ -102,8 +85,8 @@ func (read *sessionActivityRead) prepareSources(ctx context.Context, walk *sessi
 		}
 		owner := walk.Owners[walk.SourcePosition]
 		if !walk.UnavailableSources[owner] {
-			ready, err := read.advanceJobs(ctx, owner)
-			if err != nil && !read.excludeUnavailableSource(walk, owner, err) {
+			ready, err := read.advanceJobs(ctx, owner, walk.Admission)
+			if err != nil && !read.index.ExcludeUnavailableSource(walk, owner, err) {
 				return false, err
 			}
 			if err == nil && !ready {
@@ -111,44 +94,23 @@ func (read *sessionActivityRead) prepareSources(ctx context.Context, walk *sessi
 			}
 		}
 		walk.SourcePosition++
-		read.index.progress++
+		read.index.Progress++
 	}
 	walk.SourcePosition = 0
 	return true, nil
 }
 
-// Independent journals remain readable when a sibling is unavailable. A walk
-// keeps that source excluded; a fresh root read can admit it after recovery.
-// Context cancellation and source-incarnation changes still invalidate the read.
-func (read *sessionActivityRead) excludeUnavailableSource(walk *sessionActivityWalk, owner string, err error) bool {
-	var wire appwire.WireError
-	if len(walk.Owners) < 2 || !errors.As(err, &wire) || wire.Code != appwire.CodeUnavailable {
-		return false
-	}
-	if walk.UnavailableSources == nil {
-		walk.UnavailableSources = make(map[string]bool)
-	}
-	walk.UnavailableSources[owner] = true
-	walk.Issues = append(walk.Issues, appwire.SessionActivityIssue{Ref: encodeRef("", owner), Code: "unavailable"})
-	if source := read.index.jobs[owner]; source != nil {
-		source.Complete = false
-	}
-	return true
-}
-
-func (read *sessionActivityRead) advanceJobs(ctx context.Context, owner string) (bool, error) {
-	index := read.index.jobs[owner]
-	if index == nil {
-		index = &sessionActivityJobIndex{Jobs: make(map[string]*jobstore.JobRecord), Watches: make(map[string]*jobstore.WatchRecord), Configs: make(map[string]*jobstore.WatchConfigSnapshot), Created: make(map[string]time.Time), CreationOffsets: make(map[string]int64), Delivered: make(map[string]bool), DeliveryTimes: make(map[string][]string), DeliveryCounts: make(map[string]int)}
-		read.index.jobs[owner] = index
-	}
+// advanceJobs folds one bounded step of owner's journal. admission is recorded
+// only when this call opens the fold.
+func (read *sessionActivityRead) advanceJobs(ctx context.Context, owner string, admission uint64) (bool, error) {
+	index := read.index.JobSource(owner, admission)
 	path := filepath.Join(jobsDir(read.stateDir, owner), "jobs.jsonl")
 	version := read.index.revision.Load()
 	if read.bytes <= 128 {
 		return false, nil
 	}
 	read.bytes -= int64(len(index.Source.Tail))
-	info, err := read.index.checkSource(path, &index.Source)
+	info, err := read.index.CheckSource(path, &index.Source, nil)
 	if err != nil {
 		return false, err
 	}
@@ -179,110 +141,59 @@ func (read *sessionActivityRead) advanceJobs(ctx context.Context, owner string) 
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
-			return false, sessionActivitySourceReadError("retained job journal unavailable", scanErr)
+			return false, activityquery.SourceReadError("retained job journal unavailable", scanErr)
 		}
 		used := cursor.Journal.Offset - before
-		if cursor.Journal.Info != nil && !os.SameFile(index.Source.Info, cursor.Journal.Info) {
-			read.index.reset()
-			return false, appwire.SessionActivityCursorStale()
-		}
-		if _, sourceErr := read.index.checkSource(path, &index.Source); sourceErr != nil {
+		if _, sourceErr := read.index.CheckSource(path, &index.Source, cursor.Journal.Info); sourceErr != nil {
 			return false, sourceErr
 		}
-		read.index.rawBytes += uint64(cursor.Journal.ReadBytes)
+		read.index.RawBytes += uint64(cursor.Journal.ReadBytes)
 		read.bytes -= cursor.Journal.ReadBytes + 128
 		read.budget -= max(len(events), cursor.Journal.ReadLines)
-		read.index.progress += uint64(used) + uint64(len(events))
-		if err := read.acceptJobPage(path, index, cursor, events, complete); err != nil {
+		read.index.Progress += uint64(used) + uint64(len(events))
+		if err := read.index.AcceptJobPage(path, index, cursor, events, complete); err != nil {
 			return false, err
 		}
 		if !complete && used == 0 && len(events) == 0 {
-			return false, sessionActivitySourceUnavailable("retained job journal append incomplete")
+			return false, activityquery.SourceUnavailable("retained job journal append incomplete")
 		}
 		reserved = true
 	}
-	for index.PendingPosition < len(index.Pending) {
-		i := index.PendingPosition
-		event := index.Pending[i]
-		if !reserved {
-			if read.budget == 0 {
-				return false, nil
-			}
-			read.budget--
-		}
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		jobstore.Apply(index.Jobs, index.Watches, event)
-		if event.Kind == jobstore.EventJobStarted {
-			key := "job:" + event.JobID
-			if _, exists := index.CreationOffsets[key]; !exists {
-				index.CreationOffsets[key] = index.PendingEnds[i]
-				at := event.TS
-				if event.StartedAt != nil {
-					at = *event.StartedAt
-				}
-				creationKey := sessionActivityCreationKey(at, event.JobID)
-				creationKey.SourceSessionID = owner
-				index.JobKeys = insertSessionActivityKey(index.JobKeys, creationKey)
-			}
-		}
-		if event.Kind == jobstore.EventWatchRegistered && index.Watches[event.WatchID] != nil {
-			key := "watch:" + event.WatchID
-			if _, exists := index.CreationOffsets[key]; !exists {
-				index.CreationOffsets[key] = index.PendingEnds[i]
-				index.Created[event.WatchID] = event.TS
-				creationKey := sessionActivityCreationKey(event.TS, event.WatchID)
-				creationKey.SourceSessionID = owner
-				index.WatchKeys = insertSessionActivityKey(index.WatchKeys, creationKey)
-			}
-			index.Configs[event.WatchID] = event.Watch.Config
-		}
-		if event.Kind == jobstore.EventWatchCleared {
-			if record := index.Watches[event.WatchID]; record != nil && !record.Active {
-				index.Ended = slices.DeleteFunc(index.Ended, func(id string) bool { return id == event.WatchID })
-				index.Ended = append(index.Ended, event.WatchID)
-				if len(index.Ended) > watchHistoryCap {
-					index.Ended = index.Ended[len(index.Ended)-watchHistoryCap:]
-				}
-			}
-		}
-		if send := event.WatchSend; event.Kind == jobstore.EventWatchSendDelivered && send != nil && !send.EndNotice {
-			identity := send.DeliveryID
-			if identity == "" {
-				identity = send.Key.WatchID + ":" + send.CreatedAt.Format(time.RFC3339Nano)
-			}
-			if !index.Delivered[identity] {
-				index.Delivered[identity] = true
-				id := send.Key.WatchID
-				index.DeliveryCounts[id]++
-				ring := index.DeliveryTimes[id]
-				ring = append(ring, event.TS.UTC().Format(time.RFC3339Nano))
-				if len(ring) > 16 {
-					ring = ring[len(ring)-16:]
-				}
-				index.DeliveryTimes[id] = ring
-			}
-		}
-		index.PendingPosition++
-	}
+	return index.Fold(ctx, owner, version, &read.budget, reserved, watchHistoryCap)
+}
 
-	index.Complete = index.PendingComplete
-	index.Established = index.Established || index.Complete
-	index.Version = version
-	index.Pending = nil
-	index.PendingEnds = nil
-	index.PendingPosition = 0
-	return index.Complete, nil
+// latestAdmission is the newest delegate admission this read can see. The caller
+// holds the controller's lock when there is one.
+func (read *sessionActivityRead) latestAdmission() uint64 {
+	if controller := read.index.controller; controller != nil {
+		return controller.activityAdmission
+	}
+	return uint64(max(0, read.index.DelegateCursor.Journal.Offset))
+}
+
+func (read *sessionActivityRead) admissionOf(delegateID string) uint64 {
+	if controller := read.index.controller; controller != nil {
+		return controller.activityAdmissions[delegateID]
+	}
+	return uint64(max(0, read.index.DelegateOffsets[delegateID]))
 }
 
 // Summary demand catches up only sources whose complete authority was already
-// established. Source replacement retires that eligibility with the index.
-func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners map[string]bool, pageBudget *sessionActivityPageBudget) (bool, []appwire.SessionActivityIssue, error) {
+// established, and the new descendants of such a source, whose journals hold
+// nothing older than that authority. Source replacement retires that
+// eligibility with the index.
+func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners map[string]bool, newSources map[string]uint64, pageBudget *activityquery.PageBudget) (bool, []appwire.SessionActivityIssue, error) {
+	settled := func(owner string) bool {
+		source := read.index.Jobs[owner]
+		if source == nil || !source.Established {
+			_, isNew := newSources[owner]
+			return !isNew
+		}
+		return source.Complete && source.Version == read.index.revision.Load()
+	}
 	var ordered []string
 	for owner := range owners {
-		source := read.index.jobs[owner]
-		if source == nil || !source.Established || source.Complete && source.Version == read.index.revision.Load() {
+		if settled(owner) {
 			continue
 		}
 		ordered = append(ordered, owner)
@@ -293,19 +204,18 @@ func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners 
 	slices.Sort(ordered)
 	// Start after the previous admitted source so a growing journal cannot
 	// consume every summary budget while another established source waits.
-	start, found := slices.BinarySearch(ordered, read.index.summaryOwner)
+	start, found := slices.BinarySearch(ordered, read.index.SummaryOwner)
 	if found {
 		start++
 	}
 	ordered = append(ordered[start:], ordered[:start]...)
-	walk := &sessionActivityWalk{}
+	walk := &activityquery.Walk{}
 	for owner := range owners {
 		walk.Owners = append(walk.Owners, owner)
 	}
 	pending := false
 	for _, owner := range ordered {
-		source := read.index.jobs[owner]
-		if source == nil || !source.Established || source.Complete && source.Version == read.index.revision.Load() {
+		if settled(owner) {
 			continue
 		}
 		if read.budget == 0 || read.bytes <= 128 {
@@ -317,24 +227,24 @@ func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners 
 		// attempted owner so the next pass starts with the unvisited source.
 		candidate := *pageBudget
 		issue := appwire.SessionActivityIssue{Ref: encodeRef("", owner), Code: "unavailable"}
-		if !candidate.fits(issue, nil) {
-			if pageBudget.rows == 0 {
+		if !candidate.Fits(issue, nil) {
+			if pageBudget.Empty() {
 				return false, nil, appwire.Unavailable("session activity summary context and issue exceed response budget")
 			}
 			pending = true
 			break
 		}
-		read.index.summaryOwner = owner
-		complete, err := read.advanceJobs(ctx, owner)
+		read.index.SummaryOwner = owner
+		complete, err := read.advanceJobs(ctx, owner, newSources[owner])
 		if err != nil {
 			// Source checks can fail before journal scanning spends allowance.
 			// Failed scans already consume the remaining request budget.
 			read.budget = max(0, read.budget-1)
 			var wire appwire.WireError
-			if errors.As(err, &wire) && read.context.Epoch != read.index.epoch {
+			if errors.As(err, &wire) && read.context.Epoch != read.index.Epoch {
 				return false, nil, nil
 			}
-			if read.excludeUnavailableSource(walk, owner, err) {
+			if read.index.ExcludeUnavailableSource(walk, owner, err) {
 				*pageBudget = candidate
 				continue
 			}
@@ -345,55 +255,9 @@ func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners 
 	return pending, walk.Issues, nil
 }
 
-func (read *sessionActivityRead) acceptJobPage(path string, index *sessionActivityJobIndex, cursor jobstore.PageCursor, events []jobstore.Event, complete bool) error {
-	// A failed fingerprint capture must leave the accepted scanner/fold boundary intact.
-	if err := read.captureTail(path, &index.Source, cursor.Journal.Offset); err != nil {
-		return err
-	}
-	index.Cursor = cursor
-	index.Complete = false
-	index.Pending = events
-	index.PendingEnds = cursor.EventEnds
-	index.PendingComplete = complete
-	index.PendingPosition = 0
-	return nil
-}
-
-// nextKey visits only the next bounded candidates without sorting historical rows.
-func (read *sessionActivityRead) nextKey(walk *sessionActivityWalk, after sessionActivityKey, watch bool) (string, sessionActivityKey, bool) {
-	var selected sessionActivityKey
-	selectedOwner := ""
-	found := false
-	for _, owner := range walk.Owners {
-		source := read.index.jobs[owner]
-		if source == nil || walk.UnavailableSources[owner] {
-			continue
-		}
-		keys := source.JobKeys
-		if watch {
-			keys = source.WatchKeys
-		}
-		position := len(keys) - 1
-		if after.ID != "" {
-			at, _ := slices.BinarySearchFunc(keys, after, sessionActivityKey.compare)
-			position = at - 1
-		}
-		if position >= 0 && (!found || selected.before(keys[position])) {
-			selected = keys[position]
-			selectedOwner = owner
-			found = true
-		}
-	}
-	return selectedOwner, selected, found
-}
-
-func activityJobEligible(record *jobstore.JobRecord) bool {
-	return record != nil && record.Type == jobstore.JobShell && record.Background
-}
-
 func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.SessionActivityListParams) (appwire.SessionJobsResponse, error) {
 	result := appwire.SessionJobsResponse{Context: read.context, Scope: read.scope}
-	token, walk, err := read.index.token(params, appwire.SessionActivityResourceJobs, read.context.SessionID)
+	token, walk, err := read.index.Token(params, appwire.SessionActivityResourceJobs, read.context.SessionID, activityMaxTokenBytes)
 	if err != nil {
 		return result, err
 	}
@@ -402,34 +266,32 @@ func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.Se
 		return result, err
 	}
 	result.Page.Issues = append([]appwire.SessionActivityIssue(nil), walk.Issues...)
-	pageBudget := newSessionActivityPageBudget(result)
-	if pageBudget.bytes > sessionActivityPageBytes-2048 {
+	pageBudget := activityquery.NewPageBudget(result)
+	if pageBudget.Oversized() {
 		return result, appwire.Unavailable("session activity context and issues exceed response budget")
 	}
 	if !complete {
-		result.Page.NextCursor = read.index.encode(token)
+		result.Page.NextCursor = read.index.Encode(token)
 		return result, nil
 	}
-	if !walk.Ready {
-		_, walk.Highwater, _ = read.nextKey(walk, sessionActivityKey{}, false)
-		walk.Ready = true
-	}
+	read.index.StartRows(walk, false)
 	for read.budget > 0 && len(result.Jobs) < params.Limit {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		owner, key, found := read.nextKey(walk, token.After, false)
+		owner, key, found := read.index.NextKey(walk, token.After, false)
 		if !found {
 			result.Page.Complete = true
 			break
 		}
 		read.budget--
-		source := read.index.jobs[owner]
-		record := source.Jobs[key.ID]
-		if !activityJobEligible(record) || source.CreationOffsets["job:"+key.ID] > walk.Cutoffs[owner] || walk.Highwater.before(key) {
+		record := read.index.Job(walk, read.scope, owner, key)
+		if record == nil {
 			token.After = key
 			continue
 		}
+		// OwnerRef names the journal that answers for the row, which for a
+		// forwarded copy is its holder; OwnerSessionID names who ran the job.
 		row := projectActivityJob(record, encodeRef("", owner))
 		if runtime := read.runtime(owner); runtime != nil && runtime.jobManager != nil {
 			jm := runtime.jobManager
@@ -443,13 +305,13 @@ func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.Se
 			}
 			jm.mu.Unlock()
 		}
-		row.OwnerSessionID = owner
+		row.OwnerSessionID = cmp.Or(row.OwnerSessionID, owner)
 		row.Description = activitybound.Truncate(row.Description, activityMaxDelegateProseRunes)
 		row.Command = activitybound.Truncate(row.Command, activityMaxDelegateProseRunes)
 		row.Task = activitybound.Truncate(row.Task, activityMaxDelegateProseRunes)
 		row.Reason = activitybound.Truncate(row.Reason, activityMaxDelegateProseRunes)
 		result.Jobs = append(result.Jobs, row)
-		if !pageBudget.fits(row, result) {
+		if !pageBudget.Fits(row, result) {
 			result.Jobs = result.Jobs[:len(result.Jobs)-1]
 			if len(result.Jobs) == 0 {
 				return result, appwire.Unavailable("session activity row exceeds response budget")
@@ -459,10 +321,10 @@ func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.Se
 		token.After = key
 	}
 	if !result.Page.Complete {
-		if _, _, found := read.nextKey(walk, token.After, false); !found {
+		if _, _, found := read.index.NextKey(walk, token.After, false); !found {
 			result.Page.Complete = true
 		} else {
-			result.Page.NextCursor = read.index.encode(token)
+			result.Page.NextCursor = read.index.Encode(token)
 		}
 	}
 	result.Page.Complete = result.Page.Complete && len(result.Page.Issues) == 0

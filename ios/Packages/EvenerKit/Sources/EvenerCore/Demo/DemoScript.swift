@@ -12,7 +12,7 @@ struct DemoTurnScript {
 enum DemoInput {
     /// The session starts the turn itself, as a goal continuation does.
     case none
-    case user(String, images: [InputItem] = [])
+    case user(String, images: [InputItem] = [], actor: SessionActor? = nil)
     case steering(String, kind: SteeringKind)
 }
 

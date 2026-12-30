@@ -41,6 +41,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,9 +50,11 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -161,14 +164,14 @@ func toolWireWorkspace(t *testing.T) (string, *Session) {
 		"---\nname: systematic-debugging\ndescription: Find the root cause first\n---\n# Systematic debugging\n\nFind the root cause first.\n")
 	// The project's state bucket holds one earlier session, which the
 	// transcript tools read and search.
-	stateDir := newBucket(t)
-	writeFindSession(t, stateDir, findMetaSpec{
-		id:         toolWireEarlierSession,
-		name:       "Settle race in the tree",
-		model:      "gpt-5.2",
-		workingDir: toolWireCwd,
-		turnCount:  1,
-		updated:    wireFixtureStart.Add(-24 * time.Hour),
+	stateDir := transcripttest.NewBucket(t)
+	transcripttest.SeedSessionSpec(t, stateDir, transcripttest.SessionSpec{
+		ID:         toolWireEarlierSession,
+		Name:       "Settle race in the tree",
+		Model:      "gpt-5.2",
+		WorkingDir: toolWireCwd,
+		TurnCount:  1,
+		UpdatedAt:  wireFixtureStart.Add(-24 * time.Hour),
 	}, "The settle race comes from the drain running after settle reads the tree.")
 	// Every shell call's foreground wait is the ceiling; only a call that
 	// names its own wait (call_shell_timeout) waits less.
@@ -178,6 +181,21 @@ func toolWireWorkspace(t *testing.T) (string, *Session) {
 		AgentsDocPath:           filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 		StateDir:                stateDir,
 	}))
+	// A command can outlast its foreground wait before it has printed anything
+	// on a loaded machine, so the wait ends only once there is output to record.
+	jm := s.jobManager
+	jm.shellBeforeBlockTimeoutDecision = func(*atomic.Bool) {
+		testwait.Until(t, "output from the command whose foreground wait ended", func() bool {
+			jm.mu.Lock()
+			defer jm.mu.Unlock()
+			for _, run := range jm.running {
+				if run.output.Len() > 0 {
+					return true
+				}
+			}
+			return false
+		})
+	}
 	skillDir := filepath.Join(dir, "skills", "systematic-debugging")
 	s.skills.Entries["systematic-debugging"] = skill.Descriptor{
 		CatalogName: "systematic-debugging",
@@ -660,9 +678,9 @@ func TestToolCallWireFixtures(t *testing.T) {
 			args: map[string]any{"operation": "remove", "name": "settle-fix"},
 		},
 		{
-			id: "call_worktree_prune", tool: "manage_worktree", inRepo: true, normalize: withFixedRepo(repo),
-			note: "A prune with nothing it may remove: the removed worktree is still in its grace period, and the lane has no evener record.",
-			args: map[string]any{"operation": "prune"},
+			id: "call_worktree_sweep", tool: "manage_worktree", inRepo: true, normalize: withFixedRepo(repo),
+			note: "A sweep with nothing it may remove: the removed worktree is still in its grace period, and the lane has no evener record.",
+			args: map[string]any{"operation": "sweep"},
 		},
 		{
 			id: "call_worktree_adopt", tool: "manage_worktree", inRepo: true, normalize: withFixedRepo(repo),
@@ -867,7 +885,7 @@ func TestToolCallWireFixtures(t *testing.T) {
 			}
 			return toolWireRepoRelocated(repo, text)
 		}),
-	}, "the AppWire package and mobile-native tests that read it")
+	}, "the AppWire package, frontend and iPhone tests that read it")
 }
 
 // toolWireRelocated rewrites every machine-specific spelling, wherever it

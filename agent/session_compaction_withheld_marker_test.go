@@ -17,18 +17,15 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
 
 // foldTailFaultFS counts Sync calls on the transcript file once armed and
-// fails exactly the Nth, one-shot. The fold's compaction markers are buffered
-// writes that carry no fsync of their own, so with a young SyncInterval the
-// syncs after arming are the staged retained-tail copies' durable writes:
-// arming on the second makes the first copy land durably and the second fail
-// and roll back — the transcript I/O failure shape of issue #1158, with lines
-// on both sides of the failure for the withhold to take back out.
+// fails exactly the Nth, one-shot. A fold commits its transcript entries with one write and
+// one fsync, so the first sync after arming is the whole commit's.
 type foldTailFaultFS struct {
 	afero.Fs
 	mu         sync.Mutex
@@ -82,10 +79,8 @@ func (file *foldTailFaultFile) Sync() error {
 // all be written durably must not publish its compaction marker. The marker
 // is what a resume anchors on to discard every entry before it, so a marker
 // whose replacement copies never landed silently loses the turns it folded
-// away. Here the first staged copy lands durably and the second fails, so the
-// transaction's lines span both sides of the failure: the original entries
-// must stay readable through a resume with the landed copy taken back out
-// (each original exactly once), the fold's records must never reach a
+// away. Here the commit's sync fails: the original entries must stay readable
+// through a resume, each exactly once, the fold's records must never reach a
 // recorded-entry or published-length consumer, and the in-memory fold still
 // stands (the live history is compacted and Compact succeeds).
 func TestCompactionWithholdsMarkerWhenRetainedTailWriteFails(t *testing.T) {
@@ -146,7 +141,7 @@ func TestCompactionWithholdsMarkerWhenRetainedTailWriteFails(t *testing.T) {
 	}
 	updateSessionTestConfig(s, func(cfg *testConfig) {
 		cfg.beforeFoldTranscriptCommit = func() {
-			fs.arm(2) // the first staged copy lands, the second fails
+			fs.arm(1) // the commit's one sync fails
 		}
 	})
 
@@ -154,15 +149,12 @@ func TestCompactionWithholdsMarkerWhenRetainedTailWriteFails(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 
-	// The scenario really ran: the first staged copy's durable write synced
-	// (and landed) before the armed fault hit the second. Fewer than two
-	// syncs means the fault hit some other write and the assertions below
-	// would prove nothing.
-	if n := fs.syncsSinceArm(); n < 2 {
-		t.Fatalf("only %d sync(s) since arming, want the first staged copy to land before the second failed: the fault hit the wrong write", n)
+	// The scenario really ran: the armed fault hit the commit's sync.
+	if n := fs.syncsSinceArm(); n < 1 {
+		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
 
-	entries := readPersistedTranscriptEntries(t, dir, s.ID())
+	entries := transcripttest.ReadPersistedEntries(t, dir, s.ID())
 	markers := 0
 	for _, entry := range entries {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
@@ -186,7 +178,7 @@ func TestCompactionWithholdsMarkerWhenRetainedTailWriteFails(t *testing.T) {
 			}
 		}
 		if n != 1 {
-			t.Fatalf("resumed history holds input %d %d times, want exactly 1: the original must stay readable and the landed copy must be taken back out", i, n)
+			t.Fatalf("resumed history holds input %d %d times, want exactly 1: the original must stay readable and no copy may stand", i, n)
 		}
 	}
 
@@ -285,17 +277,17 @@ func TestWithheldFoldKeepsTheConversationCovered(t *testing.T) {
 				return // a later request's empty publication must not re-arm the fault
 			}
 			faultArmed = true
-			fs.arm(2) // the first staged copy lands, the second fails
+			fs.arm(1) // the commit's one sync fails
 		}
 	})
 
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
-	if n := fs.syncsSinceArm(); n < 2 {
-		t.Fatalf("only %d sync(s) since arming, want the first staged copy to land before the second failed: the fault hit the wrong write", n)
+	if n := fs.syncsSinceArm(); n < 1 {
+		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
 			t.Fatal("the withheld fold published a compaction marker whose staged retained-tail copy write failed")
 		}
@@ -320,7 +312,7 @@ func TestWithheldFoldKeepsTheConversationCovered(t *testing.T) {
 		t.Fatalf("the withheld fold left the conversation non-authoritative: state=%+v", state)
 	}
 	var output *appwire.ConversationOutputProvenance
-	for index, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for index, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if item, ok := apptranscript.CommunicateItem(entry.Turn.TurnID, index, entry.Turn); ok {
 			output = item.ConversationProvenance
 		}
@@ -369,14 +361,14 @@ func TestWithheldFoldSnapshotKeepsCoverageAfterAnotherFold(t *testing.T) {
 		cfg.beforeFoldTranscriptCommit = func() {
 			if !armed {
 				armed = true
-				fs.arm(2)
+				fs.arm(1)
 			}
 		}
 	})
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatalf("withheld Compact: %v", err)
 	}
-	if n := fs.syncsSinceArm(); n < 2 {
+	if n := fs.syncsSinceArm(); n < 1 {
 		t.Fatalf("staged tail fault did not run: got %d syncs", n)
 	}
 	s.mu.Lock()
@@ -405,7 +397,7 @@ func TestWithheldFoldSnapshotKeepsCoverageAfterAnotherFold(t *testing.T) {
 		}
 	})
 	var timings events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 	if !publishedSecond {
@@ -470,17 +462,17 @@ func TestWithheldFoldReEmitsNotesContextOnTheNextRequest(t *testing.T) {
 				return // a later request's empty publication must not re-arm the fault
 			}
 			faultArmed = true
-			fs.arm(2) // the first staged copy lands, the second fails
+			fs.arm(1) // the commit's one sync fails
 		}
 	})
 
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
-	if n := fs.syncsSinceArm(); n < 2 {
-		t.Fatalf("only %d sync(s) since arming, want the first staged copy to land before the second failed: the fault hit the wrong write", n)
+	if n := fs.syncsSinceArm(); n < 1 {
+		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
 			t.Fatal("the withheld fold published a compaction marker whose staged retained-tail copy write failed")
 		}
@@ -494,7 +486,8 @@ func TestWithheldFoldReEmitsNotesContextOnTheNextRequest(t *testing.T) {
 	}
 
 	var timings events.RoundTimings
-	_, _, _, req, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
+	prepared, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -562,12 +555,11 @@ func TestRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 			close(inWindow)
 			select {
 			case <-releaseFold:
-			// TRIPWIRE: the park is released by the request goroutine, and a
+			// The park is released by the request goroutine, and a
 			// snapshot that waits on the transcript door is exactly what this
 			// bound exists to break: no completion signal can arrive while the
 			// fold holds the door, so a hang here is the finding, not a slow
-			// machine. Generous only to keep a real deadlock from consuming
-			// the whole test binary timeout.
+			// machine.
 			case <-time.After(2 * time.Second):
 				// A snapshot that holds the door cannot pass this park while
 				// the fold holds it, so the timeout ends the park for both.
@@ -587,7 +579,7 @@ func TestRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 	requestDone := make(chan error, 1)
 	go func() {
 		var timings events.RoundTimings
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
+		_, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
 		requestDone <- err
 	}()
 	if err := <-compactDone; err != nil {
@@ -646,8 +638,7 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	s.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = s
-	c.live[lease.delegateID].binding.runtime = s
+	c.live[lease.delegateID].bindFixtureRuntime(s)
 	c.mu.Unlock()
 
 	// The strategy is cleared so the request below runs no context-management
@@ -689,7 +680,7 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 	inFlight := assistantThinkingTurn("other-work", "gpt-5.2", "gpt-5.2")
 	inFlight.Message.Content[1].Text = leasedInFlightText
 	s.history = append(s.history, inFlight)
-	s.turnBoundaries.inFlight = len(s.history) - 1
+	s.turnBoundaries.InFlight = len(s.history) - 1
 	s.mu.Unlock()
 
 	// The snapshot hook spawns the fold only after the round's first capture,
@@ -706,18 +697,17 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 			close(inWindow)
 			select {
 			case <-releaseFold:
-			// TRIPWIRE: the request's completion releases this park in
-			// milliseconds once its leased read passes the window; when that
-			// read instead waits on the door this park holds, a lock waiter
-			// exposes no signal to await, so this far-above ceiling is what
-			// ends the park for it.
+			// The request's completion releases this park in milliseconds once
+			// its leased read passes the window; when that read instead waits on
+			// the door this park holds, a lock waiter exposes no signal to await,
+			// so this far-above ceiling is what ends the park for it.
 			case <-time.After(2 * time.Second):
 			}
 		}
 		cfg.afterModelHistorySnapshot = func() {
 			s.mu.Lock()
 			beforeFoldTurns = len(s.history)
-			beforeFoldBaseline = s.turnBoundaries.inFlight
+			beforeFoldBaseline = s.turnBoundaries.InFlight
 			s.mu.Unlock()
 			go func() { compactDone <- s.Compact(context.Background()) }()
 			<-inWindow
@@ -731,7 +721,8 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 		// Round 1, not 0: round zero initializes the boundary to the current
 		// history length, which would erase the in-flight boundary seeded above
 		// and make the exemption vacuous.
-		_, _, _, req, _, _, err := s.prepareModelRequestWithError(ctx, 1, &timings)
+		prepared, err := s.prepareModelRequestWithError(ctx, 1, &timings)
+		req := prepared.request
 		builtReq <- req
 		requestDone <- err
 	}()
@@ -814,17 +805,17 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 	// projection here would confirm the session's own bookkeeping, which the
 	// fold corrects either way; this check proves the two captures disagree.
 	projection := s.delegateModelHistorySnapshotWithCoverage()
-	if projection.boundaries.inFlight < 0 || projection.boundaries.inFlight > len(projection.turns) {
-		t.Fatalf("leased projection boundary %d does not index its own snapshot of %d turns", projection.boundaries.inFlight, len(projection.turns))
+	if projection.boundaries.InFlight < 0 || projection.boundaries.InFlight > len(projection.turns) {
+		t.Fatalf("leased projection boundary %d does not index its own snapshot of %d turns", projection.boundaries.InFlight, len(projection.turns))
 	}
 	if len(projection.turns) >= beforeFoldTurns {
 		t.Fatalf("the fold did not shrink the snapshot (%d turns, before %d): the two captures agree, so this window proves nothing about re-pairing the boundary", len(projection.turns), beforeFoldTurns)
 	}
-	if projection.boundaries.inFlight >= beforeFoldBaseline {
-		t.Fatalf("the fold left the boundary where the round's first capture put it (%d, was %d) while shrinking the snapshot to %d turns: a boundary borrowed from the earlier capture indexes a turn this snapshot no longer holds, so the window never opens", projection.boundaries.inFlight, beforeFoldBaseline, len(projection.turns))
+	if projection.boundaries.InFlight >= beforeFoldBaseline {
+		t.Fatalf("the fold left the boundary where the round's first capture put it (%d, was %d) while shrinking the snapshot to %d turns: a boundary borrowed from the earlier capture indexes a turn this snapshot no longer holds, so the window never opens", projection.boundaries.InFlight, beforeFoldBaseline, len(projection.turns))
 	}
-	if at := indexOfTurnText(projection.turns, leasedInFlightText); at != projection.boundaries.inFlight {
-		t.Fatalf("projection boundary %d does not open at the in-flight turn's position %d", projection.boundaries.inFlight, at)
+	if at := indexOfTurnText(projection.turns, leasedInFlightText); at != projection.boundaries.InFlight {
+		t.Fatalf("projection boundary %d does not open at the in-flight turn's position %d", projection.boundaries.InFlight, at)
 	}
 }
 
@@ -905,8 +896,7 @@ func TestLeasedRequestKeepsASteerAcceptedAfterTheFirstCapture(t *testing.T) {
 	s.delegateController = c
 	defer func() { s.delegateController = own }()
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = s
-	c.live[lease.delegateID].binding.runtime = s
+	c.live[lease.delegateID].bindFixtureRuntime(s)
 	c.mu.Unlock()
 
 	// The steer lands after the round's first capture and before its leased
@@ -921,7 +911,8 @@ func TestLeasedRequestKeepsASteerAcceptedAfterTheFirstCapture(t *testing.T) {
 
 	var timings events.RoundTimings
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
-	_, _, _, req, _, _, err := s.prepareModelRequestWithError(ctx, 0, &timings)
+	prepared, err := s.prepareModelRequestWithError(ctx, 0, &timings)
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -983,12 +974,12 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 
 	// The first fold folds the first input's turn and mints the node its
 	// withheld marker leaves as the chain's live-only head.
-	fs.arm(2)
+	fs.arm(1)
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatalf("first Compact: %v", err)
 	}
-	if n := fs.syncsSinceArm(); n < 2 {
-		t.Fatalf("only %d sync(s) since arming, want the first staged copy to land before the second failed: the fault hit the wrong write", n)
+	if n := fs.syncsSinceArm(); n < 1 {
+		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
 	s.mu.Lock()
 	firstRetracted := s.conversation.retractedFrontierID
@@ -1003,7 +994,7 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 	if at := indexOfTurnText(live, "opaque-double-withhold-input-2"); at < 0 {
 		t.Fatal("the first fold folded the remaining input's turn: the retained tail must keep it so the second fold's coverage can equal the frontier's inputs")
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
 			t.Fatal("the first withheld fold published a compaction marker whose staged retained-tail copy write failed")
 		}
@@ -1016,14 +1007,14 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 		turn := schema.NewTurn(schema.TurnAssistant, llm.Assistant(fmt.Sprintf("opaque-double-withhold-filler-b-%d", i)))
 		s.recordTurn(turn, turn)
 	}
-	fs.arm(2)
+	fs.arm(1)
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatalf("second Compact: %v", err)
 	}
-	if n := fs.syncsSinceArm(); n < 2 {
-		t.Fatalf("only %d sync(s) since the second arming, want the first staged copy to land before the second failed: the fault hit the wrong write", n)
+	if n := fs.syncsSinceArm(); n < 1 {
+		t.Fatalf("only %d sync(s) since the second arming, want the commit's own: the fault hit the wrong write", n)
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
 			t.Fatal("the second withheld fold published a compaction marker whose staged retained-tail copy write failed")
 		}
@@ -1053,7 +1044,7 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 	}
 	state := s.ConversationProvenance()
 	var output *appwire.ConversationOutputProvenance
-	for index, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for index, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if item, ok := apptranscript.CommunicateItem(entry.Turn.TurnID, index, entry.Turn); ok {
 			output = item.ConversationProvenance
 		}

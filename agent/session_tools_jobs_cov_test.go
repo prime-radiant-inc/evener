@@ -8,63 +8,6 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
-// TestFormatJobWatchInspect covers all branches of formatJobWatchInspect.
-func TestFormatJobWatchInspect(t *testing.T) {
-	t.Parallel()
-	// Watching with condition.
-	got := formatJobWatchInspect(jobWatchInspectToolResult{
-		Watching:  true,
-		WatchID:   "w1",
-		Source:    "self",
-		Condition: "output_match: ready",
-	})
-	if got != "w1  watching self  output_match: ready" {
-		t.Fatalf("watching+condition: %q", got)
-	}
-	// Watching without condition.
-	got = formatJobWatchInspect(jobWatchInspectToolResult{
-		Watching: true,
-		WatchID:  "w1",
-		Source:   "self",
-	})
-	if got != "w1  watching self" {
-		t.Fatalf("watching no condition: %q", got)
-	}
-	// End reason set.
-	got = formatJobWatchInspect(jobWatchInspectToolResult{
-		WatchID:   "w1",
-		EndReason: "cleared",
-		Source:    "self",
-	})
-	if got != "w1  cleared  self" {
-		t.Fatalf("end reason: %q", got)
-	}
-	// Pending with source and condition.
-	got = formatJobWatchInspect(jobWatchInspectToolResult{
-		WatchID:   "w1",
-		Source:    "parent",
-		Condition: "events: communicate",
-	})
-	if got != "w1  pending  parent  events: communicate" {
-		t.Fatalf("pending+condition: %q", got)
-	}
-	// Pending with source only.
-	got = formatJobWatchInspect(jobWatchInspectToolResult{
-		WatchID: "w1",
-		Source:  "parent",
-	})
-	if got != "w1  pending  parent" {
-		t.Fatalf("pending no condition: %q", got)
-	}
-	// Not found.
-	got = formatJobWatchInspect(jobWatchInspectToolResult{
-		WatchID: "w1",
-	})
-	if got != "w1  not found" {
-		t.Fatalf("not found: %q", got)
-	}
-}
-
 // TestMarshalBoundedJSON covers marshalBoundedJSON including the error and bounds-exceeded paths.
 func TestMarshalBoundedJSON(t *testing.T) {
 	t.Parallel()
@@ -93,7 +36,7 @@ func TestDefaultJobPhase(t *testing.T) {
 		t.Fatalf("nil: %q", got)
 	}
 	// Terminal record.
-	if got := defaultJobPhase(&jobstore.JobRecord{Status: jobstore.StatusCompleted}); got != "" {
+	if got := defaultJobPhase(&jobstore.JobRecord{Status: jobstore.StatusCompleted, Type: jobstore.JobShell, Phase: "custom"}); got != "" {
 		t.Fatalf("terminal: %q", got)
 	}
 	// Non-terminal with explicit phase.
@@ -106,23 +49,6 @@ func TestDefaultJobPhase(t *testing.T) {
 	}
 	// Non-terminal, non-shell.
 	if got := defaultJobPhase(&jobstore.JobRecord{Status: jobstore.StatusRunning, Type: jobstore.JobType("other")}); got != "" {
-		t.Fatalf("non-shell: %q", got)
-	}
-}
-
-// TestJobTranscriptRef covers jobTranscriptRef.
-func TestJobTranscriptRef(t *testing.T) {
-	t.Parallel()
-	// Nil record.
-	if got := jobTranscriptRef(nil); got != "" {
-		t.Fatalf("nil: %q", got)
-	}
-	// Shell job.
-	if got := jobTranscriptRef(&jobstore.JobRecord{Type: jobstore.JobShell, JobID: "job_123"}); got != "job:job_123" {
-		t.Fatalf("shell: %q", got)
-	}
-	// Non-shell job.
-	if got := jobTranscriptRef(&jobstore.JobRecord{Type: jobstore.JobType("other"), JobID: "job_123"}); got != "" {
 		t.Fatalf("non-shell: %q", got)
 	}
 }
@@ -341,13 +267,5 @@ func TestFormatJobList(t *testing.T) {
 	}, jobToolResultDefaultMaxChar)
 	if !strings.Contains(got, "delegation_allowance: 3") {
 		t.Fatalf("delegation allowance missing: %q", got)
-	}
-}
-
-// TestShellTranscriptRef covers shellTranscriptRef.
-func TestShellTranscriptRef(t *testing.T) {
-	t.Parallel()
-	if got := shellTranscriptRef("job_abc"); got != "job:job_abc" {
-		t.Fatalf("shellTranscriptRef = %q", got)
 	}
 }

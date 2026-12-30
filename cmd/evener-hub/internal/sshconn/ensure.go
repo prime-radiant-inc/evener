@@ -725,6 +725,11 @@ func (a *ensureAttempt) decide() error {
 	return nil
 }
 
+// ErrNoDeployRecorder marks an Ensure-triggered deploy refused because this
+// Manager has no deploy recorder wired: there is no durable record to persist,
+// so no mutating SSH command runs.
+var ErrNoDeployRecorder = errors.New("sshconn: this Manager has no deploy recorder wired")
+
 // runDeployLeg installs the controller's build under a durable operation record.
 // A deploy with no restart leg planned settles the record here; a planned
 // restart leg keeps it open.
@@ -740,7 +745,7 @@ func (a *ensureAttempt) runDeployLeg() error {
 	// durable-record rule; the same contract the restart-only arm holds).
 	hook := m.ensureDeployHook()
 	if hook == nil {
-		return errors.New("sshconn: this Manager has no deploy recorder wired, so an Ensure-triggered deploy performs no mutating SSH command (§6); nothing was launched")
+		return fmt.Errorf("%w, so an Ensure-triggered deploy performs no mutating SSH command (§6); nothing was launched", ErrNoDeployRecorder)
 	}
 	finish, err := hook(host)
 	if err != nil {
@@ -835,6 +840,11 @@ func (m *Manager) ensureDeploySpec(facts Preflight) DeployTargetSpec {
 	}
 }
 
+// ErrNoRestartRecorder marks a restart-only Ensure attempt refused because this
+// Manager has no restart recorder wired: there is no durable record to persist,
+// so no mutating SSH command runs.
+var ErrNoRestartRecorder = errors.New("sshconn: this Manager has no restart recorder wired")
+
 // runRestartLeg replaces or starts the hub under a durable operation record: the
 // deploy's record when a deploy planned the leg, or a restart-only record it
 // mints itself (§6's "a reconnect with no durable record performs no mutating
@@ -848,7 +858,7 @@ func (a *ensureAttempt) runRestartLeg() error {
 		// here — before any mutating command — rather than restarting unrecorded.
 		hook := m.ensureRestartHook()
 		if hook == nil {
-			return errors.New("sshconn: this Manager has no restart recorder wired, so a restart-only Ensure attempt performs no mutating SSH command (§6); nothing was launched")
+			return fmt.Errorf("%w, so a restart-only Ensure attempt performs no mutating SSH command (§6); nothing was launched", ErrNoRestartRecorder)
 		}
 		finish, err := hook(host)
 		if err != nil {
@@ -1248,6 +1258,9 @@ func (m *Manager) attach(ctx context.Context, host hostreg.Host, facts Preflight
 	monitor.onErr = ch.markLost
 	client := appwire.NewClient(&lossWatchingTransport{Transport: transport, onErr: ch.markLost})
 	ch.client = client
+	if m.opts.SessionToolsHubID != "" && m.opts.SessionToolsPeer != nil {
+		client.SetSessionTools(appwire.SessionBinding{HubID: m.opts.SessionToolsHubID, BindingID: m.opts.SessionToolsHubID}, m.opts.SessionToolsPeer(host.Name))
+	}
 	// The client read loop must outlive this call's ctx; it ends when the
 	// transport is closed (Channel.Close or the link dying).
 	client.Start(m.baseCtx)

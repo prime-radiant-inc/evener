@@ -3,10 +3,11 @@
 // (testModel with capability overrides); the body renders directly here
 // (no Sheet trigger to click through - the desktop pane mounts the body).
 
-import type { ThreadModel } from "@evener/appwire-client";
-import { WireError } from "@evener/appwire-client";
+import { type MethodTypes, type ThreadModel, WireError } from "@evener/appwire-client";
+import { deferred } from "@evener/appwire-client/testing/deferred";
+import type { FakeClient, RequestHandler } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useStore } from "zustand";
@@ -21,48 +22,18 @@ import {
   threadsStore,
 } from "../../../stores/threads";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
-import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
+import { ALL_CAPABILITIES as FULL_CAPABILITIES, testThreadModel } from "../../../threadTestUtils";
 import { Toast } from "../../../widgets";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { flushPendingTurnsProjectionForTests } from "../composer/queue/testing/flushPendingTurnsProjection";
 import { NotesPanelBody } from "./NotesPanel";
 
 function testModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
-  const { jobsTreeRevision = null, ...rest } = overrides;
-  return {
+  return testThreadModel({
     ref: "local:033uaztQj6XPP6eF7pS0OW",
     threadId: "033uaztQj6XPP6eF7pS0OW",
-    name: "",
-    status: { type: "idle" },
-    modelProvider: "anthropic",
-    model: "claude",
-    visionModel: "",
-    askPending: false,
-    awaitingAnswer: false,
-    pendingEscalations: [],
-    turns: [],
-    queue: null,
-    tasks: null,
-    jobsUpdatedAt: null,
-    lastFrameAt: 0,
-    capabilities: FULL_CAPABILITIES,
-    goal: null,
-    humanNote: "",
-    agentNote: "",
-    sessionUrls: [],
-    contextUsed: 0,
-    contextWindow: 0,
-    contextPressure: 0,
-    contextAssumed: false,
-    compactionThreshold: 0,
-    usage: null,
-    workMillis: 0,
-    reasoningEffortLevels: [],
-    supportsReasoning: false,
-    cwd: "/tmp/project",
-    ...rest,
-    jobsTreeRevision,
-  };
+    ...overrides,
+  });
 }
 
 function noteResponse(params: { clientMutationId: string; note?: string }, note = params.note ?? "") {
@@ -147,6 +118,53 @@ async function flushIndexedDBUntil(done: () => boolean, maxTurns = 60): Promise<
   }
   if (!done()) throw new Error(`never arrived after ${maxTurns} IndexedDB turns`);
 }
+
+// Focus the editor, replace its words and blur it, arming the debounce. The
+// caller advances the fake clock so it can observe the window at its own edge.
+async function saveDraft(user: UserEvent, text: string, { click = true }: { click?: boolean } = {}): Promise<void> {
+  if (click) await user.click(editor());
+  await user.clear(editor());
+  await user.type(editor(), text);
+  await user.tab();
+}
+
+type NoteSaveParams = MethodTypes["notes/human/set"]["params"];
+type NoteSaveHandler = RequestHandler<"notes/human/set">;
+
+// Script the fake notes/human/set endpoint: record every request and answer
+// through `respond` with its attempt number.
+function scriptedSaves(
+  fake: FakeClient,
+  respond: (params: NoteSaveParams, attempt: number) => ReturnType<NoteSaveHandler> = (params) => noteResponse(params),
+): NoteSaveParams[] {
+  const seen: NoteSaveParams[] = [];
+  fake.on("notes/human/set", (params) => {
+    seen.push(params);
+    return respond(params, seen.length);
+  });
+  return seen;
+}
+
+beforeEach(() => {
+  resetConnectionStoreForTests();
+  resetThreadsStoreForTests();
+  resetWorkspaceStoreForTests();
+  // Draft records persist across renders by design, and most tests here
+  // share one default session ref: a leftover record from the previous
+  // test would be the one the eviction sweep (scheduled by the workspace
+  // reset above) races against the fresh mount to reclaim, and whichever
+  // lands last decides whether this test's edits find a record at all.
+  // Each test starts with none (TopNotesPanel.test.tsx does the same).
+  resetHumanNoteDrafts();
+  resetToastStoreForTests();
+});
+
+afterEach(() => {
+  cleanup();
+  resetThreadsStoreForTests();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 test("an actual blur retains the last pane's subscription through the deadline", async () => {
   const { fake, user } = clockClient();
@@ -242,7 +260,7 @@ test("clean focused editors accept authoritative store updates without a write",
   expect(seen).toHaveLength(0);
 });
 
-test.each(["ended", "capability"])("deadline rechecks %s without changing the original fence", async (loss) => {
+test("deadline rechecks an ended session without changing the original fence", async () => {
   const { fake, user } = clockClient();
   const model = testModel({ instanceId: "original-instance" });
   threadsStore.setState({ threads: new Map([[model.ref, model]]) });
@@ -255,16 +273,104 @@ test.each(["ended", "capability"])("deadline rechecks %s without changing the or
   render(<LivePanel sessionRef={model.ref} />);
   await user.type(editor(), "retained sentinel");
   await user.tab();
-  const changed =
-    loss === "ended"
-      ? { ...model, status: { type: "ended" as const } }
-      : { ...model, capabilities: { ...model.capabilities, sharedNotes: false } };
-  act(() => threadsStore.setState({ threads: new Map([[model.ref, changed]]) }));
+  act(() =>
+    threadsStore.setState({ threads: new Map([[model.ref, { ...model, status: { type: "ended" as const } }]]) }),
+  );
   await advance(10_000);
   expect(seen).toHaveLength(0);
   act(() => threadsStore.setState({ threads: new Map([[model.ref, model]]) }));
   expect(editor().value).toBe("retained sentinel");
   expect(screen.getByTestId("shared-notes-error")).toBeTruthy();
+});
+
+test("a note due while the session takes none shows no error and is saved when it does", async () => {
+  const { fake, user } = clockClient();
+  const model = testModel();
+  holdSessionPane(model.ref);
+  threadsStore.setState({ threads: new Map([[model.ref, model]]) });
+  await threadsStore.getState().ensureThread(model.ref);
+  const seen: unknown[] = [];
+  fake.on("notes/human/set", (params) => {
+    seen.push(params);
+    return noteResponse(params);
+  });
+  const panel = render(<LivePanel sessionRef={model.ref} />);
+  await user.type(editor(), "kept sentinel");
+  await user.tab();
+  const closed = { ...model, resumeRequired: true };
+  act(() => threadsStore.setState({ threads: new Map([[model.ref, closed]]) }));
+  expect(screen.queryByTestId("shared-notes-unsaved")).toBeNull();
+  await advance(10_000);
+  // Closing and reopening the panel leaves the wait and its words alone.
+  panel.unmount();
+  render(<LivePanel sessionRef={model.ref} />);
+  expect(screen.getByTestId("shared-notes-human").textContent).toBe("kept sentinel");
+  expect(screen.queryByTestId("shared-notes-error")).toBeNull();
+  expect(screen.getByTestId("shared-notes-unsaved")).toBeTruthy();
+  expect(seen).toHaveLength(0);
+
+  act(() => threadsStore.setState({ threads: new Map([[model.ref, model]]) }));
+  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null);
+  expect(screen.queryByTestId("shared-notes-unsaved")).toBeNull();
+  await advance(60_000);
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toMatchObject({ ref: model.ref, note: "kept sentinel" });
+});
+
+test("a panel closed and reopened while its note waits for the connection keeps the words and saves them once", async () => {
+  const { fake, user } = clockClient();
+  const model = testModel();
+  holdSessionPane(model.ref);
+  threadsStore.setState({ threads: new Map([[model.ref, model]]) });
+  await threadsStore.getState().ensureThread(model.ref);
+  const seen: unknown[] = [];
+  fake.on("notes/human/set", (params) => {
+    seen.push(params);
+    return noteResponse(params);
+  });
+  fake.on("thread/read", () => ({
+    thread: {
+      id: model.threadId,
+      sessionId: model.threadId,
+      preview: "",
+      ephemeral: false,
+      modelProvider: "anthropic",
+      createdAt: 1000,
+      updatedAt: 1000,
+      status: { type: "idle" },
+      cwd: "/tmp/project",
+      cliVersion: "1.0.0",
+      source: "evener",
+      evener: {
+        ref: model.ref,
+        mutationStateAuthoritative: true,
+        capabilities: FULL_CAPABILITIES,
+        queue: { revision: 0 },
+      },
+    },
+  }));
+  const panel = render(<LivePanel sessionRef={model.ref} />);
+  await user.type(editor(), "kept sentinel");
+  await user.tab();
+  act(() => fake.emitStateChange("reconnecting"));
+  await advance(10_000);
+  expect(screen.queryByTestId("shared-notes-error")).toBeNull();
+  panel.unmount();
+  render(<LivePanel sessionRef={model.ref} />);
+  expect(editor().value).toBe("kept sentinel");
+  expect(screen.queryByTestId("shared-notes-error")).toBeNull();
+  expect(screen.getByTestId("shared-notes-unsaved")).toBeTruthy();
+  await user.click(editor());
+  expect(screen.queryByTestId("shared-notes-unsaved")).toBeNull();
+  await user.tab();
+  await advance(10_000);
+  expect(seen).toHaveLength(0);
+
+  act(() => fake.emitStateChange("ready"));
+  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null);
+  await advance(60_000);
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toMatchObject({ ref: model.ref, note: "kept sentinel" });
 });
 
 // A rotation the client has observed is not a refusal: the drafts path asserts
@@ -330,27 +436,27 @@ test("a definite refusal stays visible and keeps its draft across close and reop
   render(<LivePanel sessionRef={model.ref} />);
   expect(editor().value).toBe("failed sentinel");
   expect(screen.getByTestId("shared-notes-error")).toBeTruthy();
-});
 
-beforeEach(() => {
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetWorkspaceStoreForTests();
-  // Draft records persist across renders by design, and most tests here
-  // share one default session ref: a leftover record from the previous
-  // test would be the one the eviction sweep (scheduled by the workspace
-  // reset above) races against the fresh mount to reclaim, and whichever
-  // lands last decides whether this test's edits find a record at all.
-  // Each test starts with none (TopNotesPanel.test.tsx does the same).
-  resetHumanNoteDrafts();
-  resetToastStoreForTests();
-});
+  // The daemon stops: the words and the reason they are unsaved stay in view.
+  const patch = (change: Partial<ThreadModel>) =>
+    act(() => {
+      const current = threadsStore.getState().threads.get(model.ref) ?? model;
+      threadsStore.setState({ threads: new Map([[model.ref, { ...current, ...change }]]) });
+    });
+  patch({ status: { type: "ended" } });
+  expect(screen.queryByRole("textbox", { name: "Human note" })).toBeNull();
+  expect(screen.getByTestId("shared-notes-human").textContent).toBe("failed sentinel");
+  expect(screen.getByTestId("shared-notes-error").textContent).toContain("refusal sentinel");
 
-afterEach(() => {
-  cleanup();
-  resetThreadsStoreForTests();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
+  // It takes notes again: the same draft and error are back in the editor.
+  patch({ status: { type: "idle" } });
+  expect(editor().value).toBe("failed sentinel");
+  expect(screen.getByTestId("shared-notes-error")).toBeTruthy();
+
+  // Once the session holds the same words, nothing is unsaved.
+  patch({ status: { type: "ended" }, humanNote: "failed sentinel" });
+  expect(screen.getByTestId("shared-notes-human").textContent).toBe("failed sentinel");
+  expect(screen.queryByTestId("shared-notes-error")).toBeNull();
 });
 
 test("dirty blur sends nothing at 9999ms and one raw note at 10000ms", async () => {
@@ -492,10 +598,13 @@ test("notes panel body renders nothing when capability unset", () => {
 
 // --- rule 2: set but not live shows read-only --------------------------------
 
-test("notes panel is read-only when ended: values shown, no editor", () => {
+test.each<[string, ThreadModel["status"]]>([
+  ["ended", { type: "ended" }],
+  ["restartRequired", { type: "restartRequired" }],
+])("notes panel is read-only when %s: values shown, no editor", (_name, status) => {
   openPanel(
     testModel({
-      status: { type: "ended" },
+      status,
       humanNote: "human hello",
       agentNote: "agent hello",
     }),
@@ -506,46 +615,47 @@ test("notes panel is read-only when ended: values shown, no editor", () => {
   expect(screen.queryByRole("textbox", { name: "Human note" })).toBeNull();
 });
 
-test("notes panel is read-only when restartRequired: values shown, no editor", () => {
-  openPanel(
-    testModel({
-      status: { type: "restartRequired" },
-      humanNote: "human hello",
-      agentNote: "agent hello",
-    }),
-  );
-  expect(screen.getByTestId("shared-notes-section")).toBeTruthy();
-  expect(screen.getByTestId("shared-notes-human").textContent).toMatch(/human hello/);
-  expect(screen.getByTestId("shared-notes-agent").textContent).toMatch(/agent hello/);
-  expect(screen.queryByRole("textbox", { name: "Human note" })).toBeNull();
-});
-
-// A session under the recovery fence reads as live+idle with the SharedNotes
-// capability retained, so the status/capability gate admits edits the hub
-// refuses until an explicit resume. The panel must fall back to the read-only
-// rendering, and an edit made before the fence arrived must survive so it is
-// still there to retry once the fence clears.
-test("notes panel is read-only under the recovery fence and keeps a dirty draft for retry", () => {
-  const model = testModel({
-    status: { type: "idle" },
-    resumeRequired: true,
-    humanNote: "human hello",
-    agentNote: "agent hello",
-  });
+// The recovery fence reads as live+idle with the SharedNotes capability
+// retained, so it is a case of its own beside the statuses. In every one the
+// hub refuses edits, so the panel is read-only, and the words typed before it
+// stay in view and are still there to edit once the session takes notes again.
+test.each<[string, Partial<ThreadModel>]>([
+  ["ended", { status: { type: "ended" } }],
+  ["closed", { status: { type: "closed" } }],
+  ["not loaded", { status: { type: "notLoaded" } }],
+  ["restart required", { status: { type: "restartRequired" } }],
+  ["fenced for resume", { resumeRequired: true }],
+])("an unsaved draft stays readable while the session is %s and editable after", (_name, unwritable) => {
+  const model = testModel({ humanNote: "human hello", agentNote: "agent hello" });
   threadsStore.setState({ threads: new Map([[model.ref, model]]) });
   syncHumanNote(model.ref, "human hello");
-  editHumanNote(model.ref, "draft written before the fence");
+  editHumanNote(model.ref, "draft written\nbefore the stop");
 
-  const panel = render(<NotesPanelBody sessionRef={model.ref} model={model} />);
-  expect(screen.getByTestId("shared-notes-section")).toBeTruthy();
-  expect(screen.getByTestId("shared-notes-human").textContent).toMatch(/human hello/);
-  expect(screen.getByTestId("shared-notes-agent").textContent).toMatch(/agent hello/);
+  const panel = render(<NotesPanelBody sessionRef={model.ref} model={{ ...model, ...unwritable }} />);
+  expect(screen.getByTestId("shared-notes-human").textContent).toBe("draft written\nbefore the stop");
+  expect(screen.getByTestId("shared-notes-agent").textContent).toBe("agent hello");
   expect(screen.queryByRole("textbox", { name: "Human note" })).toBeNull();
+  expect(screen.queryByTestId("shared-notes-error")).toBeNull();
 
-  // An explicit resume clears the fence on the refreshed model; the retained
-  // draft is editable again rather than having been discarded or submitted.
-  panel.rerender(<NotesPanelBody sessionRef={model.ref} model={{ ...model, resumeRequired: false }} />);
-  expect(editor().value).toBe("draft written before the fence");
+  panel.rerender(<NotesPanelBody sessionRef={model.ref} model={model} />);
+  expect(editor().value).toBe("draft written\nbefore the stop");
+});
+
+test("a first unsaved note is not reported as no notes in a read-only session", () => {
+  const model = testModel({ status: { type: "ended" } });
+  syncHumanNote(model.ref, "");
+  editHumanNote(model.ref, "first words");
+  openPanel(model);
+  expect(screen.getByTestId("shared-notes-human").textContent).toBe("first words");
+  expect(screen.queryByTestId("empty-state")).toBeNull();
+});
+
+test("a draft with no words leaves the saved note readable in a read-only session", () => {
+  const model = testModel({ status: { type: "ended" }, humanNote: "human hello" });
+  syncHumanNote(model.ref, "human hello");
+  editHumanNote(model.ref, "");
+  openPanel(model);
+  expect(screen.getByTestId("shared-notes-human").textContent).toBe("human hello");
 });
 
 // The whiteboards keep their line breaks (the agent's is a paragraph, a "Now:"
@@ -629,10 +739,7 @@ test("blurring the editor saves through the threads store", async () => {
   threadsStore.setState({ threads: new Map([[model.ref, model]]) });
   void threadsStore.getState().ensureThread(model.ref);
   openPanel(model);
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "saved note");
-  await user.tab();
+  await saveDraft(user, "saved note");
   await advance(10_000);
 
   await waitFor(() => expect(called).toMatchObject({ ref: model.ref, note: "saved note" }));
@@ -690,40 +797,24 @@ test("a push while unfocused reseeds the draft", async () => {
 
 test("reverting to the stored text during an in-flight save still persists the revert", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let first = true;
-  fake.on("notes/human/set", (params) => {
-    seen.push(params);
-    if (first) {
-      first = false;
-      return gate.then(() => noteResponse(params));
-    }
-    return noteResponse(params);
-  });
+  const gate = deferred<void>();
+  const seen = scriptedSaves(fake, (params, attempt) =>
+    attempt === 1 ? gate.promise.then(() => noteResponse(params)) : noteResponse(params),
+  );
 
   const model = testModel({ humanNote: "stored A" });
   threadsStore.setState({ threads: new Map([[model.ref, model]]) });
   void threadsStore.getState().ensureThread(model.ref);
   openPanel(model);
   // A save of B is in flight...
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft B");
-  await user.tab();
+  await saveDraft(user, "draft B");
   await advance(10_000);
   await waitFor(() => expect(seen).toHaveLength(1));
   // ...and the user reverts to the currently-stored A before B lands. The
   // revert equals the store mid-flight, but dropping it would leave B
   // persisted instead: the queue must hold it and the drain must persist it.
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "stored A");
-  await user.tab();
-  release();
+  await saveDraft(user, "stored A");
+  gate.resolve();
   await waitFor(() => expect(threadsStore.getState().threads.get(model.ref)?.humanNote).toBe("draft B"));
   expect(editor().value).toBe("stored A");
   expect(screen.queryByTestId("shared-notes-saved")).toBeNull();
@@ -740,28 +831,21 @@ test("older B success followed by C rejection keeps C visible and recoverable", 
   const model = testModel({ humanNote: "A" });
   threadsStore.setState({ threads: new Map([[model.ref, model]]) });
   await threadsStore.getState().ensureThread(model.ref);
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  fake.on("notes/human/set", (params) => {
-    if (params.note === "B") return gate.then(() => noteResponse(params));
+  const gate = deferred<void>();
+  scriptedSaves(fake, (params) => {
+    if (params.note === "B") return gate.promise.then(() => noteResponse(params));
     throw new WireError("C refusal sentinel", -32013, {
       clientMutationId: params.clientMutationId,
       mutationOutcome: "notAccepted",
     });
   });
   render(<LivePanel sessionRef={model.ref} />);
-  await user.clear(editor());
-  await user.type(editor(), "B");
-  await user.tab();
+  await saveDraft(user, "B", { click: false });
   await advance(10_000);
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.filter((call) => call.method === "notes/human/set")).toHaveLength(1);
-  await user.clear(editor());
-  await user.type(editor(), "C");
-  await user.tab();
-  release();
+  await saveDraft(user, "C", { click: false });
+  gate.resolve();
   await waitFor(() => expect(threadsStore.getState().threads.get(model.ref)?.humanNote).toBe("B"));
   expect(editor().value).toBe("C");
   // The enqueue now also reads the three active stores for the cross-store
@@ -796,43 +880,27 @@ test("server whitespace and Unicode are retained and an unchanged blur does not 
 
 test("a second blur while a save is in flight replays the latest draft instead of dropping it", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let first = true;
-  fake.on("notes/human/set", (params) => {
-    seen.push(params);
-    if (first) {
-      first = false;
-      return gate.then(() => noteResponse(params));
-    }
-    return noteResponse(params);
-  });
+  const gate = deferred<void>();
+  const seen = scriptedSaves(fake, (params, attempt) =>
+    attempt === 1 ? gate.promise.then(() => noteResponse(params)) : noteResponse(params),
+  );
 
   const model = testModel({ humanNote: "old note" });
   threadsStore.setState({ threads: new Map([[model.ref, model]]) });
   void threadsStore.getState().ensureThread(model.ref);
   openPanel(model);
   // First blur starts the gated save...
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "first draft");
-  await user.tab();
+  await saveDraft(user, "first draft");
   await advance(10_000);
   await waitFor(() => expect(seen).toHaveLength(1));
   // ...while it is in flight, a second edit + blur parks (not drops) the
   // newer draft; releasing the gate lets the loop replay it.
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "second draft");
-  await user.tab();
+  await saveDraft(user, "second draft");
   // The enqueue now also reads the three active stores for the cross-store
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  release();
+  gate.resolve();
   await flushIndexedDBUntil(() => seen.length === 2);
   await waitFor(() => expect(seen).toHaveLength(2));
   expect(seen[1]).toMatchObject({ ref: model.ref, note: "second draft" });
@@ -843,20 +911,10 @@ test("a second blur while a save is in flight replays the latest draft instead o
 
 test("a B-save parking behind an in-flight A-save persists instead of overwriting A", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let first = true;
-  fake.on("notes/human/set", (params) => {
-    seen.push(params);
-    if (first) {
-      first = false;
-      return gate.then(() => noteResponse(params));
-    }
-    return noteResponse(params);
-  });
+  const gate = deferred<void>();
+  const seen = scriptedSaves(fake, (params, attempt) =>
+    attempt === 1 ? gate.promise.then(() => noteResponse(params)) : noteResponse(params),
+  );
 
   const modelA = testModel({ ref: "local:aaaa", threadId: "aaaa", humanNote: "note A" });
   const modelB = testModel({ ref: "local:bbbb", threadId: "bbbb", humanNote: "note B" });
@@ -865,10 +923,7 @@ test("a B-save parking behind an in-flight A-save persists instead of overwritin
   void threadsStore.getState().ensureThread(modelA.ref);
   const { rerender } = render(<NotesPanelBody sessionRef={modelA.ref} model={modelA} />);
   // A's blur starts the gated save...
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft A2");
-  await user.tab();
+  await saveDraft(user, "draft A2");
   await advance(10_000);
   await waitFor(() => expect(seen).toHaveLength(1));
   // ...then the panel switches to B. Its independent session draft and
@@ -881,12 +936,9 @@ test("a B-save parking behind an in-flight A-save persists instead of overwritin
   });
   void threadsStore.getState().ensureThread(modelB.ref);
   rerender(<NotesPanelBody sessionRef={modelB.ref} model={modelB} />);
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft B2");
-  await user.tab();
+  await saveDraft(user, "draft B2");
   await advance(10_000);
-  release();
+  gate.resolve();
   // The replay chain spans more real storage rounds than a waitFor poll
   // budget honestly covers; drive its actual completions instead.
   await flushIndexedDBUntil(
@@ -903,12 +955,8 @@ test("a B-save parking behind an in-flight A-save persists instead of overwritin
 
 test("a failed save retries on the next blur with the latest draft", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  let calls = 0;
-  fake.on("notes/human/set", (params) => {
-    calls += 1;
-    seen.push(params);
-    if (calls === 1)
+  const seen = scriptedSaves(fake, (params, attempt) => {
+    if (attempt === 1)
       throw new WireError("first save boom", -32013, {
         clientMutationId: params.clientMutationId,
         mutationOutcome: "notAccepted",
@@ -925,10 +973,7 @@ test("a failed save retries on the next blur with the latest draft", async () =>
       <Toast />
     </>,
   );
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "first draft");
-  await user.tab();
+  await saveDraft(user, "first draft");
   // The enqueue now also reads the three active stores for the cross-store
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
@@ -938,10 +983,7 @@ test("a failed save retries on the next blur with the latest draft", async () =>
   // A newer draft typed after the failure retries on the next explicit save
   // (the failure itself never requeues into the same drain): the next blur
   // lands the newest text.
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "second draft");
-  await user.tab();
+  await saveDraft(user, "second draft");
   await advance(10_000);
   await flushIndexedDBUntil(() => seen.length === 2);
   await waitFor(() => expect(seen).toHaveLength(2));
@@ -953,9 +995,7 @@ test("a failed save retries on the next blur with the latest draft", async () =>
 
 test("a persistently failing save does not hot-loop the same drain", async () => {
   const { user, fake } = clockClient();
-  let calls = 0;
-  fake.on("notes/human/set", (params) => {
-    calls += 1;
+  const seen = scriptedSaves(fake, (params) => {
     throw new WireError("always boom", -32013, {
       clientMutationId: params.clientMutationId,
       mutationOutcome: "notAccepted",
@@ -971,10 +1011,7 @@ test("a persistently failing save does not hot-loop the same drain", async () =>
       <Toast />
     </>,
   );
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "doomed draft");
-  await user.tab();
+  await saveDraft(user, "doomed draft");
   // The enqueue now also reads the three active stores for the cross-store
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
@@ -987,7 +1024,7 @@ test("a persistently failing save does not hot-loop the same drain", async () =>
   // request/toast/saving storm, and the loop is free for the next explicit
   // save. The draft stays put for the user to retry.
   await waitFor(() => expect(screen.queryByTestId("shared-notes-saving")).toBeNull());
-  expect(calls).toBe(1);
+  expect(seen).toHaveLength(1);
   expect(editor().value).toBe("doomed draft");
 });
 
@@ -995,10 +1032,8 @@ test("a persistently failing save does not hot-loop the same drain", async () =>
 
 test("a B-save queued behind a failing A-save still persists and reports", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  fake.on("notes/human/set", (params) => {
-    seen.push(params);
-    if ((params as { ref: string }).ref === "local:aaaa")
+  const seen = scriptedSaves(fake, (params) => {
+    if (params.ref === "local:aaaa")
       throw new WireError("A save boom", -32013, {
         clientMutationId: params.clientMutationId,
         mutationOutcome: "notAccepted",
@@ -1025,10 +1060,7 @@ test("a B-save queued behind a failing A-save still persists and reports", async
   );
   // A's blur starts the loop and fails (exactly once — failures never
   // requeue into the same drain)...
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft A2");
-  await user.tab();
+  await saveDraft(user, "draft A2");
   // The enqueue now also reads the three active stores for the cross-store
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
@@ -1044,34 +1076,24 @@ test("a B-save queued behind a failing A-save still persists and reports", async
       <Toast />
     </>,
   );
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft B2");
-  await user.tab();
+  await saveDraft(user, "draft B2");
   await advance(10_000);
   await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null);
   await screen.findByTestId("shared-notes-saved");
   // A attempted once (no hot-loop retry); B attempted once and landed.
-  expect(seen.map((p) => (p as { ref: string }).ref)).toEqual(["local:aaaa", "local:bbbb"]);
+  expect(seen.map((p) => p.ref)).toEqual(["local:aaaa", "local:bbbb"]);
   expect(threadsStore.getState().threads.get(modelB.ref)?.humanNote).toBe("draft B2");
 });
 
 test("a failure superseded by a newer save in the same drain never retries stale text", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let calls = 0;
-  fake.on("notes/human/set", (params) => {
-    calls += 1;
-    seen.push(params);
+  const gate = deferred<void>();
+  const seen = scriptedSaves(fake, (params, attempt) => {
     // The first (stale) attempt gates; everything after succeeds. If the
     // stale failure were requeued unconditionally, the retry would restore
     // "stale draft" over the newer stored text.
-    if (calls === 1)
-      return gate.then(() =>
+    if (attempt === 1)
+      return gate.promise.then(() =>
         Promise.reject(
           new WireError("stale save boom", -32013, {
             clientMutationId: params.clientMutationId,
@@ -1087,21 +1109,15 @@ test("a failure superseded by a newer save in the same drain never retries stale
   void threadsStore.getState().ensureThread(model.ref);
   openPanel(model);
   // First blur starts the gated save of the stale draft...
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "stale draft");
-  await user.tab();
+  await saveDraft(user, "stale draft");
   await advance(10_000);
   await waitFor(() => expect(seen).toHaveLength(1));
   // ...while it is in flight, a newer draft parks behind it; releasing the
   // gate fails the stale attempt, and the loop must drain the newer draft
   // instead of stopping at the failure.
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "newer draft");
-  await user.tab();
+  await saveDraft(user, "newer draft");
   await advance(10_000);
-  release();
+  gate.resolve();
   await waitFor(() => expect(seen).toHaveLength(2));
   expect(seen[1]).toMatchObject({ ref: model.ref, note: "newer draft" });
   expect(threadsStore.getState().threads.get(model.ref)?.humanNote).toBe("newer draft");
@@ -1113,21 +1129,16 @@ test("a failure superseded by a newer save in the same drain never retries stale
 
 test("an earlier success still reports Saved when a sibling fails later in the drain", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const gate = deferred<void>();
   let first = true;
-  fake.on("notes/human/set", (params) => {
-    seen.push(params);
+  const seen = scriptedSaves(fake, (params) => {
     // Gate A's save while B has its own deadline and request. A succeeds
     // while B fails; A's Saved must survive B's failure.
-    if (first && (params as { ref: string }).ref === "local:aaaa") {
+    if (first && params.ref === "local:aaaa") {
       first = false;
-      return gate.then(() => noteResponse(params));
+      return gate.promise.then(() => noteResponse(params));
     }
-    if ((params as { ref: string }).ref === "local:bbbb")
+    if (params.ref === "local:bbbb")
       throw new WireError("B save boom", -32013, {
         clientMutationId: params.clientMutationId,
         mutationOutcome: "notAccepted",
@@ -1146,20 +1157,14 @@ test("an earlier success still reports Saved when a sibling fails later in the d
   void threadsStore.getState().ensureThread(modelA.ref);
   holdSessionPane(modelA.ref, modelB.ref);
   const { rerender } = render(<NotesPanelBody sessionRef={modelA.ref} model={modelA} />);
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft A2");
-  await user.tab();
+  await saveDraft(user, "draft A2");
   await advance(10_000);
   await waitFor(() => expect(seen).toHaveLength(1));
   void threadsStore.getState().ensureThread(modelB.ref);
   rerender(<NotesPanelBody sessionRef={modelB.ref} model={modelB} />);
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft B2");
-  await user.tab();
+  await saveDraft(user, "draft B2");
   await advance(10_000);
-  release();
+  gate.resolve();
   // B's failure surfaces while the panel shows B, and A still landed...
   await flushIndexedDBUntil(
     () =>
@@ -1180,7 +1185,7 @@ test("an earlier success still reports Saved when a sibling fails later in the d
 
 test("a failed blur-save surfaces an error and keeps the draft", async () => {
   const { user, fake } = clockClient();
-  fake.on("notes/human/set", (params) => {
+  scriptedSaves(fake, (params) => {
     throw new WireError("save note boom", -32013, {
       clientMutationId: params.clientMutationId,
       mutationOutcome: "notAccepted",
@@ -1196,10 +1201,7 @@ test("a failed blur-save surfaces an error and keeps the draft", async () => {
       <Toast />
     </>,
   );
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft note");
-  await user.tab();
+  await saveDraft(user, "draft note");
   // The enqueue now also reads the three active stores for the cross-store
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.

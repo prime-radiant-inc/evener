@@ -11,33 +11,12 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
-
-func TestSelectDrainNextActionRunsACommandOnlyQueuedEntry(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		in   drainInputs
-		want drainAction
-		skip bool
-	}{
-		{"command-only entry runs", drainInputs{QueuedCommands: 1}, runQueued, false},
-		{"command-only entry runs while awaiting", drainInputs{Awaiting: true, QueuedCommands: 1}, runQueued, true},
-		{"command-only entry outranks a notification", drainInputs{NotificationsPending: true, QueuedCommands: 2}, runQueued, false},
-		{"command-only entry outranks a deferred continuation", drainInputs{HaveDeferredCont: true, QueuedCommands: 1}, runQueued, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, skip := selectDrainNextAction(tc.in)
-			if got != tc.want || skip != tc.skip {
-				t.Fatalf("selectDrainNextAction(%+v) = (%v,%v), want (%v,%v)", tc.in, got, skip, tc.want, tc.skip)
-			}
-		})
-	}
-}
 
 // The completed-turn drain must not claim a command-only entry and then treat
 // it as empty. The queue, command shell expansion and transcript are real;
@@ -88,13 +67,13 @@ func TestProcessInputCompletedTurnDrainsCommandOnlyQueuedInput(t *testing.T) {
 	if _, err := s.AcceptClientMutationQueue(params); err != nil {
 		t.Fatalf("queue during active provider request: %v", err)
 	}
-	readSnapshot := func() clientMutationSnapshot {
+	readSnapshot := func() mutationstore.Snapshot {
 		t.Helper()
-		data, err := os.ReadFile(clientMutationFilePath(root, s.ID()))
+		data, err := os.ReadFile(mutationstore.FilePath(root, s.ID()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		snapshot, err := decodeClientMutationSnapshot(data, s.ID())
+		snapshot, err := mutationstore.Decode(data, s.ID())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -125,7 +104,7 @@ func TestProcessInputCompletedTurnDrainsCommandOnlyQueuedInput(t *testing.T) {
 	} else if data := strings.Join(userMessageTexts(requests[1]), "\n"); strings.Count(data, body) != 1 {
 		t.Errorf("next real turn lost or duplicated opaque command expansion: %q", data)
 	}
-	transcript, err := readTranscriptFull(context.Background(), s.TranscriptPath(), "")
+	transcript, err := transcriptview.ReadTranscriptFull(context.Background(), s.TranscriptPath(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

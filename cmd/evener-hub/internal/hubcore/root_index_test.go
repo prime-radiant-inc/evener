@@ -37,8 +37,8 @@ func TestRootIndexAgreesWithTreeOnForkOriginalWithSeveralChildren(t *testing.T) 
 	}
 
 	live := []LiveEntry{
-		{PID: 1, SessionID: "01ORIG", Status: appwire.ThreadStatusAwaiting},
-		{PID: 2, SessionID: "01KIDB", Status: appwire.ThreadStatusAwaiting},
+		{PID: 1, SessionID: "01ORIG", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
+		{PID: 2, SessionID: "01KIDB", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
 	}
 	attention, _ := DeriveAttention(metas, live, nil)
 	if _, ok := attention["01ORIG"]; ok {
@@ -47,11 +47,8 @@ func TestRootIndexAgreesWithTreeOnForkOriginalWithSeveralChildren(t *testing.T) 
 	if _, ok := attention["01KIDB"]; !ok {
 		t.Error("attention must keep the continuation")
 	}
-	tree := buildTreeResolved(metas, live, nil)
-	for _, n := range tree.NeedsYou {
-		if n.ID == "01ORIG" {
-			t.Error("the tree's needs-you tier must skip the nested fork original")
-		}
+	if tier := buildTreeResolved(metas, live, nil).NeedsYou; len(tier) != 1 || tier[0].ID != "01KIDB" {
+		t.Errorf("needs-you tier = %+v, want only the continuation", tier)
 	}
 }
 
@@ -64,7 +61,7 @@ func TestGuardsHoldWhenSubagentMetaIsDropped(t *testing.T) {
 	metas := []schema.SessionMeta{{ID: "01ROOT", UpdatedAt: now}}
 	live := []LiveEntry{
 		{PID: 1, SessionID: "01ROOT", Status: appwire.ThreadStatusActive, RunningSubagentIDs: []string{"01CHILD"}},
-		{PID: 2, SessionID: "01CHILD", Status: appwire.ThreadStatusAwaiting},
+		{PID: 2, SessionID: "01CHILD", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
 	}
 
 	attention, sum := DeriveAttention(metas, live, nil)

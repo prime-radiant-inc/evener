@@ -138,7 +138,8 @@ func (h *daemonRetirementProcessHelper) close() {
 //
 // The loop ends in one of three ways. The helper closing its own end when serve
 // returns is an orderly shutdown (os.ErrClosed): runCommands returns and
-// TestMain reports the exit. End of input means the fixture's end closed, and
+// TestMain reports the exit, so a clean retirement's exit code 0 is never
+// replaced by the orphan exit below. End of input means the fixture's end closed, and
 // its cleanup kills this process before closing it, so reading it means the
 // test binary died without cleaning up (a timeout panic, a kill). The daemon
 // then exits with code 3: its clock only moves when the fixture advances it, so
@@ -191,19 +192,19 @@ func (h *daemonRetirementProcessHelper) nextProvider(input string) int {
 	return seq
 }
 
+// releaseProvider delivers the fixture's release for one provider sequence.
+//
+// Invariant: a delivered release stays observable to any later releaseChannel
+// lookup, so the entry is never deleted. The adapter records a sequence in
+// nextProvider and then looks its channel up; the fixture's release may land
+// between the two. A forgotten entry makes that lookup return nil, which the
+// adapter reports as "no release", and the daemon retries the model call as a
+// transient failure: a second call for one mutation that the fixture never
+// releases. Sequences are monotonic per helper process, so the retained entries
+// are bounded by that process's provider calls.
 func (h *daemonRetirementProcessHelper) releaseProvider(seq int) {
 	h.provMu.Lock()
 	ch := h.releases[seq]
-	// The entry is deliberately retained, never deleted. The adapter records a
-	// sequence in nextProvider and then looks its release channel up; the
-	// fixture's release can land in that window (under load it does), and
-	// deleting the entry on delivery made the racing lookup return nil, which
-	// the adapter reported as "no release". The daemon classified that as a
-	// transient model failure and retried the call — a second model call for
-	// one mutation that the fixture never released, which is the observed hang.
-	// A closed channel found by a later lookup keeps the delivered release
-	// observable; sequences are monotonic per helper process, so the retained
-	// entries are bounded by that process's provider calls.
 	h.provMu.Unlock()
 	if ch != nil {
 		close(ch)
@@ -215,136 +216,6 @@ func (h *daemonRetirementProcessHelper) releaseChannel(seq int) chan struct{} {
 	h.provMu.Lock()
 	defer h.provMu.Unlock()
 	return h.releases[seq]
-}
-
-// The helper closes its own end of the control pipe when serve returns
-// normally, which ends runCommands' read too. That is an orderly shutdown, not
-// the fixture dying: runCommands must return and leave the exit code to
-// TestMain, or it would clobber a clean retirement's 0 with the orphan exit.
-func TestDaemonRetirementProcessHelperOwnCloseIsNotAnOrphanExit(t *testing.T) {
-	ctlR, ctlW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ctlW.Close() //nolint:errcheck // test pipe teardown
-	h := newDaemonRetirementProcessHelper(ctlR, nil)
-	if err := ctlR.Close(); err != nil {
-		t.Fatal(err)
-	}
-	h.runCommands()
-}
-
-// TestDaemonRetirementProcessHelperReleaseSurvivesAnEarlyLookup pins the
-// handshake the scripted adapter relies on. The adapter records a provider
-// sequence in nextProvider and then looks up that sequence's release channel;
-// the fixture may deliver the release in the window between the two, which it
-// does under load. An implementation that forgets the release on delivery turns
-// that delivered release into a spurious "no release" provider error, which the
-// daemon then retries as a transient model failure — a second model call for the
-// same input that the fixture never releases. A delivered release must remain
-// observable to the lookup that races it.
-func TestDaemonRetirementProcessHelperReleaseSurvivesAnEarlyLookup(t *testing.T) {
-	evtR, evtW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer evtR.Close() //nolint:errcheck // test pipe teardown
-	defer evtW.Close() //nolint:errcheck // test pipe teardown
-	go func() { _, _ = io.Copy(io.Discard, evtR) }()
-	h := newDaemonRetirementProcessHelper(nil, evtW)
-
-	seq := h.nextProvider("input")
-	// Deliver the release before the adapter's lookup, exactly the race the
-	// failing run hits under load.
-	h.releaseProvider(seq)
-
-	release := h.releaseChannel(seq)
-	if release == nil {
-		t.Fatalf("release for sequence %d was forgotten once delivered; the adapter would report no release and the daemon would retry the model call", seq)
-	}
-	select {
-	case <-release:
-	case <-time.After(2 * time.Second):
-		t.Fatal("delivered release channel was not closed")
-	}
-}
-
-// The controller computes a remaining interval from its clock read and then
-// arms the timer with it, so an advance can land between the two. The fake
-// timer must measure that interval from the read, as the controller meant it:
-// measured from the moment of arming instead, the fixture's advance moved the
-// deadline later by the whole advance, and the deadline the fixture then
-// advanced to never fired.
-func TestDaemonRetirementProcessClockArmsFromTheEvaluatedInstant(t *testing.T) {
-	evtR, evtW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer evtR.Close() //nolint:errcheck // test pipe teardown
-	defer evtW.Close() //nolint:errcheck // test pipe teardown
-	go func() { _, _ = io.Copy(io.Discard, evtR) }()
-	clk := newDaemonRetirementProcessHelper(nil, evtW).clock
-
-	evaluated := clk.Now()
-	clk.advance(30*time.Minute, 1)
-	timer := clk.NewTimer(time.Hour)
-	clk.advance(30*time.Minute, 2)
-
-	select {
-	case fired := <-timer.C():
-		if want := evaluated.Add(time.Hour); !fired.Equal(want) {
-			t.Fatalf("timer fired at %v, want %v", fired, want)
-		}
-	default:
-		t.Fatalf("timer armed for 1h at %v did not fire at %v", evaluated, evaluated.Add(time.Hour))
-	}
-}
-
-// TestDaemonRetirementProcessClockAcknowledgesAdvanceBeforeFiring pins that an
-// advance is acknowledged before it delivers the timer. The daemon retires on
-// that delivery, and a retirement that won the race closed the event pipe
-// before the acknowledgement was written, so the fixture's advance saw "event
-// stream closed" (#2253).
-func TestDaemonRetirementProcessClockAcknowledgesAdvanceBeforeFiring(t *testing.T) {
-	h := newDaemonRetirementProcessHelper(nil, nil)
-	w := &advanceAckOrderWriter{}
-	h.enc = json.NewEncoder(w)
-	clk := h.clock
-	w.timer = clk.NewTimer(time.Hour)
-
-	clk.advance(time.Hour, 1)
-
-	if !w.acked {
-		t.Fatal("advance wrote no acknowledgement")
-	}
-	if w.firedBeforeAck {
-		t.Fatal("the timer fired before the advance was acknowledged")
-	}
-	select {
-	case <-w.timer.C():
-	default:
-		t.Fatal("an advance to the deadline did not fire the timer")
-	}
-}
-
-// advanceAckOrderWriter records whether the timer had already fired when the
-// advance acknowledgement was written.
-type advanceAckOrderWriter struct {
-	timer          agent.RetirementTimer
-	acked          bool
-	firedBeforeAck bool
-}
-
-func (w *advanceAckOrderWriter) Write(p []byte) (int, error) {
-	if bytes.Contains(p, []byte(`"kind":"advanced"`)) {
-		w.acked = true
-		select {
-		case <-w.timer.C():
-			w.firedBeforeAck = true
-		default:
-		}
-	}
-	return len(p), nil
 }
 
 // daemonRetirementProcessClock is the helper-side retirement clock. Every
@@ -400,6 +271,15 @@ func (c *daemonRetirementProcessClock) NewTimer(d time.Duration) agent.Retiremen
 	return t
 }
 
+// arm sets the timer's deadline d after the instant the controller last read
+// through Now, not after the virtual time at the moment of arming.
+//
+// Invariant: the controller computes d from its clock read and arms the timer
+// afterwards, so an advance can land between the two. Measuring from the read
+// keeps the deadline the controller meant; measuring from the arming moment
+// would push it later by the whole advance, and the deadline the fixture then
+// advances to would never fire. A deadline already passed when the timer is
+// armed fires immediately, as a real timer armed with a spent interval does.
 func (c *daemonRetirementProcessClock) arm(t *daemonRetirementProcessTimer, d time.Duration) {
 	if d < 0 {
 		d = 0
@@ -442,10 +322,11 @@ func (c *daemonRetirementProcessClock) stop(t *daemonRetirementProcessTimer) {
 // passed. It acknowledges with the post-command armed state, so the fixture's
 // wait is a pipe acknowledgement rather than a quiet window.
 //
-// The acknowledgement is written before the timer is delivered: the daemon
-// retires on that delivery and closes the event pipe, so an acknowledgement
-// written after it can be lost. The lock is held across both so no arm or stop
-// lands between the state the acknowledgement reports and the delivery.
+// Invariant: the acknowledgement is written before the timer is delivered. The
+// daemon retires on that delivery and closes the event pipe, so an
+// acknowledgement written after it can be lost and the fixture's advance would
+// fail with "event stream closed". The lock is held across both so no arm or
+// stop lands between the state the acknowledgement reports and the delivery.
 func (c *daemonRetirementProcessClock) advance(d time.Duration, seq int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

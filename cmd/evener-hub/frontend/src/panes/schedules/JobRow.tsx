@@ -1,7 +1,8 @@
 import type { ScheduleJobView, ScheduleRun } from "@evener/appwire-client";
 import { friendlyErrorMessage, parseTimestampMs } from "@evener/appwire-client";
-import { Trash2 } from "lucide-react";
+import Trash2 from "lucide-react/icons/trash";
 import { useEffect, useRef, useState } from "react";
+import { SessionRefLink } from "../../shell/SessionRefLink";
 import {
   Badge,
   Button,
@@ -18,7 +19,6 @@ import {
 } from "../../widgets";
 import { ICON_STROKE } from "../../widgets/internal/iconStroke";
 import { RunsDisclosure, runStatusTone } from "./RunsDisclosure";
-import { SessionRefLink } from "./SessionRefLink";
 import styles from "./schedulesPane.module.css";
 import { type RunNowRefusalCause, runNowRefusalCause } from "./useSchedules";
 

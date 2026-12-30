@@ -10,11 +10,8 @@ package hub
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -22,6 +19,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // assertGateBusy pins that a plan-class acquisition — any competing holder —
@@ -89,11 +87,7 @@ func TestHostManageRemoveHoldsTheReservationThroughTheTeardown(t *testing.T) {
 // the whole rebind, not merely up to the call — and must succeed once the
 // update has completed and released it last.
 func TestHostManageUpdateHoldsTheReservationThroughTheRebind(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	reg, err := hostreg.New(nil)
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)
@@ -149,24 +143,16 @@ func TestHostManageUpdateHoldsTheReservationThroughTheRebind(t *testing.T) {
 	assertGateBusy(t, manager, "side", "update")
 
 	postReleaseOnce.Do(func() { close(postCommitRelease) })
-	select {
-	case <-rebindEntered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the update never reached the manager's rebind; the reservation was not passed through")
-	}
+	testwait.Receive(t, "the update reaching the manager's rebind", rebindEntered)
 	assertGateBusy(t, manager, "side", "update")
 
 	rebindReleaseOnce.Do(func() { close(rebindRelease) })
-	select {
-	case out := <-done:
-		if out.err != nil {
-			t.Fatalf("Update: %v", out.err)
-		}
-		if out.row.Address != "edited.example" {
-			t.Fatalf("update row = %+v, want the edited entry", out.row)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the update never returned after its rebind was released")
+	out := testwait.Receive(t, "the update result after its rebind was released", done)
+	if out.err != nil {
+		t.Fatalf("Update: %v", out.err)
+	}
+	if out.row.Address != "edited.example" {
+		t.Fatalf("update row = %+v, want the edited entry", out.row)
 	}
 	assertGateFree(t, manager, "side")
 }

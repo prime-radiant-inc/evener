@@ -222,7 +222,7 @@ body{margin:0}
 <li><b>Effort sits beside the + button</b>, on the line with Steer and Send. Why: the controls take two lines instead of three.</li>
 <li><b>The model and effort stay on one line each.</b> A long model name is cut in the middle, so its version still shows; effort is cut at its end. VoiceOver reads all of it, and so does the sheet a tap opens.</li>
 <li><b>The box stops growing before it reaches the header.</b> It shows as many whole lines as fit, from two up to today's limit of three (four at accessibility sizes 1 and 2). Past that the text scrolls inside the box, and the line with the cursor always shows.</li>
-<li><b>The heading folds into the toolbar while you type</b>, as it does while Find is open. Why: at this size it takes about 160 pt. It comes back when the keyboard goes. An agent's name in it is a button; it is away for that time, as it is when you read back.</li>
+<li><b>The inline title and compact subtitle stay in the toolbar</b> as the keyboard comes and goes. An agent's name stays a button.</li>
 <li><b>Attachments are 44 pt tall</b>, one line of text. Today they grow to 96. They still scroll sideways.</li>
 </ul>
 </div>
@@ -231,7 +231,7 @@ body{margin:0}
 <ol class="ul" style="margin:0">
 <li><b>The conversation.</b> It scrolls behind; drag it down to put the keyboard away.</li>
 <li><b>Queued messages above the box.</b> The card steps aside when a few lines of it no longer fit, and returns when they do. That is today's rule.</li>
-<li><b>The heading and the attachments</b>, as on the left. These two are fixed at these sizes, so nothing jumps as you type.</li>
+<li><b>The attachments</b> keep the size shown on the left so nothing jumps as you type.</li>
 <li><b>The third line of the message.</b></li>
 <li><b>The model line</b>, only when two lines of the message still do not fit. It returns when they do, or when the keyboard goes away. The model can also be changed from Session info.</li>
 <li><b>The attachment row</b>, only when that is still not enough, as with a warning above the box too.</li>
@@ -241,7 +241,7 @@ body{margin:0}
 <p class="h" style="padding-top:8px">The other states</p>
 <ul class="ul">
 <li><b>A running turn.</b> Stop shows only while the box is empty; Steer joins Send once there is text. Both are on the controls line, so neither changes the height.</li>
-<li><b>Landscape.</b> Today's limits stay: up to two lines of text at sizes 1 and 2 when they fit, and one at size 3. So one line is the least there. The model and effort share the controls line. The toolbar steps aside with the heading there; board 30 draws it.</li>
+<li><b>Landscape.</b> Today's limits stay: up to two lines of text at sizes 1 and 2 when they fit, and one at size 3. So one line is the least there. The model and effort share the controls line. The toolbar steps aside there; board 30 draws it.</li>
 <li><b>The / and @ list</b> is inside the box, so it shares this room: as many rows as fit above one line of the message, at least one. Today it always takes two or more.</li>
 </ul>
 </div>
@@ -258,7 +258,7 @@ body{margin:0}
 <tr><th scope="row">Today: box, room</th><td>291, 110</td><td>291, 207</td></tr>
 </tbody>
 </table>
-<p class="w">A line is 48. Around the text the box needs 113: two control lines of 44, 13 of padding inside and 12 outside. Attachments add 58. Today the heading takes about 159 more, so the box is far taller than its room.</p>
+<p class="w">A line is 48. Around the text the box needs 113: two control lines of 44, 13 of padding inside and 12 outside. Attachments add 58. In the capture, the separate heading took about 159 more, leaving too little room for the box.</p>
 <p class="w">The 18 Pro column is measured from the capture. <b>The SE column is worked out, not measured:</b> it assumes a 54 pt toolbar and a 260 pt keyboard. The SE is the smallest iPhone that iOS 27 runs on.</p>
 </div>
 <div class="pan">
@@ -266,12 +266,12 @@ body{margin:0}
 <ul class="ul">
 <li><b>The status capsule steps aside only when all three are true:</b> the text is at an accessibility size, the keyboard is up, and the capsule does not fit beside the box after everything else in the list has given way. Anywhere it fits, it stays. Expect it in landscape at size 3 (board 30): the 18 Pro has 178 pt above the keyboard, and one line of text with the controls and the capsule needs 181.</li>
 <li><b>It comes back as soon as the keyboard goes away</b>, in its usual place. That includes "May be stuck". Nothing stands in for it meanwhile, and VoiceOver does not announce the change, as today.</li>
-<li><b>The model line and the agent's name in the heading</b> step aside only while the keyboard is up, at accessibility sizes, as this board says. Both come back when it goes away. "Waiting for your reply" sits under the heading and goes with it.</li>
+<li><b>The model line</b> steps aside only while the keyboard is up, at accessibility sizes, as this board says. It comes back when the keyboard goes away.</li>
 <li><b>Nothing outside that list steps aside.</b> A question or an approval takes the place of the box, as today, so it is never hidden by typing.</li>
 </ul>
 <p class="h" style="padding-top:8px">For the implementer</p>
 <ul class="ul">
-<li><code>ComposerBar.swift</code>, <code>ComposerModelEffort.swift</code>, <code>AttachmentChips.swift</code>, <code>ConversationDock.swift</code> and, for the heading, <code>ConversationTitle.swift</code>.</li>
+<li><code>ComposerBar.swift</code>, <code>ComposerModelEffort.swift</code>, <code>AttachmentChips.swift</code>, <code>ConversationDock.swift</code> and, for the inline title, <code>ConversationTitle.swift</code>.</li>
 <li>The dock already knows its room, <code>dockRoom.height</code>. The box ignores it: it is fixed at its own height and overflows upward. Work the line count out from the room.</li>
 <li>Every target stays 44 pt. A photo's remove control covers its whole 44 pt thumbnail, which does nothing else.</li>
 </ul>
@@ -283,7 +283,7 @@ body{margin:0}
 <div class="lb lo"><p class="m">Today, captured 2026-12-22 at size 3</p><p class="m">Proposed</p></div>
 <div class="pr">
 <div class="ph sp" style="height:874px;padding:62px 0 0;display:flex;flex-direction:column">
-<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Add a retry budget to the webhook sender</p><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
+<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><div style="flex:1;min-width:0;text-align:center"><p class="tt">Add a retry budget to the webhook sender</p><p style="font:13px/18px var(--sf);color:var(--ink2)">harbor</p></div><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
 <div style="padding:0 16px 6px;flex:none"><button class="pill" style="height:58px;padding:0 14px;gap:10px;border-radius:29px;font:36px/43px var(--sf)"><span class="ring" style="width:20px;height:20px;border-width:3px"></span>1 agent running<i class="cv" style="width:10px;height:10px;border-width:2.6px 2.6px 0 0"></i></button></div>
 <div style="flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;padding:0 16px"><p class="p fadetop" style="font-size:40px;line-height:60px">Still running.</p></div>
 <div style="padding:4px 12px 8px;flex:none">
@@ -304,7 +304,7 @@ body{margin:0}
 <p class="h">The smallest phone, three lines</p>
 <p class="m">Proposed, iPhone SE</p>
 <div class="ph sp" style="width:375px;height:667px;padding:20px 0 0;display:flex;flex-direction:column">
-<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Add a retry budget to the webhook sender</p><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
+<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><div style="flex:1;min-width:0;text-align:center"><p class="tt">Add a retry budget to the webhook sender</p><p style="font:13px/18px var(--sf);color:var(--ink2)">harbor</p></div><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
 <div style="padding:0 16px 6px;flex:none"><button class="pill" style="height:58px;padding:0 14px;gap:10px;border-radius:29px;font:36px/43px var(--sf)"><span class="ring" style="width:20px;height:20px;border-width:3px"></span>1 agent running<i class="cv" style="width:10px;height:10px;border-width:2.6px 2.6px 0 0"></i></button></div>
 <div style="flex:1;min-height:0"></div>
 <div style="padding:4px 12px 8px;flex:none">
@@ -324,7 +324,7 @@ body{margin:0}
 <p class="h">Attachments and a long model name</p>
 <p class="m">Proposed, iPhone SE</p>
 <div class="ph sp" style="width:375px;height:667px;padding:20px 0 0;display:flex;flex-direction:column">
-<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Add a retry budget to the webhook sender</p><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
+<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><div style="flex:1;min-width:0;text-align:center"><p class="tt">Add a retry budget to the webhook sender</p><p style="font:13px/18px var(--sf);color:var(--ink2)">harbor</p></div><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
 <div style="padding:0 16px 6px;flex:none"><button class="pill" style="height:58px;padding:0 14px;gap:10px;border-radius:29px;font:36px/43px var(--sf)"><span class="ring" style="width:20px;height:20px;border-width:3px"></span>1 agent running<i class="cv" style="width:10px;height:10px;border-width:2.6px 2.6px 0 0"></i></button></div>
 <div style="flex:1;min-height:0"></div>
 <div style="padding:4px 12px 8px;flex:none">
@@ -345,7 +345,7 @@ body{margin:0}
 <p class="h">When two lines would not fit</p>
 <p class="m">Proposed, iPhone SE</p>
 <div class="ph sp" style="width:375px;height:667px;padding:20px 0 0;display:flex;flex-direction:column">
-<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Add a retry budget to the webhook sender</p><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
+<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><div style="flex:1;min-width:0;text-align:center"><p class="tt">Add a retry budget to the webhook sender</p><p style="font:13px/18px var(--sf);color:var(--ink2)">harbor</p></div><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
 <div style="padding:0 16px 6px;flex:none"><button class="pill" style="height:100px;padding:0 14px;gap:10px;border-radius:29px;font:36px/43px var(--sf);white-space:normal"><span class="ring" style="width:20px;height:20px;border-width:3px"></span><span class="c2" style="text-align:left">Run the dispatcher tests under the race detector</span><i class="cv" style="width:10px;height:10px;border-width:2.6px 2.6px 0 0"></i></button></div>
 <div style="flex:1;min-height:0"></div>
 <div style="padding:4px 12px 8px;flex:none">

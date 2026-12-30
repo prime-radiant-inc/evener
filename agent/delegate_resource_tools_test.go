@@ -250,9 +250,9 @@ func TestDelegateTools_StatusAndListProjectPublicLifecycle(t *testing.T) {
 	settlingID := "dlg_public_settling"
 	seedStableToolRunningDelegate(t, s, settlingID, "", time.Unix(10, 0).UTC())
 	lease := delegateLease{delegateID: settlingID, generation: 1}
-	claim, continueRun, err := s.delegateController.BeginSettlement(lease)
+	claim, continueRun, err := s.delegateController.BeginRunFinalization(lease, delegateSettlementOrdinary, nil)
 	if err != nil || continueRun {
-		t.Fatalf("BeginSettlement = claim:%#v continue:%t err:%v", claim, continueRun, err)
+		t.Fatalf("BeginRunFinalization = claim:%#v continue:%t err:%v", claim, continueRun, err)
 	}
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: json.RawMessage(`"done"`)}
 	if _, err := s.delegateController.CompleteSettlement(claim, &packet); err != nil {
@@ -415,7 +415,7 @@ func TestDelegateTools_LiveSteerRejectsIgnoredWait(t *testing.T) {
 		if live != nil && live.runtime == runtime {
 			live.runtime = nil
 			if live.binding != nil {
-				live.binding.runtime = nil
+				live.binding.Detach(runtime)
 			}
 		}
 		s.delegateController.mu.Unlock()
@@ -626,9 +626,7 @@ func seedStableToolRunningDelegate(t *testing.T, s *Session, id, parentID string
 		delegateControllerRunStartedEvent(id, 1, delegatestore.TriggerInitial, startedAt),
 	)
 	if err == nil {
-		c.live[id] = &delegateLiveState{binding: &delegateRuntimeBinding{
-			lease: delegateLease{delegateID: id, generation: 1}, cancel: func() {}, ready: true,
-		}}
+		c.live[id] = &delegateLiveState{binding: readyDelegateBinding(delegateLease{delegateID: id, generation: 1}, nil)}
 	}
 	c.mu.Unlock()
 	if err != nil {

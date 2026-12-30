@@ -45,18 +45,22 @@ func dialAppWireAs(ctx context.Context, endpoint string, client *http.Client, he
 	return appwire.DialWebSocketWithHeaders(ctx, unixAppWireURL, socketClient, header)
 }
 
-// dialOwnedSocket connects to the Unix socket at path and keeps the
-// connection only when its listener runs as uid. A socket that is gone, or
-// that no daemon of this user serves, wraps ECONNREFUSED: it is a daemon that
-// is not running, exactly as a refused TCP connection is.
+// DialOwnedSocket connects to the Unix socket at path and keeps the
+// connection only when its listener runs as this user. A socket that is gone,
+// or that no process of this user serves, wraps ECONNREFUSED: its server is
+// not running, exactly as a refused TCP connection is.
+func DialOwnedSocket(ctx context.Context, path string) (net.Conn, error) {
+	return dialOwnedSocket(ctx, path, os.Getuid())
+}
+
 func dialOwnedSocket(ctx context.Context, path string, uid int) (net.Conn, error) {
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "unix", path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("dial daemon socket: %w: %w", syscall.ECONNREFUSED, err)
+		return nil, fmt.Errorf("dial socket: %w: %w", syscall.ECONNREFUSED, err)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("dial daemon socket: %w", err)
+		return nil, fmt.Errorf("dial socket: %w", err)
 	}
 	peer, err := socketPeerUID(conn.(*net.UnixConn))
 	if err == nil && peer != uid {
@@ -64,7 +68,7 @@ func dialOwnedSocket(ctx context.Context, path string, uid int) (net.Conn, error
 	}
 	if err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("daemon socket %s: %w: %w", path, syscall.ECONNREFUSED, err)
+		return nil, fmt.Errorf("socket %s: %w: %w", path, syscall.ECONNREFUSED, err)
 	}
 	return conn, nil
 }

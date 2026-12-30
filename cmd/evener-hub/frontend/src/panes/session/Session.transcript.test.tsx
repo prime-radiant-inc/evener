@@ -1,34 +1,30 @@
 import type { AnyNotification, Thread } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
-import { act, cleanup, fireEvent, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { appliedReceipt } from "../../mutationReceiptTestUtils";
-import { resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../shell/clientContext";
-import { resetMobileViewportForTests } from "../../shell/useIsMobile";
-import { resetWorkspaceStoreForTests } from "../../shell/workspace";
-import { resetConnectionStoreForTests } from "../../stores/connection";
+import * as StatusBarModule from "../../shell/statusbar/StatusBar";
 import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
-import { resetNavigationStoreForTests } from "../../stores/navigation/store";
+import { activitySummary } from "../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
 import * as SessionChromeModule from "./chrome/SessionChrome";
-import { resetAskDockStoreForTests } from "./composer/askDock/askDockStore";
 import { askPendingStatusChanged } from "./composer/askDock/askDockTestUtils";
 import * as ComposerModule from "./composer/Composer";
-import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from "./composer/queue/pendingTurnsStore";
+import { refreshPendingTurnsProjection } from "./composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/flushPendingTurnsProjection";
 import "./index";
 import { CommittedSession as Session } from "./testing/CommittedSession";
+import { installMobileViewport } from "./testing/mobileViewport";
 import { seedHeld } from "./transcript/messages/testing/heldSteerTestUtils";
-import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import {
+  installSessionSuite,
   readResponse,
+  renderFocusedSession,
   scrollRootOf,
   stubScrolledAway,
   stubSessionSlots,
@@ -38,62 +34,7 @@ import * as useTranscriptScrollModule from "./transcript/flow/useTranscriptScrol
 
 stubSessionSlots();
 
-// jsdom performs no real layout (every element's offsetHeight is 0, no
-// ResizeObserver) - VirtualList's own test suite stubs this for the exact
-// same reason (see widgets/virtuallist/virtuallist.test.tsx's file-level
-// comment): without it, @tanstack/react-virtual sees a 0px-tall viewport
-// and never renders a single row, which wouldn't exercise TurnBlock at all.
-const CONTAINER_HEIGHT = 500;
-
-let offsetHeightDescriptor: PropertyDescriptor | undefined;
-
-let mutationStorage: MutationOutboxIndexedDB;
-
-// jsdom computes no layout, so the transcript's scroll port reads as
-// zero-tall (every scroll* property is 0). The offsetHeight stub below is what
-// gives it a rendered box, which is what scrollMetrics.shouldAutoLoadOlder
-// requires before it reads "nothing overflows" as the "too short to fill"
-// shape - so a pane rendered here pages on its own, the way a real browser's
-// short first page does. LoadOlderRow's own suite drives the geometry and the
-// resize re-check explicitly.
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
-
-beforeEach(() => {
-  stubSessionSlots();
-  globalThis.indexedDB = new IDBFactory();
-  globalThis.IDBKeyRange = IDBKeyRange;
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetTranscriptPagingForTests();
-  resetAskDockStoreForTests();
-  resetNavigationStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
-  mutationStorage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(mutationStorage);
-  resetPendingTurnsStoreForTests();
-  localStorage.clear();
-  offsetHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: CONTAINER_HEIGHT });
-});
-
-afterEach(() => {
-  cleanup();
-  resetPendingTurnsStoreForTests();
-  resetAskDockStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
-  resetWorkspaceStoreForTests();
-  window.history.pushState({}, "", "/");
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  if (offsetHeightDescriptor) {
-    Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
-  }
-});
+const getMutationStorage = installSessionSuite();
 
 // --- Composer / SessionChrome placement ----------------------------------
 
@@ -104,11 +45,7 @@ test("mounts Composer with inline session controls and no standalone footer chro
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a"));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   const composer = await screen.findByTestId("composer-form");
   const footer = screen.getByTestId("pane-footer");
@@ -117,15 +54,35 @@ test("mounts Composer with inline session controls and no standalone footer chro
   expect(within(footer).queryByTestId("session-chrome")).toBeNull();
 });
 
+test("a mobile local session with a working directory omits the repository footer and sends no Git lookup", async () => {
+  vi.mocked(StatusBarModule.StatusBar).mockRestore();
+  onTestFinished(stubSessionSlots);
+  const restoreViewport = installMobileViewport();
+  try {
+    const ref = "local:mobile-footer";
+    const fake = connectReadyFakeClient();
+    const request = vi.spyOn(fake, "request");
+    fake.on("thread/read", () => readResponse(ref, { cwd: "/work/mobile-footer" }));
+    fake.on("evener/thread/activity/read", ({ scope }) => activitySummary(ref, scope));
+    fake.on("evener/git/head", () => ({ head: "main" }));
+
+    renderFocusedSession(fake, ref);
+
+    await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(true));
+    await screen.findByTestId("composer-slot");
+    expect(screen.queryByTestId("statusbar") === null).toBe(true);
+    expect(screen.queryByTestId("composer-repo-location") === null).toBe(true);
+    expect(request.mock.calls.map(([method]) => method)).not.toContain("evener/git/head");
+  } finally {
+    restoreViewport();
+  }
+});
+
 test("mounts Composer even when the transcript is empty (no turns yet) - the composer is always available to send the first message", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a")); // testThread's default has no turns
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await screen.findByTestId("empty-state");
   expect(await screen.findByTestId("composer-slot")).toBeTruthy();
@@ -159,11 +116,7 @@ test("transcript changes leave the editor alone while status and draft changes r
     };
   });
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   const editor = await screen.findByRole("textbox");
   await flushPendingTurnsProjectionForTests();
@@ -293,11 +246,7 @@ test("treats a transcript whose only turn is the synthetic prelude (turn_system)
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await screen.findByTestId("empty-state");
   expect(screen.queryByTestId("transcript-row")).toBeNull();
@@ -339,11 +288,7 @@ test("does not treat the prelude turn as empty once a real turn exists alongside
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   expect(await screen.findByText("hello")).toBeTruthy();
   expect(screen.queryByTestId("empty-state")).toBeNull();
@@ -406,11 +351,7 @@ test("a dormant session's transcript follows new content the instant its first r
     }),
   );
 
-  const { container } = render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  const { container } = renderFocusedSession(fake, "ref_a");
   // The ordinary entry route publishes the model a task behind the first
   // paint; the live turn below must arrive against a real model/repository.
   await waitFor(() => expect(threadsStore.getState().threads.has("ref_a")).toBe(true));
@@ -492,11 +433,7 @@ test("a pending ask_user batch renders as the transcript's last row, not inside 
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => versionedReadResponse("ref_a"));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.queryByText(/loading/i)).toBeNull());
 
   // Same notification sequence AskDock.test.tsx's hydrateWithOneAsk drives:
@@ -588,11 +525,7 @@ test("a pending ask counts the dock row in the scroll coordinator's rendered row
     const fake = connectReadyFakeClient();
     fake.on("thread/read", () => versionedReadResponse("ref_a"));
 
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, "ref_a");
     await waitFor(() => expect(screen.queryByText(/loading/i)).toBeNull());
 
     const item = {
@@ -720,21 +653,9 @@ test("a dormant live session keeps an idle drain in the QueueStrip", async () =>
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await act(async () => {
-    await mutationStorage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/drainAsSteer",
-      payload: { ref: "ref_a", input: [] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/drainAsSteer", input: [] },
-    });
-    await refreshPendingTurnsProjection("ref_a");
+    await seedHeld("drain", "", { ref: "ref_a" });
   });
   await flushPendingTurnsProjectionForTests();
 
@@ -745,7 +666,6 @@ test("a dormant live session keeps an idle drain in the QueueStrip", async () =>
     expect(row).not.toBeNull();
     expect(row!.querySelectorAll('[data-testid="user-message-item"]')).toHaveLength(2);
   });
-  expect(screen.queryByTestId("queue-strip")).toBeNull();
   expect(screen.getByTestId("held-steer-announcements")).toBeTruthy();
 });
 
@@ -753,10 +673,10 @@ test("a dormant live session keeps an idle drain in the QueueStrip", async () =>
 // read-only surfaces - the same family the shared-notes surface keys on
 // (humanNoteDrafts.ts). A hold parked on a restart-required session waits
 // with the queue, not as a ghost promising delivery.
-test("a restart-required session renders no held ghost for a seeded hold", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("ref_a", {
+test.each<[string, Partial<Thread>, () => void]>([
+  [
+    "a restart-required session renders no held ghost for a seeded hold",
+    {
       status: { type: "restartRequired" },
       evener: {
         ref: "ref_a",
@@ -764,32 +684,61 @@ test("a restart-required session renders no held ghost for a seeded hold", async
         capabilities: CAPABILITIES,
         queue: { revision: 1, depth: 1, ids: ["q1"], texts: ["parked"], preview: ["parked"] },
       },
-    }),
-  );
+    },
+    () => {},
+  ],
+  // The live gate's two fence marks (roborev #2140 round 4): a session whose
+  // status still reads active/idle can be read-only - a snapshot marked
+  // resumeRequired, or a restart-blocking recovery obligation. No ghost, no
+  // announcements, no live-edge row while either fence stands.
+  [
+    "a resume-required live session renders no held ghost",
+    {
+      evener: {
+        ref: "ref_a",
+        capabilities: CAPABILITIES,
+        queue: { revision: 1, depth: 1, ids: ["q1"], texts: ["parked"], preview: ["parked"] },
+        resumeRequired: true,
+      },
+    },
+    () => {},
+  ],
+  [
+    "a recovery-fenced live session renders no held ghost",
+    {
+      evener: {
+        ref: "ref_a",
+        capabilities: CAPABILITIES,
+        queue: { revision: 1, depth: 1, ids: ["q1"], texts: ["parked"], preview: ["parked"] },
+      },
+    },
+    () => {
+      // The recovery fence's obligation (the same mark liveControls' press-time
+      // rule consults) - armed here the way CommandPalette.test arms it.
+      act(() => {
+        threadsStore.setState((state) => ({
+          restartBlockingObligations: new Map(state.restartBlockingObligations).set("ref_a", Symbol()),
+        }));
+      });
+    },
+  ],
+])("%s", async (_case, overrides, armFence) => {
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => readResponse("ref_a", overrides));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
+  await waitFor(() => expect(screen.getByTestId("composer-slot")).toBeTruthy());
+  armFence();
   await act(async () => {
-    await mutationStorage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/drainAsSteer",
-      payload: { ref: "ref_a", input: [] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/drainAsSteer", input: [] },
-    });
-    await refreshPendingTurnsProjection("ref_a");
+    await seedHeld("drain", "", { ref: "ref_a" });
   });
   await flushPendingTurnsProjectionForTests();
   await act(async () => {});
 
   // The durable families reach off-status surfaces (the retired footer
-  // strip's own reach): the seeded queue row renders. But the seeded drain
-  // hold must produce no ghost row - a pending-entry row, the family the
-  // live gate hides on read-only surfaces - only its durable waiting row.
+  // strip's own reach): the seeded queue row and the hold's waiting row
+  // render. But the seeded drain hold must produce no ghost row - a
+  // pending-entry row, the family the live gate hides on read-only surfaces.
   const stack = screen.queryByTestId("pending-row-stack");
   expect(stack).not.toBeNull();
   expect(stack!.textContent).toContain("parked");
@@ -817,14 +766,10 @@ test("a resume-required session keeps its unattempted queued send's waiting row 
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("composer-slot")).toBeTruthy());
   await act(async () => {
-    await mutationStorage.enqueueIntent({
+    await getMutationStorage().enqueueIntent({
       targetRef: "ref_a",
       threadId: "thr_ref_a",
       method: "turn/start",
@@ -842,6 +787,120 @@ test("a resume-required session keeps its unattempted queued send's waiting row 
   expect(stack!.textContent).toContain("queued while waiting to resume");
   expect(within(stack!).getByRole("button", { name: "Edit message" })).toBeTruthy();
   expect(within(stack!).getByRole("button", { name: "Remove from queue" })).toBeTruthy();
+});
+
+// A killed daemon leaves its running call open in history. The row must read
+// as the same call does once its interruption is recorded, not as one that
+// still runs or finished.
+test.each(["shell", "run_code"])("a %s call cut off with its daemon reads as an interrupted one", async (toolName) => {
+  const rowFor = async (threadStatus: string, status: string) => {
+    const fake = connectReadyFakeClient();
+    fake.on("thread/read", () =>
+      versionedReadResponse("ref_a", {
+        status: { type: threadStatus },
+        turns: [
+          {
+            id: "turn_1",
+            status,
+            itemsView: "full",
+            items: [
+              { id: "i1", turnId: "turn_1", type: "userMessage", text: "go" },
+              { id: "call", turnId: "turn_1", type: "commandExecution", toolName, callId: "call", status },
+            ],
+          },
+        ],
+      }),
+    );
+    const view = renderFocusedSession(fake, "ref_a");
+    const row = await screen.findByTestId("tool-call-item");
+    // React numbers its generated ids per mount.
+    const markup = row.outerHTML.replace(/ aria-controls="[^"]*"/g, "");
+    view.unmount();
+    resetThreadsStoreForTests();
+    setMutationStorageForTests(getMutationStorage());
+    return markup;
+  };
+  const running = await rowFor("active", "inProgress");
+  const recorded = await rowFor("notLoaded", "interrupted");
+  expect(recorded).not.toBe(running);
+  expect(await rowFor("notLoaded", "inProgress")).toBe(recorded);
+});
+
+// A daemon that died after accepting a message leaves it in its journal, and
+// the saved read is the only thing that still reports it. The pane shows it as
+// waiting, once, with no control that would need the dead daemon, until the
+// resumed session records it.
+test("a session whose daemon died shows the input it accepted and never ran", async () => {
+  const waiting = (clientMutationId: string, method: string, text: string) => ({
+    clientMutationId,
+    method,
+    input: [{ type: "text", text }],
+    executionState: "accepted",
+    projectionState: "pending" as const,
+  });
+  const saved = readResponse("ref_a", {
+    status: { type: "notLoaded" },
+    turns: [],
+    evener: {
+      ref: "ref_a",
+      capabilities: { ...CAPABILITIES, steer: false, interrupt: false },
+      queue: {
+        revision: 3,
+        depth: 1,
+        ids: ["q1"],
+        clientMutationIds: ["m-queue"],
+        texts: ["SENTINEL_QUEUED"],
+        preview: ["SENTINEL_QUEUED"],
+      },
+      pendingMutations: [
+        waiting("m-queue", "turn/queue", "SENTINEL_QUEUED"),
+        waiting("m-start", "turn/start", "SENTINEL_ACCEPTED"),
+      ],
+    },
+  });
+  const fake = connectReadyFakeClient();
+  let response = saved;
+  fake.on("thread/read", () => response);
+
+  renderFocusedSession(fake, "ref_a");
+  const stack = await screen.findByTestId("pending-row-stack");
+  await flushPendingTurnsProjectionForTests();
+  const rowsWith = (text: string) =>
+    within(stack)
+      .getAllByRole("listitem")
+      .filter((row) => row.textContent?.includes(text));
+  expect(rowsWith("SENTINEL_ACCEPTED")).toHaveLength(1);
+  expect(rowsWith("SENTINEL_QUEUED")).toHaveLength(1);
+  // Nothing is starting: no daemon holds the message.
+  expect(screen.queryByTestId("cold-start-skeleton")).toBeNull();
+
+  const controls = within(stack).getAllByRole("button");
+  expect(controls.length).toBeGreaterThan(0);
+  await act(async () => {
+    for (const control of controls) fireEvent.click(control);
+  });
+  await flushPendingTurnsProjectionForTests();
+  expect(await getMutationStorage().listOutbox("ref_a")).toEqual([]);
+
+  response = readResponse("ref_a", {
+    turns: [
+      {
+        id: "turn_1",
+        status: "completed",
+        itemsView: "full",
+        items: [
+          { id: "i1", turnId: "turn_1", type: "userMessage", text: "SENTINEL_ACCEPTED", clientMutationId: "m-start" },
+          { id: "i2", turnId: "turn_1", type: "userMessage", text: "SENTINEL_QUEUED", clientMutationId: "m-queue" },
+        ],
+      },
+    ],
+  });
+  await act(async () => {
+    await threadsStore.getState().refreshThread("ref_a");
+  });
+  await waitFor(() => expect(screen.queryByTestId("pending-row-stack")).toBeNull());
+  expect(screen.getAllByText("SENTINEL_ACCEPTED")).toHaveLength(1);
+  expect(screen.getAllByText("SENTINEL_QUEUED")).toHaveLength(1);
 });
 
 // Stop cancels a locally owned, never-attempted row. It is not a held ghost
@@ -877,11 +936,7 @@ test("Stop keeps a dormant session's unattempted row in local queue ownership", 
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   // The daemon's queued row renders inline: exactly one transcript row for
   // the one undelivered message so far.
   await waitFor(() => {
@@ -892,15 +947,7 @@ test("Stop keeps a dormant session's unattempted row in local queue ownership", 
   // First paint precedes startup reconciliation, which can dispatch the seed.
   await flushPendingTurnsProjectionForTests();
   await act(async () => {
-    await mutationStorage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/drainAsSteer",
-      payload: { ref: "ref_a", input: [] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/drainAsSteer", input: [] },
-    });
-    await refreshPendingTurnsProjection("ref_a");
+    await seedHeld("drain", "", { ref: "ref_a" });
   });
   await flushPendingTurnsProjectionForTests();
   await waitFor(() => {
@@ -912,7 +959,7 @@ test("Stop keeps a dormant session's unattempted row in local queue ownership", 
   // Stop cancels attempted work, but this never-attempted row stays locally
   // owned by QueueStrip.
   await act(async () => {
-    await mutationStorage.cancelUnattempted("ref_a");
+    await getMutationStorage().cancelUnattempted("ref_a");
     await refreshPendingTurnsProjection("ref_a");
   });
   await flushPendingTurnsProjectionForTests();
@@ -926,7 +973,6 @@ test("Stop keeps a dormant session's unattempted row in local queue ownership", 
     expect(row!.querySelectorAll('[data-testid="user-message-item"]')).toHaveLength(2);
   });
   expect(screen.getByTestId("held-steer-announcements").dataset.outcomes).toBeUndefined();
-  expect(screen.queryByTestId("queue-strip")).toBeNull();
 });
 
 test("a dormant session announces held delivery after transcript reflection", async () => {
@@ -950,11 +996,7 @@ test("a dormant session announces held delivery after transcript reflection", as
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("composer-slot")).toBeTruthy());
   const id = await act(async () => seedHeld("steer", "focus on the parser", { ref: "ref_a", attempted: true }));
   await waitFor(() => expect(screen.getByTestId("pending-row-stack")).toBeTruthy());
@@ -1012,11 +1054,7 @@ test("a dormant session keeps the held outcome region through final rejected gho
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("empty-state").getAttribute("data-reason")).toBe("no-turns"));
   expect(screen.queryByTestId("transcript-virtual-list")).toBeNull();
   const announcements = screen.getByTestId("held-steer-announcements");
@@ -1028,7 +1066,7 @@ test("a dormant session keeps the held outcome region through final rejected gho
   expect(screen.getByTestId("held-steer-announcements")).toBe(announcements);
 
   await act(async () => {
-    await mutationStorage.transferToRecovery(id, "rejected");
+    await getMutationStorage().transferToRecovery(id, "rejected");
     await refreshPendingTurnsProjection("ref_a");
   });
   await flushPendingTurnsProjectionForTests();
@@ -1047,111 +1085,11 @@ test("a dormant session keeps the held outcome region through final rejected gho
   expect(announcements.dataset.outcomes).toBe("rejected");
 });
 
-// The live gate's two fence marks (roborev #2140 round 4): a session whose
-// status still reads active/idle can be read-only - a snapshot marked
-// resumeRequired, or a restart-blocking recovery obligation. No ghost, no
-// announcements, no live-edge row while either fence stands.
-test("a resume-required live session renders no held ghost", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("ref_a", {
-      evener: {
-        ref: "ref_a",
-        capabilities: CAPABILITIES,
-        queue: { revision: 1, depth: 1, ids: ["q1"], texts: ["parked"], preview: ["parked"] },
-        resumeRequired: true,
-      },
-    }),
-  );
-
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-  await waitFor(() => expect(screen.getByTestId("composer-slot")).toBeTruthy());
-  await act(async () => {
-    await mutationStorage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/drainAsSteer",
-      payload: { ref: "ref_a", input: [] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/drainAsSteer", input: [] },
-    });
-    await refreshPendingTurnsProjection("ref_a");
-  });
-  await flushPendingTurnsProjectionForTests();
-  await act(async () => {});
-
-  // Durable families reach off-status surfaces (the retired footer strip's
-  // reach): the queue row and the hold's waiting row render, but the hold
-  // produces no ghost - no pending-entry row, the family the live gate
-  // hides.
-  const stack = screen.queryByTestId("pending-row-stack");
-  expect(stack).not.toBeNull();
-  expect(stack!.textContent).toContain("parked");
-  expect(stack!.querySelectorAll("li:not([data-kind])")).toHaveLength(0);
-  expect(screen.queryByTestId("held-steer-announcements")).toBeNull();
-});
-
-test("a recovery-fenced live session renders no held ghost", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("ref_a", {
-      evener: {
-        ref: "ref_a",
-        capabilities: CAPABILITIES,
-        queue: { revision: 1, depth: 1, ids: ["q1"], texts: ["parked"], preview: ["parked"] },
-      },
-    }),
-  );
-
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-  await waitFor(() => expect(screen.getByTestId("composer-slot")).toBeTruthy());
-  // The recovery fence's obligation (the same mark liveControls' press-time
-  // rule consults) - armed here the way CommandPalette.test arms it.
-  act(() => {
-    threadsStore.setState((state) => ({
-      restartBlockingObligations: new Map(state.restartBlockingObligations).set("ref_a", Symbol()),
-    }));
-  });
-  await act(async () => {
-    await mutationStorage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/drainAsSteer",
-      payload: { ref: "ref_a", input: [] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/drainAsSteer", input: [] },
-    });
-    await refreshPendingTurnsProjection("ref_a");
-  });
-  await flushPendingTurnsProjectionForTests();
-  await act(async () => {});
-
-  // Same rule as the resume-required case above: durable rows render, no
-  // pending-entry ghost.
-  const stack = screen.queryByTestId("pending-row-stack");
-  expect(stack).not.toBeNull();
-  expect(stack!.textContent).toContain("parked");
-  expect(stack!.querySelectorAll("li:not([data-kind])")).toHaveLength(0);
-  expect(screen.queryByTestId("held-steer-announcements")).toBeNull();
-});
-
 test("a held steer renders as the live-edge trailing row, under the AskDock when both exist", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => versionedReadResponse("ref_a", liveSurfaceThread()));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await act(async () => {
     await seedHeld("steer", "focus on the parser", { ref: "ref_a", attempted: true });
   });
@@ -1225,44 +1163,48 @@ test("no trailing row renders when neither an ask nor held steering exists", asy
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
   // Scoped to the trailing row's id: ordinary turn rows carry their own
   // data-row-id values and must keep rendering.
   expect(document.querySelector('[data-row-id="live-edge"]')).toBeNull();
 });
 
-test("a held steer without an ask still counts in renderedRowCount (the one-row-short regression)", async () => {
+// The count the scroll coordinator reads (renderedRowCount) includes a
+// queued row too, not only the held-steer and ask families - the same
+// one-row-short regression the ghost test above pins for steers.
+test.each<[string, "steer" | "queue", string]>([
+  ["a held steer without an ask", "steer", "focus on the parser"],
+  [
+    // An optimistic queue entry - the same durable path a real queue press
+    // takes - joins the trailing region.
+    "a queued message without an ask",
+    "queue",
+    "queued prose",
+  ],
+])("%s counts in renderedRowCount (the one-row-short regression)", async (_case, method, text) => {
   const realUseTranscriptScroll = useTranscriptScrollModule.useTranscriptScroll;
-  const captured: Array<{ renderedRowCount?: number; heldEpoch?: number }> = [];
+  const captured: Array<{ renderedRowCount?: number }> = [];
   const spy = vi
     .spyOn(useTranscriptScrollModule, "useTranscriptScroll")
     .mockImplementation((options: Parameters<typeof realUseTranscriptScroll>[0]) => {
-      captured.push({ renderedRowCount: options.renderedRowCount, heldEpoch: options.heldEpoch });
+      captured.push({ renderedRowCount: options.renderedRowCount });
       return realUseTranscriptScroll(options);
     });
   try {
     const fake = connectReadyFakeClient();
     fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
 
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, "ref_a");
     await waitFor(() => {
       expect(captured.length).toBeGreaterThan(0);
       expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy();
     });
     const beforeSeed = captured.at(-1)?.renderedRowCount;
     await act(async () => {
-      await seedHeld("steer", "focus on the parser", { ref: "ref_a", attempted: true });
+      await seedHeld(method, text, { ref: "ref_a", attempted: true });
     });
-    await waitFor(() => expect(screen.getByTestId("pending-row-stack")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-row-id="live-edge"]')).not.toBeNull());
     const afterSeed = captured.at(-1)?.renderedRowCount;
     expect(afterSeed).toBe((beforeSeed ?? 0) + 1);
   } finally {
@@ -1300,11 +1242,7 @@ test("heldEpoch bumps on arrival only - never on removal", async () => {
       });
     });
 
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, "ref_a");
     await act(async () => {
       await seedHeld("steer", "focus on the parser", { ref: "ref_a", attempted: true });
     });
@@ -1351,11 +1289,7 @@ test("heldEpoch bumps on a foreign queue arrival, not only this client's holds",
   try {
     const fake = connectReadyFakeClient();
     fake.on("thread/read", () => versionedReadResponse("ref_a", liveSurfaceThread()));
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, "ref_a");
     await waitFor(() => expect(screen.getByText("earlier reply")).toBeTruthy());
     const baseline = Math.max(...epochs);
     // A foreign arrival: another client (or the TUI) queues a message. No
@@ -1525,11 +1459,7 @@ test("held steering renders only on a live surface: a notLoaded session shows no
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", { ...liveSurfaceThread(), status: { type: "notLoaded" } }));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   // Wait for hydration first: with the model still pending there is no row
   // for a different reason, and this test must fail on the status gate alone.
   await waitFor(() => expect(screen.getByText("earlier reply")).toBeTruthy());
@@ -1551,11 +1481,7 @@ test("the held-steer announcements region lives outside the virtual list", async
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await act(async () => {
     await seedHeld("steer", "focus on the parser", { ref: "ref_a", attempted: true });
   });
@@ -1582,14 +1508,47 @@ test("the held-steer announcements region lives outside the virtual list", async
 // beside the composer. The families below join the held-steer ghosts that
 // already live there.
 
-// A queued row from the daemon's authoritative queue renders as one
-// transcript-shaped row inside the live-edge region, carrying its actions.
-// The daemon queue is authoritative wire state, so this seeds through the
-// hydrate, the same way liveSurfaceThread's queue-bearing variant does.
-test("a queued message renders as a transcript row in the live-edge region, with its actions reachable", async () => {
+async function expectLiveEdgeMessage(
+  thread: () => Partial<Thread>,
+  text: string,
+  seed: () => Promise<void>,
+): Promise<HTMLElement> {
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("ref_a", {
+  fake.on("thread/read", () => readResponse("ref_a", thread()));
+
+  renderFocusedSession(fake, "ref_a");
+  await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
+  await act(async () => {
+    await seed();
+  });
+  await flushPendingTurnsProjectionForTests();
+
+  let row: HTMLElement | undefined;
+  await waitFor(() => {
+    const candidate = document.querySelector('[data-row-id="live-edge"]');
+    expect(candidate).not.toBeNull();
+    // One transcript-shaped row: the same construction a delivered user
+    // message gets, inside the trailing region.
+    const message = candidate!.querySelector('[data-testid="user-message-item"]');
+    expect(message).not.toBeNull();
+    expect(message!.textContent).toContain(text);
+    expect(candidate!.querySelectorAll('[data-testid="user-message-item"]')).toHaveLength(1);
+    row = candidate as HTMLElement;
+  });
+  // The transcript's delivered rows (none here) and the trailing region
+  // together carry every user-message-item; nothing else may.
+  expect(document.querySelectorAll('[data-testid="user-message-item"]').length).toBe(1);
+  return row!;
+}
+
+test.each<[string, () => Partial<Thread>, string, () => Promise<void>]>([
+  // A queued row from the daemon's authoritative queue renders as one
+  // transcript-shaped row inside the live-edge region, carrying its actions.
+  // The daemon queue is authoritative wire state, so this seeds through the
+  // hydrate, the same way liveSurfaceThread's queue-bearing variant does.
+  [
+    "a queued message renders as a transcript row in the live-edge region, with its actions reachable",
+    () => ({
       ...liveSurfaceThread(),
       evener: {
         ref: "ref_a",
@@ -1604,158 +1563,104 @@ test("a queued message renders as a transcript row in the live-edge region, with
         },
       },
     }),
-  );
-
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-
-  await waitFor(() => {
-    const row = document.querySelector('[data-row-id="live-edge"]');
-    expect(row).not.toBeNull();
-    // One transcript-shaped row: the same construction a delivered user
-    // message gets, inside the trailing region.
-    const message = row!.querySelector('[data-testid="user-message-item"]');
-    expect(message).not.toBeNull();
-    expect(message!.textContent).toContain("parked behind the turn");
-    // The row's own actions travel with it into the transcript.
-    expect(within(row as HTMLElement).getAllByRole("button").length).toBeGreaterThan(0);
-  });
-  // The dock is retired: no queue strip renders anywhere.
-  expect(screen.queryByTestId("queue-strip")).toBeNull();
+    "parked behind the turn",
+    async () => {},
+  ],
+  // The failure families render in the same place: a Stop-canceled durable
+  // row is one transcript row with its Retry affordance, never a dock entry.
+  // Seeded through the same real durable write every Stop path makes
+  // (storage cancelUnattempted on an unattempted row - QueueStrip.test's
+  // seedCanceled shape).
+  [
+    "a canceled-by-Stop message renders as a transcript row with its retry affordance",
+    () => liveSurfaceThread(),
+    "stopped mid-flight",
+    async () => {
+      await getMutationStorage().enqueueIntent({
+        targetRef: "ref_a",
+        threadId: "thr_ref_a",
+        method: "turn/start",
+        payload: { ref: "ref_a", input: [{ type: "text", text: "stopped mid-flight" }] },
+        attachments: [],
+        optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "stopped mid-flight" }] },
+      });
+      await getMutationStorage().cancelUnattempted("ref_a");
+      await refreshPendingTurnsProjection("ref_a");
+    },
+  ],
+  // A delivery-uncertain (blocked) row renders as one transcript row as
+  // well - the failure label rides the row's provisional caption, not a
+  // dock slot.
+  [
+    "a delivery-uncertain message renders as a transcript row in the live-edge region",
+    () => liveSurfaceThread(),
+    "uncertain delivery",
+    async () => {
+      const storage = new MutationOutboxIndexedDB();
+      const outbox = await storage.enqueueIntent({
+        targetRef: "ref_a",
+        threadId: "thr_ref_a",
+        method: "turn/start",
+        payload: { ref: "ref_a", input: [{ type: "text", text: "uncertain delivery" }] },
+        attachments: [],
+        optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "uncertain delivery" }] },
+      });
+      await storage.markUnknown(outbox.clientMutationId, "blockedUnknown");
+      storage.close();
+      await refreshPendingTurnsProjection("ref_a");
+    },
+  ],
+  // A refused-recovery row (the durable record a rejected submission
+  // becomes) renders as one transcript row too - its Edit affordance rides
+  // the row, never a dock slot below the transcript.
+  [
+    "a refused-recovery message renders as a transcript row in the live-edge region",
+    () => liveSurfaceThread(),
+    "refused at the hub",
+    async () => {
+      const storage = new MutationOutboxIndexedDB();
+      const outbox = await storage.enqueueIntent({
+        targetRef: "ref_a",
+        threadId: "thr_ref_a",
+        method: "turn/start",
+        payload: { ref: "ref_a", input: [{ type: "text", text: "refused at the hub" }] },
+        attachments: [],
+        optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "refused at the hub" }] },
+      });
+      await storage.transferToRecovery(outbox.clientMutationId, "rejected", "steer is not available");
+      storage.close();
+      await refreshPendingTurnsProjection("ref_a");
+    },
+  ],
+])("%s", async (_case, thread, text, seed) => {
+  const row = await expectLiveEdgeMessage(thread, text, seed);
+  // The row's own actions travel with it into the transcript.
+  expect(within(row).getAllByRole("button").length).toBeGreaterThan(0);
 });
 
-// An in-flight send (the "Sending..." family) renders as one transcript
-// row too - the same one-rendering rule, not a chip beside the composer.
-test("an in-flight send renders as a transcript row in the live-edge region, not a composer chip", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
-
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-  await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
-  await act(async () => {
-    await seedHeld("send", "hello there", { ref: "ref_a", attempted: true });
-  });
-
-  await waitFor(() => {
-    const row = document.querySelector('[data-row-id="live-edge"]');
-    expect(row).not.toBeNull();
-    const message = row!.querySelector('[data-testid="user-message-item"]');
-    expect(message).not.toBeNull();
-    expect(message!.textContent).toContain("hello there");
-  });
-  // The chip dock is retired: no pending chips render anywhere.
-  expect(screen.queryByTestId("pending-chips")).toBeNull();
-});
-
-// The failure families render in the same place: a Stop-canceled durable
-// row is one transcript row with its Retry affordance, never a dock entry.
-// Seeded through the same real durable write every Stop path makes
-// (storage cancelUnattempted on an unattempted row - QueueStrip.test's
-// seedCanceled shape).
-test("a canceled-by-Stop message renders as a transcript row with its retry affordance", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
-
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-  await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
-  await act(async () => {
-    await mutationStorage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/start",
-      payload: { ref: "ref_a", input: [{ type: "text", text: "stopped mid-flight" }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "stopped mid-flight" }] },
-    });
-    await mutationStorage.cancelUnattempted("ref_a");
-    await refreshPendingTurnsProjection("ref_a");
-  });
-  await flushPendingTurnsProjectionForTests();
-
-  await waitFor(() => {
-    const row = document.querySelector('[data-row-id="live-edge"]');
-    expect(row).not.toBeNull();
-    const message = row!.querySelector('[data-testid="user-message-item"]');
-    expect(message).not.toBeNull();
-    expect(message!.textContent).toContain("stopped mid-flight");
-  });
-  expect(screen.queryByTestId("queue-strip")).toBeNull();
-});
-
-// A delivery-uncertain (blocked) row renders as one transcript row as
-// well - the failure label rides the row's provisional caption, not a
-// dock slot.
-test("a delivery-uncertain message renders as a transcript row in the live-edge region", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
-
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-  await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
-  await act(async () => {
-    const storage = new MutationOutboxIndexedDB();
-    const outbox = await storage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/start",
-      payload: { ref: "ref_a", input: [{ type: "text", text: "uncertain delivery" }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "uncertain delivery" }] },
-    });
-    await storage.markUnknown(outbox.clientMutationId, "blockedUnknown");
-    storage.close();
-    await refreshPendingTurnsProjection("ref_a");
-  });
-  await flushPendingTurnsProjectionForTests();
-
-  await waitFor(() => {
-    const row = document.querySelector('[data-row-id="live-edge"]');
-    expect(row).not.toBeNull();
-    const message = row!.querySelector('[data-testid="user-message-item"]');
-    expect(message).not.toBeNull();
-    expect(message!.textContent).toContain("uncertain delivery");
-  });
-  expect(screen.queryByTestId("queue-strip")).toBeNull();
-});
-
-// One rendering per message: the same pending id never produces two
-// user-message rows, and no family renders outside the trailing region.
-test("a pending send renders exactly one user message row and nothing outside the live-edge region", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
-
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-  await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
-  await act(async () => {
-    await seedHeld("send", "only one of me", { ref: "ref_a", attempted: true });
-  });
-
-  await waitFor(() => {
-    const row = document.querySelector('[data-row-id="live-edge"]');
-    expect(row).not.toBeNull();
-    expect(row!.querySelectorAll('[data-testid="user-message-item"]')).toHaveLength(1);
-  });
-  // The transcript's delivered rows (none here) and the trailing region
-  // together carry every user-message-item; nothing else may.
-  expect(document.querySelectorAll('[data-testid="user-message-item"]').length).toBe(1);
+test.each<[string, () => Partial<Thread>, string, () => Promise<void>]>([
+  // An in-flight send (the "Sending..." family) renders as one transcript
+  // row too - the same one-rendering rule, not a chip beside the composer.
+  [
+    "an in-flight send renders as a transcript row in the live-edge region, not a composer chip",
+    () => liveSurfaceThread(),
+    "hello there",
+    async () => {
+      await seedHeld("send", "hello there", { ref: "ref_a", attempted: true });
+    },
+  ],
+  // One rendering per message: the same pending id never produces two
+  // user-message rows, and no family renders outside the trailing region.
+  [
+    "a pending send renders exactly one user message row and nothing outside the live-edge region",
+    () => liveSurfaceThread(),
+    "only one of me",
+    async () => {
+      await seedHeld("send", "only one of me", { ref: "ref_a", attempted: true });
+    },
+  ],
+])("%s", async (_case, thread, text, seed) => {
+  await expectLiveEdgeMessage(thread, text, seed);
 });
 
 // The trailing region is pinned BELOW the server's rows: the live-edge
@@ -1775,11 +1680,7 @@ test("the live-edge region with a queued row renders below the server's transcri
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await waitFor(() => {
     const liveEdge = document.querySelector('[data-row-id="live-edge"]');
@@ -1791,55 +1692,6 @@ test("the live-edge region with a queued row renders below the server's transcri
   });
 });
 
-// The count the scroll coordinator reads (renderedRowCount) includes a
-// queued row too, not only the held-steer and ask families - the same
-// one-row-short regression the ghost test above pins for steers.
-test("a queued message without an ask counts in renderedRowCount (the one-row-short regression)", async () => {
-  const realUseTranscriptScroll = useTranscriptScrollModule.useTranscriptScroll;
-  const captured: Array<{ renderedRowCount?: number }> = [];
-  const spy = vi
-    .spyOn(useTranscriptScrollModule, "useTranscriptScroll")
-    .mockImplementation((options: Parameters<typeof realUseTranscriptScroll>[0]) => {
-      captured.push({ renderedRowCount: options.renderedRowCount });
-      return realUseTranscriptScroll(options);
-    });
-  try {
-    const fake = connectReadyFakeClient();
-    fake.on("thread/read", () =>
-      readResponse("ref_a", {
-        ...liveSurfaceThread(),
-        evener: {
-          ref: "ref_a",
-          mutationStateAuthoritative: true,
-          capabilities: CAPABILITIES,
-          queue: { revision: 0 },
-        },
-      }),
-    );
-
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
-    await waitFor(() => {
-      expect(captured.length).toBeGreaterThan(0);
-      expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy();
-    });
-    const beforeSeed = captured.at(-1)?.renderedRowCount;
-    // An optimistic queue entry - the same durable path a real queue press
-    // takes - joins the trailing region.
-    await act(async () => {
-      await seedHeld("queue", "queued prose", { ref: "ref_a", attempted: true });
-    });
-    await waitFor(() => expect(document.querySelector('[data-row-id="live-edge"]')).not.toBeNull());
-    const afterSeed = captured.at(-1)?.renderedRowCount;
-    expect(afterSeed).toBe((beforeSeed ?? 0) + 1);
-  } finally {
-    spy.mockRestore();
-  }
-});
-
 // The pill's arrival signal covers the queue/send families too: a queued
 // row appearing while the reader is scrolled away fires the new-content
 // pill, exactly as a held steer's heldEpoch does.
@@ -1847,11 +1699,7 @@ test("a queued row appearing while scrolled away fires the new-content pill", as
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
 
-  const { container } = render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  const { container } = renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
   const root = scrollRootOf(container);
   stubScrolledAway(root);
@@ -1863,45 +1711,6 @@ test("a queued row appearing while scrolled away fires the new-content pill", as
 
   const pill = await screen.findByTestId("new-content-pill");
   expect(pill.textContent).toContain("1");
-});
-
-// A refused-recovery row (the durable record a rejected submission
-// becomes) renders as one transcript row too - its Edit affordance rides
-// the row, never a dock slot below the transcript.
-test("a refused-recovery message renders as a transcript row in the live-edge region", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
-
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-  await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
-  await act(async () => {
-    const storage = new MutationOutboxIndexedDB();
-    const outbox = await storage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/start",
-      payload: { ref: "ref_a", input: [{ type: "text", text: "refused at the hub" }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "refused at the hub" }] },
-    });
-    await storage.transferToRecovery(outbox.clientMutationId, "rejected", "steer is not available");
-    storage.close();
-    await refreshPendingTurnsProjection("ref_a");
-  });
-  await flushPendingTurnsProjectionForTests();
-
-  await waitFor(() => {
-    const row = document.querySelector('[data-row-id="live-edge"]');
-    expect(row).not.toBeNull();
-    const message = row!.querySelector('[data-testid="user-message-item"]');
-    expect(message).not.toBeNull();
-    expect(message!.textContent).toContain("refused at the hub");
-  });
-  expect(screen.queryByTestId("queue-strip")).toBeNull();
 });
 
 // A refused-recovery row's Edit hands the record to the composer through
@@ -1916,11 +1725,7 @@ test("a refused-recovery row's Edit focuses the composer's editor", async () => 
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
   await act(async () => {
     const storage = new MutationOutboxIndexedDB();
@@ -1991,11 +1796,7 @@ test("a busy retry keeps its keyboard focus through the in-flight window", async
     });
   });
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
   await flushPendingTurnsProjectionForTests();
   await act(async () => {
@@ -2233,11 +2034,7 @@ test("a queued row's steer action preserves the entry's selections and never its
     return { receipt: appliedReceipt("m_promote", "thr_ref_a") };
   });
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   const row = await waitFor(() => {
     const liveEdge = document.querySelector('[data-row-id="live-edge"]');

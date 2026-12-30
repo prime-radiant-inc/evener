@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/searchresult"
 )
 
@@ -202,19 +203,6 @@ func resolveGrepDir(path, rootDir string) string {
 	return dir
 }
 
-// buildRipgrepArgs builds the ripgrep argument vector for a Grep call. It is the
-// pure arg-construction core: a fixed no-heading / no-color prefix, then exactly
-// one output-mode flag (files-with-matches / count / line-number), then a NUL
-// path delimiter and the per-file size cap, then optional case-insensitivity
-// and glob filter, then the trailing pattern and directory.
-func buildRipgrepArgs(outputMode string, caseInsensitive bool, globFilter, pattern, dir string, contextLines int) []string {
-	filters := []string(nil)
-	if strings.TrimSpace(globFilter) != "" {
-		filters = []string{globFilter}
-	}
-	return buildRipgrepArgsWithFilters(outputMode, caseInsensitive, filters, pattern, dir, contextLines)
-}
-
 func buildRipgrepArgsWithFilters(outputMode string, caseInsensitive bool, globFilters []string, pattern, dir string, contextLines int) []string {
 	// --line-buffered flushes each matching record so a timeout can keep the
 	// complete ones. rgCapture cancels rg once the retained cap and its tail
@@ -236,6 +224,7 @@ func buildRipgrepArgsWithFilters(outputMode string, caseInsensitive bool, globFi
 	// the walk skips the file, so an oversized file is treated the same with
 	// and without ripgrep.
 	args = append(args, "--null", "--max-filesize", strconv.Itoa(grepMaxFileBytes))
+	args = append(args, ripgrepIgnoreArgs(dir)...)
 	if caseInsensitive {
 		args = append(args, "-i")
 	}
@@ -255,6 +244,16 @@ func buildRipgrepArgsWithFilters(outputMode string, caseInsensitive bool, globFi
 	// string instead of being parsed (and silently mishandled) as an option.
 	args = append(args, "--", pattern, dir)
 	return args
+}
+
+// ripgrepIgnoreArgs keeps the ignore file that hides a session directory from
+// git (sandbox.InUserTempDir) out of a search in it. The native walks read no
+// ignore file above their base.
+func ripgrepIgnoreArgs(dir string) []string {
+	if sandbox.InUserTempDir(dir) {
+		return []string{"--no-ignore-parent"}
+	}
+	return nil
 }
 
 // Grep searches path for pattern, honoring the glob filter, case
@@ -628,7 +627,7 @@ func (e *LocalExecutionEnvironment) grepRgListFiles(ctx context.Context, rg, dir
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	args := []string{"--files", "--null"}
+	args := append([]string{"--files", "--null"}, ripgrepIgnoreArgs(dir)...)
 	for _, globFilter := range globFilters {
 		if strings.TrimSpace(globFilter) != "" {
 			args = append(args, "-g", globFilter)
@@ -1059,7 +1058,7 @@ func (e *LocalExecutionEnvironment) grepNativeSkippingStructured(ctx context.Con
 		ignoreCache: e.ignoreMatcherCacheFor(),
 		budget:      budget,
 		walk:        func(fn fs.WalkDirFunc) error { return grepWalk(fsys, walkRoot, fn) },
-		read:        func(p string) ([]byte, error) { return grepReadFile(fsys, p) },
+		read:        func(p string) ([]byte, error) { return grepReadFileCapped(fsys, p) },
 		namedFile:   singleFile,
 	}
 	if singleFile {

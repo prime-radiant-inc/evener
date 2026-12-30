@@ -42,10 +42,16 @@ func TestSessionArchivedFollowsTheRail(t *testing.T) {
 // LiveSessionArchived asks the rail's question of a live entry, consulting the
 // project decision of the source that owns it: a remote host's archive of its
 // project archives its own live session, never this hub's session in a
-// project of the same ID.
-func TestLiveSessionArchivedConsultsTheOwningSource(t *testing.T) {
+// project of the same ID. A session decision is read from the conversation the
+// entry serves, else from the session itself.
+func TestLiveSessionArchivedConsultsTheOwningSourceAndConversation(t *testing.T) {
 	now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	decisions := map[ArchiveKey]bool{{Kind: "project", ID: "p", Source: "h"}: true}
+	decisions := map[ArchiveKey]bool{
+		{Kind: "project", ID: "p", Source: "h"}: true,
+		{Kind: "session", ID: "conversation"}:   true,
+		{Kind: "session", ID: "replacement"}:    true,
+		{Kind: "session", ID: "unarchived"}:     false,
+	}
 	project := identifier.Project{ID: "p"}
 	for _, tc := range []struct {
 		name  string
@@ -55,6 +61,9 @@ func TestLiveSessionArchivedConsultsTheOwningSource(t *testing.T) {
 		{"remote entry", LiveEntry{SourceID: "h", SessionID: "h:s", Project: project}, true},
 		{"remote identity", LiveEntry{SessionID: "h:s", Project: project}, true},
 		{"this hub's entry", LiveEntry{SourceID: "local", SessionID: "s", Project: project}, false},
+		{"archived conversation, cleared since", LiveEntry{SessionID: "s", WorkspaceRef: "local:conversation"}, true},
+		{"archived replacement", LiveEntry{SessionID: "replacement", WorkspaceRef: "local:other"}, true},
+		{"archived replacement of an unarchived conversation", LiveEntry{SessionID: "replacement", WorkspaceRef: "local:unarchived"}, false},
 	} {
 		if got := LiveSessionArchived(decisions, tc.entry, now, now); got != tc.want {
 			t.Errorf("%s: LiveSessionArchived = %t, want %t", tc.name, got, tc.want)

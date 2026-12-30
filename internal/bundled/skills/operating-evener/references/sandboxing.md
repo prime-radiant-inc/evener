@@ -19,17 +19,19 @@ The global `launch.toml` sandbox mode is a floor for hub sessions: a per-launch 
 
 ## Modes
 
-Every sandboxed mode has a private temp directory (`TMPDIR`), the masked paths below, read-only git config and hooks, and the environment scrubbing below.
+Every session, sandboxed or not, has a private scratch directory (`EVENER_SCRATCH_DIR`), kept until the root session is archived or deleted, and a temp directory (`TMPDIR`), removed when the session ends. Other local users can read the temp directory, so secrets belong in scratch. Both are writable in every mode. In a sandboxed session neither is inside another writable root; the session does not start, or a move to another directory is refused, when that cannot be met.
+
+Every sandboxed mode has the masked paths below, read-only git config and hooks, and the environment scrubbing below.
 
 | Mode | File-tool reads | File-tool writes | Command reads | Command writes |
 | --- | --- | --- | --- | --- |
-| `read-only` | anywhere except masked paths | temp only | anywhere except masked paths | temp only |
-| `workspace-write` | anywhere except masked paths | worktree, temp, contained caches | anywhere except masked paths | worktree, temp, caches, git metadata |
-| `restricted` | worktree, plus installed plugins and the user skills directory | worktree, temp | worktree, system roots, developer toolchain, global git config files, hook and MCP program paths, Evener content, temp | worktree, temp, git metadata |
+| `read-only` | anywhere except masked paths | scratch and temp only | anywhere except masked paths | scratch and temp only |
+| `workspace-write` | anywhere except masked paths | worktree, scratch, temp, contained caches | anywhere except masked paths | worktree, scratch, temp, caches, git metadata |
+| `restricted` | worktree, scratch, temp, plus installed plugins and the user skills directory | worktree, scratch, temp | worktree, scratch, temp, system roots, developer toolchain, global git config files, hook and MCP program paths, Evener content | worktree, scratch, temp, git metadata |
 
 System roots are `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/etc`, `/opt`, `/nix/store`, plus the Xcode developer directory and command line tools on macOS.
 
-On Linux, commands get a private `/tmp`. They see the working directory, their grants, their own scratch, and in `read-only` and `workspace-write` the root session's whole scratch tree read-only, including sockets another delegate left there.
+On Linux, commands get a private `/tmp`. They see the working directory, their grants, their own scratch and temp directories, and in `read-only` and `workspace-write` the root session's whole scratch tree read-only, including sockets another delegate left there.
 
 In `restricted`:
 
@@ -45,29 +47,34 @@ In `restricted`:
 
 ## Evener credentials
 
-Under the state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`), every mode masks `auth-token`, `auth/`, `run/` and `mcp-oauth/`. The rest stays subject to normal grants, since delegate worktrees live there.
+Under the state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`), every mode masks `auth-token`, `browser-sessions.json`, `endpoint-fingerprint.key`, `hub.sock`, `auth/`, `run/` and `mcp-oauth/`. The rest stays subject to normal grants, since delegate worktrees live there.
 
-- A hub-spawned session also masks those four paths under the hub's `hub_state_root`, and the hub's MCP OAuth store.
-- A standalone session masks only its own state root (including `<state-dir>/mcp-oauth` with `--state-dir`), so a separate `hub_state_root` is outside the mask.
-- `run_dir` is independent of both and can place rendezvous credentials outside either mask.
+- A hub-spawned session also masks those paths under the hub's `hub_state_root`, and the hub's MCP OAuth store.
+- A standalone session goes by its own environment (including `<state-dir>/mcp-oauth` with `--state-dir`), not `hub.toml`, so a `hub_state_root` or `run_dir` set only there is outside its mask.
+- A separate run directory (`run_dir`, `--run-dir`, `EVENER_RUN_DIR`) is masked whole, unless it also holds the home directory, the worktree, a temp root or a state root.
+- `providers.toml` and `credentials.toml` are masked where the session's own `EVENER_PROVIDERS_CONFIG` and `EVENER_CREDENTIALS_CONFIG` place them.
 - Provider and MCP OAuth records follow the host's XDG state root, not `hub_state_root`.
 
 When any of these paths has been moved, check the effective policy before relying on the mask.
 
 ## Git
 
-Commits, adds, checkouts and ref packing work in the writable modes. `.git/config`, worktree and submodule configs, `.git/hooks`, `commondir` and `gitdir` are read-only, so `git config --local` and `git config --global` fail. An existing `core.hooksPath` that points into a writable root stays writable, and its hooks can run in a later unsandboxed git.
+Commits, adds, checkouts and ref packing work in the writable modes. `.git/config`, worktree and submodule configs, `.git/hooks`, `commondir` and, in a linked worktree, `gitdir` are read-only, so `git config --local` and `git config --global` fail. The workspace's own `.git` and its parent directories cannot be renamed or removed. An existing `core.hooksPath` that points into a writable root stays writable, and its hooks can run in a later unsandboxed git.
 
-On Linux, protecting a path that doesn't exist yet can leave an empty `config.worktree`, `gitdir` or `hooks` behind, and a `commondir` containing `.`. They are harmless to git.
+When the repository's root holds Evener's state directory, as with a repository at `~/.git`, only the folder the session started in is writable, and the startup line names it. In `workspace-write`, files under it can be committed; the repository's other files are read-only, so a checkout or pull cannot update them, and `manage_worktree` cannot create a worktree. In `restricted`, git does not work there. A session in a folder that itself holds the state directory, or that is in the repository's git directory or contains it, does not start sandboxed.
+
+On Linux, commands can commit, stage and check out only in the session's own checkout. Outside `restricted`, other worktrees stay readable. Their files stay writable where a root covers them, but `git commit` there and `git worktree add`, `move` and `remove` fail with "Read-only file system". So does `git branch -m` on a branch another worktree has checked out, after renaming it: that worktree then reports no commits until `git branch -m <new> <old>` runs outside the sandbox. `manage_worktree` switches the session into another worktree, where it can commit.
+
+On Linux, protecting a path that doesn't exist yet can leave an empty `config.worktree`, include file, `hooks` or `worktrees` behind, and a `commondir` naming the git dir's common dir. They are harmless to git.
 
 ## Environment
 
-Commands never receive variables that look like keys, secrets, tokens, passwords or credentials. A sandbox also removes `SSH_AUTH_SOCK`, `GNUPGHOME`, `DOCKER_HOST`, `AWS_*`, `GOOGLE_*`, `GCLOUD_*`, `VAULT_*`, and a `KUBECONFIG` outside every granted root.
+Commands never receive variables whose names contain `API_KEY`, `SECRET`, `TOKEN`, `PASSWORD` or `CREDENTIAL`, in any case (`TOKENIZ`, as in `TOKENIZERS_PARALLELISM`, does not count). Other names, such as `DB_PASS` or `GATEWAY_KEY`, stay visible. A sandbox also removes `SSH_AUTH_SOCK`, `GNUPGHOME`, `DOCKER_HOST`, `AWS_*`, `GOOGLE_*`, `GCLOUD_*`, `VAULT_*`, and a `KUBECONFIG` outside every granted root.
 
 ## Caches
 
-- `workspace-write` on Linux with overlay support reads the real Go, npm and Cargo caches and discards writes at session end. A cache already inside a persistent writable root stays writable for npm and Cargo; Go caches in that position are redirected to session scratch.
-- On macOS, with bubblewrap without overlay support (including 0.9.0 builds without it), and in `restricted`, caches are private to the session and start empty. `GOCACHE`, `GOMODCACHE`, `npm_config_cache` and `CARGO_HOME` point into scratch, and scratch leads `GOPATH`.
+- `workspace-write` on Linux with overlay support reads the real Go, npm and Cargo caches and discards writes at session end. A cache already inside a persistent writable root stays writable for npm and Cargo; Go caches in that position are redirected to `$TMPDIR/.evener-cache/`.
+- On macOS, with bubblewrap without overlay support (including 0.9.0 builds without it), and in `restricted`, caches are private to the session and start empty. `GOCACHE`, `GOMODCACHE`, `npm_config_cache` and `CARGO_HOME` point into `$TMPDIR/.evener-cache/`, and a directory there leads `GOPATH`.
 
 The startup line's `cache` field reads `shared-read/private-write`, `private` or `none`.
 

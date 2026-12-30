@@ -38,6 +38,7 @@ type LiveEntry struct {
 	ActiveTurnStartedAt int64
 	ProbeState          appwire.ThreadProbeState
 	Crashed             bool // true only for a retained record whose daemon PID is confirmed gone
+	HostOffline         bool // true for the last-known row of a host that this hub does not reach
 	PendingAsk          bool // true while the daemon reports an unanswered ask_user question
 	AwaitingAnswer      bool // true while the daemon reports send_and_await_answer still awaiting the human's reply
 	PendingEscalation   bool // true while a native sandbox escalation or ACP permission awaits a decision
@@ -73,6 +74,10 @@ type LiveEntry struct {
 	Capabilities       appwire.ThreadCapabilities
 	CapabilitiesKnown  bool
 	RunningSubagentIDs []string // in-process children reported by this daemon; not independently routable
+	// subagentsListed is true when RunningSubagentIDs came from the daemon's
+	// thread list, which names exactly the children it serves. A freshly spawned
+	// daemon's own read also names resting children that it has yet to load.
+	subagentsListed bool
 	// RunningSubagentStates carries each listed child's projected status
 	// ("active", "idle", ...) when the daemon reports it. Retained stable
 	// delegates with no current run are projected as idle even if their child
@@ -188,9 +193,11 @@ type ProbeResult struct {
 	// read one: a failed, protocol-mismatched, or legacy probe leaves the set
 	// absent, and consumers fall back to their approximation — never to an
 	// empty set they would mistake for the daemon's answer.
-	Capabilities          appwire.ThreadCapabilities
-	CapabilitiesKnown     bool
-	RunningSubagentIDs    []string
+	Capabilities       appwire.ThreadCapabilities
+	CapabilitiesKnown  bool
+	RunningSubagentIDs []string
+	// SubagentsListed mirrors LiveEntry.subagentsListed.
+	SubagentsListed       bool
 	RunningSubagentStates map[string]string
 	RunningJobs           []appwire.EvenerJobInfo
 	CompletedJobs         []appwire.EvenerJobInfo
@@ -421,6 +428,12 @@ type Roster struct {
 	// (the crashed path) or its rendezvous file is (a clean exit). Never for
 	// a claim parked unresolved - that daemon may still be there.
 	onSessionGone func(gone LiveEntry)
+	// onFenceEnded, when set via SetOnFenceEnded, is fired by Refresh for a
+	// session that a daemon of another protocol holds no longer.
+	onFenceEnded func(was LiveEntry)
+	// onSubagentsServed, when set via SetOnSubagentsServed, is fired by Refresh
+	// for children that a daemon has begun to serve.
+	onSubagentsServed func(childIDs []string)
 }
 
 // NewRoster returns a Roster that scans runDir on demand.
@@ -542,11 +555,56 @@ func (r *Roster) SetOnStatusChange(fn func(sessionIDs ...string)) {
 // session whose daemon has left for good. The relay uses it to tell that
 // session's subscribers to re-read: the daemon's own close frame is not
 // guaranteed to reach them (it may be revoked with the connection), and
-// nothing else would.
+// nothing else would. The entry is the daemon's last listing, with Crashed set
+// when its process died without the shutdown that removes its file.
 func (r *Roster) SetOnSessionGone(fn func(gone LiveEntry)) {
 	r.mu.Lock()
 	r.onSessionGone = fn
 	r.mu.Unlock()
+}
+
+// SetOnFenceEnded registers a callback fired by Refresh, once, for each session
+// whose daemon spoke another protocol and holds it no longer: it left for good,
+// or a daemon of this version serves the session now. It runs after the gone
+// hook. No relay feeds the subscribers of such a session, so nothing else tells
+// them that it takes messages again.
+func (r *Roster) SetOnFenceEnded(fn func(was LiveEntry)) {
+	r.mu.Lock()
+	r.onFenceEnded = fn
+	r.mu.Unlock()
+}
+
+// SetOnSubagentsServed registers a callback fired by Refresh, once per daemon,
+// for each child that the daemon lists for the first time. Until then a read of
+// the child is answered from saved history, and nothing feeds its subscribers:
+// a daemon loads a resting child only when there is work for it, which can be
+// long after the session itself was resumed.
+func (r *Roster) SetOnSubagentsServed(fn func(childIDs []string)) {
+	r.mu.Lock()
+	r.onSubagentsServed = fn
+	r.mu.Unlock()
+}
+
+// ServesSubagent reports whether the daemon of sessionID has listed childID.
+func (r *Roster) ServesSubagent(sessionID, childID string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Contains(r.bySess[sessionID].servedSubagents(), childID)
+}
+
+// servedSubagents names the children that the entry's daemon has listed.
+func (e LiveEntry) servedSubagents() []string {
+	if e.Crashed || !e.subagentsListed {
+		return nil
+	}
+	return e.RunningSubagentIDs
+}
+
+// fenced reports whether the entry's daemon speaks another protocol, or did
+// until it died. A claim parked unresolved carries no status, only the protocol
+// its file names.
+func (e LiveEntry) fenced() bool {
+	return e.Status == appwire.ThreadStatusRestartRequired || e.Protocol != "" && e.Protocol != appwire.ProtocolVersion
 }
 
 // Refresh re-scans the rendezvous dir and updates the in-memory roster.
@@ -620,6 +678,11 @@ func (r *Roster) refresh() error {
 	var crashed []crashedEntry
 	var unconfirmed []rendezvous.Entry
 	unconfirmedDisk := make(map[int]rendezvous.Entry)
+	reclaimed := make(map[string]bool)
+	// unlink lists the files of dead daemons this refresh has finished with. A
+	// scan that began later may publish first, and it learns of the same deaths
+	// from the same files, so they go only once this one is published.
+	var unlink []rendezvous.Entry
 	retainUnconfirmed := func(entry rendezvous.Entry) {
 		if !slices.Contains(unconfirmed, entry) {
 			unconfirmed = append(unconfirmed, entry)
@@ -657,7 +720,8 @@ func (r *Roster) refresh() error {
 					}
 				}
 			case missReclaim:
-				_ = rendezvous.RemoveIfOwned(r.runDir, e)
+				unlink = append(unlink, e)
+				reclaimed[miss.sessionID] = true
 			case missCrashed:
 				byPID[e.PID] = miss.entry
 				crashed = append(crashed, crashedEntry{sessionID: miss.sessionID, entry: e})
@@ -682,7 +746,7 @@ func (r *Roster) refresh() error {
 	}
 
 	// A live daemon supersedes its session's crashed predecessor. Reclaim the
-	// predecessor's file now so retiring the replacement cleanly cannot
+	// predecessor's file so retiring the replacement cleanly cannot
 	// resurface the old crash as an error. The exact-ownership guard leaves a
 	// replacement that reused the PID intact, and only a session-confirming
 	// probe counts as the replacement: neither a retained keep-alive row nor a
@@ -696,7 +760,7 @@ func (r *Roster) refresh() error {
 			continue
 		}
 		delete(byPID, c.entry.PID)
-		_ = rendezvous.RemoveIfOwned(r.runDir, c.entry)
+		unlink = append(unlink, c.entry)
 	}
 
 	r.mu.Lock()
@@ -753,10 +817,16 @@ func (r *Roster) refresh() error {
 	r.unconfirmedDisk = unconfirmedDisk
 	ownershipCleared := r.ownershipErr != nil
 	r.ownershipErr = nil
-	publication := r.publishListingLocked(bySess, byPID, unconfirmed)
+	publication := r.publishListingLocked(bySess, byPID, unconfirmed, reclaimed)
 	publication.changed = publication.changed || ownershipCleared
 	r.mu.Unlock()
 	publication.fire()
+	for _, dead := range unlink {
+		// A daemon confirmed since the scan keeps its file.
+		if _, listed := byPID[dead.PID]; !listed {
+			_ = rendezvous.RemoveIfOwned(r.runDir, dead)
+		}
+	}
 	return nil
 }
 
@@ -767,8 +837,12 @@ type listingPublication struct {
 	changed        bool
 	statusChanges  []string
 	gone           []LiveEntry
+	fenceEnded     []LiveEntry
+	served         []string
 	onStatusChange func(sessionIDs ...string)
 	onSessionGone  func(gone LiveEntry)
+	onFenceEnded   func(was LiveEntry)
+	onServed       func(childIDs []string)
 	onChange       func()
 }
 
@@ -780,23 +854,46 @@ type listingPublication struct {
 // announced from here and nowhere else, and measured against the state
 // actually being replaced: two publications that overlapped each snapshot the
 // same earlier state, and would otherwise both announce one session gone.
-func (r *Roster) publishListingLocked(bySess map[string]LiveEntry, byPID map[int]LiveEntry, unconfirmed []rendezvous.Entry) listingPublication {
+//
+// reclaimed names the sessions whose dead daemon's file the refresh unlinked
+// instead of listing it.
+func (r *Roster) publishListingLocked(bySess map[string]LiveEntry, byPID map[int]LiveEntry, unconfirmed []rendezvous.Entry, reclaimed map[string]bool) listingPublication {
 	prevBySess, prevUnconfirmed := r.bySess, r.unconfirmed
 	fp := rosterFingerprint(bySess)
 	publication := listingPublication{
 		changed:        fp != r.fingerprint || !slices.Equal(prevUnconfirmed, unconfirmed),
-		gone:           sessionsGone(prevBySess, prevUnconfirmed, bySess, unconfirmed),
+		gone:           sessionsGone(prevBySess, prevUnconfirmed, bySess, unconfirmed, reclaimed),
 		onStatusChange: r.onStatusChange,
 		onSessionGone:  r.onSessionGone,
+		onFenceEnded:   r.onFenceEnded,
+		onServed:       r.onSubagentsServed,
 		onChange:       r.onChange,
+	}
+	for _, was := range publication.gone {
+		if was.fenced() {
+			publication.fenceEnded = append(publication.fenceEnded, was)
+		}
 	}
 	for id, cur := range bySess {
 		prev, had := prevBySess[id]
 		if had && (prev.Status != cur.Status || prev.probedName != cur.probedName || cur.LastTurnEndedAt.After(prev.LastTurnEndedAt)) {
 			publication.statusChanges = append(publication.statusChanges, id)
 		}
+		if had && !prev.Crashed && prev.fenced() && !cur.Crashed && !cur.fenced() {
+			publication.fenceEnded = append(publication.fenceEnded, CloneLiveEntry(prev))
+		}
+		var before []string
+		if prev.PID == cur.PID {
+			before = prev.servedSubagents()
+		}
+		for _, child := range cur.servedSubagents() {
+			if !slices.Contains(before, child) {
+				publication.served = append(publication.served, child)
+			}
+		}
 	}
 	slices.Sort(publication.statusChanges)
+	slices.Sort(publication.served)
 	r.bySess, r.byPID, r.unconfirmed, r.fingerprint = bySess, byPID, unconfirmed, fp
 	r.publication++
 	r.listing = r.listLocked()
@@ -813,6 +910,14 @@ func (p listingPublication) fire() {
 			p.onSessionGone(entry)
 		}
 	}
+	if p.onFenceEnded != nil {
+		for _, entry := range p.fenceEnded {
+			p.onFenceEnded(entry)
+		}
+	}
+	if p.onServed != nil && len(p.served) != 0 {
+		p.onServed(p.served)
+	}
 	if p.changed && p.onChange != nil {
 		p.onChange()
 	}
@@ -823,7 +928,7 @@ func (p listingPublication) fire() {
 // crashed (its process gone) or absent (its file gone). A session whose claim
 // is parked unresolved now is not gone - a probe was missed while its process
 // answers - and a session already crashed was announced when it crashed.
-func sessionsGone(prev map[string]LiveEntry, prevUnconfirmed []rendezvous.Entry, cur map[string]LiveEntry, unconfirmed []rendezvous.Entry) []LiveEntry {
+func sessionsGone(prev map[string]LiveEntry, prevUnconfirmed []rendezvous.Entry, cur map[string]LiveEntry, unconfirmed []rendezvous.Entry, reclaimed map[string]bool) []LiveEntry {
 	named := func(claims []rendezvous.Entry, id string) bool {
 		return slices.ContainsFunc(claims, func(claim rendezvous.Entry) bool {
 			return claim.SessionID == id || claim.ThreadID == id
@@ -843,13 +948,16 @@ func sessionsGone(prev map[string]LiveEntry, prevUnconfirmed []rendezvous.Entry,
 	}
 	var gone []LiveEntry
 	for id, was := range held {
-		if now, listed := cur[id]; listed && !now.Crashed {
+		now, listed := cur[id]
+		if listed && !now.Crashed {
 			continue
 		}
 		if named(unconfirmed, id) {
 			continue
 		}
-		gone = append(gone, CloneLiveEntry(was))
+		left := CloneLiveEntry(was)
+		left.Crashed = listed || reclaimed[id]
+		gone = append(gone, left)
 	}
 	slices.SortFunc(gone, func(a, b LiveEntry) int { return cmp.Compare(a.SessionID, b.SessionID) })
 	return gone
@@ -904,7 +1012,7 @@ func (r *Roster) recordOwnershipError(generation uint64, err error) {
 	ownershipChanged := r.ownershipErr == nil || r.ownershipErr.Error() != err.Error()
 	r.publishedGen = generation
 	r.ownershipErr = err
-	publication := r.publishListingLocked(bySess, byPID, slices.Clone(r.unconfirmed))
+	publication := r.publishListingLocked(bySess, byPID, slices.Clone(r.unconfirmed), nil)
 	publication.changed = publication.changed || ownershipChanged
 	r.mu.Unlock()
 	publication.fire()
@@ -966,7 +1074,8 @@ type missOutcome struct {
 	retain []rendezvous.Entry
 	// entry is the row to publish for missReused and missCrashed.
 	entry LiveEntry
-	// sessionID is the session a missCrashed row is indexed under.
+	// sessionID is the session a missCrashed row is indexed under, and the one
+	// a missReclaim file named, if it named any.
 	sessionID string
 }
 
@@ -1048,6 +1157,7 @@ func classifyMissedProbe(prev LiveEntry, had bool, e rendezvous.Entry, identity 
 		// accumulating forever. Fresh crashes keep the retained
 		// "errored" contract below untouched.
 		outcome.kind = missReclaim
+		outcome.sessionID = sessionID
 		return outcome
 	}
 	crashed := LiveEntry{Entry: e, SessionID: sessionID}
@@ -1602,6 +1712,7 @@ func liveEntryFromProbe(e rendezvous.Entry, result ProbeResult) LiveEntry {
 		Capabilities:          result.Capabilities,
 		CapabilitiesKnown:     result.CapabilitiesKnown,
 		RunningSubagentIDs:    result.RunningSubagentIDs,
+		subagentsListed:       result.SubagentsListed,
 		RunningSubagentStates: result.RunningSubagentStates,
 		Lifecycle:             result.Lifecycle,
 		LifecycleFresh:        result.LifecycleFresh,
@@ -1731,7 +1842,7 @@ func (r *Roster) publishConfirmedEntry(entry rendezvous.Entry, result ProbeResul
 			unconfirmed = append(unconfirmed, claim)
 		}
 	}
-	publication := r.publishListingLocked(bySess, byPID, unconfirmed)
+	publication := r.publishListingLocked(bySess, byPID, unconfirmed, nil)
 	delete(r.unconfirmedDisk, entry.PID)
 	r.entryPublishedGen[entry.PID] = generation
 	r.mu.Unlock()

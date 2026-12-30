@@ -4,7 +4,9 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // The teardown paths mark a watch rejecting while its end is persisted. When the
@@ -17,7 +19,7 @@ func teardownFailureConfig(id, target, sendTo string) (watchKey, *watchConfig) {
 		watchID:          id,
 		sourcePublic:     "self",
 		target:           target,
-		send:             &watchSendArgs{To: sendTo},
+		send:             &watch.Send{To: sendTo},
 		generation:       "gen-" + id,
 		outputMatch:      "ready",
 		createdAt:        frozenTestTime,
@@ -52,14 +54,7 @@ func watchLiveAndAcceptingDelivery(jm *jobManager, key watchKey, cfg *watchConfi
 
 func failWatchClearedAppends(jm *jobManager, fail error) (restore func()) {
 	realAppend := jm.appendEvents
-	jm.appendEvents = func(events []jobstore.Event) error {
-		for _, event := range events {
-			if event.Kind == jobstore.EventWatchCleared {
-				return fail
-			}
-		}
-		return realAppend(events)
-	}
+	w2watch_failAppendEventsOnKind(jm, jobstore.EventWatchCleared, fail)
 	return func() { jm.appendEvents = realAppend }
 }
 
@@ -111,8 +106,8 @@ func TestAbandonRunningJobsPersistFailureLeavesWatchLive(t *testing.T) {
 		}
 		return nil
 	}
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	jm.abandonRunningJobs()
 

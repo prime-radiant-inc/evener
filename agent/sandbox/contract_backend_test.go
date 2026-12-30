@@ -33,8 +33,9 @@ func TestContractRealizedAgainstBwrap(t *testing.T) {
 					t.Fatalf("contract cell %s must resolve to bwrap, got %v", name, rp.Backend)
 				}
 
-				out, err := runWrapped(t, f, mode, netOn, cwd, t.TempDir(),
+				out, err := runWrapped(t, f, mode, netOn, cwd, t.TempDir(), t.TempDir(),
 					`echo READY; echo comm=$(cat /proc/1/comm)`)
+
 				if err != nil {
 					t.Fatalf("confined command failed for %s: %v\n%s", name, err, out)
 				}

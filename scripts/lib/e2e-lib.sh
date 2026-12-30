@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # e2e-lib.sh — shared harness logic for the disposable evener hub e2e scripts
-# (scripts/e2e-webui-turn-controls.sh, scripts/e2e-ratelimited-provider.sh).
+# (scripts/e2e/e2e-webui-turn-controls.sh,
+# scripts/e2e/e2e-ratelimited-provider.sh).
 #
 # This file is SOURCED, never executed. It defines functions only; the caller
 # sets `SCRIPT_NAME` (used in every diagnostic message so each script's errors
@@ -174,12 +175,18 @@ e2e_unset_evener_env() {
 # real ~/.local/state/evener, and credentials.toml/providers.toml off the
 # real ~/.config/evener, entirely; the EVENER_* overrides are dropped by the
 # shared helper so this list and the native runner's cannot drift.
+#
+# The hub.toml turns plugin auto-upgrade off: a hub left on the default clones
+# its seeded marketplaces from GitHub at startup. An existing file is kept,
+# because a second shell isolates itself into a run directory whose hub is
+# already running on it.
 e2e_isolate_home() {
 	local run_dir="$1"
 	export HOME="$run_dir/home"
 	mkdir -p "$HOME/.config/evener" "$HOME/.local/state/evener"
 	unset XDG_STATE_HOME XDG_CONFIG_HOME XDG_CACHE_HOME
 	e2e_unset_evener_env
+	[ -e "$HOME/.config/evener/hub.toml" ] || echo 'plugin_auto_upgrade = false' >"$HOME/.config/evener/hub.toml"
 }
 
 # e2e_wait_for_port LOG_FILE PID LABEL — poll until the process logs a port.

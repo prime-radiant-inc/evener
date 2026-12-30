@@ -38,11 +38,12 @@ import {
   holdsNeedle,
   toolCallTexts,
 } from "../find/toolCallHits";
-import { useBodyHydration, useHydratedItem } from "./bodyHydration";
+import { MissingBody, useBodyHydration, useBodyMissing, useHydratedItem } from "./bodyHydration";
 import { clipCodePoints } from "./clipCodePoints";
 import { FileOpenBesideButton, fileBesideReference } from "./fileOpenBeside";
 import { ImageGallery } from "./flow/ImageGallery";
 import { OpenTranscriptButton } from "./openTranscript";
+import { navigablePeerSessionRef } from "./peerSessionRef";
 import { statedIntentOf, ToolBodyPlaceholder, ToolRow } from "./ToolRow";
 import styles from "./toolcallitem.module.css";
 import { type ToolRendererDescriptor, toolCallFailed, toolRendererFor } from "./toolRenderers";
@@ -223,7 +224,13 @@ const ToolCallContent = memo(function ToolCallContent({
   // enclosing session so the opened pane keeps its way back (kata 0pzz).
   const targetRef = descriptor.openTranscriptRef?.(item);
   const openTranscriptRef =
-    targetRef !== undefined && sessionRef !== undefined ? qualifySessionRef(targetRef, sessionRef) : targetRef;
+    targetRef === undefined
+      ? undefined
+      : descriptor.openTranscriptIsPeerSession?.(item)
+        ? navigablePeerSessionRef(targetRef, sessionRef)
+        : sessionRef !== undefined
+          ? qualifySessionRef(targetRef, sessionRef)
+          : targetRef;
   const openTranscriptButton =
     openTranscriptRef !== undefined ? (
       <OpenTranscriptButton transcriptRef={openTranscriptRef} parentRef={sessionRef} />
@@ -349,6 +356,7 @@ const ToolCallContent = memo(function ToolCallContent({
   // body arrives. A collapsed row never asks.
   const hydrator = useBodyHydration();
   const hydratedItem = useHydratedItem(item, hydrator);
+  const bodyMissing = useBodyMissing(hydratedItem, hydrator);
   const omittedBody = item.bodyOmitted === true;
   const hydrating = expanded && hydratedItem.bodyOmitted === true;
   // An outlined delegate already names its child, so the card can mount and
@@ -536,7 +544,11 @@ const ToolCallContent = memo(function ToolCallContent({
       {expanded && (
         <div id={bodyId} className={CLASS.body} data-testid="tool-call-body">
           {hydrating && !outlinedDelegate ? (
-            <ToolBodyPlaceholder />
+            bodyMissing ? (
+              <MissingBody />
+            ) : (
+              <ToolBodyPlaceholder />
+            )
           ) : (
             <>
               {showErrorText && <div className={CLASS.error}>{hydratedItem.error}</div>}

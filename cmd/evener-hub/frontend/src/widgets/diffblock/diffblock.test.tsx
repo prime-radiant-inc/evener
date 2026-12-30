@@ -228,8 +228,7 @@ test('renders a "\\ No newline at end of file" marker with the meta tone, not co
 });
 
 // kata xak9: a long line's overflow is truncated visually (CSS text-overflow:
-// ellipsis - see layoutguard case xak9-diffline-overflow, which proves the
-// containment jsdom cannot see), never by slicing the string itself. jsdom
+// ellipsis), never by slicing the string itself. jsdom
 // computes no cascade, but it CAN prove the DOM node still carries the full
 // text - the property a JS-side truncation would violate.
 test("a line far wider than any real viewport still carries its full text content in the DOM", () => {

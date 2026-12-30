@@ -9,11 +9,7 @@ package hub
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
@@ -236,35 +232,6 @@ func twoHubCredentials(t *testing.T, path string) *credentials.Store {
 	return store
 }
 
-// twoHubServiceAccountJSON builds a real service-account document: the
-// credentialJson writer parses its key exactly the way Google's signer will, so
-// the fixture's key must be a usable RSA key.
-func twoHubServiceAccountJSON(t *testing.T) (doc, privateKeyPEM string) {
-	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate RSA key: %v", err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatalf("marshal private key: %v", err)
-	}
-	privateKeyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
-	body, err := json.Marshal(map[string]string{
-		"type":           "service_account",
-		"project_id":     "twohub-e2e",
-		"private_key_id": twoHubGoogleKey,
-		"private_key":    privateKeyPEM,
-		"client_email":   twoHubGoogleMail,
-		"client_id":      "109876543210987654321",
-		"token_uri":      "https://oauth2.googleapis.com/token",
-	})
-	if err != nil {
-		t.Fatalf("encode service account: %v", err)
-	}
-	return string(body), privateKeyPEM
-}
-
 // twoHubBareMarketplace builds a real marketplace repository holding one plugin
 // and clones it bare, both with git, so the controller and the remote each
 // clone it from the filesystem alone.
@@ -427,16 +394,6 @@ func (fx *twoHubProvisionFixture) twoHubSecrets() map[string]string {
 		"Google key PEM": fx.privateKeyPEM,
 		"Codex token":    twoHubCodexToken,
 		"mcp.json token": twoHubMCPToken,
-	}
-}
-
-// assertNoSecrets fails t when what carries any of the fixture's secrets.
-func assertNoSecrets(t *testing.T, what, text string, secrets map[string]string) {
-	t.Helper()
-	for name, secret := range secrets {
-		if strings.Contains(text, secret) {
-			t.Fatalf("%s carries the %s", what, name)
-		}
 	}
 }
 

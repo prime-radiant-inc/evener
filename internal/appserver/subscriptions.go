@@ -1,6 +1,7 @@
 package appserver
 
 import (
+	"slices"
 	"sync"
 
 	"primeradiant.com/evener/internal/apphistory"
@@ -236,7 +237,7 @@ func (s *Subscriptions) Route(record SequencedNotification) []string {
 	for connID, sub := range s.byThread[record.ThreadID] {
 		if sub.buffering {
 			if !sub.withdrawn && !sub.mustResync {
-				if len(sub.buffer) == maxBufferedNotifications {
+				if len(sub.buffer) >= maxBufferedNotifications {
 					sub.buffer = nil
 					sub.mustResync = true
 					continue
@@ -248,6 +249,23 @@ func (s *Subscriptions) Route(record SequencedNotification) []string {
 		live = append(live, connID)
 	}
 	return live
+}
+
+// leadBuffered inserts a record before everything the connection's buffering
+// subscription holds.
+func (s *Subscriptions) leadBuffered(connID string, record SequencedNotification) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sub := s.byConn[connID][record.ThreadID]; sub != nil && sub.buffering && !sub.withdrawn {
+		sub.buffer = slices.Insert(sub.buffer, 0, record)
+	}
+}
+
+func (s *Subscriptions) live(connID, threadID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	sub := s.byConn[connID][threadID]
+	return sub != nil && !sub.buffering && !sub.withdrawn
 }
 
 func (s *Subscriptions) Release(connID, threadID string, generation uint64) ([]SequencedNotification, bool, bool) {

@@ -47,7 +47,7 @@ test("the warm-cache typecheck is still available, under a name that says it is 
 // with fixtures, read the arguments — in gatebudgets_test.go, so what remains
 // here is the smoke assertion that the scripts delegate to it rather than
 // pinning a count of their own.
-test.each(["test", "test:coverage"])("the %s script sizes vitest through the shared budget library", (name) => {
+test.each(["test:unit", "test:coverage"])("the %s script sizes vitest through the shared budget library", (name) => {
   const script = scripts[name];
   expect(script, `package.json has no "${name}" script`).toBeDefined();
   expect(
@@ -62,4 +62,14 @@ test.each(["test", "test:coverage"])("the %s script sizes vitest through the sha
     "$(vitest_run_args)",
   );
   expect(script, `"${name}" must not pin a fixed worker count`).not.toMatch(/--maxWorkers=\d/);
+});
+
+// The scripts sized above are the only ones that start vitest, so no other
+// script, "test" included, can start it without the budget.
+test("only the budgeted scripts start vitest, and test runs one of them", () => {
+  const starters = Object.entries(scripts)
+    .filter(([, script]) => /\bvitest\b/.test(script))
+    .map(([name]) => name);
+  expect(starters.sort()).toEqual(["test:coverage", "test:unit"]);
+  expect(scripts.test).toContain("npm run --silent test:unit");
 });

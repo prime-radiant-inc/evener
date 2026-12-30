@@ -70,6 +70,22 @@ func TestLoadProjectDocs_TruncatesTo32KBAndAddsMarker(t *testing.T) {
 	}
 }
 
+// A doc that exactly fills the byte budget is kept whole.
+func TestLoadProjectDocs_KeepsADocThatExactlyFillsTheBudget(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	markGitRoot(t, root)
+	exact := strings.Repeat("x", projectDocByteBudget)
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(exact), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	docs, truncated := LoadProjectDocs(execenv.NewLocalExecutionEnvironment(root), "AGENTS.md")
+	if truncated || len(docs) != 1 || docs[0].Content != exact {
+		t.Fatalf("exact-fit doc: truncated = %v, docs = %d, kept whole = %v", truncated, len(docs), len(docs) == 1 && docs[0].Content == exact)
+	}
+}
+
 func markGitRoot(t *testing.T, dir string) {
 	t.Helper()
 	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {

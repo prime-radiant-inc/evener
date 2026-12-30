@@ -22,6 +22,17 @@ private func bitmapBytes(of image: UIImage, blank: Bool = false) -> Data {
 
     private let tool = Liveness.step(.tool(nil, rowKey: "step:call-b"), startedAt: nil)
 
+    @Test func readingBackKeepsWarningsButHidesRoutineWork() throws {
+        let active = LivenessWords(tool)
+        #expect(active.isVisible(following: true))
+        #expect(!active.isVisible(following: false))
+        let silence = Duration.seconds(720)
+        #expect(LivenessWords(.stuck(silence: silence)).isVisible(following: false))
+        let retry = Liveness.retrying(.init(cause: .providerError, attempt: 2, attemptCap: nil, stuckFor: nil))
+        let saved = try #require(LivenessWords(board: row(.stuck(silence: silence)), live: retry))
+        #expect(saved.isVisible(following: false))
+    }
+
     @Test @MainActor func theGenerationIntentYieldsToTheCurrentCallOrRetry() throws {
         let board = row(.intent("call-a"))
         let retry = Liveness.retrying(.init(cause: .providerError, attempt: 2, attemptCap: nil, stuckFor: nil))

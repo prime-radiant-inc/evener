@@ -2,13 +2,13 @@ import type { ThreadModel, TurnModel } from "@evener/appwire-client";
 import { effectiveContextStatus, tokenUnitLabel } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { manifest as navigationManifest } from "@evener/appwire-client/testing/navigation";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../../../stores/navigation/store";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
-import { ALL_CAPABILITIES as CAPABILITIES } from "../../../threadTestUtils";
+import { testThreadModel } from "../../../threadTestUtils";
 import { Toast } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import rawMeterStyles from "../../../widgets/meter/meter.module.css";
@@ -17,42 +17,17 @@ import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { DetailsPanelBody } from "./DetailsPanel";
 
 function testModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
-  const { jobsTreeRevision = null, ...rest } = overrides;
-  return {
+  return testThreadModel({
     ref: "local:033uaztQj6XPP6eF7pS0OW",
     threadId: "033uaztQj6XPP6eF7pS0OW",
-    name: "",
-    status: { type: "idle" },
-    modelProvider: "anthropic",
-    model: "claude",
-    visionModel: "",
-    askPending: false,
-    awaitingAnswer: false,
-    pendingEscalations: [],
-    turns: [],
-    queue: null,
-    tasks: null,
-    jobsUpdatedAt: null,
-    lastFrameAt: 0,
-    capabilities: CAPABILITIES,
-    goal: null,
-    humanNote: "",
-    agentNote: "",
-    sessionUrls: [],
     contextUsed: 42_000,
     contextWindow: 100_000,
     contextPressure: 0.42,
-    contextAssumed: false,
-    compactionThreshold: 0,
     usage: { inputTokens: 100_000, outputTokens: 20_000 },
     cost: "~$1.00",
     workMillis: 4200,
-    reasoningEffortLevels: [],
-    supportsReasoning: false,
-    cwd: "/tmp/project",
-    ...rest,
-    jobsTreeRevision,
-  };
+    ...overrides,
+  });
 }
 
 // A turn carrying only the fields the panel's token derivation reads.
@@ -418,7 +393,7 @@ test("the thread's own cumulative total is labelled plainly as the session's tok
 // because the pricing table it came from never crosses the wire.
 test("cost is rendered exactly as the server formatted it", () => {
   openPanel(testModel({ cost: "~$1.00" }));
-  expect(screen.getByTestId("session-details-cost").textContent).toContain("~$1.00");
+  expect(screen.getByTestId("session-details-cost").textContent).toBe("~$1.00");
 });
 
 test("no cost row when the daemon omits cost, rather than a bogus zero", () => {
@@ -443,11 +418,6 @@ test("a derived token total never invents a cost the server did not send", () =>
 test("the model row shows the provider/model label the status row's switch shows", () => {
   openPanel(testModel({ modelProvider: "openai", model: "gpt-5.6-luna" }));
   expect(screen.getByTestId("session-details-model").textContent).toContain("openai/gpt-5.6-luna");
-});
-
-test("the status row names the session's current state", () => {
-  openPanel(testModel({ status: { type: "active" } }));
-  expect(screen.getByTestId("session-details-state").textContent).toContain("active");
 });
 
 // The State row is About's shared SessionStateValue: the cadence state rides
@@ -498,6 +468,7 @@ test("started, updated and work time share a section separate from accounting", 
   expect(timing).toBe(lastUpdate.closest("section"));
   expect(timing).toBe(screen.getByTestId("session-details-work-time").closest("section"));
   expect(timing).not.toBe(screen.getByTestId("session-details-context").closest("section"));
+  expect(within(screen.getByRole("region", { name: "Usage" })).queryByTestId("session-details-work-time")).toBeNull();
   expect(lastUpdate.querySelector("time")?.dateTime).toBe(updated);
   expect(lastUpdate.textContent?.match(/\d+/g)).toEqual(["2"]);
 });
@@ -561,6 +532,9 @@ test("a session with no accounting data at all keeps its identity rows and drops
 // are all still real (persisted), so the panel opens and shows them.
 test("an ended session shows work time, tokens, and cost but no context row", () => {
   openPanel(testModel({ status: { type: "ended" }, contextUsed: 42_000, contextWindow: 100_000 }));
+  const usage = screen.getByRole("region", { name: "Usage" });
+  expect(usage).toBeTruthy();
+  expect(within(usage).queryByTestId("session-details-work-time")).toBeNull();
   expect(screen.queryByTestId("session-details-context")).toBeNull();
   expect(screen.getByTestId("session-details-work-time")).toBeTruthy();
   expect(screen.getByTestId("session-details-tokens")).toBeTruthy();

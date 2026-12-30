@@ -79,14 +79,10 @@ type Config struct {
 	// entries are dropped at load; an absent key means the machine has none.
 	Roots []string `toml:"roots,omitempty"`
 
-	// PluginAutoUpgrade is the global on/off switch for the background plugin
-	// auto-upgrade daemon (design doc §9.1). Defaults to on: the meaningful
-	// consent gate is the per-plugin `autoUpgrade` opt-in (SetAutoUpgrade) —
-	// enabling that on an already-installed, git-backed plugin is the
-	// standing consent for it to be upgraded unattended. This switch exists
-	// as an operator-level kill switch/tuning knob, not the primary gate; if
-	// it defaulted off, flipping a plugin's auto-upgrade toggle in the web/TUI
-	// would silently do nothing until hub.toml was also hand-edited.
+	// PluginAutoUpgrade enables the startup pass and periodic refreshes.
+	// Refresh can fetch every marketplace even when no plugin has opted
+	// into upgrades. Per-plugin consent still gates automatic installation.
+	// Manual checkNow calls use the same pass regardless of this setting.
 	PluginAutoUpgrade bool `toml:"plugin_auto_upgrade"`
 	// PluginAutoUpgradeInterval is how often the daemon refreshes marketplaces
 	// and re-checks autoUpgrade-enabled plugins, plus once on hub start.
@@ -107,33 +103,33 @@ type Config struct {
 	// them. The hub enforces it; daemons learn it at launch so a session is not
 	// offered tools the hub would refuse.
 	PeerMessaging bool `toml:"peer_messaging"`
-	// ResumeKilledSessionsOnBoot resumes, at boot, every session whose daemon
-	// died with the previous hub instance — a supervised restart under
-	// systemd's default KillMode=control-group, a machine freeze or a power
-	// loss stop them mid-turn, and without this knob the sessions sit stopped
-	// until someone resumes each by hand. While the knob is on the hub records
-	// the sessions it believes live in a durable live-set, and a boot resumes
-	// exactly the rows whose daemon it finds gone, so sessions that stopped
-	// while a hub was watching are not recorded and force-stopped sessions are
-	// never resurrected. Interrupted turns return through the ordinary resume
-	// path, and what happens to one follows how the daemon died: a turn still
-	// running when a hard kill took the daemon is reclaimed by the replacement
-	// daemon and continues on its own, while a turn interrupted by the serving
-	// daemon's supervisor SIGTERM is likewise preserved for the replacement
-	// daemon to reclaim and continue; an explicit Stop still settles the turn as
-	// cleanly interrupted. Opt-in and default false: an unattended resume can repeat a
-	// side-effectful tool call whose external effect already happened
-	// (docs/automation.md, "Handle completion, cancellation and retries"), so
-	// each hub chooses that trade for itself. The live-set is recorded only
-	// while the knob is on, and a boot with the knob off discards it, so
-	// sessions that stopped before the knob was enabled are never resumed.
+	// ResumeKilledSessionsOnBoot resumes, at boot, every session whose daemon died
+	// with the previous hub instance — a supervised restart under systemd's default
+	// KillMode=control-group, a machine freeze or a power loss stop them mid-turn —
+	// and lets crashRestarter resume crashed sessions whose turn had already begun
+	// running. Sessions that crashed with accepted input whose turn had not yet
+	// begun start again without it (see crashRestarter); re-executing an
+	// already-started turn requires this opt-in, as do sessions whose daemon ended
+	// on SIGTERM and those with no input to run. While the knob is on the hub
+	// records the sessions it believes live in a durable live-set, and a boot
+	// resumes exactly the rows whose daemon it finds gone, so sessions that stopped
+	// while a hub was watching are not recorded and force-stopped sessions are never
+	// resurrected. Interrupted turns return through the ordinary resume path, and
+	// what happens to one follows how the daemon died: a turn still running when a
+	// hard kill took the daemon is reclaimed by the replacement daemon and continues
+	// on its own, while a turn interrupted by the serving daemon's supervisor
+	// SIGTERM is likewise preserved for the replacement daemon to reclaim and
+	// continue; an explicit Stop still settles the turn as cleanly interrupted.
+	// Opt-in and default false: an unattended resume of an interrupted turn can
+	// repeat a side-effectful tool call whose external effect already happened
+	// (docs/automation.md, "Handle completion, cancellation and retries"), so each
+	// hub chooses that trade for itself. The live-set is recorded only while the
+	// knob is on, and a boot with the knob off discards it, so sessions that
+	// stopped before the knob was enabled are never resumed.
 	ResumeKilledSessionsOnBoot bool `toml:"resume_killed_sessions_on_boot"`
-	// APILog is the hub's default for durable API-request logging on the
-	// evener serve daemons it spawns: true passes --api-log on, so every
-	// provider request and response body is recorded to the session's
-	// .api.jsonl. It is a floor, not a force: launch config layers that set
-	// api_log explicitly (either direction) win over it. Defaults to false —
-	// API-request logging is opt-in because its records are large.
+	// APILog selects --api-log on or off for spawned daemons when no
+	// launch layer makes an explicit choice. Recording defaults to off
+	// because the session's .api.jsonl can contain large, private bodies.
 	APILog bool `toml:"api_log"`
 	// HostProbeTimeout is the owner-adjustable deadline for one
 	// evener/host/running round trip (deploy pipeline 08b §6 step 2: the plan's

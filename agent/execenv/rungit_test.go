@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"primeradiant.com/evener/gittest"
@@ -103,7 +106,7 @@ func TestRunGitRefusesShellFallbackOnWindows(t *testing.T) {
 
 // TestRunGitRefusalResultCannotBeMistakenForGitExit pins the refusal's result
 // shape against the ExitCode-first caller idiom this package's callers use
-// (agent/session_tools_worktree.go's gitRunner reads res.ExitCode before err and
+// (worktree.NewGitRunner reads res.ExitCode before err and
 // reports "git <args>: exit N" for any nonzero code). A synthetic 127 on the
 // refusal would discard the actionable errRunGitShellUnsupported message and
 // tell the user git ran and failed. The refusal must therefore return the zero
@@ -175,6 +178,7 @@ func TestRunGitAgainstRealGit(t *testing.T) {
 }
 
 type argvOnlyEnv struct {
+	ExecutionEnvironment
 	result        ExecResult
 	shellCalls    int
 	gotName       string
@@ -183,24 +187,7 @@ type argvOnlyEnv struct {
 	gotWorkingDir string
 }
 
-func (e *argvOnlyEnv) Initialize() error        { return nil }
-func (e *argvOnlyEnv) Cleanup()                 {}
-func (e *argvOnlyEnv) WorkingDirectory() string { return "" }
-func (e *argvOnlyEnv) Platform() string         { return "test" }
-func (e *argvOnlyEnv) OSVersion() string        { return "test" }
-func (e *argvOnlyEnv) FileExists(string) bool   { return false }
-func (e *argvOnlyEnv) Glob(context.Context, string, string, ...bool) ([]string, error) {
-	return nil, nil
-}
-func (e *argvOnlyEnv) Grep(_ context.Context, _ string, _ string, _ string, _ bool, _ int, _ string, _ ...int) (string, error) {
-	return "", nil
-}
-func (e *argvOnlyEnv) ListDirectory(string, int) ([]DirEntry, error) { return nil, nil }
-func (e *argvOnlyEnv) ReadFile(string, *int, *int) (string, error)   { return "", nil }
-func (e *argvOnlyEnv) WriteFile(string, string) (string, error)      { return "", nil }
-func (e *argvOnlyEnv) EditFile(string, string, string, bool) (string, error) {
-	return "", nil
-}
+func (e *argvOnlyEnv) Platform() string { return "test" }
 
 func (e *argvOnlyEnv) ExecCommand(context.Context, string, int, string, map[string]string) (ExecResult, error) {
 	e.shellCalls++
@@ -216,6 +203,7 @@ func (e *argvOnlyEnv) ExecArgv(_ context.Context, name string, args []string, ti
 }
 
 type shellOnlyEnv struct {
+	ExecutionEnvironment
 	result ExecResult
 	// platform is what Platform reports; empty keeps the original "test"
 	// fixture value so pre-existing cases are unaffected.
@@ -225,28 +213,11 @@ type shellOnlyEnv struct {
 	gotWorkingDir string
 }
 
-func (e *shellOnlyEnv) Initialize() error        { return nil }
-func (e *shellOnlyEnv) Cleanup()                 {}
-func (e *shellOnlyEnv) WorkingDirectory() string { return "" }
 func (e *shellOnlyEnv) Platform() string {
 	if e.platform == "" {
 		return "test"
 	}
 	return e.platform
-}
-func (e *shellOnlyEnv) OSVersion() string      { return "test" }
-func (e *shellOnlyEnv) FileExists(string) bool { return false }
-func (e *shellOnlyEnv) Glob(context.Context, string, string, ...bool) ([]string, error) {
-	return nil, nil
-}
-func (e *shellOnlyEnv) Grep(_ context.Context, _ string, _ string, _ string, _ bool, _ int, _ string, _ ...int) (string, error) {
-	return "", nil
-}
-func (e *shellOnlyEnv) ListDirectory(string, int) ([]DirEntry, error) { return nil, nil }
-func (e *shellOnlyEnv) ReadFile(string, *int, *int) (string, error)   { return "", nil }
-func (e *shellOnlyEnv) WriteFile(string, string) (string, error)      { return "", nil }
-func (e *shellOnlyEnv) EditFile(string, string, string, bool) (string, error) {
-	return "", nil
 }
 
 func (e *shellOnlyEnv) ExecCommand(_ context.Context, command string, timeoutMS int, workingDir string, _ map[string]string) (ExecResult, error) {
@@ -268,4 +239,83 @@ func TestRunGitRunsUnderTheTestProcessGitConfig(t *testing.T) {
 		}
 		return res.Stdout, err
 	})
+}
+
+// RunGit finds git through the absolute entries of PATH, wherever an empty or
+// relative entry sits. With no absolute entry to use, git does not start.
+func TestRunGitUsesOnlyAbsolutePathEntries(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the git fixtures are POSIX scripts")
+	}
+	root := realTempDir(t)
+	tools := realTempDir(t)
+	if err := os.Mkdir(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeExecFixture(t, filepath.Join(root, "git"), "#!/bin/sh\nprintf root\n")
+	writeExecFixture(t, filepath.Join(root, "bin", "git"), "#!/bin/sh\nprintf bin\n")
+	writeExecFixture(t, filepath.Join(tools, "git"), "#!/bin/sh\nprintf tools\n")
+	t.Chdir(root)
+
+	sep := string(os.PathListSeparator)
+	for name, entry := range map[string]string{"empty": "", "dot": ".", "named": "bin"} {
+		t.Run(name+" entry before an absolute one", func(t *testing.T) {
+			t.Setenv("PATH", entry+sep+tools)
+			res, err := RunGit(t.Context(), NewLocalExecutionEnvironment(root), root, 5000, "version")
+			if err != nil || res.Stdout != "tools" {
+				t.Fatalf("RunGit = %q, %v, want the git in the absolute entry", res.Stdout, err)
+			}
+		})
+		t.Run(name+" entry alone", func(t *testing.T) {
+			t.Setenv("PATH", entry+sep+entry)
+			res, err := RunGit(t.Context(), NewLocalExecutionEnvironment(root), root, 5000, "version")
+			if !errors.Is(err, exec.ErrDot) || res.Stdout != "" {
+				t.Fatalf("RunGit = %q, %v, want exec.ErrDot and no output", res.Stdout, err)
+			}
+		})
+	}
+}
+
+// Only an executable file is a program, so the search passes over anything else
+// of that name.
+func TestRunGitPassesOverEntriesThatHoldNoProgram(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the git fixtures are POSIX scripts")
+	}
+	directory, plain, tools := realTempDir(t), realTempDir(t), realTempDir(t)
+	if err := os.Mkdir(filepath.Join(directory, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plain, "git"), []byte("#!/bin/sh\nprintf plain\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeExecFixture(t, filepath.Join(tools, "git"), "#!/bin/sh\nprintf tools\n")
+	for name, first := range map[string]string{"directory": directory, "file that isn't executable": plain} {
+		t.Run(name, func(t *testing.T) {
+			// Only the login shell's PATH holds git, so os/exec's own search
+			// of this process's PATH can't stand in for a missed one.
+			t.Setenv("PATH", t.TempDir())
+			env := NewLocalExecutionEnvironment(tools)
+			env.LoginPATH = first + string(os.PathListSeparator) + tools
+			res, err := RunGit(t.Context(), env, tools, 5000, "version")
+			if err != nil || res.Stdout != "tools" {
+				t.Fatalf("RunGit = %q, %v, want the executable git", res.Stdout, err)
+			}
+		})
+	}
+}
+
+func TestExecArgvRunsAProgramNamedByPathFromTheWorkingDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fixtures are POSIX scripts")
+	}
+	root, tools := realTempDir(t), realTempDir(t)
+	writeExecFixture(t, filepath.Join(root, "build.sh"), "#!/bin/sh\nprintf root\n")
+	writeExecFixture(t, filepath.Join(tools, "build.sh"), "#!/bin/sh\nprintf tools\n")
+	env := NewLocalExecutionEnvironment(root)
+	t.Cleanup(env.Cleanup)
+	res, err := env.ExecArgv(t.Context(), "./build.sh", nil, 0, "", map[string]string{"PATH": tools})
+	if err != nil || res.Stdout != "root" {
+		t.Fatalf("ExecArgv = %q, %v, want the program in the working directory", res.Stdout, err)
+	}
 }

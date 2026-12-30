@@ -13,7 +13,10 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -23,6 +26,7 @@ import (
 func (s *Session) bootstrapDelegateResources() error {
 	if inherited := s.cfg.spawn.delegateController; inherited != nil {
 		s.delegateController = inherited
+		s.lockTracer = s.cfg.spawn.lockTracer
 		s.delegateRootSessionID = s.cfg.spawn.delegateRootSessionID
 		s.owningDelegateID = s.cfg.spawn.owningDelegateID
 		return nil
@@ -37,6 +41,7 @@ func (s *Session) bootstrapDelegateResources() error {
 	}
 	controller, err := openDelegateTreeController(delegateTreeControllerConfig{
 		store:               store,
+		tracer:              s.lockTracer,
 		rootRuntime:         s,
 		rootSessionID:       s.id,
 		stateDir:            s.stateDir,
@@ -166,7 +171,7 @@ func (s *Session) emitDelegateUpdate(plan delegateUpdatePlan) {
 	for _, row := range rows {
 		ownerID := row.descriptor.OwnerSessionID
 		s.delegateController.mu.Lock()
-		logicalOwner := sessionActivityDelegateOwner(s.delegateController.durable, s.delegateController.durable[row.id])
+		logicalOwner := activityquery.DelegateOwner(s.delegateController.durable, s.delegateController.durable[row.id])
 		var ancestry []string
 		if logicalOwner != "" {
 			ancestry = s.delegateController.sessionAncestryLocked(logicalOwner)
@@ -291,7 +296,9 @@ func reconcileDelegateResourcesForBootstrap(controller *delegateTreeController) 
 		controller.mu.Lock()
 		stopPending := controller.stop != nil
 		controller.mu.Unlock()
-		if !stopPending {
+		// A pass that settled a run made its own evidence stale and planned
+		// nothing on it: the commands of every delegate wait for the next pass.
+		if !stopPending && len(plans.updates) == 0 {
 			return deliveries, nil
 		}
 		if len(plans.updates) == 0 && len(plans.deliveries) == 0 && len(plans.shellRepairs) == 0 && len(plans.attention) == 0 {
@@ -341,7 +348,7 @@ func missingDelegateRestoreInputReason(
 	if childID == "" || strings.TrimSpace(descriptor.Task) == "" || strings.TrimSpace(descriptor.AgentType) == "" || strings.TrimSpace(descriptor.ResolvedProfileID) == "" || strings.TrimSpace(descriptor.ResolvedModel) == "" {
 		return notResumableMissingDelegateResumeMetadata, nil
 	}
-	_, transcriptChildID, err := decodeRef(descriptor.TranscriptRef)
+	_, transcriptChildID, err := transcriptsearch.DecodeRef(descriptor.TranscriptRef)
 	if err != nil || transcriptChildID != childID {
 		return notResumableParentLinkageUnavailable, nil //nolint:nilerr // malformed durable linkage is a classified non-resumable state, not an operational failure
 	}
@@ -382,14 +389,14 @@ func missingDelegateRestoreInputReason(
 		return "", nil
 	}
 	// Only a transcript that did not fold is scanned again, to say why.
-	if _, err := validateStrictChildTranscript(path, stateDir, childID, 0); err != nil {
+	if _, err := transcriptview.ValidateStrictChildTranscript(path, stateDir, childID, 0); err != nil {
 		if delegateRestoreOperationalIOError(err) {
 			return "", fmt.Errorf("validate child transcript %s: %w", childID, err)
 		}
-		if errors.Is(err, errStrictChildTranscriptSessionMismatch) {
+		if errors.Is(err, transcriptview.ErrStrictChildTranscriptSessionMismatch) {
 			return notResumableTranscriptSessionMismatch, nil
 		}
-		if errors.Is(err, errStrictChildTranscriptCorrupt) || errors.Is(err, transcript.ErrUnsupportedFormat) {
+		if errors.Is(err, transcriptview.ErrStrictChildTranscriptCorrupt) || errors.Is(err, transcript.ErrUnsupportedFormat) {
 			return notResumableCorruptChildTranscript, nil
 		}
 		return "", fmt.Errorf("validate child transcript %s: %w", childID, err)
@@ -445,15 +452,15 @@ func (s *Session) closeOwnedDelegateRuntimeTree(ctx context.Context) error {
 
 // childTranscriptFolds reports whether a child's transcript is inside root and
 // its attention fold accepts it. The fold decodes the header and every complete
-// entry as strictly as validateStrictChildTranscript does and names the same
+// entry as strictly as transcriptview.ValidateStrictChildTranscript does and names the same
 // session, so a transcript that folds is a valid one, and the bootstrap's later
 // attention pass reuses the fold instead of decoding the transcript again.
 func childTranscriptFolds(path, root, childID string) bool {
-	f, err := openTranscriptFile(path, root)
+	f, err := transcriptview.OpenTranscriptFile(path, root)
 	if err != nil {
 		return false
 	}
 	_ = f.Close()
-	_, err = readExistingDelegateAttentionFold(path, childID)
+	_, err = attentionReader.Existing(path, childID)
 	return err == nil
 }

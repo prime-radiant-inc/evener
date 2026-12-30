@@ -179,9 +179,7 @@ func TestPiFullAdapterPrepareLaunchAndPermissions(t *testing.T) {
 	argvLog := filepath.Join(argvDir, "argv.json")
 	fakePi := filepath.Join(argvDir, "fake pi")
 	fakePiScript := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done > " + "'" + argvLog + "'\n"
-	if err := os.WriteFile(fakePi, []byte(fakePiScript), 0o700); err != nil {
-		t.Fatalf("write fake pi: %v", err)
-	}
+	writeExecutable(t, fakePi, fakePiScript)
 
 	sessionDir := t.TempDir()
 	sessionID := identifier.MustNewSessionID()

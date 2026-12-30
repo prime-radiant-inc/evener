@@ -33,7 +33,7 @@ var harnessTagPrefixes = []struct {
 	{prefix: "<job-notification"},
 	{prefix: "<delegate-user-note"},
 	{prefix: "<system-notification"},
-	{prefix: "<session-notification"},
+	{prefix: "<agent-peer-message"},
 	{prefix: "<system-reminder", caseFoldASCII: true},
 	{prefix: "<environment_context"},
 	{prefix: "<environment-context"},

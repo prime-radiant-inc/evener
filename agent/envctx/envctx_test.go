@@ -148,8 +148,8 @@ func TestRenderDiffRuntimeFactsAndReplay(t *testing.T) {
 		t.Fatalf("the first block restated what the launch prompt stated: %q", first)
 	}
 	cur := launch
-	cur.Model, cur.KnowledgeCutoff, cur.ScratchDir, cur.CommitTrailer, cur.CallableTools, cur.AvailableSkills = "anthropic/claude-opus-4-6", "2025-06-01", "/tmp/evener-scratch-2", "", "apply_patch, web_search", "systemverilog"
-	want := "<environment_context>\nmodel: anthropic/claude-opus-4-6\nknowledge cutoff: 2025-06-01\nscratch dir: /tmp/evener-scratch-2\n" +
+	cur.Model, cur.KnowledgeCutoff, cur.ScratchDir, cur.CommitTrailer, cur.CallableTools, cur.AvailableSkills = "anthropic/claude-opus-4-6", "2025-06-01", "/tmp/evener-1000/scratch/2", "", "apply_patch, web_search", "systemverilog"
+	want := "<environment_context>\nmodel: anthropic/claude-opus-4-6\nknowledge cutoff: 2025-06-01\nscratch dir: /tmp/evener-1000/scratch/2\n" +
 		"commit trailer: (disabled)\nadded tools: web_search\nremoved tools: memory_write\nremoved skills: gardening\n</environment_context>"
 	if got := tr.RenderDiff(cur); got != want {
 		t.Fatalf("runtime change:\ngot  %q\nwant %q", got, want)

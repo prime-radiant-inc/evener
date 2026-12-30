@@ -9,13 +9,7 @@ import (
 )
 
 var (
-	marshalWSMessage = json.Marshal
-	// Frames decode through Message.UnmarshalJSON directly: json.Unmarshal would
-	// first scan the whole frame only to hand the same bytes to that method,
-	// which validates them itself. Both transports decode through it.
-	decodeFrame    = (*Message).UnmarshalJSON
 	pingWebSocket  = (*websocket.Conn).Ping
-	readWebSocket  = (*websocket.Conn).Read
 	writeWebSocket = (*websocket.Conn).Write
 )
 
@@ -105,7 +99,7 @@ func NewObservedWSTransport(conn *websocket.Conn, observer FrameObserver) *WSTra
 }
 
 func (t *WSTransport) Send(ctx context.Context, msg Message) error {
-	data, err := marshalWSMessage(msg)
+	data, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
@@ -174,7 +168,7 @@ func (t *WSTransport) Recv(ctx context.Context) (Message, error) {
 // response's result is decoded straight into the storage bind resolves for its
 // id instead of being scanned a second time by the client.
 func (t *WSTransport) recvBound(ctx context.Context, bind frameBinder) (Message, any, error) {
-	_, data, err := readWebSocket(t.conn, ctx)
+	_, data, err := t.conn.Read(ctx)
 	if err != nil {
 		return Message{}, nil, err
 	}

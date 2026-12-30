@@ -8,7 +8,9 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -20,12 +22,12 @@ func testProvenance(watchID, generation string) *provenance.Causal {
 
 func TestEmitAttachesActiveProvenance(t *testing.T) {
 	t.Parallel()
-	s := &Session{id: "session_1", events: make(chan events.SessionEvent, 1)}
+	s := &Session{id: "session_1", stream: newEventStream(1)}
 	s.replaceActiveProvenance(testProvenance("watch_A", "wg_1"))
 
 	s.emit(events.CommunicateData{Message: "ack", EndTurn: false})
 
-	ev := <-s.events
+	ev := <-s.Events()
 	if !provenance.ContainsWatch(ev.Provenance, "watch_A", "wg_1") {
 		t.Fatalf("event provenance = %+v, want watch_A/wg_1", ev.Provenance)
 	}
@@ -172,10 +174,7 @@ func TestAcceptSteeringCarrierInputClearsCompletedProvenance(t *testing.T) {
 func TestDrainSteeringForTurnUnionsMessageProvenance(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
-	s.steeringQueue = []steeringMessage{
-		{Text: "from A", Provenance: testProvenance("watch_A", "wg_1")},
-		{Text: "from B", Provenance: testProvenance("watch_B", "wg_1")},
-	}
+	s.inbox.ReplaceSteering([]steeringMessage{{Text: "from A", Provenance: testProvenance("watch_A", "wg_1")}, {Text: "from B", Provenance: testProvenance("watch_B", "wg_1")}})
 
 	got := s.drainSteeringForTurn()
 	if len(got) != 2 {
@@ -207,9 +206,9 @@ func TestPrependSteeringPreservesProvenanceForDeferredImages(t *testing.T) {
 
 func TestCommunicateInboxDrainUnionsProvenance(t *testing.T) {
 	t.Parallel()
-	s := &Session{id: "session_1", profile: NewOpenAIProfile("gpt-5.2"), events: make(chan events.SessionEvent, 4)}
+	s := &Session{id: "session_1", profile: NewOpenAIProfile("gpt-5.2"), stream: newEventStream(4)}
 	deps := newToolDeps(s)
-	s.steeringQueue = []steeringMessage{{Text: "observer steering", Provenance: testProvenance("watch_A", "wg_1")}}
+	s.inbox.ReplaceSteering([]steeringMessage{{Text: "observer steering", Provenance: testProvenance("watch_A", "wg_1")}})
 
 	drained := deps.drainSteering()
 	if len(drained) != 1 || !strings.Contains(drained[0].Text, "observer steering") {
@@ -223,13 +222,13 @@ func TestCommunicateInboxDrainUnionsProvenance(t *testing.T) {
 func TestAcceptNotificationInputAdoptsNotificationProvenance(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.events = make(chan events.SessionEvent, 4)
+	s.stream.queue = make(chan events.SessionEvent, 4)
 	// The notification turn rebuilds the delivered notification from the durable
 	// record (filterDeliverableJobNotifications), so the adopted provenance is the
 	// record's notification provenance. Persist a terminal record whose pending
 	// event carries watch_A/wg_1 and enqueue the wake token for it.
 	appendPendingJobNotificationRecordWithProvenance(t, s.jobManager, s.ID(), "job_A", testProvenance("watch_A", "wg_1"))
-	s.enqueueJobNotification(jobNotification{
+	s.enqueueJobNotification(delivery.JobNotification{
 		JobID:      "job_A",
 		JobType:    string(jobstore.JobShell),
 		Status:     string(jobstore.StatusCompleted),
@@ -242,14 +241,14 @@ func TestAcceptNotificationInputAdoptsNotificationProvenance(t *testing.T) {
 	if !provenance.ContainsWatch(s.activeCausalProvenance(), "watch_A", "wg_1") {
 		t.Fatalf("active provenance = %+v, want notification provenance", s.activeCausalProvenance())
 	}
-	boundary := <-s.events
+	boundary := <-s.Events()
 	if boundary.Kind != events.EventTurnStarted {
 		t.Fatalf("first event = %s, want TURN_STARTED", boundary.Kind)
 	}
 	if !provenance.ContainsWatch(boundary.Provenance, "watch_A", "wg_1") {
 		t.Fatalf("boundary event provenance = %+v, want watch_A/wg_1", boundary.Provenance)
 	}
-	ev := <-s.events
+	ev := <-s.Events()
 	if ev.Kind != events.EventSteeringInjected {
 		t.Fatalf("second event = %s, want STEERING_INJECTED", ev.Kind)
 	}
@@ -261,7 +260,7 @@ func TestAcceptNotificationInputAdoptsNotificationProvenance(t *testing.T) {
 func TestAcceptNotificationInputAdoptsCallerWatchSendStateProvenance(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.events = make(chan events.SessionEvent, 8)
+	s.stream.queue = make(chan events.SessionEvent, 8)
 	cfg, _, _ := installCallerSendWatchWithCurrentFrame(t, s.jobManager, "frame-v2")
 	beforeSeq := cfg.nextUpdateSeq
 
@@ -271,14 +270,14 @@ func TestAcceptNotificationInputAdoptsCallerWatchSendStateProvenance(t *testing.
 	if !provenance.ContainsWatch(s.activeCausalProvenance(), cfg.watchID, cfg.generation) {
 		t.Fatalf("active provenance = %+v, want caller watch-send state provenance", s.activeCausalProvenance())
 	}
-	boundary := <-s.events
+	boundary := <-s.Events()
 	if boundary.Kind != events.EventTurnStarted {
 		t.Fatalf("first event = %s, want TURN_STARTED", boundary.Kind)
 	}
 	if !provenance.ContainsWatch(boundary.Provenance, cfg.watchID, cfg.generation) {
 		t.Fatalf("boundary event provenance = %+v, want %s/%s", boundary.Provenance, cfg.watchID, cfg.generation)
 	}
-	ev := <-s.events
+	ev := <-s.Events()
 	if ev.Kind != events.EventSteeringInjected {
 		t.Fatalf("second event = %s, want STEERING_INJECTED", ev.Kind)
 	}
@@ -299,20 +298,20 @@ func TestAcceptNotificationInputAdoptsCallerWatchSendStateProvenance(t *testing.
 func TestAcceptNotificationInputAdoptsRestoredCallerWatchSendProvenance(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.events = make(chan events.SessionEvent, 8)
+	s.stream.queue = make(chan events.SessionEvent, 8)
 	p := testProvenance("watch_restore", "wg_restore")
 	key := jobstore.WatchSendKey{
 		VisibleSessionID:        s.ID(),
 		WatchID:                 "watch_restore",
 		WatchTarget:             "job_restore",
 		ResolvedWatchedIdentity: "job_restore",
-		ResolvedSendTo:          runtimeMessageAliasCaller,
+		ResolvedSendTo:          watch.Caller,
 		WatchGeneration:         "wg_restore",
 	}
 	cfg := &watchConfig{
 		watchID:    "watch_restore",
 		target:     "job_restore",
-		send:       &watchSendArgs{To: runtimeMessageAliasCaller},
+		send:       &watch.Send{To: watch.Caller},
 		generation: "wg_restore",
 		pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{
 			key: {
@@ -334,14 +333,14 @@ func TestAcceptNotificationInputAdoptsRestoredCallerWatchSendProvenance(t *testi
 	if !provenance.ContainsWatch(s.activeCausalProvenance(), "watch_restore", "wg_restore") {
 		t.Fatalf("active provenance = %+v, want restored watch-send state provenance", s.activeCausalProvenance())
 	}
-	boundary := <-s.events
+	boundary := <-s.Events()
 	if boundary.Kind != events.EventTurnStarted {
 		t.Fatalf("first event = %s, want TURN_STARTED", boundary.Kind)
 	}
 	if !provenance.ContainsWatch(boundary.Provenance, "watch_restore", "wg_restore") {
 		t.Fatalf("boundary event provenance = %+v, want restored watch provenance", boundary.Provenance)
 	}
-	ev := <-s.events
+	ev := <-s.Events()
 	if ev.Kind != events.EventSteeringInjected {
 		t.Fatalf("second event = %s, want STEERING_INJECTED", ev.Kind)
 	}

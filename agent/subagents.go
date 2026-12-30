@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,13 +9,19 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
@@ -90,7 +95,7 @@ type subagent struct {
 	id   string
 	sess *Session
 
-	mu                    sync.Mutex
+	mu                    locktrace.Mutex
 	running               bool
 	status                SubagentStatus
 	turnsUsed             int
@@ -407,17 +412,11 @@ func isRootOnlySubagentTool(name string) bool {
 	return hasString(rootOnlySubagentTools(), name)
 }
 
-// protectedGrantTools lists tools that grant_tools may never add to a
-// subagent, independent of rootOnlySubagentTools. That list's removal is
-// allowance-gated (a coordinator with delegation_allowance keeps its
-// members), but these exclusions are unconditional: ask_user cannot be asked
-// by a subagent (spec §7 point 1), and only the coordinator writes the session
-// URL list (#6080). The grant loop otherwise consults the PARENT's own
-// registry, where ask_user and the URL tools are legitimately registered on an
-// interactive root session. Without this check the loop has no reason to
-// reject them.
+// A coordinator may keep delegation tools. No child may inherit the
+// parent's ability to ask the user, edit the session URL list, or start
+// sessions, even through an explicit grant.
 func protectedGrantTools() []string {
-	return []string{"ask_user", "urls_add", "urls_remove"}
+	return []string{"ask_user", "urls_add", "urls_remove", startSessionToolName}
 }
 
 func isProtectedGrantTool(name string) bool {
@@ -473,25 +472,6 @@ func baseSubagentToolPolicy(agent *plugin.Agent, canDelegate bool) (allTools boo
 	}
 }
 
-// subagentToolScopeIsReadOnly reports whether an explicitly tool-scoped agent
-// has any direct workspace mutation capability. Shell is intentionally not in
-// this list: the bundled explorer/reviewer/verifier roles need shell for
-// inspection, but a shell is still a write-capable process unless the child's
-// execution environment supplies a kernel boundary. The boundary is therefore
-// derived from the structured tool scope, never from role prose.
-func subagentToolScopeIsReadOnly(allTools bool, allowed []string) bool {
-	if allTools || len(allowed) == 0 {
-		return false
-	}
-	for _, name := range allowed {
-		switch name {
-		case "write_file", "edit_file", "apply_patch", "manage_worktree":
-			return false
-		}
-	}
-	return true
-}
-
 func frozenSubagentToolNames(allTools bool, allowed, denied []string) []string {
 	switch {
 	case allTools:
@@ -505,66 +485,28 @@ func frozenSubagentToolNames(allTools bool, allowed, denied []string) []string {
 	}
 }
 
-// subagentToolNameCeilingFromRegistered builds the role ceiling from a
-// registered-name snapshot. The prompt path calls it while holding s.mu and
-// reads the roster decision the request refresh stored; the spawn path goes
-// through subagentToolNameCeilingAndExcluded instead, which probes freshness
-// outside the lock and also reports the reachability-excluded half.
-func (s *Session) subagentToolNameCeilingFromRegistered(registered map[string]bool, agent *plugin.Agent, canDelegate bool, isolationName string) []string {
-	allTools, allowedTools, deniedTools := baseSubagentToolPolicy(agent, canDelegate)
-	ceiling := delegateToolNameCeilingFromRegistered(registered, s.reg, s.resultToolName(), allTools, allowedTools, deniedTools, canDelegate, isolationName)
-	return s.removeChildUnreachableTools(ceiling, isolationName, s.rosterExclusion())
+// subagentToolGrant resolves one role against the parent's registered names.
+// Both roster and spawn use the grant before Session removes names that are
+// unreachable in the child's workspace.
+type subagentToolGrant struct {
+	allowed        map[string]bool
+	reg            *tool.Registry
+	resultToolName string
 }
 
-// subagentToolNameCeilingAndExcluded is the ceiling together with the names
-// reachability removed from it, which is what the spawn path must record.
-//
-// The two need separating because they mean different things. A name the ROLE
-// forbids is authorization: it stays out forever, and a cold resume honor that.
-// A name REACHABILITY removed is a fact about one workspace's configuration at
-// one moment — the child could not register it then. Freezing the second kind
-// into the ceiling is how a delegate that was denied a CLI-only tool loses it
-// permanently after an operator adds that server to the project or global
-// config, which is this issue's own failure inverted: the child now discovers
-// and registers the tool, and the frozen ceiling strips it.
-//
-// So the caller records both, and resume re-admits the reachability half when
-// the configuration it was derived from no longer holds.
-//
-// The reachability half comes from a probe run HERE, for this caller's own
-// target workspace, and its result is used locally and never stored on the
-// session. That is the whole fix: a spawn that times out, or that runs for a
-// workspace the session has since left, can only fail to exclude a name in the
-// ceiling IT records. It cannot erase a newer verdict, because there is no
-// shared verdict to erase.
-func (s *Session) subagentToolNameCeilingAndExcluded(ctx context.Context, agent *plugin.Agent, canDelegate bool, isolationName string) (ceiling, excluded []string) {
-	excludeCLIMCP := s.probeExclusionForSpawn(ctx, isolationName)
-	var registered map[string]bool
-	if s.reg != nil {
-		registered = s.reg.RegisteredNames()
+// ceiling intersects requested wire or canonical names with the role grant.
+// The result tool and any necessary recovery reader must themselves be granted.
+func (g subagentToolGrant) ceiling(requested []string, nameMap map[string]string) []string {
+	if g.allowed == nil {
+		return nil
 	}
-	allTools, allowedTools, deniedTools := baseSubagentToolPolicy(agent, canDelegate)
-	ceiling = delegateToolNameCeilingFromRegistered(s.registeredWithOneShotOmitted(registered), s.reg, s.resultToolName(), allTools, allowedTools, deniedTools, canDelegate, isolationName)
-	kept := s.removeChildUnreachableTools(ceiling, isolationName, excludeCLIMCP)
-	if s.cfg.TurnEndsProcess {
-		kept = removeStrings(kept, oneShotCeremonyToolNames)
-	}
-	return kept, diffToolNames(ceiling, kept)
-}
-
-// narrowSubagentToolCeiling intersects an already-resolved role/parent ceiling
-// with caller-requested tool names (normalizing wire names to canonical names).
-// It never widens past ceiling, always retains resultToolName when present in
-// ceiling, and keeps the recovery reader when narrowed tools can truncate
-// output. Returned names are sorted and deduplicated so the narrowed list can
-// feed directly into subagentToolScopeIsReadOnly and durable descriptors.
-func (s *Session) narrowSubagentToolCeiling(ceiling, requested []string) []string {
-	if len(requested) == 0 || len(ceiling) == 0 {
-		return ceiling
-	}
-	allowedSet := make(map[string]bool, len(ceiling))
-	for _, name := range ceiling {
-		allowedSet[name] = true
+	if len(requested) == 0 || len(g.allowed) == 0 {
+		names := make([]string, 0, len(g.allowed))
+		for name := range g.allowed {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		return names
 	}
 	selected := make(map[string]bool, len(requested)+2)
 	for _, raw := range requested {
@@ -572,20 +514,19 @@ func (s *Session) narrowSubagentToolCeiling(ceiling, requested []string) []strin
 		if trimmed == "" {
 			continue
 		}
-		canonical := s.canonicalToolName(trimmed)
-		if allowedSet[canonical] {
+		canonical := toolcatalog.CanonicalName(trimmed, nameMap)
+		if g.allowed[canonical] {
 			selected[canonical] = true
-		} else if allowedSet[trimmed] {
+		} else if g.allowed[trimmed] {
 			selected[trimmed] = true
 		}
 	}
-	resultName := s.resultToolName()
-	if allowedSet[resultName] {
-		selected[resultName] = true
+	if g.allowed[g.resultToolName] {
+		selected[g.resultToolName] = true
 	}
 	narrowed := slices.Collect(maps.Keys(selected))
-	if allowedSet["read_transcript"] {
-		narrowed = ensureRecoveryReader(narrowed, s.reg)
+	if g.allowed["read_transcript"] {
+		narrowed = ensureRecoveryReader(narrowed, g.reg)
 	}
 	slices.Sort(narrowed)
 	return narrowed
@@ -642,10 +583,11 @@ func diffToolNames(before, after []string) []string {
 // registered, and only the child itself knows that. The two must not answer each
 // other's question. A frozen ceiling is correct even when the child registered
 // fewer names than it lists.
-func delegateToolNameCeilingFromRegistered(registered map[string]bool, reg *tool.Registry, resultToolName string, allTools bool, allowed, denied []string, canDelegate bool, isolation string) []string {
+func newSubagentToolGrant(agent *plugin.Agent, canDelegate bool, isolation string, registered map[string]bool, reg *tool.Registry, resultToolName string) subagentToolGrant {
 	if reg == nil {
-		return nil
+		return subagentToolGrant{}
 	}
+	allTools, allowed, denied := baseSubagentToolPolicy(agent, canDelegate)
 	selected := make(map[string]bool, len(registered))
 	switch {
 	case allTools:
@@ -689,12 +631,7 @@ func delegateToolNameCeilingFromRegistered(registered map[string]bool, reg *tool
 	if resultToolName != "tool_search" {
 		delete(selected, "tool_search")
 	}
-	names := make([]string, 0, len(selected))
-	for name := range selected {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
+	return subagentToolGrant{allowed: selected, reg: reg, resultToolName: resultToolName}
 }
 
 // removeChildUnreachableTools drops every tool a spawned child can never
@@ -1201,7 +1138,7 @@ func (s *Session) cliMCPOtherNamespacesSnapshot() []string {
 }
 
 func frozenDelegateSandboxMatches(env execenv.ExecutionEnvironment, want *delegatestore.SandboxSnapshot) bool {
-	got := sandboxSnapshotFromEnv(env)
+	got := delegatebox.SnapshotFromEnv(env)
 	if got == nil || want == nil {
 		return got == nil && want == nil
 	}
@@ -1299,7 +1236,7 @@ func restoreFrozenSkillBodies(skillNames, skillBodies []string) ([]string, error
 // returning), then descends into each child's Session, so no sub.mu (or
 // jobManager mutex) is ever held across the recursion.
 func (s *Session) liveShellsUnderTree(path string) []string {
-	target := canonicalOrClean(path)
+	target := worktree.CanonicalOrClean(path)
 	var out []string
 	s.collectLiveShellsUnderTree(target, &out)
 	return out
@@ -1308,7 +1245,7 @@ func (s *Session) liveShellsUnderTree(path string) []string {
 func (s *Session) collectLiveShellsUnderTree(target string, out *[]string) {
 	if s.jobManager != nil {
 		for _, h := range s.jobManager.liveShellHandles() {
-			if identifier.PathUnder(canonicalOrClean(h.dir), target) {
+			if identifier.PathUnder(worktree.CanonicalOrClean(h.dir), target) {
 				*out = append(*out, h.handle)
 			}
 		}
@@ -1342,7 +1279,7 @@ func delegateDescriptorIsReadOnly(desc *delegatestore.Descriptor) bool {
 			return true
 		}
 	}
-	if len(desc.ToolNameCeiling) > 0 && subagentToolScopeIsReadOnly(false, desc.ToolNameCeiling) {
+	if len(desc.ToolNameCeiling) > 0 && delegatebox.ReadOnlyScope(false, desc.ToolNameCeiling) {
 		return true
 	}
 	return false
@@ -1380,7 +1317,7 @@ func (s *Session) sharedWorkspaceDelegateWarning(requestedIsolation string, newD
 		return ""
 	}
 	parentDir := parentEnv.WorkingDirectory()
-	target := canonicalOrClean(parentDir)
+	target := worktree.CanonicalOrClean(parentDir)
 
 	hasRunningMatchingSibling := false
 	allRunningSiblingsReadOnly := true
@@ -1396,7 +1333,7 @@ func (s *Session) sharedWorkspaceDelegateWarning(requestedIsolation string, newD
 			continue
 		}
 		env := sub.sess.currentEnv()
-		if env != nil && canonicalOrClean(env.WorkingDirectory()) == target {
+		if env != nil && worktree.CanonicalOrClean(env.WorkingDirectory()) == target {
 			hasRunningMatchingSibling = true
 			if !runningSubagentIsReadOnly(sub) {
 				allRunningSiblingsReadOnly = false
@@ -1532,23 +1469,25 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.StartupWarnings = nil
 	// Ordinary children never inherit the parent's session-start role.
 	subCfg.Manager = false
+	subCfg.SessionSpawning = false
 	subCfg.artifactStore = s.artifactStore
 	subCfg.artifactStoreInherited = true
 	subCfg.codeWorkerPool = s.codeWorkerPool
 	subCfg.codeWorkerPoolInherited = true
 	subCfg.MCPConfigFiles = nil
+	subCfg.ProjectMCPConfigFiles = nil
 	subCfg.MCPInline = nil
 	subCfg.spawn.sessionID = ""
-	subCfg.spawn.parentJobActivity = nil
-	subCfg.spawn.parentJobIntent = nil
 	subCfg.spawn.parentDelegateID = ""
 	subCfg.spawn.delegateController = s.delegateController
+	subCfg.spawn.lockTracer = s.lockTracer
 	subCfg.spawn.retirementController = s.retirementController.Load()
 	subCfg.spawn.delegateRootSessionID = s.delegateRootSessionID
 	subCfg.spawn.owningDelegateID = ""
 	subCfg.spawn.subscriberCount = subscriberCount
 	subCfg.spawn.forwardJobEvent = nil
 	subCfg.spawn.parentWatchGranted = false
+	subCfg.spawn.ownWorktree = false
 	if frozen != nil {
 		subCfg.spawn.rolePromptOverride = ""
 		subCfg.spawn.activatedSkillNames = nil
@@ -1558,6 +1497,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 		subCfg.spawn.deniedToolNames = nil
 		subCfg.spawn.communicateOutputSchema = nil
 		subCfg.spawn.isolation = frozen.Isolation
+		subCfg.spawn.ownWorktree = frozen.Isolation == "worktree"
 		subCfg.spawn.delegationAllowance = frozen.DelegationAllowance
 	}
 	subCfg.spawn.parentSessionID = s.id
@@ -1709,6 +1649,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 		nudgeEnabled = frozen.Config.AgentName == "subagent"
 	}
 	sub := &subagent{
+		mu:           s.subagents.childLock(),
 		id:           subSess.id,
 		sess:         subSess,
 		running:      true,
@@ -1764,7 +1705,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 		frozenSkillBodies:  append([]string(nil), subCfg.spawn.activatedSkillBodies...),
 		workingDir:         subEnv.WorkingDirectory(),
 		localEnvPolicy:     localEnvPolicyName(subEnv),
-		sandboxSnapshot:    sandboxSnapshotFromEnv(subEnv),
+		sandboxSnapshot:    delegatebox.SnapshotFromEnv(subEnv),
 		isolation:          subCfg.spawn.isolation,
 		resultSchema:       cloneMap(subCfg.spawn.communicateOutputSchema),
 		explicitToolGrants: append([]string(nil), canonicalGrantTools...),
@@ -1813,6 +1754,7 @@ func (s *Session) applyCallerContext(ctx context.Context, subCfg *SessionConfig)
 	}
 	if isolation, ok := ctx.Value(ctxIsolation).(string); ok {
 		subCfg.spawn.isolation = isolation
+		subCfg.spawn.ownWorktree = isolation == "worktree"
 	}
 	// The granted delegation_allowance (validated by createDelegate against this
 	// session's own allowance) shapes the child's grant capability. The delegate
@@ -1894,7 +1836,7 @@ func (s *Session) applyChildSkillPreloads(ctx context.Context, subCfg *SessionCo
 				// configured role preloads, silently, so the parent must see it.
 				return fmt.Errorf("persisting the skill operation identity for role preload %q: %w", skillName, err)
 			}
-			batch, err := s.prepareSkillActivations(ctx, []skillInvocation{{
+			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{{
 				Name: skillName, Route: "role_preload",
 				InvocationID: invocationID, AtomicGroupID: invocationID,
 			}})
@@ -1908,7 +1850,7 @@ func (s *Session) applyChildSkillPreloads(ctx context.Context, subCfg *SessionCo
 			if strings.TrimSpace(item.Rendered.Content) != "" {
 				subCfg.spawn.activatedSkillNames = append(subCfg.spawn.activatedSkillNames, item.Loaded.Descriptor.CatalogName)
 				subCfg.spawn.activatedSkillBodies = append(subCfg.spawn.activatedSkillBodies, item.Rendered.Content)
-				subCfg.spawn.frozenSkillMetadata = append(subCfg.spawn.frozenSkillMetadata, frozenPreloadRecord(item))
+				subCfg.spawn.frozenSkillMetadata = append(subCfg.spawn.frozenSkillMetadata, skillstate.FrozenPreload(item))
 			}
 		}
 	}
@@ -2002,7 +1944,7 @@ func (s *Session) prepareChildEnvironment(ctx context.Context, workingDir, sessi
 	if v, ok := ctx.Value(ctxDelegateSandboxPolicy).(*sandbox.SandboxPolicy); ok {
 		reqSandbox = v
 	}
-	if reqSandbox == nil && subagentToolScopeIsReadOnly(allTools, allowedTools) {
+	if reqSandbox == nil && delegatebox.ReadOnlyScope(allTools, allowedTools) {
 		var sandboxErr error
 		reqSandbox, sandboxErr = s.readOnlyDelegateSandbox()
 		if sandboxErr != nil {
@@ -2014,7 +1956,7 @@ func (s *Session) prepareChildEnvironment(ctx context.Context, workingDir, sessi
 	ownsFreshEnv := preparedEnv.ownsFresh
 	if !hasPreparedEnv {
 		var err error
-		subEnv, ownsFreshEnv, err = s.prepareSubagentEnvironmentFor(workingDir, reqSandbox, sessionID)
+		subEnv, ownsFreshEnv, err = s.prepareSubagentEnvironmentFor(workingDir, reqSandbox, sessionID, "")
 		if err != nil {
 			return nil, false, false, err
 		}
@@ -2080,7 +2022,9 @@ func (s *Session) noteParentJobActivity(phase string) {
 	if s == nil {
 		return
 	}
-	s.noteParentJob(s.cfg.spawn.parentJobActivity, phase)
+	if reports := s.parentReports.Load(); reports != nil {
+		reports.activity(phase)
+	}
 }
 
 // noteParentJobIntent reports the open generation's newest stated tool-call
@@ -2090,18 +2034,8 @@ func (s *Session) noteParentJobIntent(intent string) {
 	if s == nil {
 		return
 	}
-	s.noteParentJob(s.cfg.spawn.parentJobIntent, intent)
-}
-
-// noteParentJob hands a child-side observation to the per-child binding that
-// owns it: the own-session fence both reporting channels share — only a
-// session with a parent delegate row and a live report hook reports at all.
-func (s *Session) noteParentJob(report func(parentID string, value string), value string) {
-	if report == nil {
-		return
-	}
-	if parentID := s.cfg.spawn.parentDelegateID; parentID != "" {
-		report(parentID, value)
+	if reports := s.parentReports.Load(); reports != nil {
+		reports.intent(intent)
 	}
 }
 
@@ -2197,7 +2131,7 @@ var driveRedriveMinInterval = 1 * time.Second
 // drive, or gated against one. The caller holds a.mu; the nil-session term
 // short-circuits before the committed-send check reads the session id.
 func (a *subagent) notificationDriveBlockedLocked(s *Session) bool {
-	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || s.childCommittedSendStart(a.sess.id)
+	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || a.sess.sessionContext().Err() != nil || s.childCommittedSendStart(a.sess.id)
 }
 
 // driveSubagentNotificationTurn returns true when it launches a drive turn
@@ -2344,6 +2278,11 @@ func (s *Session) driveSubagentNotificationTurn(sub *subagent) bool {
 		stopped := sub.driveStopped
 		sub.driveCancel, sub.driveStopped = nil, false
 		sub.mu.Unlock()
+		if stopped {
+			// A tool call already in flight when the Stop landed can have armed
+			// a timer behind it. The turn arms no more, so this ends the last.
+			childSess.endOwnTimers()
+		}
 		if err != nil && (!stopped || !errors.Is(err, context.Canceled)) {
 			if cleanupErr := sub.gateFatalRun(err); cleanupErr != nil {
 				childSess.emit(warningDataFromError("delegate owned-work cleanup incomplete", cleanupErr))
@@ -2396,6 +2335,9 @@ func (a *subagent) gateFatalRun(err error) error {
 	// A failed child turn must not leave owned managed work alive. Preserve the
 	// retained run's error/state even if stopping races with a job-manager error.
 	if a.sess != nil {
+		// The gate refuses every turn a timer could start, so an armed one would
+		// hold the runtime without ever waking the delegate.
+		a.sess.endOwnTimers()
 		_, cleanupErr := a.sess.stopDelegateSubtreeAndWait(a.sess)
 		return cleanupErr
 	}
@@ -2688,6 +2630,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 	var restoreParentDriveNotify func()
 	var finish delegateFinish
 	var noActionClaim *delegateSettlementClaim
+	var settlementErr error
 	iteration := 0
 	for {
 		iteration++
@@ -2728,7 +2671,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 				err = errors.Join(err, decisionErr)
 				needsNudge = false
 			} else {
-				needsNudge = decision == delegateCompletionNeedsNudge
+				needsNudge = decision == children.NeedsNudge
 			}
 		} else {
 			needsNudge = !a.sess.communicatedUnblocked()
@@ -2786,7 +2729,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			decision, decisionErr := a.sess.delegateController.completionDecision(lease)
 			if decisionErr != nil {
 				err = errors.Join(err, decisionErr)
-			} else if decision == delegateCompletionNeedsNudge {
+			} else if decision == children.NeedsNudge {
 				nudgeAvailable = false
 				if restoreParentDriveNotify != nil {
 					a.sess.SetNotifyFunc(restoreParentDriveNotify)
@@ -2935,7 +2878,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		decision, decisionErr := a.sess.delegateController.completionDecision(lease)
 		if decisionErr != nil {
 			err = errors.Join(err, decisionErr)
-		} else if err == nil && decision == delegateCompletionFinishNoAction {
+		} else if err == nil && decision == children.FinishNoAction {
 			prepared, prepareErr := a.sess.delegateController.prepareNoAction(settlementClaim, finish)
 			if prepareErr != nil {
 				err = errors.Join(err, prepareErr)
@@ -2948,7 +2891,10 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		if executeErr := a.sess.executeDelegateMutationPlans(plans); settleErr == nil {
 			settleErr = executeErr
 		}
-		if settleErr != nil {
+		settlementErr = settleErr
+		// A journal that cannot take the result yet is not the run's failure:
+		// the finish keeps the run's own outcome for the retry.
+		if settleErr != nil && !a.sess.delegateController.finalizationRetryOwed(lease, settleErr) {
 			if !errors.Is(settleErr, errDelegateTargetBusy) {
 				err = errors.Join(err, settleErr)
 			}
@@ -2966,6 +2912,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		lease:                    lease,
 		stableRun:                stableRun,
 		attentionRun:             attentionRun,
+		settlementErr:            settlementErr,
 		noActionClaim:            noActionClaim,
 		restoreParentDriveNotify: restoreParentDriveNotify,
 		inputProvenance:          inputProvenance,
@@ -2989,7 +2936,10 @@ type subagentFinalize struct {
 	// attentionUnpresented marks a run that consumed its attention row but never
 	// reached the model (a hook stopped it), so the row is still unpresented
 	// even though the run settled cleanly.
-	attentionUnpresented     bool
+	attentionUnpresented bool
+	// settlementErr is why the settlement ahead of the finish failed, when it
+	// did.
+	settlementErr            error
 	noActionClaim            *delegateSettlementClaim
 	restoreParentDriveNotify func()
 	inputProvenance          *provenance.Causal
@@ -3030,11 +2980,73 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 	}
 	done := a.done
 	a.endEmitted = true
-	stopRequestedBeforeFinish := a.userStopRequested
+	userStopped := a.userStopRequested
 	a.mu.Unlock()
 	if hook := a.sess.cfg.testOnly.subagentAfterFinalStatePublish; hook != nil {
 		hook(a)
 	}
+	if f.stableRun && a.sess.delegateController != nil {
+		// A tool call already in flight when the Stop landed can have armed a
+		// timer behind it. The run arms no more, so this ends the last one
+		// before the Stop reports itself complete.
+		if userStopped || a.sess.delegateController.stopPending(f.lease.delegateID) {
+			a.sess.endOwnTimers()
+		}
+		f.finish.endedAt = finalizeTime
+		// The report this finish queues carries this run's lineage, whatever
+		// delivery plan it gets: a report queued behind an undelivered head
+		// has no plan to register it from.
+		f.finish.cause = delegateCause{sessionID: a.sess.id, lineage: a.runProvenance}
+	}
+	retryOwed := false
+	if finishErr := a.settleRun(f); finishErr != nil {
+		if f.settlementErr != nil && errors.Is(finishErr, errDelegateTargetBusy) {
+			// The finish met only the latch that the failed settlement set.
+			finishErr = f.settlementErr
+		}
+		// The one warning about this run's end: the retries stay silent.
+		a.sess.emit(warningDataFromError("delegate generation settlement incomplete", finishErr))
+		retryOwed = a.sess.delegateController.finalizationRetryOwed(f.lease, finishErr)
+	}
+	if retryOwed {
+		a.scheduleFinalizationRetry(f, backoff.InitialDelay)
+	} else {
+		a.rearmRemainingAttention(f)
+	}
+	if done != nil {
+		close(done)
+	}
+	a.scheduleRunIdleRelease(f)
+}
+
+// scheduleRunIdleRelease arms the idle release of a finalized generation.
+func (a *subagent) scheduleRunIdleRelease(f subagentFinalize) {
+	if f.stableRun && a.sess.delegateController != nil {
+		// The schedule is armed whether or not the quiescence report
+		// succeeded, and that is load-bearing: a failed report is
+		// stale-shaped — this generation superseded, the resident runtime
+		// replaced by a racing restore, or the controller closing — and the
+		// release's own generation and claim guards refuse on exactly those,
+		// while a replacement runtime of the still-current generation is the
+		// restored-idle resident this release exists to reap. Scheduling only
+		// on report success would strand that replacement, which has no
+		// finalize tail of its own. The retention rationale and the fixture
+		// opt-out live on the seam's field comment.
+		// The seam is runtime-mutable through updateSessionTestConfig, so its
+		// read shares the setter's session mutex.
+		a.sess.mu.Lock()
+		releaseDisabled := a.sess.cfg.testOnly.disableDelegateIdleRelease
+		a.sess.mu.Unlock()
+		if !releaseDisabled {
+			a.sess.scheduleIdleRuntimeRelease(f.lease.generation)
+		}
+	}
+}
+
+// settleRun is the finalize tail's part that a finalization retry repeats: the
+// generation's finish, its trigger and its announcements. It returns why the
+// generation is not settled.
+func (a *subagent) settleRun(f subagentFinalize) error {
 	// The finished generation's announcements (its idle snapshot, and its
 	// result to the parent and any waiting send) wait until the tail's end:
 	// see announceFinishedGeneration.
@@ -3042,11 +3054,9 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 	var finishErr error
 	var finishBatchErr error
 	if f.stableRun && a.sess.delegateController != nil {
-		f.finish.endedAt = finalizeTime
-		// The report this finish queues carries this run's lineage, whatever
-		// delivery plan it gets: a report queued behind an undelivered head
-		// has no plan to register it from.
-		f.finish.cause = delegateCause{sessionID: a.sess.id, lineage: a.runProvenance}
+		a.mu.Lock()
+		stopRequestedBeforeFinish := a.userStopRequested
+		a.mu.Unlock()
 		var plans delegateMutationPlans
 		if f.attentionRun && (stopRequestedBeforeFinish || f.attentionUnpresented) {
 			// The stop that just settled this run is newer evidence than the
@@ -3066,9 +3076,6 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 		plans.updates, plans.deliveries = nil, nil
 		if executeErr := a.sess.executeDelegateMutationPlans(plans); finishErr == nil {
 			finishErr = executeErr
-		}
-		if finishErr != nil {
-			a.sess.emit(warningDataFromError("delegate generation settlement incomplete", finishErr))
 		}
 	}
 	if f.restoreParentDriveNotify != nil {
@@ -3112,49 +3119,61 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 		}
 		a.announceFinishedGeneration(f.lease, announcements)
 	}
-	// Remaining attention is re-armed only once the finished generation is
-	// announced and released: a successor generation must not start ahead
-	// of its predecessor's result. With none remaining, the generation may
-	// have consumed attention it presented (finishAttentionTurn), which no
-	// attention reservation reported, so it lowers the controller's lingering
-	// needs-attention projection itself instead of leaving it for a parent
-	// drive that may never come.
-	if f.stableRun {
-		if pending, pendingErr := a.sess.pendingDelegateAttentionIDs(); pendingErr != nil {
-			a.sess.emit(warningDataFromError("inspect remaining delegate attention", pendingErr))
-		} else if len(pending) != 0 {
-			// pendingDelegateAttentionIDs returns only UNHELD rows, so a row a
-			// user or hook stop just held is not re-armed here: the stop's quiet
-			// stands until a fresh wake or an explicit send clears it. Every row
-			// the stop never touched still presents through the ordinary arm.
-			if armErr := a.sess.armDelegateAttention(pending[0]); armErr != nil {
-				a.sess.emit(warningDataFromError("rearm remaining delegate attention", armErr))
-			}
+	return finishErr
+}
+
+// rearmRemainingAttention arms the attention a finished generation left, once
+// that generation is announced and released: a successor generation must not
+// start ahead of its predecessor's result, and a finish the journal still owes
+// keeps every one of them out. With none remaining, the generation may have
+// consumed attention it presented (finishAttentionTurn), which no attention
+// reservation reported, so it lowers the controller's lingering needs-attention
+// projection itself instead of leaving it for a parent drive that may never
+// come.
+func (a *subagent) rearmRemainingAttention(f subagentFinalize) {
+	if !f.stableRun {
+		return
+	}
+	pending, err := a.sess.pendingDelegateAttentionIDs()
+	if err != nil {
+		a.sess.emit(warningDataFromError("inspect remaining delegate attention", err))
+		return
+	}
+	if len(pending) == 0 {
+		return
+	}
+	// pendingDelegateAttentionIDs returns only UNHELD rows, so a row a user or
+	// hook stop just held is not re-armed here: the stop's quiet stands until a
+	// fresh wake or an explicit send clears it. Every row the stop never touched
+	// still presents through the ordinary arm.
+	if err := a.sess.armDelegateAttention(pending[0]); err != nil {
+		a.sess.emit(warningDataFromError("rearm remaining delegate attention", err))
+	}
+}
+
+// scheduleFinalizationRetry settles a finished generation the journal could not
+// take yet, with the outcome its run left in memory, once the journal takes it
+// again. A stop or a close that comes first owns the generation and ends the
+// retries.
+func (a *subagent) scheduleFinalizationRetry(f subagentFinalize, delay time.Duration) {
+	f.restoreParentDriveNotify = nil
+	controller := a.sess.delegateController
+	a.sess.sclock().AfterFunc(delay, func() {
+		if !controller.resumeFinalization(f.lease, a.sess) {
+			return
 		}
-	}
-	if done != nil {
-		close(done)
-	}
-	if f.stableRun && a.sess.delegateController != nil {
-		// The schedule is armed whether or not the quiescence report
-		// succeeded, and that is load-bearing: a failed report is
-		// stale-shaped — this generation superseded, the resident runtime
-		// replaced by a racing restore, or the controller closing — and the
-		// release's own generation and claim guards refuse on exactly those,
-		// while a replacement runtime of the still-current generation is the
-		// restored-idle resident this release exists to reap. Scheduling only
-		// on report success would strand that replacement, which has no
-		// finalize tail of its own. The retention rationale and the fixture
-		// opt-out live on the seam's field comment.
-		// The seam is runtime-mutable through updateSessionTestConfig, so its
-		// read shares the setter's session mutex.
-		a.sess.mu.Lock()
-		releaseDisabled := a.sess.cfg.testOnly.disableDelegateIdleRelease
-		a.sess.mu.Unlock()
-		if !releaseDisabled {
-			a.sess.scheduleIdleRuntimeRelease(f.lease.generation)
+		a.mu.Lock()
+		a.finalizing = true
+		a.mu.Unlock()
+		// settleRun ends finalizing itself, before it releases the delegate to a
+		// successor run.
+		if err := a.settleRun(f); err != nil && controller.suspendFinalization(f.lease, err) {
+			a.scheduleFinalizationRetry(f, min(delay*2, backoff.MaxDelay))
+			return
 		}
-	}
+		a.rearmRemainingAttention(f)
+		a.scheduleRunIdleRelease(f)
+	})
 }
 
 // announceFinishedGeneration is a stable run's last step for its finished
@@ -3165,9 +3184,7 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 // finished before the delegate is ready for a send, and no successor starts
 // ahead of the result.
 func (a *subagent) announceFinishedGeneration(lease delegateLease, announcements delegateMutationPlans) {
-	if err := a.sess.executeDelegateMutationPlans(announcements); err != nil {
-		a.sess.emit(warningDataFromError("delegate result delivery incomplete", err))
-	}
+	a.sess.announceSettledGeneration(announcements)
 	if hook := a.sess.cfg.testOnly.subagentBeforeGenerationReleased; hook != nil {
 		hook(a, lease)
 	}
@@ -3185,7 +3202,7 @@ func (a *subagent) drainForFinalization(ctx context.Context, result string) (str
 	// runs, after this session's own turn — and its turn ticker — has ended:
 	// a coordinator awaiting a descendant is still active delegate work, and
 	// its lane's marker parent evidence must stay fresh through the wait or
-	// a foreign prune can release the lane mid-finalization.
+	// a foreign sweep can release the lane mid-finalization.
 	stopEvidenceTicker := a.sess.startLaneEvidenceTicker(ctx)
 	defer stopEvidenceTicker()
 	// The hold the delegate's row reports. It is set for exactly the span the
@@ -3364,7 +3381,7 @@ func (a *subagent) delegateTerminalRunInputs(result string, runErr error) delega
 		}
 		controller.mu.Unlock()
 	}
-	inputs.worktree = reporter.descriptorWorktreeReport(descriptor)
+	inputs.worktree = reporter.descriptorWorktreeReport(descriptor, false)
 	// SessionScratchDir is a reporting-only accessor (never provisions), so this
 	// is safe to read even on an externally cancelled run — it costs nothing and
 	// carries no side effect, matching the worktree report above.
@@ -3499,6 +3516,7 @@ type delegateTerminalWorktreeReport struct {
 	HeadSHA      string `json:"head_sha"`
 	Ahead        int    `json:"ahead"`
 	Dirty        bool   `json:"dirty"`
+	Unchanged    bool   `json:"unchanged,omitempty"`
 	DisposalHint string `json:"disposal_hint,omitempty"`
 }
 
@@ -3534,7 +3552,7 @@ func delegateFinishFromRun(inputs delegateTerminalRunInputs) delegateFinish {
 		finish.disposition = delegatestore.DispositionReported
 		finish.reason = ""
 		if inputs.communicated {
-			captureDelegateStructuredResult(&packet, inputs)
+			children.CaptureStructuredResult(&packet, inputs.descriptor.ResultSchema, inputs.structuredResult, inputs.structuredResultPresent)
 		}
 	} else if exhaustion, exhausted := budgetExhaustionFromError(inputs.runErr); exhausted {
 		finish.outcome = delegatestore.OutcomeExhausted
@@ -3564,56 +3582,6 @@ func delegateFinishFromRun(inputs delegateTerminalRunInputs) delegateFinish {
 		packet.Metadata = raw
 	}
 	return finish
-}
-
-func captureDelegateStructuredResult(packet *delegatestore.TerminalPacket, inputs delegateTerminalRunInputs) {
-	if packet == nil {
-		return
-	}
-	if !inputs.structuredResultPresent {
-		if len(inputs.descriptor.ResultSchema) != 0 {
-			valid := false
-			packet.StructuredResultValid = &valid
-			packet.StructuredResultReason = structuredResultReasonSchemaResultMissing
-		}
-		return
-	}
-	raw, err := json.Marshal(inputs.structuredResult)
-	if err != nil {
-		valid := false
-		packet.StructuredResultValid = &valid
-		packet.StructuredResultReason = structuredResultReasonSchemaCaptureFailed
-		return
-	}
-	if len(raw) > delegatestore.MaxTerminalStructuredResultBytes {
-		valid := false
-		packet.StructuredResultValid = &valid
-		packet.StructuredResultReason = structuredResultReasonSchemaResultTooLarge
-		return
-	}
-	packet.StructuredResult = append(json.RawMessage(nil), raw...)
-	valid := true
-	packet.StructuredResultValid = &valid
-	// Name the capture source so a client can stop shape-matching (#3548).
-	if len(inputs.descriptor.ResultSchema) == 0 {
-		packet.StructuredResultSource = delegatestore.StructuredResultSourceDefaultEnvelope
-		return
-	}
-	packet.StructuredResultSource = delegatestore.StructuredResultSourceSchema
-	decodeExactJSON := func(data []byte, into any) error {
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.UseNumber()
-		return decoder.Decode(into)
-	}
-	var schemaValue any
-	var structuredValue any
-	if err := decodeExactJSON(inputs.descriptor.ResultSchema, &schemaValue); err != nil ||
-		decodeExactJSON(raw, &structuredValue) != nil ||
-		validateStructuredResult(structuredValue, schemaValue) != nil {
-		valid = false
-		packet.StructuredResultValid = &valid
-		packet.StructuredResultReason = structuredResultReasonSchemaValidationFailed
-	}
 }
 
 func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateTerminalPacketMetadata {
@@ -3648,6 +3616,7 @@ func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateT
 			HeadSHA:      inputs.worktree.HeadSHA,
 			Ahead:        inputs.worktree.Ahead,
 			Dirty:        inputs.worktree.Dirty,
+			Unchanged:    inputs.worktree.Unchanged,
 			DisposalHint: inputs.worktree.DisposalHint,
 		}
 	}
@@ -3676,7 +3645,7 @@ func (a *subagent) stopHookOwed(ctx context.Context, attentionRow string, report
 	}
 	// A report of this generation is the lease's own terminal evidence.
 	if lease, ok := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease); ok && a.sess.delegateController != nil {
-		if decision, decisionErr := a.sess.delegateController.completionDecision(lease); decisionErr == nil && decision == delegateCompletionUseExistingTerminal {
+		if decision, decisionErr := a.sess.delegateController.completionDecision(lease); decisionErr == nil && decision == children.UseExistingTerminal {
 			return true
 		}
 	}

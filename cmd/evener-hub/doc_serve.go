@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -262,7 +263,7 @@ func docSessionScope(ctx context.Context, cfg hubcore.WebConfig, ref string) (st
 	if !isLocalRouteID(ref) {
 		return "", "", false
 	}
-	session := ref
+	session := cmp.Or(clearedInto(cfg, ref), ref)
 	if live, liveOK := hubThreadFactsFor(ctx, cfg).liveForThread(ref); liveOK && !live.Crashed {
 		if live.SessionID != "" {
 			session = live.SessionID
@@ -632,6 +633,10 @@ func (s *WebServer) handleDocImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", mediaType)
 	w.Header().Set("Cache-Control", "private, max-age=60")
 	w.Header().Set("ETag", `"`+imageSha(data)+`"`)
+	if ifNoneMatchNames(r.Header.Get("If-None-Match"), w.Header().Get("ETag")) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	_, _ = w.Write(data)
 }
 
@@ -665,7 +670,7 @@ func sessionCWD(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.R
 	if cfg.Past == nil {
 		return "", appwire.ResourceNotFound("session not found")
 	}
-	entry, ok := cfg.Past.Find(session)
+	entry, ok := cfg.Past.FindConversation(session)
 	if !ok {
 		return "", appwire.ResourceNotFound("session not found")
 	}

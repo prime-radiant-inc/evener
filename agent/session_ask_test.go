@@ -13,98 +13,23 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
-
-// askUserArgsValid builds one valid ask_user question (spec §4.2's own example).
-func askUserArgsValid() map[string]any {
-	return map[string]any{
-		"questions": []any{
-			map[string]any{
-				"header":   "DB choice",
-				"question": "Which datastore for the ingest path?",
-				"options": []any{
-					map[string]any{"label": "Postgres", "description": "matches prod; heavier local setup", "recommended": true},
-					map[string]any{"label": "SQLite", "description": "zero setup; diverges from prod"},
-				},
-			},
-		},
-	}
-}
-
-// askUserArgsTwoQuestions builds a single ask_user call carrying two distinct
-// valid questions, so tests can assert the pending set accumulates per
-// question, not per call.
-func askUserArgsTwoQuestions() map[string]any {
-	return map[string]any{
-		"questions": []any{
-			map[string]any{
-				"header":   "DB choice",
-				"question": "Which datastore for the ingest path?",
-				"options": []any{
-					map[string]any{"label": "Postgres", "description": "matches prod"},
-					map[string]any{"label": "SQLite", "description": "zero setup"},
-				},
-			},
-			map[string]any{
-				"header":   "Naming",
-				"question": "What should we call the new package?",
-				"options": []any{
-					map[string]any{"label": "short names", "description": "terse"},
-					map[string]any{"label": "descriptive names", "description": "verbose"},
-				},
-			},
-		},
-	}
-}
-
-// askUserArgsDuplicateLabels builds one question whose two options share a
-// label — a semantic violation the JSON schema cannot express (spec §4.2).
-func askUserArgsDuplicateLabels() map[string]any {
-	return map[string]any{
-		"questions": []any{
-			map[string]any{
-				"header":   "DB choice",
-				"question": "Which datastore for the ingest path?",
-				"options": []any{
-					map[string]any{"label": "Postgres", "description": "matches prod"},
-					map[string]any{"label": "Postgres", "description": "a different detail"},
-				},
-			},
-		},
-	}
-}
-
-// askUserArgsTwoRecommended builds one question with two options both marked
-// recommended — the other semantic violation schema validation cannot catch.
-func askUserArgsTwoRecommended() map[string]any {
-	return map[string]any{
-		"questions": []any{
-			map[string]any{
-				"header":   "DB choice",
-				"question": "Which datastore for the ingest path?",
-				"options": []any{
-					map[string]any{"label": "Postgres", "description": "matches prod", "recommended": true},
-					map[string]any{"label": "SQLite", "description": "zero setup", "recommended": true},
-				},
-			},
-		},
-	}
-}
-
-// askUserCall builds an ask_user tool call from an args map.
-func askUserCall(id string, args map[string]any) llm.ToolCallData {
-	raw, _ := json.Marshal(args)
-	return llm.ToolCallData{ID: id, Name: "ask_user", Arguments: raw, Type: "function"}
-}
 
 // newAskTestSession builds a plain interactive root session for ask_user
 // handler tests (no scripted LLM calls needed — these tests drive the
@@ -208,7 +133,7 @@ func TestAskUser_InvisibleNonInteractive(t *testing.T) {
 		t.Fatal("ask_user registered in a NonInteractive session")
 	}
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", askUserArgsValid()))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", agenttest.AskUserArgsValid()))
 	if !res.IsError || !strings.Contains(res.Output, "unknown tool: ask_user") {
 		t.Fatalf("ExecuteCall on unregistered ask_user = %+v, want an unknown-tool error", res)
 	}
@@ -274,7 +199,7 @@ func TestAskUser_ExecGuardUnderConfigDrift(t *testing.T) {
 
 	sess.cfg.NonInteractive = true // deliberate drift injection, see comment above
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", askUserArgsValid()))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", agenttest.AskUserArgsValid()))
 	if !res.IsError || res.Output != askUserUnavailableErr {
 		t.Fatalf("Exec under config drift = %+v, want IsError=true Output=%q", res, askUserUnavailableErr)
 	}
@@ -290,7 +215,7 @@ func TestAskUser_ValidationDuplicateLabels(t *testing.T) {
 	t.Parallel()
 	sess := newAskTestSession(t, SessionConfig{})
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", askUserArgsDuplicateLabels()))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", agenttest.AskUserArgsDuplicateLabels()))
 	if !res.IsError || !strings.Contains(res.Output, "ask_user: option labels must be unique within a question") {
 		t.Fatalf("duplicate-label call = %+v, want the instructive uniqueness error", res)
 	}
@@ -305,7 +230,7 @@ func TestAskUser_ValidationTwoRecommended(t *testing.T) {
 	t.Parallel()
 	sess := newAskTestSession(t, SessionConfig{})
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", askUserArgsTwoRecommended()))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", agenttest.AskUserArgsTwoRecommended()))
 	if !res.IsError || !strings.Contains(res.Output, "ask_user: at most one option may be recommended") {
 		t.Fatalf("two-recommended call = %+v, want the instructive recommended error", res)
 	}
@@ -326,7 +251,7 @@ func TestAskUser_ValidCallPostsAckAndPending(t *testing.T) {
 		t.Fatalf("askPendingCount before any call = %d, want 0", got)
 	}
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", askUserArgsValid()))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", agenttest.AskUserArgsValid()))
 	if res.IsError {
 		t.Fatalf("valid ask_user call errored: %s", res.Output)
 	}
@@ -337,7 +262,7 @@ func TestAskUser_ValidCallPostsAckAndPending(t *testing.T) {
 		t.Fatalf("askPendingCount after 1 question = %d, want 1", got)
 	}
 
-	res2 := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c2", askUserArgsTwoQuestions()))
+	res2 := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c2", agenttest.AskUserArgsTwoQuestions()))
 	if res2.IsError {
 		t.Fatalf("second valid ask_user call errored: %s", res2.Output)
 	}
@@ -349,17 +274,17 @@ func TestAskUser_ValidCallPostsAckAndPending(t *testing.T) {
 func TestAskUser_LongHeaderIsAcceptedAndPreserved(t *testing.T) {
 	t.Parallel()
 	sess := newAskTestSession(t, SessionConfig{})
-	args := askUserArgsValid()
+	args := agenttest.AskUserArgsValid()
 	const wantHeader = "Progress flavor"
 	args["questions"].([]any)[0].(map[string]any)["header"] = wantHeader
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", args))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", args))
 	if res.IsError {
 		t.Fatalf("ask_user with long header errored: %s", res.Output)
 	}
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if got := sess.askPending[0].Header; got != wantHeader {
+	if got := sess.questions.Questions()[0].Header; got != wantHeader {
 		t.Fatalf("pending header = %q, want %q", got, wantHeader)
 	}
 }
@@ -367,16 +292,16 @@ func TestAskUser_LongHeaderIsAcceptedAndPreserved(t *testing.T) {
 func TestAskUser_OmittedHeaderUsesEmptyInternalHeader(t *testing.T) {
 	t.Parallel()
 	sess := newAskTestSession(t, SessionConfig{})
-	args := askUserArgsValid()
+	args := agenttest.AskUserArgsValid()
 	delete(args["questions"].([]any)[0].(map[string]any), "header")
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", args))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", args))
 	if res.IsError {
 		t.Fatalf("ask_user without header errored: %s", res.Output)
 	}
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if got := sess.askPending[0].Header; got != "" {
+	if got := sess.questions.Questions()[0].Header; got != "" {
 		t.Fatalf("pending header = %q, want empty internal header", got)
 	}
 }
@@ -388,7 +313,7 @@ func TestAskUser_ClearAskPendingResetsCount(t *testing.T) {
 	t.Parallel()
 	sess := newAskTestSession(t, SessionConfig{})
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", askUserArgsValid()))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", agenttest.AskUserArgsValid()))
 	if res.IsError {
 		t.Fatalf("valid ask_user call errored: %s", res.Output)
 	}
@@ -415,7 +340,7 @@ func TestAskUser_ClearAskPendingResetsCount(t *testing.T) {
 // the session resting in SessionAwaiting, and the ack recorded in history.
 func TestAskUser_BoundaryEndsTurnAwaiting(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(ask)
 	}, func(req llm.Request) llm.Response {
@@ -445,45 +370,12 @@ func TestAskUser_BoundaryEndsTurnAwaiting(t *testing.T) {
 	}
 }
 
-// TestAskUser_EarlyAskStillEndsTurn scripts a second round's worth of work
-// (a read_file call) that the model would run next if the loop continued,
-// proving the boundary ends the turn even when there is clearly more scripted
-// work queued up — not merely that the script ran out. The trap names what it
-// would have called rather than actually returning that response: doing so
-// would (if the boundary fix were absent) cascade into an unrelated
-// bare-text-retry exhaustion once round 3 finds no script, obscuring the
-// real failure this test targets.
-func TestAskUser_EarlyAskStillEndsTurn(t *testing.T) {
-	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(ask)
-	}, func(req llm.Request) llm.Response {
-		t.Fatalf("should not reach a second LLM call: the model had a read_file call queued for round 2, but an early ask must still end the turn at its own round's boundary")
-		return llm.Response{}
-	})
-	sess := newSession(t, withAdapter(f))
-
-	ctx := tripwireCtx(t)
-	_, err := sess.ProcessInput(ctx, "which db should we use?", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	if got := len(f.Requests()); got != 1 {
-		t.Fatalf("requests = %d, want 1 (an early ask still ends the turn at its round's boundary)", got)
-	}
-	if got := sess.State(); got != SessionAwaiting {
-		t.Fatalf("state = %q, want %q", got, SessionAwaiting)
-	}
-}
-
 // TestAskUser_MultipleAsksOneRound covers two separate ask_user calls sharing
 // one round: one boundary, both acks recorded, pending grown by both.
 func TestAskUser_MultipleAsksOneRound(t *testing.T) {
 	t.Parallel()
-	ask1 := askUserCall("ask1", askUserArgsValid())
-	ask2 := askUserCall("ask2", askUserArgsValid())
+	ask1 := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
+	ask2 := agenttest.AskUserCall("ask2", agenttest.AskUserArgsValid())
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(ask1, ask2)
 	}, func(req llm.Request) llm.Response {
@@ -515,36 +407,6 @@ func TestAskUser_MultipleAsksOneRound(t *testing.T) {
 	}
 }
 
-// TestAskUser_ComposesWithCommunicate covers spec §5.1's "composes, never
-// collides": a round pairing ask_user with a terminal communicate delivers
-// the communicate message (the same delivery assertion the communicate tests
-// use) but rests awaiting, not idle — the ask overrides the boundary state.
-func TestAskUser_ComposesWithCommunicate(t *testing.T) {
-	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
-	comm := communicateCall("c1", "Posting a question before I continue.")
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(ask, comm)
-	})
-	sess := newSession(t, withAdapter(f))
-
-	ctx := tripwireCtx(t)
-	out, err := sess.ProcessInput(ctx, "hi", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	if strings.TrimSpace(out) != "Posting a question before I continue." {
-		t.Fatalf("ProcessInput returned %q, want the communicate message delivered", out)
-	}
-	if got := sess.State(); got != SessionAwaiting {
-		t.Fatalf("state = %q, want %q (the ask overrides communicate's idle boundary)", got, SessionAwaiting)
-	}
-	if got := len(f.Requests()); got != 1 {
-		t.Fatalf("requests = %d, want 1", got)
-	}
-}
-
 // TestAskUser_StopHookCannotBlockAskBoundary covers spec §5.1/§5.5: a
 // Blocked-returning Stop hook must not force another round at an ask
 // boundary. The hook also touches a marker file so the test can confirm the
@@ -552,7 +414,7 @@ func TestAskUser_ComposesWithCommunicate(t *testing.T) {
 func TestAskUser_StopHookCannotBlockAskBoundary(t *testing.T) {
 	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "stop-hook-ran")
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(ask)
 	}, func(req llm.Request) llm.Response {
@@ -569,9 +431,6 @@ func TestAskUser_StopHookCannotBlockAskBoundary(t *testing.T) {
 	})
 	sess.hookRunner = runner
 
-	// TRIPWIRE: the adapter is scripted in-process, but the Stop hook is a
-	// real `touch`/`printf` subprocess run through exec.CommandContext that
-	// writes a real file the test os.Stat's below; only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "which db should we use?", nil)
 	if err != nil {
@@ -598,13 +457,12 @@ func TestAskUser_StopHookCannotBlockAskBoundary(t *testing.T) {
 // cancellation is deterministic rather than racing a background timer.
 func TestAskUser_InterruptedTurnEndsIdle(t *testing.T) {
 	t.Parallel()
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	triggerCancel := llm.ToolCallData{ID: "cancel1", Name: "trigger_cancel", Arguments: json.RawMessage(`{}`), Type: "function"}
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(ask, triggerCancel)
@@ -638,7 +496,7 @@ func TestAskUser_InterruptedTurnEndsIdle(t *testing.T) {
 // nothing, so it must not end the turn — the loop continues to round 2.
 func TestAskUser_DeniedOrInvalidOnlyAskDoesNotEndTurn(t *testing.T) {
 	t.Parallel()
-	badAsk := askUserCall("ask1", askUserArgsDuplicateLabels())
+	badAsk := agenttest.AskUserCall("ask1", agenttest.AskUserArgsDuplicateLabels())
 	comm := communicateCall("c1", "Proceeding without the clarifying question.")
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(badAsk)
@@ -675,7 +533,7 @@ func TestAskUser_DeniedOrInvalidOnlyAskDoesNotEndTurn(t *testing.T) {
 // round does not end awaiting — the loop continues to round 2 as normal.
 func TestAskUser_PreToolUseDenyPostsNothing(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	comm := communicateCall("c1", "Proceeding without the question.")
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(ask)
@@ -694,9 +552,6 @@ func TestAskUser_PreToolUseDenyPostsNothing(t *testing.T) {
 	})
 	sess.hookRunner = runner
 
-	// TRIPWIRE: the adapter is scripted in-process, but the PreToolUse hook
-	// is a real `printf` subprocess run through exec.CommandContext; only
-	// fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "which db should we use?", nil)
 	if err != nil {
@@ -747,7 +602,7 @@ func TestAskUser_PreToolUseDenyPostsNothing(t *testing.T) {
 // resolves the ask, at which point it drains as its own follow-on turn.
 func TestAskUser_EntryGateRefusesNotificationWake(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response { return agenttest.FinalResponse("thanks, going with Postgres") }, func(req llm.Request) llm.Response { return agenttest.FinalResponse("notification ack") })
 	sess := newSession(t, withAdapter(f))
 
@@ -759,7 +614,7 @@ func TestAskUser_EntryGateRefusesNotificationWake(t *testing.T) {
 		t.Fatalf("state before entry-gate probe = %q, want %q", got, SessionAwaiting)
 	}
 
-	sess.enqueueJobNotification(watchNotification("job_wake", "output_match: done"))
+	sess.enqueueJobNotification(delivery.WatchNotification("job_wake", "output_match: done"))
 
 	out, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification)
 	if err != nil {
@@ -800,7 +655,7 @@ func TestAskUser_EntryGateRefusesNotificationWake(t *testing.T) {
 func TestAskUser_ReplyDrainsRootDelegateAttentionRefusedAtEntryGate(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response { return agenttest.FinalResponse("thanks, going with Postgres") }, func(req llm.Request) llm.Response {
 		t.Error("the reply turn already showed the model the attention; no notification turn should run (#4247)")
 		return agenttest.FinalResponse("delegate completion ack")
@@ -857,12 +712,12 @@ func TestAskUser_ReplyDrainsRootDelegateAttentionRefusedAtEntryGate(t *testing.T
 	if !requestContainsText(requests[1], firstContent) {
 		t.Error("reply turn did not deliver the delegate notification to the model")
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, sess.ID()), sess.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, sess.ID()), sess.ID())
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if got := fold.resolutions[firstAttentionID]; got != delegateAttentionConsumed {
-		t.Errorf("root attention disposition = %q, want %q", got, delegateAttentionConsumed)
+	if got := fold.Resolutions[firstAttentionID]; got != attentionfold.Consumed {
+		t.Errorf("root attention disposition = %q, want %q", got, attentionfold.Consumed)
 	}
 	if sess.hasPendingRootDelegateAttention() {
 		t.Error("root delegate attention remains pending after the reply drain")
@@ -885,44 +740,6 @@ func TestAskUser_ReplyDrainsRootDelegateAttentionRefusedAtEntryGate(t *testing.T
 	}
 }
 
-// TestAskUser_EntryGateRefusesContinuationWake covers spec §5.3's entry gate for
-// EntryContinuation: refused before any state transition, state unchanged
-// throughout, no model request made. (The goal engine's own arm-vs-kick
-// machinery — whether a continuation is even offered while awaiting — is
-// Task 6; this test only proves the generic entry gate refuses the entry kind
-// regardless of what would have produced it.)
-func TestAskUser_EntryGateRefusesContinuationWake(t *testing.T) {
-	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response {
-		t.Fatalf("should not reach a model call: the entry gate must refuse EntryContinuation while awaiting")
-		return llm.Response{}
-	})
-	sess := newSession(t, withAdapter(f))
-
-	ctx := tripwireCtx(t)
-	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	if got := sess.State(); got != SessionAwaiting {
-		t.Fatalf("state before entry-gate probe = %q, want %q", got, SessionAwaiting)
-	}
-
-	out, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation)
-	if err != nil {
-		t.Fatalf("ProcessInputKind(EntryContinuation) while awaiting returned an error: %v", err)
-	}
-	if strings.TrimSpace(out) != "" {
-		t.Fatalf("ProcessInputKind(EntryContinuation) while awaiting returned %q, want empty (no-op)", out)
-	}
-	if got := sess.State(); got != SessionAwaiting {
-		t.Fatalf("state after refused continuation wake = %q, want %q (must not flip)", got, SessionAwaiting)
-	}
-	if got := len(f.Requests()); got != 1 {
-		t.Fatalf("requests after refused continuation wake = %d, want 1 (no model call)", got)
-	}
-}
-
 // TestAskUser_BoundaryDrainHoldsNotifications covers spec §5.3's drain-ladder
 // gate: a job notification arriving DURING the asking turn (not via a separate
 // entry-gate probe, but genuinely enqueued mid-round by a tool call sharing the
@@ -932,7 +749,7 @@ func TestAskUser_EntryGateRefusesContinuationWake(t *testing.T) {
 // reply, at that reply turn's own drain tail.
 func TestAskUser_BoundaryDrainHoldsNotifications(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	enqueueNotif := llm.ToolCallData{ID: "notif1", Name: "enqueue_test_notification", Arguments: json.RawMessage(`{}`), Type: "function"}
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask, enqueueNotif) }, func(req llm.Request) llm.Response { return agenttest.FinalResponse("thanks, going with Postgres") }, func(req llm.Request) llm.Response { return agenttest.FinalResponse("notification ack") })
 	sess := newSession(t, withAdapter(f))
@@ -940,7 +757,7 @@ func TestAskUser_BoundaryDrainHoldsNotifications(t *testing.T) {
 		"test-only: enqueues a job notification mid-round, simulating a job finishing while the model is asking a question",
 		map[string]any{"type": "object", "properties": map[string]any{}},
 		func(context.Context, any) (any, error) {
-			sess.enqueueJobNotification(watchNotification("job_during_ask", "output_match: done"))
+			sess.enqueueJobNotification(delivery.WatchNotification("job_during_ask", "output_match: done"))
 			return "queued", nil
 		})
 
@@ -988,7 +805,7 @@ func TestAskUser_BoundaryDrainHoldsNotifications(t *testing.T) {
 // present in history.
 func TestAskUser_QueuedInputDrainsAsReply(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	enqueueFollowUpText := llm.ToolCallData{ID: "enqueue1", Name: "enqueue_test_queued_input", Arguments: json.RawMessage(`{}`), Type: "function"}
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask, enqueueFollowUpText) }, func(req llm.Request) llm.Response { return agenttest.FinalResponse("sure, running the linter too") })
 	sess := newSession(t, withAdapter(f))
@@ -1052,7 +869,7 @@ const compactErrPending = "a question is pending; reply or clear first"
 // history, not just a length check — and the session stays SessionAwaiting.
 func TestAskUser_CompactRefusedWhileAwaiting(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) })
 	sess := newSession(t, withAdapter(f))
 
@@ -1128,7 +945,7 @@ func TestAskUser_CompactProceedsOnAwaitingProjectionWithoutPendingAsk(t *testing
 // a mutation) until its own Close.
 func TestAskUser_ClearReplacesAwaitingSessionWithFreshIdleOne(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) })
 	client := llm.NewClient()
 	client.Register(f)
@@ -1203,32 +1020,6 @@ func newAskRestoreClient() *llm.Client {
 	return c
 }
 
-// TestAskUser_RestoreRederivesAwaiting covers spec §5.4/§6's core restore
-// contract: a session driven to SessionAwaiting by a real, completed ask_user
-// call, closed and restored from its own persisted transcript, comes back
-// awaiting rather than RestoreSessionFromMetaWithConfig's old hardcoded idle.
-func TestAskUser_RestoreRederivesAwaiting(t *testing.T) {
-	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
-	sess, dir := newAskStateSession(t,
-		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
-	)
-
-	runAskRound(t, sess)
-	if got := sess.State(); got != SessionAwaiting {
-		t.Fatalf("pre-restore state = %q, want %q (test setup broken)", got, SessionAwaiting)
-	}
-
-	meta := sess.Meta()
-	sess.Close()
-
-	restored := restoreAskSession(t, meta, dir)
-
-	if got := restored.State(); got != SessionAwaiting {
-		t.Fatalf("restored state = %q, want %q", got, SessionAwaiting)
-	}
-}
-
 // TestAskUser_RestoreRederivesAwaitingAcrossTrailingSteering covers spec §6's
 // carve-out: a steering turn trailing the ask's ack (e.g. a task-inactive
 // reminder injected before the round-boundary check runs — injectPostToolSteering
@@ -1240,7 +1031,7 @@ func TestAskUser_RestoreRederivesAwaiting(t *testing.T) {
 // coupling this test to which mechanism produces it.
 func TestAskUser_RestoreRederivesAwaitingAcrossTrailingSteering(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, dir := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -1298,7 +1089,7 @@ func TestAskUser_SteeringCarrierClaimAnswersAskFailsClosedForUnknownProvenance(t
 // askPendingCount the entry clear already resolved.
 func TestAskUser_AcceptSteeringCarrierInputTagsSteeringCarrierOnAppendFailureForAnAnsweringSteer(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, _ := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -1409,7 +1200,7 @@ func TestSteeringCarrierStoodDownRemembersEveryTurn(t *testing.T) {
 // append-failure test above, so the entry clear itself runs.
 func TestAskUser_RecordFailedSteeringSelectionTagsSteeringCarrierForAnAnsweringSteer(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, _ := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -1455,7 +1246,7 @@ func TestAskUser_RecordFailedSteeringSelectionTagsSteeringCarrierForAnAnsweringS
 // pending ask untouched.
 func TestAskUser_AcceptSteeringCarrierInputDoesNotTagSteeringCarrierOnAppendFailureForAHumanNote(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, _ := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -1501,7 +1292,7 @@ func TestAskUser_AcceptSteeringCarrierInputDoesNotTagSteeringCarrierOnAppendFail
 // through a restore.
 func TestAskUser_RecordFailedSteeringSelectionDoesNotTagSteeringCarrierForAHumanNoteClaim(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, _ := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -1560,7 +1351,7 @@ func streamAskUserThenFinish(ask llm.ToolCallData) func(*llm.ChanStream) {
 func TestAskUser_RestoreResolvesAcrossInterrupt(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	round := 0
@@ -1585,7 +1376,6 @@ func TestAskUser_RestoreResolvesAcrossInterrupt(t *testing.T) {
 	})
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	if _, err := sess.ProcessInput(context.Background(), "which db should we use?", nil); err != nil {
 		t.Fatalf("first ProcessInput: %v", err)
 	}
@@ -1604,11 +1394,11 @@ func TestAskUser_RestoreResolvesAcrossInterrupt(t *testing.T) {
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (an interrupt resolves the pending ask)", restored.askPending)
+	if len(restored.questions.Questions()) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (an interrupt resolves the pending ask)", restored.questions.Questions())
 	}
 	if got := restored.State(); got != SessionIdle {
-		t.Fatalf("restored state = %q, want %q (deriveRestoredState and deriveRestoredAskPending must agree on this boundary)", got, SessionIdle)
+		t.Fatalf("restored state = %q, want %q (admission.DeriveRestoredState and deriveRestoredAskPending must agree on this boundary)", got, SessionIdle)
 	}
 }
 
@@ -1626,13 +1416,12 @@ func TestAskUser_RestoreResolvesAcrossInterrupt(t *testing.T) {
 func TestAskUser_RestoreResolvesAcrossInterruptSameRound(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	triggerCancel := llm.ToolCallData{ID: "cancel1", Name: "trigger_cancel", Arguments: json.RawMessage(`{}`), Type: "function"}
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask, triggerCancel) }, func(req llm.Request) llm.Response {
@@ -1659,8 +1448,8 @@ func TestAskUser_RestoreResolvesAcrossInterruptSameRound(t *testing.T) {
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (an interrupt resolves the pending ask even mid-round)", restored.askPending)
+	if len(restored.questions.Questions()) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (an interrupt resolves the pending ask even mid-round)", restored.questions.Questions())
 	}
 	if got := restored.State(); got != SessionIdle {
 		t.Fatalf("restored state = %q, want %q (the interrupt marker must be decisive before the scan ever reaches ask1's own ack)", got, SessionIdle)
@@ -1675,12 +1464,10 @@ func TestAskUser_RestoreResolvesAcrossInterruptSameRound(t *testing.T) {
 func TestAskUser_InterruptMarkerWriteFailurePreservesBoundary(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted provider and local temporary transcript files use real
-	// I/O; 30s is a generous hang guard, and this test makes no network requests.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	c := llm.NewClient()
 	modelCalls := 0
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
@@ -1815,10 +1602,10 @@ func TestAskUser_InterruptMarkerWriteFailurePreservesBoundary(t *testing.T) {
 func TestAskUser_FailedInterruptMarkerAfterAnsweredToolRoundMatchesRestore(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	loop := llm.ToolCallData{ID: "loop1", Name: "loop_tool", Arguments: json.RawMessage(`{}`), Type: "function"}
 	trigger := llm.ToolCallData{ID: "cancel1", Name: "trigger_cancel", Arguments: json.RawMessage(`{}`), Type: "function"}
-	reply := askUserCall("ask2", askUserArgsValid())
+	reply := agenttest.AskUserCall("ask2", agenttest.AskUserArgsValid())
 	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(loop, reply, trigger) })
 	c := llm.NewClient()
 	c.Register(adapter)
@@ -1830,8 +1617,6 @@ func TestAskUser_FailedInterruptMarkerAfterAnsweredToolRoundMatchesRestore(t *te
 		return "triggered", nil
 	})
 
-	// TRIPWIRE: scripted provider and local temporary transcript files use real
-	// I/O; 30s is a generous hang guard, and this test makes no network requests.
 	initialCtx, initialCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer initialCancel()
 	if _, err := sess.ProcessInput(initialCtx, "which db should we use?", nil); err != nil {
@@ -1847,7 +1632,6 @@ func TestAskUser_FailedInterruptMarkerAfterAnsweredToolRoundMatchesRestore(t *te
 
 	markerFailure := errors.New("answered-round interrupt marker sync failure")
 	markerFaultHit := false
-	// TRIPWIRE: the local scripted reply cancels at the post-tool hook; 30s only guards a hang.
 	replyCtx, cancelReply := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelReply()
 	replyCtx = context.WithValue(replyCtx, sessionToolRoundHooksKey{}, sessionToolRoundHooks{
@@ -1856,7 +1640,8 @@ func TestAskUser_FailedInterruptMarkerAfterAnsweredToolRoundMatchesRestore(t *te
 			// cache before injecting the marker failure so this exercises the
 			// transcript rebuild rather than the generic pending-set rule.
 			sess.mu.Lock()
-			sess.setAskPendingLocked(nil)
+			sess.questions.Replace(nil)
+			sess.syncIdleBlockedLocked()
 			sess.mu.Unlock()
 			fs := attachEnvironmentFailureFS(t, sess)
 			fs.mu.Lock()
@@ -1883,7 +1668,7 @@ func TestAskUser_FailedInterruptMarkerAfterAnsweredToolRoundMatchesRestore(t *te
 	if result, ok := findToolResultInHistory(sess.history, "loop1"); !ok || result.IsError {
 		t.Fatalf("completed reply tool result = %+v, found=%v, want one non-error result", result, ok)
 	}
-	if pending := sess.askPending; len(pending) != 1 || pending[0].CallID != "ask2" {
+	if pending := sess.questions.Questions(); len(pending) != 1 || pending[0].CallID != "ask2" {
 		t.Fatalf("live pending questions = %+v, want only the second ask", pending)
 	}
 	if got := sess.State(); got != SessionAwaiting {
@@ -1918,7 +1703,7 @@ func TestAskUser_FailedInterruptMarkerAfterAnsweredToolRoundMatchesRestore(t *te
 	meta := sess.Meta()
 	sess.Close()
 	restored := restoreAskSession(t, meta, dir)
-	if pending := restored.askPending; len(pending) != 1 || pending[0].CallID != "ask2" {
+	if pending := restored.questions.Questions(); len(pending) != 1 || pending[0].CallID != "ask2" {
 		t.Fatalf("restored pending questions = %+v, want only the second ask", pending)
 	}
 	if got := restored.State(); got != SessionAwaiting {
@@ -1937,14 +1722,12 @@ func TestAskUser_FailedInterruptMarkerAfterAnsweredToolRoundMatchesRestore(t *te
 func TestAskUser_StreamedSalvageBeforeFailedInterruptMarkerPreservesBoundary(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted provider and local temporary transcript files use real
-	// I/O; 30s is a generous hang guard, and this test makes no network requests.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 	turnCtx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	var fs *environmentSyncFailureFS
 	markerFailure := errors.New("injected streamed interrupt marker write failure")
 	markerFaultHit := false
@@ -2055,14 +1838,12 @@ func TestAskUser_StreamedSalvageBeforeFailedInterruptMarkerPreservesBoundary(t *
 func TestAskUser_InterruptMarkerRetainedWriteIsAdopted(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted provider and local temporary transcript files use real
-	// I/O; 30s is a generous hang guard, and this test makes no network requests.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	triggerCancel := llm.ToolCallData{ID: "cancel1", Name: "trigger_cancel", Arguments: json.RawMessage(`{}`), Type: "function"}
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask, triggerCancel) }))
@@ -2145,7 +1926,7 @@ func TestAskUser_InterruptMarkerRetainedWriteIsAdopted(t *testing.T) {
 
 // TestAskUser_RestoreResolvesAcrossUserSteer covers the accepted-user-steer
 // half of the same boundary: a steer enters processOneInput as EntryUserInput,
-// which clears s.askPending unconditionally on entry. Driven through the real
+// which clears pending questions unconditionally on entry. Driven through the real
 // steering-carrier entry point (AcceptClientMutationSteer, claimSteeringCarrierTurn,
 // acceptSteeringCarrierInput — the same production path
 // session_notes_refine_test.go's TestNotificationWakeFirstRequestReflectsURLRemoval
@@ -2154,7 +1935,7 @@ func TestAskUser_InterruptMarkerRetainedWriteIsAdopted(t *testing.T) {
 // hand-built turn.
 func TestAskUser_RestoreResolvesAcrossUserSteer(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, dir := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -2192,11 +1973,11 @@ func TestAskUser_RestoreResolvesAcrossUserSteer(t *testing.T) {
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (an accepted user steer resolves the pending ask)", restored.askPending)
+	if len(restored.questions.Questions()) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (an accepted user steer resolves the pending ask)", restored.questions.Questions())
 	}
 	if got := restored.State(); got != SessionIdle {
-		t.Fatalf("restored state = %q, want %q (deriveRestoredState and deriveRestoredAskPending must agree on this boundary)", got, SessionIdle)
+		t.Fatalf("restored state = %q, want %q (admission.DeriveRestoredState and deriveRestoredAskPending must agree on this boundary)", got, SessionIdle)
 	}
 }
 
@@ -2218,7 +1999,7 @@ func TestAskUser_RestoreResolvesAcrossUserSteer(t *testing.T) {
 // was found in this interaction; the fixture exists to pin it.
 func TestAskUser_RestoreResolvesAcrossUserSteerFollowedBySameRoundDaemonReminder(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, dir := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -2267,8 +2048,8 @@ func TestAskUser_RestoreResolvesAcrossUserSteerFollowedBySameRoundDaemonReminder
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (the outer scan must pass the reminder and resolve at the user steer entry)", restored.askPending)
+	if len(restored.questions.Questions()) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (the outer scan must pass the reminder and resolve at the user steer entry)", restored.questions.Questions())
 	}
 	// The round ends in a plain final response with nothing after it and no
 	// ask pending, so it restores idle: the reminder never lets the scan
@@ -2291,7 +2072,7 @@ func TestAskUser_RestoreResolvesAcrossUserSteerFollowedBySameRoundDaemonReminder
 // clearAskPendingForResolvingSteer ever ran.
 func TestAskUser_HumanNoteDuringPendingAskDoesNotResolveIt(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, _ := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 		func(req llm.Request) llm.Response { return agenttest.FinalResponse("noted") },
@@ -2328,14 +2109,14 @@ func TestAskUser_HumanNoteDuringPendingAskDoesNotResolveIt(t *testing.T) {
 // answering steer and wrongly resolves a pending ask on restore. The
 // client-mutation journal still knows the record was notes/human/set even
 // when the turn's own SteeringKind field does not, and turnResolvesAskBoundary
-// (via steeringOriginForTurn) must read that provenance for a kindless turn
+// (via conversation.SteeringOriginForTurn) must read that provenance for a kindless turn
 // instead of defaulting to "answers". Built directly against
 // deriveRestoredAskPending/deriveRestoredState (as the offline restore-
 // contract tests in session_tools_misc_contract_fuzz_test.go do) rather than
 // through a live session, since a fresh session always stamps kinds and so
 // cannot reproduce the legacy (pre-stamping) shape.
 // The fixture text deliberately does NOT carry the write-path human-note
-// prefix (humanNoteSteerPrefix): isHumanNoteSteer's last-resort text-shape
+// prefix (conversation.HumanNoteSteerPrefix): IsHumanNoteSteer's last-resort text-shape
 // fallback would classify the turn as a note even with the journal ignored,
 // leaving the journal record with nothing left to prove. With the prefix
 // absent, only the origins lookup can keep the ask pending, and the
@@ -2346,7 +2127,7 @@ func TestAskUser_HumanNoteDuringPendingAskDoesNotResolveIt(t *testing.T) {
 // own subject, and keeps its prefixed fixture for exactly that reason).
 func TestAskUser_RestoreUsesJournalProvenanceForAKindlessLegacyHumanNoteTurn(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, _ := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -2362,14 +2143,14 @@ func TestAskUser_RestoreUsesJournalProvenanceForAKindlessLegacyHumanNoteTurn(t *
 	legacyNote.SteeringSource = events.SteeringSourceUser
 	legacyNote.ClientMutationID = "note-legacy"
 	history := append(append([]schema.Turn{}, sess.history...), legacyNote)
-	origins := map[string]steeringOrigin{"note-legacy": {method: clientMutationMethodNotesHumanSet}}
+	origins := map[string]conversation.SteeringOrigin{"note-legacy": {Method: mutationstore.MethodNotesHumanSet}}
 
-	pending, isAskRound := deriveRestoredAskPending(history, 0, origins)
+	state, pending, isAskRound := admission.DeriveRestoredState(history, 0, origins)
 	if !isAskRound || len(pending) != 1 {
 		t.Fatalf("deriveRestoredAskPending with journal provenance = pending=%#v isAskRound=%v, want ask1 still pending", pending, isAskRound)
 	}
-	if state, _, _ := deriveRestoredState(history, 0, origins); state != SessionAwaiting {
-		t.Fatalf("deriveRestoredState with journal provenance = %q, want %q", state, SessionAwaiting)
+	if state != SessionAwaiting {
+		t.Fatalf("admission.DeriveRestoredState with journal provenance = %q, want %q", state, SessionAwaiting)
 	}
 
 	// The discriminating nil-origins control: the SAME kindless, prefix-free
@@ -2379,34 +2160,34 @@ func TestAskUser_RestoreUsesJournalProvenanceForAKindlessLegacyHumanNoteTurn(t *
 	// load-bearing: a restore path that ignored it would fail the first
 	// half, and one that hallucinated note classification without it would
 	// fail this one.
-	pending, isAskRound = deriveRestoredAskPending(history, 0, nil)
+	state, pending, isAskRound = admission.DeriveRestoredState(history, 0, nil)
 	if isAskRound || len(pending) != 0 {
 		t.Fatalf("deriveRestoredAskPending without journal provenance = pending=%#v isAskRound=%v, want the kindless turn to resolve the ask as an ordinary answering steer", pending, isAskRound)
 	}
-	if state, _, _ := deriveRestoredState(history, 0, nil); state != SessionIdle {
-		t.Fatalf("deriveRestoredState without journal provenance = %q, want %q", state, SessionIdle)
+	if state != SessionIdle {
+		t.Fatalf("admission.DeriveRestoredState without journal provenance = %q, want %q", state, SessionIdle)
 	}
 }
 
 // TestAskUser_RestoreClassifiesAKindlessProvenancelessHumanNoteByItsTextShape
 // covers RoboRev #1907 round 2's low/medium (session_tools_ask.go:117-122,
-// 374-376 vs session_notes_selfecho.go steeringKind): origin.steeringKind() only
+// 374-376 vs session_notes_selfecho.go steeringKind): origin.SteeringKind() only
 // recovers note origin from a recorded kind or a notes/human/set method,
-// unlike isHumanNoteSteer, which ALSO falls back to the write-path text
-// shape (humanNoteSteerPrefix) when neither is available. turnResolvesAskBoundary
+// unlike IsHumanNoteSteer, which ALSO falls back to the write-path text
+// shape (conversation.HumanNoteSteerPrefix) when neither is available. turnResolvesAskBoundary
 // used steeringKind() directly, so a kindless steering turn with NO reachable
 // provenance -- the sibling case TestAskUser_RestoreUsesJournalProvenanceForAKindlessLegacyHumanNoteTurn
 // covers has a journal record, this one does not -- read as an ordinary
 // (kindless) answering steer and wrongly resolved a pending ask. This is
-// exactly what happens to an inherited fork prefix: steeringOriginBoundary
-// nils the origins lookup for every turn before divergenceTurn regardless of
+// exactly what happens to an inherited fork prefix: the scan skips the
+// origins lookup for every turn before divergenceTurn regardless of
 // what the map carries, so a legacy pre-kind-stamping note in that prefix has
 // no provenance left except its own text. Built directly against
 // deriveRestoredAskPending/deriveRestoredState, like the sibling test, with
 // divergenceTurn set so the note turn is entirely inherited.
 func TestAskUser_RestoreClassifiesAKindlessProvenancelessHumanNoteByItsTextShape(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, _ := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -2422,15 +2203,15 @@ func TestAskUser_RestoreClassifiesAKindlessProvenancelessHumanNoteByItsTextShape
 	legacyNote.SteeringSource = events.SteeringSourceUser
 	legacyNote.ClientMutationID = "note-legacy-inherited"
 	history := append(append([]schema.Turn{}, sess.history...), legacyNote)
-	divergenceTurn := len(history) + 1 // entirely inherited: steeringOriginBoundary nils origins for it
-	origins := map[string]steeringOrigin{"note-legacy-inherited": {method: clientMutationMethodNotesHumanSet}}
+	divergenceTurn := len(history) + 1 // entirely inherited: the scan uses nil origins
+	origins := map[string]conversation.SteeringOrigin{"note-legacy-inherited": {Method: mutationstore.MethodNotesHumanSet}}
 
-	pending, isAskRound := deriveRestoredAskPending(history, divergenceTurn, origins)
+	state, pending, isAskRound := admission.DeriveRestoredState(history, divergenceTurn, origins)
 	if !isAskRound || len(pending) != 1 {
 		t.Fatalf("deriveRestoredAskPending for an inherited kindless note = pending=%#v isAskRound=%v, want ask1 still pending", pending, isAskRound)
 	}
-	if state, _, _ := deriveRestoredState(history, divergenceTurn, origins); state != SessionAwaiting {
-		t.Fatalf("deriveRestoredState for an inherited kindless note = %q, want %q", state, SessionAwaiting)
+	if state != SessionAwaiting {
+		t.Fatalf("admission.DeriveRestoredState for an inherited kindless note = %q, want %q", state, SessionAwaiting)
 	}
 }
 
@@ -2490,7 +2271,7 @@ func TestAcceptSteeringCarrierInput_PanicMidDrainStillClearsTheClaim(t *testing.
 
 // TestAskUser_RestoreResolvesAcrossFailedSteeringCarrier covers the case a
 // user steer's OWN turn fails outright before posting anything: processOneInput
-// clears s.askPending unconditionally on entry (session_lifecycle.go's
+// clears pending questions unconditionally on entry (session_lifecycle.go's
 // "Pending asks resolve with this accepted turn" comment), before the turn's
 // model call ever runs, so a steering carrier that fails immediately ("it
 // carries no content of its own", session_lifecycle.go) has already resolved
@@ -2502,7 +2283,7 @@ func TestAcceptSteeringCarrierInput_PanicMidDrainStillClearsTheClaim(t *testing.
 // TurnFailure turn.
 func TestAskUser_RestoreResolvesAcrossFailedSteeringCarrier(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, dir := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -2542,11 +2323,11 @@ func TestAskUser_RestoreResolvesAcrossFailedSteeringCarrier(t *testing.T) {
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (a failed steering carrier resolves the pending ask)", restored.askPending)
+	if len(restored.questions.Questions()) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (a failed steering carrier resolves the pending ask)", restored.questions.Questions())
 	}
 	if got := restored.State(); got != SessionIdle {
-		t.Fatalf("restored state = %q, want %q (deriveRestoredState and deriveRestoredAskPending must agree on this boundary)", got, SessionIdle)
+		t.Fatalf("restored state = %q, want %q (admission.DeriveRestoredState and deriveRestoredAskPending must agree on this boundary)", got, SessionIdle)
 	}
 }
 
@@ -2563,7 +2344,7 @@ func TestAskUser_RestoreResolvesAcrossFailedSteeringCarrier(t *testing.T) {
 // hand-built TurnFailure.
 func TestAskUser_RestoreResolvesAcrossFailedSteeringSelectionCarrier(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, dir := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -2599,11 +2380,11 @@ func TestAskUser_RestoreResolvesAcrossFailedSteeringSelectionCarrier(t *testing.
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (a failed steering-selection carrier resolves the pending ask)", restored.askPending)
+	if len(restored.questions.Questions()) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (a failed steering-selection carrier resolves the pending ask)", restored.questions.Questions())
 	}
 	if got := restored.State(); got != SessionIdle {
-		t.Fatalf("restored state = %q, want %q (deriveRestoredState and deriveRestoredAskPending must agree on this boundary)", got, SessionIdle)
+		t.Fatalf("restored state = %q, want %q (admission.DeriveRestoredState and deriveRestoredAskPending must agree on this boundary)", got, SessionIdle)
 	}
 }
 
@@ -2621,7 +2402,7 @@ func TestAskUser_RestoreResolvesAcrossFailedSteeringSelectionCarrier(t *testing.
 // to fail, exactly like the answering-steer sibling above.
 func TestAskUser_RestoreDoesNotResolveAcrossAFailedHumanNoteCarrierAppend(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, dir := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -2655,8 +2436,8 @@ func TestAskUser_RestoreDoesNotResolveAcrossAFailedHumanNoteCarrierAppend(t *tes
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 1 {
-		t.Fatalf("restored askPending = %+v, want 1 question (a failed human-note carrier append must not resolve the pending ask)", restored.askPending)
+	if len(restored.questions.Questions()) != 1 {
+		t.Fatalf("restored askPending = %+v, want 1 question (a failed human-note carrier append must not resolve the pending ask)", restored.questions.Questions())
 	}
 	if got := restored.State(); got != SessionAwaiting {
 		t.Fatalf("restored state = %q, want %q (a human-note carrier's own append failure must not resolve the ask either)", got, SessionAwaiting)
@@ -2675,7 +2456,7 @@ func TestAskUser_RestoreDoesNotResolveAcrossAFailedHumanNoteCarrierAppend(t *tes
 // (SetHumanNote is still the one path that stamps SteeringKindHumanNote).
 func TestAskUser_RecordFailedSteeringSelectionDoesNotTagAHumanNoteClaim(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, dir := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -2704,8 +2485,8 @@ func TestAskUser_RecordFailedSteeringSelectionDoesNotTagAHumanNoteClaim(t *testi
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 1 {
-		t.Fatalf("restored askPending = %+v, want 1 question (a human-note claim's failed skill selection must not resolve the pending ask)", restored.askPending)
+	if len(restored.questions.Questions()) != 1 {
+		t.Fatalf("restored askPending = %+v, want 1 question (a human-note claim's failed skill selection must not resolve the pending ask)", restored.questions.Questions())
 	}
 }
 
@@ -2728,7 +2509,7 @@ func TestAskUser_RecordFailedSteeringSelectionDoesNotTagAHumanNoteClaim(t *testi
 func TestAskUser_RestoreDoesNotResolveAcrossASuccessfulHumanNoteCarrierCompletion(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	comm := communicateCall("c1", "noted")
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(comm) }))
@@ -2757,8 +2538,8 @@ func TestAskUser_RestoreDoesNotResolveAcrossASuccessfulHumanNoteCarrierCompletio
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 1 {
-		t.Fatalf("restored askPending = %+v, want 1 question (a successful human-note carrier's own completion must not resolve the pending ask)", restored.askPending)
+	if len(restored.questions.Questions()) != 1 {
+		t.Fatalf("restored askPending = %+v, want 1 question (a successful human-note carrier's own completion must not resolve the pending ask)", restored.questions.Questions())
 	}
 	if got := restored.State(); got != SessionAwaiting {
 		t.Fatalf("restored state = %q, want %q", got, SessionAwaiting)
@@ -2770,8 +2551,8 @@ func TestAskUser_RestoreDoesNotResolveAcrossASuccessfulHumanNoteCarrierCompletio
 // in the panel's numbering): a human-note carrier preserves ask1 (its entry
 // clear is skipped), but its OWN round can post a second, unrelated
 // ask_user question (ask2) instead of just acknowledging the note --
-// ask_user's live Exec APPENDS to askPending (registerAskTool,
-// "s.askPending = append(s.askPending, parsed...)"), never replaces it, so
+// ask_user's live Exec appends to the pending set via s.questions.AppendCall,
+// never replaces it, so
 // live askPending ends up [ask1, ask2]. deriveRestoredAskPending's backward
 // scan used to stop at the FIRST ask_user round it found (the newest,
 // ask2's) and return only its questions, silently dropping ask1. The scan
@@ -2781,7 +2562,7 @@ func TestAskUser_RestoreDoesNotResolveAcrossASuccessfulHumanNoteCarrierCompletio
 func TestAskUser_RestoreAccumulatesPendingQuestionsAcrossNonResolvingRounds(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask1 := askUserCall("ask1", askUserArgsValid())
+	ask1 := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	ask2Args := map[string]any{
 		"questions": []any{
 			map[string]any{
@@ -2794,7 +2575,7 @@ func TestAskUser_RestoreAccumulatesPendingQuestionsAcrossNonResolvingRounds(t *t
 			},
 		},
 	}
-	ask2 := askUserCall("ask2", ask2Args)
+	ask2 := agenttest.AskUserCall("ask2", ask2Args)
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask1) }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask2) }))
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{StateDir: dir}))
@@ -2822,15 +2603,15 @@ func TestAskUser_RestoreAccumulatesPendingQuestionsAcrossNonResolvingRounds(t *t
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 2 {
-		t.Fatalf("restored askPending = %+v, want 2 questions (ask1 from before the note, ask2 from the note's own round)", restored.askPending)
+	if len(restored.questions.Questions()) != 2 {
+		t.Fatalf("restored askPending = %+v, want 2 questions (ask1 from before the note, ask2 from the note's own round)", restored.questions.Questions())
 	}
 	headers := map[string]bool{}
-	for _, q := range restored.askPending {
+	for _, q := range restored.questions.Questions() {
 		headers[q.Header] = true
 	}
 	if !headers["DB choice"] || !headers["Naming"] {
-		t.Fatalf("restored askPending headers = %+v, want both %q and %q", restored.askPending, "DB choice", "Naming")
+		t.Fatalf("restored askPending headers = %+v, want both %q and %q", restored.questions.Questions(), "DB choice", "Naming")
 	}
 }
 
@@ -2842,12 +2623,11 @@ func TestAskUser_RestoreAccumulatesPendingQuestionsAcrossNonResolvingRounds(t *t
 // shape, not a hand-built turn.
 func buildAnsweredAskHistoryForFork(t *testing.T, clientMutationID string) []schema.Turn {
 	t.Helper()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, _ := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
@@ -2886,7 +2666,7 @@ func buildAnsweredAskHistoryForFork(t *testing.T, clientMutationID string) []sch
 // same id -- let the child's record reclassify the parent's turn as a
 // non-resolving note, so restore rederives the already-answered ask1 as
 // still pending. Fixed by scoping the provenance lookup exactly like
-// escapeHistoryWithSessionProvenance already does (steeringOriginBoundary):
+// escapeHistoryWithSessionProvenance already does (conversation.InheritedTurns):
 // nil origins for turns before DivergenceTurn, the child's own journal only
 // for turns at or after it. inheritedHistory here is entirely inherited
 // (DivergenceTurn = len+1), mirroring
@@ -2903,14 +2683,14 @@ func TestAskUser_ForkedChildDoesNotApplyItsOwnJournalToAnInheritedAnsweringSteer
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.mutate(func(snapshot *clientMutationSnapshot) error {
-		req := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, collidingID, struct{ Note string }{Note: "the child's own, unrelated note"})
-		snapshot.Journal[collidingID] = clientMutationRecord{
+	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, collidingID, struct{ Note string }{Note: "the child's own, unrelated note"})
+		snapshot.Journal[collidingID] = mutationstore.Record{
 			ClientMutationID:  req.ClientMutationID,
 			Method:            req.Method,
 			Payload:           req.Payload,
 			PayloadHash:       req.PayloadHash,
-			OperationState:    clientMutationOperationTerminal,
+			OperationState:    mutationstore.OperationTerminal,
 			ExecutionState:    "incorporated",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			AttemptGeneration: 1,
@@ -2932,7 +2712,7 @@ func TestAskUser_ForkedChildDoesNotApplyItsOwnJournalToAnInheritedAnsweringSteer
 		ParentSessionID: "01KPARENT0000000000000000",
 		DivergenceTurn:  len(inheritedHistory) + 1,
 	}
-	seedTestTranscript(t, stateDir, meta, inheritedHistory...)
+	transcripttest.SeedTranscript(t, stateDir, meta, inheritedHistory...)
 	restored, err := RestoreSessionFromMetaWithConfig(
 		c,
 		NewOpenAIProfile("gpt-5.2"),
@@ -2945,8 +2725,8 @@ func TestAskUser_ForkedChildDoesNotApplyItsOwnJournalToAnInheritedAnsweringSteer
 	}
 	defer restored.Close()
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (the parent's real answering steer already resolved this; the child's own colliding journal record must not reclassify it as a note)", restored.askPending)
+	if len(restored.questions.Questions()) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (the parent's real answering steer already resolved this; the child's own colliding journal record must not reclassify it as a note)", restored.questions.Questions())
 	}
 	if got := restored.State(); got != SessionIdle {
 		t.Fatalf("restored state = %q, want %q", got, SessionIdle)
@@ -2968,7 +2748,7 @@ func TestAskUser_ForkedChildDoesNotApplyItsOwnJournalToAnInheritedAnsweringSteer
 // hand-built TurnFailure.
 func TestAskUser_RestoreDoesNotResolveAcrossAnUnrelatedTurnFailure(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, dir := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -2987,10 +2767,10 @@ func TestAskUser_RestoreDoesNotResolveAcrossAnUnrelatedTurnFailure(t *testing.T)
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if got := len(restored.askPending); got != 1 {
-		t.Fatalf("restored askPending = %+v (len %d), want the one ask1 question still pending", restored.askPending, got)
+	if got := len(restored.questions.Questions()); got != 1 {
+		t.Fatalf("restored askPending = %+v (len %d), want the one ask1 question still pending", restored.questions.Questions(), got)
 	}
-	if got := restored.askPending[0].Header; got != "DB choice" {
+	if got := restored.questions.Questions()[0].Header; got != "DB choice" {
 		t.Fatalf("restored askPending[0].Header = %q, want %q", got, "DB choice")
 	}
 	if got := restored.State(); got != SessionAwaiting {
@@ -3013,7 +2793,7 @@ func TestAskUser_RestoreDoesNotResolveAcrossAnUnrelatedTurnFailure(t *testing.T)
 func TestAskUser_InjectPostToolSteeringClearsPendingAskForAnAcceptedUserSteer(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	var sess *Session
 	queueSteer := func() {
 		if err := sess.ensureClientMutationStore(); err != nil {
@@ -3072,7 +2852,7 @@ func TestAskUser_InjectPostToolSteeringClearsPendingAskForAnAcceptedUserSteer(t 
 func TestAskUser_SteeringInjectedNeverObservesAskPendingStillTrue(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	var sess *Session
 	queueSteer := func() {
 		if err := sess.ensureClientMutationStore(); err != nil {
@@ -3176,7 +2956,7 @@ func TestAskUser_ConsumeSteeringMessageEmitsInjectedBeforeAdmissionWarning(t *te
 func TestAskUser_NotificationHeldWhilePendingAskSurvivesAHumanNoteCarrierRound(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	comm := communicateCall("c1", "noted")
 	var notificationRan bool
 	c := llm.NewClient()
@@ -3193,7 +2973,7 @@ func TestAskUser_NotificationHeldWhilePendingAskSurvivesAHumanNoteCarrierRound(t
 	if got := sess.askPendingCount(); got != 1 {
 		t.Fatalf("pre-note pending count = %d, want 1 (test setup broken)", got)
 	}
-	sess.enqueueJobNotification(watchNotification("job_during_ask", "output_match: done"))
+	sess.enqueueJobNotification(delivery.WatchNotification("job_during_ask", "output_match: done"))
 
 	if _, err := sess.SetHumanNote("note-1", "watch the ingest path"); err != nil {
 		t.Fatalf("SetHumanNote: %v", err)
@@ -3225,7 +3005,7 @@ func TestAskUser_NotificationHeldWhilePendingAskSurvivesAHumanNoteCarrierRound(t
 // what the tail's own state settles to.
 func TestAskUser_RestoreRederivesIdleAfterAnsweredAsk(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, dir := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 		func(req llm.Request) llm.Response { return agenttest.FinalResponse("thanks, using Postgres") },
@@ -3285,35 +3065,9 @@ func TestAskUser_RestoreRederivesIdleAfterInterruptedAsk(t *testing.T) {
 	dir := t.TempDir()
 	id := "01ASKRESTOREINTERRUPTED"
 
-	askArgs, err := json.Marshal(askUserArgsValid())
+	askArgs, err := json.Marshal(agenttest.AskUserArgsValid())
 	if err != nil {
 		t.Fatalf("marshal ask args: %v", err)
-	}
-
-	tpath := schema.SessionTranscriptPath(dir, id)
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: id,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnUserInput, llm.User("which db should we use?")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append user turn: %v", err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnAssistant, llm.Message{
-		Role: llm.RoleAssistant,
-		Content: []llm.ContentPart{
-			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "ask1", Name: "ask_user", Arguments: askArgs, Type: "function"}},
-		},
-	}), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append assistant turn: %v", err)
-	}
-	// Deliberately nothing else: the process died before ask_user's tool
-	// result was ever recorded.
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close transcript writer: %v", err)
 	}
 
 	meta := schema.SessionMeta{
@@ -3322,6 +3076,17 @@ func TestAskUser_RestoreRederivesIdleAfterInterruptedAsk(t *testing.T) {
 		Model:     "gpt-5.2",
 		Config:    (SessionConfig{}).toSnapshot(),
 	}
+	transcripttest.SeedTranscript(t, dir, meta,
+		schema.NewTurn(schema.TurnUserInput, llm.User("which db should we use?")),
+		schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{
+			Role: llm.RoleAssistant,
+			Content: []llm.ContentPart{
+				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "ask1", Name: "ask_user", Arguments: askArgs, Type: "function"}},
+			},
+		}},
+	)
+	// Deliberately nothing else: the process died before ask_user's tool
+	// result was ever recorded.
 	restored := restoreAskSession(t, meta, dir)
 
 	// Test-setup sanity: confirm the orphan-repair path actually ran, so a
@@ -3346,7 +3111,7 @@ func TestAskUser_RestoreRederivesIdleAfterInterruptedAsk(t *testing.T) {
 // after a restart with an unanswered ask_user question. That alone is not
 // enough: every hold keyed on the pending SET rather than raw state — the
 // entry gate, the goal engine's arm-don't-kick
-// paths (session_goal.go:61,:246), and Compact's guard — reads len(s.askPending), which stayed empty
+// paths (session_goal.go:61,:246), and Compact's guard — checks the set, which stayed empty
 // across every restore before this fix (askPending was written only by the
 // live ask_user Exec path and cleared at turn entry, session_lifecycle.go:783).
 // A restored session with a genuinely pending question therefore had every
@@ -3363,11 +3128,11 @@ func TestAskUser_RestoreRederivesIdleAfterInterruptedAsk(t *testing.T) {
 // itself, not just the derived SessionAwaiting state, survives restore. It
 // wires its own fakeAdapter for the restore (rather than newAskRestoreClient's
 // throwaway one) so it can assert on the request count: before the fix, the
-// entry gate's len(s.askPending)>0 condition reads false after restore, so
+// entry gate's s.questions.HasQuestions() reads false after restore, so
 // the wake is wrongly accepted and reaches Complete.
 func TestAskUser_RestoreRebuildsPendingHoldsEntryGate(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, dir := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -3393,7 +3158,7 @@ func TestAskUser_RestoreRebuildsPendingHoldsEntryGate(t *testing.T) {
 		t.Fatalf("restored state = %q, want %q (test setup broken)", got, SessionAwaiting)
 	}
 
-	restored.enqueueJobNotification(watchNotification("job_wake", "output_match: done"))
+	restored.enqueueJobNotification(delivery.WatchNotification("job_wake", "output_match: done"))
 
 	out, err := restored.ProcessInputKind(ctx, "", nil, EntryNotification)
 	if err != nil {
@@ -3418,11 +3183,11 @@ func TestAskUser_RestoreRebuildsPendingHoldsEntryGate(t *testing.T) {
 // TestGoalHoldsAwaiting_SetGoalArmsWithoutKick): /goal issued against a
 // restored session with an unanswered ask_user question must arm (store the
 // goal, active) rather than kick. Before the fix, SetGoal's
-// len(s.askPending)>0 read is always false post-restore, so it would kick
+// s.questions.HasQuestions() read is always false post-restore, so it would kick
 // immediately instead of arming.
 func TestAskUser_RestoreRebuildsPendingArmsSetGoalWithoutKick(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, dir := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -3466,7 +3231,7 @@ func TestAskUser_RestoreRebuildsPendingArmsSetGoalWithoutKick(t *testing.T) {
 // own transcript tail.
 func TestAskUser_RestoreRebuildsPendingRefusesCompact(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, dir := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -3497,7 +3262,7 @@ func TestAskUser_RestoreRebuildsPendingRefusesCompact(t *testing.T) {
 func TestAskUser_RestoreRebuildsPendingCountAndOrder(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask1 := askUserCall("ask1", askUserArgsValid()) // header "DB choice"
+	ask1 := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()) // header "DB choice"
 	ask2Args := map[string]any{
 		"questions": []any{
 			map[string]any{
@@ -3510,7 +3275,7 @@ func TestAskUser_RestoreRebuildsPendingCountAndOrder(t *testing.T) {
 			},
 		},
 	}
-	ask2 := askUserCall("ask2", ask2Args)
+	ask2 := agenttest.AskUserCall("ask2", ask2Args)
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask1, ask2) }))
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
@@ -3535,7 +3300,7 @@ func TestAskUser_RestoreRebuildsPendingCountAndOrder(t *testing.T) {
 		t.Fatalf("restored askPendingCount = %d, want 2 (one question from each ask_user call in the round)", got)
 	}
 	restored.mu.Lock()
-	pending := append([]askQuestion{}, restored.askPending...)
+	pending := append([]admission.AskQuestion{}, restored.questions.Questions()...)
 	restored.mu.Unlock()
 	if len(pending) != 2 || pending[0].Header != "DB choice" || pending[1].Header != "Naming" {
 		t.Fatalf("restored askPending = %+v, want [{Header:DB choice ...} {Header:Naming ...}] in call order", pending)
@@ -3592,7 +3357,7 @@ func TestAskUser_RestoreLegacyNeedsResponseRestsIdle(t *testing.T) {
 // forgets about.
 func TestAskUser_RestoreRebuildsPendingThenReplyClears(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, dir := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -3662,7 +3427,7 @@ func TestAskUser_ShorthandDecodesToBatchEquivalent(t *testing.T) {
 	sess := newAskTestSession(t, SessionConfig{})
 
 	// Execute the shorthand form
-	res1 := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", askUserArgsShorthand()))
+	res1 := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", askUserArgsShorthand()))
 	if res1.IsError {
 		t.Fatalf("shorthand ask_user call errored: %s", res1.Output)
 	}
@@ -3685,7 +3450,7 @@ func TestAskUser_ShorthandDecodesToBatchEquivalent(t *testing.T) {
 			},
 		},
 	}
-	res2 := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c2", batchArgs))
+	res2 := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c2", batchArgs))
 	if res2.IsError {
 		t.Fatalf("batch ask_user call errored: %s", res2.Output)
 	}
@@ -3701,10 +3466,10 @@ func TestAskUser_ShorthandDecodesToBatchEquivalent(t *testing.T) {
 	// Verify the pending questions are equivalent
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if len(sess.askPending) < 1 {
+	if len(sess.questions.Questions()) < 1 {
 		t.Fatal("no pending questions after batch call")
 	}
-	lastPending := sess.askPending[len(sess.askPending)-1]
+	lastPending := sess.questions.Questions()[len(sess.questions.Questions())-1]
 	if lastPending.Question != "Which datastore for the ingest path?" {
 		t.Fatalf("pending question = %q", lastPending.Question)
 	}
@@ -3714,7 +3479,7 @@ func TestAskUser_ShorthandSurvivesSessionPrevalidation(t *testing.T) {
 	t.Parallel()
 	sess := newAskTestSession(t, SessionConfig{})
 
-	res := sess.execTool(context.Background(), askUserCall("c1", askUserArgsShorthand()), "")
+	res := sess.execTool(context.Background(), agenttest.AskUserCall("c1", askUserArgsShorthand()), "")
 	if res.IsError {
 		t.Fatalf("session ask_user shorthand errored: %s", res.FullOutput)
 	}
@@ -3740,7 +3505,7 @@ func TestAskUser_ShorthandWithIntentSucceeds(t *testing.T) {
 	args := askUserArgsShorthand()
 	args["intent"] = "clarify datastore choice"
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", args))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", args))
 	if res.IsError {
 		t.Fatalf("shorthand ask_user with intent errored: %s", res.Output)
 	}
@@ -3755,7 +3520,7 @@ func TestAskUser_ShorthandWithIntentSucceeds(t *testing.T) {
 	// must survive into schema validation and be rejected by additionalProperties: false.
 	bogusArgs := askUserArgsShorthand()
 	bogusArgs["bogus"] = 1
-	resBogus := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c2", bogusArgs))
+	resBogus := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c2", bogusArgs))
 	if !resBogus.IsError {
 		t.Fatal("shorthand ask_user with unknown top-level key succeeded, want schema validation failure")
 	}
@@ -3767,7 +3532,7 @@ func TestAskUser_ShorthandWithAllOptionals(t *testing.T) {
 	t.Parallel()
 	sess := newAskTestSession(t, SessionConfig{})
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", askUserArgsShorthandWithOptionals()))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", askUserArgsShorthandWithOptionals()))
 	if res.IsError {
 		t.Fatalf("shorthand with optionals errored: %s", res.Output)
 	}
@@ -3777,11 +3542,11 @@ func TestAskUser_ShorthandWithAllOptionals(t *testing.T) {
 
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if len(sess.askPending) < 1 {
+	if len(sess.questions.Questions()) < 1 {
 		t.Fatal("no pending questions after shorthand call")
 	}
-	if sess.askPending[0].Header != "DB choice" {
-		t.Fatalf("pending header = %q, want 'DB choice'", sess.askPending[0].Header)
+	if sess.questions.Questions()[0].Header != "DB choice" {
+		t.Fatalf("pending header = %q, want 'DB choice'", sess.questions.Questions()[0].Header)
 	}
 }
 
@@ -3796,7 +3561,7 @@ func TestAskUser_ShorthandMissingOptionsErrors(t *testing.T) {
 		"question": "Which one?",
 	}
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", args))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", args))
 	if !res.IsError {
 		t.Fatalf("expected error for missing options, got ack: %s", res.Output)
 	}
@@ -3836,7 +3601,7 @@ func TestAskUser_BothQuestionAndQuestionsErrors(t *testing.T) {
 		},
 	}
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", args))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", args))
 	if !res.IsError {
 		t.Fatalf("expected error for both forms present, got ack: %s", res.Output)
 	}
@@ -3867,7 +3632,7 @@ func TestAskUser_DuplicateLabelsInShorthand(t *testing.T) {
 		},
 	}
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", args))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", args))
 	if !res.IsError {
 		t.Fatalf("expected error for duplicate labels, got ack: %s", res.Output)
 	}
@@ -3893,7 +3658,7 @@ func TestAskUser_NeitherFormPresentErrors(t *testing.T) {
 	// Empty args or args with only unrelated fields
 	args := map[string]any{}
 
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, askUserCall("c1", args))
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", args))
 	if !res.IsError {
 		t.Fatalf("expected error for neither form present, got ack: %s", res.Output)
 	}
@@ -3919,7 +3684,7 @@ func TestAskUser_NeitherFormPresentErrors(t *testing.T) {
 // to its starting value" -- so a generation counter set at the ask_user
 // append site (untouched by the clear) was proposed instead. Measured
 // directly: clearAskPendingForResolvingSteer's clear is unconditional
-// (s.askPending = nil, never selective) and always runs AFTER this round's
+// (s.questions.Clear(), never selective) and always runs AFTER this round's
 // own ToolExec (which is where ask_user appends), so whenever a mid-round
 // clear fires the round's ending count is exactly 0 -- never able to land
 // back on a positive askBefore -- and askedThisRound=false at that point is
@@ -3939,8 +3704,8 @@ func TestAskUser_NeitherFormPresentErrors(t *testing.T) {
 func TestAskUser_MidRoundResolvingSteerClearingAFreshAskDoesNotForceAwaitingEarly(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask1 := askUserCall("ask1", askUserArgsValid())
-	ask2 := askUserCall("ask2", askUserArgsValid())
+	ask1 := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
+	ask2 := agenttest.AskUserCall("ask2", agenttest.AskUserArgsValid())
 	var sess *Session
 	queueSteer := func() {
 		if err := sess.ensureClientMutationStore(); err != nil {
@@ -4003,7 +3768,7 @@ func TestAskUser_MidRoundResolvingSteerClearingAFreshAskDoesNotForceAwaitingEarl
 // one.
 func TestAskUser_LiveStateAfterFailedHumanNoteCarrierAppendMatchesRestore(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	sess, _ := newAskStateSession(t,
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
@@ -4041,7 +3806,7 @@ func TestAskUser_LiveStateAfterFailedHumanNoteCarrierAppendMatchesRestore(t *tes
 func TestAskUser_LiveStateAfterPoisonedTranscriptRefusalMatchesRestore(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	loop := llm.ToolCallData{ID: "loop1", Name: "loop_tool", Arguments: json.RawMessage(`{}`), Type: "function"}
 	var fs *environmentSyncFailureFS
 	c := llm.NewClient()
@@ -4057,7 +3822,6 @@ func TestAskUser_LiveStateAfterPoisonedTranscriptRefusalMatchesRestore(t *testin
 		return "ok", nil
 	})
 
-	// TRIPWIRE: scripted model and deterministic local transcript harness; this only trips on a genuine lifecycle deadlock.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -4092,7 +3856,7 @@ func TestAskUser_LiveStateAfterPoisonedTranscriptRefusalMatchesRestore(t *testin
 func TestAskUser_LiveStateAfterFailedHumanNoteCarrierProviderErrorMatchesRestore(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	adapter := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
 		func(req llm.Request) (llm.Response, error) { return agenttest.ToolCallResponse(ask), nil },
 		func(req llm.Request) (llm.Response, error) {
@@ -4130,11 +3894,11 @@ func TestAskUser_LiveStateAfterFailedHumanNoteCarrierProviderErrorMatchesRestore
 func TestAskUser_LiveStateAfterExhaustedNoToolCarrierMatchesRestore(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	steps := []func(req llm.Request) llm.Response{
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	}
-	for range maxBareTextRetries + 1 {
+	for range turn.MaxBareTextRetries + 1 {
 		steps = append(steps, func(req llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("bare text")} })
 	}
 	c := llm.NewClient()
@@ -4155,8 +3919,8 @@ func TestAskUser_LiveStateAfterExhaustedNoToolCarrierMatchesRestore(t *testing.T
 	if _, ran, err := sess.ProcessPendingUserInput(ctx, nil); err == nil || !ran {
 		t.Fatalf("ProcessPendingUserInput: ran=%v err=%v, want no-tool retry exhaustion after the carrier ran", ran, err)
 	}
-	if got := len(adapter.Requests()); got != maxBareTextRetries+2 {
-		t.Fatalf("provider requests = %d, want %d (initial ask plus carrier and its exhausted retries)", got, maxBareTextRetries+2)
+	if got := len(adapter.Requests()); got != turn.MaxBareTextRetries+2 {
+		t.Fatalf("provider requests = %d, want %d (initial ask plus carrier and its exhausted retries)", got, turn.MaxBareTextRetries+2)
 	}
 	if got := sess.askPendingCount(); got != 1 {
 		t.Fatalf("live pending count after no-tool exhaustion = %d, want 1 (the note does not answer ask1)", got)
@@ -4173,7 +3937,7 @@ func TestAskUser_LiveStateAfterExhaustedNoToolCarrierMatchesRestore(t *testing.T
 func TestAskUser_LiveStateAfterToolRoundBudgetCarrierMatchesRestore(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	loop := llm.ToolCallData{ID: "loop1", Name: "loop_tool", Arguments: json.RawMessage(`{}`), Type: "function"}
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(loop) }))
@@ -4226,13 +3990,12 @@ func TestAskUser_LiveStateAfterToolRoundBudgetCarrierMatchesRestore(t *testing.T
 func TestAskUser_LiveStateAfterNotificationYieldMatchesRestore(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	taskList := llm.ToolCallData{ID: "task-list", Name: "task_list", Arguments: json.RawMessage(`{}`), Type: "function"}
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(taskList) }))
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
 
-	// TRIPWIRE: scripted adapter and queued notification are deterministic; this only trips on a genuine lifecycle deadlock.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -4243,7 +4006,7 @@ func TestAskUser_LiveStateAfterNotificationYieldMatchesRestore(t *testing.T) {
 	if _, err := sess.SetHumanNote("note-notification-yield", "watch the ingest path"); err != nil {
 		t.Fatalf("SetHumanNote: %v", err)
 	}
-	sess.enqueueJobNotification(jobNotification{JobID: "pending-notification", JobType: "shell", Status: "completed"})
+	sess.enqueueJobNotification(delivery.JobNotification{JobID: "pending-notification", JobType: "shell", Status: "completed"})
 	if _, ran, err := sess.ProcessPendingUserInput(ctx, nil); err != nil || !ran {
 		t.Fatalf("ProcessPendingUserInput: ran=%v err=%v, want the carrier round to yield for notification", ran, err)
 	}
@@ -4277,18 +4040,16 @@ func TestAskUser_LiveStateAfterNotificationYieldMatchesRestore(t *testing.T) {
 func TestAskUser_LiveStateAfterCommunicateWithPendingNotificationMatchesRestore(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	var sess *Session
 	c := llm.NewClient()
 	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response {
-		sess.enqueueJobNotification(jobNotification{JobID: "pending-notification", JobType: "shell", Status: "completed"})
+		sess.enqueueJobNotification(delivery.JobNotification{JobID: "pending-notification", JobType: "shell", Status: "completed"})
 		return agenttest.CommunicateResponse(true, "note recorded")
 	})
 	c.Register(adapter)
 	sess = newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
 
-	// TRIPWIRE: scripted provider and in-memory notification are deterministic;
-	// this only fires on a genuine lifecycle deadlock.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -4341,7 +4102,7 @@ func TestAskUser_LiveStateAfterObserverYieldMatchesRestore(t *testing.T) {
 	t.Parallel()
 	fixture := newStableWatchRuntimeBase(t, nil)
 	dir := t.TempDir()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	loop := llm.ToolCallData{ID: "loop1", Name: "loop_tool", Arguments: json.RawMessage(`{}`), Type: "function"}
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(loop) }))
@@ -4364,8 +4125,7 @@ func TestAskUser_LiveStateAfterObserverYieldMatchesRestore(t *testing.T) {
 	sess.jobManager.delegateController = fixture.controller
 	sess.jobManager.retirementOwner = sess
 	fixture.controller.mu.Lock()
-	fixture.controller.live["dlg_source"].runtime = sess
-	fixture.controller.live["dlg_source"].binding.runtime = sess
+	fixture.controller.live["dlg_source"].bindFixtureRuntime(sess)
 	fixture.controller.mu.Unlock()
 	if _, err := jobWatchToolWithContext(context.Background(), fixture.root, map[string]any{
 		"operation": "create",
@@ -4378,7 +4138,6 @@ func TestAskUser_LiveStateAfterObserverYieldMatchesRestore(t *testing.T) {
 		return "ok", nil
 	})
 
-	// TRIPWIRE: scripted model and deterministic local observer harness; this only trips on a genuine lifecycle deadlock.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -4398,7 +4157,7 @@ func TestAskUser_LiveStateAfterObserverYieldMatchesRestore(t *testing.T) {
 	if got := sess.State(); got != SessionAwaiting {
 		t.Fatalf("live state after observer yield = %q, want %q", got, SessionAwaiting)
 	}
-	if pending := fixture.sourceJM.pendingWatchSendDeliveries(nil); len(pending) != 0 {
+	if pending := fixture.sourceJM.pendingWatchSendDeliveries(); len(pending) != 0 {
 		t.Fatalf("observer watch remained pending after lifecycle yield: %#v", pending)
 	}
 	attentionIDs, err := fixture.root.pendingDelegateAttentionIDs()
@@ -4417,48 +4176,6 @@ func TestAskUser_LiveStateAfterObserverYieldMatchesRestore(t *testing.T) {
 	}
 	if got := restored.State(); got != SessionAwaiting {
 		t.Fatalf("restored state after observer yield = %q, want %q", got, SessionAwaiting)
-	}
-}
-
-// TestRoundEntryResolvesAskBoundary_SkipsBookkeepingTurnsToFindTheRealEntry
-// covers a RoboRev #1907 round-2 Medium: roundEntryResolvesAskBoundary's
-// backward walk only skips TurnAssistant/TurnToolResults on its way to the
-// round's entry turn, so a non-decisive bookkeeping turn interleaved between
-// them (TurnEnvironment, TurnNotesContext, TurnCheckpoint, TurnSummary,
-// TurnModelSwitch, TurnHookCompleted, TurnSystem, or an unrelated non-carrier
-// TurnFailure) is misread as the entry itself: turnResolvesAskBoundary's
-// default case reports false for every one of these kinds, so the walk stops
-// there and reports "did not resolve" even when the REAL entry turn, one
-// step further back, is a genuine resolving TurnUserInput. The outer scan
-// (deriveRestoredAskPending/deriveRestoredState) already treats these same
-// kinds as transparent pass-through (turnResolvesAskBoundary's own doc: "does
-// not resolve... the round it happened to may have posted real content...
-// still ahead in the scan"); the entry walk must match it. Builds a minimal
-// history with a TurnEnvironment turn sitting between a resolving
-// TurnUserInput entry and the round's own TurnAssistant/TurnToolResults pair.
-func TestRoundEntryResolvesAskBoundary_SkipsBookkeepingTurnsToFindTheRealEntry(t *testing.T) {
-	t.Parallel()
-	history := []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("which db should we use?")),
-		schema.NewTurn(schema.TurnEnvironment, llm.User("cwd: /repo")),
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("checking the schema")),
-		schema.NewTurn(schema.TurnToolResults, llm.User("tool result")),
-	}
-	if !roundEntryResolvesAskBoundary(history, 3, 0, nil) {
-		t.Fatal("roundEntryResolvesAskBoundary = false, want true (the real entry is a resolving TurnUserInput one step past the TurnEnvironment bookkeeping turn)")
-	}
-}
-
-func TestRoundEntryResolvesAskBoundary_SkipsNonCarrierFailureToFindTheRealEntry(t *testing.T) {
-	t.Parallel()
-	history := []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("which db should we use?")),
-		{Kind: schema.TurnFailure, Message: llm.System("provider failed"), Error: &schema.TurnFailureInfo{Message: "provider failed"}},
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("checking the schema")),
-		schema.NewTurn(schema.TurnToolResults, llm.User("tool result")),
-	}
-	if !roundEntryResolvesAskBoundary(history, 3, 0, nil) {
-		t.Fatal("roundEntryResolvesAskBoundary = false, want true (a non-carrier TurnFailure is transparent bookkeeping before the resolving TurnUserInput entry)")
 	}
 }
 

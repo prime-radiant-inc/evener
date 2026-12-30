@@ -1,15 +1,12 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -36,6 +33,7 @@ type managerReadSource struct {
 	*scriptedAppSource
 	tasks                []appwire.Task
 	pages                map[string]appwire.ThreadTurnsListResponse
+	overlay              []appwire.OverlayItem
 	turnCalls            []appwire.ThreadTurnsListParams
 	output               map[string]string
 	outputCalls          []appwire.JobsOutputParams
@@ -84,6 +82,8 @@ func (s *managerReadSource) ReadThread(ctx context.Context, p appwire.ThreadRead
 	read, err := s.scriptedAppSource.ReadThread(ctx, p)
 	if p.IncludeTurns && s.pages != nil {
 		read.Thread.Turns = s.pages[""].Data
+		read.LatestExecutionTurnID = s.pages[""].LatestExecutionTurnID
+		read.Overlay = s.overlay
 		read.OlderCursor = s.pages[""].NextCursor
 	}
 	return read, err
@@ -212,74 +212,72 @@ func operationKind(r appwire.SessionOperationRequest) string {
 	return string(raw)
 }
 
-func TestManagerTaskPageMatchesAccumulatedEncoding(t *testing.T) {
+// TestManagerTaskPageFillsTheCap pins the page contract: whole tasks from the
+// requested offset, as many as fit the size cap, and an offset for the rest.
+func TestManagerTaskPageFillsTheCap(t *testing.T) {
 	owner, local, _, _ := managerReadFixture(t)
 	base, err := json.Marshal(appwire.SessionTasksResponse{Data: []appwire.Task{{ID: 1}}, Snapshot: strings.Repeat("x", 64)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	boundaryPrompt := managerTaskPageMaxJSONBytes - len(base)
-	// This is the old page algorithm, kept independent of the new size
-	// accounting. Compare the actual wire encoding, not Go struct equality.
-	oldPage := func(tasks []appwire.Task, offset, limit int) (appwire.SessionTasksResponse, error) {
-		identity := struct {
-			Ref        string
-			InstanceID string
-			Data       []appwire.Task
-		}{"local:shared", "instance-local", tasks}
-		raw, err := json.Marshal(identity)
-		if err != nil {
-			return appwire.SessionTasksResponse{}, err
-		}
-		sum := sha256.Sum256(raw)
-		result := appwire.SessionTasksResponse{Snapshot: hex.EncodeToString(sum[:]), Data: []appwire.Task{}}
-		if offset >= len(tasks) {
-			return result, nil
-		}
-		for i := offset; i < min(len(tasks), offset+limit); i++ {
-			result.Data = append(result.Data, tasks[i])
-			encoded, err := json.Marshal(result)
-			if err != nil {
-				return appwire.SessionTasksResponse{}, err
-			}
-			if len(encoded) > managerTaskPageMaxJSONBytes {
-				result.Data = result.Data[:len(result.Data)-1]
-				if len(result.Data) == 0 {
-					return appwire.SessionTasksResponse{}, appwire.InvalidRequest("task exceeds bounded result; read the task on its owning session")
-				}
-				break
-			}
-		}
-		if next := offset + len(result.Data); next < len(tasks) {
-			result.NextOffset = &next
-		}
-		return result, nil
+	pair, err := json.Marshal(appwire.SessionTasksResponse{Data: []appwire.Task{{ID: 1, Prompt: "x"}, {ID: 2, Prompt: "x"}}, Snapshot: strings.Repeat("x", 64)})
+	if err != nil {
+		t.Fatal(err)
 	}
+	secondPrompt := managerTaskPageMaxJSONBytes - len(pair) + 1
 	for _, tc := range []struct {
 		name   string
 		tasks  []appwire.Task
 		offset int
+		rows   int // -1: refused, because the first task alone is over the cap
 	}{
-		{"empty", []appwire.Task{}, 0},
-		{"escaped and optional fields", []appwire.Task{{ID: 1, Description: "<&\né", Notes: []string{"\"quoted\""}}, {ID: 2, DependsOn: []int{1}}}, 0},
-		{"exact cutoff", []appwire.Task{{ID: 1, Prompt: strings.Repeat("x", boundaryPrompt)}}, 0},
-		{"one byte past cutoff", []appwire.Task{{ID: 1, Prompt: strings.Repeat("x", boundaryPrompt+1)}}, 0},
-		{"second task over cutoff", []appwire.Task{{ID: 1, Prompt: strings.Repeat("x", managerTaskPageMaxJSONBytes-300)}, {ID: 2, Prompt: "next"}}, 0},
-		{"offset page", []appwire.Task{{ID: 1, Prompt: "first"}, {ID: 2, Prompt: strings.Repeat("é<&", 20000)}, {ID: 3, Prompt: strings.Repeat("x", managerTaskPageMaxJSONBytes-300)}}, 1},
-		{"single task over cutoff", []appwire.Task{{ID: 1, Prompt: strings.Repeat("x", managerTaskPageMaxJSONBytes)}}, 0},
+		{"empty", []appwire.Task{}, 0, 0},
+		{"escaped and optional fields", []appwire.Task{{ID: 1, Description: "<&\né", Notes: []string{"\"quoted\""}}, {ID: 2, DependsOn: []int{1}}}, 0, 2},
+		{"exact cutoff", []appwire.Task{{ID: 1, Prompt: strings.Repeat("x", boundaryPrompt)}}, 0, 1},
+		{"one byte past cutoff", []appwire.Task{{ID: 1, Prompt: strings.Repeat("x", boundaryPrompt+1)}}, 0, -1},
+		{"two tasks at the cutoff", []appwire.Task{{ID: 1, Prompt: "x"}, {ID: 2, Prompt: strings.Repeat("x", secondPrompt)}}, 0, 2},
+		{"second task one byte past cutoff", []appwire.Task{{ID: 1, Prompt: "x"}, {ID: 2, Prompt: strings.Repeat("x", secondPrompt+1)}}, 0, 1},
+		{"offset page", []appwire.Task{{ID: 1, Prompt: "first"}, {ID: 2, Prompt: strings.Repeat("é<&", 1000)}, {ID: 3, Prompt: strings.Repeat("x", managerTaskPageMaxJSONBytes-300)}}, 1, 1},
+		{"single task over cutoff", []appwire.Task{{ID: 1, Prompt: strings.Repeat("x", managerTaskPageMaxJSONBytes)}}, 0, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			local.tasks = tc.tasks
-			p := appwire.SessionTasksRequest{Ref: "local:shared", Offset: tc.offset, Limit: 200}
-			want, wantErr := oldPage(tc.tasks, p.Offset, p.Limit)
-			got, gotErr := owner.tasks(t.Context(), p)
-			if (wantErr == nil) != (gotErr == nil) || wantErr != nil && wantErr.Error() != gotErr.Error() {
-				t.Fatalf("error changed: old=%v new=%v", wantErr, gotErr)
+			got, err := owner.tasks(t.Context(), appwire.SessionTasksRequest{Ref: "local:shared", Offset: tc.offset, Limit: 200})
+			if tc.rows < 0 {
+				if code := appserver.WireError(err).Code; err == nil || code != appwire.CodeInvalidRequest {
+					t.Fatalf("page of %d tasks, error code %v, want the oversize task refused", len(got.Data), code)
+				}
+				return
 			}
-			wantJSON, _ := json.Marshal(want)
-			gotJSON, _ := json.Marshal(got)
-			if !bytes.Equal(wantJSON, gotJSON) {
-				t.Fatalf("page bytes changed: old=%s new=%s", wantJSON, gotJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := tc.offset + tc.rows
+			if want := tc.tasks[tc.offset:end]; !reflect.DeepEqual(got.Data, want) {
+				t.Fatalf("page holds %d tasks, want the %d whole tasks from offset %d", len(got.Data), len(want), tc.offset)
+			}
+			more := end < len(tc.tasks)
+			if (got.NextOffset != nil) != more || more && *got.NextOffset != end {
+				t.Fatalf("next offset = %v, want %d only when tasks remain", got.NextOffset, end)
+			}
+			got.NextOffset = nil
+			size := func() int {
+				t.Helper()
+				encoded, err := json.Marshal(got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(encoded)
+			}
+			if n := size(); n > managerTaskPageMaxJSONBytes {
+				t.Fatalf("page is %d bytes, over the cap of %d", n, managerTaskPageMaxJSONBytes)
+			}
+			if more {
+				got.Data = append(got.Data, tc.tasks[end])
+				if n := size(); n <= managerTaskPageMaxJSONBytes {
+					t.Fatalf("the next task also fits: %d bytes, cap %d", n, managerTaskPageMaxJSONBytes)
+				}
 			}
 		})
 	}
@@ -916,22 +914,15 @@ func TestManagerTurnsContinuationFollowsInitialCursor(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "test-token"})
-	defer daemon.Close()
-	identity, err := daemonserver.PrepareAppIdentityForRef("local", instance, ref, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	daemon.ReplaceAppIdentity(identity.WithBootGeneration("7@manager").WithRecordedLength(length), nil)
-	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-	defer upstream.Close()
-	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", ThreadID: instance, SessionID: instance, WorkspaceRef: ref, InstanceID: instance, HubToken: "test-token"}
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: entry, SessionID: instance, Manager: true}}
-	}, upstream.Client())
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{HubID: "hub-test"})
+	stack := newObservationDaemonStack(t, observationDaemonStackConfig{
+		daemonConfig:   daemonserver.ServerConfig{HubToken: "test-token"},
+		ref:            ref,
+		instance:       instance,
+		transcriptPath: path,
+		bootGeneration: "7@manager",
+		recordedLength: length,
+	})
+	source, sources, cfg := stack.source, stack.sources, stack.cfg
 	server := appserver.NewServer(appserver.ServerConfig{})
 	owner := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, owner.Read)

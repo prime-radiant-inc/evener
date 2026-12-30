@@ -22,31 +22,22 @@ import (
 const countingDriverName = "sqlite-count-test"
 
 var (
-	countingDriverOnce sync.Once
-	countingOpens      atomic.Int64
-	countingExecs      atomic.Int64
-	countingQueries    atomic.Int64
-	countingStats      atomic.Int64
+	countingOpens   atomic.Int64
+	countingExecs   atomic.Int64
+	countingQueries atomic.Int64
+	countingStats   atomic.Int64
 )
 
-// countingDriver records opens, execs and queries and delegates everything
-// else to modernc's own driver.
-type countingDriver struct{ real driver.Driver }
-
-// countingConn records the two statement calls and leaves Prepare alone, the
-// way the real driver behaves: modernc's conn implements ExecerContext and
-// QueryerContext, so database/sql takes that path and never calls Prepare.
-type countingConn struct{ real driver.Conn }
-
 func initCountingDriver() {
-	countingDriverOnce.Do(func() {
-		db, err := sql.Open("sqlite", ":memory:")
-		if err != nil {
-			panic("countingDriver: cannot open sqlite: " + err.Error())
-		}
-		realDrv := db.Driver()
-		_ = db.Close()
-		sql.Register(countingDriverName, &countingDriver{real: realDrv})
+	registerTestSQLDriver(countingDriverName, testSQLHooks{
+		exec: func(conn driver.Conn, ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+			countingExecs.Add(1)
+			return testSQLExecContext(ctx, conn, query, args)
+		},
+		query: func(conn driver.Conn, ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+			countingQueries.Add(1)
+			return testSQLQueryContext(ctx, conn, query, args)
+		},
 	})
 }
 
@@ -55,43 +46,6 @@ func initCountingDriver() {
 func countingOpen(_, dataSourceName string) (*sql.DB, error) {
 	countingOpens.Add(1)
 	return sql.Open(countingDriverName, dataSourceName)
-}
-
-func (d *countingDriver) Open(name string) (driver.Conn, error) {
-	conn, err := d.real.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	return &countingConn{real: conn}, nil
-}
-
-func (c *countingConn) Prepare(query string) (driver.Stmt, error) { return c.real.Prepare(query) }
-
-func (c *countingConn) Close() error { return c.real.Close() }
-
-func (c *countingConn) Begin() (driver.Tx, error) { return c.real.Begin() } //nolint:staticcheck // the wrapped driver's own Begin, not a new API
-
-func (c *countingConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
-	if beginTx, ok := c.real.(driver.ConnBeginTx); ok {
-		return beginTx.BeginTx(ctx, opts)
-	}
-	return c.Begin()
-}
-
-func (c *countingConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	countingExecs.Add(1)
-	if execer, ok := c.real.(driver.ExecerContext); ok {
-		return execer.ExecContext(ctx, query, args)
-	}
-	return nil, driver.ErrSkip
-}
-
-func (c *countingConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	countingQueries.Add(1)
-	if queryer, ok := c.real.(driver.QueryerContext); ok {
-		return queryer.QueryContext(ctx, query, args)
-	}
-	return nil, driver.ErrSkip
 }
 
 // countingFs counts the stat calls the stores make through their afero seam.

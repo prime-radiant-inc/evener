@@ -95,19 +95,24 @@ public struct PairingInvitation: Sendable, Equatable {
 public enum PairingCode: Sendable, Equatable {
     /// Pair through the hub's approval flow.
     case invitation(PairingInvitation)
-    /// Connect at once with the hub's shared credential.
+    /// Exchange a single-use sign-in link for a hub credential.
+    case signInLink(SignInLink)
+    /// Connect at once with the credential the link carries.
     case credential(HubCredential)
 
     /// Text with the invitation prefix is an invitation or nothing; any other
-    /// text is a direct pairing link or nothing, as in mobile-native's AddHub.
+    /// text is a single-use sign-in link, a direct pairing link, or nothing.
     public init?(scanned text: String) {
         let trimmed = String(text.trimmedLikeJavaScript)
         if trimmed.hasPrefix(PairingInvitation.textPrefix) {
             guard let invitation = try? PairingInvitation(text: trimmed) else { return nil }
             self = .invitation(invitation)
-        } else {
-            guard let credential = try? HubCredential(pairingLink: trimmed) else { return nil }
+        } else if let link = try? SignInLink(pairingLink: trimmed) {
+            self = .signInLink(link)
+        } else if let credential = try? HubCredential(pairingLink: trimmed) {
             self = .credential(credential)
+        } else {
+            return nil
         }
     }
 }

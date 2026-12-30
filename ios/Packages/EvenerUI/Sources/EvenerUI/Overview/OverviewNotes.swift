@@ -80,7 +80,6 @@ private struct NoteField: View {
     let notes: NotesController
     let writable: Bool
     var focused: FocusState<Bool>.Binding
-    @Environment(\.markdownLinks) private var links
 
     /// What the field shows. The store clips the note at its limit, but a
     /// keystroke past the limit leaves the store's text unchanged, so a
@@ -114,7 +113,7 @@ private struct NoteField: View {
     var body: some View {
         let length = notes.text.unicodeScalars.count
         let kept = kept
-        MarkedRow {
+        return MarkedRow {
             Image(systemName: "person")
                 .font(.system(.footnote, design: .default, weight: .medium))
                 .foregroundStyle(Theme.inkTertiary)
@@ -155,14 +154,19 @@ private struct NoteField: View {
                     .accessibilityIdentifier("overview.note")
                 }
                 if !focused.wrappedValue {
-                    let destinations = MarkdownLinks.destinations(in: links(MarkdownLinks.inline(shown)))
-                    if destinations.count == 1, let link = destinations.first {
-                        Link(destination: link.url) { Label(link.label, systemImage: "link") }
-                            .textStyle(.caption)
-                    } else if !destinations.isEmpty {
-                        Menu("Links in note", systemImage: "link") {
-                            ForEach(destinations, id: \.url) { link in
-                                Link(link.label, destination: link.url)
+                    LinkedMarkdown(MarkdownLinks.inline(shown)) { text in
+                        let destinations = MarkdownLinks.destinations(in: text)
+                        // The scan needs a view to attach to before it finds the first link.
+                        VStack(alignment: .leading) {
+                            if destinations.count == 1, let link = destinations.first {
+                                Link(destination: link.url) { Label(link.label, systemImage: "link") }
+                                    .accessibilityIdentifier("overview.note.link")
+                            } else if !destinations.isEmpty {
+                                Menu("Links in note", systemImage: "link") {
+                                    ForEach(destinations, id: \.url) { link in
+                                        Link(link.label, destination: link.url)
+                                    }
+                                }
                             }
                         }
                         .textStyle(.caption)

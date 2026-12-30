@@ -2,11 +2,10 @@ import { LOCAL_HOST } from "@evener/appwire-client";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetChromeStoreForTests } from "../../shell/chromeStore";
 import { navigate } from "../../shell/routing";
 import { resetWorkspaceStoreForTests } from "../../shell/workspace";
-import { installLocalStorage } from "../../storageTestUtils";
 import { resetConnectionStoreForTests } from "../../stores/connection";
 import { resetCredentialsStoreForTests, resetHostInstancesForTests } from "../../stores/credentials";
 import { hostsStore } from "../../stores/hosts";
@@ -36,31 +35,6 @@ test.each(["display", "general", "plugins", "inrepo", "unrecognized"])(
 // The selected host is part of the SETTINGS ROUTE: switching sections keeps it,
 // a URL that carries it restores it, and `local` (the default) leaves today's
 // URLs byte-for-byte unchanged.
-//
-// Node 26 shadows jsdom's real window.localStorage with its own (non-functional
-// under vitest) global - the same MemoryStorage stand-in Settings.test.tsx
-// documents, needed because the last-visited-section memory persists through
-// localStorage.
-class MemoryStorage {
-  private store = new Map<string, string>();
-  getItem(key: string): string | null {
-    return this.store.has(key) ? (this.store.get(key) ?? null) : null;
-  }
-  setItem(key: string, value: string): void {
-    this.store.set(key, String(value));
-  }
-  removeItem(key: string): void {
-    this.store.delete(key);
-  }
-  clear(): void {
-    this.store.clear();
-  }
-}
-
-beforeAll(() => {
-  // @ts-expect-error see MemoryStorage's own comment for why this is needed
-  installLocalStorage(new MemoryStorage());
-});
 
 function stubMatchMedia(matches: boolean) {
   window.matchMedia = vi.fn().mockReturnValue({

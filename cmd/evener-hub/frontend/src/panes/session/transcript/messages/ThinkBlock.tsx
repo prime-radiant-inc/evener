@@ -68,7 +68,7 @@ import {
 } from "../../../../transcriptDisplay/renderContext";
 import { Disclosure, Loader, Markdown, Skeleton, ToolIcon } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { useBodyHydration, useHydratedItem } from "../bodyHydration";
+import { MissingBody, useBodyHydration, useBodyMissing, useHydratedItem } from "../bodyHydration";
 import { type ItemRenderProps, ignoringTurn, registerItemRenderer } from "../types";
 import {
   joinedReasoningParagraphs,
@@ -223,10 +223,20 @@ function LiveThoughtBody({ paragraphs }: { paragraphs: string[] }) {
 }
 
 // The settled body wrapper every thinking disclosure unfolds into.
-function ThoughtBody({ paragraphs, loading = false }: { paragraphs: string[]; loading?: boolean }) {
+function ThoughtBody({
+  paragraphs,
+  missing,
+  loading = false,
+}: {
+  paragraphs: string[];
+  missing: boolean;
+  loading?: boolean;
+}) {
   return (
     <div className={CLASS.body} data-message-body="">
-      {loading ? (
+      {missing ? (
+        <MissingBody />
+      ) : loading ? (
         <div data-testid="think-block-hydrating">
           <Skeleton lines={3} />
         </div>
@@ -246,6 +256,7 @@ function ThoughtDisclosure({
   defaultOpen,
   summary,
   paragraphs,
+  missing,
   compact = false,
   loading = false,
 }: {
@@ -253,6 +264,7 @@ function ThoughtDisclosure({
   defaultOpen: boolean;
   summary: ReactNode;
   paragraphs: string[];
+  missing: boolean;
   compact?: boolean;
   loading?: boolean;
 }) {
@@ -272,7 +284,7 @@ function ThoughtDisclosure({
         )
       }
     >
-      <ThoughtBody paragraphs={paragraphs} loading={loading} />
+      <ThoughtBody paragraphs={paragraphs} missing={missing} loading={loading} />
     </Disclosure>
   );
 }
@@ -321,7 +333,9 @@ function CompactThinkBlock({
   disclosureKey,
   defaultOpen,
   preview,
+  missing,
 }: {
+  missing: boolean;
   paragraphs: string[];
   isLive: boolean;
   disclosureKey: string;
@@ -366,7 +380,11 @@ function CompactThinkBlock({
           )
         }
       >
-        {isLive ? <LiveThoughtBody paragraphs={paragraphs} /> : <ThoughtBody paragraphs={paragraphs} />}
+        {isLive ? (
+          <LiveThoughtBody paragraphs={paragraphs} />
+        ) : (
+          <ThoughtBody paragraphs={paragraphs} missing={missing} />
+        )}
       </Disclosure>
     </div>
   );
@@ -386,7 +404,9 @@ function RedactedThinkBlock({
   summary,
   disclosureKey,
   defaultOpen,
+  missing,
 }: {
+  missing: boolean;
   item: ItemModel;
   summary: string;
   disclosureKey: string;
@@ -415,6 +435,7 @@ function RedactedThinkBlock({
         disclosureKey={disclosureKey}
         defaultOpen={defaultOpen}
         loading={omittedBody && paragraphs.length === 0}
+        missing={missing}
         summary={
           <span data-testid="think-block-redacted" data-message-body="">
             {summary}
@@ -453,6 +474,7 @@ export const ThinkBlock = memo(function ThinkBlock(props: ItemRenderProps) {
   // the same open-time read the tool and scaffold disclosures make.
   const hydrator = useBodyHydration();
   const hydratedItem = useHydratedItem(item, hydrator);
+  const bodyMissing = useBodyMissing(hydratedItem, hydrator);
   const omittedBody = item.bodyOmitted === true;
   const transcriptKey = item.transcriptKey;
   useEffect(() => {
@@ -474,6 +496,7 @@ export const ThinkBlock = memo(function ThinkBlock(props: ItemRenderProps) {
     return (
       <CompactThinkBlock
         paragraphs={paragraphs}
+        missing={bodyMissing}
         isLive={isLive}
         disclosureKey={disclosure.key}
         defaultOpen={disclosure.fallback}
@@ -488,6 +511,7 @@ export const ThinkBlock = memo(function ThinkBlock(props: ItemRenderProps) {
     return (
       <RedactedThinkBlock
         item={hydratedItem}
+        missing={bodyMissing}
         summary={projectedSummary ?? "Thought not shown"}
         disclosureKey={disclosure.key}
         defaultOpen={disclosure.fallback}
@@ -520,6 +544,7 @@ export const ThinkBlock = memo(function ThinkBlock(props: ItemRenderProps) {
         defaultOpen={disclosure.fallback}
         summary={<ThoughtLabel durationMs={durationMs} preview={disclosure.open ? "" : preview} />}
         paragraphs={paragraphs}
+        missing={bodyMissing}
       />
     </div>
   );

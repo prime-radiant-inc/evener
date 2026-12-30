@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/llm"
@@ -77,9 +78,8 @@ func TestSwapEnvAndRefresh_UpdatesEnvInfoAndPromptCache(t *testing.T) {
 		t.Errorf("cachedSystemPrompt does not stay byte-identical across the swap:\n%s", prompt)
 	}
 	// The next round of this same turn is where the move has to reach the model.
-	var toolSigs []string
-	var toolSigFailed []bool
-	if _, err := sess.injectPostToolSteering(t.Context(), nil, nil, &toolSigs, &toolSigFailed); err != nil {
+	var loops turn.ToolLoops
+	if _, err := sess.injectPostToolSteering(t.Context(), nil, nil, &loops); err != nil {
 		t.Fatalf("injectPostToolSteering: %v", err)
 	}
 	environment := lastTurnOfKind(t, sess, schema.TurnEnvironment)
@@ -116,7 +116,8 @@ func TestFoldedRequestRestatesSwappedEnvironment(t *testing.T) {
 	s.contextMgr.PreserveRecentTurns = 0
 	forcePressureAbove(t, s, 0.85)
 	var rt events.RoundTimings
-	_, _, projected, _, _, _, err := s.prepareModelRequestWithError(t.Context(), 1, &rt)
+	prepared, err := s.prepareModelRequestWithError(t.Context(), 1, &rt)
+	projected := prepared.history
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -131,7 +132,7 @@ func TestFoldedRequestRestatesSwappedEnvironment(t *testing.T) {
 	}
 	// Deduplication survives the fold: a request that owes nothing restates nothing.
 	var rt2 events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(t.Context(), 2, &rt2); err != nil {
+	if _, err := s.prepareModelRequestWithError(t.Context(), 2, &rt2); err != nil {
 		t.Fatalf("second prepareModelRequestWithError: %v", err)
 	}
 	if got := countEnvironmentTurns(s); got != 1 {
@@ -176,7 +177,8 @@ func TestFoldedGoalContinuationRestatesEnvironmentBeforeGoalPrompt(t *testing.T)
 			forcePressureAbove(t, s, 0.85)
 
 			var rt events.RoundTimings
-			_, _, projected, _, _, _, err := s.prepareModelRequestWithError(t.Context(), 0, &rt)
+			prepared, err := s.prepareModelRequestWithError(t.Context(), 0, &rt)
+			projected := prepared.history
 			if err != nil {
 				t.Fatalf("prepareModelRequestWithError: %v", err)
 			}
@@ -197,7 +199,7 @@ func TestFoldedGoalContinuationRestatesEnvironmentBeforeGoalPrompt(t *testing.T)
 				t.Fatalf("Messages[len-1] displaced the driving goal continuation prompt:\n%s", last)
 			}
 			hist := currentHistory(t, s)
-			if hist[len(hist)-1].Kind != schema.TurnSteering || !isTrailingSteeringTurn(hist[len(hist)-1]) {
+			if hist[len(hist)-1].Kind != schema.TurnSteering {
 				t.Fatalf("trailing session history turn = %s (GoalContinuation=%v SteeringKind=%q), want trailing goal steering",
 					hist[len(hist)-1].Kind, hist[len(hist)-1].GoalContinuation, hist[len(hist)-1].SteeringKind)
 			}
@@ -263,7 +265,8 @@ func TestFoldedRequestPlacesEnvironmentBeforeTrailingSteering(t *testing.T) {
 	forcePressureAbove(t, s, 0.85)
 
 	var rt events.RoundTimings
-	_, _, projected, _, _, _, err := s.prepareModelRequestWithError(t.Context(), 0, &rt)
+	prepared, err := s.prepareModelRequestWithError(t.Context(), 0, &rt)
+	projected := prepared.history
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -480,7 +483,7 @@ func TestSwapEnvAndRefresh_NoGitForkWhileLocked(t *testing.T) {
 // TestSession_RegisterTool_NoRaceWithConcurrentEnvSwap is the carry-over
 // finding from Task 4: registerTool's cache rebuild (rebuildToolDefsCache +
 // refreshSystemPromptCache) used to run unlocked, racing swapEnvAndRefresh's
-// locked cache rebuild on the same s.cachedToolDefs/s.cachedSystemPrompt
+// locked cache rebuild on the same s.toolAdvert/s.cachedSystemPrompt
 // fields. Run under -race, this hammers both concurrently.
 func TestSession_RegisterTool_NoRaceWithConcurrentEnvSwap(t *testing.T) {
 	if !raceDetectorEnabled {
@@ -554,7 +557,7 @@ func closeWalkedPastHeldWork(t *testing.T, fenced, violation <-chan struct{}) bo
 	select {
 	case <-fenced:
 	case <-violation:
-	case <-time.After(closeFenceTripwire): // TRIPWIRE: a scripted close signals in well under a second; this only catches a hang.
+	case <-time.After(closeFenceTripwire):
 		t.Error("the close neither waited at its environment-work join nor reached the step it must not take while work is held")
 		return false
 	}
@@ -573,7 +576,7 @@ func awaitCloseFenceSignal(t *testing.T, signal <-chan struct{}, what string) {
 	t.Helper()
 	select {
 	case <-signal:
-	case <-time.After(closeFenceTripwire): // TRIPWIRE: a scripted operation reaches its held point in well under a second; this only catches a hang.
+	case <-time.After(closeFenceTripwire):
 		t.Errorf("%s never happened", what)
 	}
 }
@@ -692,10 +695,15 @@ func TestWorktreeSwap_CloseBudgetExpiringOnTheEnvWorkFenceNamesWhatItWalkedPast(
 
 // shortenCloseCascadeBudget cuts the shared close-cascade budget for one test
 // and restores it afterwards, so a fence test can watch the join give up
-// without waiting out the production thirty seconds. The close-budget accessor
-// is what both ensureCloseBudget and worktreeCleanupRun read.
+// without waiting out the shipped budget. The close-budget accessor is what
+// both ensureCloseBudget and worktreeCleanupRun read.
+//
+// The budget is one value for the whole process: a test that ran beside this
+// one would close and dispose on the short budget too. Setenv refuses a parallel
+// test, which is all it is here for; nothing reads the variable.
 func shortenCloseCascadeBudget(t *testing.T, d time.Duration) time.Duration {
 	t.Helper()
+	t.Setenv("EVENER_TEST_SHORT_CLOSE_BUDGET", d.String())
 	restore := SetLaneClosePassBudget(d)
 	t.Cleanup(restore)
 	return d

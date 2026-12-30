@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -229,7 +230,7 @@ func TestFileInputHostRowRetentionStaysUnknownOffline(t *testing.T) {
 func appThreadLifecycleScratchFixture(t *testing.T) (hubcore.WebConfig, string, string) {
 	t.Helper()
 	root := t.TempDir()
-	base := t.TempDir()
+	base := testfs.CanonicalTempDir(t)
 	proj := filepath.Join(root, "projects", "project-start-0000000000")
 	sessionID := "02wMz5Txv1C3Hut0M8GCeB"
 	if err := os.MkdirAll(filepath.Join(proj, "sessions"), 0o755); err != nil {
@@ -278,7 +279,7 @@ func TestAppThreadLifecycleRestampsScratchDirAfterInitialTurn(t *testing.T) {
 func TestHubRPCThreadStartWithFileDeliversInitialTurnAndServesScratchDoc(t *testing.T) {
 	const sessionID = "033snFBSHFr78ZbQQMAf99"
 	root := t.TempDir()
-	scratchBase := t.TempDir()
+	scratchBase := testfs.CanonicalTempDir(t)
 	workDir := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-file-start-0000000000")
 	if err := os.MkdirAll(filepath.Join(proj, "sessions"), 0o755); err != nil {

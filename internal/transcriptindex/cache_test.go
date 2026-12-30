@@ -1,6 +1,7 @@
 package transcriptindex
 
 import (
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -262,47 +263,80 @@ func TestCacheAcquireDoesNotBlockOtherPathsDuringOpen(t *testing.T) {
 	}
 }
 
-// TestCacheConcurrentAcquireOfOnePathOpensOnce requires two concurrent
-// Acquires of the same path to share one Open call and both end up with the
-// same handle, refcounted twice.
-func TestCacheConcurrentAcquireOfOnePathOpensOnce(t *testing.T) {
-	paths := openPaths(t, 1)
-	c := NewCache(4)
-	defer c.Close() //nolint:errcheck // test cleanup
+// TestCacheConcurrentAcquireSharesOneOpen checks that two concurrent
+// Acquires of the same path share one Open call and both end up with the
+// same handle, whichever open policy the cache uses.
+func TestCacheConcurrentAcquireSharesOneOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		newCache       func(t *testing.T, opens *atomic.Int32) (*Cache, string)
+		checkRefCounts bool
+	}{
+		{
+			name: "ordinary open",
+			newCache: func(t *testing.T, opens *atomic.Int32) (*Cache, string) {
+				path := openPaths(t, 1)[0]
+				c := NewCache(4)
+				t.Cleanup(func() { _ = c.Close() })
+				old := cacheOpenHook
+				cacheOpenHook = func(string) { opens.Add(1) }
+				t.Cleanup(func() { cacheOpenHook = old })
+				return c, path
+			},
+			checkRefCounts: true,
+		},
+		{
+			name: "injected open",
+			newCache: func(t *testing.T, opens *atomic.Int32) (*Cache, string) {
+				path := writeFixture(t, helloFixture("cache"))
+				c := NewCacheWithOpen(4, func(path, dir string) (*Index, error) {
+					opens.Add(1)
+					return OpenRefusing(path, dir)
+				})
+				t.Cleanup(func() { _ = c.Close() })
+				return c, path
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var opens atomic.Int32
+			c, path := tc.newCache(t, &opens)
 
-	var opens atomic.Int32
-	old := cacheOpenHook
-	cacheOpenHook = func(string) { opens.Add(1) }
-	defer func() { cacheOpenHook = old }()
-
-	var wg sync.WaitGroup
-	handles := make([]*Index, 2)
-	errs := make([]error, 2)
-	for i := range 2 {
-		wg.Go(func() {
-			handles[i], errs[i] = c.Acquire(paths[0])
+			var wg sync.WaitGroup
+			handles := make([]*Index, 2)
+			errs := make([]error, 2)
+			for i := range 2 {
+				wg.Go(func() {
+					handles[i], errs[i] = c.Acquire(path)
+				})
+			}
+			wg.Wait()
+			for _, err := range errs {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if handles[0] != handles[1] {
+				t.Fatal("concurrent Acquires of one path returned different handles")
+			}
+			if got := opens.Load(); got != 1 {
+				t.Fatalf("Open called %d times for one path acquired concurrently, want 1", got)
+			}
+			if tc.checkRefCounts {
+				if got := c.refCount(path); got != 2 {
+					t.Fatalf("refcount = %d after two Acquires, want 2", got)
+				}
+				c.Release(handles[0])
+				if got := c.refCount(path); got != 1 {
+					t.Fatalf("refcount = %d after one Release of two Acquires, want 1", got)
+				}
+				c.Release(handles[1])
+				return
+			}
+			c.Release(handles[0])
+			c.Release(handles[1])
 		})
 	}
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if handles[0] != handles[1] {
-		t.Fatal("concurrent Acquires of one path returned different handles")
-	}
-	if got := opens.Load(); got != 1 {
-		t.Fatalf("Open called %d times for one path acquired concurrently, want 1", got)
-	}
-	if got := c.refCount(paths[0]); got != 2 {
-		t.Fatalf("refcount = %d after two Acquires, want 2", got)
-	}
-	c.Release(handles[0])
-	if got := c.refCount(paths[0]); got != 1 {
-		t.Fatalf("refcount = %d after one Release of two Acquires, want 1", got)
-	}
-	c.Release(handles[1])
 }
 
 // TestCacheCloseBetweenOpenAndPublishLeavesNoEntryAndErrorsWaiters forces
@@ -344,7 +378,7 @@ func TestCacheCloseBetweenOpenAndPublishLeavesNoEntryAndErrorsWaiters(t *testing
 	aDone := make(chan error, 1)
 	go func() {
 		x, err := c.Acquire(paths[0])
-		if err == nil {
+		if err == nil && x != nil {
 			c.Release(x)
 		}
 		aDone <- err
@@ -354,7 +388,7 @@ func TestCacheCloseBetweenOpenAndPublishLeavesNoEntryAndErrorsWaiters(t *testing
 	bDone := make(chan error, 1)
 	go func() {
 		x, err := c.Acquire(paths[0])
-		if err == nil {
+		if err == nil && x != nil {
 			c.Release(x)
 		}
 		bDone <- err
@@ -490,4 +524,45 @@ func TestAReleasedCacheHandleDropsItsRecordBuffers(t *testing.T) {
 	}
 	assertAllWindows(t, y, path)
 	c.Release(y)
+}
+
+func TestNewCacheWithOpenRefusingOpensWithoutCatchUp(t *testing.T) {
+	path := writeFixture(t, helloFixture("cache"))
+	c := NewCacheWithOpen(4, OpenRefusing)
+	defer c.Close() //nolint:errcheck // test cleanup
+
+	x, err := c.Acquire(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The miss opened without catching up: no build directory, no CURRENT.
+	entries, err := os.ReadDir(DirFor(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != lockFileName {
+		t.Fatalf("sidecar after a refusing cache miss = %d entries, want only the lock file", len(entries))
+	}
+	// The handle the cache handed out carries the refusing policy.
+	requireRefusal(t, x.CatchUp(), 0)
+	c.Release(x)
+}
+
+func TestNewCacheKeepsOpensCatchUpAndRebuildBehavior(t *testing.T) {
+	path := writeFixture(t, helloFixture("cache"))
+	c := NewCache(2)
+	defer c.Close() //nolint:errcheck // test cleanup
+
+	x, err := c.Acquire(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Open caught up and rebuilt: a live build exists and reads succeed.
+	if x.rebuilds == 0 {
+		t.Fatal("NewCache's miss did not rebuild a never-indexed transcript")
+	}
+	if _, err := x.Latest(5); err != nil {
+		t.Fatal(err)
+	}
+	c.Release(x)
 }

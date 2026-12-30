@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -110,8 +111,6 @@ func holdDelegateTail(t *testing.T, at tailHoldPoint) finalizingDelegate {
 	}
 	select {
 	case <-held:
-	// TRIPWIRE: a hang guard only; the scripted child answers at once and its
-	// finalize path reaches the delivery hook within milliseconds.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the delegate never reached its finalize path")
 	}
@@ -175,16 +174,12 @@ func TestDelegateSendAtTheResultIsTaken(t *testing.T) {
 			held.release()
 		case res := <-result:
 			t.Fatalf("max_wait_ms %d: the send returned %q (error %v) without waiting for the release", wait, res.Output, res.IsError)
-		// TRIPWIRE: a hang guard only; the send reaches its wait within
-		// milliseconds.
 		case <-time.After(30 * time.Second):
 			t.Fatal("the send never reached its wait")
 		}
 		var res tool.ExecResult
 		select {
 		case res = <-result:
-		// TRIPWIRE: a hang guard only; the released tail lets the send
-		// through within milliseconds.
 		case <-time.After(30 * time.Second):
 			t.Fatal("the send never finished after the release")
 		}
@@ -480,8 +475,6 @@ func TestDelegateSendOnTheIdleEventIsTaken(t *testing.T) {
 	var res tool.ExecResult
 	select {
 	case res = <-result:
-	// TRIPWIRE: a hang guard only; the idle event and the release follow
-	// within milliseconds.
 	case <-time.After(30 * time.Second):
 		t.Fatal("no send followed the idle event")
 	}
@@ -637,13 +630,7 @@ func TestDelegateControllerWakesTheAttentionDriveWhenAFinalizationIsReleased(t *
 			_, _ = c.appendLocked(attentionQueuedEvent("dlg_target", "attention-owed", true))
 			c.mu.Unlock()
 			tc.release(t, c, lease, runtime)
-			select {
-			case <-wakes:
-			// TRIPWIRE: a hang guard only; the wake is handed off at the
-			// release, with no timer in between.
-			case <-time.After(10 * time.Second):
-				t.Fatal("the release left attention owed to the delegate with no wake for the root's drive")
-			}
+			testwait.Receive(t, "the wake for the root's attention drive", wakes)
 		})
 	}
 }

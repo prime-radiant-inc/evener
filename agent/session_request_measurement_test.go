@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
@@ -32,7 +34,7 @@ func pricedTurns(n, chars int) []schema.Turn {
 func prepareRoundRequest(t *testing.T, sess *Session) []schema.Turn {
 	t.Helper()
 	var timings events.RoundTimings
-	if _, _, _, _, _, _, err := sess.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
+	if _, err := sess.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
 		t.Fatalf("prepare model request: %v", err)
 	}
 	return currentHistory(t, sess)
@@ -206,7 +208,7 @@ func TestFoldPublicationClearsTheRecordedInputCount(t *testing.T) {
 	}}
 
 	var timings events.RoundTimings
-	if _, _, _, _, _, _, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings); err != nil {
+	if _, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings); err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 	folded := currentHistory(t, sess)
@@ -236,7 +238,8 @@ func TestRequestMeasurementSurvivesAnUnchangedRequestTimeFold(t *testing.T) {
 	sess.contextMgr.RecordInputTokens(900, len(history), "")
 
 	var timings events.RoundTimings
-	_, _, _, req, _, _, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings)
+	prepared, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings)
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -269,7 +272,7 @@ func TestRequestMeasurementRecordsLiveTurns(t *testing.T) {
 			return resp
 		},
 	))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	for _, want := range []int{600, 5000} {
@@ -313,6 +316,96 @@ func capturedMeasurementLen(t *testing.T, sess *Session) int {
 	return sess.requestMeasurement.length
 }
 
+// TestRequestMeasurementOwnerPinsTheDispatchedPrefix pins the owner's
+// decision without a Session: an append during dispatch keeps the captured
+// prefix so the reader prices the appended turns as a delta, while a history
+// rewrite or a request-shape change invalidates the count.
+func TestRequestMeasurementOwnerPinsTheDispatchedPrefix(t *testing.T) {
+	t.Parallel()
+	history := pricedTurns(3, 40)
+	const (
+		revision     = 4
+		systemPrompt = "system"
+		toolDefsGen  = 9
+	)
+	anchor := contextmgr.PrefixAnchor(history, len(history))
+	appended := append(append([]schema.Turn{}, history...), pricedTurns(2, 40)...)
+	rewritten := append([]schema.Turn{}, history...)
+	rewritten[0] = schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("y", 40)))
+
+	t.Run("append keeps the captured prefix", func(t *testing.T) {
+		var m requestMeasurement
+		m.capture(history, revision, systemPrompt, toolDefsGen)
+		length, gotAnchor, ok := m.settle(appended, revision, systemPrompt, toolDefsGen)
+		if !ok {
+			t.Fatal("settle dropped the count after an ordinary append")
+		}
+		if length != len(history) || gotAnchor != anchor {
+			t.Fatalf("settle returned prefix %d anchor %q, want %d %q: the count moved off the dispatched prefix", length, gotAnchor, len(history), anchor)
+		}
+		if m.ok {
+			t.Fatal("settle left the capture pending")
+		}
+	})
+
+	t.Run("advance follows an append and refuses a rewrite", func(t *testing.T) {
+		var m requestMeasurement
+		m.capture(history, revision, systemPrompt, toolDefsGen)
+		m.advance(appended, revision, len(appended))
+		if m.length != len(appended) || m.anchor != contextmgr.PrefixAnchor(appended, len(appended)) {
+			t.Fatalf("advance left prefix %d anchor %q, want %d %q", m.length, m.anchor, len(appended), contextmgr.PrefixAnchor(appended, len(appended)))
+		}
+		var stale requestMeasurement
+		stale.capture(history, revision, systemPrompt, toolDefsGen)
+		stale.advance(appended, revision+1, len(appended))
+		if stale.length != len(history) || stale.anchor != anchor {
+			t.Fatalf("advance moved a capture across a rewrite: prefix %d anchor %q, want %d %q", stale.length, stale.anchor, len(history), anchor)
+		}
+	})
+
+	for _, tc := range []struct {
+		name         string
+		history      []schema.Turn
+		revision     int
+		systemPrompt string
+		toolDefsGen  int
+	}{
+		{
+			name:         "rewrite invalidates",
+			history:      rewritten,
+			revision:     revision + 1,
+			systemPrompt: systemPrompt,
+			toolDefsGen:  toolDefsGen,
+		},
+		{
+			name:         "system prompt change invalidates",
+			history:      appended,
+			revision:     revision,
+			systemPrompt: systemPrompt + " changed",
+			toolDefsGen:  toolDefsGen,
+		},
+		{
+			name:         "tool definitions change invalidates",
+			history:      appended,
+			revision:     revision,
+			systemPrompt: systemPrompt,
+			toolDefsGen:  toolDefsGen + 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var m requestMeasurement
+			m.capture(history, revision, systemPrompt, toolDefsGen)
+			length, gotAnchor, ok := m.settle(tc.history, tc.revision, tc.systemPrompt, tc.toolDefsGen)
+			if ok {
+				t.Fatalf("settle accepted a count against changed dispatch facts: prefix %d anchor %q", length, gotAnchor)
+			}
+			if m.ok {
+				t.Fatal("settle left the capture pending after invalidation")
+			}
+		})
+	}
+}
+
 // TestRequestMeasurementFollowsTheDelegateSnapshot pins the delegate half of the
 // advance: a leased round projects the controller's own later snapshot, which
 // can hold a turn that landed after the round's history copy. The reply's count
@@ -325,8 +418,7 @@ func TestRequestMeasurementFollowsTheDelegateSnapshot(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_measurement", generation: 1}
 	runtime.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = runtime
-	c.live[lease.delegateID].binding.runtime = runtime
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 
 	// Land a turn after the round's history copy and before the controller's
@@ -345,14 +437,12 @@ func TestRequestMeasurementFollowsTheDelegateSnapshot(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	var timings events.RoundTimings
-	if _, _, _, _, _, _, err := runtime.prepareModelRequestWithError(ctx, 1, &timings); err != nil {
+	prepared, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	if err != nil {
 		t.Fatalf("prepare delegate model request: %v", err)
 	}
-	source, ok := runtime.takeRoundFallbackSource()
-	if !ok {
-		t.Fatal("prepareModelRequestWithError recorded no fallback source")
-	}
-	if got := countMessageText(runtime.requestMessages(source.system, expandHistory(source.turns, source.scope)), marker); got != 1 {
+	source := prepared.fallbackSource
+	if got := countMessageText(runtime.requestMessages(prepared.systemPrompt, replay.Expand(source.turns, source.scope)), marker); got != 1 {
 		t.Fatalf("the projected request presents the between-snapshots turn %d times, want 1: the fixture never exercised the delegate snapshot", got)
 	}
 	if got, want := capturedMeasurementLen(t, runtime), len(source.turns); got != want {
@@ -376,13 +466,11 @@ func TestRequestMeasurementFollowsASkillRebuild(t *testing.T) {
 	sess.mu.Unlock()
 
 	var timings events.RoundTimings
-	if _, _, _, _, _, _, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings); err != nil {
+	prepared, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings)
+	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
-	source, ok := sess.takeRoundFallbackSource()
-	if !ok {
-		t.Fatal("prepareModelRequestWithError recorded no fallback source")
-	}
+	source := prepared.fallbackSource
 	carried := false
 	for _, turn := range source.turns {
 		if turn.SkillState == nil {

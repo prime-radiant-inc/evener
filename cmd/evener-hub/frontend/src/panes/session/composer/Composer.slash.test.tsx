@@ -1,5 +1,6 @@
 import "../../../testing/cloneableBlob";
 import type { InputItem } from "@evener/appwire-client";
+import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory } from "fake-indexeddb";
@@ -9,7 +10,6 @@ import { appliedReceipt } from "../../../mutationReceiptTestUtils";
 import { resetActivitySidebarStoreForTests } from "../../../shell/activitybar/activitySidebarStore";
 import { paletteStore } from "../../../shell/palette/paletteController";
 import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { useCommandCatalog } from "../../../stores/commandCatalog";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
@@ -32,6 +32,7 @@ import {
   installCanvasStubs,
   mountComposer,
   mountComposerWithHandle,
+  openedComposition,
   REVIEW_RELEASE_CATALOG,
   readResponse,
   seedRejectedRecovery,
@@ -48,7 +49,6 @@ import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendin
 import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 
 beforeAll(async () => {
-  installLocalStorage(new MemoryStorage());
   await import("../index");
 });
 
@@ -89,14 +89,6 @@ afterEach(() => {
   resetActivitySidebarStoreForTests();
   resetWorkspaceStoreForTests();
 });
-
-// The former "reserves marked slots for T3/T4" test lived here, pinning the
-// two slots via source-text scraping (comments aren't queryable via the DOM,
-// and there was nothing else there yet to query). Now that the wave
-// integration has actually mounted <AskDock>/<pending stack> in those slots
-// (Composer.integration.test.tsx), a real behavioral DOM-order assertion
-// supersedes it - see that file's "the ask dock renders above the queue
-// strip when both are visible at once" test.
 
 // --- leading-"/" on an empty composer (product decision, SHOULD-FIX) -------
 //
@@ -252,12 +244,28 @@ test("committing a skill during an IME composition leaves the menu open rather t
   fireEvent.compositionEnd(editor);
 });
 
-test("a trailing slash token opens a completion menu merging session-scoped built-ins with the plugin command catalog", async () => {
+// The slash completion fixtures publish the same command catalog to the
+// command store (the modal palette's source) and as the thread's diagnostics
+// (the composer's source).
+async function mountCatalogComposer(
+  ref: string,
+  overrides: Parameters<typeof mountComposer>[1] = {},
+): Promise<FakeClient> {
   useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
-  const user = userEvent.setup();
-  await mountComposer("ref_slash3", {
-    evener: { ...testThread("ref_slash3").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
+  const thread = testThread(ref);
+  return mountComposer(ref, {
+    ...overrides,
+    evener: {
+      ...thread.evener,
+      diagnostics: { commands: REVIEW_RELEASE_CATALOG },
+      ...(overrides.evener ?? {}),
+    },
   });
+}
+
+test("a trailing slash token opens a completion menu merging session-scoped built-ins with the plugin command catalog", async () => {
+  const user = userEvent.setup();
+  await mountCatalogComposer("ref_slash3");
 
   await user.type(textarea(), "hi /re");
 
@@ -564,8 +572,8 @@ test.each(["same", "audit"])(
       turn: { id: "turn_1", status: "inProgress", itemsView: "" },
     }));
     await user.click(screen.getByRole("button", { name: "Edit message" }));
-    await flushPendingTurnsProjectionForTests();
-    expect(readComposerDraft(ref).mentions).toEqual(mentions);
+    await waitFor(() => expect(textarea().textContent).toBe(text));
+    expect((await openedComposition(ref)).mentions).toEqual(mentions);
     expect(textarea().querySelectorAll("[data-command-name]")).toHaveLength(1);
     expect(textarea().querySelectorAll("[data-skill-name]")).toHaveLength(name === "same" ? 1 : 0);
     await selectEditorText(textarea(), name.length + 1);
@@ -609,11 +617,10 @@ test("queue edit retains current command and skill atom locations without activa
     receipt: appliedReceipt(params.clientMutationId, "thread_a"),
   }));
   await user.click(screen.getByRole("button", { name: "Edit message" }));
-  await flushPendingTurnsProjectionForTests();
-  expect(textarea().textContent).toBe("/same and /same and /same\n\nqueued prose");
+  await waitFor(() => expect(textarea().textContent).toBe("/same and /same and /same\n\nqueued prose"));
   expect(textarea().querySelectorAll("[data-command-name]")).toHaveLength(1);
   expect(textarea().querySelectorAll("[data-skill-name]")).toHaveLength(1);
-  expect(readComposerDraft(ref).mentions).toEqual([
+  expect((await openedComposition(ref)).mentions).toEqual([
     { kind: "command", name: "same", offset: 0 },
     { kind: "skill", name: "same", offset: 10 },
   ]);
@@ -869,11 +876,8 @@ test("a selected skill the catalog no longer reports says so in its tooltip", as
 });
 
 test("a token with no catalog match shows no menu", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  await mountComposer("ref_slash6", {
-    evener: { ...testThread("ref_slash6").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  await mountCatalogComposer("ref_slash6");
 
   await user.type(textarea(), "hi /zzz");
 
@@ -881,11 +885,8 @@ test("a token with no catalog match shows no menu", async () => {
 });
 
 test("ArrowDown/ArrowUp move the highlighted option and wrap at both ends", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  await mountComposer("ref_slash7", {
-    evener: { ...testThread("ref_slash7").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  await mountCatalogComposer("ref_slash7");
   const editor = textarea();
   // jsdom implements no scrollIntoView at all, so useListbox calls it
   // optionally; spy on it to see which row the menu reveals.
@@ -923,11 +924,8 @@ test("ArrowDown/ArrowUp move the highlighted option and wrap at both ends", asyn
 });
 
 test("Tab commits the highlighted option: splices /name<space> at the token start, caret after the space", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  await mountComposer("ref_slash8", {
-    evener: { ...testThread("ref_slash8").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  await mountCatalogComposer("ref_slash8");
   const editor = textarea();
   await user.type(editor, "hi /re");
   // index 0 is the built-in /reasoning-effort, 1 /review, 2 /release.
@@ -972,12 +970,8 @@ test("committing a plugin-sourced catalog entry inserts the QUALIFIED /plugin:na
 });
 
 test("Enter commits the highlighted option and does NOT fall through to the composer's send routing", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  const fake = await mountComposer("ref_slash9", {
-    status: { type: "idle" },
-    evener: { ...testThread("ref_slash9").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  const fake = await mountCatalogComposer("ref_slash9", { status: { type: "idle" } });
   fake.on("turn/start", (params) => ({
     receipt: appliedReceipt(params.clientMutationId, "thread_a"),
     turn: { id: "turn_1", status: "inProgress", itemsView: "" },
@@ -992,11 +986,8 @@ test("Enter commits the highlighted option and does NOT fall through to the comp
 });
 
 test("Escape closes the menu without clearing the draft, and typing further reopens it", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  await mountComposer("ref_slash10", {
-    evener: { ...testThread("ref_slash10").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  await mountCatalogComposer("ref_slash10");
   const editor = textarea();
   await user.type(editor, "hi /re");
   expect(screen.queryByTestId("composer-slash-menu")).not.toBeNull();
@@ -1013,11 +1004,8 @@ test("Escape closes the menu without clearing the draft, and typing further reop
 });
 
 test("blur closes the menu", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  await mountComposer("ref_slash11", {
-    evener: { ...testThread("ref_slash11").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  await mountCatalogComposer("ref_slash11");
   const editor = textarea();
   await user.type(editor, "hi /re");
   expect(screen.queryByTestId("composer-slash-menu")).not.toBeNull();
@@ -1028,11 +1016,8 @@ test("blur closes the menu", async () => {
 });
 
 test("clicking an option commits it without ever blurring the textarea", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  await mountComposer("ref_slash12", {
-    evener: { ...testThread("ref_slash12").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  await mountCatalogComposer("ref_slash12");
   const editor = textarea();
   await user.type(editor, "hi /re");
   // index 0 is the built-in /reasoning-effort, 1 /review, 2 /release.
@@ -1042,24 +1027,6 @@ test("clicking an option commits it without ever blurring the textarea", async (
   expect(editor.textContent).toBe("hi /release ");
   expect(document.activeElement).toBe(editor);
   expect(screen.queryByTestId("composer-slash-menu")).toBeNull();
-});
-
-test("the open menu wires listbox/option roles and aria-activedescendant on the textarea", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
-  const user = userEvent.setup();
-  await mountComposer("ref_slash13", {
-    evener: { ...testThread("ref_slash13").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
-  const editor = textarea();
-  await user.type(editor, "hi /re");
-
-  expect(slashMenu().getAttribute("role")).toBe("listbox");
-  const activeId = editor.getAttribute("aria-activedescendant");
-  expect(activeId).toBeTruthy();
-  expect(document.getElementById(activeId ?? "")).toBe(slashOptions()[0]);
-
-  await user.keyboard("{Escape}");
-  expect(editor.getAttribute("aria-activedescendant")).toBeNull();
 });
 
 test("closing the slash menu removes both of the editor's optional ARIA references", async () => {
@@ -1090,7 +1057,10 @@ test("closing the slash menu removes both of the editor's optional ARIA referenc
   const listboxId = editor.getAttribute("aria-controls");
   expect(listboxId).toBeTruthy();
   expect(document.getElementById(listboxId ?? "")).toBe(slashMenu());
-  expect(editor.getAttribute("aria-activedescendant")).toBeTruthy();
+  expect(slashMenu().getAttribute("role")).toBe("listbox");
+  const activeId = editor.getAttribute("aria-activedescendant");
+  expect(activeId).toBeTruthy();
+  expect(document.getElementById(activeId ?? "")).toBe(slashOptions()[0]);
 
   // Closing must REMOVE the attributes rather than leave empty ones: an empty
   // reference still points assistive technology at a menu that is gone.
@@ -1176,7 +1146,7 @@ test("a built-in invocation (/goal) runs the RPC instead of sending, and clears 
   await waitFor(() => expect(editor.textContent).toBe(""));
   expect(goalCall).toEqual({ ref: "ref_builtin_goal", objective: "fix the login bug" });
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
-  expect(localStorage.getItem("evener.composer.draft.v1.ref_builtin_goal")).toBeNull();
+  await waitFor(() => expect(readComposerDraft("ref_builtin_goal")).toEqual({ text: "", skillNames: [] }));
 });
 
 test("a successful /goal response fallback shows the goal row without rehydration", async () => {

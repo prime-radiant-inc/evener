@@ -20,10 +20,13 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mcp"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/devtool/shardrun"
 	"primeradiant.com/evener/llm"
 )
 
@@ -34,13 +37,18 @@ var realCodeWorkerBinFixture struct {
 	err  error
 }
 
-// realCodeModeEvenerBinary compiles ../cmd/evener once per test binary into
-// sharedAgentTempRoot (cleaned up by agent's TestMain) with CGO_ENABLED=0 so
-// Linux bwrap runs a static zero-lib binary. Outside the mono-repo checkout
-// (e.g. go-module-consumer-check), it skips gracefully.
+// realCodeModeEvenerBinary is ../cmd/evener built with CGO_ENABLED=0, so Linux
+// bwrap runs a static zero-lib binary: the shard runner's, or one compiled once
+// per test binary into sharedAgentTempRoot (cleaned up by agent's TestMain).
+// Outside the mono-repo checkout (e.g. go-module-consumer-check), it skips
+// gracefully.
 func realCodeModeEvenerBinary(t *testing.T) string {
 	t.Helper()
 	realCodeWorkerBinFixture.once.Do(func() {
+		if bin := os.Getenv(shardrun.StaticBinEnv); bin != "" {
+			realCodeWorkerBinFixture.path = bin
+			return
+		}
 		repoRoot, err := filepath.Abs("..")
 		if err != nil {
 			realCodeWorkerBinFixture.err = fmt.Errorf("resolve repo root: %w", err)
@@ -106,15 +114,6 @@ func extractToolResultContent(req llm.Request, callID string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-func requestContainsUserMarker(req llm.Request, marker string) bool {
-	for _, msg := range req.Messages {
-		if msg.Role == llm.RoleUser && strings.Contains(msg.Text(), marker) {
-			return true
-		}
-	}
-	return false
 }
 
 func requestHasTool(req llm.Request, name string) bool {
@@ -203,7 +202,7 @@ return { computed: sub.base + 1, tag: sub.tag };
 			}
 
 			// Child delegate requests carry the child prompt marker.
-			if requestContainsUserMarker(req, "RLM_DEPTH2_CHILD") {
+			if agenttest.RequestContainsUserMarker(req, "RLM_DEPTH2_CHILD") {
 				r := childRound.Add(1)
 				switch r {
 				case 1:
@@ -262,8 +261,8 @@ return { computed: sub.base + 1, tag: sub.tag };
 		wakeMu.Unlock()
 	})
 
-	seenEvents, stopCapture := captureEvents(root)
-	t.Cleanup(stopCapture)
+	collect := drainEvents(root)
+	t.Cleanup(root.Close)
 
 	reply, err := root.ProcessInput(tripwireCtx(t), "run depth-2 RLM", nil)
 	if err != nil {
@@ -272,7 +271,8 @@ return { computed: sub.base + 1, tag: sub.tag };
 	if reply != "depth2-complete" {
 		t.Fatalf("reply = %q, want depth2-complete", reply)
 	}
-	stopCapture()
+	root.Close()
+	seenEvents := collect()
 
 	if !childSawRunCode.Load() {
 		t.Fatal("depth-2 child did not receive run_code in advertised tools")
@@ -303,7 +303,7 @@ return { computed: sub.base + 1, tag: sub.tag };
 
 	// Verify progress activity arrived on root without any L1 wake.
 	sawAgentProgress := false
-	for _, ev := range *seenEvents {
+	for _, ev := range seenEvents {
 		if d, ok := ev.Data.(events.CodeCallActivityData); ok && d.Kind == "agent" && d.Status == "progress" {
 			sawAgentProgress = true
 			break
@@ -326,9 +326,9 @@ return { computed: sub.base + 1, tag: sub.tag };
 	// Verify persisted Turn.CodeCalls records the child agent call as completed.
 	sessID := root.ID()
 	root.Close()
-	td, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, sessID), "")
+	td, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(stateDir, sessID), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	var agentRecords []schema.CodeAgentCallRecord
 	for _, entry := range td.Entries {
@@ -401,7 +401,7 @@ func TestCodeModeAgentsE2E_DirectVsNestedReadOnlyParityAndMCPPreserved(t *testin
 	netOff := false
 	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly, Network: &netOff}, facts, wsDir)
 	if err != nil {
-		t.Skipf("real read-only sandbox unavailable on this host: %v", err)
+		sandboxtest.SkipWithoutBwrap(t, "real read-only sandbox unavailable on this host: %v", err)
 	}
 	if err := env.EnableSandbox(&rp); err != nil {
 		t.Fatalf("EnableSandbox(ModeReadOnly): %v", err)
@@ -655,10 +655,10 @@ return { ids: [h1.id, h2.id], statuses: [r1.status, r2.status], texts: [r1.text,
 		adapter := &codeModeCallbackAdapter{
 			provider: "openai",
 			handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
-				if requestContainsUserMarker(req, "PAR_CHILD_1") {
+				if agenttest.RequestContainsUserMarker(req, "PAR_CHILD_1") {
 					return agenttest.FinalResponse("child-one-ok"), nil
 				}
-				if requestContainsUserMarker(req, "PAR_CHILD_2") {
+				if agenttest.RequestContainsUserMarker(req, "PAR_CHILD_2") {
 					return agenttest.FinalResponse("child-two-ok"), nil
 				}
 				if rootRound.Add(1) == 1 {
@@ -736,10 +736,10 @@ throw new Error("abort-cell-sentinel");
 		adapter := &codeModeCallbackAdapter{
 			provider: "openai",
 			handle: func(ctx context.Context, req llm.Request) (llm.Response, error) {
-				if requestContainsUserMarker(req, "ABORT_FAST_CHILD") {
+				if agenttest.RequestContainsUserMarker(req, "ABORT_FAST_CHILD") {
 					return agenttest.FinalResponse("fast-done"), nil
 				}
-				if requestContainsUserMarker(req, "ABORT_SLOW_CHILD") {
+				if agenttest.RequestContainsUserMarker(req, "ABORT_SLOW_CHILD") {
 					startOnce.Do(func() { close(childStarted) })
 					<-ctx.Done()
 					return llm.Response{}, ctx.Err()
@@ -802,7 +802,7 @@ throw new Error("abort-cell-sentinel");
 		adapter := &codeModeCallbackAdapter{
 			provider: "openai",
 			handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
-				if !requestContainsUserMarker(req, "test delegate_send hygiene") && requestContainsUserMarker(req, "PERSIST_SEND_CHILD") {
+				if !agenttest.RequestContainsUserMarker(req, "test delegate_send hygiene") && agenttest.RequestContainsUserMarker(req, "PERSIST_SEND_CHILD") {
 					n := childCalls.Add(1)
 					return agenttest.FinalResponse(fmt.Sprintf("child-reply-%d", n)), nil
 				}
@@ -903,7 +903,7 @@ return { a: r1.status, b: r2.status };
 	adapter := &codeModeCallbackAdapter{
 		provider: "openai",
 		handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
-			if requestContainsUserMarker(req, "LEAK_CHILD_") {
+			if agenttest.RequestContainsUserMarker(req, "LEAK_CHILD_") {
 				return agenttest.FinalResponse("ok"), nil
 			}
 			if rootRound.Add(1) == 1 {
@@ -970,7 +970,7 @@ try {
 	adapter := &codeModeCallbackAdapter{
 		provider: "openai",
 		handle: func(ctx context.Context, req llm.Request) (llm.Response, error) {
-			if requestContainsUserMarker(req, "SLOW_UNAWAITED_CHILD") {
+			if agenttest.RequestContainsUserMarker(req, "SLOW_UNAWAITED_CHILD") {
 				select {
 				case <-childBlock:
 				case <-ctx.Done():
@@ -1093,7 +1093,7 @@ return {
 	adapter := &codeModeCallbackAdapter{
 		provider: "openai",
 		handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
-			if requestContainsUserMarker(req, "SDD_IMPL_TASK") {
+			if agenttest.RequestContainsUserMarker(req, "SDD_IMPL_TASK") {
 				n := childTurn.Add(1)
 				for _, td := range req.Tools {
 					if td.Name == "delegate" {
@@ -1104,7 +1104,7 @@ return {
 					return agenttest.FinalResponse("implemented-v1"), nil
 				}
 				if n == 2 {
-					if requestContainsUserMarker(req, "SDD_FIX_ROUND_1") {
+					if agenttest.RequestContainsUserMarker(req, "SDD_FIX_ROUND_1") {
 						childSawHistoryOnRound2.Store(true)
 					}
 					rawOut, _ := json.Marshal(map[string]any{

@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 	daemonserver "primeradiant.com/evener/server"
 )
@@ -568,6 +569,29 @@ func TestHubRelayRoutePublicationUnblocksPendingDelivery(t *testing.T) {
 		joined <- outcome{response, err}
 	}()
 	awaitActivityRelaySignal(f.ctx, t, gateEntered, "replacement read did not enter")
+	// The second notification makes the relay go over its pending queue while
+	// the route is still unresolved. Bind the route right after that pass has
+	// kept the first notification and before it looks at the second: the
+	// second must not overtake the first.
+	bothWaiting := make(chan struct{})
+	var bindDuringPass sync.Once
+	t.Cleanup(installAtomicObserver(&observeHubRelayPendingKept, func() {
+		bindDuringPass.Do(func() {
+			f.relays.mu.Lock()
+			routeBound := f.relays.canonical[canonical].routeChanged
+			f.relays.mu.Unlock()
+			select {
+			case <-bothWaiting:
+			case <-f.ctx.Done():
+				return
+			}
+			releaseOld()
+			select {
+			case <-routeBound:
+			case <-f.ctx.Done():
+			}
+		})
+	}))
 	for _, note := range []string{"replacement-first", "replacement-second"} {
 		replacement.RecordDescendantAppEvent(replacementID, events.SessionEvent{Kind: events.EventNotesUpdated, SessionID: childID, Data: events.NotesUpdatedData{HumanNote: note}})
 	}
@@ -581,14 +605,10 @@ func TestHubRelayRoutePublicationUnblocksPendingDelivery(t *testing.T) {
 			t.Fatalf("replacement wait count = %d, want 2\n%s", i, stacks.String())
 		}
 	}
-	releaseOld()
-	select {
-	case result := <-joined:
-		if result.err != nil || result.response.Thread.Evener.HumanNote != "replacement-second" {
-			t.Fatalf("replacement snapshot: note=%q err=%v", result.response.Thread.Evener.HumanNote, result.err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("route publication did not wake its retained deliveries")
+	close(bothWaiting)
+	result := testwait.Receive(t, "route publication to wake its retained deliveries", joined)
+	if result.err != nil || result.response.Thread.Evener.HumanNote != "replacement-second" {
+		t.Fatalf("replacement snapshot: note=%q err=%v", result.response.Thread.Evener.HumanNote, result.err)
 	}
 	for _, want := range []string{"old-owner", "replacement-first", "replacement-second"} {
 		if got := nextRelayProgressNote(f.ctx, t, existing); got.Ref != childRef || got.HumanNote != want {

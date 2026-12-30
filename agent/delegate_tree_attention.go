@@ -5,9 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -48,70 +48,16 @@ type delegateAttentionState struct {
 	driveTurn uint64
 }
 
-func readExistingDelegateAttentionFold(path, expectedSessionID string) (delegateAttentionFold, error) {
-	// The pre-stat is this boundary's strict shape: a transcript missing here
-	// is an error, where readDelegateAttentionFold keeps missing-as-empty for
-	// its historical callers, and foldcache reports a missing path as an
-	// ordinary absent result rather than an error.
-	info, err := os.Stat(path)
-	if err != nil {
-		return delegateAttentionFold{}, fmt.Errorf("stat delegate attention transcript: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		// Only a regular file can be recognized as unchanged; anything else is
-		// folded as a stream every time.
-		fold, _, err := readExistingDelegateAttentionFoldCompute(path, expectedSessionID)
-		return fold, err
-	}
-	// The fold cache serves an unchanged transcript's fold without re-reading
-	// it: the status sweeps this function backs run per thread/read, and
-	// folding every eligible child's full transcript each time made a click on
-	// a delegate-heavy session cost that session's total delegate transcript
-	// bytes (session_attention.go's delegateAttentionFoldCache). A cache hit
-	// skips the re-read and the post-read stat: a hit proves identical bytes
-	// were fully read and folded in this process already, which is the same
-	// readiness the retirement-prepare call below relies on (its
-	// EstablishDurability flush changes the identity, so flushed-but-unread
-	// bytes still recompute).
-	result, err := delegateAttentionFoldCache.Get(context.Background(), path, extendDelegateAttentionFold(expectedSessionID))
-	if err != nil {
-		return delegateAttentionFold{}, err
-	}
-	// The memo is keyed to the expected session id as well as the path: a hit
-	// computed for a different session (a transcript path reused across
-	// sessions) or an absent result (the transcript removed between the
-	// pre-stat and the cache's stat) must not serve the cached fold. Both
-	// bypass the cache: read, fold, and post-read stat exactly like the
-	// uncached path, leaving the memo untouched.
-	if result.Value.sessionID != expectedSessionID {
-		fold, _, err := readExistingDelegateAttentionFoldCompute(path, expectedSessionID)
-		if err != nil {
-			return delegateAttentionFold{}, err
-		}
-		// readDelegateAttentionFold retains missing-as-empty semantics for historical
-		// callers. This projection boundary is strict, including a removal racing the
-		// fold above.
-		if _, err := os.Stat(path); err != nil {
-			return delegateAttentionFold{}, fmt.Errorf("stat delegate attention transcript after read: %w", err)
-		}
-		return fold, nil
-	}
-	return result.Value.fold, nil
-}
+var attentionReader attentionfold.Reader = attentionfold.ReadCheckpointed
 
-// reconcileDelegateAttentionFromTranscripts is the final bootstrap boundary.
-// It folds every eligible receiver, queues the rows the fold still holds and
-// resolves the rows it no longer carries in one journal batch per delegate,
-// and lowers a rowless legacy boolean through the legacy event.
-func (c *delegateTreeController) reconcileDelegateAttentionFromTranscripts() error {
-	return c.reconcileDelegateAttentionFromTranscriptsPreserving(nil)
-}
-
-// reconcileDelegateAttentionFromTranscriptsPreserving reconciles the journal
-// queue with the transcripts, keeping the rows in preserved. Bootstrap passes
-// the owed starts it just committed: their legacy consumed markers hide them
-// from the transcript's pending set, but the recovered generation still owes
-// them, so resolving them here would lose its wake.
+// reconcileDelegateAttentionFromTranscriptsPreserving is the final bootstrap
+// boundary. It folds every eligible receiver, queues the rows the fold still
+// holds and resolves the rows it no longer carries in one journal batch per
+// delegate, and lowers a rowless legacy boolean through the legacy event. The
+// rows in preserved are kept: bootstrap passes the owed starts it just
+// committed, whose legacy consumed markers hide them from the transcript's
+// pending set, but the recovered generation still owes them, so resolving them
+// here would lose its wake.
 func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreserving(preserved map[string]map[string]struct{}) error {
 	if c == nil {
 		return errors.New("delegate attention controller is nil")
@@ -139,11 +85,11 @@ func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreser
 		if err != nil {
 			return fmt.Errorf("delegate %s attention transcript: %w", ref.delegateID, err)
 		}
-		fold, err := readExistingDelegateAttentionFold(path, sessionID)
+		fold, err := attentionReader.Existing(path, sessionID)
 		if err != nil {
 			return fmt.Errorf("delegate %s attention transcript: %w", ref.delegateID, err)
 		}
-		if ids := fold.pendingIDs(); len(ids) != 0 {
+		if ids := fold.PendingIDs(); len(ids) != 0 {
 			pending[ref.delegateID] = ids
 		}
 	}
@@ -1206,25 +1152,14 @@ func (c *delegateTreeController) holdDelegateAttention(delegateID, attentionID s
 	return err
 }
 
-// holdAttentionRestore marks delegateID as owned by an attention wake pass:
-// its runtime was restored cold and the pass is between that restore and its
-// reservation decision. Release claims must not reap the runtime inside that
-// span — the reservation would commit against a husk and the wake retry would
-// pay a second cold restore. The pass releases the hold at exit, whichever way
-// it decides. Holds count, so overlapping wake passes each keep their own
-// reference and one pass's exit cannot drop another's hold.
-func (c *delegateTreeController) holdAttentionRestore(delegateID string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.holdAttentionRestoreLocked(delegateID)
-}
-
-// holdAttentionRestoreLocked is the one definition of the hold mutation: the
-// nil-map initialization plus the counted hold. Both hold sites share it — the
-// wake driver's selection, which already holds c.mu, and the standalone hold,
-// which takes the mutex itself — so the mutation semantics cannot diverge
-// between what tests exercise and what the driver takes. Callers must hold
-// c.mu.
+// holdAttentionRestoreLocked marks delegateID as owned by an attention wake
+// pass: its runtime was restored cold and the pass is between that restore and
+// its reservation decision. Release claims must not reap the runtime inside
+// that span, because the reservation would commit against a husk and the wake
+// retry would pay a second cold restore. The pass releases the hold at exit,
+// whichever way it decides. Holds count, so overlapping wake passes each keep
+// their own reference and one pass's exit cannot drop another's hold. Callers
+// must hold c.mu.
 func (c *delegateTreeController) holdAttentionRestoreLocked(delegateID string) {
 	if c.attentionRestoreHolds == nil {
 		c.attentionRestoreHolds = make(map[string]int)
@@ -1293,7 +1228,7 @@ func (c *delegateTreeController) armColdDelegateAttentionOnce(delegateID, attent
 	if err != nil {
 		return false, err
 	}
-	ids, err := readPendingDelegateAttention(path, sessionID)
+	ids, err := attentionReader.Pending(path, sessionID)
 	if err != nil {
 		return false, err
 	}
@@ -1362,20 +1297,6 @@ func (c *delegateTreeController) residentDelegateRuntimeLocked(delegateID string
 func (c *delegateTreeController) idleRestorableLocked(delegateID string) bool {
 	aggregate := c.durable[delegateID]
 	return !c.closing && aggregate != nil && aggregate.Phase == delegatestore.PhaseIdle && aggregate.Resumable && aggregate.PendingStopSeq == 0 && !c.reclamationCoversLocked(delegateID)
-}
-
-// AttachIdleRuntime installs only the exact lazily restored runtime identity.
-// It creates no generation and writes no durable controller event.
-func (c *delegateTreeController) AttachIdleRuntime(delegateID string, runtime *Session) error {
-	if c == nil || runtime == nil || delegateID == "" {
-		return errDelegateTargetBusy
-	}
-	installation, err := c.beginIdleRuntimeInstallation(delegateID)
-	if err != nil {
-		return err
-	}
-	defer installation.release()
-	return installation.attach(runtime)
 }
 
 // An installation owns admission across manager bind and publication. Its

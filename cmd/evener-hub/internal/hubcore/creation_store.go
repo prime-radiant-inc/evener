@@ -28,7 +28,8 @@ const (
 	creationMaxTerminalRecords        = 200
 )
 
-// CreationState is the durable lifecycle state of one keyed thread/start.
+// CreationState is the durable lifecycle state of one keyed thread/start or
+// thread/fork.
 type CreationState string
 
 const (
@@ -38,8 +39,10 @@ const (
 	CreationStateUncertain CreationState = "uncertain"
 )
 
-// CreationRecord persists deduplication state for one keyed thread/start
-// without storing prompt text or image bytes.
+// CreationRecord persists deduplication state for one keyed thread/start or
+// thread/fork without storing prompt text or image bytes. Both are the same
+// record: PayloadHash covers the method, and a hub that knows only thread/start
+// reads the file strictly, so a fork adds no field or state of its own.
 type CreationRecord struct {
 	ClientMutationID      string          `json:"client_mutation_id"`
 	PayloadHash           string          `json:"payload_hash"`
@@ -66,7 +69,7 @@ type creationStoreFaults struct {
 }
 
 // CreationOwner represents the active in-flight executor for one keyed
-// thread/start so concurrent duplicates coalesce onto it.
+// thread/start or thread/fork so concurrent duplicates coalesce onto it.
 type CreationOwner struct {
 	id          string
 	payloadHash string
@@ -84,7 +87,7 @@ type CreationAcquireResult struct {
 	Response *appwire.ThreadStartResponse
 }
 
-// CreationStore durably tracks keyed thread/start mutations under
+// CreationStore durably tracks keyed thread/start and thread/fork mutations under
 // <HubStateRoot>/creations/state.json and coalesces concurrent retries.
 type CreationStore struct {
 	mu      sync.Mutex
@@ -144,10 +147,44 @@ func CreationPayloadHash(params appwire.ThreadStartParams) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// ForkPayloadHash computes the canonical SHA-256 hex digest over thread/fork
+// parameters. The method is part of the digest, so an ID used for a start never
+// matches a fork.
+func ForkPayloadHash(params appwire.ThreadForkParams) (string, error) {
+	params.ClientMutationID = ""
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return "", fmt.Errorf("marshal canonical thread/fork payload: %w", err)
+	}
+	sum := sha256.Sum256(append([]byte(appwire.MethodThreadFork+"\n"), raw...))
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // Acquire claims ownership of a new or spawned keyed thread/start, waits on an
 // active in-flight owner, replays a completed record, or refuses conflicts and
 // uncertain outcomes.
 func (s *CreationStore) Acquire(ctx context.Context, id, payloadHash string, hasInitialInput bool, initialTurnMutationID string) (CreationAcquireResult, error) {
+	return s.acquire(ctx, CreationRecord{
+		ClientMutationID: id, PayloadHash: payloadHash,
+		HasInitialInput: hasInitialInput, InitialTurnMutationID: initialTurnMutationID,
+		State: CreationStateSpawning,
+	})
+}
+
+// AcquireFork is Acquire for a keyed thread/fork. A new record names the child
+// session before any of its files exist, which is why it is Spawned from the
+// start: whatever happens to the hub, the owner of a retry knows which session
+// to look for, and never has to answer that the outcome is uncertain.
+func (s *CreationStore) AcquireFork(ctx context.Context, id, payloadHash, childRef, childID string) (CreationAcquireResult, error) {
+	return s.acquire(ctx, CreationRecord{
+		ClientMutationID: id, PayloadHash: payloadHash,
+		CreatedRef: childRef, CreatedSessionID: childID,
+		State: CreationStateSpawned,
+	})
+}
+
+func (s *CreationStore) acquire(ctx context.Context, rec CreationRecord) (CreationAcquireResult, error) {
+	id, payloadHash := rec.ClientMutationID, rec.PayloadHash
 	if s == nil {
 		return CreationAcquireResult{}, appwire.MutationUnknown(id, "creation store is unavailable")
 	}
@@ -164,11 +201,7 @@ func (s *CreationStore) Acquire(ctx context.Context, id, payloadHash string, has
 		return res, err
 	}
 
-	rec := CreationRecord{
-		ClientMutationID: id, PayloadHash: payloadHash,
-		HasInitialInput: hasInitialInput, InitialTurnMutationID: initialTurnMutationID,
-		State: CreationStateSpawning, UpdatedAt: s.now(),
-	}
+	rec.UpdatedAt = s.now()
 	next := maps.Clone(s.records)
 	next[id] = rec
 	if committed, err := s.commitLocked(next); err != nil {
@@ -291,6 +324,15 @@ func (s *CreationStore) MarkUncertain(id string) error {
 
 // RollbackSpawning deletes a CreationStateSpawning record refused before creating any session.
 func (s *CreationStore) RollbackSpawning(id string) error {
+	return s.rollback(id, CreationStateSpawning)
+}
+
+// RollbackFork deletes the record of a fork refused before its child session was finished.
+func (s *CreationStore) RollbackFork(id string) error {
+	return s.rollback(id, CreationStateSpawned)
+}
+
+func (s *CreationStore) rollback(id string, from CreationState) error {
 	if s == nil {
 		return errors.New("creation store is not configured")
 	}
@@ -300,7 +342,7 @@ func (s *CreationStore) RollbackSpawning(id string) error {
 	if !ok {
 		return nil
 	}
-	if rec.State != CreationStateSpawning {
+	if rec.State != from {
 		return fmt.Errorf("cannot rollback creation %q in state %q", id, rec.State)
 	}
 	delete(s.records, id)
@@ -436,7 +478,7 @@ func loadCreationRecordsFS(fs afero.Fs, stateRoot string) (map[string]CreationRe
 }
 
 func conflictingCreationError(id string) error {
-	return appwire.ConflictingMutationID("clientMutationId is already used by another thread/start payload").NotAccepted(id)
+	return appwire.ConflictingMutationID("clientMutationId is already used by another request").NotAccepted(id)
 }
 
 func sanitizeThreadSnapshot(thread appwire.Thread) appwire.Thread {

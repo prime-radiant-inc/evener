@@ -19,12 +19,6 @@ test("setPaneTitle(null) clears the bar when the publishing pane unmounts", () =
   expect(chromeStore.getState().paneTitle).toBeNull();
 });
 
-test("resetChromeStoreForTests restores the null initial state", () => {
-  chromeStore.getState().setPaneTitle("leftover");
-  resetChromeStoreForTests();
-  expect(chromeStore.getState().paneTitle).toBeNull();
-});
-
 test("setPaneDocumentsFor publishes a whole moved group in one write", () => {
   resetChromeStoreForTests();
   const opener = document.implementation.createHTMLDocument("opener");

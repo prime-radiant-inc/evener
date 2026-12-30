@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -33,7 +34,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 	if retained := s.subagents.get(descriptor.ChildSessionID); retained != nil && retained.sess != nil {
 		return retained, false, nil
 	}
-	policy, err := s.restoreDelegateSandboxFloor(&descriptor)
+	policy, err := delegatebox.Restore(&descriptor, s.currentEnv, s.delegateSandboxHost, s.delegateFileToolEnforceable)
 	if err != nil {
 		return nil, false, err
 	}
@@ -96,6 +97,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 			return nil, false, err
 		}
 	}
+	inherited := s.configSnapshot().spawn
 	restoreCfg := RestoreSessionConfig{
 		MemoryStateRoot:         s.cfg.MemoryStateRoot,
 		DisableMemory:           s.cfg.DisableMemory || descriptor.Config.DisableMemory,
@@ -128,6 +130,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 		sandboxProvisioned:        true,
 		spawn: spawnConfig{
 			delegateController:            s.delegateController,
+			lockTracer:                    s.lockTracer,
 			retirementController:          s.retirementController.Load(),
 			delegateRootSessionID:         s.delegateRootSessionID,
 			owningDelegateID:              started.lease.delegateID,
@@ -138,9 +141,9 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 			parentItemID:                  descriptor.OriginItemID,
 			parentDelegateID:              started.lease.delegateID,
 			forwardJobEvent:               s.jobManager.forwardEvent,
-			descendantEvent:               s.cfg.spawn.descendantEvent,
-			descendantRecorded:            s.cfg.spawn.descendantRecorded,
-			descendantPublication:         s.cfg.spawn.descendantPublication,
+			descendantEvent:               inherited.descendantEvent,
+			descendantRecorded:            inherited.descendantRecorded,
+			descendantPublication:         inherited.descendantPublication,
 			treeCounter:                   s.cfg.spawn.treeCounter,
 			driveCounter:                  s.cfg.spawn.driveCounter,
 			parentSteer:                   s.steerWithProvenance,
@@ -158,6 +161,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 			ceilingReachabilityExcluded:   append([]string(nil), descriptor.CeilingReachabilityExcluded...),
 			deniedToolNames:               s.unavailableMemoryToolNames(),
 			isolation:                     descriptor.Isolation,
+			ownWorktree:                   descriptor.Isolation == "worktree",
 			communicateOutputSchema:       cloneMap(resultSchema),
 			parentWatchGranted:            descriptor.ParentWatchGranted,
 			jobActivityClock:              s.jobActivityClock,
@@ -236,6 +240,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 	now := s.sclock().Now()
 	stableDescriptor := cloneDelegateStartDescriptor(descriptor)
 	sub := &subagent{
+		mu:               s.subagents.childLock(),
 		id:               descriptor.ChildSessionID,
 		sess:             child,
 		status:           SubagentCompleted,
@@ -278,7 +283,7 @@ func (s *Session) restoreDelegateEnvironmentFor(descriptor delegatestore.Descrip
 		if envDir == "" {
 			return nil, "", false, errors.New("delegate has a persisted worktree but no restore root or working directory")
 		}
-		env, ownsFresh, err := s.prepareSubagentEnvironmentFor(envDir, policy, descriptor.ChildSessionID)
+		env, ownsFresh, err := s.prepareSubagentEnvironmentFor(envDir, policy, descriptor.ChildSessionID, meta.ScratchTempDir)
 		return env, envDir, ownsFresh, err
 	}
 	// A shared child (no worktree isolation, no per-delegate sandbox) ran on its
@@ -287,7 +292,7 @@ func (s *Session) restoreDelegateEnvironmentFor(descriptor delegatestore.Descrip
 	if shared := s.sharedRestoreEnvironment(descriptor); shared != nil {
 		return shared, strings.TrimSpace(descriptor.WorkingDir), false, nil
 	}
-	env, ownsFresh, err := s.prepareSubagentEnvironmentFor(descriptor.WorkingDir, policy, descriptor.ChildSessionID)
+	env, ownsFresh, err := s.prepareSubagentEnvironmentFor(descriptor.WorkingDir, policy, descriptor.ChildSessionID, meta.ScratchTempDir)
 	return env, strings.TrimSpace(descriptor.WorkingDir), ownsFresh, err
 }
 
@@ -335,7 +340,7 @@ func (s *Session) sharedRestoreEnvironment(descriptor delegatestore.Descriptor) 
 // child. Every path funnels through it — restoreIdle's retained and
 // reconstructed children, and restoreIdleForSend's existing-child return.
 // Close-time disposal leaves a kept changed lane unlocked ("switch-able until
-// revived", spec §9 Guards), and prune's orphan arm (#5471) and the
+// revived", spec §9 Guards), and sweep's orphan arm (#5471) and the
 // documented manual unlock can release a resumable delegate's lane; an
 // unlocked lane is re-locked, a lane still carrying this session's marker is
 // adopted, a lane held by anyone else is a refusal, and a removed lane fails
@@ -383,7 +388,7 @@ func (runtime delegateRuntime) restoreIdleForSend(started delegateStartCommit) (
 			}
 			return existing, false, finish, nil
 		}
-		reconstructed, waitErr := pending.wait()
+		reconstructed, waitErr := pending.Wait()
 		return reconstructed, false, finish, waitErr
 	}
 	finish = func(sub *subagent, restoreErr error) {
@@ -392,29 +397,6 @@ func (runtime delegateRuntime) restoreIdleForSend(started delegateStartCommit) (
 	}
 	sub, restored, restoreErr := runtime.restoreIdle(started)
 	return sub, restored, finish, restoreErr
-}
-
-func sandboxPolicyFromStableSnapshot(snapshot *delegatestore.SandboxSnapshot) *sandbox.SandboxPolicy {
-	if snapshot == nil {
-		return nil
-	}
-	mode, err := sandbox.ParseMode(snapshot.Mode)
-	if err != nil {
-		return nil
-	}
-	policy := &sandbox.SandboxPolicy{
-		Mode:               mode,
-		WriteBlocked:       snapshot.WriteBlocked,
-		DenylistAdd:        append([]string(nil), snapshot.DenylistAdd...),
-		DenylistRemove:     append([]string(nil), snapshot.DenylistRemove...),
-		ExtraWritableRoots: append([]string(nil), snapshot.ExtraWritableRoots...),
-		ExtraReadRoots:     append([]string(nil), snapshot.ExtraReadRoots...),
-	}
-	if snapshot.Network != nil {
-		network := *snapshot.Network
-		policy.Network = &network
-	}
-	return policy
 }
 
 func (s *Session) resolveStableSharedTaskStore(ownerSessionID string) (*task.TaskStore, error) {

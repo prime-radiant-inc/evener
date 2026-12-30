@@ -19,7 +19,7 @@ func TestSeatbeltWrapArgvShape(t *testing.T) {
 		Network: true,
 		Spawned: AccessScope{Read: ReadAnywhere, WriteRoots: []string{"/work/tree"}},
 	}
-	argv, err := seatbeltWrap([]string{"/bin/echo", "hi"}, rp, "/evener-session-tmp", "/work/tree")
+	argv, err := seatbeltWrap([]string{"/bin/echo", "hi"}, rp, SessionDirs{Scratch: "/evener-session-scratch", Tmp: "/evener-session-tmp"}, "/work/tree")
 	if err != nil {
 		t.Fatalf("seatbeltWrap: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestConfineSetsSeatbeltDir(t *testing.T) {
 		Spawned: AccessScope{Read: ReadAnywhere, WriteRoots: []string{"/work/tree"}},
 		Git:     GitLayout{WorktreeRoot: "/work/tree"},
 	}
-	w, err := NewWrapper(rp, "/usr/bin/sandbox-exec", "/evener-session-tmp")
+	w, err := NewWrapper(rp, "/usr/bin/sandbox-exec", SessionDirs{Scratch: "/evener-session-tmp"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestConfineTrustedInfraKeepsSeatbeltNetworkUnderNetOff(t *testing.T) {
 		Spawned: AccessScope{Read: ReadAnywhere, WriteRoots: []string{"/work/tree"}},
 		Git:     GitLayout{WorktreeRoot: "/work/tree"},
 	}
-	w, err := NewWrapper(rp, "/usr/bin/sandbox-exec", "/evener-session-tmp")
+	w, err := NewWrapper(rp, "/usr/bin/sandbox-exec", SessionDirs{Scratch: "/evener-session-tmp"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}

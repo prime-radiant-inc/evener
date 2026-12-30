@@ -49,6 +49,14 @@ const (
 // testable without a real 30-second wait.
 var commandTimeout = defaultCommandTimeout
 
+// commandContext carries one run's deadline; a test seam passes the deadline
+// at a chosen point of the command, however long its processes take to start.
+var commandContext = defaultCommandContext
+
+func defaultCommandContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), commandTimeout)
+}
+
 // drainGrace bounds the post-exit drain (the WaitDelay) the same way
 // commandTimeout bounds the run, and is a test seam for the same reason:
 // the ErrWaitDelay path is reachable only when the grace is strictly
@@ -108,17 +116,21 @@ var (
 	mintGroup  singleflight.Group
 )
 
-// cacheKey renders one cache identity. A nil env (the process environment)
-// keys by command alone, the sharing Expand has always had; an explicit env
-// keys by a length-prefixed, sorted rendering of the entries, so no command
-// text or entry list can collide with another's.
+// A nil env inherits the process environment. For explicit environments
+// sort by name only, preserving duplicate order because os/exec uses the
+// last value for each name.
 func cacheKey(command string, env []string) string {
 	if env == nil {
 		return "\x00" + command
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "\x01%d\x00%s", len(command), command)
-	for _, kv := range slices.Sorted(slices.Values(env)) {
+	entries := slices.SortedStableFunc(slices.Values(env), func(a, b string) int {
+		ka, _, _ := strings.Cut(a, "=")
+		kb, _, _ := strings.Cut(b, "=")
+		return strings.Compare(ka, kb)
+	})
+	for _, kv := range entries {
 		fmt.Fprintf(&b, "\x01%d\x00%s", len(kv), kv)
 	}
 	return b.String()
@@ -133,6 +145,7 @@ func ResetForTest() {
 	RunCommand = realRunCommand
 	Now = time.Now
 	commandTimeout = defaultCommandTimeout
+	commandContext = defaultCommandContext
 	drainGrace = defaultDrainGrace
 }
 
@@ -263,7 +276,7 @@ func realRunCommand(command string, env []string) (string, error) {
 		// requirement, never the command.
 		return "", &CommandError{Detail: "command expressions are not supported on this platform: its processes cannot be contained to one group"}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	ctx, cancel := commandContext()
 	defer cancel()
 	shell, flag := "sh", "-c"
 	if runtime.GOOS == "windows" {
@@ -279,13 +292,8 @@ func realRunCommand(command string, env []string) (string, error) {
 	// calls Cancel at the deadline, before the process is reaped, so the pid
 	// still names our child then.
 	cmd.SysProcAttr = procgroup.SysProcAttr()
-	// os/exec invokes Cancel only from the goroutine Start spawns, so
-	// Process is always set; the nil check keeps the kill safe in this
-	// closure without depending on the stdlib's internal contract.
 	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			procgroup.Kill(cmd.Process.Pid)
-		}
+		procgroup.Kill(cmd.Process.Pid)
 		return nil
 	}
 	// WaitDelay makes the timeout a hard bound: a descendant that escaped

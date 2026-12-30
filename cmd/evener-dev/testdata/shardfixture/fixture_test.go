@@ -29,6 +29,7 @@ func TestMain(m *testing.M) {
 	}
 	recordTestTimeout()
 	recordShardSkip()
+	recordStaticBin()
 	done := announceLiveShard()
 	code := m.Run()
 	if done != nil {
@@ -53,6 +54,18 @@ func recordTestTimeout() {
 	}
 	timeout := flag.Lookup("test.timeout").Value.String()
 	_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s.%d", role, os.Getpid())), []byte(timeout), 0o644)
+}
+
+// recordStaticBin, when SHARD_FIXTURE_STATIC_DIR is set, records what the
+// binary EVENER_AGENT_STATIC_BIN names prints, as shard.<pid>, for an invocation
+// carrying the run file. Inert unless the test asks for it.
+func recordStaticBin() {
+	dir := os.Getenv("SHARD_FIXTURE_STATIC_DIR")
+	if dir == "" || os.Getenv("EVENER_SHARD_RUN_FILE") == "" {
+		return
+	}
+	out, _ := exec.Command(os.Getenv("EVENER_AGENT_STATIC_BIN")).Output()
+	_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("shard.%d", os.Getpid())), out, 0o644)
 }
 
 // recordShardSkip, when SHARD_FIXTURE_SKIP_DIR is set, records the -test.skip

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/internal/commitprovenance"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/llm"
 	_ "primeradiant.com/evener/llm/providers/all"
@@ -36,23 +38,23 @@ type runConfig struct {
 	fastCheapModel            string // --fast-cheap-model override for auxiliary side calls
 	visionModel               string // --vision-model override for the image-description side-channel
 	workDir                   string
-	reclaimScratch            func(string) // production entry point's crashed-scratch sweep; nil in tests
-	stateDir                  string       // --state-dir override
-	disableMemory             bool         // sticky session-wide native memory opt-out
-	systemPrompt              string       // --system-prompt file path
-	systemPromptAppend        []string     // --system-prompt-append file paths
-	maxRounds                 int          // --max-rounds (-1=default, 0=unlimited, >0=limit)
-	maxSubagentDepth          int          // --max-subagent-depth (-1=default, 0=disabled)
-	maxConcurrentDelegates    int          // --max-concurrent-delegates (-1=default)
-	maxRetainedTerminal       int          // --max-retained-terminal (-1=default)
-	shareTaskStore            bool         // --share-task-store
-	resultToolName            string       // --result-tool-name override
-	reasoningEffort           string       // --reasoning-effort override (or EVENER_REASONING_EFFORT)
-	contextStrategy           string       // --context-strategy
-	compactAtPercent          int          // --compact-at-percent (0=default)
-	exportATIF                string       // --export-atif path
-	exportATIFProviderHandles string       // --export-atif-provider-handles
-	outputSchema              string       // --output-schema: raw JSON schema applied to communicate.output
+	reclaimScratch            func()   // production entry point's crashed-scratch sweep; nil in tests
+	stateDir                  string   // --state-dir override
+	disableMemory             bool     // sticky session-wide native memory opt-out
+	systemPrompt              string   // --system-prompt file path
+	systemPromptAppend        []string // --system-prompt-append file paths
+	maxRounds                 int      // --max-rounds (-1=default, 0=unlimited, >0=limit)
+	maxSubagentDepth          int      // --max-subagent-depth (-1=default, 0=disabled)
+	maxConcurrentDelegates    int      // --max-concurrent-delegates (-1=default)
+	maxRetainedTerminal       int      // --max-retained-terminal (-1=default)
+	shareTaskStore            bool     // --share-task-store
+	resultToolName            string   // --result-tool-name override
+	reasoningEffort           string   // --reasoning-effort override (or EVENER_REASONING_EFFORT)
+	contextStrategy           string   // --context-strategy
+	compactAtPercent          int      // --compact-at-percent (0=default)
+	exportATIF                string   // --export-atif path
+	exportATIFProviderHandles string   // --export-atif-provider-handles
+	outputSchema              string   // --output-schema: raw JSON schema applied to communicate.output
 	verbose                   bool
 	agentName                 string // --agent persona name (default: default)
 	stdout                    io.Writer
@@ -71,6 +73,7 @@ type runConfig struct {
 	runTimeout                  time.Duration // --timeout; zero disables
 	sandboxMode                 string        // --sandbox mode name (default "off")
 	sandboxNet                  string        // --sandbox-net on|off
+	worktreeDir                 string        // --worktree-dir (empty keeps the default or a resumed value)
 	commitProvenance            string        // --commit-provenance coauthor|off (empty keeps the default or a resumed value)
 	apiLog                      string        // --api-log on|off (default off)
 	preloadTools                []string      // --preload-tool tool names preloaded in full at session start
@@ -181,14 +184,6 @@ func run(ctx context.Context, cfg runConfig) error {
 		}
 		cfg.workDir = filepath.Join(launchDir, cfg.workDir)
 	}
-	// The caller's directory is only the fallback: a resume that selects a
-	// different workspace must sweep that one alone, once.
-	callerWorkDir := cfg.workDir
-	reclaimScratch := func(dir string) {
-		if cfg.reclaimScratch != nil {
-			cfg.reclaimScratch(dir)
-		}
-	}
 	// Before anything that can create the user config root: the legacy-data
 	// guard inside EnsureUserConfigDirs reads an existing root as already
 	// migrated, and resolving a requested bundled plugin materializes it under
@@ -243,9 +238,11 @@ func run(ctx context.Context, cfg runConfig) error {
 			return fmt.Errorf("resolve project state: %w", err)
 		}
 	}
+	if cfg.reclaimScratch != nil {
+		cfg.reclaimScratch()
+	}
 	// --list-sessions: print and exit.
 	if cfg.listSessions {
-		reclaimScratch(callerWorkDir)
 		return listSessions(cfg, stateDir)
 	}
 
@@ -257,7 +254,6 @@ func run(ctx context.Context, cfg runConfig) error {
 		if cfg.resumeWith != "" {
 			m, err := resolveSessionMeta(cfg, stateDir)
 			if err != nil {
-				reclaimScratch(callerWorkDir)
 				return err
 			}
 			meta = &m
@@ -265,19 +261,16 @@ func run(ctx context.Context, cfg runConfig) error {
 			resolution, err := resolveResumeBucketAndMeta(cmdutil.ResolveSessionMeta, stateDir, cfg.resume, cfg.resumeLast,
 				cfg.resume != "" && !cfg.resumeLast && !stateDirExplicit)
 			if err != nil {
-				reclaimScratch(callerWorkDir)
 				return err
 			}
 			meta = &resolution.meta
 			stateDir = resolution.stateDir
 			cfg.workDir, project, err = adoptResumedWorkingDir(resolution, explicitWorkDir, cfg.workDir, project)
 			if err != nil {
-				reclaimScratch(callerWorkDir)
 				return err
 			}
 		}
 	}
-	reclaimScratch(cfg.workDir)
 	mcpOAuthStoreRoot, storeRootErr := resolveSessionMCPOAuthStoreRoot(stateDir, stateDirOverride)
 	if storeRootErr != nil {
 		return fmt.Errorf("resolve MCP OAuth store root: %w", storeRootErr)
@@ -359,31 +352,38 @@ func run(ctx context.Context, cfg runConfig) error {
 	}
 	defer closeAPILog() //nolint:errcheck
 	var resumeWithChildID string
-	resumeWithRollbackAllowed := false
 	resumeWithCommitted := false
 	if meta != nil && cfg.resumeWith != "" {
 		childConfig := meta.Config.Clone()
 		childConfig.PluginDirs = append([]string(nil), resolvedPlugins.SelectedDirs...)
-		childID, err := agent.AsideSessionWithConfig(stateDir, meta.ID, childConfig)
+		childID, err := identifier.NewSessionID()
 		if err != nil {
 			return fmt.Errorf("create resume-with session: %w", err)
 		}
+		if err := requireFreshResumeWithChildID(stateDir, childID, false); err != nil {
+			return fmt.Errorf("create resume-with session: %w", err)
+		}
+		if err := reserveSession(childID); err != nil {
+			return err
+		}
+		if err := requireFreshResumeWithChildID(stateDir, childID, true); err != nil {
+			return fmt.Errorf("create resume-with session: %w", err)
+		}
+		if _, err := agent.AsideSessionWithConfig(stateDir, meta.ID, childConfig, agent.WithForkChildID(childID)); err != nil {
+			if removeErr := os.Remove(schema.SessionAPILogPath(stateDir, childID)); removeErr != nil && !os.IsNotExist(removeErr) {
+				fmt.Fprintf(cfg.stderr, "warning: could not clean up resume-with reservation %s: %v\n", childID, removeErr) //nolint:errcheck
+			}
+			return fmt.Errorf("create resume-with session: %w", err)
+		}
 		resumeWithChildID = childID
-		resumeWithRollbackAllowed = true
 		defer func() {
-			if resumeWithCommitted || !resumeWithRollbackAllowed {
+			if resumeWithCommitted {
 				return
 			}
 			if err := agent.RemoveSessionArtifacts(stateDir, resumeWithChildID); err != nil {
 				fmt.Fprintf(cfg.stderr, "warning: could not roll back resume-with session %s: %v\n", resumeWithChildID, err) //nolint:errcheck
 			}
 		}()
-		if err := reserveSession(resumeWithChildID); err != nil {
-			if errors.Is(err, llm.ErrAPILogTargetLocked) {
-				resumeWithRollbackAllowed = false
-			}
-			return err
-		}
 		childMeta, err := schema.LoadSessionMeta(stateDir, childID)
 		if err != nil {
 			return fmt.Errorf("load resume-with session: %w", err)
@@ -471,6 +471,7 @@ func run(ctx context.Context, cfg runConfig) error {
 		OpenAIResponsesContinuation: settings.openAIResponsesContinuation,
 		ProviderIdleTimeout:         cfg.providerIdleTimeout,
 		CommitProvenance:            commitProvenance,
+		WorktreeDir:                 cfg.worktreeDir,
 		ResolveProfile:              cmdutil.BuildResolveProfile(client),
 		StartupModelListing:         startupListing,
 	}
@@ -514,6 +515,12 @@ func run(ctx context.Context, cfg runConfig) error {
 		}
 	}
 	if meta != nil {
+		var projectMCPFiles []string
+		if launchRoot := delegateLaunchConfigRoot(); launchRoot != "" && filepath.IsAbs(launchRoot) {
+			if resolved, resolveErr := launchconfig.ResolveForMCPListing(launchRoot, env.WorkingDirectory()); resolveErr == nil {
+				projectMCPFiles = slices.Concat(resolved.ProjectMCPConfigs, resolved.RefusedRepoMCPConfigs)
+			}
+		}
 		sess, err = runRestoreSession(client, profile, env, *meta, agent.RestoreSessionConfig{
 			MemoryStateRoot:             baseSessionCfg.MemoryStateRoot,
 			DisableMemory:               cfg.disableMemory,
@@ -521,6 +528,8 @@ func run(ctx context.Context, cfg runConfig) error {
 			StateDir:                    stateDir,
 			MCPOAuthStoreRoot:           mcpOAuthStoreRoot,
 			ApproveProjectMCP:           baseSessionCfg.ApproveProjectMCP,
+			UserMCPConfigFiles:          baseSessionCfg.MCPConfigFiles,
+			ProjectMCPConfigFiles:       projectMCPFiles,
 			Project:                     project,
 			ResolveProfile:              baseSessionCfg.ResolveProfile,
 			StartupModelListing:         startupListing,
@@ -531,6 +540,7 @@ func run(ctx context.Context, cfg runConfig) error {
 			ProviderIdleTimeout:         cfg.providerIdleTimeout,
 			CompactAtPercent:            cfg.compactAtPercent,
 			CommitProvenance:            cfg.commitProvenance,
+			WorktreeDir:                 cfg.worktreeDir,
 			PreloadTools:                baseSessionCfg.PreloadTools,
 			CodeMode:                    cfg.codeModeExplicit,
 			ToolMode:                    baseSessionCfg.ToolMode,
@@ -593,6 +603,9 @@ func run(ctx context.Context, cfg runConfig) error {
 	if line := runSandboxLine(env); line != "" {
 		fmt.Fprintln(cfg.stderr, line) //nolint:errcheck
 	}
+	if base := env.TransientScratchBase(); base != "" {
+		fmt.Fprintf(cfg.stderr, "warning: this session's scratch is in %s, which belongs to the session that started it and is deleted when that session ends\n", base) //nolint:errcheck
+	}
 
 	var done <-chan struct{}
 	if cfg.verbose {
@@ -627,6 +640,34 @@ func run(ctx context.Context, cfg runConfig) error {
 	}
 
 	fmt.Fprintln(cfg.stdout, result) //nolint:errcheck
+	return nil
+}
+
+// requireFreshResumeWithChildID refuses an ID that already owns session
+// artifacts. reservedAPILog skips the API-log target only immediately after
+// this launch reserved it, when any other artifact still proves a prior child.
+func requireFreshResumeWithChildID(stateDir, childID string, reservedAPILog bool) error {
+	sessionsDir := schema.SessionsDir(stateDir)
+	for _, suffix := range schema.SessionArtifactSuffixes {
+		if reservedAPILog && suffix == schema.SessionAPILogSuffix {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(sessionsDir, childID+suffix)); err == nil {
+			return fmt.Errorf("resume-with child session %s is already occupied", childID)
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("inspect resume-with child artifact %s%s: %w", childID, suffix, err)
+		}
+	}
+	for _, path := range []string{
+		filepath.Join(sessionsDir, childID+schema.SessionMetaTombstoneSuffix),
+		filepath.Join(sessionsDir, childID),
+	} {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("resume-with child session %s is already occupied", childID)
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("inspect resume-with child path %s: %w", path, err)
+		}
+	}
 	return nil
 }
 

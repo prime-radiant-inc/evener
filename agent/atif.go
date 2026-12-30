@@ -8,13 +8,8 @@ import (
 	"path/filepath"
 
 	"primeradiant.com/evener/agent/internal/atif"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
-)
-
-var (
-	atifMarshalIndent = json.MarshalIndent
-	atifMkdirAll      = os.MkdirAll
-	atifWriteFile     = os.WriteFile
 )
 
 // exportATIF reads a transcript JSONL file, converts it to an ATIF v1.7
@@ -24,7 +19,7 @@ func exportATIF(transcriptPath, outPath, providerHandleMode string) error {
 	if err != nil {
 		return err
 	}
-	transcriptData, err := readTranscriptFull(context.Background(), transcriptPath, filepath.Dir(filepath.Dir(transcriptPath)))
+	transcriptData, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath, filepath.Dir(filepath.Dir(transcriptPath)))
 	if err != nil {
 		return fmt.Errorf("read transcript: %w", err)
 	}
@@ -33,14 +28,14 @@ func exportATIF(transcriptPath, outPath, providerHandleMode string) error {
 		opts.LaunchSystemPrompt = schema.LaunchSystemPromptBesideTranscript(transcriptPath)
 	}
 	traj := atif.Convert(transcriptData.Header, transcriptData.Entries, opts)
-	data, err := atifMarshalIndent(traj, "", "  ")
+	data, err := json.MarshalIndent(traj, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal ATIF: %w", err)
 	}
-	if err := atifMkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
-	if err := atifWriteFile(outPath, data, 0o644); err != nil {
+	if err := os.WriteFile(outPath, data, 0o644); err != nil {
 		return fmt.Errorf("write ATIF: %w", err)
 	}
 	return nil

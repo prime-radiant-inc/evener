@@ -14,7 +14,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
 )
 
-func checkCompletePaths(t *testing.T) {
+func TestCompletePaths(t *testing.T) {
 	// Use a fake home so that empty prefix and ~ expansion are deterministic.
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -195,12 +195,12 @@ func checkCompletePaths(t *testing.T) {
 	})
 }
 
-// checkCompletePaths_SymlinksOnRealTree exercises symlink handling against a
+// TestCompletePaths_SymlinksOnRealTree exercises symlink handling against a
 // real directory tree rather than a hand-built entry list: os.ReadDir reports
 // a symlink-to-directory with IsDir() false, which no fabricated DirEntry
 // reproduces faithfully, and browsing to a symlinked project directory is the
 // user-visible behavior at stake.
-func checkCompletePaths_SymlinksOnRealTree(t *testing.T) {
+func TestCompletePaths_SymlinksOnRealTree(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	realDir := filepath.Join(home, "alpha")
@@ -264,12 +264,12 @@ func checkCompletePaths_SymlinksOnRealTree(t *testing.T) {
 	}
 }
 
-// checkCompletePaths_DotRunsOnRealTree walks the whole family of dot-shaped
+// TestCompletePaths_DotRunsOnRealTree walks the whole family of dot-shaped
 // last components against a real tree, because they are only distinguishable
 // once the filesystem is asked: "." is a no-op path element to filepath.Clean
 // (the user means "show me the dotted names"), ".." is a real climb, and
 // "..."/"...." are ordinary filenames that happen to start with dots.
-func checkCompletePaths_DotRunsOnRealTree(t *testing.T) {
+func TestCompletePaths_DotRunsOnRealTree(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	sep := string(filepath.Separator)
@@ -369,7 +369,7 @@ func checkCompletePaths_DotRunsOnRealTree(t *testing.T) {
 	}
 }
 
-func checkCompletePaths_TraversalReturnsNoSuggestions(t *testing.T) {
+func TestCompletePaths_TraversalReturnsNoSuggestions(t *testing.T) {
 	resp, err := fspaths.CompletePaths(appwire.PathsCompleteParams{Prefix: "../"})
 	if err != nil {
 		t.Fatal(err)
@@ -379,12 +379,12 @@ func checkCompletePaths_TraversalReturnsNoSuggestions(t *testing.T) {
 	}
 }
 
-// checkCompletePaths_EmptyResultMarshalsAsEmptyArray pins the WIRE shape of an
+// TestCompletePaths_EmptyResultMarshalsAsEmptyArray pins the WIRE shape of an
 // empty completion, not just its length: a nil Data slice marshals as JSON
 // `null`, and the generated TypeScript declares `data: string[]`, so a null
 // reaches the browser as a value the type system promised could not exist and
 // the first `.length` on it takes down the React tree.
-func checkCompletePaths_EmptyResultMarshalsAsEmptyArray(t *testing.T) {
+func TestCompletePaths_EmptyResultMarshalsAsEmptyArray(t *testing.T) {
 	empty := t.TempDir()
 	cases := map[string]appwire.PathsCompleteParams{
 		"unsanitizable prefix": {Prefix: "../"},
@@ -408,7 +408,7 @@ func checkCompletePaths_EmptyResultMarshalsAsEmptyArray(t *testing.T) {
 	}
 }
 
-func checkValidateLaunchPath(t *testing.T) {
+func TestValidateLaunchPath(t *testing.T) {
 	// Set up a temp directory with various files/dirs for testing.
 	tmp := t.TempDir()
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -16,6 +17,11 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/model/vision"
+	"primeradiant.com/evener/agent/internal/sysmsg"
+	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
@@ -106,9 +112,10 @@ func effectiveReasoningEffort(cfg, override string) string {
 // then applies context management and expands history. It records the
 // SystemPrompt, ContextMgmt, and HistoryExpand phase timings into t.
 //
-// It also returns the full-history message list a planned continuation delta was
-// cut from. That list is the round's, not the request's: the retry after a
-// rejected anchor rebuilds from it, and nothing on the wire ever carries it.
+// The returned prepared value also carries the full-history message list a
+// planned continuation delta was cut from. That list is the round's, not the
+// request's: the retry after a rejected anchor rebuilds from it, and nothing on
+// the wire ever carries it.
 
 // admitCompactionAuxiliaryCall re-asks the controller for the lease this turn
 // holds, immediately before an auxiliary provider call (the compaction note
@@ -132,7 +139,16 @@ func (s *Session) admitCompactionAuxiliaryCall(ctx context.Context) error {
 	return s.delegateController.admitModelRequestLease(lease)
 }
 
-func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t *events.RoundTimings) (profile *provider.Profile, sys string, history []llm.Message, req llm.Request, fullHistory []llm.Message, reasoningEffort string, err error) {
+func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t *events.RoundTimings) (preparedModelCall, error) {
+	var (
+		profile         *provider.Profile
+		sys             string
+		history         []llm.Message
+		req             llm.Request
+		fullHistory     []llm.Message
+		reasoningEffort string
+		err             error
+	)
 	// A lease's admission comes FIRST, before any phase that can reach a
 	// provider. This function is not only a request builder: the
 	// context-management phase below elicits a compaction note
@@ -150,11 +166,11 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		// cancellation check and compaction's own start would otherwise let a
 		// fenced turn spend a summarizer request.
 		if err := s.admitCompactionAuxiliaryCall(ctx); err != nil {
-			return nil, "", nil, llm.Request{}, nil, "", err
+			return preparedModelCall{}, err
 		}
 	}
 	if err := s.flushPendingDelegateDeliveries(); err != nil {
-		return nil, "", nil, llm.Request{}, nil, "", err
+		return preparedModelCall{}, err
 	}
 	// A skill-bearing steering message whose admission never reached durable
 	// obligations is retained in memory (admitPreparedSkillSelection). Retry it
@@ -163,7 +179,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// is already durable, so dispatching without the selection would silently
 	// process the user's request with its instructions missing.
 	if err := s.admitPendingSkillSelections(); err != nil {
-		return nil, "", nil, llm.Request{}, nil, "", err
+		return preparedModelCall{}, err
 	}
 	// --- Phase: SystemPrompt ---
 	tPhaseStart := s.sclock().Now()
@@ -183,7 +199,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// task_list mutation that initializes the store concurrently.
 	store := s.getOrCreateTaskStore()
 	if current, ok := store.CurrentInProgress(); ok {
-		effortOverride = normalizeTaskEffort(strings.TrimSpace(current.ReasoningEffort))
+		effortOverride = tasktool.NormalizeEffort(strings.TrimSpace(current.ReasoningEffort))
 	}
 	s.mu.Lock()
 	profile = s.profile
@@ -192,12 +208,13 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// is built once at session init (rebuildToolDefsCache) and rebuilt only when
 	// the tool set itself changes, so a round only takes the cached pair.
 	tToolDefsStart := s.sclock().Now()
-	toolDefs := s.cachedToolDefs
-	toolDefsJSONBytes := s.cachedToolDefsJSONBytes
-	// Read beside the list itself: the request sends this list, so its generation
-	// is the one the provider's input count covers.
-	toolDefsGen := s.toolDefsGen
-	t.ToolDefs = time.Since(tToolDefsStart)
+	// One version by value: the request sends this list, so its measured size
+	// and its generation are the ones the provider's input count covers.
+	advert := s.toolAdvert
+	toolDefs := advert.Advertised
+	toolDefsJSONBytes := advert.JSONBytes
+	toolDefsGen := advert.Generation
+	t.ToolDefs = s.since(tToolDefsStart)
 	// The task override applies to this round only; s.cfg.ReasoningEffort keeps
 	// the session's configured effort so it is restored when the task ends.
 	reasoningEffort = effectiveReasoningEffort(strings.TrimSpace(s.cfg.ReasoningEffort), effortOverride)
@@ -210,7 +227,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// its own name, so SystemPrompt takes the remainder: the windows nest, so
 	// the remainder is never negative, and the two together cover the phase
 	// exactly once.
-	t.SystemPrompt = time.Since(tPhaseStart) - t.ToolDefs
+	t.SystemPrompt = s.since(tPhaseStart) - t.ToolDefs
 
 	// --- Phase: ContextMgmt ---
 	tPhaseStart = s.sclock().Now()
@@ -222,7 +239,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	s.repairOrphanedToolResults(ctx, "before model request")
 	baselineSynced := s.foldHistoryBeforeRequest(ctx, round, len(sys))
 
-	t.ContextMgmt = time.Since(tPhaseStart)
+	t.ContextMgmt = s.since(tPhaseStart)
 
 	// --- Phase: HistoryExpand ---
 	tPhaseStart = s.sclock().Now()
@@ -239,7 +256,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	if !baselineSynced {
 		s.mu.Lock()
 		if round == 0 && !s.turnBaselineCaptured {
-			s.turnBoundaries.capture(len(s.history))
+			s.turnBoundaries.Capture(len(s.history))
 		}
 		s.mu.Unlock()
 	}
@@ -254,7 +271,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	mcpRecovered := s.envContextMCPConnected.Swap(false)
 	if foldRemoved || (round == 0 && s.communicateContractDrifted()) || (mcpRecovered && s.envContextDue()) {
 		if err := s.maybeAppendEnvironmentContextBeforeTrailingSteering(); err != nil {
-			return nil, "", nil, llm.Request{}, nil, "", err
+			return preparedModelCall{}, err
 		}
 	}
 
@@ -271,7 +288,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// Re-snapshot so the request expands the refreshed history. The
 	// in-flight boundary is re-captured alongside the final history copy
 	// under the same lock: a concurrent compaction landing between the two
-	// snapshots would otherwise shrink history and update turnBoundaries.inFlight
+	// snapshots would otherwise shrink history and update replay.Boundaries.InFlight
 	// against the new history while this round expands the old one with the
 	// stale boundary, losing thinking/signature content on live fallback
 	// rounds (G4). The appended turn is plain user-role text, unaffected by
@@ -293,39 +310,20 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// when the reply settles: a fold or repair that publishes while the reply
 	// streams rewrites history, and a turn accepted after this point was never
 	// sent. recordResponseUsage validates and records against this capture.
-	s.requestMeasurement = requestMeasurement{
-		ok:           true,
-		length:       len(historyTurns),
-		anchor:       contextmgr.PrefixAnchor(historyTurns, len(historyTurns)),
-		revision:     s.historyRevision,
-		systemPrompt: sys,
-		toolDefsGen:  toolDefsGen,
-	}
+	s.requestMeasurement.capture(historyTurns, s.historyRevision, sys, toolDefsGen)
 	// A request's coverage belongs to its history snapshot. A later fold may
 	// replace a retracted frontier before this request stages its inputs.
-	historyCoverage := s.snapshotConversationCoverageLocked(historyTurns)
+	historyCoverage := s.conversation.snapshotCoverage(historyTurns)
 	boundaries := s.turnBoundaries
-	suppressedDocuments := make(map[string]struct{}, len(s.rejectedToolResultDocuments)+len(s.pendingToolResultDocuments))
-	for id := range s.rejectedToolResultDocuments {
-		suppressedDocuments[id] = struct{}{}
-	}
-	for id := range s.pendingToolResultDocuments {
-		suppressedDocuments[id] = struct{}{}
-	}
-	var evictedImages map[string]struct{}
-	if len(s.evictedToolResultImages) > 0 {
-		evictedImages = make(map[string]struct{}, len(s.evictedToolResultImages))
-		for id := range s.evictedToolResultImages {
-			evictedImages[id] = struct{}{}
-		}
-	}
+	suppressedDocuments := s.mediaReplay.SuppressedDocuments()
+	evictedImages := s.mediaReplay.EvictedImages()
 	unfoldedPreviews := s.snapshotPendingToolPreviewsLocked()
 	afterSnapshot := s.cfg.testOnly.afterModelHistorySnapshot
 	s.mu.Unlock()
 	s.attentionMu.Unlock()
-	hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
+	hydrated, hydrateErr := s.hydration.HydrateTurns(ctx, s.TranscriptPath(), s.stateDir, historyTurns, true)
 	if hydrateErr != nil {
-		return nil, "", nil, llm.Request{}, nil, "", hydrateErr
+		return preparedModelCall{}, hydrateErr
 	}
 	historyTurns = hydrated
 	if afterSnapshot != nil {
@@ -333,30 +331,30 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	}
 
 	// historyTurns already holds this round's refreshed copy, re-snapshotted
-	// above under s.mu; replayScope and the request expand that copy directly
+	// above under s.mu; replay.Scope and the request expand that copy directly
 	// rather than taking another one. Do not drop the copy above as redundant
 	// work — it is what keeps the boundary paired with the history this round
 	// actually expands (see the G4 note there).
-	scope := replayScope{
+	scope := replay.Scope{
 		Instance:       profile.ID(),
 		Model:          profile.Model(),
 		WireID:         profile.Resolved().WireID,
 		Protocol:       profile.Protocol(),
-		boundaries:     boundaries,
+		Boundaries:     boundaries,
 		ResultToolName: s.resultToolName(),
-		dropsToolResult: func(tr *llm.ToolResultData) bool {
+		DropsToolResult: func(tr *llm.ToolResultData) bool {
 			_, rejected := suppressedDocuments[tr.ToolCallID]
 			return rejected
 		},
-		evictsToolResultImage: func(tr *llm.ToolResultData) bool {
+		EvictsToolResultImage: func(tr *llm.ToolResultData) bool {
 			_, evicted := evictedImages[tr.ToolCallID]
 			return evicted
 		},
 		// A dropped document was rejected for delivery, not read successfully;
 		// the request copy says so and the transcript keeps the payload (#4465).
-		annotateDroppedToolResult: true,
-		protocolOf:                s.instanceProtocol,
-		canonicalModel:            func(model string) string { return s.canonicalModelID(profile.ID(), model) },
+		AnnotateDroppedToolResult: true,
+		ProtocolOf:                s.instanceProtocol,
+		CanonicalModel:            func(model string) string { return s.canonicalModelID(profile.ID(), model) },
 	}
 	// presentedTurns is the history this request projects: a leased delegate
 	// turn projects the controller's own later snapshot, which can hold turns
@@ -378,7 +376,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		roundLease = &lease
 		claim, claimErr := s.delegateController.BeginModelRequest(lease)
 		if claimErr != nil {
-			return nil, "", nil, llm.Request{}, nil, "", claimErr
+			return preparedModelCall{}, claimErr
 		}
 		// The delegate projects its own snapshot, which can hold turns appended
 		// after historyTurns was taken, so its coverage and its in-flight
@@ -401,19 +399,19 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			// in-flight and image-ownership boundaries — indexes into the
 			// projection — move with each drop strictly before them, the same
 			// rule the resident drop applies to the baselines.
-			projection.boundaries.shiftForDrops(droppedAt)
+			projection.boundaries.ShiftForDrops(droppedAt)
 		} else {
 			projection = s.delegateModelHistorySnapshotWithCoverage()
 		}
 		snapshot := projection.turns
-		hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, snapshot)
+		hydrated, hydrateErr := s.hydration.HydrateTurns(ctx, s.TranscriptPath(), s.stateDir, snapshot, true)
 		if hydrateErr != nil {
 			_ = s.delegateController.AbortModelRequest(claim)
-			return nil, "", nil, llm.Request{}, nil, "", hydrateErr
+			return preparedModelCall{}, hydrateErr
 		}
 		snapshot = hydrated
 		historyCoverage = projection.coverage
-		scope.boundaries = projection.boundaries
+		scope.Boundaries = projection.boundaries
 		// The boundary is the unfiltered snapshot's length: the skill-rebuild
 		// path below measures what was appended since this capture against it,
 		// and a filtered projection must not reopen that window.
@@ -421,7 +419,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		presentedTurns, scope, claimErr = s.delegateController.CompleteModelRequest(claim, snapshot, scope)
 		if claimErr != nil {
 			_ = s.delegateController.AbortModelRequest(claim)
-			return nil, "", nil, llm.Request{}, nil, "", claimErr
+			return preparedModelCall{}, claimErr
 		}
 		// This snapshot can hold a turn appended after the capture above (a
 		// parent steer, say), and the request presents it, so the count the
@@ -429,7 +427,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		// prefix; a rewrite in between refuses the move, and settlement then
 		// drops the pre-rewrite count.
 		s.mu.Lock()
-		s.advanceRequestMeasurementLocked(presentedBoundary)
+		s.requestMeasurement.advance(s.history, s.historyRevision, presentedBoundary)
 		s.mu.Unlock()
 		// A test can land a steer between the completed claim and the rebuild (#7205).
 		s.mu.Lock()
@@ -438,7 +436,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		if afterDelegateSnapshot != nil {
 			afterDelegateSnapshot()
 		}
-		history = expandHistory(presentedTurns, scope)
+		history = replay.Expand(presentedTurns, scope)
 	} else {
 		// THE RULE's other reach (LIFE-01, #2340): an unleased turn expands the
 		// resident history, and that history is where a deferred watch notice
@@ -455,10 +453,10 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			// dropped row look like a freshly appended turn, and the rebuild would
 			// re-append exactly the notice this drop just removed.
 			//
-			// scope.boundaries indexes the projection this request expands, so
+			// scope.Boundaries indexes the projection this request expands, so
 			// a drop before either boundary must shift it, the same rule the
 			// held-attention drop applies.
-			scope.boundaries.shiftForDrops(droppedAt)
+			scope.Boundaries.ShiftForDrops(droppedAt)
 			historyTurns = filtered
 			// Continuation planning rebuilds the request from the turns it is
 			// given, so it must see the same filtered projection this request
@@ -468,25 +466,23 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			// seed or continue from a stored anchor.
 			heldDropped = true
 		}
-		history = expandHistory(historyTurns, scope)
+		history = replay.Expand(historyTurns, scope)
 	}
 
-	t.HistoryExpand = time.Since(tPhaseStart)
+	t.HistoryExpand = s.since(tPhaseStart)
 
 	// --- Phase: RequestBuild ---
 	tPhaseStart = s.sclock().Now()
 
-	// The expanded history keeps the target-policy thinking and every
-	// tool-result payload so the fallback chain can apply each target's own
-	// replay and media policy; the primary request is projected for the
-	// primary's wire before it is built and budgeted (#4563, #4217).
-	untrimmedHistory := history
-	history = projectThinkingForTarget(profile, history)
+	// Project for the primary before budgeting. Fallback targets expand the
+	// captured turns separately so they can apply their own replay policy.
+	history = replay.ProjectThinkingForTarget(profile, history)
 	history = s.projectToolResultMediaFor(profile, history)
 	history = s.projectUserImagesForTarget(profile, history, presentedTurns, scope)
+	history, omitted := s.projectImageByteBudget(profile.Resolved(), history)
 
 	req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-	req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
+	req = s.attachFullHistoryInputEstimate(req, profile, historyTurns, omitted, len(sys))
 	baseReq := req
 	// The round's route is priced here, once: the tool list the builder emits is
 	// the same list for this request at every admission and estimate below, so
@@ -494,10 +490,26 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// skill rebuild, and final admission all reuse one measurement. It rides the
 	// round's one handoff to the model call.
 	route := s.priceRoundRoute(profile, req)
-	s.setRoundFallbackSourceWithPreviews(sys, untrimmedHistory, presentedTurns, scope, route, unfoldedPreviews)
+	snapshot := func(err error) (preparedModelCall, error) {
+		return preparedModelCall{
+			profile:         profile,
+			systemPrompt:    sys,
+			history:         history,
+			request:         req,
+			omitted:         omitted,
+			fullHistory:     fullHistory,
+			reasoningEffort: reasoningEffort,
+			fallbackSource: roundFallbackSource{
+				turns:    presentedTurns,
+				scope:    scope,
+				route:    route,
+				previews: unfoldedPreviews,
+			},
+		}, err
+	}
 	var budget llm.TokenBudget
-	if req, budget, err = route.admit(req); err != nil {
-		return profile, sys, history, req, nil, reasoningEffort, err
+	if req, budget, err = route.Admit(req); err != nil {
+		return snapshot(err)
 	}
 	initialBudget := budget
 	// Continuation planning can REBUILD req.Messages from the turns it is
@@ -512,8 +524,8 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// the inline deliveries this call actually presents.
 	var deltaTurns []schema.Turn
 	req, fullHistory, deltaTurns = s.planResponsesContinuation(ctx, profile, route, req, presentedTurns, true, heldDropped)
-	if req, budget, err = route.admit(req); err != nil {
-		return profile, sys, history, req, fullHistory, reasoningEffort, err
+	if req, budget, err = route.Admit(req); err != nil {
+		return snapshot(err)
 	}
 	// Admission runs before and after continuation planning because the latter
 	// can introduce a larger full-history shadow. Report the two-stage result as
@@ -552,14 +564,14 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			// request: left on the pre-rebuild prefix, the reader prices them a
 			// second time as a delta. A rewrite since the capture refuses the
 			// move, and settlement drops the count instead.
-			s.advanceRequestMeasurementLocked(presentedBoundary)
+			s.requestMeasurement.advance(s.history, s.historyRevision, presentedBoundary)
 		}
 		historyTurns = append([]schema.Turn{}, s.history...)
 		s.mu.Unlock()
 		if len(appended) == 0 {
 			return false, nil
 		}
-		hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
+		hydrated, hydrateErr := s.hydration.HydrateTurns(ctx, s.TranscriptPath(), s.stateDir, historyTurns, true)
 		if hydrateErr != nil {
 			return true, hydrateErr
 		}
@@ -574,7 +586,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		filtered, droppedAt := s.dropUnleasedWatchAttentionTurns(ctx, historyTurns)
 		if len(droppedAt) > 0 {
 			heldDropped = true
-			boundary = shiftBoundaryForDrops(boundary, droppedAt)
+			boundary = replay.ShiftBoundaryForDrops(boundary, droppedAt)
 			historyTurns = filtered
 			appended = filtered[boundary:]
 		} else {
@@ -603,29 +615,22 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 				return false, nil
 			}
 		}
-		// The appended turns land after both boundaries and project as-is;
-		// append them rather than re-running the delegate claim.
+		// The notifications land after both boundaries. Extend the primary
+		// messages and the fallback turns without re-running the delegate claim.
 		for _, notification := range appended {
-			// The appended turns carry no replay-sensitive thinking or
-			// tool-result media; both the dispatched history and the unprojected
-			// fallback source take them so a fallback sees the reloaded
-			// instructions too (#4563, #4217).
-			message := scope.projectTurnMessage(notification, true)
-			history = append(history, message)
-			untrimmedHistory = append(untrimmedHistory, message)
+			history = append(history, scope.ProjectTurnMessage(notification, true))
 		}
 		presentedTurns = append(slices.Clip(presentedTurns), appended...)
 		req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-		s.setRoundFallbackSourceWithPreviews(sys, untrimmedHistory, presentedTurns, scope, route, unfoldedPreviews)
-		req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
+		req = s.attachFullHistoryInputEstimate(req, profile, historyTurns, omitted, len(sys))
 		baseReq = req
-		budgetedReq, budgeted, budgetErr := route.admit(req)
+		budgetedReq, budgeted, budgetErr := route.Admit(req)
 		if budgetErr != nil {
 			return true, budgetErr
 		}
 		req, budget = budgetedReq, budgeted
 		req, fullHistory, deltaTurns = s.planResponsesContinuation(ctx, profile, route, req, presentedTurns, true, heldDropped)
-		budgetedReq, budgeted, budgetErr = route.admit(req)
+		budgetedReq, budgeted, budgetErr = route.Admit(req)
 		if budgetErr != nil {
 			return true, budgetErr
 		}
@@ -644,12 +649,12 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// obligation. The commit itself lands at callModel's final budget seam.
 	deliveryReq, deliveryCommit, deliveryErr := s.prepareSkillDelivery(ctx, profile, historyTurns, req)
 	if deliveryErr != nil {
-		return profile, sys, history, req, fullHistory, reasoningEffort, deliveryErr
+		return snapshot(deliveryErr)
 	}
 	req = deliveryReq
-	if deliveryCommit.appendedNotifications {
+	if deliveryCommit.AppendedNotifications {
 		if _, err := rebuildForAppendedSkillTurns(); err != nil {
-			return profile, sys, history, req, fullHistory, reasoningEffort, err
+			return snapshot(err)
 		}
 	}
 	// Compacted-skill reloads: consume the pending compaction handoff
@@ -660,14 +665,14 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// restored bodies and the reminder join this dispatch.
 	reloadBatch, reloadOutcomes, reloadStagedTokens, reloadErr := s.prepareCompactedSkillReloads(ctx)
 	if reloadErr != nil {
-		return profile, sys, history, req, fullHistory, reasoningEffort, reloadErr
+		return snapshot(reloadErr)
 	}
 	if reloadBatch != nil {
 		if admitErr := s.admitCompactedSkillReloads(ctx, profile, &budget, reloadStagedTokens, reloadBatch, reloadOutcomes); admitErr != nil {
-			return profile, sys, history, req, fullHistory, reasoningEffort, admitErr
+			return snapshot(admitErr)
 		}
 		if _, err := rebuildForAppendedSkillTurns(); err != nil {
-			return profile, sys, history, req, fullHistory, reasoningEffort, err
+			return snapshot(err)
 		}
 	}
 	if ovReq, ovBudget, ok := s.tryOverlayPendingToolPreviews(profile, route, baseReq, presentedTurns, unfoldedPreviews); ok {
@@ -680,8 +685,8 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// actually carries.
 	s.stagePresentedAttentionCoverage(ctx, presentedTurns, deltaTurns)
 	s.stageConversationInputsWithCoverage(presentedTurns, historyCoverage)
-	t.RequestBuild = time.Since(tPhaseStart)
-	return profile, sys, history, req, fullHistory, reasoningEffort, nil
+	t.RequestBuild = s.since(tPhaseStart)
+	return snapshot(nil)
 }
 
 // foldHistoryBeforeRequest applies context management ahead of a model request
@@ -726,12 +731,12 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			historyTurns := append([]schema.Turn{}, s.history...)
 			preManageLen := len(historyTurns)
 			snapRevision := s.historyRevision
-			snapAppends := s.persistedPairLogBase + len(s.persistedPairLog)
+			snapAppends := s.recorder.Position()
 			s.mu.Unlock()
 			// The summarizer reads turn bodies, so a stubbed snapshot is hydrated
 			// before it is folded. A failed read abandons this fold: the round's own
 			// request hydration reports the damaged transcript with its error.
-			hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
+			hydrated, hydrateErr := s.hydration.HydrateTurns(ctx, s.TranscriptPath(), s.stateDir, historyTurns, true)
 			if hydrateErr != nil {
 				s.emit(bareWarningDataFromError("hydrate history for compaction", hydrateErr))
 				return false
@@ -825,7 +830,7 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			// exactly "nothing folded". A strategy that replaced turns in place
 			// (ooda's orientation banner) reports a zero net delta but still
 			// changed history, so its report alone forces a publication.
-			if commit.stagedCompactionCount() == 0 && len(filteredDroppedAt) == 0 && injectedTurns.inFlight == 0 && injectedTurns.image == 0 && !strategyReported && managedLen == filteredPreLen {
+			if commit.stagedCompactionCount() == 0 && len(filteredDroppedAt) == 0 && injectedTurns.InFlight == 0 && injectedTurns.Image == 0 && !strategyReported && managedLen == filteredPreLen {
 				return baselineSynced
 			}
 
@@ -839,9 +844,9 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			// the wrong version.
 			ok, refused := s.publishFoldTransaction(preManageLen, snapRevision, snapAppends, historyTurns, commit, func(published []schema.Turn, restoredAt []int) {
 				if round == 0 && !s.turnBaselineCaptured {
-					s.turnBoundaries.capture(len(published))
+					s.turnBoundaries.Capture(len(published))
 				} else {
-					s.turnBoundaries.rebaseAfterFilteredFold(filteredDroppedAt, filteredPreLen, managedLen, injectedTurns, restoredAt)
+					s.turnBoundaries.RebaseAfterFilteredFold(filteredDroppedAt, filteredPreLen, managedLen, injectedTurns, restoredAt)
 				}
 				baselineSynced = true
 			})
@@ -865,172 +870,19 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 	return baselineSynced
 }
 
-// turnBoundaries pairs the two history boundaries that track the in-flight
-// turn: inFlight opens its N4 replay-provenance region, and image marks the
-// end of the user images it owns for an image-blind target (#7719). Capture
-// and history adjustments move both together; only a quota-wait model switch
-// moves inFlight alone (see applyModelSwitchPickedDuringWait). Callers mutate
-// a Session's pair under s.mu. Fold-context callbacks carry the same pair as
-// contextmgr.TurnBoundaries.
-type turnBoundaries struct {
-	inFlight int
-	image    int
-}
-
-// capture sets both boundaries one past the opening user turn at historyLen.
-func (b *turnBoundaries) capture(historyLen int) {
-	b.inFlight = historyLen
-	b.image = historyLen
-}
-
-// shiftForDrops moves each boundary left by the number of dropped rows
-// strictly before it, clamped at 0.
-func (b *turnBoundaries) shiftForDrops(droppedAt []int) {
-	b.inFlight = shiftBoundaryForDrops(b.inFlight, droppedAt)
-	b.image = shiftBoundaryForDrops(b.image, droppedAt)
-}
-
-// grow moves each boundary past inserted rows in insertion order. An
-// insertion strictly before a boundary shifts it; atOrBefore also shifts a
-// boundary an insertion lands exactly on: repair splices a synthetic result
-// that completes the pre-boundary call at that index, while restored attention
-// rows only precede the turn they were inserted ahead of.
-func (b *turnBoundaries) grow(insertedAt []int, atOrBefore bool) {
-	for _, at := range insertedAt {
-		if at < b.inFlight || (atOrBefore && at == b.inFlight) {
-			b.inFlight++
-		}
-		if at < b.image || (atOrBefore && at == b.image) {
-			b.image++
-		}
-	}
-}
-
-// shrink adjusts both boundaries down for a fold. preLen/postLen are the
-// caller's own turn counts immediately before/after the fold call
-// (ManageContext or ForceCompact); injected is that same call's per-boundary
-// correction for turns appended mid-fold after the fold's layers
-// (runPreCompactHook's pinned-note handoff, PreCompact plugin hook,
-// goal-objective steering, plus any ooda marker removal shifts relative to
-// each boundary).
-//
-// A plain preLen-postLen delta nets the fold's real removal against those
-// appends and under-shrinks the boundaries by exactly the injected count: the
-// injected turns land strictly after whatever the fold preserved, so they
-// never change where an earlier turn ends up, but they do inflate postLen.
-// Adding injected back (preLen - postLen + injected) recovers the count the
-// fold actually removed regardless of which compaction layers ran or how they
-// interacted with the injected turns — issue #634 Finding 1.
-//
-// The two injected counts are separate because image can stay at the opening
-// user turn while a quota-wait model switch moves inFlight to the end of
-// history (#7719). An ooda marker removed between them shifts inFlight but not
-// image; sharing the in-flight count would decrement image past the opening
-// prompt and let an older historical image survive to an image-blind target.
-// Clamped at 0. Shared by prepareModelRequestWithError's mid-turn
-// ManageContext shrink and every ForceCompact caller that keeps the boundary
-// consistent (handleModelError's content-filter retry,
-// applyPendingForceCompact's compact_context tool) — they all fold history
-// through the same compactionEmitFunc/runPreCompactHook mechanism and so
-// share this correction.
-func (b *turnBoundaries) shrink(preLen, postLen int, injected turnBoundaries) {
-	if shrink := preLen - postLen + injected.inFlight; shrink > 0 {
-		b.inFlight = max(0, b.inFlight-shrink)
-	}
-	if shrink := preLen - postLen + injected.image; shrink > 0 {
-		b.image = max(0, b.image-shrink)
-	}
-}
-
-// shiftBoundaryForDrops moves a boundary that indexes a projection down by the
-// number of dropped rows strictly before it, clamped at 0. Each drop shifts
-// every later turn one position left, so the boundary moves with each drop that
-// precedes it.
-func shiftBoundaryForDrops(boundary int, droppedAt []int) int {
-	shifted := boundary
-	for _, at := range droppedAt {
-		if at < boundary {
-			shifted--
-		}
-	}
-	if shifted < 0 {
-		shifted = 0
-	}
-	return shifted
-}
-
-// rebaseAfterFilteredFold adjusts both boundaries for a fold that ran over a
-// watch-filtered projection of resident history. The boundaries were captured
-// against the unfiltered resident history, so withheld rows before them are
-// shifted out first, then the fold's own shrink (measured against the filtered
-// pre-fold length, with each boundary's own injected-turn correction) and any
-// restored attention rows are applied.
-func (b *turnBoundaries) rebaseAfterFilteredFold(droppedAt []int, filteredPreLen, postLen int, injected turnBoundaries, restoredAt []int) {
-	b.shiftForDrops(droppedAt)
-	b.shrink(filteredPreLen, postLen, injected)
-	b.grow(restoredAt, false)
-}
-
-// roundRoute is one configured route with the byte count of the tool list it
-// puts on the wire for this round, measured once when the round was prepared
-// (priceRoundRoute). Every admission and estimate the round takes bills that one
-// measurement: a builder rewrites a tool schema before sending it, so pricing a
-// route's emission at each site re-marshals the same emitted list for the same
-// request.
-//
-// resolved carries the round's effective context window, which the profile's
-// own row need not: an instance window override reaches admission through the
-// profile, not the registry.
-type roundRoute struct {
-	resolved  registry.Resolved
-	toolBytes int
-}
-
-// estimate returns the local input estimate for req over this route's measured
-// tool list.
-func (r roundRoute) estimate(req llm.Request) llm.InputTokenCount {
-	return llm.EstimateInputTokensWithToolBytes(r.resolved, req, r.toolBytes)
-}
-
-// admit constrains req to this route's input, output, and total-context limits,
-// pricing the tool list measured when the route was priced.
-func (r roundRoute) admit(req llm.Request) (llm.Request, llm.TokenBudget, error) {
-	return llm.ApplyTokenBudgetWithToolBytes(req, r.resolved, r.toolBytes)
-}
-
-// withInputEstimate stamps req with its local estimate over this route.
-func (r roundRoute) withInputEstimate(req llm.Request) llm.Request {
-	req.InputTokensEstimate = r.estimate(req).Tokens
-	return req
-}
-
-// withFullHistoryInputEstimate stamps both estimates. A request priced for one
-// route bills one conversation under either history mode, so the two readings
-// are the same number.
-func (r roundRoute) withFullHistoryInputEstimate(req llm.Request) llm.Request {
-	req = r.withInputEstimate(req)
-	req.FullHistoryInputTokensEstimate = req.InputTokensEstimate
-	return req
-}
-
-// routeForRow prices req for a row a caller already resolved, with no profile
-// to read an effective window from. priceRoundRoute is the session's entry
-// point; this is its last step.
-func routeForRow(res registry.Resolved, req llm.Request, override bool) roundRoute {
-	return roundRoute{resolved: res, toolBytes: llm.EffectiveToolsJSONBytes(req, res, override)}
-}
-
-// priceRoundRoute resolves profile's row for this round and measures, once, the
-// byte count of the tool list that route emits for req. Every admission and
-// estimate taken for the same route request reuses the answer.
-func (s *Session) priceRoundRoute(profile *provider.Profile, req llm.Request) roundRoute {
+// priceRoundRoute resolves profile's row for this round, supplies the
+// effective context window and override, and has the route measured once: the
+// byte count of the tool list it emits for req. Every admission and estimate
+// taken for the same route request reuses that measurement; a route the round
+// already priced is never priced again.
+func (s *Session) priceRoundRoute(profile *provider.Profile, req llm.Request) model.Route {
 	res := resolvedTargetOf(profile)
 	if profile != nil {
 		if window := profile.ContextWindowSize(); window > 0 {
 			res.Caps.ContextWindow = new(window)
 		}
 	}
-	return routeForRow(res, req, s.servesAnOverride(profile))
+	return model.PriceRoute(res, req, s.servesAnOverride(profile))
 }
 
 // planResponsesContinuation returns the request to dispatch and, when it planned
@@ -1045,29 +897,22 @@ func (s *Session) priceRoundRoute(profile *provider.Profile, req llm.Request) ro
 // this call presents: staging attention coverage must not credit an inline
 // delivery whose tool-results turn sits before the anchor, since the delta never
 // carried it.
-func (s *Session) planResponsesContinuation(ctx context.Context, profile *provider.Profile, route roundRoute, req llm.Request, historyTurns []schema.Turn, stream bool, heldDropped bool) (llm.Request, []llm.Message, []schema.Turn) {
-	if heldDropped {
-		// A projection that kept a held row out is a nonstandard view of the
-		// resident history: no stored exchange matches its prefix, and the
-		// state its own exchange would store is missing turns the resident
-		// history keeps. It must not continue from an anchor, and the
-		// exchange it settles must not become one — dispatch full-history
-		// with no continuation metadata, so the response turn records no
-		// anchor fingerprint and no later request continues from it.
+func (s *Session) planResponsesContinuation(ctx context.Context, profile *provider.Profile, route model.Route, req llm.Request, historyTurns []schema.Turn, stream bool, heldDropped bool) (llm.Request, []llm.Message, []schema.Turn) {
+	// A projection that kept a held row out is a nonstandard view of the
+	// resident history: no stored exchange matches its prefix, and the state
+	// its own exchange would store is missing turns the resident history
+	// keeps. It must not continue from an anchor, and the exchange it settles
+	// must not become one — dispatch full-history with no continuation
+	// metadata, so the response turn records no anchor fingerprint and no later
+	// request continues from it.
+	if !model.ContinuationPlanningAllowed(s.cfg.OpenAIResponsesContinuation, heldDropped) {
 		if req.HistoryMode == "" {
 			req.HistoryMode = llm.HistoryModeFullHistory
 		}
 		return req, nil, nil
 	}
-	if llm.ResponsesContinuationMode(strings.TrimSpace(s.cfg.OpenAIResponsesContinuation)) != llm.ResponsesContinuationAuto {
-		if req.HistoryMode == "" {
-			req.HistoryMode = llm.HistoryModeFullHistory
-		}
-		return req, nil, nil
-	}
-
 	registry := s.responsesContinuationSupportRegistry()
-	if !responsesContinuationRegistryHasEnabledSupport(registry) {
+	if !model.ContinuationRegistryHasEnabledSupport(registry) {
 		if req.HistoryMode == "" {
 			req.HistoryMode = llm.HistoryModeFullHistory
 		}
@@ -1079,97 +924,53 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 		req.PreviousResponseID = ""
 		req.ConversationID = ""
 		req.Continuation = nil
-		return route.withInputEstimate(req), nil, nil
+		return route.WithInputEstimate(req), nil, nil
 	}
 
 	plan, err := s.client.PlanResponsesContinuation(ctx, req)
 	if err != nil {
 		req.HistoryMode = llm.HistoryModeFullHistory
-		return route.withInputEstimate(req), nil, nil
+		return route.WithInputEstimate(req), nil, nil
 	}
-	support := llm.ResponsesContinuationSupportFor(registry, plan.EndpointFamily)
-	decision := llm.DecideResponsesContinuationForRequest(
-		llm.ResponsesContinuationAuto,
-		support,
-		req,
-	)
-	if decision.HistoryMode != llm.HistoryModeResponsesDelta {
-		req.HistoryMode = llm.HistoryModeFullHistory
-		return route.withInputEstimate(req), nil, nil
-	}
-	if !plan.ContinuationStorageAllowed &&
-		support.StorageShapeProven &&
-		plan.StoragePolicyLabel == llm.ResponsesStoragePolicyPublicOpenAINoStore {
-		storedReq, _ := llm.ApplyResponsesContinuationStoreOverride(req, llm.ResponsesStoragePolicyPublicOpenAIStore)
-		storedPlan, err := s.client.PlanResponsesContinuation(ctx, storedReq)
+	decision, storedReq := model.ContinuationPlanDecision(registry, req, plan)
+	if storedReq != nil {
+		storedPlan, err := s.client.PlanResponsesContinuation(ctx, *storedReq)
 		if err == nil && storedPlan.ContinuationStorageAllowed {
-			req = storedReq
+			req = *storedReq
 			plan = storedPlan
 		}
 	}
-	if !plan.ContinuationStorageAllowed {
+	if decision.HistoryMode != llm.HistoryModeResponsesDelta || !plan.ContinuationStorageAllowed {
 		req.HistoryMode = llm.HistoryModeFullHistory
-		return route.withInputEstimate(req), nil, nil
+		return route.WithInputEstimate(req), nil, nil
 	}
 	// Sample the boundary identity before the provider call, so a response that
 	// lands after a fold publishes a new boundary records the boundary it was
 	// actually planned against.
-	boundary := responsesContinuationBoundaryIdentity(historyTurns)
+	boundary := model.ContinuationBoundaryIdentity(historyTurns)
 	if s.responsesContinuationDisabledForPlan(req, plan, stream) {
-		return responsesContinuationFullHistoryRequestForPlan(route, req, plan, boundary), nil, nil
+		return route.WithInputEstimate(model.ContinuationFullHistoryRequest(req, plan, boundary)), nil, nil
 	}
 
-	reservation := reserveResponsesContinuationHistoryBase(historyTurns)
-	historyCurrent := responsesContinuationHistoryBaseStillCurrent(reservation, historyTurns)
-	if s.cfg.testOnly.responsesContinuationHistoryCurrentFunc != nil {
-		historyCurrent = s.cfg.testOnly.responsesContinuationHistoryCurrentFunc(reservation, historyTurns)
+	current := s.cfg.testOnly.responsesContinuationHistoryCurrentFunc
+	if current == nil {
+		current = model.ContinuationReservation.StillCurrent
 	}
-	if !historyCurrent {
+	if !current(model.ReserveContinuationHistory(historyTurns), historyTurns) {
 		req.HistoryMode = llm.HistoryModeFullHistory
-		return route.withInputEstimate(req), nil, nil
+		return route.WithInputEstimate(req), nil, nil
 	}
 
-	candidate, anchorDecision := selectResponsesContinuationAnchorCandidate(s.cfg, historyTurns)
-	if anchorDecision.HistoryMode == llm.HistoryModeResponsesDelta &&
-		responsesContinuationCandidateMatchesPlan(candidate, plan) {
-		fullHistory := append([]llm.Message(nil), req.Messages...)
-		req, _ = llm.ApplyResponsesContinuationStoreOverride(req, plan.StoragePolicyLabel)
-		req.HistoryMode = llm.HistoryModeResponsesDelta
-		req.PreviousResponseID = strings.TrimSpace(candidate.Turn.ResponseID)
-		req.Messages = s.projectToolResultMediaFor(profile, responsesContinuationDeltaMessages(req.Messages, candidate.Delta))
-		req.Continuation = &llm.ContinuationMetadata{
-			PreviousResponseIDHash:  candidate.Turn.ResponseIDHash,
-			AnchorTurnIndex:         candidate.TurnIndex,
-			DeltaTurnCount:          len(candidate.Delta),
-			DeltaTurnKinds:          responsesContinuationTurnKinds(candidate.Delta),
-			EndpointFamily:          string(plan.EndpointFamily),
-			RequestFingerprint:      plan.RequestFingerprint,
-			ContextMarker:           responseContextMarkerV2,
-			ContextBoundary:         boundary,
-			StoragePolicyLabel:      plan.StoragePolicyLabel,
-			StorageScopeFingerprint: plan.StorageScopeFingerprint,
-		}
-		return route.withInputEstimate(req), fullHistory, candidate.Delta
+	req, fullHistory, deltaTurns := model.ContinuationRequest(s.configSnapshot().SystemPromptAsUser, req, plan, historyTurns, boundary)
+	if req.HistoryMode == llm.HistoryModeResponsesDelta {
+		req.Messages = s.projectToolResultMediaFor(profile, req.Messages)
+		return route.WithInputEstimate(req), fullHistory, deltaTurns
 	}
 
-	return responsesContinuationFullHistoryRequestForPlan(route, req, plan, boundary), nil, nil
+	return route.WithInputEstimate(req), nil, nil
 }
 
-func responsesContinuationFullHistoryRequestForPlan(route roundRoute, req llm.Request, plan llm.ResponsesContinuationPlan, boundary string) llm.Request {
-	req, _ = llm.ApplyResponsesContinuationStoreOverride(req, plan.StoragePolicyLabel)
-	req.HistoryMode = llm.HistoryModeFullHistory
-	req.Continuation = &llm.ContinuationMetadata{
-		EndpointFamily:          string(plan.EndpointFamily),
-		RequestFingerprint:      plan.RequestFingerprint,
-		ContextMarker:           responseContextMarkerV2,
-		ContextBoundary:         boundary,
-		StoragePolicyLabel:      plan.StoragePolicyLabel,
-		StorageScopeFingerprint: plan.StorageScopeFingerprint,
-	}
-	return route.withInputEstimate(req)
-}
-
-func (s *Session) applyResponsesContinuationShadowEstimate(route roundRoute, req llm.Request) llm.Request {
+func (s *Session) applyResponsesContinuationShadowEstimate(route model.Route, req llm.Request) llm.Request {
 	shadowReq := req
 	shadowReq.HistoryMode = llm.HistoryModeFullHistory
 	shadowReq.PreviousResponseID = ""
@@ -1192,7 +993,7 @@ func (s *Session) applyResponsesContinuationShadowEstimate(route roundRoute, req
 	if tokens > req.FullHistoryInputTokensEstimate {
 		req.FullHistoryInputTokensEstimate = tokens
 	}
-	return route.withInputEstimate(req)
+	return route.WithInputEstimate(req)
 }
 
 // servesAnOverride reports whether an adapter override, rather than a built-in
@@ -1205,11 +1006,11 @@ func (s *Session) servesAnOverride(profile *provider.Profile) bool {
 	return s.client.ServesOverride(profile.ID())
 }
 
-func (s *Session) estimateResponsesContinuationShadow(route roundRoute, req llm.Request) (int, bool) {
+func (s *Session) estimateResponsesContinuationShadow(route model.Route, req llm.Request) (int, bool) {
 	if s.cfg.testOnly.responsesContinuationShadowEstimateFunc != nil {
 		return s.cfg.testOnly.responsesContinuationShadowEstimateFunc(req)
 	}
-	count := route.estimate(req)
+	count := route.Estimate(req)
 	return count.Tokens, count.Tokens > 0
 }
 
@@ -1232,7 +1033,7 @@ func resolvedTargetOf(prof *provider.Profile) registry.Resolved {
 // manager may have an exact provider measurement for the visible conversation;
 // retaining the larger of that and the request-local estimate keeps a delta from
 // hiding the full history from token admission and pressure accounting.
-func (s *Session) attachFullHistoryInputEstimate(req llm.Request, history []schema.Turn, sysPromptChars int) llm.Request {
+func (s *Session) attachFullHistoryInputEstimate(req llm.Request, profile *provider.Profile, history []schema.Turn, omitted replay.OmittedToolImages, sysPromptChars int) llm.Request {
 	if s.contextMgr == nil {
 		return req
 	}
@@ -1240,58 +1041,52 @@ func (s *Session) attachFullHistoryInputEstimate(req llm.Request, history []sche
 	// measurement exists. Continuation planning supplies its own deterministic
 	// full-history shadow in that case; only carry the manager estimate when it
 	// is grounded in an actual provider-reported baseline.
-	if s.contextMgr.LastInputTokens() <= 0 {
+	s.mu.Lock()
+	tokens, measured, anchor, _ := s.contextMgr.LastInputMeasurement(profile)
+	sent := s.mediaReplay.MeasuredImages()
+	s.mu.Unlock()
+	if tokens <= 0 {
 		return req
 	}
-	estimate := s.contextMgr.EstimateUsage(history, sysPromptChars).Used
+	var estimate int
+	if len(omitted) > 0 && measured <= len(history) && (anchor == "" || contextmgr.PrefixAnchor(history, measured) == anchor) {
+		target := profile.Resolved()
+		tail := omitted.ForEstimate(history[measured:])
+		estimate = tokens - omitted.MeasuredSavings(target, sent) + contextmgr.EstimateTokenPartsFor(target, tail).Total()
+	} else {
+		estimate = s.contextMgr.EstimateUsage(history, sysPromptChars).Used
+	}
 	if estimate > req.FullHistoryInputTokensEstimate {
 		req.FullHistoryInputTokensEstimate = estimate
 	}
 	return req
 }
 
-func responsesContinuationCandidateMatchesPlan(candidate responsesContinuationAnchorCandidate, plan llm.ResponsesContinuationPlan) bool {
-	return strings.TrimSpace(candidate.Turn.ResponseID) != "" &&
-		candidate.Turn.ResponseRequestFingerprint == plan.RequestFingerprint &&
-		candidate.Turn.ResponseStorageScopeFingerprint == plan.StorageScopeFingerprint &&
-		candidate.Turn.ResponseContextMarker == responseContextMarkerV2
-}
-
-func responsesContinuationDeltaMessages(base []llm.Message, deltaTurns []schema.Turn) []llm.Message {
-	messages := make([]llm.Message, 0, len(base)+len(deltaTurns))
-	for _, msg := range base {
-		if msg.Role != llm.RoleSystem && msg.Role != llm.RoleDeveloper {
-			break
-		}
-		messages = append(messages, msg)
-	}
-	// Responses-continuation delta path (openai target): the Responses builder
-	// keeps its own reasoning guard, and selectResponsesContinuationAnchorCandidate
-	// already filtered self-echo TurnNotesContext turns against the full history.
-	messages = append(messages, expandHistory(deltaTurns, replayScope{notesSelfEchoFiltered: true})...)
-	return messages
-}
-
 func dropsToolResultMediaForResolved(res registry.Resolved, mediaType string, dropImages bool) bool {
 	return !llm.RowSeesToolResultMedia(res, mediaType) || (dropImages && llm.IsImageMediaType(mediaType))
 }
 
-func (s *Session) toolResultMediaReplayScope(res registry.Resolved, dropImages bool) replayScope {
-	scope := replayScope{
-		dropsToolResultMedia: func(mediaType string) bool {
+func (s *Session) toolResultMediaReplayScope(res registry.Resolved, dropImages bool) replay.Scope {
+	scope := replay.Scope{
+		DropsToolResultMedia: func(mediaType string) bool {
 			return dropsToolResultMediaForResolved(res, mediaType, dropImages)
 		},
-		dropsUnencodableToolResultImage: func(data []byte, mediaType string) bool {
+		DropsUnencodableToolResultImage: func(data []byte, mediaType string) bool {
 			return llm.IsImageMediaType(mediaType) && !llm.ToolResultImageEncodable(res.Protocol, data, mediaType)
 		},
 	}
-	if dropImages && s != nil && !isVisionDisabledSetting(s.cfg.VisionModel) {
-		scope.annotateLatchedImageDrop = func(tr *llm.ToolResultData) string {
+	if dropImages && s != nil && !vision.Disabled(s.VisionModel()) {
+		scope.AnnotateLatchedImageDrop = func(tr *llm.ToolResultData) string {
 			if tr == nil || !llm.IsImageMediaType(tr.ImageMediaType) {
 				return ""
 			}
-			if tr.ToolCallID != "" && s.isToolResultImageDescribed(tr.ToolCallID) {
-				return ""
+			if tr.ToolCallID != "" {
+				s.mu.Lock()
+				described := s.mediaReplay.IsToolResultImageDescribed(tr.ToolCallID)
+				s.mu.Unlock()
+				if described {
+					return ""
+				}
 			}
 			return visionUnavailableSteering("")
 		}
@@ -1334,7 +1129,7 @@ func (s *Session) projectToolResultMediaFor(profile *provider.Profile, messages 
 	scope := s.toolResultMediaReplayScope(res, dropImages)
 	out := append([]llm.Message(nil), messages...)
 	for i := range out {
-		out[i] = scope.projectToolResultMedia(out[i])
+		out[i] = scope.ProjectToolResultMedia(out[i])
 	}
 	return out
 }
@@ -1342,12 +1137,12 @@ func (s *Session) projectToolResultMediaFor(profile *provider.Profile, messages 
 // projectUserImagesForTarget omits historical images from the outbound copy
 // for targets that exclude or have rejected image input. Opening and steered
 // attachments stay in the request so the provider can answer or refuse them.
-func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages []llm.Message, turns []schema.Turn, scope replayScope) []llm.Message {
+func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages []llm.Message, turns []schema.Turn, scope replay.Scope) []llm.Message {
 	if profile == nil {
 		return messages
 	}
 	s.mu.Lock()
-	rejected := s.rejectedUserImages[nativeImageUnsupportedKey{Provider: profile.ID(), Model: profile.Model()}]
+	rejected := s.mediaReplay.UserImagesRejected(replay.NativeImageUnsupportedKey{Provider: profile.ID(), Model: profile.Model()})
 	carries := s.turnInputCarriesImages
 	s.mu.Unlock()
 	if !rejected && !llm.RowRulesOutImages(profile.Resolved()) {
@@ -1357,11 +1152,11 @@ func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages
 		return messages
 	}
 	// from is the message index just past the opening prompt of the in-flight
-	// turn. scope.boundaries.image, unlike scope.boundaries.inFlight, stays at
+	// turn. scope.Boundaries.Image, unlike scope.Boundaries.InFlight, stays at
 	// the opening turn across a model switch picked during a quota wait
 	// (#7719): the opening prompt itself sits before it and is retained by
 	// keep below, while steering images after it stay at i >= from.
-	from := len(expandHistory(turns[:min(max(scope.boundaries.image, 0), len(turns))], scope))
+	from := len(replay.Expand(turns[:min(max(scope.Boundaries.Image, 0), len(turns))], scope))
 	keep := -1
 	if carries {
 		for i := from - 1; i >= 0; i-- {
@@ -1411,17 +1206,14 @@ func (s *Session) recoverUserImageHistory(err error, req *llm.Request, target re
 	if strings.Contains(text, "image format") || strings.Contains(text, "image_format") {
 		return false
 	}
-	key := nativeImageUnsupportedKey{Provider: target.Instance, Model: target.ModelID}
+	key := replay.NativeImageUnsupportedKey{Provider: target.Instance, Model: target.ModelID}
 	s.mu.Lock()
-	if s.rejectedUserImages == nil {
-		s.rejectedUserImages = make(map[nativeImageUnsupportedKey]bool)
-	}
-	s.rejectedUserImages[key] = true
+	s.mediaReplay.RejectUserImages(key)
 	carries := s.turnInputCarriesImages
 	s.mu.Unlock()
 	// The opening prompt and steering admitted since it started belong to
 	// this request. A retry without either would answer a different question.
-	from := min(max(source.scope.boundaries.image, 0), len(source.turns))
+	from := min(max(source.scope.Boundaries.Image, 0), len(source.turns))
 	if carries || slices.ContainsFunc(source.turns[from:], func(t schema.Turn) bool { return messageHasUserImage(t.Message) }) {
 		return false
 	}
@@ -1447,14 +1239,6 @@ func withoutUserImageParts(m llm.Message) llm.Message {
 	return m
 }
 
-func responsesContinuationTurnKinds(turns []schema.Turn) []string {
-	kinds := make([]string, 0, len(turns))
-	for _, turn := range turns {
-		kinds = append(kinds, string(turn.Kind))
-	}
-	return kinds
-}
-
 func (s *Session) responsesContinuationSupportRegistry() map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport {
 	if s.cfg.testOnly.responsesContinuationSupportRegistry != nil {
 		return s.cfg.testOnly.responsesContinuationSupportRegistry
@@ -1462,68 +1246,21 @@ func (s *Session) responsesContinuationSupportRegistry() map[llm.ResponsesEndpoi
 	return llm.DefaultResponsesContinuationSupportRegistry()
 }
 
-type responsesContinuationDisabledKey struct {
-	Provider                string
-	Model                   string
-	EndpointFamily          string
-	StorageScopeFingerprint string
-	StoragePolicyLabel      string
-	Stream                  bool
-}
-
-func responsesContinuationDisabledKeyForPlan(req llm.Request, plan llm.ResponsesContinuationPlan, stream bool) responsesContinuationDisabledKey {
-	return responsesContinuationDisabledKey{
-		Provider:                strings.TrimSpace(req.Provider),
-		Model:                   strings.TrimSpace(req.Model),
-		EndpointFamily:          strings.TrimSpace(string(plan.EndpointFamily)),
-		StorageScopeFingerprint: strings.TrimSpace(plan.StorageScopeFingerprint),
-		StoragePolicyLabel:      strings.TrimSpace(plan.StoragePolicyLabel),
-		Stream:                  stream,
-	}
-}
-
-func responsesContinuationDisabledKeyForMetadata(req llm.Request, meta *llm.ContinuationMetadata, stream bool) responsesContinuationDisabledKey {
-	if meta == nil {
-		return responsesContinuationDisabledKey{}
-	}
-	return responsesContinuationDisabledKey{
-		Provider:                strings.TrimSpace(req.Provider),
-		Model:                   strings.TrimSpace(req.Model),
-		EndpointFamily:          strings.TrimSpace(meta.EndpointFamily),
-		StorageScopeFingerprint: strings.TrimSpace(meta.StorageScopeFingerprint),
-		StoragePolicyLabel:      strings.TrimSpace(meta.StoragePolicyLabel),
-		Stream:                  stream,
-	}
-}
-
 func (s *Session) responsesContinuationDisabledForPlan(req llm.Request, plan llm.ResponsesContinuationPlan, stream bool) bool {
-	key := responsesContinuationDisabledKeyForPlan(req, plan, stream)
+	key := model.ContinuationKeyForPlan(req, plan, stream)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.responsesContinuationDisabled[key]
+	return s.responsesContinuation.Rejected(key)
 }
 
 func (s *Session) disableResponsesContinuationForRequest(req llm.Request, stream bool) {
-	key := responsesContinuationDisabledKeyForMetadata(req, req.Continuation, stream)
-	if key.Provider == "" || key.Model == "" || key.EndpointFamily == "" ||
-		key.StorageScopeFingerprint == "" || key.StoragePolicyLabel == "" {
+	key, ok := model.ContinuationKeyForRequest(req, stream)
+	if !ok {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.responsesContinuationDisabled == nil {
-		s.responsesContinuationDisabled = map[responsesContinuationDisabledKey]bool{}
-	}
-	s.responsesContinuationDisabled[key] = true
-}
-
-func responsesContinuationRegistryHasEnabledSupport(registry map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport) bool {
-	for _, support := range registry {
-		if support.Enabled {
-			return true
-		}
-	}
-	return false
+	s.responsesContinuation.Reject(key)
 }
 
 // handleModelError reacts to a failed model call. It returns retry=true when the
@@ -1539,10 +1276,12 @@ func responsesContinuationRegistryHasEnabledSupport(registry map[llm.ResponsesEn
 // failure from agent quiescence; the original error is preserved via
 // errors.Unwrap, kata 3xbh). The outer lifecycle error boundary remains an
 // idempotent tail for this provider-owned path.
-func (s *Session) handleModelError(ctx context.Context, err error, req llm.Request, contentFilterRetried, documentRejectRetried *bool, contextWarningEmitted bool) (retry bool, ferr error) {
+func (s *Session) handleModelError(ctx context.Context, err error, req llm.Request, contentFilterRetried, documentRejectRetried *bool, suppressContextWarning bool) (retry bool, ferr error) {
 	// A document-stripped retry that still fails did not resolve the error, so
 	// its speculative suppression must not outlive it (#4465).
-	s.rollbackSpeculativeToolResultDocuments()
+	s.mu.Lock()
+	s.mediaReplay.RollbackSpeculatedDocuments()
+	s.mu.Unlock()
 	// A provider that rejects a tool-result document fails the whole request.
 	// Omit those bytes and retry the round once (#4465); the transcript keeps
 	// them, and the warning says what happened. Only a rejection that names a
@@ -1554,21 +1293,25 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 			*documentRejectRetried = true
 			subject := "a tool-result document"
 			if len(ids) > 1 {
-				subject = pluralizedUnit(len(ids), "tool-result document")
+				subject = sysmsg.PluralizedUnit(len(ids), "tool-result document")
 			}
 			if documentRejectionEvidence(err) {
-				s.suppressRejectedToolResultDocuments(ids)
+				s.mu.Lock()
+				s.mediaReplay.SuppressDocuments(ids)
+				s.mu.Unlock()
 				s.emit(bareWarningDataFromError(
 					"Provider rejected "+subject+" — retrying without the document payload", err))
 			} else {
-				s.speculateRejectedToolResultDocuments(ids)
+				s.mu.Lock()
+				s.mediaReplay.SpeculateDocuments(ids)
+				s.mu.Unlock()
 				s.emit(bareWarningDataFromError(
 					"Provider rejected the request — retrying without the tool-result document payload", err))
 			}
 			return true, nil
 		}
 	}
-	dec := classifyModelError(
+	dec := model.ClassifyError(
 		isTurnCancellation(ctx, err),
 		llm.Kind(err),
 		*contentFilterRetried,
@@ -1576,14 +1319,14 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 	)
 
 	switch dec.Action {
-	case modelErrorCancel:
+	case model.ErrorCancel:
 		// The interrupt ends the turn, but the partial this round already
 		// streamed is real work; preserve it with interrupt wording that makes
 		// no provider-failure claim. Reaching here means the round produced no
 		// answer of its own, so the draft cannot duplicate a delivered response.
 		s.settleInterruptedRound()
 		return false, err
-	case modelErrorContentFilterRetry:
+	case model.ErrorContentFilterRetry:
 		// Content filter recovery: compaction often removes the offending content,
 		// allowing the next request to succeed. Try once.
 		*contentFilterRetried = true
@@ -1614,7 +1357,7 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 	// The lifecycle emits the context-disagreement recovery warning before its
 	// bounded compaction. Retain this compatibility warning for any terminal
 	// context path that reaches this handler without that lifecycle emission.
-	if dec.EmitContextLenWarn && !contextWarningEmitted {
+	if dec.EmitContextLenWarn && !suppressContextWarning {
 		s.emit(bareWarningDataFromError("Context length exceeded", err))
 	}
 	s.terminateGoalOnError(ctx, err)
@@ -1666,107 +1409,18 @@ func isProviderTerminalError(err error) bool {
 	return strings.HasPrefix(err.Error(), "provider error: ") && ok
 }
 
-// roundFallbackSource is the round's unprojected request input: the system
-// prompt and expanded history before the primary's projection, kept unbuilt so
-// a round that never falls back pays for no slice (#6442). Its turns and scope
-// re-expand under the fallback's own policy.
+// roundFallbackSource captures the turns the round actually presents, before
+// the primary's replay and media projections. Each fallback expands those
+// turns under its own policy.
 //
 // It carries the round's priced route as well, so the round has one handoff
 // rather than two: route is the resolved row admission decides against with the
 // byte count of the tool list it emits, measured once during preparation.
 type roundFallbackSource struct {
-	system   string
-	history  []llm.Message
 	turns    []schema.Turn
-	scope    replayScope
-	route    roundRoute
+	scope    replay.Scope
+	route    model.Route
 	previews map[string]string
-}
-
-// setRoundFallbackSource records the source the fallback chain lays its own
-// messages out from. The history is this round's own unprojected expansion;
-// the primary's projections replace the slice they return rather than the
-// messages it holds, so this remains the unprojected input either way.
-func (s *Session) setRoundFallbackSource(system string, history []llm.Message, turns []schema.Turn, scope replayScope, route roundRoute) {
-	s.setRoundFallbackSourceWithPreviews(system, history, turns, scope, route, nil)
-}
-
-func (s *Session) setRoundFallbackSourceWithPreviews(system string, history []llm.Message, turns []schema.Turn, scope replayScope, route roundRoute, previews map[string]string) {
-	s.mu.Lock()
-	s.roundFallbackSource = roundFallbackSource{system: system, history: history, turns: turns, scope: scope, route: route, previews: previews}
-	s.roundFallbackSourceSet = true
-	s.mu.Unlock()
-}
-
-// takeRoundFallbackSource returns and clears the round's unprojected request
-// source. Clearing keeps a later round from inheriting it, so a round that
-// leaves no source reports false rather than the previous round's input.
-func (s *Session) takeRoundFallbackSource() (roundFallbackSource, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	source := s.roundFallbackSource
-	set := s.roundFallbackSourceSet
-	s.roundFallbackSource, s.roundFallbackSourceSet = roundFallbackSource{}, false
-	return source, set
-}
-
-// suppressRejectedToolResultDocuments records tool-call IDs whose document
-// payload the provider rejected, so request assembly omits those bytes from
-// every later request this session makes (#4465). The transcript keeps them.
-func (s *Session) suppressRejectedToolResultDocuments(ids []string) {
-	if len(ids) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.rejectedToolResultDocuments == nil {
-		s.rejectedToolResultDocuments = map[string]struct{}{}
-	}
-	for _, id := range ids {
-		s.rejectedToolResultDocuments[id] = struct{}{}
-	}
-}
-
-// speculateRejectedToolResultDocuments records IDs whose document bytes a
-// speculative retry omits. The strip becomes permanent only if the retry
-// resolves the error (#4465).
-func (s *Session) speculateRejectedToolResultDocuments(ids []string) {
-	if len(ids) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.pendingToolResultDocuments == nil {
-		s.pendingToolResultDocuments = map[string]struct{}{}
-	}
-	for _, id := range ids {
-		s.pendingToolResultDocuments[id] = struct{}{}
-	}
-}
-
-// rollbackSpeculativeToolResultDocuments drops a speculative strip that did
-// not resolve the error, so later requests carry the payload again (#4465).
-func (s *Session) rollbackSpeculativeToolResultDocuments() {
-	s.mu.Lock()
-	s.pendingToolResultDocuments = nil
-	s.mu.Unlock()
-}
-
-// commitSpeculativeToolResultDocuments promotes a speculative strip whose
-// retry succeeded: the rejection was in fact about the documents (#4465).
-func (s *Session) commitSpeculativeToolResultDocuments() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.pendingToolResultDocuments) == 0 {
-		return
-	}
-	if s.rejectedToolResultDocuments == nil {
-		s.rejectedToolResultDocuments = map[string]struct{}{}
-	}
-	for id := range s.pendingToolResultDocuments {
-		s.rejectedToolResultDocuments[id] = struct{}{}
-	}
-	s.pendingToolResultDocuments = nil
 }
 
 // documentRejectionEvidence reports whether a provider rejection names the
@@ -1823,23 +1477,6 @@ func isUnsupportedImageRejection(err error) bool {
 		"not a vision", "no vision", "without vision", "text-only", "text only",
 		"not allowed", "not permitted", "not enabled", "not available", "not accepted", "not compatible",
 	})
-}
-
-// evictToolResultImages records tool-call IDs whose image bytes Evener evicted
-// to fit a provider's per-request image cap (#8569). Request assembly omits
-// those bytes silently while keeping the result text and transcript intact.
-func (s *Session) evictToolResultImages(ids []string) {
-	if len(ids) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.evictedToolResultImages == nil {
-		s.evictedToolResultImages = map[string]struct{}{}
-	}
-	for _, id := range ids {
-		s.evictedToolResultImages[id] = struct{}{}
-	}
 }
 
 // imageCountLimitPattern matches a stated per-request image cap, either
@@ -1951,7 +1588,10 @@ func (s *Session) recoverNativeImageRejection(ctx context.Context, prov, model s
 	s.emit(bareWarningDataFromError(
 		"Provider rejected native image input for "+prov+"/"+model+" — retrying without raw image bytes", err))
 	for _, img := range images {
-		if s.isToolResultImageDescribed(img.res.CallID) {
+		s.mu.Lock()
+		described := s.mediaReplay.IsToolResultImageDescribed(img.res.CallID)
+		s.mu.Unlock()
+		if described {
 			continue
 		}
 		if sideErr := s.runVisionSideChannelForResult(ctx, img.path, img.res, true); sideErr != nil {
@@ -2057,7 +1697,9 @@ func (s *Session) recoverToolResultImageCap(err error, req llm.Request) bool {
 		// one so a provider counting differently still makes progress.
 		drop = max(1, total-maxImages)
 	}
-	s.evictToolResultImages(toolIDs[:min(drop, len(toolIDs))])
+	s.mu.Lock()
+	s.mediaReplay.EvictImages(toolIDs[:min(drop, len(toolIDs))])
+	s.mu.Unlock()
 	s.emit(bareWarningDataFromError("Request exceeded the provider's per-request image limit — retrying without the oldest tool-result images", err))
 	return true
 }
@@ -2098,43 +1740,6 @@ func toolResultDocumentCallIDs(req llm.Request) []string {
 	return ids
 }
 
-// modelErrorAction names the branch handleModelError takes on a failed model call.
-type modelErrorAction int
-
-const (
-	// modelErrorCancel: the failure is a turn cancellation; propagate it verbatim.
-	modelErrorCancel modelErrorAction = iota
-	// modelErrorContentFilterRetry: recover from a content filter by compacting
-	// away the offending content and retrying the round once.
-	modelErrorContentFilterRetry
-	// modelErrorTerminal: emit the terminal error and end the round.
-	modelErrorTerminal
-)
-
-// modelErrorDecision is the outcome of classifyModelError.
-type modelErrorDecision struct {
-	Action             modelErrorAction
-	EmitContextLenWarn bool
-}
-
-// classifyModelError is the pure decision core lifted out of handleModelError. It
-// classifies a failed model call into cancel / content-filter-retry / terminal and,
-// for the terminal case, whether to warn about context overflow. haveContextMgr
-// gates content-filter recovery (which needs the context manager to compact). All
-// side effects stay in the caller.
-func classifyModelError(isCancellation bool, kind llm.ErrorKind, contentFilterAlreadyRetried bool, haveContextMgr bool) modelErrorDecision {
-	if isCancellation {
-		return modelErrorDecision{Action: modelErrorCancel}
-	}
-	if kind == llm.KindContentFilter && !contentFilterAlreadyRetried && haveContextMgr {
-		return modelErrorDecision{Action: modelErrorContentFilterRetry}
-	}
-	return modelErrorDecision{
-		Action:             modelErrorTerminal,
-		EmitContextLenWarn: kind == llm.KindContextLength,
-	}
-}
-
 // recordResponseUsage accumulates the response usage into the context manager and
 // records the input token count for pressure calculation. For continuation delta
 // requests, pressure uses the larger full-history shadow estimate so local
@@ -2150,23 +1755,26 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 	tokens, record := effectiveRecordedInputTokens(
 		resp.Usage,
 		req.FullHistoryInputTokensEstimate,
-		responseHasServerWebSearch(resp.Message.Content) || req.UncachedTailMessages > 0,
+		replay.ResponseHasServerWebSearch(resp.Message.Content) || req.UncachedTailMessages > 0,
 	)
 	if record {
+		_, sent := requestImageSummary(req)
 		// The check and the recording are one critical section: a publication
 		// rewrites history and clears the count under s.mu, so a reply that
 		// validated just before it could otherwise reinstall its count after the
 		// clear.
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		hLen, anchor, ok := s.settleRequestMeasurementLocked()
+		hLen, anchor, ok := s.requestMeasurement.settle(s.history, s.historyRevision, s.cachedSystemPrompt, s.toolAdvert.Generation)
 		if !ok {
 			return
 		}
 		// Only the profile that answered may own this measurement: a SetModel
 		// during the request cleared the measurement it belonged to (roborev's
 		// fifteenth round).
-		s.contextMgr.RecordInputTokensFor(answeringProfile, tokens, hLen, anchor)
+		if s.contextMgr.RecordInputTokensFor(answeringProfile, tokens, hLen, anchor) {
+			s.mediaReplay.RecordMeasuredImages(sent)
+		}
 	}
 }
 
@@ -2184,68 +1792,69 @@ type requestMeasurement struct {
 	toolDefsGen  int
 }
 
-// advanceRequestMeasurementLocked moves the pending capture forward to a later
-// resident prefix the request now presents, whose turns the provider's count
+// capture records the history and request shape a model request is built from.
+// Callers hold s.mu across the snapshot so the capture and its history
+// snapshot cannot diverge.
+func (m *requestMeasurement) capture(history []schema.Turn, revision int, systemPrompt string, toolDefsGen int) {
+	length := len(history)
+	*m = requestMeasurement{
+		ok:           true,
+		length:       length,
+		anchor:       contextmgr.PrefixAnchor(history, length),
+		revision:     revision,
+		systemPrompt: systemPrompt,
+		toolDefsGen:  toolDefsGen,
+	}
+}
+
+// advance moves the pending capture forward to a later resident prefix the
+// request now presents, whose turns the provider's count
 // will cover. It refuses unless the captured history is still the one it
 // captured — the revision is unchanged and the captured prefix still holds at
 // its length — leaving the stale capture for settlement to drop. Callers hold
 // s.mu.
-func (s *Session) advanceRequestMeasurementLocked(to int) {
-	m := s.requestMeasurement
-	if !m.ok || to < m.length || to > len(s.history) || !s.measurementHoldsLocked(m) {
+func (m *requestMeasurement) advance(history []schema.Turn, revision, to int) {
+	if !m.ok || to < m.length || to > len(history) || !m.holds(history, revision) {
 		return
 	}
 	m.length = to
-	m.anchor = contextmgr.PrefixAnchor(s.history, to)
-	s.requestMeasurement = m
+	m.anchor = contextmgr.PrefixAnchor(history, to)
 }
 
-// measurementHoldsLocked reports whether the captured history is still the one
+// holds reports whether the captured history is still the one
 // the capture describes: no rewrite since it was taken (same revision) and the
 // captured prefix still holds at its length. Callers hold s.mu.
-func (s *Session) measurementHoldsLocked(m requestMeasurement) bool {
-	if m.revision != s.historyRevision || len(s.history) < m.length {
+func (m requestMeasurement) holds(history []schema.Turn, revision int) bool {
+	if m.revision != revision || len(history) < m.length {
 		return false
 	}
-	return m.length == 0 || contextmgr.PrefixAnchor(s.history, m.length) == m.anchor
+	return m.length == 0 || contextmgr.PrefixAnchor(history, m.length) == m.anchor
 }
 
-// settleRequestMeasurementLocked returns the prefix a response's input count may
-// be recorded against. A rewrite while the reply streamed (the revision changed,
-// history shrank below the captured prefix, or the prefix itself was rewritten)
-// or a request shape that changed under it (system prompt, tool list) means the
-// count describes a request this session no longer sends, so it is dropped
-// instead of being paired with the new shape. History that only grew keeps the
-// captured prefix, and the reader prices the appended turns as a delta. A
-// session with no capture — a caller outside the round loop — measures what is
-// resident now. The caller holds s.mu across this check and the recording, so a
-// publication cannot interleave between them.
-func (s *Session) settleRequestMeasurementLocked() (length int, anchor string, ok bool) {
-	m := s.requestMeasurement
-	s.requestMeasurement = requestMeasurement{}
-	if !m.ok {
-		length = len(s.history)
-		return length, contextmgr.PrefixAnchor(s.history, length), true
+// settle returns the prefix a response's input count may be recorded against
+// and clears the pending capture. A rewrite while the reply streamed (the
+// revision changed, history shrank below the captured prefix, or the prefix
+// itself was rewritten) or a request shape that changed under it (system
+// prompt, tool list) means the count describes a request this session no
+// longer sends, so it is dropped instead of being paired with the new shape.
+// History that only grew keeps the captured prefix, and the reader prices the
+// appended turns as a delta. A session with no capture — a caller outside the
+// round loop — measures what is resident now. The caller holds s.mu across this
+// check and the recording, so a publication cannot interleave between them.
+func (m *requestMeasurement) settle(history []schema.Turn, revision int, systemPrompt string, toolDefsGen int) (length int, anchor string, ok bool) {
+	captured := *m
+	*m = requestMeasurement{}
+	if !captured.ok {
+		length = len(history)
+		return length, contextmgr.PrefixAnchor(history, length), true
 	}
-	if !s.measurementHoldsLocked(m) {
+	if !captured.holds(history, revision) {
 		return 0, "", false
 	}
-	if s.cachedSystemPrompt != m.systemPrompt || s.toolDefsGen != m.toolDefsGen {
+	if captured.systemPrompt != systemPrompt || captured.toolDefsGen != toolDefsGen {
 		return 0, "", false
 	}
-	return m.length, m.anchor, true
-}
-
-// responseHasServerWebSearch reports whether a response's content includes a
-// server-side web-search part, whose combined (~2x) usage baseline is skipped for
-// pressure calculation.
-func responseHasServerWebSearch(content []llm.ContentPart) bool {
-	for _, p := range content {
-		if p.Kind == llm.ContentWebSearch {
-			return true
-		}
-	}
-	return false
+	return captured.length, captured.anchor, true
 }
 
 // effectiveRecordedInputTokens is the pure decision core lifted out of
@@ -2283,7 +1892,7 @@ func (s *Session) emitAssistantResponse(ctx context.Context, resp llm.Response, 
 				Model: resp.Model,
 			})
 		}
-		if !skipHistory {
+		if !skipHistory && !modelResp.recorded {
 			persistErr = s.appendAssistantTurnWithAcceptance(resp, finalAttempt, acceptedReply, quietYield, quietCompanion)
 			if persistErr != nil {
 				return
@@ -2372,7 +1981,7 @@ func (s *Session) buildModelRequest(profile *provider.Profile, sys string, histo
 		// model that cannot honor it with no legal way to stop, and evener targets
 		// arbitrary gateways and models where that capability is unknowable in
 		// advance. The result-tool contract is enforced in software instead —
-		// decideNoToolCalls steers bare text back, and a delegate that ends
+		// Rounds.DecideNoToolCalls redirects bare text, and a delegate that ends
 		// without communicating gets communicateNudge.
 		ToolChoice:         &llm.ToolChoice{Mode: "auto"},
 		WebSearch:          s.providerNativeWebSearchEnabled(profile),
@@ -2513,7 +2122,11 @@ func resolveRequestEffort(configured string, supportsReasoning bool, levels []st
 // fallback-eligible permanent error, retries each configured fallback model in
 // order. It returns the (possibly fallback-updated) request actually used so
 // downstream logging reflects the model that answered.
-func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.Profile, req llm.Request, fullHistory []llm.Message, requestedEffort string, _ int) (sessionModelResponse, llm.Request, ModelAttemptMetadata, *provider.Profile, error) {
+func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedModelCall) (sessionModelResponse, llm.Request, ModelAttemptMetadata, *provider.Profile, error) {
+	profile := prepared.profile
+	req := prepared.request
+	fullHistory := prepared.fullHistory
+	requestedEffort := prepared.reasoningEffort
 	previewCalls := map[string]struct{}{}
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -2534,24 +2147,9 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	if s.cfg.LLMRetryPolicy != nil {
 		policy = *s.cfg.LLMRetryPolicy
 	}
-	// The primary request was projected for its target. Fallbacks apply their
-	// own thinking and media policy to the round's unprojected messages instead
-	// of inheriting the primary's (#4563, #4217). A direct caller with no
-	// prepared round keeps the
-	// request's own full-history shadows.
-	fallbackHistory := fullHistory
-	// Taking the source clears it whether or not a fallback runs, so a later
-	// round cannot inherit this one's input. Its layout waits for the chain
-	// below: a round with no fallback target pays nothing for it (#6442).
-	fallbackSource, hasFallbackSource := s.takeRoundFallbackSource()
-	// The round's route rode that same handoff: it was priced once during
-	// preparation, and its tool-byte count is the one every admission in this
-	// call reuses. A direct caller that prepared no round prices the primary
-	// request here instead.
+	fallbackSource := prepared.fallbackSource
+	// Every admission for the primary uses the tool list priced at preparation.
 	primaryRoute := fallbackSource.route
-	if !hasFallbackSource {
-		primaryRoute = s.priceRoundRoute(profile, req)
-	}
 	// The round's fallback chain is fixed here, at the round's model-call
 	// boundary, from a copy taken under s.mu. SetModel revalidates and may
 	// rewrite s.cfg.ModelFallbacks while this round's primary call is
@@ -2584,18 +2182,51 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 		}
 		s.resetCommunicatePreviews(previewCalls)
 	}
-	call := func(route roundRoute, request *llm.Request) (sessionModelResponse, error) {
+	call := func(route model.Route, request *llm.Request) (sessionModelResponse, error) {
 		send := func() (sessionModelResponse, error) {
-			var record groupRecord
+			var record model.Group
 			resp, err := s.callModel(callCtx, policy, route, *request, &record)
 			rememberPreviews(resp)
-			recorder.Groups = append(recorder.Groups, record)
+			recorder.Append(record)
 			return resp, err
 		}
 		resp, err := send()
-		if err != nil && s.recoverUserImageHistory(err, request, route.resolved, fallbackSource) {
+		if err != nil && s.recoverUserImageHistory(err, request, route.Resolved(), fallbackSource) {
 			resetGroup()
-			return send()
+			resp, err = send()
+		}
+		used, limit, rejected := imageByteRejection(err)
+		if !rejected {
+			return resp, err
+		}
+		batch := replay.MeasureImages(route.Resolved().Protocol, request.Messages)
+		omitted := prepared.omitted
+		dropped := 0
+		for range 3 {
+			next := batch.DropCount(dropped, used-limit)
+			if next == dropped || callCtx.Err() != nil {
+				break
+			}
+			var newlyOmitted replay.OmittedToolImages
+			request.Messages, newlyOmitted = replay.OmitOldestToolImages(request.Messages, next-dropped)
+			dropped = next
+			// Tool images require full history. Reprice the smaller request,
+			// including the primary's measured prefix and only its visible tail.
+			*request = route.WithFullHistoryInputEstimate(*request)
+			if request.Provider == prepared.request.Provider && request.Model == prepared.request.Model {
+				maps.Copy(newlyOmitted, omitted)
+				omitted = newlyOmitted
+				*request = s.attachFullHistoryInputEstimate(*request, profile, fallbackSource.turns, omitted, len(prepared.systemPrompt))
+			}
+			resetGroup()
+			resp, err = send()
+			if err == nil {
+				s.rememberImageBudget(route.Resolved(), batch, dropped, used, limit)
+				break
+			}
+			if used, limit, rejected = imageByteRejection(err); !rejected {
+				break
+			}
 		}
 		return resp, err
 	}
@@ -2604,30 +2235,30 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	// request's model — the context window, compaction pressure, the usage
 	// warning — must describe that same model.
 	usedProfile := profile
-	modelResp, err := call(primaryRoute, &req)
-	// Context disagreement belongs to the outer lifecycle, which owns the one
-	// force-compaction/rebuild retry. Do not let the permanent-error fallback
-	// chain route around a request that should be retried against the same model
-	// after compaction.
-	if err != nil && isProviderContextLengthError(err) {
-		group.SettleResult(callCtx, err)
-		return withPreviews(modelResp), req, attempt, usedProfile, err
+	afterPrimary := func(err error, hasFullHistory bool) model.GroupAction {
+		result := model.GroupResult{
+			Err:                   err,
+			ProviderContextLength: err != nil && isProviderContextLengthError(err),
+			ToolImageRejected: func() bool {
+				return (isUnsupportedImageRejection(err) || isImageCountLimitRejection(err)) && hasToolResultImage(req)
+			},
+		}
+		return result.AfterPrimary(&req, hasFullHistory, fallbacks, policy)
 	}
-	// len(fullHistory) > 0 keeps the retry's precondition next to the retry:
-	// the rebuilt request sends fullHistory, so a delta paired with an empty
-	// one would dispatch a message-less round instead of declining.
-	if err != nil && len(fullHistory) > 0 && shouldRetryResponsesContinuationAsFullHistory(req, err) {
+	modelResp, err := call(primaryRoute, &req)
+	next := afterPrimary(err, len(fullHistory) > 0)
+	if next == model.RetryFullHistory {
 		s.disableResponsesContinuationForRequest(req, true)
-		retryReq := responsesContinuationFullHistoryFallbackRequest(primaryRoute, req, fullHistory)
+		retryReq := model.ContinuationFullHistoryFallback(primaryRoute, req, fullHistory)
 		var budget llm.TokenBudget
-		retryReq, budget, budgetErr := primaryRoute.admit(retryReq)
+		retryReq, budget, budgetErr := primaryRoute.Admit(retryReq)
 		if budgetErr == nil {
 			s.warnOutputReduction(profile, budget)
 		}
 		resetGroup()
 		if budgetErr != nil {
 			err = budgetErr
-			recorder.Groups = append(recorder.Groups, groupRecord{})
+			recorder.Append(model.Group{})
 		} else {
 			modelResp, err = call(primaryRoute, &retryReq)
 		}
@@ -2636,37 +2267,9 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 			attempt.RequestModel = retryReq.Model
 			attempt.HistoryMode = llm.HistoryModeFullHistoryFallback
 		}
+		next = afterPrimary(err, false)
 	}
-	if err != nil && isProviderContextLengthError(err) {
-		group.SettleResult(callCtx, err)
-		return withPreviews(modelResp), req, attempt, usedProfile, err
-	}
-	// Fallback chain: when the primary model returns a Permanent-class
-	// provider error (403/404/422/..., including an endpoint that cannot
-	// serve the model at all), try each configured fallback in literal order. Stops at the first
-	// success; if all fallbacks also fail, the LAST attempt's error is
-	// returned to the caller. Retryable errors (429/5xx) burn the
-	// existing retry budget on the same model and DO NOT trigger the
-	// fallback chain — they are handled by the retry loop inside
-	// callModel. Kata cxw8.
-	//
-	// The one exception, and it is not a softening of that rule: a server-set
-	// Retry-After longer than the backoff cap, which the retry loop refuses to
-	// wait out and returns immediately with zero retries spent (kata r128).
-	// Nothing burned a budget there, so "handled by the retry loop" is false for
-	// that error alone. See modelFallbackEligible.
-	// Let native-image rejection recover on the primary before walking
-	// model_fallbacks: latching and retrying the primary stripped avoids falling
-	// back on every subsequent round while preserving fallback order for other
-	// failures.
-	if err != nil && (isUnsupportedImageRejection(err) || isImageCountLimitRejection(err)) && hasToolResultImage(req) {
-		group.SettleResult(callCtx, err)
-		return withPreviews(modelResp), req, attempt, usedProfile, err
-	}
-	if err != nil && len(fallbacks) > 0 && modelFallbackEligible(err, policy) {
-		if hasFallbackSource {
-			fallbackHistory = s.requestMessages(fallbackSource.system, fallbackSource.history)
-		}
+	if next == model.TryFallback {
 		// requestedEffort is the snapshot taken under lock in prepareModelRequestWithError,
 		// before it was clamped to the primary model. Using the snapshot (rather
 		// than re-reading live session config) keeps a concurrent runtime effort
@@ -2686,15 +2289,16 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 					fmt.Sprintf("model_fallbacks entry %q could not be resolved; skipping it", fbModel), resolveErr))
 				continue
 			}
-			// Re-lay it out: the primary's expansion dropped this row's reasoning. A
-			// test that seeds no turns keeps the round's history.
+			// The primary's expansion may have dropped this target's reasoning.
+			// Without captured turns, use the full-history shadow or full request.
 			fbBaseReq := req
+			fallbackHistory := fullHistory
 			if len(fallbackSource.turns) > 0 {
 				scope := fallbackSource.scope
 				scope.Instance, scope.Model, scope.WireID, scope.Protocol = fbProfile.ID(), fbProfile.Model(), fbProfile.Resolved().WireID, fbProfile.Protocol()
-				scope.canonicalModel = func(model string) string { return s.canonicalModelID(fbProfile.ID(), model) }
-				fallbackTurns := expandHistory(fallbackSource.turns, scope)
-				fallbackHistory = s.requestMessages(fallbackSource.system,
+				scope.CanonicalModel = func(model string) string { return s.canonicalModelID(fbProfile.ID(), model) }
+				fallbackTurns := replay.Expand(fallbackSource.turns, scope)
+				fallbackHistory = s.requestMessages(prepared.systemPrompt,
 					s.projectUserImagesForTarget(fbProfile, fallbackTurns, fallbackSource.turns, scope))
 				fbBaseReq.UncachedTailMessages = 0
 			}
@@ -2703,7 +2307,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 				break
 			}
 			var budget llm.TokenBudget
-			fbReq, budget, budgetErr := fallbackRoute.admit(fbReq)
+			fbReq, budget, budgetErr := fallbackRoute.Admit(fbReq)
 			if budgetErr == nil {
 				if ovReq, ovBudget, ovOK := s.tryOverlayPendingToolPreviews(fbProfile, fallbackRoute, fbReq, fallbackSource.turns, fallbackSource.previews); ovOK {
 					fbReq, budget = ovReq, ovBudget
@@ -2713,7 +2317,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 			resetGroup()
 			if budgetErr != nil {
 				err = budgetErr
-				recorder.Groups = append(recorder.Groups, groupRecord{})
+				recorder.Append(model.Group{})
 			} else {
 				modelResp, err = call(fallbackRoute, &fbReq)
 			}
@@ -2741,7 +2345,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 						if len(appended) > 0 {
 							// The retry and any later fallback must see the same fresh steering.
 							fallbackSource.turns = slices.Concat(fallbackSource.turns, appended)
-							extra := expandHistory(appended, replayScope{})
+							extra := replay.Expand(appended, replay.Scope{})
 							fbReq.Messages = append(fbReq.Messages, extra...)
 							if fbReq.UncachedTailMessages > 0 {
 								fbReq.UncachedTailMessages += len(extra)
@@ -2755,33 +2359,28 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 					usedProfile = fbProfile
 				}
 			}
-			if err != nil && (isProviderContextLengthError(err) || (isImageCountLimitRejection(err) && hasToolResultImage(fbReq))) {
-				req = fbReq
-				usedProfile = fbProfile
-				group.SettleResult(callCtx, err)
-				return withPreviews(modelResp), req, attempt, usedProfile, err
+			result := model.GroupResult{
+				Err:                   err,
+				ProviderContextLength: err != nil && isProviderContextLengthError(err),
+				ToolImageRejected: func() bool {
+					return isImageCountLimitRejection(err) && hasToolResultImage(fbReq)
+				},
 			}
-			if err == nil {
-				// Reflect the model that actually answered in the
-				// request used for downstream logging (transcript,
-				// EventAssistantTextStart fallback path, etc).
+			switch result.AfterFallback() {
+			case model.TryFallback:
+				continue
+			case model.UseFallback:
 				req = fbReq
 				usedProfile = fbProfile
-				if s.contextMgr != nil {
-					s.contextMgr.SetProfile(fbProfile)
+				if err == nil {
+					if s.contextMgr != nil {
+						s.contextMgr.SetProfile(fbProfile)
+					}
+					attempt.RequestModel = fbReq.Model
+					attempt.HistoryMode = llm.HistoryModeFullHistory
 				}
-				attempt.RequestModel = fbReq.Model
-				attempt.HistoryMode = llm.HistoryModeFullHistory
-				break
 			}
-			// An unhealthy verdict indicts the provider's endpoint and
-			// transport, which every same-provider fallback entry shares, so no
-			// remaining entry can route around it. Stopping here also preserves
-			// the verdict as the round's terminal error instead of letting a
-			// later entry's failure win.
-			if _, ok := errors.AsType[*llm.ProviderUnhealthyError](err); ok {
-				break
-			}
+			break
 		}
 	}
 	if err != nil {
@@ -2831,83 +2430,6 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	return withPreviews(modelResp), req, attempt, usedProfile, nil
 }
 
-func shouldRetryResponsesContinuationAsFullHistory(req llm.Request, err error) bool {
-	if req.HistoryMode != llm.HistoryModeResponsesDelta {
-		return false
-	}
-	if strings.TrimSpace(req.PreviousResponseID) == "" {
-		return false
-	}
-	// An unhealthy verdict settles the round from any group (spec: component 2),
-	// and the recovery re-call is another full retry group against the endpoint
-	// RetryStream just indicted. Checked before the llm.Error match because the
-	// verdict unwraps to its last attempt error, so an anchor-missing attempt
-	// error would otherwise be read straight through the verdict.
-	if _, ok := errors.AsType[*llm.ProviderUnhealthyError](err); ok {
-		return false
-	}
-	var llmErr llm.Error
-	if !errors.As(err, &llmErr) {
-		return false
-	}
-	code := strings.ToLower(strings.TrimSpace(llmErr.ErrorCode()))
-	if code == "previous_response_not_found" {
-		return true
-	}
-	message := strings.ToLower(strings.TrimSpace(llmErr.Error()))
-	return (strings.Contains(message, "previous_response") && strings.Contains(message, "not found")) ||
-		(strings.Contains(message, "previous response") && (strings.Contains(message, "not found") || strings.Contains(message, "expired")))
-}
-
-// responsesContinuationFullHistoryFallbackRequest rebuilds the delta request as
-// the full history the round kept for it, for the one retry a rejected anchor
-// earns. route is priced for the request it builds: both its history and its
-// tool list change with the rebuild.
-func responsesContinuationFullHistoryFallbackRequest(route roundRoute, req llm.Request, fullHistory []llm.Message) llm.Request {
-	fallbackReq := req
-	fallbackReq.HistoryMode = llm.HistoryModeFullHistoryFallback
-	fallbackReq.Messages = append([]llm.Message(nil), fullHistory...)
-	fallbackReq.MaxTokens = nil
-	fallbackReq.InputTokensEstimate = 0
-	fallbackReq.PreviousResponseID = ""
-	fallbackReq.ConversationID = ""
-	fallbackReq.Continuation = nil
-	return route.withFullHistoryInputEstimate(fallbackReq)
-}
-
-// responsesContinuationModelFallbackRequest un-anchors a request for a
-// different model. A continuation delta can be relabeled as full history only
-// when the round retained that full history; otherwise it refuses construction.
-// The returned request carries res's identity and the round's full history,
-// unpriced: a fallback that projects the messages for its own target would
-// waste an estimate taken here, so the caller prices it once, after those
-// projections.
-func responsesContinuationModelFallbackRequest(res registry.Resolved, req llm.Request, fullHistory []llm.Message) (llm.Request, bool) {
-	if req.HistoryMode == llm.HistoryModeResponsesDelta && len(fullHistory) == 0 {
-		return llm.Request{}, false
-	}
-	fallbackReq := req
-	// The request now belongs to the fallback's row, so it carries that row's
-	// identity before anything prices it: the estimator reads the names a request
-	// carries alongside the resolved row, and the primary's names would decide a
-	// media family or a name-based thinking rule the fallback never speaks.
-	fallbackReq.Provider = res.Instance
-	fallbackReq.Model = res.ModelID
-	fallbackReq.HistoryMode = llm.HistoryModeFullHistory
-	if len(fullHistory) > 0 {
-		fallbackReq.Messages = append([]llm.Message(nil), fullHistory...)
-	}
-	fallbackReq.MaxTokens = nil
-	// Both shadows describe the primary's request, so neither may ride a request
-	// rebuilt for another row: the caller stamps its own.
-	fallbackReq.InputTokensEstimate = 0
-	fallbackReq.FullHistoryInputTokensEstimate = 0
-	fallbackReq.PreviousResponseID = ""
-	fallbackReq.ConversationID = ""
-	fallbackReq.Continuation = nil
-	return fallbackReq, true
-}
-
 // responsesContinuationFallbackRequest builds the request one fallback model
 // receives, fully configured and priced for that model's own builder. It
 // returns the route it was priced for, so admission bills the same measurement.
@@ -2927,13 +2449,14 @@ func responsesContinuationModelFallbackRequest(res registry.Resolved, req llm.Re
 // An override route is priced from the catalog it marshals: priceRoundRoute asks
 // the route which list it puts on the wire, and for an override that is the list
 // it is handed.
-func (s *Session) responsesContinuationFallbackRequest(profile *provider.Profile, req llm.Request, fullHistory []llm.Message, requestedEffort string) (llm.Request, roundRoute, bool) {
-	fbReq, ok := responsesContinuationModelFallbackRequest(profile.Resolved(), req, fullHistory)
+func (s *Session) responsesContinuationFallbackRequest(profile *provider.Profile, req llm.Request, fullHistory []llm.Message, requestedEffort string) (llm.Request, model.Route, bool) {
+	fbReq, ok := model.ContinuationModelFallback(profile.Resolved(), req, fullHistory)
 	if !ok {
-		return llm.Request{}, roundRoute{}, false
+		return llm.Request{}, model.Route{}, false
 	}
-	fbReq.Messages = projectThinkingForTarget(profile, fbReq.Messages)
+	fbReq.Messages = replay.ProjectThinkingForTarget(profile, fbReq.Messages)
 	fbReq.Messages = s.projectToolResultMediaFor(profile, fbReq.Messages)
+	fbReq.Messages, _ = s.projectImageByteBudget(profile.Resolved(), fbReq.Messages)
 	// The same effort rule as the primary path, against the FALLBACK model's own
 	// facts: profile was resolved from the fallback reference, so its ladder and
 	// stated default are the fallback model's, not the primary's.
@@ -2942,7 +2465,7 @@ func (s *Session) responsesContinuationFallbackRequest(profile *provider.Profile
 	fbReq.ProviderOptions = profile.ProviderOptions()
 	s.applyModelRequestMetadata(&fbReq)
 	route := s.priceRoundRoute(profile, fbReq)
-	return route.withFullHistoryInputEstimate(fbReq), route, true
+	return route.WithFullHistoryInputEstimate(fbReq), route, true
 }
 
 func (s *Session) warnOutputReduction(profile *provider.Profile, budget llm.TokenBudget) {
@@ -3019,655 +2542,6 @@ func (s *Session) forceCompactForModelRecovery(ctx context.Context) {
 	// it is not any intent's requesting caller.
 	_, _ = s.foldWithForceCompact(ctx, "", nil, triggerAuto, true)
 	s.maybeAutoSave()
-}
-
-// replayScope carries the outgoing target identity that decides whether
-// provider/model-scoped content — thinking/redacted_thinking and web_search raw
-// blocks — from completed prior turns may replay after a mid-session model
-// switch (spec N4), together with the image-ownership baseline that decides
-// which user-message attachments project to an image-blind target (#7719). A
-// zero replayScope (empty Protocol) disables all filtering, so history
-// expansion for a target that keeps its own builder guards (openai Responses,
-// openai-chat) or for the Responses-continuation delta path is byte-identical
-// to before this rule existed.
-type replayScope struct {
-	Instance       string // outgoing instance (req.Provider)
-	Model          string // outgoing requested model (req.Model)
-	WireID         string // outgoing resolved wire model id (res.WireID)
-	Protocol       string // outgoing wire protocol; empty ⇒ no filtering
-	ResultToolName string // session's configured result tool name (empty defaults != "web_search")
-
-	// boundaries pairs the history indexes that track the in-flight turn:
-	// inFlight is the first turn belonging to it (turns at or after it are
-	// exempt from filtering: a same-protocol fallback round earlier in the
-	// current turn keeps its thinking, per N4); image is one past its opening
-	// user turn for outbound user-image ownership. A model switch picked during
-	// a quota wait moves inFlight but not image (#7719).
-	boundaries turnBoundaries
-
-	// protocolOf resolves a stored turn's instance to the protocol it speaks
-	// today, for turns written before ResponseProtocol existed; "" means the
-	// instance is no longer configured and the turn is not eligible (spec §7.5).
-	protocolOf func(instance string) string
-	// canonicalModel canonicalizes a model id for the ResponseModel fallback
-	// comparison. Nil ⇒ raw (trimmed) string comparison.
-	canonicalModel func(string) string
-	// notesSelfEchoFiltered marks a delta slice whose self-echo TurnNotesContext
-	// turns were already filtered against the full history slice.
-	notesSelfEchoFiltered bool
-
-	// dropsToolResult reports whether the outgoing request must omit this tool
-	// result's media payload — a document the provider already rejected this
-	// session (#4465). Nil keeps every payload.
-	dropsToolResult func(*llm.ToolResultData) bool
-	// evictsToolResultImage reports whether the outgoing request must omit this
-	// tool result's image bytes silently after a per-request image-cap eviction
-	// (#8569). Nil keeps every payload.
-	evictsToolResultImage func(*llm.ToolResultData) bool
-	// annotateDroppedToolResult marks a request copy of a dropped tool result
-	// as a delivery failure the model can see; the transcript keeps the
-	// original payload and its success state (#4465).
-	annotateDroppedToolResult bool
-	// dropsToolResultMedia reports whether the outgoing target cannot accept a
-	// tool-result media payload of this type. Nil keeps every payload. Set from
-	// the profile's advertised capabilities (profile.SeesToolResultMedia), so
-	// request assembly never hands an image-blind model bytes it would reject
-	// or ignore (#4217); the result's text still reaches it.
-	dropsToolResultMedia func(mediaType string) bool
-	// dropsUnencodableToolResultImage reports whether a raster payload that the
-	// row would otherwise deliver cannot be wire-encoded (e.g. a >100 MP
-	// TIFF). Such payloads are omitted on the outbound copy with a short note
-	// while the transcript keeps the original bytes intact.
-	dropsUnencodableToolResultImage func(data []byte, mediaType string) bool
-	// annotateLatchedImageDrop returns an unavailable note to append on the
-	// outbound copy when an undescribed raster payload is stripped for a route
-	// latched native-image-unsupported (such as a latched fallback while the
-	// primary is unavailable).
-	annotateLatchedImageDrop func(tr *llm.ToolResultData) string
-}
-
-const toolResultUnencodableImageOmissionNote = "[tool image omitted: unable to encode image for model request]"
-
-func appendToolResultNote(tr *llm.ToolResultData, note string) {
-	if note == "" {
-		return
-	}
-	if content, ok := tr.Content.(string); ok && strings.TrimSpace(content) != "" {
-		tr.Content = strings.TrimRight(content, "\n") + "\n" + note
-	} else if tr.Content == nil || tr.Content == "" {
-		tr.Content = note
-	}
-}
-
-// active reports whether the scope enforces the N4 replay-provenance rules. An
-// empty protocol means "expand without filtering".
-func (rs replayScope) active() bool { return strings.TrimSpace(rs.Protocol) != "" }
-
-// dropsMedia reports whether the outgoing target cannot accept a tool-result
-// media payload of this type. A nil predicate keeps every payload.
-func (rs replayScope) dropsMedia(mediaType string) bool {
-	return rs.dropsToolResultMedia != nil && rs.dropsToolResultMedia(mediaType)
-}
-
-func (rs replayScope) dropsUnencodableImage(data []byte, mediaType string) bool {
-	return rs.dropsUnencodableToolResultImage != nil && rs.dropsUnencodableToolResultImage(data, mediaType)
-}
-
-// projectToolResultMedia returns msg with tool-result media bytes the target
-// cannot see or encode removed; the result's text stays (#4217). It returns
-// msg unchanged when nothing drops.
-func (rs replayScope) projectToolResultMedia(msg llm.Message) llm.Message {
-	if rs.dropsToolResultMedia == nil && rs.dropsUnencodableToolResultImage == nil {
-		return msg
-	}
-	if !rs.dropsToolResultMediaFrom(msg) {
-		return msg
-	}
-	parts := make([]llm.ContentPart, len(msg.Content))
-	for i, p := range msg.Content {
-		parts[i] = p
-		if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
-			continue
-		}
-		dropByCap := rs.dropsMedia(p.ToolResult.ImageMediaType)
-		dropUnencodable := !dropByCap && rs.dropsUnencodableImage(p.ToolResult.ImageData, p.ToolResult.ImageMediaType)
-		if !dropByCap && !dropUnencodable {
-			continue
-		}
-		tr := *p.ToolResult
-		var note string
-		if dropUnencodable {
-			note = toolResultUnencodableImageOmissionNote
-		} else if rs.annotateLatchedImageDrop != nil {
-			note = rs.annotateLatchedImageDrop(p.ToolResult)
-		}
-		tr.ImageData, tr.ImageMediaType = nil, ""
-		appendToolResultNote(&tr, note)
-		parts[i].ToolResult = &tr
-	}
-	msg.Content = parts
-	return msg
-}
-
-// dropsToolResultMediaFrom reports whether projectToolResultMedia would change
-// msg: it carries a tool-result media payload the target cannot see or encode.
-// It is the same test the projection applies per part, so a caller deciding
-// whether to copy a whole message list and the projection itself cannot disagree.
-func (rs replayScope) dropsToolResultMediaFrom(msg llm.Message) bool {
-	if rs.dropsToolResultMedia == nil && rs.dropsUnencodableToolResultImage == nil {
-		return false
-	}
-	for _, p := range msg.Content {
-		if p.Kind == llm.ContentToolResult && p.ToolResult != nil && len(p.ToolResult.ImageData) > 0 &&
-			(rs.dropsMedia(p.ToolResult.ImageMediaType) || rs.dropsUnencodableImage(p.ToolResult.ImageData, p.ToolResult.ImageMediaType)) {
-			return true
-		}
-	}
-	return false
-}
-
-// producerProtocol is the wire protocol that produced a stored turn: the one
-// recorded on the turn, or — for a turn written before ResponseProtocol
-// existed — the protocol its instance speaks today.
-func (rs replayScope) producerProtocol(t schema.Turn) string {
-	if p := strings.TrimSpace(t.ResponseProtocol); p != "" {
-		return p
-	}
-	if rs.protocolOf == nil {
-		return ""
-	}
-	return rs.protocolOf(t.ResponseProvider)
-}
-
-// dropsReplayedThinking reports whether the outgoing target takes no replayed
-// assistant thinking, per llm.ReplaysAssistantThinking — the one policy the
-// token estimate also uses. Only a chat row declared reasoning = false drops it.
-func dropsReplayedThinking(p *provider.Profile) bool {
-	return p != nil && !llm.ReplaysAssistantThinking(p.Resolved())
-}
-
-// projectThinkingForTarget returns messages with the target's thinking-replay
-// policy applied: a target that does not replay assistant thinking drops it,
-// while every reasoning-capable row keeps its messages. The untrimmed source
-// lets each fallback apply its own policy (#4563).
-func projectThinkingForTarget(profile *provider.Profile, messages []llm.Message) []llm.Message {
-	if !dropsReplayedThinking(profile) {
-		return messages
-	}
-	// Allocate only when a message carries thinking to trim: a reasoning = false
-	// chat row reaches here on every request, so a copy up front is a list paid
-	// for a walk that changes nothing (#6448).
-	trims := false
-	for _, message := range messages {
-		if llm.TrimsThinkingForReplay(message, true) {
-			trims = true
-			break
-		}
-	}
-	if !trims {
-		return messages
-	}
-	out := append([]llm.Message(nil), messages...)
-	for i := range out {
-		out[i] = llm.TrimThinkingForReplayMessage(out[i], true)
-	}
-	return out
-}
-
-// thinkingReplayEligible reports whether a completed prior turn's
-// thinking/redacted_thinking blocks may replay into the outgoing request.
-// Empty provenance (legacy transcripts) is always eligible. An anthropic
-// target requires an exact (instance, requested model) match (closes G12). A
-// Google-produced turn is only eligible for a ProtocolGoogle target matching
-// the same instance (and individual GoogleInteraction thought parts are gated
-// on ReplayableGoogleThoughtFor(Instance, WireID) in projectThinkingPart).
-// openai-responses targets require the same instance. An openai-chat target
-// takes the default branch and replays verbatim; unknown protocols keep their
-// builder guard.
-func (rs replayScope) thinkingReplayEligible(t schema.Turn) bool {
-	if strings.TrimSpace(t.ResponseProvider) == "" {
-		return true
-	}
-	producer := rs.producerProtocol(t)
-	if producer == registry.ProtocolGoogle {
-		return rs.Protocol == registry.ProtocolGoogle &&
-			rs.Instance != "" && rs.WireID != "" &&
-			rs.Instance == t.ResponseProvider
-	}
-	switch rs.Protocol {
-	case registry.ProtocolAnthropic:
-		return producer == rs.Protocol && rs.Instance == t.ResponseProvider && rs.requestedModelMatches(t)
-	case registry.ProtocolGoogle:
-		return false
-	case registry.ProtocolOpenAIResponses:
-		return producer == rs.Protocol && rs.Instance == t.ResponseProvider
-	default:
-		return true
-	}
-}
-
-// requestedModelMatches compares the outgoing requested model against the
-// producing turn's, in requested-model space (ResponseRequestModel), falling
-// back to canonicalized ResponseModel when the request-model field is empty.
-func (rs replayScope) requestedModelMatches(t schema.Turn) bool {
-	if rm := strings.TrimSpace(t.ResponseRequestModel); rm != "" {
-		return strings.TrimSpace(rs.Model) == rm
-	}
-	return rs.canonicalize(rs.Model) == rs.canonicalize(t.ResponseModel)
-}
-
-func (rs replayScope) canonicalize(model string) string {
-	if rs.canonicalModel != nil {
-		return rs.canonicalModel(model)
-	}
-	return strings.TrimSpace(model)
-}
-
-// webSearchReplayEligible reports whether a completed prior turn's web_search
-// raw blocks may replay verbatim. Empty provenance is eligible; otherwise the
-// producing protocol must match the target's — across protocols the raw
-// payload is foreign JSON and is dropped (G13). ProtocolGoogle Grounding
-// results are never replayed to any target, including ProtocolGoogle itself.
-func (rs replayScope) webSearchReplayEligible(t schema.Turn) bool {
-	if rs.producerProtocol(t) == registry.ProtocolGoogle {
-		return false
-	}
-	if strings.TrimSpace(t.ResponseProvider) == "" {
-		return true
-	}
-	return rs.producerProtocol(t) == rs.Protocol
-}
-
-const (
-	omittedGoogleGroundedOutputText = "[historical grounded output omitted from model replay]"
-	omittedGoogleToolInputJSON      = `{"_omitted":"[historical grounded tool input omitted from model replay]"}`
-	omittedWebSearchToolOutputText  = "[historical web_search output omitted from model replay]"
-)
-
-func (rs replayScope) omitsLegacyWebSearchTool(inFlight bool) bool {
-	return rs.active() && !inFlight && rs.ResultToolName != "web_search"
-}
-
-func omitLegacyWebSearchToolCall(tc *llm.ToolCallData) *llm.ToolCallData {
-	cloned := *tc
-	cloned.Arguments = json.RawMessage(omittedGoogleToolInputJSON)
-	cloned.ParsedArguments = nil
-	cloned.ArgumentsSpelling = ""
-	cloned.RawArguments = ""
-	return &cloned
-}
-
-// projectThinkingPart applies the N4 provenance rule to one content part.
-// provenanceKeeps is the per-turn eligibility; false drops every thinking part,
-// except that a Responses target keeps the portable plaintext of a foreign turn
-// without its opaque state. Google Interactions thoughts require matching
-// (Instance, WireID) provenance, and non-Interactions thinking parts drop on
-// ProtocolGoogle targets. Otherwise the part returns unchanged; target-level
-// thinking dropping runs separately in projectThinkingForTarget.
-func (rs replayScope) projectThinkingPart(p llm.ContentPart, provenanceKeeps bool) (llm.ContentPart, bool) {
-	if p.Kind != llm.ContentThinking && p.Kind != llm.ContentRedThinking {
-		return p, false
-	}
-	if rs.active() && p.Thinking != nil && p.Thinking.GoogleInteraction {
-		if rs.Protocol != registry.ProtocolGoogle || p.Kind != llm.ContentThinking || !p.Thinking.ReplayableGoogleThoughtFor(rs.Instance, rs.WireID) {
-			return p, true
-		}
-		return p, false
-	}
-	if rs.active() && rs.Protocol == registry.ProtocolGoogle {
-		return p, true
-	}
-	if !provenanceKeeps {
-		if rs.Protocol != registry.ProtocolOpenAIResponses {
-			return p, true
-		}
-		return llm.StripOpaqueThinkingForCrossProvider(p)
-	}
-	return p, false
-}
-
-// projectTurnMessage returns t.Message with voice presentation, frame escaping,
-// and provider/model-scoped content filtered per the N4 rules for the scope.
-// An inactive scope returns the frame-escaped message without provenance
-// filtering. In-flight turns keep the N4 exemption for non-Google producers,
-// while Google Interactions thoughts always require matching
-// (Instance, WireID) provenance. Completed ProtocolGoogle Grounding outputs,
-// web_search parts, and legacy unprefixed web_search tool pairs are omitted
-// when projecting prior turns. Target-level thinking dropping runs separately
-// in projectThinkingForTarget.
-//
-// Image and non-web_search tool content is never touched. Text content is
-// copied as stored (apart from prior ProtocolGoogle grounded output omission)
-// except on the turns whose author is the model or another agent: that prose
-// has the frames it could forge escaped in the request copy only
-// (escapeTurnFrames), so a stored turn keeps the bytes its author wrote. A
-// reply the person typed, including one no record stamped and a fork's
-// inherited unknown-authorship copy, is never rewritten.
-func (rs replayScope) projectTurnMessage(t schema.Turn, inFlight bool) llm.Message {
-	t.Message = escapeTurnFrames(t, projectFileOnlyUserInput(t, projectVoicePresentation(t)))
-	if !rs.active() {
-		return t.Message
-	}
-	provenanceKeepsThinking := true
-	keepWebSearch := true
-	omitGoogleGroundedText := false
-	omitLegacyWebSearchTool := false
-	if !inFlight {
-		provenanceKeepsThinking = rs.thinkingReplayEligible(t)
-		keepWebSearch = rs.webSearchReplayEligible(t)
-		omitGoogleGroundedText = !keepWebSearch && t.Kind == schema.TurnAssistant &&
-			rs.producerProtocol(t) == registry.ProtocolGoogle &&
-			responseHasServerWebSearch(t.Message.Content)
-	}
-	omitLegacyWebSearchTool = rs.omitsLegacyWebSearchTool(inFlight)
-	// Allocate only when a part actually has to change or drop.
-	needsFilter := false
-	for _, p := range t.Message.Content {
-		switch p.Kind {
-		case llm.ContentThinking, llm.ContentRedThinking:
-			if np, drop := rs.projectThinkingPart(p, provenanceKeepsThinking); drop || np.Thinking != p.Thinking {
-				needsFilter = true
-			}
-		case llm.ContentWebSearch:
-			if !keepWebSearch {
-				needsFilter = true
-			}
-		case llm.ContentText:
-			if omitGoogleGroundedText && p.Text != "" {
-				needsFilter = true
-			}
-		case llm.ContentToolCall:
-			if omitLegacyWebSearchTool && p.ToolCall != nil && p.ToolCall.Name == "web_search" {
-				needsFilter = true
-			}
-		case llm.ContentToolResult:
-			if omitLegacyWebSearchTool && p.ToolResult != nil && p.ToolResult.Name == "web_search" {
-				needsFilter = true
-			}
-		}
-		if needsFilter {
-			break
-		}
-	}
-	if !needsFilter {
-		return t.Message
-	}
-	filtered := make([]llm.ContentPart, 0, len(t.Message.Content))
-	for _, p := range t.Message.Content {
-		switch p.Kind {
-		case llm.ContentThinking, llm.ContentRedThinking:
-			np, drop := rs.projectThinkingPart(p, provenanceKeepsThinking)
-			if drop {
-				continue
-			}
-			p = np
-		case llm.ContentWebSearch:
-			if !keepWebSearch {
-				continue
-			}
-		case llm.ContentText:
-			if omitGoogleGroundedText && p.Text != "" {
-				p.Text = omittedGoogleGroundedOutputText
-			}
-		case llm.ContentToolCall:
-			if omitLegacyWebSearchTool && p.ToolCall != nil && p.ToolCall.Name == "web_search" {
-				p.ToolCall = omitLegacyWebSearchToolCall(p.ToolCall)
-			}
-		case llm.ContentToolResult:
-			if omitLegacyWebSearchTool && p.ToolResult != nil && p.ToolResult.Name == "web_search" {
-				tr := *p.ToolResult
-				tr.Content = omittedWebSearchToolOutputText
-				p.ToolResult = &tr
-			}
-		}
-		filtered = append(filtered, p)
-	}
-	msg := t.Message
-	msg.Content = filtered
-	return msg
-}
-
-// escapeTurnFrames returns msg with the harness direction its text
-// could otherwise forge escaped, leaving every other turn byte-for-byte as
-// stored and never rewriting the framing the harness itself wrote. What a
-// person typed is untouched: a reply that opens with the answers marker
-// reaches the model as the reply it is.
-//
-// Model prose is escaped whole, since any frame opener in it is a forgery. A
-// turn the harness composes — a skill carrier, a runtime reminder block, a
-// notification block — may carry the harness's own opener on any line, so only
-// its answers markers are escaped: rewriting an opener there would corrupt the
-// frame the harness delivered. A compaction artifact is both: its own framing
-// is the harness's, and the fenced bodies it carries are the model's
-// (contextmgr.EscapeModelAuthoredBodies).
-func escapeTurnFrames(t schema.Turn, msg llm.Message) llm.Message {
-	escape := contextmgr.TurnFrameEscape(t)
-	if escape == nil {
-		return msg
-	}
-	var content []llm.ContentPart
-	for i, p := range msg.Content {
-		// A machinery part is the harness's own text, whatever the turn's
-		// author: escaping it would rewrite the framing it exists to carry.
-		if p.Kind != llm.ContentText || p.Text == "" || p.Machinery {
-			continue
-		}
-		escaped := escape(p.Text)
-		if escaped == p.Text {
-			continue
-		}
-		if content == nil {
-			content = slices.Clone(msg.Content)
-		}
-		content[i].Text = escaped
-	}
-	if content == nil {
-		return msg
-	}
-	msg.Content = content
-	return msg
-}
-
-// stripToolResultMedia returns msg with a tool result's media bytes removed
-// when the scope says the request must omit them (#4465); the result's text
-// stays. It returns msg unchanged when nothing drops.
-func (rs replayScope) stripToolResultMedia(msg llm.Message) llm.Message {
-	if rs.dropsToolResult == nil && rs.evictsToolResultImage == nil {
-		return msg
-	}
-	changed := false
-	parts := make([]llm.ContentPart, len(msg.Content))
-	for i, p := range msg.Content {
-		parts[i] = p
-		if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
-			continue
-		}
-		droppedDocument := rs.dropsToolResult != nil && rs.dropsToolResult(p.ToolResult)
-		evictedImage := rs.evictsToolResultImage != nil && rs.evictsToolResultImage(p.ToolResult)
-		if !droppedDocument && !evictedImage {
-			continue
-		}
-		tr := *p.ToolResult
-		tr.ImageData, tr.ImageMediaType = nil, ""
-		if rs.annotateDroppedToolResult && droppedDocument {
-			annotateSuppressedToolResult(&tr)
-		}
-		parts[i].ToolResult = &tr
-		changed = true
-	}
-	if !changed {
-		return msg
-	}
-	msg.Content = parts
-	return msg
-}
-
-// toolResultDocumentDeliveryFailure is the model-visible note left on a
-// request copy whose document payload was suppressed after a provider
-// rejection (#4465).
-const toolResultDocumentDeliveryFailure = "[document omitted: the provider rejected this document payload, so its content was not delivered]"
-
-// annotateSuppressedToolResult marks a request copy of a rejected tool-result
-// document as a delivery failure the model can see. The transcript keeps the
-// original, successful payload (#4465).
-func annotateSuppressedToolResult(tr *llm.ToolResultData) {
-	tr.IsError = true
-	if content, ok := tr.Content.(string); ok && strings.TrimSpace(content) != "" {
-		tr.Content = strings.TrimRight(content, "\n") + "\n\n" + toolResultDocumentDeliveryFailure
-		return
-	}
-	tr.Content = toolResultDocumentDeliveryFailure
-}
-
-// expandHistory flattens conversation turns into the per-message slice sent to
-// the model: steering/checkpoint/summary turns pass through as-is, aggregated
-// tool-result turns are expanded into individual tool-result messages, and
-// TurnModelSwitch markers are dropped (presentational only, never sent).
-// Steering recorded while a tool is running remains chronological in semantic
-// history, but is deferred here until all results for that assistant turn have
-// been projected. Providers require tool results to immediately follow the
-// assistant message that requested them.
-// scope enforces the N4 cross-model replay-provenance rules: after a switch,
-// thinking and web_search blocks a target cannot accept are stripped from the
-// outgoing request while staying untouched in the stored transcript.
-func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message {
-	history := make([]llm.Message, 0, len(historyTurns))
-	pendingToolCalls := map[string]struct{}{}
-	var omittedWebSearchCallIDs map[string]struct{}
-	var deferredSteering []llm.Message
-
-	flushDeferredSteering := func() {
-		history = append(history, deferredSteering...)
-		deferredSteering = nil
-	}
-	startToolRound := func(message llm.Message) {
-		clear(pendingToolCalls)
-		for _, call := range assistantToolCalls(message) {
-			pendingToolCalls[call.ID] = struct{}{}
-		}
-	}
-	resolveToolResults := func(message llm.Message) {
-		for _, part := range message.Content {
-			if part.Kind == llm.ContentToolResult && part.ToolResult != nil {
-				delete(pendingToolCalls, part.ToolResult.ToolCallID)
-			}
-		}
-		if len(pendingToolCalls) == 0 {
-			flushDeferredSteering()
-		}
-	}
-	endToolRound := func() {
-		flushDeferredSteering()
-		clear(pendingToolCalls)
-	}
-
-	for i, t := range historyTurns {
-		if t.Kind.TranscriptOnly() {
-			// Never sent to the model, and interrupts no tool round.
-			continue
-		}
-		inFlight := scope.active() && i >= scope.boundaries.inFlight
-		if t.Kind == schema.TurnNotesContext && !scope.notesSelfEchoFiltered && isNotesSelfEchoTurn(historyTurns, i) {
-			continue
-		}
-		if t.Kind.HarnessContext() {
-			// Turn-boundary context only ever lands at a turn boundary, so no
-			// mid-tool-round deferral: pass the message straight through.
-			history = append(history, t.Message)
-			continue
-		}
-		switch t.Kind {
-		case schema.TurnSteering:
-			if len(pendingToolCalls) > 0 {
-				deferredSteering = append(deferredSteering, scope.projectTurnMessage(t, inFlight))
-			} else {
-				history = append(history, scope.projectTurnMessage(t, inFlight))
-			}
-		case schema.TurnToolResults:
-			// Expand aggregated tool results into individual messages.
-			for _, p := range t.Message.Content {
-				if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
-					tr := *p.ToolResult
-					_, pairedWebSearch := omittedWebSearchCallIDs[tr.ToolCallID]
-					if scope.omitsLegacyWebSearchTool(inFlight) && (tr.Name == "web_search" || pairedWebSearch) {
-						tr.Content = omittedWebSearchToolOutputText
-					}
-					droppedDocument := len(tr.ImageData) > 0 && scope.dropsToolResult != nil && scope.dropsToolResult(p.ToolResult)
-					evictedImage := len(tr.ImageData) > 0 && scope.evictsToolResultImage != nil && scope.evictsToolResultImage(p.ToolResult)
-					if len(tr.ImageData) > 0 && (droppedDocument || evictedImage || scope.dropsMedia(tr.ImageMediaType)) {
-						// The target cannot see this payload (or the provider
-						// rejected its document bytes / Evener evicted older
-						// images to fit a per-request image cap), so the bytes
-						// are dropped rather than sent and rejected (#4217,
-						// #4465, #8569). The text form of the result stays; a
-						// switch that orphans earlier images says so in its
-						// persisted marker.
-						tr.ImageData, tr.ImageMediaType = nil, ""
-					}
-					if droppedDocument && scope.annotateDroppedToolResult {
-						annotateSuppressedToolResult(&tr)
-					}
-					history = append(history, llm.Message{
-						Role:       llm.RoleTool,
-						ToolCallID: tr.ToolCallID,
-						Content:    []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &tr}},
-					})
-				}
-			}
-			resolveToolResults(t.Message)
-		case schema.TurnTool:
-			msg := scope.stripToolResultMedia(scope.projectToolResultMedia(scope.projectTurnMessage(t, inFlight)))
-			if scope.omitsLegacyWebSearchTool(inFlight) && len(omittedWebSearchCallIDs) > 0 {
-				var cloned []llm.ContentPart
-				for idx, p := range msg.Content {
-					if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
-						if _, paired := omittedWebSearchCallIDs[p.ToolResult.ToolCallID]; paired {
-							if cloned == nil {
-								cloned = slices.Clone(msg.Content)
-								msg.Content = cloned
-							}
-							tr := *p.ToolResult
-							tr.Content = omittedWebSearchToolOutputText
-							cloned[idx].ToolResult = &tr
-						}
-					}
-				}
-			}
-			history = append(history, msg)
-			resolveToolResults(t.Message)
-		case schema.TurnAssistant:
-			endToolRound()
-			if scope.omitsLegacyWebSearchTool(inFlight) {
-				for _, p := range t.Message.Content {
-					if p.Kind == llm.ContentToolCall && p.ToolCall != nil && p.ToolCall.Name == "web_search" && p.ToolCall.ID != "" {
-						if omittedWebSearchCallIDs == nil {
-							omittedWebSearchCallIDs = map[string]struct{}{}
-						}
-						omittedWebSearchCallIDs[p.ToolCall.ID] = struct{}{}
-					}
-				}
-			}
-			message := scope.projectTurnMessage(t, inFlight)
-			history = append(history, message)
-			startToolRound(message)
-		case schema.TurnCheckpoint, schema.TurnSummary:
-			// Compaction turns carry user-role messages; include as-is.
-			endToolRound()
-			history = append(history, scope.projectTurnMessage(t, inFlight))
-		case schema.TurnHookCompleted, schema.TurnAttentionResolution:
-			// Presentational telemetry and attention resolution can appear inside
-			// a tool round without interrupting it.
-		case schema.TurnModelSwitch, schema.TurnFailure:
-			// Persisted switch/failure markers are presentational only and are
-			// never sent to the model.
-			endToolRound()
-		default:
-			endToolRound()
-			history = append(history, scope.projectTurnMessage(t, inFlight))
-		}
-	}
-	flushDeferredSteering()
-	return history
 }
 
 // instanceProtocol resolves an instance name to the protocol it speaks

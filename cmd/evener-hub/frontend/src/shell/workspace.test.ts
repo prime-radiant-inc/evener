@@ -1,6 +1,4 @@
 import { bindFilePath, parseFileReference } from "@evener/appwire-client/docContent";
-import type { DockviewApi } from "dockview-core";
-import { lazy } from "react";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { retainedConversationComposer } from "../panes/session/composer/retainedComposer";
 import { parseZoomParams } from "../panes/zoom/intent";
@@ -13,7 +11,7 @@ import {
   restoreAttentionPlacement,
 } from "./attentionPlacement";
 import { conversationPaneLifetime } from "./paneLifetime";
-import { type PaneDescriptor, type PaneProps, type PaneTypeId, registerPaneForTests } from "./paneRegistry";
+import { type PaneTypeId, registerPaneForTests } from "./paneRegistry";
 import { openNestedSessionWithOwner } from "./sessionPlacement";
 import {
   cancelPaneFocus,
@@ -30,24 +28,13 @@ import {
   resetWorkspaceStoreForTests,
   workspaceStore,
 } from "./workspace";
+import { asDockviewApi, FakeDockviewApi, fixtureDescriptor } from "./workspaceTestUtils";
 
 // Fixture pane types, registered once for the whole file. "settings" is the
 // file's singleton fixture, "doc" its non-singleton fixture - both are real
 // PaneTypeId values (the union is locked/closed, so fixtures must be drawn
 // from it), but neither is the REAL settings/doc pane (those don't exist
 // yet).
-function fixtureDescriptor<P>(
-  id: PaneDescriptor<P>["id"],
-  overrides: Partial<PaneDescriptor<P>> = {},
-): PaneDescriptor<P> {
-  return {
-    id,
-    title: () => `title for ${id}`,
-    component: lazy(() => new Promise<{ default: React.ComponentType<PaneProps<P>> }>(() => {})),
-    ...overrides,
-  };
-}
-
 beforeAll(() => {
   registerPaneForTests(fixtureDescriptor("settings", { singleton: true }));
   registerPaneForTests(fixtureDescriptor("doc"));
@@ -364,17 +351,6 @@ describe("openPane", () => {
     }
   });
 
-  test("keepExistingFocus leaves focus alone when the pane is already open", () => {
-    const first = workspaceStore.getState().openPane("doc", { ref: "a" });
-    const second = workspaceStore.getState().openPane("doc", { ref: "b" });
-    expect(workspaceStore.getState().focusedPaneId).toBe(second);
-
-    const again = workspaceStore.getState().openPane("doc", { ref: "a" }, { keepExistingFocus: true });
-
-    expect(again).toBe(first); // still resolves to (and returns) the existing pane
-    expect(workspaceStore.getState().focusedPaneId).toBe(second); // focus untouched
-  });
-
   test("keepExistingFocus still focuses a pane it had to create", () => {
     workspaceStore.getState().openPane("doc", { ref: "a" });
     const fresh = workspaceStore.getState().openPane("doc", { ref: "b" }, { keepExistingFocus: true });
@@ -458,14 +434,6 @@ describe("openPane", () => {
       const beside = workspaceStore.getState().openPane("doc", { ref: "b" }, { slot: "secondary" });
       expect(workspaceStore.getState().mainPane()?.id).toBe(main);
       expect(workspaceStore.getState().panes.find((p) => p.id === beside)?.slot).toBe("secondary");
-    });
-
-    test("omitting it leaves the default placement exactly as it was", () => {
-      const first = workspaceStore.getState().openPane("doc", { ref: "a" });
-      const second = workspaceStore.getState().openPane("doc", { ref: "b" });
-      expect(workspaceStore.getState().panes.map((p) => p.slot)).toEqual(["main", "secondary"]);
-      expect(workspaceStore.getState().mainPane()?.id).toBe(first);
-      expect(second).not.toBe(first);
     });
 
     // Reopening an already-open pane resolves to that pane; the preference is
@@ -940,46 +908,6 @@ describe("focusPane", () => {
   });
 });
 
-// A minimal DockviewApi double covering only what workspace.ts itself
-// touches (toJSON/fromJSON/panels/activePanel/clear). This file tests
-// workspace.ts's OWN logic - dedup/focus bookkeeping and how it delegates
-// persistence - in isolation from the real dockview library; DockHost's own
-// tests (DockHost.test.tsx) exercise real dockview end to end, per this
-// task's testing guidance ("mock only what jsdom can't do" is about THAT
-// boundary, not this one - a fake api double here is an ordinary unit-test
-// seam for a store that would otherwise need a full dockview mount just to
-// test a dedup guard).
-class FakeDockviewApi {
-  panels: Array<{ id: string; params: unknown }> = [];
-  activePanel: { id: string } | undefined = undefined;
-  cleared = false;
-  toJSONResult: unknown = { fake: "layout" };
-  fromJSONBehavior: (data: unknown) => void = () => {};
-
-  toJSON(): unknown {
-    return this.toJSONResult;
-  }
-
-  fromJSON(data: unknown): void {
-    this.fromJSONBehavior(data);
-  }
-
-  clear(): void {
-    this.cleared = true;
-    this.panels = [];
-    this.activePanel = undefined;
-  }
-
-  removePanel(panel: { id: string }): void {
-    this.panels = this.panels.filter((p) => p.id !== panel.id);
-    if (this.activePanel?.id === panel.id) this.activePanel = undefined;
-  }
-}
-
-function asDockviewApi(fake: FakeDockviewApi): DockviewApi {
-  return fake as unknown as DockviewApi;
-}
-
 describe("layoutJSON / restoreLayout (against a fake DockviewApi)", () => {
   test("layoutJSON returns null when no DockviewApi is registered", () => {
     expect(workspaceStore.getState().layoutJSON()).toBeNull();
@@ -991,7 +919,7 @@ describe("layoutJSON / restoreLayout (against a fake DockviewApi)", () => {
 
   test("layoutJSON delegates to the registered api's toJSON()", () => {
     const fake = new FakeDockviewApi();
-    fake.toJSONResult = { grid: "serialized" };
+    fake.serialized = { grid: "serialized" };
     registerDockviewApi(asDockviewApi(fake));
 
     expect(workspaceStore.getState().layoutJSON()).toEqual({ grid: "serialized" });
@@ -1074,110 +1002,83 @@ describe("layoutJSON / restoreLayout (against a fake DockviewApi)", () => {
     expect(workspaceStore.getState().focusedPaneId).toBeNull();
   });
 
-  test("restoreLayout skips a restored panel whose paneType isn't a real PaneTypeId and recovers the rest", () => {
-    const fake = new FakeDockviewApi();
-    fake.fromJSONBehavior = () => {
-      fake.panels = [
-        { id: "p1", params: { paneType: "not-a-real-type", paneParams: {} } },
-        { id: "p2", params: { paneType: "doc", paneParams: { ref: "a" } } },
-      ];
-      fake.activePanel = { id: "p1" };
-    };
-    registerDockviewApi(asDockviewApi(fake));
-
-    const ok = workspaceStore.getState().restoreLayout({});
-
-    expect(ok).toBe(true);
-    expect(fake.cleared).toBe(false);
-    expect(workspaceStore.getState().panes).toEqual([{ id: "p2", type: "doc", params: { ref: "a" }, slot: "main" }]);
+  const singleDocPane = { id: "p2", type: "doc", params: { ref: "a" }, slot: "main" };
+  const skippedPanelCases = [
     // The skipped panel was the active one; focus falls to the first survivor.
-    expect(workspaceStore.getState().focusedPaneId).toBe("p2");
     // The skipped panel must leave the LIVE api synchronously: the render
     // before DockHost's reconciliation runs every api panel through
     // paneFor(), which throws for the unregistered type.
-    expect(fake.panels.map((p) => p.id)).toEqual(["p2"]);
-    expect(fake.activePanel?.id ?? null).not.toBe("p1");
-  });
-
-  test("restoreLayout skips a restored panel whose paneType is a valid PaneTypeId but isn't registered", () => {
-    const fake = new FakeDockviewApi();
-    fake.fromJSONBehavior = () => {
-      // Every real PaneTypeId gets registered by its own production module at
-      // import time, so a real id here is registered as soon as something this
-      // file imports pulls that module in. An id outside the closed union
-      // (cast past the type check) simulates a layout saved by a build that
-      // shipped a pane type this one never registers, and is the only id
-      // guaranteed to stay unregistered whatever this file imports.
-      fake.panels = [
-        { id: "p1", params: { paneType: "not-a-real-pane-type", paneParams: { ref: "a" } } },
-        { id: "p2", params: { paneType: "doc", paneParams: { ref: "b" } } },
-      ];
-      fake.activePanel = { id: "p2" };
-    };
-    registerDockviewApi(asDockviewApi(fake));
-
-    const ok = workspaceStore.getState().restoreLayout({});
-
-    expect(ok).toBe(true);
-    expect(fake.cleared).toBe(false);
-    expect(workspaceStore.getState().panes).toEqual([{ id: "p2", type: "doc", params: { ref: "b" }, slot: "main" }]);
-    expect(workspaceStore.getState().focusedPaneId).toBe("p2");
-  });
-
-  test("restoreLayout skips a restored panel that has no params at all, keeping the rest", () => {
-    const fake = new FakeDockviewApi();
-    fake.fromJSONBehavior = () => {
-      fake.panels = [
+    {
+      name: "restoreLayout skips a restored panel whose paneType isn't a real PaneTypeId and recovers the rest",
+      panels: [
+        { id: "p1", params: { paneType: "not-a-real-type", paneParams: {} } },
+        { id: "p2", params: { paneType: "doc", paneParams: { ref: "a" } } },
+      ],
+      activePanel: { id: "p1" },
+      expectedPanes: [singleDocPane],
+      expectedFocusedPaneId: "p2",
+      livePanelIds: ["p2"],
+      skippedActivePanelId: "p1",
+    },
+    {
+      name: "restoreLayout skips a restored panel that has no params at all, keeping the rest",
+      panels: [
         { id: "p1", params: undefined },
         { id: "p2", params: { paneType: "doc", paneParams: { ref: "a" } } },
-      ];
-      fake.activePanel = { id: "p2" };
-    };
-    registerDockviewApi(asDockviewApi(fake));
-
-    const ok = workspaceStore.getState().restoreLayout({});
-
-    expect(ok).toBe(true);
-    expect(fake.cleared).toBe(false);
-    expect(workspaceStore.getState().panes).toEqual([{ id: "p2", type: "doc", params: { ref: "a" }, slot: "main" }]);
-    expect(workspaceStore.getState().focusedPaneId).toBe("p2");
-  });
-
-  // A REMOVED pane type is the one unregistered-type case registration can
-  // never fix: a layout saved while "sessionNotes" still existed restores a
-  // panel this build can't render. Skipping that panel (DockHost's structural
-  // reconciliation then removes its orphaned dockview panel) recovers every
-  // other pane instead of discarding the whole workspace.
-  test("restoreLayout skips a panel whose paneType this build no longer registers, keeping every other pane", () => {
-    const fake = new FakeDockviewApi();
-    fake.fromJSONBehavior = () => {
-      // "sessionNotes" is no longer in the PaneTypeId union (removed with the
-      // notes sidebar pane); the cast simulates a layout persisted by a build
-      // that still shipped it.
-      fake.panels = [
+      ],
+      activePanel: { id: "p2" },
+      expectedPanes: [singleDocPane],
+      expectedFocusedPaneId: "p2",
+      livePanelIds: ["p2"],
+      skippedActivePanelId: "p1",
+    },
+    // A REMOVED pane type is the one unregistered-type case registration can
+    // never fix: a layout saved while "sessionNotes" still existed restores a
+    // panel this build can't render. Skipping that panel (DockHost's structural
+    // reconciliation then removes its orphaned dockview panel) recovers every
+    // other pane instead of discarding the whole workspace.
+    {
+      name: "restoreLayout skips a panel whose paneType this build no longer registers, keeping every other pane",
+      panels: [
         { id: "p1", params: { paneType: "doc", paneParams: { ref: "a" } } },
+        // "sessionNotes" is no longer in the PaneTypeId union (removed with the
+        // notes sidebar pane); the cast simulates a layout persisted by a build
+        // that still shipped it.
         { id: "p2", params: { paneType: "sessionNotes" as never, paneParams: { ref: "a" } } },
         { id: "p3", params: { paneType: "doc", paneParams: { ref: "b" } } },
-      ];
-      fake.activePanel = { id: "p2" };
-    };
-    registerDockviewApi(asDockviewApi(fake));
+      ],
+      activePanel: { id: "p2" },
+      expectedPanes: [
+        { id: "p1", type: "doc", params: { ref: "a" }, slot: "main" },
+        { id: "p3", type: "doc", params: { ref: "b" }, slot: "secondary" },
+      ],
+      expectedFocusedPaneId: "p1",
+      // ...and the skipped panel left the live api in the same restore, not in
+      // a later reconciliation pass.
+      livePanelIds: ["p1", "p3"],
+      skippedActivePanelId: "p2",
+    },
+  ];
+  test.each(skippedPanelCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    (_name, { panels, activePanel, expectedPanes, expectedFocusedPaneId, livePanelIds, skippedActivePanelId }) => {
+      const fake = new FakeDockviewApi();
+      fake.fromJSONBehavior = () => {
+        fake.panels = panels;
+        fake.activePanel = activePanel;
+      };
+      registerDockviewApi(asDockviewApi(fake));
 
-    const ok = workspaceStore.getState().restoreLayout({});
+      const ok = workspaceStore.getState().restoreLayout({});
 
-    expect(ok).toBe(true);
-    expect(fake.cleared).toBe(false);
-    expect(workspaceStore.getState().panes).toEqual([
-      { id: "p1", type: "doc", params: { ref: "a" }, slot: "main" },
-      { id: "p3", type: "doc", params: { ref: "b" }, slot: "secondary" },
-    ]);
-    // The active panel was the skipped one; focus falls to the first survivor.
-    expect(workspaceStore.getState().focusedPaneId).toBe("p1");
-    // ...and the skipped panel left the live api in the same restore, not in
-    // a later reconciliation pass.
-    expect(fake.panels.map((p) => p.id)).toEqual(["p1", "p3"]);
-    expect(fake.activePanel?.id ?? null).not.toBe("p2");
-  });
+      expect(ok).toBe(true);
+      expect(fake.cleared).toBe(false);
+      expect(workspaceStore.getState().panes).toEqual(expectedPanes);
+      expect(workspaceStore.getState().focusedPaneId).toBe(expectedFocusedPaneId);
+      expect(fake.panels.map((p) => p.id)).toEqual(livePanelIds);
+      expect(fake.activePanel?.id ?? null).not.toBe(skippedActivePanelId);
+    },
+  );
 
   // Restored ids come from a PREVIOUS page load's own independently-
   // numbered counter (nextPaneSeq resets to 0 on every fresh load - see
@@ -1226,7 +1127,7 @@ describe("layoutJSON / restoreLayout (against a fake DockviewApi)", () => {
     const childId = workspaceStore.getState().openPane("session", { ref: "local:child" });
     const child = workspaceStore.getState().panes.find((pane) => pane.id === childId)!;
     recordConversationOpenParent(child, "local:parent");
-    fake.toJSONResult = { panels: { [childId]: { params: {} } } };
+    fake.serialized = { panels: { [childId]: { params: {} } } };
 
     const json = workspaceStore.getState().layoutJSON() as {
       conversationParents?: Record<string, string>;

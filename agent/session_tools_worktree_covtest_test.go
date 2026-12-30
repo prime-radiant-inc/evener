@@ -1,14 +1,13 @@
 package agent
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/identifier"
@@ -80,34 +79,11 @@ func TestCovUpdateWorktreeSidecar(t *testing.T) {
 	}
 }
 
-// TestCovProjectIsGitCheckout covers projectIsGitCheckout.
-func TestCovProjectIsGitCheckout(t *testing.T) {
-	t.Parallel()
-	// Empty canonical path — false.
-	if projectIsGitCheckout(identifier.Project{}) {
-		t.Fatal("empty project should return false")
-	}
-
-	// Non-git directory — false.
-	dir := t.TempDir()
-	if projectIsGitCheckout(identifier.Project{CanonicalPath: dir}) {
-		t.Fatal("non-git dir should return false")
-	}
-
-	// Git directory — true.
-	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if !projectIsGitCheckout(identifier.Project{CanonicalPath: dir}) {
-		t.Fatal("git dir should return true")
-	}
-}
-
-// TestCovWorktreeRootForProject covers worktreeRootForProject.
+// TestCovWorktreeRootForProject covers worktreeRecordsRootForProject.
 func TestCovWorktreeRootForProject(t *testing.T) {
 	s := &Session{}
 	// Empty project — error.
-	_, err := s.worktreeRootForProject("", identifier.Project{})
+	_, err := s.worktreeRecordsRootForProject("", identifier.Project{})
 	if err == nil {
 		t.Fatal("empty project should return error")
 	}
@@ -116,7 +92,7 @@ func TestCovWorktreeRootForProject(t *testing.T) {
 	filesystemRoot := string(os.PathSeparator)
 	stateDir := filepath.Join(filesystemRoot, "state")
 	projectPath := filepath.Join(filesystemRoot, "path")
-	got, err := s.worktreeRootForProject(stateDir, identifier.Project{
+	got, err := s.worktreeRecordsRootForProject(stateDir, identifier.Project{
 		ID: "proj_1", CanonicalPath: projectPath,
 	})
 	if err != nil {
@@ -129,7 +105,7 @@ func TestCovWorktreeRootForProject(t *testing.T) {
 	// Valid project without stateDir — uses RuntimeDirForProjectWithStateHome.
 	stateHome := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateHome)
-	got, err = s.worktreeRootForProject("", identifier.Project{
+	got, err = s.worktreeRecordsRootForProject("", identifier.Project{
 		ID: "proj_1", CanonicalPath: projectPath,
 	})
 	if err != nil {
@@ -140,158 +116,7 @@ func TestCovWorktreeRootForProject(t *testing.T) {
 	}
 }
 
-// TestCovBranchExists covers branchExists: using a scripted git runner.
-func TestCovBranchExists(t *testing.T) {
-	t.Parallel()
-	// Scripted runner that simulates branch not found (error).
-	run := func(args ...string) (string, error) {
-		want := []string{"show-ref", "--verify", "--quiet", "refs/heads/nonexistent"}
-		if !reflect.DeepEqual(args, want) {
-			t.Fatalf("git args = %v, want %v", args, want)
-		}
-		return "", &os.PathError{Op: "git", Path: ".", Err: os.ErrNotExist}
-	}
-	if branchExists(run, "nonexistent") {
-		t.Fatal("nonexistent branch should return false")
-	}
-
-	// Scripted runner that simulates branch found (no error).
-	runOK := func(args ...string) (string, error) {
-		want := []string{"show-ref", "--verify", "--quiet", "refs/heads/test-branch"}
-		if !reflect.DeepEqual(args, want) {
-			t.Fatalf("git args = %v, want %v", args, want)
-		}
-		return "refs/heads/test-branch", nil
-	}
-	if !branchExists(runOK, "test-branch") {
-		t.Fatal("existing branch should return true")
-	}
-}
-
-// TestCovBranchAtRoot covers branchAtRoot.
-func TestCovBranchAtRoot(t *testing.T) {
-	t.Parallel()
-	// Error case — returns empty string.
-	runErr := func(args ...string) (string, error) {
-		want := []string{"-C", "/repo", "symbolic-ref", "--quiet", "--short", "HEAD"}
-		if !reflect.DeepEqual(args, want) {
-			t.Fatalf("git args = %v, want %v", args, want)
-		}
-		return "", &os.PathError{Op: "git", Path: ".", Err: os.ErrNotExist}
-	}
-	if got := branchAtRoot(runErr, "/repo"); got != "" {
-		t.Fatalf("error case: got %q", got)
-	}
-
-	// Success case.
-	runOK := func(args ...string) (string, error) {
-		want := []string{"-C", "/repo", "symbolic-ref", "--quiet", "--short", "HEAD"}
-		if !reflect.DeepEqual(args, want) {
-			t.Fatalf("git args = %v, want %v", args, want)
-		}
-		return "main\n", nil
-	}
-	if got := branchAtRoot(runOK, "/repo"); got != "main" {
-		t.Fatalf("success: got %q, want main", got)
-	}
-
-	// Detached HEAD (empty output but no error).
-	runDetached := func(args ...string) (string, error) {
-		want := []string{"-C", "/repo", "symbolic-ref", "--quiet", "--short", "HEAD"}
-		if !reflect.DeepEqual(args, want) {
-			t.Fatalf("git args = %v, want %v", args, want)
-		}
-		return "", nil
-	}
-	if got := branchAtRoot(runDetached, "/repo"); got != "" {
-		t.Fatalf("detached: got %q, want empty", got)
-	}
-}
-
 // ---- jobs_nested.go ----
-
-// TestCovShouldRecoverForwardedTerminalRecord covers
-// shouldRecoverForwardedTerminalRecord.
-func TestCovShouldRecoverForwardedTerminalRecord(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	// nil rec — false.
-	if jm.shouldRecoverForwardedTerminalRecord(nil, "parent_1", "") {
-		t.Fatal("nil rec should return false")
-	}
-
-	// Wrong parent — false.
-	rec := &jobstore.JobRecord{
-		ParentJobID:    "other_parent",
-		OwnerSessionID: jm.sessionID,
-		Status:         jobstore.StatusCompleted,
-		TerminalGen:    "gen_1",
-	}
-	if jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("wrong parent should return false")
-	}
-
-	// Wrong owner — false.
-	rec.ParentJobID = "parent_1"
-	rec.OwnerSessionID = "other_session"
-	if jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("wrong owner should return false")
-	}
-
-	// Non-terminal — false.
-	rec.OwnerSessionID = jm.sessionID
-	rec.Status = jobstore.StatusRunning
-	if jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("non-terminal should return false")
-	}
-
-	// No TerminalGen — false.
-	rec.Status = jobstore.StatusCompleted
-	rec.TerminalGen = ""
-	if jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("no gen should return false")
-	}
-
-	// Valid terminal — true.
-	rec.TerminalGen = "gen_1"
-	if !jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("valid terminal should return true")
-	}
-
-	// forward_failed status — false.
-	rec.Status = jobstore.StatusFailed
-	rec.Reason = "forward_failed"
-	if jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("forward_failed should return false")
-	}
-
-	// Other failed status — true.
-	rec.Reason = "other_reason"
-	if !jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("other failed should return true")
-	}
-}
-
-// TestCovRecoveredEventTime covers recoveredEventTime.
-func TestCovRecoveredEventTime(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	// With EndedAt — returns EndedAt.
-	endedAt := frozenTestTime.Add(5 * time.Second)
-	rec := &jobstore.JobRecord{EndedAt: &endedAt}
-	if got := jm.recoveredEventTime(rec); !got.Equal(endedAt) {
-		t.Fatalf("got %v, want %v", got, endedAt)
-	}
-
-	// Without EndedAt — returns jm.now().
-	rec.EndedAt = nil
-	got := jm.recoveredEventTime(rec)
-	if !got.Equal(frozenTestTime) {
-		t.Fatalf("got %v, want %v", got, frozenTestTime)
-	}
-}
 
 // TestCovLiveSubagentSession covers liveSubagentSession.
 func TestCovLiveSubagentSession(t *testing.T) {
@@ -302,7 +127,7 @@ func TestCovLiveSubagentSession(t *testing.T) {
 	}
 
 	// Non-existent child — nil.
-	mgr := newSubagentManager(10)
+	mgr := newSubagentManager(nil)
 	if liveSubagentSession(mgr, "nonexistent") != nil {
 		t.Fatal("non-existent child should return nil")
 	}
@@ -374,8 +199,8 @@ func TestCovForwardEvent(t *testing.T) {
 
 	// A forwarded descendant-owned notification is persisted for parent
 	// visibility but must never be enqueued on the parent's interruption rail.
-	var queued []jobNotification
-	jm.enqueue = func(n jobNotification) { queued = append(queued, n) }
+	var queued []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { queued = append(queued, n) }
 	e3 := jobstore.Event{
 		Kind:        jobstore.EventJobNotificationPending,
 		TS:          jm.now(),
@@ -450,8 +275,8 @@ func TestCovTrySteerEnqueue_Success(t *testing.T) {
 		t.Fatal("valid msg should return true")
 	}
 	s.mu.Lock()
-	if len(s.steeringQueue) != 1 || s.steeringQueue[0].Text != "hello" {
-		t.Fatalf("steering queue: %+v", s.steeringQueue)
+	if len(s.inbox.SteeringSnapshot()) != 1 || s.inbox.SteeringSnapshot()[0].Text != "hello" {
+		t.Fatalf("steering queue: %+v", s.inbox.SteeringSnapshot())
 	}
 	s.mu.Unlock()
 }
@@ -465,8 +290,8 @@ func TestCovTrySteerEnqueue_UserSource(t *testing.T) {
 	}
 	// User-sourced steering is not persisted by the snapshot; verify it's queued.
 	s.mu.Lock()
-	if len(s.steeringQueue) != 1 || s.steeringQueue[0].Text != "user msg" || s.steeringQueue[0].Source != events.SteeringSourceUser {
-		t.Fatalf("user steering queue = %+v", s.steeringQueue)
+	if len(s.inbox.SteeringSnapshot()) != 1 || s.inbox.SteeringSnapshot()[0].Text != "user msg" || s.inbox.SteeringSnapshot()[0].Source != events.SteeringSourceUser {
+		t.Fatalf("user steering queue = %+v", s.inbox.SteeringSnapshot())
 	}
 	s.mu.Unlock()
 }
@@ -482,44 +307,12 @@ func TestCovTrySteerWithProvenanceAndNotify(t *testing.T) {
 	}
 }
 
-// TestCovDrainAsSteerWithInput_Closed covers DrainAsSteerWithInput: closed session.
-func TestCovDrainAsSteerWithInput_Closed(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	s.mu.Lock()
-	s.state = SessionClosed
-	s.mu.Unlock()
-	if err := s.DrainAsSteerWithInput(context.Background(), "", nil); err == nil {
-		t.Fatal("closed session should return error")
-	}
-}
-
-// TestCovDrainAsSteerWithInput_NotProcessing covers no active turn.
-func TestCovDrainAsSteerWithInput_NotProcessing(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	if err := s.DrainAsSteerWithInput(context.Background(), "", nil); err == nil {
-		t.Fatal("not processing should return error")
-	}
-}
-
-// TestCovDrainAsSteerWithInput_CanceledCtx covers canceled context.
-func TestCovDrainAsSteerWithInput_CanceledCtx(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := s.DrainAsSteerWithInput(ctx, "", nil); err == nil {
-		t.Fatal("canceled context should return error")
-	}
-}
-
 // TestCovPopSteeringHead_Success covers a successful pop.
 func TestCovPopSteeringHead_Success(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	s.mu.Lock()
-	s.steeringQueue = []steeringMessage{{Text: "msg1"}}
+	s.inbox.ReplaceSteering([]steeringMessage{{Text: "msg1"}})
 	s.mu.Unlock()
 	msg, ok := s.popSteeringHead()
 	if !ok || msg.Text != "msg1" {
@@ -527,8 +320,8 @@ func TestCovPopSteeringHead_Success(t *testing.T) {
 	}
 	// Queue should now be empty.
 	s.mu.Lock()
-	if len(s.steeringQueue) != 0 {
-		t.Fatalf("queue should be empty, got %d", len(s.steeringQueue))
+	if len(s.inbox.SteeringSnapshot()) != 0 {
+		t.Fatalf("queue should be empty, got %d", len(s.inbox.SteeringSnapshot()))
 	}
 	s.mu.Unlock()
 }
@@ -541,7 +334,7 @@ func TestCovPushQueueHead_Empty(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.mu.Lock()
-	if len(s.inputQueue) != 0 {
+	if s.inbox.InputDepth() != 0 {
 		t.Fatal("empty entry should be no-op")
 	}
 	s.mu.Unlock()
@@ -556,8 +349,8 @@ func TestCovPushQueueHead_NoClientMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.mu.Lock()
-	if len(s.inputQueue) != 1 || s.inputQueue[0].Text != "hello" {
-		t.Fatalf("input queue: %+v", s.inputQueue)
+	if data := s.inbox.QueueChangedData(); data.Depth != 1 || data.Texts[0] != "hello" {
+		t.Fatalf("input queue: %+v", data)
 	}
 	s.mu.Unlock()
 }
@@ -584,16 +377,15 @@ func TestCovResetDelegateAttentionArmRetryLocked(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	s.attentionMu.Lock()
-	s.delegateAttentionArmRetry.active = true
-	s.delegateAttentionArmRetry.generation = 8
+	_, armed := s.delegateAttentionArmRetry.Arm()
 	s.attentionMu.Unlock()
 	s.attentionMu.Lock()
 	s.resetDelegateAttentionArmRetryLocked()
-	if s.delegateAttentionArmRetry.active {
+	if s.delegateAttentionArmRetry.Active() {
 		t.Fatal("active should be false")
 	}
-	if s.delegateAttentionArmRetry.generation != 9 {
-		t.Fatalf("generation = %d, want 9", s.delegateAttentionArmRetry.generation)
+	if s.delegateAttentionArmRetry.Fire(armed) {
+		t.Fatal("the reset must strand the firing armed before it")
 	}
 	s.attentionMu.Unlock()
 }
@@ -624,16 +416,15 @@ func TestCovResetDelegateAttentionRetry(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	s.attentionMu.Lock()
-	s.stableAttentionRetry.active = true
-	s.stableAttentionRetry.generation = 4
+	_, armed := s.stableAttentionRetry.Arm()
 	s.attentionMu.Unlock()
 	s.resetDelegateAttentionRetry()
 	s.attentionMu.Lock()
-	if s.stableAttentionRetry.active {
+	if s.stableAttentionRetry.Active() {
 		t.Fatal("should be inactive after reset")
 	}
-	if s.stableAttentionRetry.generation != 5 {
-		t.Fatalf("generation = %d, want 5", s.stableAttentionRetry.generation)
+	if s.stableAttentionRetry.Fire(armed) {
+		t.Fatal("the reset must strand the firing armed before it")
 	}
 	s.attentionMu.Unlock()
 }

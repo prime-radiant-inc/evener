@@ -43,7 +43,9 @@ func TestStore_SetGetClear(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadStore: %v", err)
 	}
-	if err := s.Set("anthropic", "sk-ant-1"); err != nil {
+	// Names fold to lower case on both sides: Set under one case is found
+	// by Get under another, in memory and after a reload.
+	if err := s.Set("Anthropic", "sk-ant-1"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 	if v, ok := s.Get("anthropic"); v != "sk-ant-1" || !ok {
@@ -54,7 +56,7 @@ func TestStore_SetGetClear(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadStore reload: %v", err)
 	}
-	if v, ok := s2.Get("anthropic"); v != "sk-ant-1" || !ok {
+	if v, ok := s2.Get("ANTHROPIC"); v != "sk-ant-1" || !ok {
 		t.Errorf("reloaded = %q/%v", v, ok)
 	}
 	if err := s2.Clear("anthropic"); err != nil {

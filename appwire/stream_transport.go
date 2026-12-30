@@ -3,6 +3,7 @@ package appwire
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"sync"
@@ -185,7 +186,7 @@ func (t *StreamTransport) Send(ctx context.Context, msg Message) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	data, err := marshalWSMessage(msg)
+	data, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}

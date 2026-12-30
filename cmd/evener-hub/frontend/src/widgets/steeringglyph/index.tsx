@@ -1,4 +1,4 @@
-import { Diamond } from "lucide-react";
+import Diamond from "lucide-react/icons/diamond";
 import { ICON_STROKE } from "../internal/iconStroke";
 import { requireClass } from "../internal/requireClass";
 import styles from "./steeringglyph.module.css";

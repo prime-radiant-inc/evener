@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // TestServerLifetimeCanceledByShutdown pins the round-eight lifecycle handle:
@@ -37,11 +38,7 @@ func TestServerLifetimeCanceledByShutdown(t *testing.T) {
 	if err := server.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
-	select {
-	case <-lifetime.Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("Lifetime() was not canceled by Shutdown")
-	}
+	testwait.Receive(t, "the server lifetime to be canceled by Shutdown", lifetime.Done())
 	if !errors.Is(lifetime.Err(), context.Canceled) {
 		t.Fatalf("Lifetime().Err() = %v, want context.Canceled", lifetime.Err())
 	}
@@ -244,43 +241,30 @@ func TestInitializeOmitsMachineFactsWhenUnconfigured(t *testing.T) {
 	}
 }
 
-func TestConnectionInitializeRejectsMissingOrMismatchedProtocolVersion(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		params map[string]any
-	}{
-		{name: "missing", params: map[string]any{}},
-		{name: "mismatched", params: map[string]any{"protocolVersion": "evener-appwire-v1"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := NewServer(ServerConfig{ServerName: "evener-hub", Version: "test", SourceID: "local"})
-			conn := server.NewConnection("conn-1")
-
-			resp := conn.HandleMessage(
-				context.Background(),
-				appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, tc.params),
-			)
-
-			if resp.Kind() != appwire.MessageError {
-				t.Fatalf("initialize kind=%v, want error", resp.Kind())
-			}
-		})
+// TestConnectionValidatesRequestParameters pins the checks a connection applies
+// to a request: initialize must name the current protocol version, and a
+// mutation whose expectedQueueRevision is not an unsigned integer is answered
+// with an error before its handler runs.
+func TestConnectionValidatesRequestParameters(t *testing.T) {
+	drainParams := func(revision string) json.RawMessage {
+		return json.RawMessage(`{"clientMutationId":"m1","expectedInstanceId":"instance-1","expectedTurnId":"t1","expectedQueueRevision":` + revision + `}`)
 	}
-}
-
-func TestConnectionValidatesExpectedQueueRevisionBeforeDispatch(t *testing.T) {
 	tests := []struct {
-		name       string
-		value      string
-		wantKind   appwire.MessageKind
-		wantCalled bool
+		name        string
+		method      string
+		params      any
+		initialized bool
+		wantKind    appwire.MessageKind
+		wantCalled  bool
 	}{
-		{name: "zero", value: "0", wantKind: appwire.MessageResponse, wantCalled: true},
-		{name: "null", value: "null", wantKind: appwire.MessageError},
-		{name: "fractional", value: "1.5", wantKind: appwire.MessageError},
-		{name: "negative", value: "-1", wantKind: appwire.MessageError},
-		{name: "string", value: `"0"`, wantKind: appwire.MessageError},
-		{name: "overflow", value: "18446744073709551616", wantKind: appwire.MessageError},
+		{name: "initialize missing protocol version", method: appwire.MethodInitialize, params: map[string]any{}, wantKind: appwire.MessageError},
+		{name: "initialize mismatched protocol version", method: appwire.MethodInitialize, params: map[string]any{"protocolVersion": "evener-appwire-v1"}, wantKind: appwire.MessageError},
+		{name: "drain as steer queue revision zero", method: appwire.MethodTurnDrainAsSteer, params: drainParams("0"), initialized: true, wantKind: appwire.MessageResponse, wantCalled: true},
+		{name: "drain as steer queue revision null", method: appwire.MethodTurnDrainAsSteer, params: drainParams("null"), initialized: true, wantKind: appwire.MessageError},
+		{name: "drain as steer queue revision fractional", method: appwire.MethodTurnDrainAsSteer, params: drainParams("1.5"), initialized: true, wantKind: appwire.MessageError},
+		{name: "drain as steer queue revision negative", method: appwire.MethodTurnDrainAsSteer, params: drainParams("-1"), initialized: true, wantKind: appwire.MessageError},
+		{name: "drain as steer queue revision string", method: appwire.MethodTurnDrainAsSteer, params: drainParams(`"0"`), initialized: true, wantKind: appwire.MessageError},
+		{name: "drain as steer queue revision overflow", method: appwire.MethodTurnDrainAsSteer, params: drainParams("18446744073709551616"), initialized: true, wantKind: appwire.MessageError},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -294,22 +278,23 @@ func TestConnectionValidatesExpectedQueueRevisionBeforeDispatch(t *testing.T) {
 				return appwire.TurnDrainAsSteerResponse{}, nil
 			})
 			conn := server.NewConnection("conn-1")
-			initResp := conn.HandleMessage(context.Background(), appwire.RequestMessage(
-				appwire.NewIntID(1),
-				appwire.MethodInitialize,
-				appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion},
-			))
-			if initResp.Kind() != appwire.MessageResponse {
-				t.Fatalf("init kind=%v, want response", initResp.Kind())
+			requestID := int64(1)
+			if tc.initialized {
+				initResp := conn.HandleMessage(context.Background(), appwire.RequestMessage(
+					appwire.NewIntID(1),
+					appwire.MethodInitialize,
+					appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion},
+				))
+				if initResp.Kind() != appwire.MessageResponse {
+					t.Fatalf("init kind=%v, want response", initResp.Kind())
+				}
+				requestID = 2
 			}
-
-			params := json.RawMessage(`{"clientMutationId":"m1","expectedInstanceId":"instance-1","expectedTurnId":"t1","expectedQueueRevision":` + tc.value + `}`)
 			resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(
-				appwire.NewIntID(2),
-				appwire.MethodTurnDrainAsSteer,
-				params,
+				appwire.NewIntID(requestID),
+				tc.method,
+				tc.params,
 			))
-
 			if resp.Kind() != tc.wantKind {
 				t.Errorf("kind=%v, want %v", resp.Kind(), tc.wantKind)
 			}
@@ -382,13 +367,9 @@ func TestConnectionResponseEnqueueWaitsForCapacity(t *testing.T) {
 	}()
 
 	<-conn.send
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("enqueueResponse: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("enqueueResponse did not complete after capacity became available")
+	err := testwait.Receive(t, "the enqueueResponse to complete after capacity became available", done)
+	if err != nil {
+		t.Fatalf("enqueueResponse: %v", err)
 	}
 
 	found := false
@@ -470,21 +451,13 @@ func TestStaleBroadcastFailurePreservesSameIDReplacement(t *testing.T) {
 		server.Broadcast("th_broadcast", "notice", nil)
 		close(broadcastDone)
 	}()
-	select {
-	case <-broadcastSelected:
-	case <-time.After(time.Second):
-		t.Fatal("broadcast did not retain stale concrete connection")
-	}
+	testwait.Receive(t, "the broadcast to select the stale connection", broadcastSelected)
 
 	server.registerConnection(replacement)
 	replacement.Subscribe("th_broadcast")
 	stale.closeSend()
 	close(releaseBroadcast)
-	select {
-	case <-broadcastDone:
-	case <-time.After(time.Second):
-		t.Fatal("stale broadcast failure did not return")
-	}
+	testwait.Receive(t, "the stale broadcast failure to return", broadcastDone)
 
 	server.mu.RLock()
 	registered := server.conns[replacement.ID()]
@@ -583,18 +556,28 @@ func TestReplaceSubscriptionsScopesConnectionToLatestThread(t *testing.T) {
 	}
 }
 
-func TestAtomicRejoinDuringSnapshotCloneDeliversDeltaOnce(t *testing.T) {
+// newCaptureTestServer registers an initialized connection and its notifier,
+// optionally subscribing the connection to th_1 for capture handoff tests.
+func newCaptureTestServer(t *testing.T, connID string, subscribe bool) (*Server, *Connection, *Notifier) {
+	t.Helper()
 	server := NewServer(ServerConfig{ServerName: "test", SourceID: "local"})
-	conn := server.NewConnection("conn-snapshot")
+	conn := server.NewConnection(connID)
 	server.registerConnection(conn)
 	conn.setInitialized()
+	if subscribe {
+		conn.Subscribe("th_1")
+	}
+	return server, conn, NewNotifier(10)
+}
+
+func TestAtomicRejoinDuringSnapshotCloneDeliversDeltaOnce(t *testing.T) {
+	server, conn, notifier := newCaptureTestServer(t, "conn-snapshot", false)
 
 	type snapshotResponse struct {
 		Text string `json:"text"`
 	}
 	var projectedMu sync.Mutex
 	projectedText := ""
-	notifier := NewNotifier(10)
 	snapshotCloneEntered := make(chan struct{})
 	releaseSnapshotClone := make(chan struct{})
 	HandleTyped(server.Router(), "test/snapshot", func(ctx context.Context, _ struct{}) (snapshotResponse, error) {
@@ -678,12 +661,7 @@ func TestAtomicRejoinDuringSnapshotCloneDeliversDeltaOnce(t *testing.T) {
 }
 
 func TestAtomicRejoinWaitsForMatchingResponseEnqueue(t *testing.T) {
-	server := NewServer(ServerConfig{ServerName: "test", SourceID: "local"})
-	conn := server.NewConnection("conn-matching-response")
-	server.registerConnection(conn)
-	conn.setInitialized()
-
-	notifier := NewNotifier(10)
+	server, conn, notifier := newCaptureTestServer(t, "conn-matching-response", false)
 	HandleTyped(server.Router(), "test/matching-response", func(ctx context.Context, _ struct{}) (struct{}, error) {
 		if !CaptureSubscription(
 			ctx,
@@ -732,13 +710,7 @@ func TestAtomicRejoinWaitsForMatchingResponseEnqueue(t *testing.T) {
 }
 
 func TestAtomicRejoinResponseEnqueueCancellationRestoresSubscription(t *testing.T) {
-	server := NewServer(ServerConfig{ServerName: "test", SourceID: "local"})
-	conn := server.NewConnection("conn-canceled-response")
-	server.registerConnection(conn)
-	conn.setInitialized()
-	conn.Subscribe("th_1")
-
-	notifier := NewNotifier(10)
+	server, conn, notifier := newCaptureTestServer(t, "conn-canceled-response", true)
 	var commits atomic.Int32
 	var aborts atomic.Int32
 	HandleTyped(server.Router(), "test/canceled-response", func(ctx context.Context, _ struct{}) (struct{}, error) {
@@ -1030,13 +1002,7 @@ func TestCaptureSubscriptionPreservesLegacyReleaseAfterMatchingErrorResponse(t *
 }
 
 func TestCaptureSubscriptionHandoffAbortsMatchingErrorResponse(t *testing.T) {
-	server := NewServer(ServerConfig{ServerName: "test", SourceID: "local"})
-	conn := server.NewConnection("conn-handoff-error")
-	server.registerConnection(conn)
-	conn.setInitialized()
-	conn.Subscribe("th_1")
-
-	notifier := NewNotifier(10)
+	server, conn, notifier := newCaptureTestServer(t, "conn-handoff-error", true)
 	var commits atomic.Int32
 	var aborts atomic.Int32
 	HandleTyped(server.Router(), "test/handoff-error", func(ctx context.Context, _ struct{}) (struct{}, error) {
@@ -1747,39 +1713,23 @@ func TestContextSubscriptionRegistrationSerializesWithConnectionTeardown(t *test
 				server.unregisterConnection(conn)
 				close(teardownDone)
 			}()
-			select {
-			case <-connectionDeleted:
-			case <-time.After(time.Second):
-				t.Fatal("connection teardown did not reach registry deletion")
-			}
+			testwait.Receive(t, "connection teardown to reach registry deletion", connectionDeleted)
 
 			registrationResult := make(chan bool, 1)
 			go func() {
 				registrationResult <- tc.register(ctx, "th_new")
 			}()
-			select {
-			case <-registrationAttempted:
-			case <-time.After(time.Second):
-				t.Fatal("subscription registration did not reach teardown interleaving")
-			}
+			testwait.Receive(t, "subscription registration to reach teardown interleaving", registrationAttempted)
 			select {
 			case result := <-registrationResult:
 				t.Fatalf("registration returned before connection-registry teardown unlocked: %v", result)
 			default:
 			}
 			close(releaseTeardown)
-			select {
-			case <-teardownDone:
-			case <-time.After(time.Second):
-				t.Fatal("connection teardown did not complete")
-			}
-			select {
-			case result := <-registrationResult:
-				if result {
-					t.Fatal("registration succeeded after connection-registry deletion")
-				}
-			case <-time.After(time.Second):
-				t.Fatal("subscription registration did not return after teardown")
+			testwait.Receive(t, "connection teardown to complete", teardownDone)
+			result := testwait.Receive(t, "subscription registration to return after teardown", registrationResult)
+			if result {
+				t.Fatal("registration succeeded after connection-registry deletion")
 			}
 			if got := server.SubscriberCount("th_old"); got != 0 {
 				t.Fatalf("old subscriber count=%d, want teardown cleanup", got)
@@ -1870,6 +1820,22 @@ func TestSlowConsumerEvictionIsReported(t *testing.T) {
 	joined := strings.Join(logged, "\n")
 	if !strings.Contains(joined, "stuck") || !strings.Contains(joined, "evict") {
 		t.Fatalf("the eviction left no log line naming the connection; logged:\n%s", joined)
+	}
+}
+
+// A thread subscription whose connection is not registered must not stop a
+// broadcast from reaching the thread's other subscribers.
+func TestServerBroadcastSkipsASubscriptionWithoutAConnection(t *testing.T) {
+	server := NewServer(ServerConfig{})
+	server.NewConnection("unregistered").Subscribe("th_1")
+	conn := server.NewConnection("conn-1")
+	server.registerConnection(conn)
+	conn.Subscribe("th_1")
+
+	server.Broadcast("th_1", "test", nil)
+
+	if got := len(conn.send); got != 1 {
+		t.Fatalf("registered subscriber has %d queued notifications, want 1", got)
 	}
 }
 

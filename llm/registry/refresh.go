@@ -51,9 +51,10 @@ func readCache(stateRoot string) ([]byte, Meta, bool) {
 }
 
 // writeAtomic publishes a cache file. The cache is rebuilt from upstream, so
-// a crash that loses it costs one refetch and needs no fsync.
+// a crash that loses it costs one refetch and needs no fsync. The state root
+// around it holds more than the cache, so creating that syncs its name.
 func writeAtomic(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := fsatomic.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	return fsatomic.WriteWithoutSync(path, data, 0o600)

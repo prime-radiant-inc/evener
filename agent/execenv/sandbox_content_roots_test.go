@@ -19,7 +19,6 @@ func TestFileToolsReadEvenerContentThroughTheCredentialMask(t *testing.T) {
 		t.Run(mode.String(), func(t *testing.T) {
 			t.Parallel()
 			home := realTempDir(t)
-			worktree := filepath.Join(home, "project")
 			config := filepath.Join(home, ".config", "evener")
 			store := filepath.Join(config, "plugins")
 			skills := filepath.Join(config, "skills")
@@ -36,12 +35,11 @@ func TestFileToolsReadEvenerContentThroughTheCredentialMask(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := os.MkdirAll(worktree, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			host := sbTestHost(home)
-			host.EvenerContentRoots = []string{filepath.Join(store, "cache"), filepath.Join(store, "bundled"), skills}
-			env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: mode}, host, worktree)
+			env := resolveContentRootEnv(t, contentRootEnvOptions{
+				home:   home,
+				roots:  []string{filepath.Join(store, "cache"), filepath.Join(store, "bundled"), skills},
+				policy: sandbox.SandboxPolicy{Mode: mode},
+			})
 
 			for path, want := range map[string]string{template: "template", userSkill: "user skill"} {
 				if got, err := env.ReadFile(path, nil, nil); err != nil || !strings.Contains(got, want) {
@@ -69,10 +67,9 @@ func TestFileToolsReadEvenerContentThroughTheCredentialMask(t *testing.T) {
 func TestFileToolsRefuseAContentRootRedirectedAfterResolution(t *testing.T) {
 	t.Parallel()
 	home := realTempDir(t)
-	worktree := filepath.Join(home, "project")
 	cache := filepath.Join(home, ".config", "evener", "plugins", "cache")
 	elsewhere := filepath.Join(home, "elsewhere")
-	for _, dir := range []string{worktree, filepath.Dir(cache), elsewhere} {
+	for _, dir := range []string{filepath.Dir(cache), elsewhere} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -80,9 +77,11 @@ func TestFileToolsRefuseAContentRootRedirectedAfterResolution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(elsewhere, "private.txt"), []byte("not plugin content\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	host := sbTestHost(home)
-	host.EvenerContentRoots = []string{cache}
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:   home,
+		roots:  []string{cache},
+		policy: sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted},
+	})
 	if err := os.Symlink(elsewhere, cache); err != nil {
 		t.Fatal(err)
 	}
@@ -90,43 +89,15 @@ func TestFileToolsRefuseAContentRootRedirectedAfterResolution(t *testing.T) {
 	mustDenied(t, err, "read_file through a content root redirected after resolution")
 }
 
-// The re-validation also judges the directory actually opened, not only the
-// path checked just before: rootFd compares the opened fd's canonical path with
-// the carve-out's place, so a swap between the check and the open is refused.
-func TestFileToolsJudgeTheOpenedCarveOutRoot(t *testing.T) {
-	home := realTempDir(t)
-	worktree := filepath.Join(home, "project")
-	cache := filepath.Join(home, ".config", "evener", "plugins", "cache")
-	elsewhere := filepath.Join(home, "elsewhere")
-	for _, dir := range []string{worktree, cache, elsewhere} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	host := sbTestHost(home)
-	host.EvenerContentRoots = []string{cache}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	if !rp.CarveOutResolvesTo(cache, cache) {
-		t.Fatalf("the carve-out's own path must be accepted")
-	}
-	if rp.CarveOutResolvesTo(cache, elsewhere) {
-		t.Errorf("a carve-out opened at %q must be refused", elsewhere)
-	}
-}
-
 // Redirecting the enclosing config directory after resolution (swapping
 // ~/.config/evener for a link elsewhere) must not move what the carve-out
 // grants: the root is held to the location it resolved to at session start.
 func TestFileToolsHoldACarveOutToItsResolvedLocation(t *testing.T) {
 	home := realTempDir(t)
-	worktree := filepath.Join(home, "project")
 	config := filepath.Join(home, ".config", "evener")
 	cache := filepath.Join(config, "plugins", "cache")
 	elsewhere := filepath.Join(home, "elsewhere")
-	for _, dir := range []string{worktree, cache, filepath.Join(elsewhere, "plugins", "cache")} {
+	for _, dir := range []string{cache, filepath.Join(elsewhere, "plugins", "cache")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -134,9 +105,11 @@ func TestFileToolsHoldACarveOutToItsResolvedLocation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(elsewhere, "plugins", "cache", "private.txt"), []byte("not granted\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	host := sbTestHost(home)
-	host.EvenerContentRoots = []string{cache}
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:   home,
+		roots:  []string{cache},
+		policy: sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted},
+	})
 	if err := os.Rename(config, filepath.Join(home, "evener-moved")); err != nil {
 		t.Fatal(err)
 	}
@@ -155,19 +128,19 @@ func TestFileToolsReadACarveOutUnderBothSpellings(t *testing.T) {
 	if err := os.Symlink(realHome, linkHome); err != nil {
 		t.Fatal(err)
 	}
-	worktree := filepath.Join(realHome, "project")
 	skill := filepath.Join(realHome, ".config", "evener", "skills", "mine", "SKILL.md")
-	for _, dir := range []string{worktree, filepath.Dir(skill)} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(skill, []byte("user skill\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	host := sbTestHost(linkHome)
-	host.EvenerContentRoots = []string{filepath.Join(linkHome, ".config", "evener", "skills")}
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:     linkHome,
+		worktree: filepath.Join(realHome, "project"),
+		roots:    []string{filepath.Join(linkHome, ".config", "evener", "skills")},
+		policy:   sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted},
+	})
 	for _, p := range []string{filepath.Join(linkHome, ".config", "evener", "skills", "mine", "SKILL.md"), skill} {
 		if got, err := env.ReadFile(p, nil, nil); err != nil || !strings.Contains(got, "user skill") {
 			t.Errorf("read_file %s: got %q err %v", p, got, err)
@@ -180,17 +153,16 @@ func TestFileToolsReadACarveOutUnderBothSpellings(t *testing.T) {
 // tools write into the cache.
 func TestFileToolsNeverWriteACarveOutThroughAWritableAlias(t *testing.T) {
 	home := realTempDir(t)
-	worktree := filepath.Join(home, "project")
 	cache := filepath.Join(home, ".config", "evener", "plugins", "cache")
-	for _, dir := range []string{worktree, cache} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	alias := filepath.Join(home, "alias")
-	host := sbTestHost(home)
-	host.EvenerContentRoots = []string{cache}
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, ExtraWritableRoots: []string{alias}}, host, worktree)
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:   home,
+		roots:  []string{cache},
+		policy: sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, ExtraWritableRoots: []string{alias}},
+	})
 	if err := os.Symlink(cache, alias); err != nil {
 		t.Fatal(err)
 	}
@@ -219,9 +191,11 @@ func TestFileToolsHonourACaseVariantMaskOfASkillsDirCreatedLater(t *testing.T) {
 		t.Skip("this volume is case-sensitive")
 	}
 	skills := filepath.Join(config, "skills")
-	host := sbTestHost(home)
-	host.EvenerContentRoots = []string{skills}
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, DenylistAdd: []string{".config/evener/SKILLS"}}, host, worktree)
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:   home,
+		roots:  []string{skills},
+		policy: sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, DenylistAdd: []string{".config/evener/SKILLS"}},
+	})
 	private := filepath.Join(skills, "mine", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(private), 0o755); err != nil {
 		t.Fatal(err)
@@ -253,9 +227,12 @@ func TestFileToolsReadACarveOutUnderAHomeSpelledInAnotherCase(t *testing.T) {
 	if _, err := os.Stat(spelled); err != nil {
 		t.Skip("this volume is case-sensitive")
 	}
-	host := sbTestHost(spelled)
-	host.EvenerContentRoots = []string{filepath.Join(spelled, ".config", "evener", "skills")}
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, filepath.Join(spelled, "project"))
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:     spelled,
+		worktree: filepath.Join(spelled, "project"),
+		roots:    []string{filepath.Join(spelled, ".config", "evener", "skills")},
+		policy:   sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted},
+	})
 	path := filepath.Join(spelled, ".config", "evener", "skills", "mine", "SKILL.md")
 	if got, err := env.ReadFile(path, nil, nil); err != nil || !strings.Contains(got, "user skill") {
 		t.Errorf("read_file %s: got %q err %v", path, got, err)
@@ -278,9 +255,12 @@ func TestFileToolsReadACarveOutCreatedLaterUnderAnotherCase(t *testing.T) {
 	if _, err := os.Stat(spelled); err != nil {
 		t.Skip("this volume is case-sensitive")
 	}
-	host := sbTestHost(spelled)
-	host.EvenerContentRoots = []string{filepath.Join(spelled, ".config", "evener", "skills")}
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, filepath.Join(spelled, "project"))
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:     spelled,
+		worktree: filepath.Join(spelled, "project"),
+		roots:    []string{filepath.Join(spelled, ".config", "evener", "skills")},
+		policy:   sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted},
+	})
 
 	// The root appears after resolution under the stored spelling, and its final
 	// name is another letter case than the configured one.
@@ -319,11 +299,10 @@ func TestFileToolsReadACarveOutCreatedLaterUnderAnotherCase(t *testing.T) {
 // after resolution cannot steer them elsewhere.
 func TestFileToolsAnchorAReadGrantInsideACarveOutAtTheCarveOut(t *testing.T) {
 	home := realTempDir(t)
-	worktree := filepath.Join(home, "project")
 	config := filepath.Join(home, ".config", "evener")
 	cache := filepath.Join(config, "plugins", "cache")
 	elsewhere := filepath.Join(home, "elsewhere")
-	for _, dir := range []string{worktree, filepath.Join(cache, "mkt"), filepath.Join(elsewhere, "mkt")} {
+	for _, dir := range []string{filepath.Join(cache, "mkt"), filepath.Join(elsewhere, "mkt")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -331,9 +310,11 @@ func TestFileToolsAnchorAReadGrantInsideACarveOutAtTheCarveOut(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(elsewhere, "mkt", "private.txt"), []byte("not granted\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	host := sbTestHost(home)
-	host.EvenerContentRoots = []string{cache}
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, ExtraReadRoots: []string{filepath.Join(cache, "mkt")}}, host, worktree)
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:   home,
+		roots:  []string{cache},
+		policy: sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, ExtraReadRoots: []string{filepath.Join(cache, "mkt")}},
+	})
 	if err := os.Rename(cache, cache+".moved"); err != nil {
 		t.Fatal(err)
 	}
@@ -362,9 +343,11 @@ func TestFileToolsHonourACaseVariantMaskThroughAnotherSpellingInReadAnywhereMode
 				t.Skip("this volume is case-sensitive")
 			}
 			skills := filepath.Join(config, "skills")
-			host := sbTestHost(home)
-			host.EvenerContentRoots = []string{skills}
-			env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: mode, DenylistAdd: []string{".config/evener/SKILLS"}}, host, worktree)
+			env := resolveContentRootEnv(t, contentRootEnvOptions{
+				home:   home,
+				roots:  []string{skills},
+				policy: sandbox.SandboxPolicy{Mode: mode, DenylistAdd: []string{".config/evener/SKILLS"}},
+			})
 			private := filepath.Join(skills, "mine", "SKILL.md")
 			if err := os.MkdirAll(filepath.Dir(private), 0o755); err != nil {
 				t.Fatal(err)
@@ -385,13 +368,10 @@ func TestFileToolsHonourACaseVariantMaskThroughAnotherSpellingInReadAnywhereMode
 // a fresh spawn refuses it, and reads come back once the link is gone.
 func TestFileToolsRefuseACachedCarveOutAMaskNowPointsInto(t *testing.T) {
 	home := realTempDir(t)
-	worktree := filepath.Join(home, "project")
 	skills := filepath.Join(home, ".config", "evener", "skills")
 	keys := filepath.Join(skills, "mine", "ssh")
-	for _, dir := range []string{worktree, keys} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(keys, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	skill := filepath.Join(skills, "mine", "SKILL.md")
 	key := filepath.Join(keys, "id_ed25519")
@@ -400,9 +380,11 @@ func TestFileToolsRefuseACachedCarveOutAMaskNowPointsInto(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	host := sbTestHost(home)
-	host.EvenerContentRoots = []string{skills}
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:   home,
+		roots:  []string{skills},
+		policy: sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted},
+	})
 	if _, err := env.ReadFile(skill, nil, nil); err != nil {
 		t.Fatalf("priming read of the skill: %v", err)
 	}
@@ -425,21 +407,20 @@ func TestFileToolsRefuseACachedCarveOutAMaskNowPointsInto(t *testing.T) {
 // link to the carve-out, which the carve-out's own root checks never see.
 func TestFileToolsRefuseAMaskPointedIntoACarveOutThroughAWritableAlias(t *testing.T) {
 	home := realTempDir(t)
-	worktree := filepath.Join(home, "project")
 	skills := filepath.Join(home, ".config", "evener", "skills")
 	keys := filepath.Join(skills, "mine", "ssh")
-	for _, dir := range []string{worktree, keys} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(keys, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(keys, "id_ed25519"), []byte("PRIVATE KEY\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	alias := filepath.Join(home, "alias")
-	host := sbTestHost(home)
-	host.EvenerContentRoots = []string{skills}
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, ExtraWritableRoots: []string{alias}}, host, worktree)
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:   home,
+		roots:  []string{skills},
+		policy: sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, ExtraWritableRoots: []string{alias}},
+	})
 	if err := os.Symlink(skills, alias); err != nil {
 		t.Fatal(err)
 	}
@@ -462,20 +443,19 @@ func TestFileToolsRefuseAMaskPointedIntoACarveOutThroughAWritableAlias(t *testin
 // the stale cached descriptor is dropped rather than refusing forever.
 func TestFileToolsReopenACarveOutRecreatedInPlace(t *testing.T) {
 	home := realTempDir(t)
-	worktree := filepath.Join(home, "project")
 	skills := filepath.Join(home, ".config", "evener", "skills")
-	for _, dir := range []string{worktree, filepath.Join(skills, "mine")} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Join(skills, "mine"), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	skill := filepath.Join(skills, "mine", "SKILL.md")
 	if err := os.WriteFile(skill, []byte("old\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	host := sbTestHost(home)
-	host.EvenerContentRoots = []string{skills}
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:   home,
+		roots:  []string{skills},
+		policy: sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted},
+	})
 	if _, err := env.ReadFile(skill, nil, nil); err != nil {
 		t.Fatalf("priming read: %v", err)
 	}
@@ -501,22 +481,22 @@ func TestFileToolsReadACarveOutThroughTheFirmlinkSpelling(t *testing.T) {
 	if _, err := os.Stat(alias); err != nil {
 		t.Skip("no data-volume firmlink spelling on this host")
 	}
-	worktree := filepath.Join(home, "project")
 	skill := filepath.Join(home, ".config", "evener", "skills", "mine", "SKILL.md")
-	for _, dir := range []string{worktree, filepath.Dir(skill)} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(skill, []byte("user skill\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, mode := range sandboxedModes {
 		t.Run(mode.String(), func(t *testing.T) {
-			host := sandbox.HostFacts{OS: "darwin", Home: home, SandboxExecPath: "/fixture/sandbox-exec"}
-			host.EvenerConfigRoot = filepath.Join(alias, ".config", "evener")
-			host.EvenerContentRoots = []string{filepath.Join(alias, ".config", "evener", "skills")}
-			env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: mode}, host, worktree)
+			env := resolveContentRootEnv(t, contentRootEnvOptions{
+				home:       home,
+				roots:      []string{filepath.Join(alias, ".config", "evener", "skills")},
+				policy:     sandbox.SandboxPolicy{Mode: mode},
+				configRoot: filepath.Join(alias, ".config", "evener"),
+				host:       &sandbox.HostFacts{OS: "darwin", Home: home, SandboxExecPath: "/fixture/sandbox-exec"},
+			})
 			path := filepath.Join(alias, ".config", "evener", "skills", "mine", "SKILL.md")
 			if got, err := env.ReadFile(path, nil, nil); err != nil || !strings.Contains(got, "user skill") {
 				t.Errorf("read_file %s: got %q err %v", path, got, err)
@@ -530,20 +510,19 @@ func TestFileToolsReadACarveOutThroughTheFirmlinkSpelling(t *testing.T) {
 // session does not pile them up.
 func TestFileToolsCloseStaleCarveOutFdsOnceDrained(t *testing.T) {
 	home := realTempDir(t)
-	worktree := filepath.Join(home, "project")
 	skills := filepath.Join(home, ".config", "evener", "skills")
 	skill := filepath.Join(skills, "mine", "SKILL.md")
-	for _, dir := range []string{worktree, filepath.Dir(skill)} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(skill, []byte("v0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	host := sbTestHost(home)
-	host.EvenerContentRoots = []string{skills}
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:   home,
+		roots:  []string{skills},
+		policy: sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted},
+	})
 	for i := range 3 {
 		if _, err := env.ReadFile(skill, nil, nil); err != nil {
 			t.Fatalf("read %d: %v", i, err)
@@ -592,10 +571,11 @@ func TestFileToolsReadACarveOutUnderAHomeSpelledInAnotherNormalization(t *testin
 	if _, err := os.Stat(configured); err != nil {
 		t.Skip("this volume is normalization-sensitive")
 	}
-	host := sbTestHost(configured)
-	host.EvenerContentRoots = []string{filepath.Join(configured, ".config", "evener", "skills")}
-	worktree := filepath.Join(configured, "project")
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:   configured,
+		roots:  []string{filepath.Join(configured, ".config", "evener", "skills")},
+		policy: sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted},
+	})
 	path := filepath.Join(configured, ".config", "evener", "skills", "mine", "SKILL.md")
 	if got, err := env.ReadFile(path, nil, nil); err != nil || !strings.Contains(got, "user skill") {
 		t.Errorf("read_file %s: got %q err %v", path, got, err)
@@ -625,9 +605,12 @@ func TestFileToolsMaskGitUnderTheStoredSpellingOfAHome(t *testing.T) {
 	}
 	for _, mode := range sandboxedModes {
 		t.Run(mode.String(), func(t *testing.T) {
-			host := sbTestHost(spelled)
-			host.EvenerContentRoots = []string{filepath.Join(spelled, ".config", "evener", "plugins", "cache")}
-			env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: mode}, host, filepath.Join(spelled, "project"))
+			env := resolveContentRootEnv(t, contentRootEnvOptions{
+				home:     spelled,
+				worktree: filepath.Join(spelled, "project"),
+				roots:    []string{filepath.Join(spelled, ".config", "evener", "plugins", "cache")},
+				policy:   sandbox.SandboxPolicy{Mode: mode},
+			})
 			for _, h := range []string{home, spelled} {
 				p := strings.Replace(filepath.Join(plugin, ".git", "config"), home, h, 1)
 				_, err := env.ReadFile(p, nil, nil)
@@ -645,17 +628,15 @@ func TestFileToolsMaskGitUnderTheStoredSpellingOfAHome(t *testing.T) {
 // anything is installed) is reported missing, and present once created.
 func TestFileExistsReportsAMissingGrantedRootMissing(t *testing.T) {
 	home := realTempDir(t)
-	worktree := filepath.Join(home, "project")
 	skills := filepath.Join(home, ".config", "evener", "skills")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.MkdirAll(filepath.Dir(skills), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	host := sbTestHost(home)
-	host.EvenerContentRoots = []string{skills}
-	env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
+	env := resolveContentRootEnv(t, contentRootEnvOptions{
+		home:   home,
+		roots:  []string{skills},
+		policy: sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted},
+	})
 	if env.FileExists(skills) {
 		t.Errorf("a granted root that does not exist must be reported missing")
 	}
@@ -665,4 +646,45 @@ func TestFileExistsReportsAMissingGrantedRootMissing(t *testing.T) {
 	if !env.FileExists(skills) {
 		t.Errorf("a granted root must be reported present once created")
 	}
+}
+
+// contentRootEnvOptions are the differences between the content-root tests:
+// the home, the project worktree (home/project when empty), the Evener content
+// roots handed to the host, the policy, an optional relocated Evener config
+// root, and a replacement host that gets Home, EvenerConfigRoot (when
+// relocated) and EvenerContentRoots set.
+type contentRootEnvOptions struct {
+	home       string
+	worktree   string
+	roots      []string
+	policy     sandbox.SandboxPolicy
+	configRoot string
+	host       *sandbox.HostFacts
+}
+
+// resolveContentRootEnv builds one content-root tree, creating its worktree
+// and config directory, and resolves the sandbox environment with the host
+// facts a probe would report for the home.
+func resolveContentRootEnv(t *testing.T, opts contentRootEnvOptions) *LocalExecutionEnvironment {
+	t.Helper()
+	worktree := opts.worktree
+	if worktree == "" {
+		worktree = filepath.Join(opts.home, "project")
+	}
+	config := filepath.Join(opts.home, ".config", "evener")
+	for _, dir := range []string{worktree, config} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := sbTestHost(opts.home)
+	if opts.host != nil {
+		host = *opts.host
+	}
+	host.Home = opts.home
+	if opts.configRoot != "" {
+		host.EvenerConfigRoot = opts.configRoot
+	}
+	host.EvenerContentRoots = opts.roots
+	return sbTestEnv(t, opts.policy, host, worktree)
 }

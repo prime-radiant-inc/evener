@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -11,42 +10,14 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/sessiontest"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
-// executionAdapter answers model requests from a script of (response, error)
-// steps; with the script exhausted it answers a terminal communicate. A step
-// may block until its request's context ends, so the step is taken under the
-// engine's mutex and run outside it.
-type executionAdapter struct {
-	steps agenttest.Script[func(ctx context.Context) (llm.Response, error)]
-}
-
-func (a *executionAdapter) Name() string { return "openai" }
-
-func (a *executionAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
-	return nil, llm.ErrStreamUnsupported
-}
-
-func (a *executionAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
-	step, ok := a.steps.Shift()
-	resp, err := agenttest.CommunicateResponse(true, "done"), error(nil)
-	if ok {
-		resp, err = step(ctx)
-	}
-	resp.Provider, resp.Model = "openai", req.Model
-	return resp, err
-}
-
-func (a *executionAdapter) script(steps ...func(ctx context.Context) (llm.Response, error)) {
-	a.steps.Append(steps...)
-}
-
-func newExecutionSession(t *testing.T) (*Session, *executionAdapter) {
+func newExecutionSession(t *testing.T, pluginDirs ...string) (*Session, *agenttest.ExecutionAdapter) {
 	t.Helper()
-	adapter := &executionAdapter{}
+	adapter := &agenttest.ExecutionAdapter{}
 	client := llm.NewClient()
 	client.Register(adapter)
 	s := newSession(t, withClient(client), withConfig(SessionConfig{
@@ -54,21 +25,10 @@ func newExecutionSession(t *testing.T) (*Session, *executionAdapter) {
 		MaxSubagentDepth: 1,
 		LLMRetryPolicy:   &llm.RetryPolicy{MaxRetries: 2},
 		LLMSleep:         func(context.Context, time.Duration) error { return nil },
+		PluginDirs:       pluginDirs,
 		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 	return s, adapter
-}
-
-// entriesByTurn groups a transcript's entries by TurnID, in first-seen order.
-func entriesByTurn(entries []schema.Turn) (order []string, byTurn map[string][]schema.Turn) {
-	byTurn = map[string][]schema.Turn{}
-	for _, entry := range entries {
-		if _, seen := byTurn[entry.TurnID]; !seen {
-			order = append(order, entry.TurnID)
-		}
-		byTurn[entry.TurnID] = append(byTurn[entry.TurnID], entry)
-	}
-	return order, byTurn
 }
 
 func transcriptTurnsOf(t *testing.T, s *Session) []schema.Turn {
@@ -80,38 +40,12 @@ func transcriptTurnsOf(t *testing.T, s *Session) []schema.Turn {
 	return turns
 }
 
-// requireExecution checks one execution turn's span: it opens with its
-// TurnKind and ends with exactly one completion of status.
-func requireExecution(t *testing.T, span []schema.Turn, status schema.TurnCompletionStatus) {
-	t.Helper()
-	if len(span) < 2 || span[0].TurnKind != schema.TurnSpanExecution {
-		t.Fatalf("execution span = %d entries, first TurnKind %q", len(span), span[0].TurnKind)
-	}
-	for i, entry := range span[1:] {
-		if entry.TurnKind != "" {
-			t.Fatalf("entry %d of the span restamps TurnKind %q", i+1, entry.TurnKind)
-		}
-	}
-	last := span[len(span)-1]
-	if last.Kind != schema.TurnCompletion || last.Completion == nil || last.Completion.Status != status {
-		t.Fatalf("span ends with %s %+v, want a %s completion", last.Kind, last.Completion, status)
-	}
-	if last.Completion.DurationMS < 0 || last.Completion.CompletedAt.IsZero() {
-		t.Fatalf("completion timing = %+v", last.Completion)
-	}
-	for _, entry := range span[:len(span)-1] {
-		if entry.Kind == schema.TurnCompletion {
-			t.Fatal("a completion before the end of the span")
-		}
-	}
-}
-
 func TestUserInputRunsAsOneExecutionTurn(t *testing.T) {
 	s, _ := newExecutionSession(t)
 	if _, err := s.ProcessInput(context.Background(), "hello", nil); err != nil {
 		t.Fatal(err)
 	}
-	order, byTurn := entriesByTurn(transcriptTurnsOf(t, s))
+	order, byTurn := sessiontest.EntriesByTurn(transcriptTurnsOf(t, s))
 	var execution string
 	for _, id := range order {
 		if byTurn[id][0].TurnKind == schema.TurnSpanExecution {
@@ -122,7 +56,7 @@ func TestUserInputRunsAsOneExecutionTurn(t *testing.T) {
 		t.Fatalf("turns %v hold no t_ execution", order)
 	}
 	span := byTurn[execution]
-	requireExecution(t, span, schema.TurnCompleted)
+	sessiontest.RequireExecution(t, span, schema.TurnCompleted)
 	sawInput := false
 	for _, entry := range span {
 		sawInput = sawInput || entry.Kind == schema.TurnUserInput
@@ -136,78 +70,6 @@ func TestUserInputRunsAsOneExecutionTurn(t *testing.T) {
 		if turn.Kind.TranscriptOnly() {
 			t.Fatalf("a %s entry entered history", turn.Kind)
 		}
-	}
-}
-
-func TestClientMutationStartRunsUnderItsReservedTurnID(t *testing.T) {
-	s, _ := newExecutionSession(t)
-	s.SetClientMutationStartWakeFunc(func() {})
-	accepted, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "start-1", ExpectedInstanceID: s.ID(),
-		Input: []appwire.InputItem{{Type: "text", Text: "start"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := s.ProcessClientMutationStart(context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
-	turnID := accepted.Turn.ID
-	if !strings.HasPrefix(turnID, "turn_m") {
-		t.Fatalf("reserved id %q", turnID)
-	}
-	_, byTurn := entriesByTurn(transcriptTurnsOf(t, s))
-	requireExecution(t, byTurn[turnID], schema.TurnCompleted)
-}
-
-func TestTerminalFailureCompletesTheTurnFailed(t *testing.T) {
-	s, adapter := newExecutionSession(t)
-	adapter.script(func(context.Context) (llm.Response, error) {
-		return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 401, "bad key", nil, nil)
-	})
-	if _, err := s.ProcessInput(context.Background(), "fail", nil); err == nil {
-		t.Fatal("the failing request succeeded")
-	}
-	order, byTurn := entriesByTurn(transcriptTurnsOf(t, s))
-	span := byTurn[order[len(order)-1]]
-	requireExecution(t, span, schema.TurnFailed)
-	if span[len(span)-2].Kind != schema.TurnFailure {
-		t.Fatalf("the completion follows %s, want the TURN_FAILURE", span[len(span)-2].Kind)
-	}
-}
-
-func TestInterruptedTurnCompletesInterrupted(t *testing.T) {
-	s, adapter := newExecutionSession(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	adapter.script(func(reqCtx context.Context) (llm.Response, error) {
-		cancel()
-		<-reqCtx.Done()
-		return llm.Response{}, reqCtx.Err()
-	})
-	if _, err := s.ProcessInput(ctx, "interrupt me", nil); !errors.Is(err, context.Canceled) {
-		t.Fatalf("interrupted input returned %v", err)
-	}
-	order, byTurn := entriesByTurn(transcriptTurnsOf(t, s))
-	span := byTurn[order[len(order)-1]]
-	requireExecution(t, span, schema.TurnInterrupted)
-}
-
-func TestRetriedRoundStaysInOneExecution(t *testing.T) {
-	s, adapter := newExecutionSession(t)
-	adapter.script(func(context.Context) (llm.Response, error) {
-		return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 503, "overloaded", nil, nil)
-	})
-	if _, err := s.ProcessInput(context.Background(), "retry", nil); err != nil {
-		t.Fatal(err)
-	}
-	completions := 0
-	for _, turn := range transcriptTurnsOf(t, s) {
-		if turn.Kind == schema.TurnCompletion {
-			completions++
-		}
-	}
-	if completions != 1 {
-		t.Fatalf("%d completions, want one", completions)
 	}
 }
 
@@ -249,7 +111,7 @@ func TestExecutionTurnIDKeepsOnlyReservedSpellings(t *testing.T) {
 // treat that exactly like any other nil-safe transcript call: processing
 // input still runs the model and delivers its answer.
 func TestProcessInputWithNoTranscriptDoesNotPanic(t *testing.T) {
-	adapter := &executionAdapter{}
+	adapter := &agenttest.ExecutionAdapter{}
 	client := llm.NewClient()
 	client.Register(adapter)
 	s := newSession(t, withClient(client), withConfig(SessionConfig{

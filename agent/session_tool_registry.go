@@ -4,18 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"net/http"
+	"os"
 	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
+	"primeradiant.com/evener/agent/internal/doctortool"
+	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcripttool"
+	"primeradiant.com/evener/agent/internal/webfetch"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/skill"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
@@ -88,9 +93,8 @@ type toolDeps struct {
 	// failures to exercise the error propagation contract of register helpers.
 	registerTool func(*tool.Registry, tool.RegisteredTool) error
 
-	// readGuard exposes the read-before-write guardrail without leaking the raw
-	// readFiles map or its mutex.
-	readGuard readGuard
+	// readGuard exposes read-before-write checks without exposing the history.
+	readGuard filetool.Tracker
 
 	// taskGuard exposes task-store access and the task reminder bookkeeping,
 	// all guarded by the session's own mutex.
@@ -107,17 +111,12 @@ type toolDeps struct {
 	// leaking the concrete *Session type into the handler closures.
 	notesGuard notesGuard
 
-	// worktreeGuard exposes the native worktree lifecycle plumbing (env swap,
-	// control env, occupancy snapshot, create) to the manage_worktree handler,
-	// mirroring taskGuard/goalGuard (spec §2, §7).
+	// worktreeGuard admits whole manage_worktree operations on the close fence.
 	worktreeGuard worktreeGuard
 
 	// now reports the session's current time through its injected clock, so
 	// goal-terminal timestamps run on the same clock as the rest of the lifecycle.
 	now func() time.Time
-
-	// web exposes the web tools with the profile and client hidden behind them.
-	web webDeps
 
 	// compact-tool surface: forward the atomic, generation-owned compaction
 	// request (note + instructions + reload selection) and current pressure to
@@ -168,9 +167,6 @@ type toolDeps struct {
 	// value: the flag is fixed for a session's lifetime.
 	turnEndsProcess bool
 
-	// skill looks up a discovered skill by name.
-	skill func(name string) (skill.SkillMeta, bool)
-
 	// skillActivate runs one use_skill invocation through the shared
 	// activation pipeline (Session.skillToolActivate): full-catalog
 	// resolution, current policy, shared loading/rendering, and the typed
@@ -189,29 +185,6 @@ type toolDeps struct {
 
 	// reasoningEffortLevels is captured once for the task_list tool definition.
 	reasoningEffortLevels []string
-
-	// stateDir and sessionID locate the current session's transcript bucket and
-	// transcript file. They are the inputs the transcript tools pass to
-	// resolveTranscript; an empty stateDir means state persistence is off, in
-	// which case archived session transcript tools are not advertised.
-	stateDir  string
-	sessionID string
-
-	// flushLiveJobOutput publishes a job's output metadata when this process
-	// still runs the job, so a path-based transcript or artifact read observes
-	// bytes appended since the output store's last periodic barrier. A closed or
-	// out-of-process job has no live owner and needs no flush.
-	flushLiveJobOutput func(jobID string) error
-
-	// currentMeta returns the live SessionMeta of the current session, used as
-	// the render metadata when a transcript read resolves to the current session
-	// (a non-current session's meta is loaded from its meta.json instead).
-	currentMeta func() schema.SessionMeta
-
-	// openArtifact resolves only opaque capabilities in this root session tree.
-	// The store, its paths, and the owning Session remain hidden behind this
-	// read-only closure.
-	openArtifact func(ref string) (artifactReadSeekCloser, error)
 }
 
 // sendTaskCompletionSteering keeps direct toolDeps constructions compatible
@@ -228,53 +201,24 @@ func (d *toolDeps) sendTaskCompletionSteering(msg string, blockingDelegateIDs []
 	return nil
 }
 
-type artifactReadSeekCloser interface {
-	io.ReaderAt
-	io.Seeker
-	io.Closer
-}
-
-// readGuard wraps the read-before-write guardrail. It forwards to the
-// Session-owned readFiles map + mutex via TrackRead/ReadBeforeWriteWarning so
-// the handlers never touch the raw map.
-type readGuard struct {
-	trackRead              func(path string)
-	trackChange            func(path string, deleted bool)
-	patchFileState         func(path string) tool.PatchFileState
-	readBeforeWriteWarning func(path string) string
-}
-
-func (g readGuard) TrackRead(path string) { g.trackRead(path) }
-
-func (g readGuard) TrackChange(path string, deleted bool) {
-	if g.trackChange != nil {
-		g.trackChange(path, deleted)
-	} else if !deleted && g.trackRead != nil {
-		g.trackRead(path)
+// register installs a tool through the test registration seam when one is set.
+func (d *toolDeps) register(reg *tool.Registry, t tool.RegisteredTool) error {
+	if d != nil && d.registerTool != nil {
+		return d.registerTool(reg, t)
 	}
+	return reg.Register(t)
 }
 
-func (g readGuard) PatchFileState(path string) tool.PatchFileState {
-	if g.patchFileState != nil {
-		return g.patchFileState(path)
-	}
-	return tool.PatchFileStateUnknown
-}
-
-func (g readGuard) ReadBeforeWriteWarning(path string) string {
-	return g.readBeforeWriteWarning(path)
-}
-
-func (s *Session) fileReadGuard(env execenv.ExecutionEnvironment) readGuard {
+func (s *Session) fileToolTracker(env execenv.ExecutionEnvironment) filetool.Tracker {
 	warn := s.readBeforeWriteWarning
 	if env != nil {
 		warn = func(path string) string { return s.readBeforeWriteWarningIn(env, path) }
 	}
-	return readGuard{
-		trackRead:              s.trackReadFile,
-		trackChange:            func(path string, deleted bool) { s.recordFileState(path, true, deleted) },
-		patchFileState:         s.patchFileState,
-		readBeforeWriteWarning: warn,
+	return filetool.Tracker{
+		TrackRead:              s.trackReadFile,
+		TrackChange:            s.trackFileChange,
+		PatchFileState:         s.patchFileState,
+		ReadBeforeWriteWarning: warn,
 	}
 }
 
@@ -342,10 +286,20 @@ func (g notesGuard) SnapshotAll() (human, agent string, urls []schema.SessionURL
 	return g.snapshotAll()
 }
 
-// webDeps holds the bound web tool functions. The profile and client stay
-// hidden inside the closures captured here.
-type webDeps struct {
-	fetch func(ctx context.Context, rawURL, question string) (any, error)
+func (s *Session) transcriptSources() *transcripttool.Sources {
+	return &transcripttool.Sources{
+		StateDir:       s.stateDir,
+		SessionID:      s.id,
+		CurrentMeta:    s.Meta,
+		JobOutputBytes: maxJobOutputRetentionBytes,
+		FlushJobOutput: s.flushLiveJobOutput,
+		OpenArtifact: func(ref string) (*os.File, error) {
+			if s.artifactStore == nil {
+				return nil, artifactstore.ErrExpired
+			}
+			return s.artifactStore.Open(ref)
+		},
+	}
 }
 
 // newToolDeps builds the tool dependency surface from a session. Every member
@@ -368,7 +322,7 @@ func newToolDeps(s *Session) *toolDeps {
 		cmdTimeouts: func() (int, int) {
 			return s.cfg.DefaultCommandTimeoutMS, s.cfg.MaxCommandTimeoutMS
 		},
-		readGuard: s.fileReadGuard(nil),
+		readGuard: s.fileToolTracker(nil),
 		taskGuard: taskGuard{
 			getOrCreateTaskStore: s.getOrCreateTaskStore,
 			markUsed: func() {
@@ -395,28 +349,21 @@ func newToolDeps(s *Session) *toolDeps {
 			snapshotAll:     s.notesSnapshotAll,
 		},
 		worktreeGuard: worktreeGuard{
-			state:         s.worktreeStateSnapshot,
-			enterWorktree: s.enterWorktree,
-			exitWorktree:  s.exitWorktree,
-			beginOp:       s.beginEnvWork,
-			endOp:         s.endEnvWork,
-			liveWorkUnder: s.liveWorkUnder,
-			create:        s.worktreeCreate,
-			switchByName:  s.worktreeSwitchByName,
-			switchByPath:  s.worktreeSwitchByPath,
-			adoptOp:       s.worktreeAdopt,
-			exitOp:        s.worktreeExit,
-			removeOp:      s.worktreeRemove,
-			listOp:        s.worktreeList,
-			pruneOp:       s.worktreePrune,
-			disposeOp:     s.worktreeDispose,
-			unlockOp:      s.worktreeUnlock,
-			disposeOnly:   s.worktreeDisposeOnlySurface,
+			beginOp:      s.beginEnvWork,
+			endOp:        s.endEnvWork,
+			create:       s.worktreeCreate,
+			switchByName: s.worktreeSwitchByName,
+			switchByPath: s.worktreeSwitchByPath,
+			adoptOp:      s.worktreeAdopt,
+			exitOp:       s.worktreeExit,
+			removeOp:     s.worktreeRemove,
+			listOp:       s.worktreeList,
+			sweepOp:      s.worktreeSweep,
+			disposeOp:    s.worktreeDispose,
+			unlockOp:     s.worktreeUnlock,
+			disposeOnly:  s.worktreeDisposeOnlySurface,
 		},
-		now: s.sclock().Now,
-		web: webDeps{
-			fetch: s.webFetch,
-		},
+		now:                               s.sclock().Now,
 		requestSkillCompaction:            s.requestSkillCompaction,
 		externalCompaction:                s.cfg.ExternalCompaction,
 		pressure:                          s.contextPressure,
@@ -430,27 +377,13 @@ func newToolDeps(s *Session) *toolDeps {
 		canQuietlyYield:                   s.canQuietlyYield,
 		recordQuietYield:                  s.recordQuietYield,
 		turnEndsProcess:                   s.cfg.TurnEndsProcess,
-		memoryToolsStripped:               memoryNamespaceUnavailable(s.cfg),
+		memoryToolsStripped:               memoryNamespaceUnavailable(&s.cfg),
 		toolNameMap:                       s.profile.ToolNameMap(),
 		nativeWebSearch:                   s.providerWebSearchEnabled(s.profile) && protocolInjectsNativeWebSearch(s.profile.Protocol()),
-		skill: func(name string) (skill.SkillMeta, bool) {
-			descriptor, ok := s.skills.Entries[name]
-			return descriptor.Meta, ok
-		},
-		skillActivate:         s.skillToolActivate,
-		skillLoadDoc:          s.skillToolLoadDoc,
-		advertisedBundledFile: s.readAdvertisedBundledFile,
-		reasoningEffortLevels: s.profile.ReasoningEffortLevels(),
-		stateDir:              s.stateDir,
-		sessionID:             s.id,
-		flushLiveJobOutput:    s.flushLiveJobOutput,
-		currentMeta:           s.Meta,
-		openArtifact: func(ref string) (artifactReadSeekCloser, error) {
-			if s.artifactStore == nil {
-				return nil, artifactstore.ErrExpired
-			}
-			return s.artifactStore.Open(ref)
-		},
+		skillActivate:                     s.skillToolActivate,
+		skillLoadDoc:                      s.skillToolLoadDoc,
+		advertisedBundledFile:             s.readAdvertisedBundledFile,
+		reasoningEffortLevels:             s.profile.ReasoningEffortLevels(),
 	}
 }
 
@@ -463,15 +396,16 @@ var (
 // canonical tool definitions and placeholder executors; registerCoreTools wires
 // the real executors afterward. The registry is keyed by canonical tool names —
 // provider-specific renaming is applied only when advertising tools to the
-// model (see rebuildToolDefsCache).
-func newProfileToolRegistry(p *provider.Profile) *tool.Registry {
+// model (see rebuildToolDefsCache). A definition the registry rejects returns
+// an error rather than leaving its placeholder absent.
+func newProfileToolRegistry(p *provider.Profile) (*tool.Registry, error) {
 	if p == nil {
-		return tool.NewRegistry()
+		return tool.NewRegistry(), nil
 	}
 	return newProfileToolRegistryForDefs(p.ToolDefinitions())
 }
 
-func newProfileToolRegistryForDefs(defs []llm.ToolDefinition) *tool.Registry {
+func newProfileToolRegistryForDefs(defs []llm.ToolDefinition) (*tool.Registry, error) {
 	key, cacheable := profileToolRegistryCacheKey(defs)
 	if !cacheable {
 		return buildProfileToolRegistry(defs)
@@ -480,11 +414,14 @@ func newProfileToolRegistryForDefs(defs []llm.ToolDefinition) *tool.Registry {
 	profileToolRegistryCacheMu.Lock()
 	defer profileToolRegistryCacheMu.Unlock()
 	if cached := profileToolRegistryCache[key]; cached != nil {
-		return cached.Clone()
+		return cached.Clone(), nil
 	}
-	reg := buildProfileToolRegistry(defs)
+	reg, err := buildProfileToolRegistry(defs)
+	if err != nil {
+		return nil, err
+	}
 	profileToolRegistryCache[key] = reg.Clone()
-	return reg
+	return reg, nil
 }
 
 func profileToolRegistryCacheKey(defs []llm.ToolDefinition) (string, bool) {
@@ -495,16 +432,18 @@ func profileToolRegistryCacheKey(defs []llm.ToolDefinition) (string, bool) {
 	return string(b), true
 }
 
-func buildProfileToolRegistry(defs []llm.ToolDefinition) *tool.Registry {
+func buildProfileToolRegistry(defs []llm.ToolDefinition) (*tool.Registry, error) {
 	reg := tool.NewRegistry()
 	for _, td := range defs {
-		_ = reg.Register(tool.RegisteredTool{
+		if err := reg.Register(tool.RegisteredTool{
 			Definition: td,
 			OmitIntent: td.Name == "communicate",
 			Exec:       profilePlaceholderExecutor,
-		})
+		}); err != nil {
+			return nil, err
+		}
 	}
-	return reg
+	return reg, nil
 }
 
 // profilePlaceholderExecutor is the executor buildProfileToolRegistry installs
@@ -521,23 +460,34 @@ func registerMinimalWorktreeTools(reg *tool.Registry, s *Session) error {
 	if err := registerFileTools(reg, deps); err != nil {
 		return err
 	}
-	registerWorktreeTool(reg, deps)
+	if err := registerWorktreeTool(reg, deps); err != nil {
+		return err
+	}
 	return registerCommunicateTool(reg, deps)
+}
+
+// registerListingTools registers list_dir, grep, glob and apply_patch at the
+// session's registration point, binding them to the session's read guard and
+// the provider-visible list_dir name.
+func registerListingTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
+	return filetool.RegisterListing(reg, deps.register, filetool.Listing{
+		Tracker: deps.readGuard,
+		ProviderVisibleToolName: func() string {
+			if s == nil {
+				return ""
+			}
+			return s.providerVisibleToolName("list_dir")
+		},
+	})
 }
 
 func registerCoreTools(reg *tool.Registry, s *Session) error {
 	deps := newToolDeps(s)
-	register := reg.Register
-	if deps.registerTool != nil {
-		register = func(registered tool.RegisteredTool) error {
-			return deps.registerTool(reg, registered)
-		}
-	}
 	if err := registerFileTools(reg, deps); err != nil {
 		return err
 	}
 	if local, ok := s.env.(*execenv.LocalExecutionEnvironment); ok && local.AppsDir() != "" && s.cfg.Project.ID != "" && s.stateDir != "" {
-		if err := register(displayHTMLTool(s.stateDir, s.id)); err != nil {
+		if err := deps.register(reg, displayHTMLTool(s.stateDir, s.id)); err != nil {
 			return err
 		}
 	}
@@ -547,16 +497,24 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 	if err := registerShellTools(reg, s, deps); err != nil {
 		return err
 	}
+	if err := registerListingTools(reg, s, deps); err != nil {
+		return err
+	}
 	if err := registerJobTools(reg, s, deps); err != nil {
 		return err
 	}
-	for _, rt := range transcriptTools(deps) {
-		if err := register(rt); err != nil {
+	for _, rt := range transcripttool.Tools(s.transcriptSources()) {
+		if err := deps.register(reg, rt); err != nil {
 			return err
 		}
 	}
 	if !s.cfg.ToolsOnly {
 		if err := registerDelegateTool(reg, s); err != nil {
+			return err
+		}
+	}
+	if s.cfg.SessionSpawning && !s.isSubagentSession() {
+		if err := registerStartSessionTool(reg, s); err != nil {
 			return err
 		}
 	}
@@ -567,29 +525,53 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 			}
 		}
 	}
-	registerTaskTools(reg, deps)
-	registerGoalTools(reg, deps)
-	registerNotesTools(reg, deps)
+	if err := registerTaskTools(reg, deps); err != nil {
+		return err
+	}
+	if err := registerGoalTools(reg, deps); err != nil {
+		return err
+	}
+	if err := registerNotesTools(reg, deps); err != nil {
+		return err
+	}
 	if !s.cfg.ToolsOnly {
-		registerWorktreeTool(reg, deps)
-		registerCompactTool(reg, deps)
-	} else if !s.cfg.ToolsOnlyChild && s.cfg.ExternalCompaction != nil {
-		registerCompactTool(reg, deps)
-	}
-	registerWebTools(reg, deps)
-	// ask_user is root-only and interactive-only (spec §7 point 1): invisible,
-	// not merely disabled, when nobody can answer and in every subagent
-	// (including ToolsOnlyChild delegated ACP sessions). Interactive ToolsOnly
-	// roots register ask_user over MCP so external harnesses can ask structured
-	// questions surfaced through Evener's pending-ask wire state.
-	if s.hasHumanPartnerToAsk() {
-		registerAskTool(reg, s, deps)
-	}
-	registerSkillTool(reg, deps)
-	for _, rt := range doctorTools(deps) {
-		if err := register(rt); err != nil {
+		if err := registerWorktreeTool(reg, deps); err != nil {
 			return err
 		}
+		if err := registerCompactTool(reg, deps); err != nil {
+			return err
+		}
+	} else if !s.cfg.ToolsOnlyChild && s.cfg.ExternalCompaction != nil {
+		if err := registerCompactTool(reg, deps); err != nil {
+			return err
+		}
+	}
+	// Read the active profile, auxiliary caller and transport at fetch time.
+	web := webfetch.Tool(webfetch.Deps{
+		CacheDir:  CacheDir,
+		Client:    func() *http.Client { return s.httpClient },
+		ToolsOnly: func() bool { return s.cfg.ToolsOnly },
+		Profile:   s.currentProfile,
+		Complete: func(ctx context.Context, profile *provider.Profile, req singlecall.CompleteRequest) (singlecall.Completion, error) {
+			return s.auxLLM.Complete(ctx, profile, req)
+		},
+	})
+	if err := deps.register(reg, web); err != nil {
+		return err
+	}
+	// Interactive roots can ask through the native registry or ACP's
+	// full-mode MCP bridge. A one-shot root can attach a responder.
+	// Keep the tool out of every child's registry.
+	if s.hasHumanPartnerToAsk() {
+		if err := registerAskTool(reg, s, deps); err != nil {
+			return err
+		}
+	}
+	if err := registerSkillTool(reg, deps); err != nil {
+		return err
+	}
+	if err := deps.register(reg, doctortool.Tool(s.stateDir, transcripttool.MaxChars)); err != nil {
+		return err
 	}
 	if err := registerCodeModeTools(reg, s); err != nil {
 		return err

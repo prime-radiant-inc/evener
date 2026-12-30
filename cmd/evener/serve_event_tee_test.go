@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // blockingWriter stalls its first Write until released, standing in for a
@@ -72,17 +73,13 @@ func TestVerboseEventTeeDoesNotBlockOnAStalledWriter(t *testing.T) {
 		}
 	}()
 
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		// Deliberately NOT closing the tee here, and not in a t.Cleanup either.
-		// A regression leaves that goroutine parked inside observe, and closing
-		// the tee underneath it panics with "send on closed channel" on ITS
-		// stack -- which kills the binary before the failure below is printed,
-		// turning a named assertion into a crash dump. The parked goroutine
-		// leaks; the test has already failed, and a leak is the cheap half.
-		t.Fatal("observe blocked on a stalled writer: the bridge is coupled to stderr")
-	}
+	// Deliberately NOT closing the tee here, and not in a t.Cleanup either.
+	// A regression leaves that goroutine parked inside observe, and closing
+	// the tee underneath it panics with "send on closed channel" on ITS
+	// stack -- which kills the binary before the failure below is printed,
+	// turning a named assertion into a crash dump. The parked goroutine
+	// leaks; the test has already failed, and a leak is the cheap half.
+	testwait.Receive(t, "observe to return on a stalled writer", done)
 	// Reached only when every observe returned, so nothing is inside the tee.
 	w.unblock()
 	tee.close()
@@ -168,11 +165,7 @@ func TestVerboseEventTeeAnnouncesWhatItDropped(t *testing.T) {
 			tee.observe(events.SessionEvent{Kind: events.EventWarning, SessionID: "s1"})
 		}
 	}()
-	select {
-	case <-emitted:
-	case <-time.After(10 * time.Second):
-		t.Fatal("observe blocked; this test cannot measure drops against a tee that waits")
-	}
+	testwait.Receive(t, "the 200 observes to finish on a stalled writer", emitted)
 	w.unblock()
 	tee.close()
 

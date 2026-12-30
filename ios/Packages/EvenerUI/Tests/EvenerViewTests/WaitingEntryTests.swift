@@ -32,6 +32,20 @@ struct WaitingEntryTests {
         #expect(entry.actions == [.edit, .remove])
     }
 
+    @Test func aClearWithNoAnswerIsUnconfirmedWithSendNowAndDiscard() throws {
+        var record = try enqueued(MutationIntent(
+            targetRef: "local:s1",
+            payload: .clear(ThreadClearParams(ref: "local:s1", expectedInstanceId: "instance-1"))))
+        record.recoveryKind = .rejected
+        #expect(WaitingEntry(refused: record).actions == [.remove])
+
+        record.state = .blockedUnknown
+        let entry = WaitingEntry(refused: record)
+        #expect(entry.state == .uncertain)
+        #expect(entry.actions == [.steerNow, .remove])
+        #expect(entry.sendsNow)
+    }
+
     private func acceptedMessage() throws -> MutationRecord {
         let input = [InputItem(type: "text", text: "hello")]
         let intent = MutationIntent(
@@ -42,6 +56,10 @@ struct WaitingEntryTests {
             displayInput: input,
             composerText: "hello"
         )
+        return try enqueued(intent)
+    }
+
+    private func enqueued(_ intent: MutationIntent) throws -> MutationRecord {
         let store = MutationOutboxStore(
             persistence: InMemoryPersistence(), key: "waiting-entry-test", now: { Date(timeIntervalSince1970: 0) })
         return try store.enqueue(intent)

@@ -17,75 +17,57 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// writeFakeResponder writes an executable shell script at dir/name and
-// returns its path, for use as --ask-responder. The tests build the fake
-// responder as a real script and run it as a real subprocess (no mocked
-// exec), matching the LLM-boundary-only faking the rest of this package uses.
-func writeFakeResponder(t *testing.T, dir, name, body string) string {
+// Only the LLM is scripted. The responder runs as a real subprocess.
+func writeFakeResponder(t *testing.T, dir, body string) string {
 	t.Helper()
-	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
-		t.Fatalf("write fake responder: %v", err)
-	}
+	path := filepath.Join(dir, "responder.sh")
+	writeExecutable(t, path, "#!/bin/sh\n"+body)
 	return path
 }
 
-// TestRunAskResponderFlagSetsInteractiveSession: --ask-responder attaches a
-// responder for this process only (AskResponderAttached), so ask_user is
-// offered, while the session's own NonInteractive stays true: what a later
-// resume restores is exactly what a plain one-shot run saves.
-// runProvisionSandbox is intercepted to read the config before the run
-// aborts, the same seam TestRunPassesResolvedPluginDirsToSessionConfig uses.
-func TestRunAskResponderFlagSetsInteractiveSession(t *testing.T) {
+func runWithAskResponder(t *testing.T, prompt, responder string) (string, string, error) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), runConfig{
+		prompt: prompt, model: "openai/gpt-test", workDir: t.TempDir(), stateDir: t.TempDir(),
+		noDefaultMarketplaces: true, askResponder: responder, stdout: &stdout, stderr: &stderr,
+	})
+	return stdout.String(), stderr.String(), err
+}
+
+func askResponderSessionFlags(t *testing.T, responder string) (nonInteractive, attached bool) {
+	t.Helper()
 	installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
 	oldProvision := runProvisionSandbox
 	t.Cleanup(func() { runProvisionSandbox = oldProvision })
-	var gotNonInteractive, gotAttached bool
 	seen := false
 	runProvisionSandbox = func(_ *execenv.LocalExecutionEnvironment, cfg *agent.SessionConfig, _ string) error {
-		gotNonInteractive = cfg.NonInteractive
-		gotAttached = cfg.AskResponderAttached
+		nonInteractive = cfg.NonInteractive
+		attached = cfg.AskResponderAttached
 		seen = true
-		return errors.New("stop after config")
+		return errStopAfterConfig
 	}
-	err := run(context.Background(), runConfig{
-		prompt: "hi", model: "openai/gpt-test", workDir: t.TempDir(), stateDir: t.TempDir(),
-		noDefaultMarketplaces: true, askResponder: "/bin/true", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
-	})
-	if err == nil || !strings.Contains(err.Error(), "stop after config") {
+	_, _, err := runWithAskResponder(t, "hi", responder)
+	if !errors.Is(err, errStopAfterConfig) {
 		t.Fatalf("run error = %v", err)
 	}
 	if !seen {
 		t.Fatal("runProvisionSandbox was never called")
 	}
+	return nonInteractive, attached
+}
+
+// --ask-responder attaches to this process only. A later resume restores
+// the same NonInteractive flag as a plain one-shot run.
+func TestRunAskResponderFlagSetsInteractiveSession(t *testing.T) {
+	gotNonInteractive, gotAttached := askResponderSessionFlags(t, "/bin/true")
 	if !gotNonInteractive || !gotAttached {
 		t.Fatalf("NonInteractive = %v, AskResponderAttached = %v; want true, true when --ask-responder is set", gotNonInteractive, gotAttached)
 	}
 }
 
-// TestRunNoAskResponderKeepsNonInteractive: with no --ask-responder, session
-// behavior is exactly as today (NonInteractive true).
 func TestRunNoAskResponderKeepsNonInteractive(t *testing.T) {
-	installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
-	oldProvision := runProvisionSandbox
-	t.Cleanup(func() { runProvisionSandbox = oldProvision })
-	var gotNonInteractive bool
-	seen := false
-	runProvisionSandbox = func(_ *execenv.LocalExecutionEnvironment, cfg *agent.SessionConfig, _ string) error {
-		gotNonInteractive = cfg.NonInteractive
-		seen = true
-		return errors.New("stop after config")
-	}
-	err := run(context.Background(), runConfig{
-		prompt: "hi", model: "openai/gpt-test", workDir: t.TempDir(), stateDir: t.TempDir(),
-		noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
-	})
-	if err == nil || !strings.Contains(err.Error(), "stop after config") {
-		t.Fatalf("run error = %v", err)
-	}
-	if !seen {
-		t.Fatal("runProvisionSandbox was never called")
-	}
+	gotNonInteractive, _ := askResponderSessionFlags(t, "")
 	if !gotNonInteractive {
 		t.Fatal("NonInteractive = false, want true when --ask-responder is unset")
 	}
@@ -106,19 +88,15 @@ func TestRunAskResponderAnswersQuestionAndContinues(t *testing.T) {
 
 	dir := t.TempDir()
 	capturePath := filepath.Join(dir, "captured-stdin.json")
-	responder := writeFakeResponder(t, dir, "responder.sh",
+	responder := writeFakeResponder(t, dir,
 		"cat > "+capturePath+"\necho 'Go with SQLite, it is simpler.'\n")
 
-	var stdout, stderr bytes.Buffer
-	err := run(context.Background(), runConfig{
-		prompt: "help me pick a db", model: "openai/gpt-test", workDir: t.TempDir(), stateDir: t.TempDir(),
-		noDefaultMarketplaces: true, askResponder: responder, stdout: &stdout, stderr: &stderr,
-	})
+	stdout, stderr, err := runWithAskResponder(t, "help me pick a db", responder)
 	if err != nil {
-		t.Fatalf("run error = %v (stderr: %s)", err, stderr.String())
+		t.Fatalf("run error = %v (stderr: %s)", err, stderr)
 	}
-	if !strings.Contains(stdout.String(), "used the answer") {
-		t.Fatalf("stdout = %q, want the final communicate message", stdout.String())
+	if !strings.Contains(stdout, "used the answer") {
+		t.Fatalf("stdout = %q, want the final communicate message", stdout)
 	}
 
 	captured, err := os.ReadFile(capturePath)
@@ -161,20 +139,16 @@ func TestRunAskResponderStopsAfterRoundCap(t *testing.T) {
 
 	dir := t.TempDir()
 	counterPath := filepath.Join(dir, "count")
-	responder := writeFakeResponder(t, dir, "responder.sh",
+	responder := writeFakeResponder(t, dir,
 		"n=$(cat "+counterPath+" 2>/dev/null || echo 0)\n"+
 			"n=$((n+1))\n"+
 			"echo \"$n\" > "+counterPath+"\n"+
 			"cat >/dev/null\n"+
 			"echo \"answer $n\"\n")
 
-	var stdout, stderr bytes.Buffer
-	err := run(context.Background(), runConfig{
-		prompt: "loop", model: "openai/gpt-test", workDir: t.TempDir(), stateDir: t.TempDir(),
-		noDefaultMarketplaces: true, askResponder: responder, stdout: &stdout, stderr: &stderr,
-	})
+	_, stderr, err := runWithAskResponder(t, "loop", responder)
 	if err != nil {
-		t.Fatalf("run error = %v (stderr: %s)", err, stderr.String())
+		t.Fatalf("run error = %v (stderr: %s)", err, stderr)
 	}
 	data, err := os.ReadFile(counterPath)
 	if err != nil {
@@ -191,36 +165,33 @@ func TestRunAskResponderStopsAfterRoundCap(t *testing.T) {
 	if reqs := adapter.Requests(); len(reqs) != 4 {
 		t.Fatalf("provider saw %d requests, want 4", len(reqs))
 	}
-	if !strings.Contains(stderr.String(), "[ask-responder]") {
-		t.Fatalf("stderr = %q, want a logged [ask-responder] message when the round cap is reached with a question still pending", stderr.String())
+	if !strings.Contains(stderr, "[ask-responder]") {
+		t.Fatalf("stderr = %q, want a logged [ask-responder] message when the round cap is reached with a question still pending", stderr)
 	}
+}
+
+func scriptedShippingQuestion() *scriptedProvider {
+	return &scriptedProvider{name: "openai", steps: []func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			return scriptedToolCalls(scriptedAskUserCall("ask1", "", "Ship today?", serveAskOption{Label: "Yes", Description: "Yes"}, serveAskOption{Label: "No", Description: "No"}))
+		},
+	}}
 }
 
 // TestRunAskResponderStopsOnNonZeroExit: a responder that exits non-zero
 // stops the asking loop; the run ends as it would without a responder,
 // with the question unanswered, and the responder's stderr is logged.
 func TestRunAskResponderStopsOnNonZeroExit(t *testing.T) {
-	adapter := &scriptedProvider{name: "openai", steps: []func(llm.Request) llm.Response{
-		func(llm.Request) llm.Response {
-			return scriptedToolCalls(scriptedAskUserCall("ask1", "", "Ship today?", serveAskOption{Label: "Yes", Description: "Yes"}, serveAskOption{Label: "No", Description: "No"}))
-		},
-	}}
+	adapter := scriptedShippingQuestion()
 	installRunScriptedProvider(t, adapter)
 
-	dir := t.TempDir()
-	responder := writeFakeResponder(t, dir, "responder.sh",
-		"cat >/dev/null\necho 'boom' >&2\nexit 3\n")
-
-	var stdout, stderr bytes.Buffer
-	err := run(context.Background(), runConfig{
-		prompt: "ship it", model: "openai/gpt-test", workDir: t.TempDir(), stateDir: t.TempDir(),
-		noDefaultMarketplaces: true, askResponder: responder, stdout: &stdout, stderr: &stderr,
-	})
+	responder := writeFakeResponder(t, t.TempDir(), "cat >/dev/null\necho 'boom' >&2\nexit 3\n")
+	_, stderr, err := runWithAskResponder(t, "ship it", responder)
 	if err != nil {
 		t.Fatalf("run error = %v, want the run to end cleanly with the question unanswered", err)
 	}
-	if !strings.Contains(stderr.String(), "boom") {
-		t.Fatalf("stderr = %q, want the responder's stderr logged", stderr.String())
+	if !strings.Contains(stderr, "boom") {
+		t.Fatalf("stderr = %q, want the responder's stderr logged", stderr)
 	}
 	if len(adapter.Requests()) != 1 {
 		t.Fatalf("provider saw %d requests, want 1 (no answer round after the failure)", len(adapter.Requests()))
@@ -230,21 +201,11 @@ func TestRunAskResponderStopsOnNonZeroExit(t *testing.T) {
 // TestRunAskResponderStopsOnEmptyOutput: a responder that exits 0 but
 // prints nothing also stops the loop.
 func TestRunAskResponderStopsOnEmptyOutput(t *testing.T) {
-	adapter := &scriptedProvider{name: "openai", steps: []func(llm.Request) llm.Response{
-		func(llm.Request) llm.Response {
-			return scriptedToolCalls(scriptedAskUserCall("ask1", "", "Ship today?", serveAskOption{Label: "Yes", Description: "Yes"}, serveAskOption{Label: "No", Description: "No"}))
-		},
-	}}
+	adapter := scriptedShippingQuestion()
 	installRunScriptedProvider(t, adapter)
 
-	dir := t.TempDir()
-	responder := writeFakeResponder(t, dir, "responder.sh", "cat >/dev/null\n")
-
-	var stdout, stderr bytes.Buffer
-	err := run(context.Background(), runConfig{
-		prompt: "ship it", model: "openai/gpt-test", workDir: t.TempDir(), stateDir: t.TempDir(),
-		noDefaultMarketplaces: true, askResponder: responder, stdout: &stdout, stderr: &stderr,
-	})
+	responder := writeFakeResponder(t, t.TempDir(), "cat >/dev/null\n")
+	_, _, err := runWithAskResponder(t, "ship it", responder)
 	if err != nil {
 		t.Fatalf("run error = %v, want the run to end cleanly with the question unanswered", err)
 	}
@@ -259,12 +220,7 @@ func TestRunAskResponderStopsOnEmptyOutput(t *testing.T) {
 // as the run's error, not silently succeed the way an ordinary responder
 // failure (non-zero exit, empty output) does.
 func TestRunAskResponderLoopReturnsCancellationInsteadOfSwallowingIt(t *testing.T) {
-	adapter := &scriptedProvider{name: "openai", steps: []func(llm.Request) llm.Response{
-		func(llm.Request) llm.Response {
-			return scriptedToolCalls(scriptedAskUserCall("ask1", "", "Ship today?", serveAskOption{Label: "Yes", Description: "Yes"}, serveAskOption{Label: "No", Description: "No"}))
-		},
-	}}
-	client := scriptedRegistryClient(t, adapter)
+	client := scriptedRegistryClient(t, scriptedShippingQuestion())
 	sess, err := agent.NewSession(client, provider.NewOpenAIProfile("gpt-test"), execenv.NewLocalExecutionEnvironment(t.TempDir()), agent.SessionConfig{StateDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
@@ -281,9 +237,8 @@ func TestRunAskResponderLoopReturnsCancellationInsteadOfSwallowingIt(t *testing.
 		t.Fatal("want a pending ask_user question before exercising the responder loop")
 	}
 
-	dir := t.TempDir()
 	// A responder that blocks past the caller's own deadline.
-	responder := writeFakeResponder(t, dir, "responder.sh", "cat >/dev/null\nsleep 5\necho too-late\n")
+	responder := writeFakeResponder(t, t.TempDir(), "cat >/dev/null\nsleep 5\necho too-late\n")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -340,5 +295,56 @@ func TestRunRejectsAskResponderWithResume(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "--ask-responder") {
 		t.Fatalf("run error = %v, want a clear --ask-responder/--resume rejection", err)
+	}
+}
+
+// TestAskResponderPayloadNamesUnrecordedArguments: the loop builds a payload
+// only while a question is pending, so an empty argument list means the
+// pending asks were rebuilt from the transcript (after a failed turn) and
+// their call arguments were never recorded. The diagnostic must say that,
+// not that nothing is pending.
+func TestAskResponderPayloadNamesUnrecordedArguments(t *testing.T) {
+	t.Parallel()
+	_, err := askResponderPayload(nil)
+	if err == nil {
+		t.Fatal("want an error for a pending ask with no recorded arguments")
+	}
+	if !errors.Is(err, errPendingAskArgumentsUnrecorded) {
+		t.Fatalf("error = %v, want errPendingAskArgumentsUnrecorded", err)
+	}
+}
+
+// TestRunAskResponderCommandBoundsBackgroundedChild: a responder that
+// backgrounds a long-running child (or a pipeline stage that outlives it)
+// must not hold runAskResponderCommand past its timeout plus WaitDelay.
+// exec.CommandContext's default single-process kill reaches only the direct
+// `sh`; a grandchild it left behind can keep the captured stdout pipe open
+// indefinitely, wedging the whole `evener run` on a real question long after
+// the deadline passed (agent/internal/hooks/command_runtime.go faces and
+// fixes the exact same shell-command problem via procgroup + WaitDelay).
+//
+// The call itself runs in a goroutine with its own bound, so a regression
+// here fails this test in ~5s rather than hanging the suite for the
+// backgrounded sleep's full duration.
+func TestRunAskResponderCommandBoundsBackgroundedChild(t *testing.T) {
+	responder := "sleep 5 & echo done"
+
+	const timeout = 200 * time.Millisecond
+	const bound = 5 * time.Second // timeout + askResponderWaitDelay + generous slack
+
+	done := make(chan time.Duration, 1)
+	go func() {
+		start := time.Now()
+		_, _ = runAskResponderCommand(context.Background(), responder, nil, timeout)
+		done <- time.Since(start)
+	}()
+
+	select {
+	case elapsed := <-done:
+		if elapsed > bound {
+			t.Fatalf("runAskResponderCommand took %s, want it bounded by the timeout (%s) plus WaitDelay, not the backgrounded sleep", elapsed, timeout)
+		}
+	case <-time.After(bound):
+		t.Fatalf("runAskResponderCommand did not return within %s; a backgrounded child outlived the timeout", bound)
 	}
 }

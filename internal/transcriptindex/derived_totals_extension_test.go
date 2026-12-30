@@ -23,21 +23,16 @@ import (
 // (legacy and identity) instead rebuilds — rebuilding is exact — so the guard is
 // defense in depth and this test pins the invariant rather than one mechanism.
 func TestDerivedTotalsNeverDisagreeAfterAnExtension(t *testing.T) {
-	header := transcript.Header{SessionID: "s", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"}
-	identity := func(turn schema.Turn) schema.Turn {
-		turn.Format = schema.TurnFormatIdentity
-		return turn
-	}
-	nameless := identity(inTurn("t1", results(llm.ContentPart{
+	nameless := inTurn("t1", results(llm.ContentPart{
 		Kind: llm.ContentToolResult,
 		ToolResult: &llm.ToolResultData{
 			ToolCallID: "c1", Content: "clean output",
 			ToolState: json.RawMessage(`{"exit_code":1}`),
 		},
-	})))
-	fx := fixture{name: "extension-safety", header: header, lines: []fixtureLine{
-		entryLine(identity(opens("t1", schema.TurnSpanExecution, user("q")))),                // covered prefix
-		entryLine(identity(inTurn("t1", assistant(text("run"), call("c1", "shell", `{}`))))), // covered prefix: announces c1
+	}))
+	fx := fixture{name: "extension-safety", header: derivedTotalsHeader(), lines: []fixtureLine{
+		entryLine(opens("t1", schema.TurnSpanExecution, user("q"))),                // covered prefix
+		entryLine(inTurn("t1", assistant(text("run"), call("c1", "shell", `{}`)))), // covered prefix: announces c1
 		entryLine(nameless), // appended: a nameless result for the prefix's call
 	}}
 	fxHeader, lines := fx.encode(t)

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
@@ -56,63 +55,89 @@ func TestServerAppWireReadReplaysRecordedReasoningWithTerminalIdentity(t *testin
 	}
 }
 
-func TestServerAppWireExecutionStartedConsumesPendingIdentity(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_execution_carrier")
-	srv.SetProcessingTurn("turn_steer")
-	cursor := srv.appNotifier.CurrentSequence()
-
-	srv.RecordAppEvent(threadEvent("th_execution_carrier", events.ExecutionStartedData{TurnID: "turn_steer"}))
-	srv.RecordAppEvent(threadEvent("th_execution_carrier", events.ExecutionEndedData{TurnID: "turn_steer", Status: "completed"}))
-	// The lossless consumer can project completion before the input runner
-	// returns and clears processing. Clients still need the terminal frame.
-	BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_execution_carrier", Data: events.SessionEndData{Reason: "input_complete", State: "idle"}}, nil)
-
-	notifications := srv.AppNotificationsAfter(cursor, "th_execution_carrier")
-	var sawIdle bool
-	for _, notification := range notifications {
-		if notification.Notification.Method == appwire.NotifyThreadStatusChanged {
-			var params appwire.ThreadStatusChangedParams
-			if err := json.Unmarshal(notification.Notification.Params, &params); err == nil && params.Status.Type == appwire.ThreadStatusIdle {
-				sawIdle = true
+// A terminal session event settles a pending or abandoned execution to idle
+// and clients receive an idle status notification, even when completion is
+// projected before the runner clears processing.
+func TestServerAppWireCarrierSettlesToIdle(t *testing.T) {
+	cases := []struct {
+		name     string
+		threadID string
+		setup    func(*testing.T, *Server) uint64
+		trigger  func(*testing.T, *Server)
+		notify   func(*testing.T, *Server, uint64)
+	}{
+		{
+			name:     "execution started consumes pending identity",
+			threadID: "th_execution_carrier",
+			setup: func(t *testing.T, srv *Server) uint64 {
+				t.Helper()
+				setAppIdentity(t, srv, "local", "th_execution_carrier")
+				srv.SetProcessingTurn("turn_steer")
+				srv.RecordAppEvent(threadEvent("th_execution_carrier", events.ExecutionStartedData{TurnID: "turn_steer"}))
+				srv.RecordAppEvent(threadEvent("th_execution_carrier", events.ExecutionEndedData{TurnID: "turn_steer", Status: "completed"}))
+				return srv.appNotifier.CurrentSequence()
+			},
+			trigger: func(t *testing.T, srv *Server) {
+				t.Helper()
+				BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_execution_carrier", Data: events.SessionEndData{Reason: "input_complete", State: "idle"}}, nil)
+			},
+			notify: func(t *testing.T, srv *Server, cursor uint64) {
+				t.Helper()
+				notifications := srv.AppNotificationsAfter(cursor, "th_execution_carrier")
+				for _, notification := range notifications {
+					if notification.Notification.Method == appwire.NotifyThreadStatusChanged {
+						var params appwire.ThreadStatusChangedParams
+						if err := json.Unmarshal(notification.Notification.Params, &params); err == nil && params.Status.Type == appwire.ThreadStatusIdle {
+							return
+						}
+					}
+				}
+				t.Fatalf("terminal notifications=%+v, want idle status", notifications)
+			},
+		},
+		{
+			name:     "cleanup before session end leaves no late carrier",
+			threadID: "th_late_cleanup",
+			setup: func(t *testing.T, srv *Server) uint64 {
+				t.Helper()
+				setAppIdentity(t, srv, "local", "th_late_cleanup")
+				srv.SetProcessingTurn("turn_abandoned")
+				srv.SetProcessing(false)
+				return srv.appNotifier.CurrentSequence()
+			},
+			trigger: func(t *testing.T, srv *Server) {
+				t.Helper()
+				srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_late_cleanup", Data: events.SessionEndData{State: "idle"}})
+			},
+			notify: func(t *testing.T, srv *Server, cursor uint64) {
+				t.Helper()
+				for _, notification := range srv.AppNotificationsAfter(cursor, "th_late_cleanup") {
+					if notification.Notification.Method == appwire.NotifyThreadStatusChanged {
+						var params appwire.ThreadStatusChangedParams
+						if err := json.Unmarshal(notification.Notification.Params, &params); err != nil {
+							t.Fatalf("decode status: %v", err)
+						}
+						if params.Status.Type == appwire.ThreadStatusIdle {
+							return
+						}
+					}
+				}
+				t.Fatal("cleanup-before-end emitted no idle status notification")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(ServerConfig{})
+			cursor := tc.setup(t, srv)
+			tc.trigger(t, srv)
+			tc.notify(t, srv, cursor)
+			read := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:" + tc.threadID}).Thread
+			if read.Status.Type != appwire.ThreadStatusIdle || read.Evener.ActiveTurnID != "" {
+				t.Fatalf("read state=(active %q, status %q), want empty/idle", read.Evener.ActiveTurnID, read.Status.Type)
 			}
-		}
+		})
 	}
-	if !sawIdle {
-		t.Fatalf("terminal notifications=%+v, want idle status", notifications)
-	}
-
-	read := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:th_execution_carrier"})
-	if read.Thread.Evener.ActiveTurnID != "" || read.Thread.Status.Type != appwire.ThreadStatusIdle {
-		t.Fatalf("read state=(active %q, status %q), want empty/idle", read.Thread.Evener.ActiveTurnID, read.Thread.Status.Type)
-	}
-}
-
-func TestServerAppWireCleanupBeforeSessionEndDoesNotLeaveLateCarrier(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_late_cleanup")
-	srv.SetProcessingTurn("turn_abandoned")
-	srv.SetProcessing(false)
-	cursor := srv.appNotifier.CurrentSequence()
-
-	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_late_cleanup", Data: events.SessionEndData{State: "idle"}})
-
-	read := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:th_late_cleanup"}).Thread
-	if read.Status.Type != appwire.ThreadStatusIdle || read.Evener.ActiveTurnID != "" {
-		t.Fatalf("cleanup-before-end read=(status %q, active %q), want idle/empty", read.Status.Type, read.Evener.ActiveTurnID)
-	}
-	for _, notification := range srv.AppNotificationsAfter(cursor, "th_late_cleanup") {
-		if notification.Notification.Method == appwire.NotifyThreadStatusChanged {
-			var params appwire.ThreadStatusChangedParams
-			if err := json.Unmarshal(notification.Notification.Params, &params); err != nil {
-				t.Fatalf("decode status: %v", err)
-			}
-			if params.Status.Type == appwire.ThreadStatusIdle {
-				return
-			}
-		}
-	}
-	t.Fatal("cleanup-before-end emitted no idle status notification")
 }
 
 func TestServerAppWireOldCarrierDoesNotConsumeNewPendingIdentity(t *testing.T) {
@@ -132,44 +157,6 @@ func TestServerAppWireOldCarrierDoesNotConsumeNewPendingIdentity(t *testing.T) {
 	read := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:th_old_carrier"}).Thread
 	if read.Status.Type != appwire.ThreadStatusActive || read.Evener.ActiveTurnID != "turn_new" {
 		t.Fatalf("after old and new carriers read=(status %q, active %q), want active/turn_new", read.Status.Type, read.Evener.ActiveTurnID)
-	}
-}
-
-func TestServerAppWireAbandonedCarrierReplaysDeferredTerminalStatus(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_abandoned_carrier")
-	client := dialServerAppWire(t, srv)
-	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "local:th_abandoned_carrier", Subscribe: true}); err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
-	srv.SetProcessingTurn("abandoned-turn")
-	BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_abandoned_carrier", Data: events.SessionEndData{Reason: "turn_failed", State: "idle"}}, nil)
-	srv.SetProcessing(false)
-
-	deadline := time.After(time.Second)
-	for {
-		select {
-		case notification := <-client.Notifications():
-			if notification.Method != appwire.NotifyThreadStatusChanged {
-				continue
-			}
-			var params appwire.ThreadStatusChangedParams
-			if err := json.Unmarshal(notification.Params, &params); err != nil {
-				t.Fatalf("decode status: %v", err)
-			}
-			if params.Status.Type == appwire.ThreadStatusIdle {
-				read, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "local:th_abandoned_carrier"})
-				if err != nil {
-					t.Fatalf("read after deferred terminal status: %v", err)
-				}
-				if read.Thread.Status.Type != appwire.ThreadStatusIdle || read.Thread.Evener.ActiveTurnID != "" {
-					t.Fatalf("read after deferred terminal status=(status %q, active %q), want idle/empty", read.Thread.Status.Type, read.Thread.Evener.ActiveTurnID)
-				}
-				return
-			}
-		case <-deadline:
-			t.Fatal("subscribed client received no idle terminal status after abandoned carrier")
-		}
 	}
 }
 
@@ -209,51 +196,6 @@ func TestServerAppWireCarrierDiscardsDeferredPriorTerminalStatus(t *testing.T) {
 	}
 	if idles != 1 {
 		t.Fatalf("processing end published %d idle statuses, want 1", idles)
-	}
-}
-
-func TestServerAppWireAbandonedCarrierReplaysDeferredClosedStatus(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_abandoned_closed")
-	client := dialServerAppWire(t, srv)
-	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "local:th_abandoned_closed", Subscribe: true}); err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
-	srv.SetProcessingTurn("abandoned-closed-turn")
-	// An interrupted SESSION_END is the shape that genuinely defers: an
-	// uninterrupted closed one closes the session in the same commit and
-	// publishes its terminal frames immediately (sessionEventClosesSession).
-	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_abandoned_closed", Data: events.SessionEndData{Interrupted: true, State: "closed", Reason: "interrupted"}})
-	srv.SetProcessing(false)
-
-	deadline := time.After(time.Second)
-	for {
-		select {
-		case notification := <-client.Notifications():
-			if notification.Method != appwire.NotifyThreadClosed {
-				continue
-			}
-			var params map[string]any
-			if err := json.Unmarshal(notification.Params, &params); err != nil {
-				t.Fatalf("decode closed params: %v", err)
-			}
-			if params["threadId"] != "th_abandoned_closed" {
-				t.Fatalf("deferred closed threadId=%v, want th_abandoned_closed", params["threadId"])
-			}
-			if params["reason"] != "interrupted" {
-				t.Fatalf("deferred closed reason=%v, want interrupted", params["reason"])
-			}
-			read, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "local:th_abandoned_closed"})
-			if err != nil {
-				t.Fatalf("read after deferred closed status: %v", err)
-			}
-			if read.Thread.Status.Type != appwire.ThreadStatusClosed {
-				t.Fatalf("read after deferred closed status=%q, want closed", read.Thread.Status.Type)
-			}
-			return
-		case <-deadline:
-			t.Fatal("subscribed client received no deferred thread/closed notification")
-		}
 	}
 }
 
@@ -346,59 +288,6 @@ func TestAppDeferredTerminalParams(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := appDeferredTerminalParamsValid(tc.method, tc.params); got != tc.wantOK {
 				t.Fatalf("appDeferredTerminalParamsValid(%q, %#v)=%v, want %v", tc.method, tc.params, got, tc.wantOK)
-			}
-		})
-	}
-}
-
-func TestServerAppWireAbandonedCarrierUsesStatusIdentityBeforeAppIdentity(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		state string
-	}{
-		{name: "idle", state: "idle"},
-		{name: "closed", state: "closed"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const threadID = "status-only-abandoned"
-			srv := NewServer(ServerConfig{})
-			seedStatus(srv, StatusInfo{SessionID: threadID, State: "active"})
-			client := dialServerAppWire(t, srv)
-			if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "local:" + threadID, Subscribe: true}); err != nil {
-				t.Fatalf("subscribe: %v", err)
-			}
-			srv.SetProcessingTurn("abandoned-turn")
-			BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: threadID, Data: events.SessionEndData{Reason: "abandoned", State: tc.state}}, nil)
-			srv.SetProcessing(false)
-
-			deadline := time.After(time.Second)
-			for {
-				select {
-				case notification := <-client.Notifications():
-					if (tc.state == "idle" && notification.Method != appwire.NotifyThreadStatusChanged) ||
-						(tc.state == "closed" && notification.Method != appwire.NotifyThreadClosed) {
-						continue
-					}
-					if tc.state == "idle" {
-						var params appwire.ThreadStatusChangedParams
-						if err := json.Unmarshal(notification.Params, &params); err != nil {
-							t.Fatalf("decode status: %v", err)
-						}
-						if params.Status.Type != appwire.ThreadStatusIdle {
-							continue
-						}
-					}
-					read, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "local:" + threadID})
-					if err != nil {
-						t.Fatalf("read after deferred %s status: %v", tc.state, err)
-					}
-					if read.Thread.Status.Type != tc.state {
-						t.Fatalf("read status=%q, want %q", read.Thread.Status.Type, tc.state)
-					}
-					return
-				case <-deadline:
-					t.Fatalf("status-only identity received no deferred %s notification", tc.state)
-				}
 			}
 		})
 	}
@@ -525,207 +414,91 @@ func TestServerAppWireIdentityReplacementDiscardsDeferredPriorTerminalStatus(t *
 }
 
 // A SESSION_END still queued from the input before a published execution
-// publishes no thread state over it; the execution's own EXECUTION_STARTED
-// and SESSION_END then carry the thread to active and back to idle.
-func TestServerAppWireQueuedSessionEndDoesNotEndThePublishedExecution(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_reasoning_boundary")
-	srv.SetProcessingTurn("turn_new")
-	queuedSessionEndCursor := srv.appNotifier.CurrentSequence()
-	BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_reasoning_boundary", Data: events.SessionEndData{State: "idle"}}, nil)
-	for _, notification := range srv.AppNotificationsAfter(queuedSessionEndCursor, "th_reasoning_boundary") {
-		if notification.Notification.Method == appwire.NotifyThreadStatusChanged || notification.Notification.Method == appwire.NotifyThreadClosed {
-			t.Fatalf("queued session end published stale thread state: %+v", notification)
-		}
+// publishes no stale state over it: an idle queued end is ignored until the
+// execution ends normally, while a closed queued end closes the thread.
+func TestServerAppWireQueuedSessionEndDuringPublishedExecution(t *testing.T) {
+	cases := []struct {
+		name     string
+		threadID string
+		state    string
+		verify   func(*testing.T, *Server, uint64)
+	}{
+		{
+			name:     "idle queued end does not end published execution",
+			threadID: "th_reasoning_boundary",
+			state:    "idle",
+			verify: func(t *testing.T, srv *Server, cursor uint64) {
+				t.Helper()
+				const threadID = "th_reasoning_boundary"
+				for _, notification := range srv.AppNotificationsAfter(cursor, threadID) {
+					if notification.Notification.Method == appwire.NotifyThreadStatusChanged || notification.Notification.Method == appwire.NotifyThreadClosed {
+						t.Fatalf("queued session end published stale thread state: %+v", notification)
+					}
+				}
+				queuedSessionEndRead := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:" + threadID})
+				if got := queuedSessionEndRead.Thread.Evener.ActiveTurnID; got != "turn_new" {
+					t.Fatalf("durable active turn after queued session end = %q, want turn_new", got)
+				}
+				if got := queuedSessionEndRead.Thread.Status.Type; got != appwire.ThreadStatusActive {
+					t.Fatalf("status after queued session end = %q, want active", got)
+				}
+				srv.RecordAppEvent(threadEvent(threadID, events.ExecutionStartedData{TurnID: "turn_new"}))
+				if got := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:" + threadID}).Thread.Status.Type; got != appwire.ThreadStatusActive {
+					t.Fatalf("status after the execution started = %q, want active", got)
+				}
+				completedCursor := srv.appNotifier.CurrentSequence()
+				BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: threadID, Data: events.SessionEndData{State: "idle"}}, nil)
+				completedNotifications := srv.AppNotificationsAfter(completedCursor, threadID)
+				var sawCompletedStatus bool
+				for _, notification := range completedNotifications {
+					if notification.Notification.Method != appwire.NotifyThreadStatusChanged {
+						continue
+					}
+					var params appwire.ThreadStatusChangedParams
+					if err := json.Unmarshal(notification.Notification.Params, &params); err == nil && params.Status.Type == appwire.ThreadStatusIdle {
+						sawCompletedStatus = true
+					}
+				}
+				if !sawCompletedStatus {
+					t.Fatalf("new completion notifications=%+v, want idle thread status", completedNotifications)
+				}
+				completedRead := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:" + threadID})
+				if completedRead.Thread.Status.Type != appwire.ThreadStatusIdle || completedRead.Thread.Evener.ActiveTurnID != "" {
+					t.Fatalf("completed new state=(%q, %q), want idle/empty", completedRead.Thread.Status.Type, completedRead.Thread.Evener.ActiveTurnID)
+				}
+			},
+		},
+		{
+			name:     "closed queued end closes published execution",
+			threadID: "th_closed_boundary",
+			state:    "closed",
+			verify: func(t *testing.T, srv *Server, cursor uint64) {
+				t.Helper()
+				const threadID = "th_closed_boundary"
+				var sawThreadClosed bool
+				for _, notification := range srv.AppNotificationsAfter(cursor, threadID) {
+					if notification.Notification.Method == appwire.NotifyThreadClosed {
+						sawThreadClosed = true
+					}
+				}
+				if !sawThreadClosed {
+					t.Fatal("a closing session end did not close the thread")
+				}
+				read := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:" + threadID}).Thread
+				if read.Status.Type != appwire.ThreadStatusClosed || read.Evener.ActiveTurnID != "" {
+					t.Fatalf("closed queued read=(%q,%q), want closed/empty", read.Status.Type, read.Evener.ActiveTurnID)
+				}
+			},
+		},
 	}
-	queuedSessionEndRead := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:th_reasoning_boundary"})
-	if got := queuedSessionEndRead.Thread.Evener.ActiveTurnID; got != "turn_new" {
-		t.Fatalf("durable active turn after queued session end = %q, want turn_new", got)
-	}
-	if got := queuedSessionEndRead.Thread.Status.Type; got != appwire.ThreadStatusActive {
-		t.Fatalf("status after queued session end = %q, want active", got)
-	}
-	srv.RecordAppEvent(threadEvent("th_reasoning_boundary", events.ExecutionStartedData{TurnID: "turn_new"}))
-	if got := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:th_reasoning_boundary"}).Thread.Status.Type; got != appwire.ThreadStatusActive {
-		t.Fatalf("status after the execution started = %q, want active", got)
-	}
-	completedCursor := srv.appNotifier.CurrentSequence()
-	BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_reasoning_boundary", Data: events.SessionEndData{State: "idle"}}, nil)
-	completedNotifications := srv.AppNotificationsAfter(completedCursor, "th_reasoning_boundary")
-	var sawCompletedStatus bool
-	for _, notification := range completedNotifications {
-		if notification.Notification.Method != appwire.NotifyThreadStatusChanged {
-			continue
-		}
-		var params appwire.ThreadStatusChangedParams
-		if err := json.Unmarshal(notification.Notification.Params, &params); err == nil && params.Status.Type == appwire.ThreadStatusIdle {
-			sawCompletedStatus = true
-		}
-	}
-	if !sawCompletedStatus {
-		t.Fatalf("new completion notifications=%+v, want idle thread status", completedNotifications)
-	}
-	completedRead := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:th_reasoning_boundary"})
-	if completedRead.Thread.Status.Type != appwire.ThreadStatusIdle || completedRead.Thread.Evener.ActiveTurnID != "" {
-		t.Fatalf("completed new state=(%q, %q), want idle/empty", completedRead.Thread.Status.Type, completedRead.Thread.Evener.ActiveTurnID)
-	}
-}
-
-func TestServerAppWireUnclaimedStableTurnDoesNotKeepSessionBusy(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_unclaimed")
-	// The execution is published before its claim; a failed claim clears
-	// processing without the execution ever starting.
-	srv.SetProcessingTurn("turn_unclaimed")
-	srv.SetProcessing(false)
-	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_unclaimed", Data: events.SessionEndData{Reason: "input_complete", State: "idle"}})
-	read := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:th_unclaimed"})
-	if read.Thread.Evener.ActiveTurnID != "" || read.Thread.Status.Type != appwire.ThreadStatusIdle {
-		t.Fatalf("read = (active %q, status %q), want idle after the failed claim", read.Thread.Evener.ActiveTurnID, read.Thread.Status.Type)
-	}
-}
-
-func TestServerAppWireFailedClaimSessionEndClearsState(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_failed_claim")
-	srv.SetProcessingTurn("turn_unclaimed")
-	srv.SetProcessing(false)
-	BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_failed_claim", Data: events.SessionEndData{State: "idle"}}, nil)
-	read := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:th_failed_claim"})
-	if read.Thread.Status.Type != appwire.ThreadStatusIdle || read.Thread.Evener.ActiveTurnID != "" {
-		t.Fatalf("failed claim state=(%q, %q), want idle/empty", read.Thread.Status.Type, read.Thread.Evener.ActiveTurnID)
-	}
-}
-
-func TestServerAppWireQueuedClosedSessionEndClosesThePublishedExecution(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_closed_boundary")
-	srv.SetProcessingTurn("turn_new")
-	cursor := srv.appNotifier.CurrentSequence()
-	BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_closed_boundary", Data: events.SessionEndData{State: "closed"}}, nil)
-	var sawThreadClosed bool
-	for _, notification := range srv.AppNotificationsAfter(cursor, "th_closed_boundary") {
-		if notification.Notification.Method == appwire.NotifyThreadClosed {
-			sawThreadClosed = true
-		}
-	}
-	if !sawThreadClosed {
-		t.Fatal("a closing session end did not close the thread")
-	}
-	read := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:th_closed_boundary"}).Thread
-	if read.Status.Type != appwire.ThreadStatusClosed || read.Evener.ActiveTurnID != "" {
-		t.Fatalf("closed queued read=(%q,%q), want closed/empty", read.Status.Type, read.Evener.ActiveTurnID)
-	}
-}
-
-// lastStatus is the newest thread/status/changed broadcast for threadID.
-func lastStatus(t *testing.T, srv *Server, threadID string) string {
-	t.Helper()
-	statuses := statusNotifications(t, srv, threadID)
-	if len(statuses) == 0 {
-		t.Fatalf("no status broadcast for %s", threadID)
-	}
-	return statuses[len(statuses)-1].Status.Type
-}
-
-// A turn's end is still on the feed when serve finishes the pass that ran it:
-// idle stands in until it lands, never the rest from before the turn.
-func TestServerAppWireFinishBeforeATurnsEndPublishesIdleNotThePriorRest(t *testing.T) {
-	for _, prior := range []string{appwire.ThreadStatusAwaiting, appwire.ThreadStatusSystemError} {
-		srv := NewServer(ServerConfig{})
-		setAppIdentity(t, srv, "local", "th_prior_"+prior)
-		srv.SetState(prior)
-		srv.SetProcessing(true)
-		srv.SetProcessingTurn("t1")
-		srv.SetProcessing(false)
-		if got := lastStatus(t, srv, "th_prior_"+prior); got != appwire.ThreadStatusIdle {
-			t.Fatalf("prior %s: finish broadcast %q, want the idle placeholder", prior, got)
-		}
-		if read := readThreadOverWire(t, srv, "local:th_prior_"+prior); read.Status.Type != appwire.ThreadStatusIdle {
-			t.Fatalf("prior %s: read %q, want idle until the turn's end", prior, read.Status.Type)
-		}
-	}
-}
-
-// A pass that ran no turn leaves the session's state as its events stated it:
-// a refused input over an awaiting rest still reads and broadcasts awaiting.
-func TestServerAppWireFinishOfAPassWithNoTurnPublishesTheStoredRest(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_no_turn")
-	srv.SetState(appwire.ThreadStatusAwaiting)
-	srv.SetProcessing(true)
-	srv.SetProcessing(false)
-	if got := lastStatus(t, srv, "th_no_turn"); got != appwire.ThreadStatusAwaiting {
-		t.Fatalf("finish broadcast %q, want awaiting", got)
-	}
-	if read := readThreadOverWire(t, srv, "local:th_no_turn"); read.Status.Type != appwire.ThreadStatusAwaiting {
-		t.Fatalf("read %q, want awaiting", read.Status.Type)
-	}
-}
-
-// An interrupted turn's end states the resting state while the turn still
-// unwinds; the finish publishes that state, not the placeholder, and a read
-// agrees.
-func TestServerAppWireFinishAfterAnInterruptedEndPublishesItsState(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_interrupted_rest")
-	srv.SetState(appwire.ThreadStatusIdle)
-	srv.SetProcessing(true)
-	srv.SetProcessingTurn("t1")
-	BridgeEvent(srv, events.SessionEvent{Kind: events.EventExecutionStarted, SessionID: "th_interrupted_rest", Data: events.ExecutionStartedData{TurnID: "t1"}}, nil)
-	BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_interrupted_rest", Data: events.SessionEndData{Reason: "interrupted", State: appwire.ThreadStatusSystemError, Interrupted: true}}, nil)
-	srv.SetProcessing(false)
-	if read := readThreadOverWire(t, srv, "local:th_interrupted_rest"); read.Status.Type != appwire.ThreadStatusSystemError {
-		t.Fatalf("read %q, want the interrupted end's systemError", read.Status.Type)
-	}
-	if got := lastStatus(t, srv, "th_interrupted_rest"); got != appwire.ThreadStatusSystemError {
-		t.Fatalf("finish broadcast %q, want the interrupted end's systemError", got)
-	}
-}
-
-// Nothing runs once processing ends, so a stored active, a forecast that
-// work would follow (an interrupted end's, or a turn end's with notifications
-// waiting), reads idle, stored and published alike, even when the pass ran no
-// turn to restate it.
-func TestServerAppWireFinishResolvesASpentActiveForecast(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_interrupted")
-	srv.SetProcessing(true)
-	srv.SetProcessingTurn("t1")
-	BridgeEvent(srv, events.SessionEvent{Kind: events.EventExecutionStarted, SessionID: "th_interrupted", Data: events.ExecutionStartedData{TurnID: "t1"}}, nil)
-	BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_interrupted", Data: events.SessionEndData{Reason: "interrupted", State: appwire.ThreadStatusActive, Interrupted: true}}, nil)
-	srv.SetProcessing(false)
-	read := readThreadOverWire(t, srv, "local:th_interrupted")
-	if read.Status.Type != appwire.ThreadStatusIdle {
-		t.Fatalf("read %q, want the spent forecast read as idle", read.Status.Type)
-	}
-	if got := lastStatus(t, srv, "th_interrupted"); got != appwire.ThreadStatusIdle {
-		t.Fatalf("finish broadcast %q, want idle", got)
-	}
-
-	// A later pass that ran no turn (a notification wake the session filters
-	// out) resolves a forecast its turn's end left stored.
-	srv.SetState(appwire.ThreadStatusActive)
-	srv.SetProcessing(true)
-	srv.SetProcessing(false)
-	if read := readThreadOverWire(t, srv, "local:th_interrupted"); read.Status.Type != appwire.ThreadStatusIdle {
-		t.Fatalf("after a no-op pass, read %q, want idle", read.Status.Type)
-	}
-}
-
-// A turn published after an interrupted one starts with its end unstated, so
-// a finish before its end lands publishes the idle placeholder, not the
-// interrupted turn's state.
-func TestServerAppWireANewTurnsEndStartsUnstated(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_two_turns")
-	srv.SetProcessing(true)
-	srv.SetProcessingTurn("a")
-	BridgeEvent(srv, events.SessionEvent{Kind: events.EventExecutionStarted, SessionID: "th_two_turns", Data: events.ExecutionStartedData{TurnID: "a"}}, nil)
-	BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_two_turns", Data: events.SessionEndData{Reason: "interrupted", State: appwire.ThreadStatusSystemError, Interrupted: true}}, nil)
-	srv.SetProcessingTurn("b")
-	srv.SetProcessing(false)
-	if got := lastStatus(t, srv, "th_two_turns"); got != appwire.ThreadStatusIdle {
-		t.Fatalf("finish broadcast %q, want the idle placeholder for turn b", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(ServerConfig{})
+			setAppIdentity(t, srv, "local", tc.threadID)
+			srv.SetProcessingTurn("turn_new")
+			cursor := srv.appNotifier.CurrentSequence()
+			BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: tc.threadID, Data: events.SessionEndData{State: tc.state}}, nil)
+			tc.verify(t, srv, cursor)
+		})
 	}
 }

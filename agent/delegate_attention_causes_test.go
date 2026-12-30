@@ -8,12 +8,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/spf13/afero"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
@@ -100,13 +103,13 @@ func TestEscalatedDelegateAttentionKeepsItsCauseForTheRoot(t *testing.T) {
 	if len(plans) != 1 {
 		t.Fatalf("fenced escalation plans = %d, want exactly one", len(plans))
 	}
-	if err := root.escalateOneUnreachableDelegateAttention(plans[0], readDelegateAttentionFold); err != nil {
+	if err := root.escalateOneUnreachableDelegateAttention(plans[0], attentionfold.Read); err != nil {
 		t.Fatalf("escalate unreachable delegate attention: %v", err)
 	}
 	if got := root.delegateController.attentionCauses.union([]string{fenced.attentionID}); got == nil {
 		t.Fatal("the transfer resolved the source row before the root's receiving turn could adopt its cause")
 	}
-	if err := root.resolveAttentionDurably([]string{fenced.attentionID}, delegateAttentionConsumed); err != nil {
+	if err := root.resolveAttentionDurably([]string{fenced.attentionID}, attentionfold.Consumed); err != nil {
 		t.Fatalf("root resolves the transferred attention: %v", err)
 	}
 	if got := root.delegateController.attentionCauses.union([]string{fenced.attentionID}); got != nil {
@@ -184,10 +187,10 @@ func TestDelegateParentPingPongIsMarkedAndStoppedByTheRunawayGuard(t *testing.T)
 	t.Parallel()
 	parent := newTestJM(t)
 	const delegateSession = "child-session"
-	var toDelegate []jobNotification
-	res, err := parent.configureWatch(watchArgs{
+	var toDelegate []delivery.JobNotification
+	res, err := parent.configureWatch(watch.Request{
 		Target: "*", Events: []string{"communicate"}, ReceiverSessionID: delegateSession,
-		ReceiverNotify: func(n jobNotification) { toDelegate = append(toDelegate, n) },
+		ReceiverNotify: func(n delivery.JobNotification) { toDelegate = append(toDelegate, n) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +199,7 @@ func TestDelegateParentPingPongIsMarkedAndStoppedByTheRunawayGuard(t *testing.T)
 		parent.mu.Lock()
 		defer parent.mu.Unlock()
 		_, cfg, _ := parent.watchConfigByIDLocked(res.WatchID)
-		return cfg.deliveries
+		return cfg.accounting.Deliveries()
 	}
 	var causes delegateAttentionCauses
 	var parentTurn *provenance.Causal
@@ -208,8 +211,8 @@ func TestDelegateParentPingPongIsMarkedAndStoppedByTheRunawayGuard(t *testing.T)
 			break
 		}
 		fire := toDelegate[len(toDelegate)-1]
-		marks = append(marks, fire.ownMessageHops)
-		if fire.ownMessageHops > 0 && !strings.Contains(formatJobNotificationBlock(fire, notificationExcerpt{}, transcriptReaderAbsent), llm.SystemNotificationOpenTag) {
+		marks = append(marks, fire.OwnMessageHops)
+		if fire.OwnMessageHops > 0 && !strings.Contains(formatJobNotificationBlock(fire, notificationExcerpt{}, transcriptReaderAbsent), llm.SystemNotificationOpenTag) {
 			t.Fatalf("exchange %d: a fire caused by the delegate's own message carries no system notification", exchange)
 		}
 		attentionID := delegateAttentionID(fmt.Sprintf("dlg_x/update/%d", exchange))
@@ -232,10 +235,10 @@ func TestCrossSessionWatchIgnoresItsReceiversOwnEvents(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	const receiver = "receiver-session"
-	var woke []jobNotification
-	if _, err := jm.configureWatch(watchArgs{
+	var woke []delivery.JobNotification
+	if _, err := jm.configureWatch(watch.Request{
 		Target: "*", Events: []string{"communicate"}, ReceiverSessionID: receiver,
-		ReceiverNotify: func(n jobNotification) { woke = append(woke, n) },
+		ReceiverNotify: func(n delivery.JobNotification) { woke = append(woke, n) },
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -254,14 +257,14 @@ func TestCrossSessionWatchIgnoresItsReceiversOwnEvents(t *testing.T) {
 func TestSendWatchFrameMarksAnEventCausedByTheWatchersOwnMessage(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
 	cause := provenance.WithMessage(nil, jm.sessionID, "delegate:dlg_x/update/1")
 	jm.onSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: jm.sessionID, Data: events.CommunicateData{Message: "reply"}, Provenance: cause})
-	pending := jm.pendingWatchSendDeliveries(nil)
+	pending := jm.pendingWatchSendDeliveries()
 	if len(pending) != 1 || !strings.Contains(pending[0].state.Frame, llm.SystemNotificationOpenTag) {
 		t.Fatalf("pending frames = %d, want one marked as caused by the watcher's own message", len(pending))
 	}
@@ -275,11 +278,7 @@ func TestPresentedAttentionCauseJoinsTheRunningTurn(t *testing.T) {
 	root := fixture.root
 	const attentionID = "delegate:dlg_x/update/7"
 	root.delegateController.attentionCauses.remember(attentionID, provenance.WithMessage(nil, "child-session", attentionID))
-	root.attentionMu.Lock()
-	root.attentionStagedIDs = map[string]struct{}{attentionID: {}}
-	root.attentionMu.Unlock()
-
-	root.promoteStagedAttentionCoverage(llm.Request{})
+	presentAttentionIDsForTest(root, attentionID)
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 1 {
 		t.Fatalf("the running turn's lineage holds %d messages from the delegate, want the presented update", got)
 	}
@@ -297,10 +296,7 @@ func TestAcceptedTriggerCauseReachesTheGenerationItLaunches(t *testing.T) {
 
 	root.holdAcceptedTrigger(trigger) // accept latches the trigger, then resolves it
 	causes.forget(trigger)            // resolution drops the controller's copy
-	root.attentionMu.Lock()
-	root.attentionStagedIDs = map[string]struct{}{trigger: {}}
-	root.attentionMu.Unlock()
-	root.promoteStagedAttentionCoverage(llm.Request{})
+	presentAttentionIDsForTest(root, trigger)
 
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 1 {
 		t.Fatalf("the launched generation's lineage holds %d messages behind its trigger, want 1", got)
@@ -323,10 +319,7 @@ func TestAcceptedTriggerCauseSurvivesTheStickyCommitRetry(t *testing.T) {
 	causes.forget(trigger)            // its resolution drops the controller's copy
 	root.holdAcceptedTrigger(trigger) // the sticky retry re-holds the same trigger
 
-	root.attentionMu.Lock()
-	root.attentionStagedIDs = map[string]struct{}{trigger: {}}
-	root.attentionMu.Unlock()
-	root.promoteStagedAttentionCoverage(llm.Request{})
+	presentAttentionIDsForTest(root, trigger)
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 1 {
 		t.Fatalf("the retried generation's lineage holds %d messages behind its trigger, want 1", got)
 	}
@@ -360,10 +353,7 @@ func TestParentDelegateExchangesWithTwoUpdatesKeepTheRunawayFuseVisible(t *testi
 		root.replaceActiveProvenance(nil)
 		root.resetAttentionCoverage()
 		for _, update := range updates {
-			root.attentionMu.Lock()
-			root.attentionStagedIDs = map[string]struct{}{update: {}}
-			root.attentionMu.Unlock()
-			root.promoteStagedAttentionCoverage(llm.Request{})
+			presentAttentionIDsForTest(root, update)
 		}
 		causes.forget(updates...)
 		return root.activeCausalProvenance()
@@ -404,16 +394,16 @@ func TestTerminalReportsCarryTheParentLoopToTheRunawayGuard(t *testing.T) {
 	sub := warmDelegateUnservedRoot(t, root, fixture)
 
 	type frameFire struct {
-		notification jobNotification
+		notification delivery.JobNotification
 		depth        int
 	}
 	var fires []frameFire
-	var res watchResult
-	res, err := root.jobManager.configureWatch(watchArgs{
+	var res watch.Result
+	res, err := root.jobManager.configureWatch(watch.Request{
 		Target:            "*",
 		Events:            []string{"communicate"},
 		ReceiverSessionID: fixture.childID,
-		ReceiverNotify: func(n jobNotification) {
+		ReceiverNotify: func(n delivery.JobNotification) {
 			fires = append(fires, frameFire{
 				notification: n,
 				depth:        provenance.SelfInfluenceDepth(n.Provenance, res.WatchID, "", func(string) bool { return true }),
@@ -538,10 +528,7 @@ func TestParentDelegateExchangesWithRepeatedSettledRequestsKeepTheFuseVisible(t 
 		root.replaceActiveProvenance(nil)
 		root.resetAttentionCoverage()
 		for range 4 {
-			root.attentionMu.Lock()
-			root.attentionStagedIDs = map[string]struct{}{update: {}}
-			root.attentionMu.Unlock()
-			root.promoteStagedAttentionCoverage(llm.Request{})
+			presentAttentionIDsForTest(root, update)
 		}
 		causes.forget(update)
 		return root.activeCausalProvenance()
@@ -565,24 +552,13 @@ func TestLaterArrivingUpdateCauseStillJoinsTheTurn(t *testing.T) {
 	causes := &root.delegateController.attentionCauses
 	const first = "delegate:dlg_x/update/1"
 	const late = "delegate:dlg_x/update/2"
-	stage := func(ids ...string) {
-		root.attentionMu.Lock()
-		staged := make(map[string]struct{}, len(ids))
-		for _, id := range ids {
-			staged[id] = struct{}{}
-		}
-		root.attentionStagedIDs = staged
-		root.attentionMu.Unlock()
-	}
 	root.resetAttentionCoverage()
 	causes.remember(first, provenance.WithMessage(nil, "child-session", first))
-	stage(first)
-	root.promoteStagedAttentionCoverage(llm.Request{})
+	presentAttentionIDsForTest(root, first)
 
 	// The second update arrives mid-turn; a later request presents both.
 	causes.remember(late, provenance.WithMessage(nil, "child-session", late))
-	stage(first, late)
-	root.promoteStagedAttentionCoverage(llm.Request{})
+	presentAttentionIDsForTest(root, first, late)
 
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 2 {
 		t.Fatalf("the turn's lineage holds %d messages from the delegate, want both updates", got)
@@ -602,23 +578,13 @@ func TestRepresentingAnItemInTheSameTurnMergesItsCauseOnce(t *testing.T) {
 	root := fixture.root
 	causes := &root.delegateController.attentionCauses
 	const update = "delegate:dlg_x/update/1"
-	stage := func(ids ...string) {
-		root.attentionMu.Lock()
-		staged := make(map[string]struct{}, len(ids))
-		for _, id := range ids {
-			staged[id] = struct{}{}
-		}
-		root.attentionStagedIDs = staged
-		root.attentionMu.Unlock()
-	}
 	root.resetAttentionCoverage()
 	causes.remember(update, provenance.WithMessage(nil, "child-session", update))
 
 	// Four settled requests of one turn present the same item, the way one
 	// delegate update surfaces on more than one request.
 	for range 4 {
-		stage(update)
-		root.promoteStagedAttentionCoverage(llm.Request{})
+		presentAttentionIDsForTest(root, update)
 	}
 
 	// Count the chain itself: MessagesFrom reports distinct delivery ids, so it

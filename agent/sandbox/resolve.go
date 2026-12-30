@@ -2,12 +2,14 @@ package sandbox
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -52,9 +54,9 @@ const (
 	// CacheOverlay: read-real lower + private-upper overlay (warm reads, writes
 	// discarded at session end). workspace-write on a host with overlay support.
 	CacheOverlay
-	// CacheSessionPrivate: redirect GOCACHE/npm_config_cache/CARGO_HOME to session
-	// tmp (cold, never persistent-writable). The security floor when overlay is
-	// unavailable, and always for restricted and Seatbelt.
+	// CacheSessionPrivate: redirect GOCACHE/npm_config_cache/CARGO_HOME to the
+	// session's temp directory (cold, never persistent-writable). The security
+	// floor when overlay is unavailable, and always for restricted and Seatbelt.
 	CacheSessionPrivate
 )
 
@@ -107,7 +109,8 @@ type AccessScope struct {
 	// (the worktree, plus system read roots for the restricted spawned layer).
 	ReadRoots []string
 	// WriteRoots are the absolute roots a write may land beneath. Empty means no
-	// writes are granted (session tmp, tracked separately, is the only scratch).
+	// writes are granted (the session's scratch and temp, tracked separately, are
+	// the only writable places).
 	WriteRoots []string
 }
 
@@ -120,11 +123,10 @@ type AccessScope struct {
 // *ResolvedPolicy (or Mode == ModeOff) is exactly today's behavior.
 type ResolvedPolicy struct {
 	Mode          Mode
-	WriteBlocked  bool          // true = only the separately provisioned session scratch is writable
+	WriteBlocked  bool          // true = only the session's scratch and temp are writable
 	Network       bool          // true = egress allowed (--sandbox-net on)
 	Backend       Backend       // enforcing backend chosen for this host
 	CacheStrategy CacheStrategy // how cache roots are served (never persistent-writable)
-	SessionTmp    bool          // a per-session writable tmp (TMPDIR) is provisioned
 
 	// SessionDir is the resolved directory the session started in. It locates
 	// the npm project config (the nearest package root) without weakening the
@@ -135,7 +137,7 @@ type ResolvedPolicy struct {
 	// $XDG_CACHE_HOME, ~/.npm with $npm_config_cache, ~/.cargo with $CARGO_HOME,
 	// and Go's, see goCacheRoots) served under the cache strategy: overlaid read-real/
 	// write-private when CacheStrategy is CacheOverlay, or redirected via env to
-	// the session tmp when CacheSessionPrivate. Empty when no cache handling is
+	// the session's temp directory when CacheSessionPrivate. Empty when no cache handling is
 	// needed (off, read-only). Populated for the writable modes.
 	CacheRoots []string
 
@@ -208,6 +210,44 @@ type ResolvedPolicy struct {
 	// non-darwin hosts, and whenever any of those checks fails (in which case the
 	// shim path still works, just loudly).
 	ToolchainBinDir string
+
+	// spawnedReadRootsAt records where each of Spawned.ReadRoots resolved when
+	// the policy was built. A read root that resolves inside a writable root
+	// is bound from that recorded path (protectedNames).
+	spawnedReadRootsAt map[string]string
+
+	// fileToolRootsAt records the canonical path of each file-tool root when
+	// the policy was built (FileToolRootAt).
+	fileToolRootsAt map[string]string
+
+	// extraRootsAt records the canonical path each configured extra root had
+	// when the policy was built, keyed by its configured spelling.
+	extraRootsAt map[string]string
+
+	// cacheRootsAt records where each of CacheRoots resolved when the policy
+	// was built (or, missing then, where creating it lands). Its overlay's
+	// lower is that recorded path (cacheRootAt).
+	cacheRootsAt map[string]string
+
+	// gitWritesAt records where each of Git.WritablePaths led when the policy
+	// was built. Seatbelt grants that place (spawnedWritesAt).
+	gitWritesAt map[string]string
+
+	// registries are the worktree registries (<common>/worktrees) a bubblewrap
+	// command sees read-only, but for the session's own entry: this policy's
+	// repository's and those of the policies it derives from. ControlPolicy,
+	// whose git commands edit the registry, drops its own.
+	registries []string
+
+	// rootCommonDir is the common git dir of the root session of this policy's
+	// tree, when classification accepted it (acceptOutsideGitDir); "" for a
+	// root outside any repository. Resolve sets it and every derived policy
+	// inherits it (AcceptDerived).
+	rootCommonDir string
+
+	// rootFolder is the folder the root session of this policy's tree was
+	// narrowed to (GitLayout.narrowedTo), or "". Inherited like rootCommonDir.
+	rootFolder string
 
 	// resolveInputs and resolveHost are the request this policy was resolved
 	// FROM, retained so ReRoot / ControlPolicy can re-run the root + gitdir
@@ -380,6 +420,10 @@ const (
 	// RefusalUnconfirmed means the host check that decides enforcement has not
 	// answered yet; the same command may run on retry.
 	RefusalUnconfirmed
+	// RefusalMountMismatch means a sandbox's mounts did not match what evener
+	// opened for the command, which did not run; a retry gets a new sandbox
+	// and a new check.
+	RefusalMountMismatch
 )
 
 // RefusalError is the typed fail-closed refusal returned when the host cannot
@@ -415,8 +459,41 @@ var defaultSystemReadRoots = []string{
 // the session's own worktree.
 var sharedTempRoots = []string{"/tmp", "/private/tmp", "/var/folders", "/private/var/folders"}
 
+// insideAnotherWorktree reports whether the Go toolchain at dir sits inside a
+// worktree of the session's repository other than the worktree being resolved.
+// Such a toolchain lies in a tree the session working there can write. Each
+// directory on the path up from the toolchain answers from its own git entry:
+// one sharing the session's common git directory below another worktree's root
+// means yes. A repository of the toolchain's own does not end the search, since
+// one can sit inside a worktree. Only .git entries are read, never a config
+// file, and an entry that cannot be read counts as another worktree, so the
+// toolchain is not granted.
+func insideAnotherWorktree(dir string, layout GitLayout, worktree string, ceilings []string) bool {
+	if layout.Kind == NonGit || layout.CommonDir == "" {
+		return false
+	}
+	for at := dir; ; {
+		around, err := classifyWorkspaceLayout(at, ceilings)
+		if err != nil {
+			return true
+		}
+		if around.Kind != NonGit && sameFile(around.CommonDir, layout.CommonDir) && !sameFile(around.WorktreeRoot, worktree) {
+			return true
+		}
+		next := filepath.Dir(at)
+		if around.Kind != NonGit && underByIdentity(at, around.WorktreeRoot) {
+			next = filepath.Dir(around.WorktreeRoot) // step over the repository around the toolchain
+		}
+		if next == at {
+			return false
+		}
+		at = next
+	}
+}
+
 // guardedHostRoots filters host-derived grant candidates (the developer-toolchain
-// directories, the global git config files) through RootGuard, refusing any that
+// directories, the Go toolchain root, the global git config files) through
+// RootGuard, refusing any that
 // sits at or above the home directory, the worktree, or a temp root. The
 // candidates come from a host probe that honours configuration (`xcode-select -p`
 // follows $DEVELOPER_DIR, the global config location follows $XDG_CONFIG_HOME),
@@ -520,12 +597,35 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		}
 	}
 
-	layout, err := ClassifyWorkspace(cwd, host.GitCeilingDirs)
+	// The judgments of this resolution share one reader, so a path's existing
+	// prefix is resolved once however many masks, roots and records name it.
+	// The reader ends with this call: the checks at access and spawn time read
+	// the filesystem live.
+	reads := &pathReads{}
+	// Extra roots are canonicalized once, here: include-link protection uses
+	// them, the backends bind them, and the file tools open them by this path
+	// without following links.
+	extraRootsAt := make(map[string]string)
+	chosen := policy
+	chosen.ExtraWritableRoots = canonicalRoots(policy.ExtraWritableRoots, extraRootsAt, reads)
+	chosen.ExtraReadRoots = canonicalRoots(policy.ExtraReadRoots, extraRootsAt, reads)
+	var extraWritable []string
+	if (policy.Mode == ModeWorkspaceWrite || policy.Mode == ModeRestricted) && !policy.WriteBlocked {
+		extraWritable = chosen.ExtraWritableRoots
+	}
+	layout, err := classifyWorkspace(cwd, host.GitCeilingDirs, extraWritable)
 	if err != nil {
 		return ResolvedPolicy{}, &RefusalError{
 			Mode:   policy.Mode,
 			Net:    netOn,
 			Reason: fmt.Sprintf("could not resolve the git layout of %s: %v", cwd, err),
+		}
+	}
+
+	// Read-only grants no write to the workspace, so it needs no narrowing.
+	if policy.Mode == ModeWorkspaceWrite || policy.Mode == ModeRestricted {
+		if root, _ := rootHoldingState(host, []string{layout.WorktreeRoot}); root != "" {
+			layout = layout.narrowedTo(resolvedPlace(cwd), policy.Mode)
 		}
 	}
 
@@ -540,7 +640,7 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		backend = chosen
 	}
 
-	masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy)
+	masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy, reads)
 	masked, configMasks = withResolvedMasks(masked), withResolvedMasks(configMasks)
 	masked = withResolvedMasks(withEvenerSecretMasks(masked, host, layout.WorktreeRoot, backend == BackendBwrap))
 	worktree := layout.WorktreeRoot
@@ -551,8 +651,7 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		Network:             netOn,
 		Backend:             backend,
 		CacheStrategy:       cacheStrategyFor(policy.Mode, backend, host),
-		CacheRoots:          cacheRootsForSession(policy.Mode, host, layout.WorktreeRoot, cwd),
-		SessionTmp:          true,
+		CacheRoots:          cacheRootsForSession(policy.Mode, host, layout.WorktreeRoot, cwd, reads),
 		SessionDir:          identifier.ResolveClean(cwd),
 		MaskedPaths:         masked,
 		Git:                 layout,
@@ -561,7 +660,11 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		resolveInputs:       policy,
 		resolveHost:         host,
 	}
-	rp.FileTool, rp.Spawned = scopesFor(policy, host, layout, worktree)
+	if backend == BackendSeatbelt {
+		rp.Git.ProtectedPaths = slices.DeleteFunc(slices.Clone(layout.ProtectedPaths), func(p string) bool { return slices.Contains(layout.otherConfigs, p) })
+	}
+	rp.extraRootsAt = extraRootsAt
+	rp.FileTool, rp.Spawned = scopesFor(chosen, host, layout, worktree)
 	rp.configMasks = configMasks
 	// The masks' state is recorded before admission judges them, so a mask
 	// that changes in between differs from this record and is judged again
@@ -569,14 +672,14 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	rp.maskResolvedAt = make(map[string]string, len(masked))
 	rp.maskExistedAt = make(map[string]bool, len(masked))
 	for _, m := range masked {
-		rp.maskResolvedAt[m] = resolveExistingPrefix(m)
+		rp.maskResolvedAt[m] = reads.existingPrefix(m)
 		_, err := os.Lstat(m)
 		rp.maskExistedAt[m] = err == nil
 	}
 	rp.UnmaskedRoots, rp.carveOutAt, rp.carveOutMissing = unmaskedContentRoots(host.EvenerContentRoots, masked, configMasks,
-		slices.Concat(rp.FileTool.WriteRoots, rp.Spawned.WriteRoots), host.Home, worktree, host.OS == "darwin")
-	rp.managedContentRootsResolved = resolveRootSpellings(rp.ManagedContentRoots)
-	rp.managedContentRootsOnDisk = onDiskRootSpellings(rp.ManagedContentRoots)
+		slices.Concat(rp.FileTool.WriteRoots, rp.Spawned.WriteRoots), host.Home, worktree, host.OS == "darwin", reads)
+	rp.managedContentRootsResolved = resolveRootSpellings(rp.ManagedContentRoots, reads)
+	rp.managedContentRootsOnDisk = onDiskRootSpellings(rp.ManagedContentRoots, reads)
 
 	// Fail-closed invariant: never grant a root that is at or under a masked path.
 	// Read roots are filtered against the whole mask, carve-outs included: a
@@ -597,13 +700,313 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	// cache root must never be a masked path either (#4542 review).
 	rp.CacheRoots = filterMasked(rp.CacheRoots, wholeMask)
 	rp.CacheRoots = dropCacheRootsSharingWriteRoots(rp.CacheRoots, bwrapWriteRoots(rp))
+	rp.cacheRootsAt = make(map[string]string, len(rp.CacheRoots))
+	for _, c := range rp.CacheRoots {
+		// Where a link leads even when nothing is there yet: a drive that is
+		// not mounted.
+		rp.cacheRootsAt[c] = physicalLanding(c)
+	}
+
+	rp.gitWritesAt = make(map[string]string, len(layout.WritablePaths))
+	for _, p := range layout.WritablePaths {
+		rp.gitWritesAt[p] = physicalLanding(p)
+	}
 
 	// File-tool read roots: restricted needs the grant, and the read-anywhere
 	// modes' file tools use it as an open anchor.
 	rp.FileTool.ReadRoots = dedupeRoots(slices.Concat(rp.FileTool.ReadRoots, rp.UnmaskedRoots))
 
+	if layout.Kind != NonGit && !layout.OutsideRefused {
+		rp.rootCommonDir = layout.CommonDir
+	}
+	if layout.narrowedFrom != "" {
+		rp.rootFolder = layout.WorktreeRoot
+	}
+	if rp.Backend == BackendBwrap && layout.CommonDir != "" {
+		rp.registries = []string{worktreeRegistry(layout.CommonDir)}
+	}
+	rp.spawnedReadRootsAt = recordRoots(nil, reads, rp.Spawned.ReadRoots...)
+	writeRoots := slices.Concat(rp.FileTool.WriteRoots, bwrapWriteRoots(rp))
+	rp.Git.ProtectedPaths = appendTempTreeProtections(rp.Git.ProtectedPaths, host.TempBases, writeRoots)
+	if err := refuseWritableState(rp, host); err != nil {
+		return ResolvedPolicy{}, err
+	}
+
 	rp.ToolchainBinDir = toolchainBinDir(host, rp, worktree)
+	rp.fileToolRootsAt = recordRoots(nil, reads, slices.Concat(rp.FileTool.ReadRoots, rp.FileTool.WriteRoots)...)
 	return rp, nil
+}
+
+// recordRoots returns a copy of at with the canonical path of each of roots
+// added: the root resolved through its links, or for a root that does not exist
+// yet, its longest existing prefix resolved and the rest as spelled. reads
+// holds what the judgments of one resolution have read.
+func recordRoots(at map[string]string, reads *pathReads, roots ...string) map[string]string {
+	out := maps.Clone(at)
+	if out == nil {
+		out = make(map[string]string, len(roots))
+	}
+	for _, r := range roots {
+		out[r] = reads.existingPrefix(r)
+	}
+	return out
+}
+
+// FileToolRootAt returns the canonical path file-tool root r had when the
+// policy was built, and false for a policy not built by Resolve. The file
+// tools open that recorded path with no symlink anywhere in it, so a root
+// later replaced by a link, or a missing root later created as one, is
+// refused.
+func (rp ResolvedPolicy) FileToolRootAt(r string) (string, bool) {
+	canon, ok := rp.fileToolRootsAt[r]
+	return canon, ok
+}
+
+// refuseWritableState refuses a policy with a writable root that contains the
+// session's state dir or one of evener's state roots (its own and the hub's):
+// they hold evener's own state.
+func refuseWritableState(rp ResolvedPolicy, host HostFacts) error {
+	if root, state := rootHoldingState(host, rp.writableRoots()); root != "" {
+		return rp.refuse(RefusalDefinitive,
+			fmt.Sprintf("writable root %s contains evener's state at %s; choose a narrower workspace or turn the sandbox off", root, state))
+	}
+	return nil
+}
+
+// rootHoldingState returns the first of roots that contains evener's state, and
+// that state's path, or "" for both.
+func rootHoldingState(host HostFacts, roots []string) (root, state string) {
+	for _, state := range append([]string{host.SessionStateDir}, host.EvenerStateRoots...) {
+		if state == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(state); err == nil {
+			state = abs
+		}
+		if root := rootAround(roots, state, false); root != "" {
+			return root, state
+		}
+	}
+	return "", ""
+}
+
+// writableRoots returns the roots this policy lets the file tools or commands
+// write.
+func (rp ResolvedPolicy) writableRoots() []string {
+	return slices.Concat(rp.FileTool.WriteRoots, bwrapWriteRoots(rp))
+}
+
+// rootAround returns the first of roots that holds path, or "". A root holds path when any place a write to
+// path touches is in it (physicalPlaces): where path would land, existing yet
+// or not, or a link on the way there. With strictly, a root does not hold path
+// by being it.
+func rootAround(roots []string, path string, strictly bool) string {
+	places := physicalPlaces(path)
+	if strictly {
+		for i, p := range places {
+			places[i] = filepath.Dir(p)
+		}
+	}
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		at := physicalLanding(root)
+		if slices.ContainsFunc(places, func(p string) bool { return underByIdentity(p, at) }) {
+			return root
+		}
+	}
+	return ""
+}
+
+// spawnedReadRootAt returns where read root r resolved when the policy was
+// built, or r itself for a root the policy did not record.
+func (rp ResolvedPolicy) spawnedReadRootAt(r string) string {
+	if at, ok := rp.spawnedReadRootsAt[r]; ok {
+		return at
+	}
+	return r
+}
+
+// cacheRootAt returns where cache root c resolved when the policy was built,
+// or c itself for a root the policy did not record.
+func (rp ResolvedPolicy) cacheRootAt(c string) string {
+	if at, ok := rp.cacheRootsAt[c]; ok {
+		return at
+	}
+	return c
+}
+
+// spawnedWritesAt returns the canonical paths of the roots a command may write.
+func (rp ResolvedPolicy) spawnedWritesAt() []string {
+	out := slices.Clone(rp.Spawned.WriteRoots)
+	for i, r := range out {
+		if at, ok := rp.gitWritesAt[r]; ok {
+			out[i] = at
+		}
+	}
+	return out
+}
+
+// linkedGitWriteTargets returns the recorded targets of git metadata entries
+// in Spawned.WriteRoots that resolved through a symlink to a different path.
+func (rp ResolvedPolicy) linkedGitWriteTargets() []string {
+	var out []string
+	for _, r := range rp.Spawned.WriteRoots {
+		if at, ok := rp.gitWritesAt[r]; ok && at != r {
+			out = append(out, at)
+		}
+	}
+	return dedupeRoots(out)
+}
+
+// guardedLinkedGitReadTargets returns linked git metadata targets that pass
+// the shared-tree guard, so a repository-controlled symlink cannot expand
+// Seatbelt's restricted read scope to /, $HOME, the worktree, or a temp root.
+func (rp ResolvedPolicy) guardedLinkedGitReadTargets() []string {
+	return guardedHostRoots(rp.linkedGitWriteTargets(), rp.resolveHost.Home, rp.Git.WorktreeRoot)
+}
+
+// protectedNames returns every path that must not change under a writable root
+// while a command runs: each mask, each protected git surface (the temp trees
+// included), and the recorded location of each relinked read root of a
+// worktree-only spawned scope, which the backend binds by that location.
+func (rp ResolvedPolicy) protectedNames() []string {
+	names := slices.Concat(rp.MaskedPaths, rp.Git.ProtectedPaths)
+	if rp.Spawned.Read != ReadAnywhere {
+		for _, r := range rp.relinkedReadRoots() {
+			names = append(names, rp.spawnedReadRootAt(r))
+		}
+	}
+	return names
+}
+
+// readOnlyRegistries returns the worktree registries a bubblewrap command sees
+// read-only, outermost first: those of rp.registries that lie under a writable
+// root and are not a root the user chose.
+func (rp ResolvedPolicy) readOnlyRegistries() []string {
+	writeRoots := bwrapWriteRoots(rp)
+	var out []string
+	for _, r := range rp.registries {
+		if holdingRoot(r, writeRoots) != "" && !slices.Contains(writeRoots, r) {
+			out = append(out, r)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// writableInRegistry returns the directories in a read-only registry that stay
+// writable: the session's own git dir and any root the user chose there.
+func (rp ResolvedPolicy) writableInRegistry(registry string) []string {
+	dirs := chosenWriteRoots(rp)
+	if !rp.Git.OutsideRefused {
+		dirs = append(dirs, rp.Git.GitDir)
+	}
+	return dedupeRoots(slices.DeleteFunc(dirs, func(d string) bool { return holdingRoot(d, []string{registry}) == "" }))
+}
+
+// RegistriesRefusing returns the read-only registries in which a file tool may
+// not write at path, so that it writes where a command could. A registry allows
+// what is below a directory that stays writable in it. It also allows path on
+// the way to such a directory, unless the operation takes the whole tree there.
+func (rp ResolvedPolicy) RegistriesRefusing(path string, tree bool) []string {
+	return slices.DeleteFunc(rp.readOnlyRegistries(), func(registry string) bool {
+		return slices.ContainsFunc(rp.writableInRegistry(registry), func(dir string) bool {
+			if tree {
+				return path != dir && identifier.PathUnder(path, dir)
+			}
+			return identifier.PathUnder(path, dir) || identifier.PathUnder(dir, path)
+		})
+	})
+}
+
+// outsideReadOnlyRegistries returns names without those a read-only registry
+// already holds in place, so a command costs the same however many worktrees
+// the registry lists.
+func (rp ResolvedPolicy) outsideReadOnlyRegistries(names []string) []string {
+	for _, registry := range rp.readOnlyRegistries() {
+		writable := rp.writableInRegistry(registry)
+		names = slices.DeleteFunc(names, func(n string) bool {
+			return identifier.PathUnder(n, registry) && !isUnderAnyRoot(n, writable)
+		})
+	}
+	return names
+}
+
+// GitSurfacesHolding returns the protected git surfaces that count for a file
+// tool writing at path. A link to a folder is protected itself, but not what is
+// beneath it.
+func (rp ResolvedPolicy) GitSurfacesHolding(path string) []string {
+	surfaces := slices.Concat(rp.Git.ProtectedPaths, rp.Git.otherConfigs)
+	for _, link := range rp.Git.links {
+		beneath := len(path) > len(link.entry) && strings.EqualFold(path[:len(link.entry)+1], link.entry+"/")
+		if beneath && !link.gitDir && isRealDir(link.place) {
+			surfaces = slices.DeleteFunc(surfaces, func(p string) bool { return p == link.entry })
+		}
+	}
+	return surfaces
+}
+
+// spawnNames returns the protected names to walk before each command. The list
+// has the same length however many linked worktrees there are. On bubblewrap a
+// read-only registry stands for the names in it. On Seatbelt a worktrees
+// directory stands for the config files of every linked worktree in it: the
+// profile denies those files by one rule for the whole directory. A link that is
+// a config file in the session's own entry is named beside the directory.
+func (rp ResolvedPolicy) spawnNames() []string {
+	if rp.Backend != BackendSeatbelt {
+		return append(rp.outsideReadOnlyRegistries(rp.protectedNames()), rp.readOnlyRegistries()...)
+	}
+	roots, others := worktreeConfigRoots(rp.protectedNames())
+	for _, link := range rp.Git.links {
+		if _, ofWorktree := worktreeConfigSurface(link.entry); ofWorktree && filepath.Dir(link.entry) == rp.Git.GitDir {
+			others = append(others, link.entry)
+		}
+	}
+	return append(others, roots...)
+}
+
+// relinkedReadRoots returns the spawned read roots whose recorded location
+// differs from their spelling (a dotfiles link into the workspace). A read
+// root that lies inside a writable root by its own path is granted writable
+// there, so it is neither protected nor bound read-only.
+func (rp ResolvedPolicy) relinkedReadRoots() []string {
+	var out []string
+	for _, r := range rp.Spawned.ReadRoots {
+		if rp.spawnedReadRootAt(r) != r {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// canonicalRoots resolves each root through the symlinks of its longest
+// existing prefix, recording each configured spelling's canonical path in at.
+// reads holds what the judgments of one resolution have read.
+func canonicalRoots(roots []string, at map[string]string, reads *pathReads) []string {
+	out := make([]string, 0, len(roots))
+	for _, r := range roots {
+		if strings.TrimSpace(r) != "" {
+			canon := reads.existingPrefix(filepath.Clean(r))
+			at[filepath.Clean(r)] = canon
+			r = canon
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// appendTempTreeProtections adds Evener's per-user directory of each temp base
+// that lies inside a writable root. It holds every session's scratch and temp,
+// so it stays write-protected like a git config surface.
+func appendTempTreeProtections(protected, bases, writeRoots []string) []string {
+	for _, base := range bases {
+		if dir := UserTempDir(base); isUnderAnyRoot(dir, writeRoots) {
+			protected = appendUnique(protected, dir)
+		}
+	}
+	return protected
 }
 
 // ManagedWalkExempt reports whether path is exactly one of the managed content
@@ -628,10 +1031,11 @@ func (rp ResolvedPolicy) ManagedWalkExempt(path string) bool {
 
 // onDiskRootSpellings returns each managed root's filesystem spelling through
 // its existing ancestors, which is the spelling unmaskedContentRoots also
-// admits for a carve-out on APFS.
-func onDiskRootSpellings(roots []string) []string {
+// admits for a carve-out on APFS. reads holds what the judgments of one
+// resolution have read.
+func onDiskRootSpellings(roots []string, reads *pathReads) []string {
 	return rootSpellings(roots, func(root string) string {
-		return onDiskSpelling(resolveExistingPrefix(root))
+		return onDiskSpelling(reads.existingPrefix(root))
 	})
 }
 
@@ -651,10 +1055,11 @@ func rootSpellings(roots []string, transform func(string) string) []string {
 // resolveRootSpellings returns each root's resolved spelling through whatever
 // ancestors exist, so a root created after resolution is still matched by the
 // path a backend will bind. It is what lets a symlinked config/store directory
-// use the walk exemption.
-func resolveRootSpellings(roots []string) []string {
+// use the walk exemption. reads holds what the judgments of one resolution
+// have read.
+func resolveRootSpellings(roots []string, reads *pathReads) []string {
 	return rootSpellings(roots, func(root string) string {
-		if resolved := resolveExistingPrefix(root); resolved != root {
+		if resolved := reads.existingPrefix(root); resolved != root {
 			return resolved
 		}
 		return ""
@@ -749,6 +1154,11 @@ func chooseBackend(policy SandboxPolicy, host HostFacts, net bool) (Backend, *Re
 	}
 }
 
+// refuse returns a refusal of something asked of this policy.
+func (rp ResolvedPolicy) refuse(kind RefusalKind, reason string) *RefusalError {
+	return &RefusalError{Mode: rp.Mode, Net: rp.Network, Kind: kind, Reason: reason}
+}
+
 // noBwrapRefusal is the definitive refusal of a Linux host whose bwrap cannot
 // create the namespaces confinement needs.
 func noBwrapRefusal(mode Mode, net bool) *RefusalError {
@@ -780,20 +1190,17 @@ const (
 // real cache outside every overlay root, read-only to a cold build (#4225).
 var defaultCacheRoots = []string{".npm", ".cargo"}
 
-// cacheRootsFor returns the absolute cache roots for a mode: the writable modes
-// serve caches (overlaid or redirected), off/read-only need none. Every root
+// cacheRootsForSession returns the absolute cache roots for a mode: the writable
+// modes serve caches (overlaid or redirected), off/read-only need none. Every root
 // passes the shared-tree guard, and none lies inside the worktree: an overlay
 // over the worktree, a directory holding it, the home directory or a temp root
 // would hide the real files behind an upper layer discarded at session end, so
 // edits there would silently vanish.
-func cacheRootsFor(mode Mode, host HostFacts, worktree string) []string {
-	return cacheRootsForSession(mode, host, worktree, worktree)
-}
-
-// cacheRootsForSession is cacheRootsFor with the session's own directory, which
-// locates an independent nested package's npm config. Callers that only know the
-// worktree pass it as sessionDir.
-func cacheRootsForSession(mode Mode, host HostFacts, worktree, sessionDir string) []string {
+//
+// sessionDir is the session's own directory, which locates an independent nested
+// package's npm config. Callers that only know the worktree pass it here too.
+// reads holds what the judgments of one resolution have read.
+func cacheRootsForSession(mode Mode, host HostFacts, worktree, sessionDir string, reads *pathReads) []string {
 	switch mode {
 	case ModeWorkspaceWrite, ModeRestricted:
 		// ~/.cache stays served alongside $XDG_CACHE_HOME, for tools that
@@ -810,7 +1217,7 @@ func cacheRootsForSession(mode Mode, host HostFacts, worktree, sessionDir string
 		// unmounted drive) stays: each spawn decides whether it is overlaid
 		// (liveCacheRoots), so one that becomes available is served.
 		roots = slices.DeleteFunc(roots, func(r string) bool {
-			rr := resolveExistingPrefix(r)
+			rr := reads.existingPrefix(r)
 			// bwrap mounts a private /tmp and /dev before the overlays, so a
 			// root whose resolution follows a link in or into those would be
 			// overlaid where the sandbox cannot see that link, not at the
@@ -833,8 +1240,8 @@ func cacheRootsForSession(mode Mode, host HostFacts, worktree, sessionDir string
 // (physicalPlaces). An overlay there would discard writes the user granted
 // for good. Such a cache is simply not overlaid: the granted root is bound
 // writable as usual, the env floor sends the Go cache variables that pointed
-// there to the session scratch (ApplyEnvFloor), and other writes into it fail
-// where they happen instead of vanishing.
+// there to the session's temp directory (ApplyEnvFloor), and other writes into
+// it fail where they happen instead of vanishing.
 //
 // This is judged at resolution, for the scratch at wrapper creation, and
 // again at each spawn (servableCacheRoot), so a granted root retargeted since
@@ -1048,7 +1455,8 @@ func cacheStrategyFor(mode Mode, backend Backend, host HostFacts) CacheStrategy 
 func scopesFor(policy SandboxPolicy, host HostFacts, layout GitLayout, worktree string) (fileTool, spawned AccessScope) {
 	switch policy.Mode {
 	case ModeOff, ModeReadOnly:
-		// Reads anywhere (minus masked); no writes (session tmp is the only scratch).
+		// Reads anywhere (minus masked); no writes beyond the session's scratch
+		// and temp.
 		// ModeOff reaches here only as the write-blocked degrade — plain off never
 		// calls scopesFor — and takes read-only's scope by construction, because
 		// read-only is the box it stands in for.
@@ -1084,7 +1492,8 @@ func scopesFor(policy SandboxPolicy, host HostFacts, layout GitLayout, worktree 
 		// Spawned procs additionally read the common git dir + system roots (to
 		// execute), the host's developer-toolchain directories (macOS ships git and
 		// friends as xcrun shims that exec the real binary out of the active
-		// developer directory — ruled 2026-08-06), the user's global git config
+		// developer directory — ruled 2026-08-06), the Go toolchain root
+		// (HostFacts.GoRoot), the user's global git config
 		// FILES (git fatals on a present-but-unreadable ~/.gitconfig, so without
 		// them git was unusable in this mode on any host with a global config —
 		// read-only and file-exact, ruled 2026-08-07), the session's hook/MCP-server
@@ -1101,8 +1510,17 @@ func scopesFor(policy SandboxPolicy, host HostFacts, layout GitLayout, worktree 
 		// ReadRoots entry re-binds it (#6208). A masked root still stays masked in
 		// every mode: the fail-closed filter below applies to all of them.
 		devRoots := guardedHostRoots(host.DeveloperToolRoots, host.Home, worktree)
+		goRoot := guardedHostRoots([]string{host.GoRoot}, host.Home, worktree)
+		if len(goRoot) == 1 && (underByIdentity(goRoot[0], worktree) || insideAnotherWorktree(goRoot[0], layout, worktree, host.GitCeilingDirs)) {
+			// Admitted with a worktree of this repository, this session's or
+			// another's. Naming it again would grant whatever a task working
+			// in that worktree replaces it with. Containment is judged by file
+			// identity: on a case-insensitive filesystem another spelling of a
+			// worktree would otherwise read as outside it.
+			goRoot = nil
+		}
 		gitConfig := guardedHostRoots(slices.Concat(host.GitGlobalConfigPaths, host.GitSystemConfigPaths), host.Home, worktree)
-		readSpawn := dedupeRoots(slices.Concat(readFile, layout.ReadGrantPaths, defaultSystemReadRoots, devRoots, gitConfig, policy.InfraReadRoots))
+		readSpawn := dedupeRoots(slices.Concat(readFile, layout.ReadGrantPaths, defaultSystemReadRoots, devRoots, goRoot, gitConfig, policy.InfraReadRoots))
 		writeSpawn := dedupeRoots(slices.Concat(writeFile, layout.WritablePaths))
 		fileTool = AccessScope{Read: ReadWorktreeOnly, ReadRoots: readFile, WriteRoots: writeFile}
 		spawned = AccessScope{Read: ReadWorktreeOnly, ReadRoots: readSpawn, WriteRoots: writeSpawn}
@@ -1142,8 +1560,19 @@ func dedupeRoots(roots []string) []string {
 // through symlinks and the missing rest appended, so a path that does not exist
 // yet is still placed where creating it would land.
 func resolveExistingPrefix(p string) string {
-	return StripDataVolumeAlias(canonicalizeLongestPrefix(p, filepath.EvalSymlinks))
+	return resolvePrefixWith(p, evalSymlinksSharingParents(prefixLstat))
 }
+
+// resolvePrefixWith is resolveExistingPrefix over eval, so the paths of one
+// judgment can share eval and read each ancestor once between them.
+func resolvePrefixWith(p string, eval func(string) (string, error)) string {
+	return StripDataVolumeAlias(canonicalizeLongestPrefix(p, eval))
+}
+
+// prefixLstat reads a path without following it, to find where the path's
+// existing prefix resolves through symlinks. A test swaps it to count how
+// often one resolution rereads a path.
+var prefixLstat = os.Lstat
 
 // withResolvedMasks adds the symlink-resolved location of each masked path that
 // is reached through a symlink (for one not created yet, where creating it
@@ -1155,11 +1584,12 @@ func resolveExistingPrefix(p string) string {
 // /var/run -> /run) are listed already.
 func withResolvedMasks(masked []string) []string {
 	out := slices.Clone(masked)
+	eval := evalSymlinksSharingParents(os.Lstat)
 	for _, m := range masked {
 		if slices.Contains(defaultPseudoFSPaths, m) {
 			continue
 		}
-		resolved := resolveExistingPrefix(m)
+		resolved := StripDataVolumeAlias(canonicalizeLongestPrefix(m, eval))
 		// The filesystem's own spelling too (another letter case or Unicode
 		// normalization than the configured path), which the kernel reports
 		// for an opened file and the carve-outs are pinned to.
@@ -1212,7 +1642,7 @@ func withEvenerSecretMasks(masked []string, host HostFacts, worktree string, pre
 	for _, s := range secrets {
 		landing := physicalLanding(s.Path)
 		if s.Precreate && precreate {
-			_ = os.MkdirAll(landing, 0o700)
+			_ = fsatomic.MkdirAll(landing, 0o700)
 		}
 		for _, p := range []string{s.Path, landing} {
 			if !isUnderAnyRoot(p, masked) {
@@ -1228,8 +1658,9 @@ func withEvenerSecretMasks(masked []string, host HostFacts, worktree string, pre
 // denylist holds it, and the host's configured root (HostFacts.EvenerConfigRoot)
 // when XDG_CONFIG_HOME moved it, since the credentials live wherever the root
 // is. A user who removed ~/.config/evener from the denylist removed both, and one
-// who removed the relocated root itself removed that.
-func withEvenerConfigMask(masked []string, host HostFacts, policy SandboxPolicy) (all, configMasks []string) {
+// who removed the relocated root itself removed that. reads holds what the
+// judgments of one resolution have read.
+func withEvenerConfigMask(masked []string, host HostFacts, policy SandboxPolicy, reads *pathReads) (all, configMasks []string) {
 	def := filepath.Join(host.Home, ".config", "evener")
 	if !slices.Contains(masked, def) {
 		return masked, nil
@@ -1239,7 +1670,7 @@ func withEvenerConfigMask(masked []string, host HostFacts, policy SandboxPolicy)
 	// A config root the user denylisted themselves stays theirs: it is masked,
 	// and nothing is carved from it, since their own entries win.
 	for _, a := range policy.DenylistAdd {
-		if added := resolveHomePath(a, host.Home); sameDir(added, def) || sameDir(added, cr) {
+		if added := resolveHomePath(a, host.Home); sameDir(added, def, reads) || sameDir(added, cr, reads) {
 			configMasks = nil
 		}
 	}
@@ -1262,23 +1693,71 @@ func withEvenerConfigMask(masked []string, host HostFacts, policy SandboxPolicy)
 // (~/.CONFIG/EVENER is ~/.config/evener), or, for one not created yet, by
 // where creating each would land, in the filesystem's own spelling of the
 // existing part.
-func sameDir(a, b string) bool {
-	return a == b || sameFile(a, b) || resolveExistingPrefix(a) == resolveExistingPrefix(b) ||
-		onDiskSpelling(resolveExistingPrefix(a)) == onDiskSpelling(resolveExistingPrefix(b))
+func sameDir(a, b string, reads *pathReads) bool {
+	return a == b || reads.sameFile(a, b) || reads.existingPrefix(a) == reads.existingPrefix(b) ||
+		onDiskSpelling(reads.existingPrefix(a)) == onDiskSpelling(reads.existingPrefix(b))
 }
+
+// identityStat reads a path's identity for the checks that compare
+// directories by file. A test swaps it to count how often one resolution
+// rereads a directory.
+var identityStat = os.Stat
 
 // sameFile reports whether a and b both exist and are the same file.
 func sameFile(a, b string) bool {
-	fa, aerr := os.Stat(a)
-	fb, berr := os.Stat(b)
+	fa, aerr := identityStat(a)
+	fb, berr := identityStat(b)
 	return aerr == nil && berr == nil && os.SameFile(fa, fb)
 }
 
 // underByIdentity reports whether p, or a directory above it, is the existing
 // directory dir (sameFile), so containment holds under any spelling of either.
 func underByIdentity(p, dir string) bool {
+	var reads pathReads
+	return reads.underByIdentity(p, dir)
+}
+
+// pathReads holds what one judgment read: each path's file identity and where
+// its existing prefix resolves. The same ancestors are compared with every
+// mask, so a path is read once here, not once per mask, and a path's first
+// answer stands for the whole judgment.
+type pathReads struct {
+	identities map[string]os.FileInfo // a nil entry: the path does not exist
+	prefixes   map[string]string
+	// one walk for the whole judgment, so the ancestors of the paths it
+	// resolves are each read once between them
+	eval func(string) (string, error)
+}
+
+// sameFile reports whether a and b both exist and are the same file.
+func (reads *pathReads) sameFile(a, b string) bool {
+	fa, aOK := reads.identity(a)
+	fb, bOK := reads.identity(b)
+	return aOK && bOK && os.SameFile(fa, fb)
+}
+
+// identity returns the stat of p as identityStat gives it, reading it once.
+// A path that cannot be read, whether missing or refused, is remembered as
+// not read for the whole judgment, so one failed read is not repeated by
+// every judgment that names the path. A mask that cannot be compared by
+// identity is still held by the spelling checks.
+func (reads *pathReads) identity(p string) (os.FileInfo, bool) {
+	if info, read := reads.identities[p]; read {
+		return info, info != nil
+	}
+	info, err := identityStat(p)
+	if reads.identities == nil {
+		reads.identities = map[string]os.FileInfo{}
+	}
+	reads.identities[p] = info
+	return info, err == nil
+}
+
+// underByIdentity reports whether p, or a directory above it, is the existing
+// directory dir by file identity.
+func (reads *pathReads) underByIdentity(p, dir string) bool {
 	for {
-		if p == dir || sameFile(p, dir) {
+		if p == dir || reads.sameFile(p, dir) {
 			return true
 		}
 		parent := filepath.Dir(p)
@@ -1289,12 +1768,29 @@ func underByIdentity(p, dir string) bool {
 	}
 }
 
+// existingPrefix is resolveExistingPrefix, read once for the judgment.
+func (reads *pathReads) existingPrefix(p string) string {
+	if prefix, read := reads.prefixes[p]; read {
+		return prefix
+	}
+	if reads.eval == nil {
+		reads.eval = evalSymlinksSharingParents(prefixLstat)
+	}
+	prefix := resolvePrefixWith(p, reads.eval)
+	if reads.prefixes == nil {
+		reads.prefixes = map[string]string{}
+	}
+	reads.prefixes[p] = prefix
+	return prefix
+}
+
 // overlapsMaskByIdentity reports whether any of masked, other than the entries
 // standing for Evener's config mask (configMasks, as resolution listed them),
 // is by file identity at, above or inside the directory at. Only those exact
 // entries are exempt: a user's entry naming the same directory in another
-// case is theirs, and wins.
-func overlapsMaskByIdentity(masked, configMasks []string, at string) bool {
+// case is theirs, and wins. reads holds what the judgments of one resolution
+// have read.
+func overlapsMaskByIdentity(masked, configMasks []string, at string, reads *pathReads) bool {
 	return slices.ContainsFunc(masked, func(m string) bool {
 		if slices.Contains(configMasks, m) {
 			return false
@@ -1302,7 +1798,7 @@ func overlapsMaskByIdentity(masked, configMasks []string, at string) bool {
 		// The mask (through any symlink: os.Stat follows it) at or above the
 		// directory, the mask's spelling inside it, or where it now resolves
 		// inside it.
-		return underByIdentity(at, m) || underByIdentity(m, at) || underByIdentity(resolveExistingPrefix(m), at)
+		return reads.underByIdentity(at, m) || reads.underByIdentity(m, at) || reads.underByIdentity(reads.existingPrefix(m), at)
 	})
 }
 
@@ -1343,7 +1839,8 @@ func onDiskSpelling(p string) string {
 // through it, the same documented residual as a hard link in the worktree
 // (docs/internals/sandbox-internals.md, "Known residuals"); the sandboxed session cannot create
 // one, since it can neither write the carve-out nor see the masked file.
-func unmaskedContentRoots(candidates, masked, configMasks, writeRoots []string, home, worktree string, darwin bool) ([]string, map[string]string, map[string]bool) {
+// reads holds what the judgments of one resolution have read.
+func unmaskedContentRoots(candidates, masked, configMasks, writeRoots []string, home, worktree string, darwin bool, reads *pathReads) ([]string, map[string]string, map[string]bool) {
 	// A writable root can alias a content root through a symlink, so overlap is
 	// judged by resolved location as well as by spelling.
 	for _, w := range slices.Clone(writeRoots) {
@@ -1354,6 +1851,15 @@ func unmaskedContentRoots(candidates, masked, configMasks, writeRoots []string, 
 	var out []string
 	at := map[string]string{}
 	missing := map[string]bool{}
+	// A mask that is itself a symlink into a content root (~/.ssh pointing
+	// under the skills dir) would make its secrets readable through the
+	// carve-out. Where a mask resolves does not depend on the root.
+	maskTargets := map[string]string{}
+	for _, m := range masked {
+		if target, err := filepath.EvalSymlinks(m); err == nil {
+			maskTargets[m] = target
+		}
+	}
 	for _, root := range guardedHostRoots(candidates, home, worktree) {
 		switch {
 		case isUnderAnyRoot(root, defaultPseudoFSPaths),
@@ -1366,23 +1872,21 @@ func unmaskedContentRoots(candidates, masked, configMasks, writeRoots []string, 
 		// resolved spelling all use this same answer, so a swap in between
 		// cannot slip a different location in.
 		// One not created yet resolves to where creating it would land.
-		resolved := resolveExistingPrefix(root)
+		resolved := reads.existingPrefix(root)
 		if slices.ContainsFunc(writeRoots, func(w string) bool { return identifier.PathUnder(w, resolved) || identifier.PathUnder(resolved, w) }) ||
-			carveOutEscapes(resolved, root, masked) {
+			carveOutEscapes(resolved, root, masked, reads) {
 			continue
 		}
 		// The checks above compare spellings; on a case-insensitive volume a
 		// mask spelled in another case (~/.config/evener/SKILLS) is the same
 		// directory, so overlap with any mask but Evener's config mask is also
 		// judged by file identity.
-		if overlapsMaskByIdentity(masked, configMasks, resolved) {
+		if overlapsMaskByIdentity(masked, configMasks, resolved, reads) {
 			continue
 		}
-		// A mask that is itself a symlink into this root (~/.ssh pointing under
-		// the skills dir) would make its secrets readable through the carve-out.
 		if slices.ContainsFunc(masked, func(m string) bool {
-			rm, merr := filepath.EvalSymlinks(m)
-			return merr == nil && (identifier.PathUnder(rm, root) || identifier.PathUnder(rm, resolved))
+			target, isLink := maskTargets[m]
+			return isLink && (identifier.PathUnder(target, root) || identifier.PathUnder(target, resolved))
 		}) {
 			continue
 		}
@@ -1501,7 +2005,7 @@ func (rp ResolvedPolicy) maskOverlapsCarveOut(root string) bool {
 		_, err := os.Lstat(m)
 		return err == nil == rp.maskExistedAt[m] && resolveExistingPrefix(m) == rp.maskResolvedAt[m]
 	})
-	return overlapsMaskByIdentity(candidates, rp.configMasks, at)
+	return overlapsMaskByIdentity(candidates, rp.configMasks, at, &pathReads{})
 }
 
 // carveOutEscapes reports whether resolved, the symlink-resolved location of the
@@ -1510,7 +2014,8 @@ func (rp ResolvedPolicy) maskOverlapsCarveOut(root string) bool {
 // its own mask through a symlink at or below that mask.
 // The backends re-grant a carve-out at its real path, so such a root would
 // re-expose that other mask. Masks are compared both as written and resolved.
-func carveOutEscapes(resolved, root string, masked []string) bool {
+// reads holds what the judgments of one resolution have read.
+func carveOutEscapes(resolved, root string, masked []string, reads *pathReads) bool {
 	if isUnderAnyRoot(resolved, defaultPseudoFSPaths) {
 		return true
 	}
@@ -1525,14 +2030,14 @@ func carveOutEscapes(resolved, root string, masked []string) bool {
 	var own []string
 	for _, m := range masked {
 		if identifier.PathUnder(root, m) {
-			own = append(own, resolveExistingPrefix(m))
+			own = append(own, reads.existingPrefix(m))
 		}
 	}
 	isOwn := func(m string) bool {
 		if slices.Contains(own, m) {
 			return true
 		}
-		return slices.Contains(own, resolveExistingPrefix(m))
+		return slices.Contains(own, reads.existingPrefix(m))
 	}
 	for _, m := range masked {
 		if !identifier.PathUnder(root, m) && isOwn(m) {
@@ -1543,7 +2048,7 @@ func carveOutEscapes(resolved, root string, masked []string) bool {
 			// place inside it, so a symlink at or below the mask cannot redirect
 			// the re-grant to the config root or the store's metadata.
 			rel, err := filepath.Rel(m, root)
-			if err != nil || resolved != filepath.Join(resolveExistingPrefix(m), rel) {
+			if err != nil || resolved != filepath.Join(reads.existingPrefix(m), rel) {
 				return true
 			}
 			continue
@@ -1551,7 +2056,7 @@ func carveOutEscapes(resolved, root string, masked []string) bool {
 		if identifier.PathUnder(resolved, m) {
 			return true
 		}
-		if identifier.PathUnder(resolved, resolveExistingPrefix(m)) {
+		if identifier.PathUnder(resolved, reads.existingPrefix(m)) {
 			return true
 		}
 	}

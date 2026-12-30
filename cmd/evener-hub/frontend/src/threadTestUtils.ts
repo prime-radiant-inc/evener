@@ -1,4 +1,4 @@
-import type { HistoryUpdatedParams, QueueState, Thread, ThreadCapabilities } from "@evener/appwire-client";
+import type { HistoryUpdatedParams, QueueState, Thread, ThreadCapabilities, ThreadModel } from "@evener/appwire-client";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { wireThread } from "@evener/appwire-client/testing/notifications";
 
@@ -50,6 +50,50 @@ export function testThread(ref: string, overrides: TestThreadOverrides = {}): Th
       ...evener,
       queue: { ...wire.evener.queue, ...evener?.queue },
     },
+  };
+}
+
+/**
+ * testThreadModel builds the ThreadModel fixture the session chrome tests
+ * share, with per-field overrides applied on top of the shared defaults.
+ * `jobsTreeRevision` defaults to null, including when an override passes
+ * undefined, and is applied after the other overrides.
+ */
+export function testThreadModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
+  const { jobsTreeRevision = null, ...rest } = overrides;
+  return {
+    ref: "ref_a",
+    threadId: "thr_a",
+    name: "",
+    status: { type: "idle" },
+    modelProvider: "anthropic",
+    model: "claude",
+    visionModel: "",
+    askPending: false,
+    awaitingAnswer: false,
+    pendingEscalations: [],
+    turns: [],
+    queue: null,
+    tasks: null,
+    jobsUpdatedAt: null,
+    lastFrameAt: 0,
+    capabilities: ALL_CAPABILITIES,
+    goal: null,
+    humanNote: "",
+    agentNote: "",
+    sessionUrls: [],
+    contextUsed: 0,
+    contextWindow: 0,
+    contextPressure: 0,
+    contextAssumed: false,
+    compactionThreshold: 0,
+    usage: null,
+    workMillis: 0,
+    reasoningEffortLevels: [],
+    supportsReasoning: false,
+    cwd: "/tmp/project",
+    ...rest,
+    jobsTreeRevision,
   };
 }
 

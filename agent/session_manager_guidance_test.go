@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -55,6 +56,23 @@ func TestManagerRequestAllBranches(t *testing.T) {
 					t.Fatal("provider tool renaming changed")
 				}
 			}
+			promptBody := stripToolInventory(root.cachedSystemPrompt)
+			if strings.Contains(promptBody, "<agent-peer-message>") != (mode != "ordinary") {
+				t.Fatalf("mode %s: <agent-peer-message> frame tag presence = %t, want %t", mode, strings.Contains(promptBody, "<agent-peer-message>"), mode != "ordinary")
+			}
+			knownManagerTools := map[string]bool{}
+			for _, tc := range cases {
+				knownManagerTools[tc.name] = true
+			}
+			surface := root.reg.RegisteredNames()
+			for _, visible := range root.providerVisibleToolNames(root.reg.Names()) {
+				surface[visible] = true
+			}
+			for name, count := range toolMentionCounts(promptBody, knownManagerTools) {
+				if !surface[name] && count > mentionCapWithoutTheTool[name] {
+					t.Errorf("mode %s: prompt mentions unavailable tool %s (%d times)", mode, name, count)
+				}
+			}
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
 					index := slices.IndexFunc(req.Tools, func(td llm.ToolDefinition) bool { return td.Name == tc.name })
@@ -76,7 +94,7 @@ func TestManagerRequestAllBranches(t *testing.T) {
 					} else {
 						return
 					}
-					compiled := compileProjectionSchema(t, params)
+					compiled := compileToolParameters(t, params)
 					validate := func(raw string) error {
 						var args map[string]any
 						if err := json.Unmarshal([]byte(raw), &args); err != nil {

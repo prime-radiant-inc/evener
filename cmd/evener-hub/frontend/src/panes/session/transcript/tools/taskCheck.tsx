@@ -11,7 +11,12 @@
 // assistive tech reads. Both task surfaces share it: the transcript's
 // inline card and the tasks pane.
 import { isKnownTaskStatus, type TaskStatus, type TaskStatusValue } from "@evener/appwire-client";
-import { type LucideIcon, Square, SquareArrowUp, SquareCheck, SquarePlus, SquareX } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import Square from "lucide-react/icons/square";
+import SquareArrowUp from "lucide-react/icons/square-arrow-up";
+import SquareCheck from "lucide-react/icons/square-check";
+import SquarePlus from "lucide-react/icons/square-plus";
+import SquareX from "lucide-react/icons/square-x";
 import { ICON_STROKE } from "../../../../widgets/internal/iconStroke";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import styles from "./taskcheck.module.css";

@@ -1,14 +1,17 @@
 package hostlock
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
 
-func checkAcquireLock_Success(t *testing.T) {
+func TestAcquireLock_Success(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.lock")
 	rel, err := AcquireLock(path)
@@ -18,7 +21,7 @@ func checkAcquireLock_Success(t *testing.T) {
 	rel()
 }
 
-func checkAcquireLock_FailsIfHeld(t *testing.T) {
+func TestAcquireLock_FailsIfHeld(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.lock")
 	rel1, err := AcquireLock(path)
@@ -49,7 +52,7 @@ func checkAcquireLock_FailsIfHeld(t *testing.T) {
 			t.Fatal("second AcquireLock should fail while first is held")
 		}
 		// H002: verify the error comes from the flock stage, not some other path.
-		if !strings.Contains(res.err.Error(), "flock") {
+		if !errors.Is(res.err, syscall.EWOULDBLOCK) {
 			t.Fatalf("expected flock error, got: %v", res.err)
 		}
 	case <-time.After(2 * time.Second):
@@ -57,7 +60,7 @@ func checkAcquireLock_FailsIfHeld(t *testing.T) {
 	}
 }
 
-func checkAcquireLock_ReleaseUnblocks(t *testing.T) {
+func TestAcquireLock_ReleaseUnblocks(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.lock")
 	rel1, err := AcquireLock(path)
@@ -73,7 +76,7 @@ func checkAcquireLock_ReleaseUnblocks(t *testing.T) {
 	rel2()
 }
 
-func checkAcquireLock_MkdirAllError(t *testing.T) {
+func TestAcquireLock_MkdirAllError(t *testing.T) {
 	dir := t.TempDir()
 	// Create a file where a directory is expected.
 	blocker := filepath.Join(dir, "blocker")
@@ -85,12 +88,13 @@ func checkAcquireLock_MkdirAllError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when parent is a file")
 	}
-	if !strings.Contains(err.Error(), "mkdir lock parent") {
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "mkdir" || pathErr.Path != blocker {
 		t.Fatalf("expected mkdir lock parent error, got: %v", err)
 	}
 }
 
-func checkAcquireLock_OpenFileError(t *testing.T) {
+func TestAcquireLock_OpenFileError(t *testing.T) {
 	dir := t.TempDir()
 	// The lock parent exists (so MkdirAll succeeds), but the lock path
 	// itself is a directory. Opening a directory O_RDWR returns EISDIR,
@@ -103,7 +107,8 @@ func checkAcquireLock_OpenFileError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when lock path is a directory")
 	}
-	if !strings.Contains(err.Error(), "open lock") {
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "open" || pathErr.Path != path {
 		t.Fatalf("expected open lock error, got: %v", err)
 	}
 }

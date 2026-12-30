@@ -40,7 +40,7 @@ func newSpawnedRoster(t *testing.T) (*Roster, rendezvous.Entry) {
 	}
 }
 
-func fuzzScenarioRoster_LoadFromDir(t *testing.T) {
+func TestRoster_LoadFromDir(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:        1001,
@@ -69,7 +69,7 @@ func fuzzScenarioRoster_LoadFromDir(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRoster_FindBySessionID(t *testing.T) {
+func TestRoster_FindBySessionID(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:     1001,
@@ -88,7 +88,7 @@ func fuzzScenarioRoster_FindBySessionID(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRosterListOrdersByStartedAtAndID(t *testing.T) {
+func TestRosterListOrdersByStartedAtAndID(t *testing.T) {
 	base := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	r := NewRoster(t.TempDir(), nil)
 	r.byPID = map[int]LiveEntry{
@@ -109,7 +109,7 @@ func fuzzScenarioRosterListOrdersByStartedAtAndID(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRosterListDedupesSessionIDPreferringAppWireEntry(t *testing.T) {
+func TestRosterListDedupesSessionIDPreferringAppWireEntry(t *testing.T) {
 	base := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	r := NewRoster(t.TempDir(), nil)
 	r.byPID = map[int]LiveEntry{
@@ -139,13 +139,13 @@ func fuzzScenarioRosterListDedupesSessionIDPreferringAppWireEntry(t *testing.T) 
 	}
 }
 
-// fuzzScenarioRoster_PrunesUnreachableDeadProcess covers a dead process whose
+// TestRoster_PrunesUnreachableDeadProcess covers a dead process whose
 // rendezvous file never resolved a session id (no probe ever succeeded before
 // it died) - there is nothing to attribute a crash marker to, so it is still
-// dropped entirely. Contrast with fuzzScenarioRoster_SurfacesCrashedProcessAsErrored
+// dropped entirely. Contrast with TestRoster_SurfacesCrashedProcessAsErrored
 // below, where a resolved session id turns the same "dead process, stale file"
 // situation into a retained "errored" entry instead of a silent drop.
-func fuzzScenarioRoster_PrunesUnreachableDeadProcess(t *testing.T) {
+func TestRoster_PrunesUnreachableDeadProcess(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:     1001,
@@ -159,7 +159,7 @@ func fuzzScenarioRoster_PrunesUnreachableDeadProcess(t *testing.T) {
 	}
 }
 
-// fuzzScenarioRoster_SurfacesCrashedProcessAsErrored is the regression test for
+// TestRoster_SurfacesCrashedProcessAsErrored is the regression test for
 // kata zm6s: a session that was genuinely live (probe succeeded, session id
 // resolved) and then had its process SIGKILLed must not silently disappear
 // from the roster the same way a gracefully-finished session does - rendezvous
@@ -170,7 +170,7 @@ func fuzzScenarioRoster_PrunesUnreachableDeadProcess(t *testing.T) {
 // error lane) rather than dropped, so BuildTree's stateFor finds it and reports
 // "errored" instead of falling back to the generic "ended" every normally-
 // completed session also reports.
-func fuzzScenarioRoster_SurfacesCrashedProcessAsErrored(t *testing.T) {
+func TestRoster_SurfacesCrashedProcessAsErrored(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:       1001,
@@ -212,7 +212,7 @@ func fuzzScenarioRoster_SurfacesCrashedProcessAsErrored(t *testing.T) {
 	}
 }
 
-// fuzzScenarioRoster_SurfacesStaleCrashOnFreshRoster proves the crash marker
+// TestRoster_SurfacesStaleCrashOnFreshRoster proves the crash marker
 // does not depend on the roster's own in-memory history: a BRAND NEW Roster
 // (as after a hub restart) that discovers an already-stale rendezvous file -
 // dead PID, resolved session id, first refresh ever - must surface it as
@@ -220,7 +220,7 @@ func fuzzScenarioRoster_SurfacesCrashedProcessAsErrored(t *testing.T) {
 // durable signal is the file itself (still on disk because the daemon never
 // got to run its graceful-shutdown Remove()), not anything the roster
 // remembered from a previous Refresh.
-func fuzzScenarioRoster_SurfacesStaleCrashOnFreshRoster(t *testing.T) {
+func TestRoster_SurfacesStaleCrashOnFreshRoster(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:       1002,
@@ -267,7 +267,7 @@ func TestRoster_FailedProbeDoesNotAdmitColdEntryWithReusedPID(t *testing.T) {
 // "flash of no sessions" bug: a live daemon that transiently fails its /status
 // probe (busy daemon / overloaded host) must stay in the roster, not blank the
 // sidebar.
-func fuzzScenarioRoster_KeepsAliveDaemonThroughProbeFailures(t *testing.T) {
+func TestRoster_KeepsAliveDaemonThroughProbeFailures(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:       1001,
@@ -309,14 +309,14 @@ func fuzzScenarioRoster_KeepsAliveDaemonThroughProbeFailures(t *testing.T) {
 	}
 }
 
-// fuzzScenarioRoster_GarbageCollectsStaleDeadRendezvousFiles pins the
+// TestRoster_GarbageCollectsStaleDeadRendezvousFiles pins the
 // reclamation half of the crash-marker contract: a dead PID's rendezvous file
 // is retained (as an "errored" entry, kata zm6s) only while its crash is
 // fresh enough to matter. Once StartedAt is more than 24h in the past, or the
 // file never resolved a session id at all (nothing to attribute a crash to),
 // Refresh unlinks the file so dead-pid files stop accumulating forever. A
 // live PID's file is never touched.
-func fuzzScenarioRoster_GarbageCollectsStaleDeadRendezvousFiles(t *testing.T) {
+func TestRoster_GarbageCollectsStaleDeadRendezvousFiles(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now().UTC()
 	writeRendezvous(t, dir, rendezvous.Entry{
@@ -360,27 +360,14 @@ func fuzzScenarioRoster_GarbageCollectsStaleDeadRendezvousFiles(t *testing.T) {
 	}
 }
 
-func TestRosterGarbageCollectsStaleDeadRendezvousFiles(t *testing.T) {
-	fuzzScenarioRoster_GarbageCollectsStaleDeadRendezvousFiles(t)
-}
-
-func fuzzScenarioRoster_FindMissing(t *testing.T) {
+func TestRoster_FindMissing(t *testing.T) {
 	r := NewRoster(t.TempDir(), nil)
 	if _, ok := r.Find("missing"); ok {
 		t.Fatal("expected missing to return false")
 	}
 }
 
-func fuzzScenarioRoster_DefaultRunDir(t *testing.T) {
-	t.Setenv("HOME", "/tmp/fakehome")
-	t.Setenv("XDG_STATE_HOME", "")
-	want := filepath.Join("/tmp/fakehome", ".local", "state", "evener", "run") //nolint:gocritic // filepathJoin: base is a full home path; mirrors rendezvous.DefaultDir
-	if got, err := rendezvous.DefaultDir(); err != nil || got != want {
-		t.Fatalf("DefaultDir: got %q, %v want %q", got, err, want)
-	}
-}
-
-func fuzzScenarioRoster_Watch_PicksUpNewFile(t *testing.T) {
+func TestRoster_Watch_PicksUpNewFile(t *testing.T) {
 	dir := t.TempDir()
 	r := NewRoster(dir, fakeProber{sessionID: "02wMz5Txv1C3Hut0M8GCeB"})
 
@@ -427,7 +414,7 @@ func (p *runningSubagentProber) Probe(rendezvous.Entry) ProbeResult {
 	return p.result
 }
 
-func fuzzScenarioRoster_CarriesRunningSubagentsWithoutRoutingThem(t *testing.T) {
+func TestRoster_CarriesRunningSubagentsWithoutRoutingThem(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{PID: 1001, Address: "127.0.0.1:50001"})
 	prober := &runningSubagentProber{result: ProbeResult{
@@ -469,7 +456,7 @@ func (p fakeProber) Probe(rendezvous.Entry) ProbeResult {
 	return ProbeResult{SessionID: p.sessionID, Status: p.status, PendingAsk: p.pendingAsk, OK: true}
 }
 
-func fuzzScenarioRoster_CarriesPendingAskFromProber(t *testing.T) {
+func TestRoster_CarriesPendingAskFromProber(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{
 		PID:     1001,
@@ -484,16 +471,12 @@ func fuzzScenarioRoster_CarriesPendingAskFromProber(t *testing.T) {
 	}
 }
 
-func TestRosterRunningSubagent(t *testing.T) {
-	fuzzScenarioRoster_CarriesRunningSubagentsWithoutRoutingThem(t)
-}
-
 // The roster carries each in-process child's own projected status beside its
 // ID, so consumers can render a settled (idle) delegate without treating
 // liveness as activity. SubagentState reports ("", true) for a live child
 // whose daemon carried no state (old daemon), and ("", false) for a child no
 // live parent owns. List/Find hand out defensive copies, like the IDs slice.
-func fuzzScenarioRoster_CarriesRunningSubagentStates(t *testing.T) {
+func TestRoster_CarriesRunningSubagentStates(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{PID: 1001, Address: "127.0.0.1:50001"})
 	prober := &runningSubagentProber{result: ProbeResult{
@@ -535,10 +518,6 @@ func fuzzScenarioRoster_CarriesRunningSubagentStates(t *testing.T) {
 	if again, _ := r.Find("01PARENT"); again.RunningSubagentStates["01BUSY"] != "active" {
 		t.Fatal("Find must return a defensive copy of running subagent states")
 	}
-}
-
-func TestRosterRunningSubagentStates(t *testing.T) {
-	fuzzScenarioRoster_CarriesRunningSubagentStates(t)
 }
 
 func TestRosterCarriesRunningJobsDefensively(t *testing.T) {
@@ -632,7 +611,7 @@ func TestRosterSubagentUnresolvedOwner(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRoster_ListReturnsDefensiveRunningIDs(t *testing.T) {
+func TestRoster_ListReturnsDefensiveRunningIDs(t *testing.T) {
 	r := NewRosterWithEntries(LiveEntry{
 		SessionID:          "parent",
 		RunningSubagentIDs: []string{"child"},
@@ -641,58 +620,6 @@ func fuzzScenarioRoster_ListReturnsDefensiveRunningIDs(t *testing.T) {
 	got[0].RunningSubagentIDs[0] = "mutated"
 	if r.List()[0].RunningSubagentIDs[0] != "child" {
 		t.Fatal("List must return a defensive copy of running subagent IDs")
-	}
-}
-
-func TestRosterListReturnsDefensiveSubagentIDs(t *testing.T) {
-	fuzzScenarioRoster_ListReturnsDefensiveRunningIDs(t)
-}
-
-func fuzzScenarioRoster_FingerprintIncludesRunningIDs(t *testing.T) {
-	base := map[string]LiveEntry{"parent": {RunningSubagentIDs: []string{"child-a"}}}
-	changed := map[string]LiveEntry{"parent": {RunningSubagentIDs: []string{"child-b"}}}
-	if rosterFingerprint(base) == rosterFingerprint(changed) {
-		t.Fatal("roster fingerprint must change when only running IDs change")
-	}
-	crashed := map[string]LiveEntry{"parent": {RunningSubagentIDs: []string{"child-a"}, Crashed: true}}
-	if rosterFingerprint(base) == rosterFingerprint(crashed) {
-		t.Fatal("roster fingerprint must change when only crash provenance changes")
-	}
-}
-
-func TestRosterFingerprint(t *testing.T) { fuzzScenarioRoster_FingerprintIncludesRunningIDs(t) }
-
-// An unanswered ask or a blocked escalation arriving or resolving changes
-// what the hub may offer for the session — the list-row fallback folds both
-// flags out of Clear, matching the daemon's clear gate — so each must move
-// the fingerprint on its own, or onChange never invalidates and clients keep
-// a clear affordance the RPC would refuse (or lose one it would accept).
-func TestRosterFingerprintIncludesPendingAskAndPendingEscalation(t *testing.T) {
-	base := map[string]LiveEntry{"parent": {Status: "idle"}}
-	ask := map[string]LiveEntry{"parent": {Status: "idle", PendingAsk: true}}
-	escalated := map[string]LiveEntry{"parent": {Status: "idle", PendingEscalation: true}}
-	if rosterFingerprint(base) == rosterFingerprint(ask) {
-		t.Fatal("roster fingerprint must change when an unanswered ask appears without a status change")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(escalated) {
-		t.Fatal("roster fingerprint must change when a blocked escalation appears without a status change")
-	}
-	if rosterFingerprint(ask) == rosterFingerprint(escalated) {
-		t.Fatal("roster fingerprint must distinguish an ask from an escalation")
-	}
-}
-
-// awaitingAnswer decides the Clear bit and the needs-you mark on its own, so a
-// probe that flips only it must invalidate navigation even while the status
-// sits on the same awaiting word.
-func TestRosterFingerprintIncludesAwaitingAnswer(t *testing.T) {
-	base := map[string]LiveEntry{"parent": {Status: "awaiting"}}
-	awaiting := map[string]LiveEntry{"parent": {Status: "awaiting", AwaitingAnswer: true}}
-	if awaitingFingerprint := rosterFingerprint(awaiting); awaitingFingerprint == rosterFingerprint(base) {
-		t.Fatal("roster fingerprint must change when awaitingAnswer appears without a status change")
-	}
-	if rosterFingerprint(awaiting) != rosterFingerprint(map[string]LiveEntry{"parent": {Status: "awaiting", AwaitingAnswer: true}}) {
-		t.Fatal("roster fingerprint must be stable across identical entries")
 	}
 }
 
@@ -711,32 +638,6 @@ func TestProbeAndLiveEntryCarryAwaitingAnswer(t *testing.T) {
 	entry := LiveEntryThreadFacts(LiveEntry{SessionID: "s1"}, result)
 	if !entry.AwaitingAnswer || entry.PendingAsk {
 		t.Fatalf("live entry = %+v, want awaitingAnswer alone", entry)
-	}
-}
-
-// A row names the oldest pending card's action and target. A card replaced
-// while another stays pending leaves PendingEscalation set, so the cards have to
-// move the fingerprint too, or navigation keeps showing the card that is gone.
-func TestRosterFingerprintMovesWhenAnEscalationCardIsReplaced(t *testing.T) {
-	cards := func(ids ...string) []appwire.SandboxEscalationRequested {
-		out := make([]appwire.SandboxEscalationRequested, 0, len(ids))
-		for _, id := range ids {
-			out = append(out, appwire.SandboxEscalationRequested{EscalationID: id})
-		}
-		return out
-	}
-	entry := func(ids ...string) map[string]LiveEntry {
-		return map[string]LiveEntry{"parent": {Status: "active", PendingEscalation: true, PendingEscalations: cards(ids...)}}
-	}
-	base := rosterFingerprint(entry("esc_1", "esc_2"))
-	if again := rosterFingerprint(entry("esc_1", "esc_2")); again != base {
-		t.Fatal("the same cards must hash the same")
-	}
-	if replaced := rosterFingerprint(entry("esc_2", "esc_3")); replaced == base {
-		t.Fatal("roster fingerprint must change when the first card is replaced while another stays pending")
-	}
-	if rosterFingerprint(entry("esc_1")) == base {
-		t.Fatal("roster fingerprint must change when a second card is raised behind the first")
 	}
 }
 
@@ -779,14 +680,52 @@ func TestRosterRefreshCarriesEscalationCardsAndFiresOnAReplacedCard(t *testing.T
 	}
 }
 
-// Every roster hand-off goes through CloneLiveEntry, so a caller that edits a
-// card it was handed must not reach the roster's copy.
-func TestCloneLiveEntryOwnsPendingEscalations(t *testing.T) {
-	original := LiveEntry{PendingEscalations: []appwire.SandboxEscalationRequested{{EscalationID: "esc_1", DeniedPath: "/srv/docs/a.md"}}}
+// Every roster hand-off goes through CloneLiveEntry, so a caller that edits what
+// it was handed must not reach the roster's copy, through any field.
+func TestCloneLiveEntrySharesNoMemory(t *testing.T) {
+	var original LiveEntry
+	fillNonZero(reflect.ValueOf(&original).Elem())
 	clone := CloneLiveEntry(original)
-	original.PendingEscalations[0].DeniedPath = "mutated"
-	if clone.PendingEscalations[0].DeniedPath != "/srv/docs/a.md" {
-		t.Fatalf("clone card changed through the original: %+v", clone.PendingEscalations)
+	if !reflect.DeepEqual(clone, original) {
+		t.Fatalf("clone = %+v, want %+v", clone, original)
+	}
+	requireNoSharedMemory(t, "LiveEntry", reflect.ValueOf(original), reflect.ValueOf(clone))
+}
+
+// requireNoSharedMemory walks two equal values and reports each pointer, slice or
+// map that both refer to. A nil one hides whether it would be shared, so it fails
+// too.
+func requireNoSharedMemory(t *testing.T, path string, a, b reflect.Value) {
+	t.Helper()
+	switch a.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map:
+		if a.IsNil() || b.IsNil() {
+			t.Errorf("%s is empty, so the clone was not tested", path)
+			return
+		}
+		if a.Pointer() == b.Pointer() {
+			t.Errorf("%s is shared with the clone", path)
+			return
+		}
+	}
+	switch a.Kind() {
+	case reflect.Struct:
+		if a.Type() == reflect.TypeFor[time.Time]() {
+			return
+		}
+		for i := range a.NumField() {
+			requireNoSharedMemory(t, path+"."+a.Type().Field(i).Name, a.Field(i), b.Field(i))
+		}
+	case reflect.Pointer:
+		requireNoSharedMemory(t, path, a.Elem(), b.Elem())
+	case reflect.Slice:
+		requireNoSharedMemory(t, path+"[]", a.Index(0), b.Index(0))
+	case reflect.Map:
+		for _, key := range a.MapKeys() {
+			requireNoSharedMemory(t, path+"[]", a.MapIndex(key), b.MapIndex(key))
+		}
+	case reflect.Interface, reflect.Func, reflect.Chan:
+		t.Errorf("%s has kind %s, which this walk cannot compare", path, a.Kind())
 	}
 }
 
@@ -852,33 +791,6 @@ func taskProgress(total, done, cancelled int, current *appwire.TaskSummary) *app
 	return &appwire.TaskAggregate{Total: total, Done: done, Cancelled: cancelled, Remaining: total - done - cancelled, Current: current}
 }
 
-// Task progress renders as the row's task line (S13a), so each fact the line
-// shows must move the fingerprint on its own while the status holds still, or
-// onChange never invalidates navigation and the row keeps a stale task.
-func TestRosterFingerprintIncludesTaskProgress(t *testing.T) {
-	withTasks := func(tasks *appwire.TaskAggregate) map[string]LiveEntry {
-		return map[string]LiveEntry{"parent": {Status: "active", Tasks: tasks}}
-	}
-	settleRace := &appwire.TaskSummary{ID: 4, Description: "Fix the settle/drain race"}
-	base := withTasks(taskProgress(7, 2, 1, settleRace))
-	if rosterFingerprint(base) != rosterFingerprint(withTasks(taskProgress(7, 2, 1, &appwire.TaskSummary{ID: 4, Description: "Fix the settle/drain race"}))) {
-		t.Fatal("roster fingerprint must not change when the task progress is identical")
-	}
-	for name, changed := range map[string]map[string]LiveEntry{
-		"a task is added":             withTasks(taskProgress(8, 2, 1, settleRace)),
-		"a task is done":              withTasks(taskProgress(7, 3, 1, settleRace)),
-		"a task is cancelled":         withTasks(taskProgress(7, 2, 2, settleRace)),
-		"another task is current":     withTasks(taskProgress(7, 2, 1, &appwire.TaskSummary{ID: 5, Description: "Fix the settle/drain race"})),
-		"the current task is renamed": withTasks(taskProgress(7, 2, 1, &appwire.TaskSummary{ID: 4, Description: "Fix the drain race"})),
-		"no task is current":          withTasks(taskProgress(7, 2, 1, nil)),
-		"the task progress goes away": withTasks(nil),
-	} {
-		if rosterFingerprint(base) == rosterFingerprint(changed) {
-			t.Errorf("roster fingerprint must change when %s", name)
-		}
-	}
-}
-
 // The observable half, and the probe-to-roster hop: the task progress a probe
 // reports must reach the entry Refresh publishes, a refresh that moves it must
 // fire onChange, and one that does not must stay silent. The roster owns its
@@ -926,115 +838,6 @@ func TestRosterRefreshFiresOnChangeWhenTasksMove(t *testing.T) {
 	r.Refresh()
 	if changes != 2 {
 		t.Fatalf("the task progress going away fired onChange %d times total, want 2", changes)
-	}
-}
-
-func TestRosterFingerprintIncludesRunningJobIdentityAndStatus(t *testing.T) {
-	base := map[string]LiveEntry{"parent": {RunningJobs: []appwire.EvenerJobInfo{{JobID: "job_shell", JobType: "shell", Status: "running"}}}}
-	statusChanged := map[string]LiveEntry{"parent": {RunningJobs: []appwire.EvenerJobInfo{{JobID: "job_shell", JobType: "shell", Status: "awaiting"}}}}
-	identityChanged := map[string]LiveEntry{"parent": {RunningJobs: []appwire.EvenerJobInfo{{JobID: "job_watch", JobType: "watch", Status: "running"}}}}
-	if rosterFingerprint(base) == rosterFingerprint(statusChanged) {
-		t.Fatal("roster fingerprint must change when a running job status changes")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(identityChanged) {
-		t.Fatal("roster fingerprint must change when running job identity changes")
-	}
-}
-
-// DeliveryTimes feeds the activity panel's timeline. A delivery can change the
-// ring without changing the count (the daemon-restore case rebuilds it empty),
-// so it must move the fingerprint on its own or navigation never invalidates.
-func TestRosterFingerprintIncludesWatchDeliveryTimes(t *testing.T) {
-	watch := func(times []string) map[string]LiveEntry {
-		return map[string]LiveEntry{"parent": {Watches: []appwire.EvenerWatchInfo{{
-			ID: "watch-1", Source: "self", Deliveries: 2, DeliveryTimes: times,
-			CreatedAt: "2026-09-12T10:00:00Z", Active: true,
-		}}}}
-	}
-	base := watch([]string{"2026-09-12T10:00:01Z", "2026-09-12T10:00:02Z"})
-	same := watch([]string{"2026-09-12T10:00:01Z", "2026-09-12T10:00:02Z"})
-	changed := watch([]string{"2026-09-12T10:00:01Z", "2026-09-12T10:00:03Z"})
-	emptied := watch(nil)
-	if rosterFingerprint(base) != rosterFingerprint(same) {
-		t.Fatal("roster fingerprint must not change when the delivery instants are identical")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(changed) {
-		t.Fatal("roster fingerprint must change when a delivery instant changes")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(emptied) {
-		t.Fatal("roster fingerprint must change when the delivery ring is rebuilt empty")
-	}
-}
-
-// A listed child's own watches render on the child's row, so any change the
-// sidebar shows there — a new watch, a delivery, a flip to inactive — must move
-// the fingerprint or onChange never invalidates navigation and the child keeps a
-// stale watch list.
-func TestRosterFingerprintIncludesChildWatches(t *testing.T) {
-	withChild := func(watches []appwire.EvenerWatchInfo) map[string]LiveEntry {
-		return map[string]LiveEntry{"parent": {
-			RunningSubagentIDs: []string{"child"},
-			ChildWatches:       map[string][]appwire.EvenerWatchInfo{"child": watches},
-		}}
-	}
-	base := withChild([]appwire.EvenerWatchInfo{{
-		ID: "watch-child", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: true, Deliveries: 1,
-	}})
-	same := withChild([]appwire.EvenerWatchInfo{{
-		ID: "watch-child", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: true, Deliveries: 1,
-	}})
-	renamed := withChild([]appwire.EvenerWatchInfo{{
-		ID: "watch-renamed", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: true, Deliveries: 1,
-	}})
-	disarmed := withChild([]appwire.EvenerWatchInfo{{
-		ID: "watch-child", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: false, Deliveries: 1,
-	}})
-	emptied := withChild(nil)
-	if rosterFingerprint(base) != rosterFingerprint(same) {
-		t.Fatal("roster fingerprint must not change when a child's watches are identical")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(renamed) {
-		t.Fatal("roster fingerprint must change when a child's watch identity changes")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(disarmed) {
-		t.Fatal("roster fingerprint must change when a child's watch flips inactive")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(emptied) {
-		t.Fatal("roster fingerprint must change when a child's watches are emptied")
-	}
-}
-
-// An event watch's every-Nth throttle and its filter change how often it fires,
-// so changing either must move the fingerprint or the sidebar keeps a row whose
-// cadence no longer matches the daemon. A daemon that reports the same watches
-// in another order has not changed anything.
-func TestRosterFingerprintIncludesEventCadenceEveryAndFilter(t *testing.T) {
-	watch := func(cadence appwire.EvenerWatchCadence) map[string]LiveEntry {
-		return map[string]LiveEntry{"parent": {Watches: []appwire.EvenerWatchInfo{{
-			ID: "watch-1", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: true,
-			Cadence: []appwire.EvenerWatchCadence{cadence},
-		}}}}
-	}
-	base := watch(appwire.EvenerWatchCadence{Kind: "events"})
-	same := watch(appwire.EvenerWatchCadence{Kind: "events"})
-	throttled := watch(appwire.EvenerWatchCadence{Kind: "events", Every: 3})
-	filtered := watch(appwire.EvenerWatchCadence{Kind: "events", Filter: "status=error"})
-	if rosterFingerprint(base) != rosterFingerprint(same) {
-		t.Fatal("roster fingerprint must not change when the same cadence is reported")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(throttled) {
-		t.Fatal("roster fingerprint must change when only the event cadence every count changes")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(filtered) {
-		t.Fatal("roster fingerprint must change when only the event cadence filter changes")
-	}
-
-	a := appwire.EvenerWatchInfo{ID: "watch-a", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: true}
-	b := appwire.EvenerWatchInfo{ID: "watch-b", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: true}
-	forward := map[string]LiveEntry{"parent": {Watches: []appwire.EvenerWatchInfo{a, b}}}
-	reverse := map[string]LiveEntry{"parent": {Watches: []appwire.EvenerWatchInfo{b, a}}}
-	if rosterFingerprint(forward) != rosterFingerprint(reverse) {
-		t.Fatal("roster fingerprint must not change when a daemon lists the same watches in another order")
 	}
 }
 
@@ -1117,7 +920,7 @@ func (p *gateProber) Probe(rendezvous.Entry) ProbeResult {
 // TestRoster_ListStaysResponsiveDuringSlowProbe is the regression test for the
 // startup/refresh hang: Refresh must probe without holding the roster lock, so
 // List() returns the last good snapshot instead of blocking on a slow probe.
-func fuzzScenarioRoster_ListStaysResponsiveDuringSlowProbe(t *testing.T) {
+func TestRoster_ListStaysResponsiveDuringSlowProbe(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{PID: 1001, Address: "127.0.0.1:1", SessionID: "01S"})
 	started := make(chan struct{}, 1)
@@ -1166,7 +969,7 @@ func (p *flakyProber) Probe(rendezvous.Entry) ProbeResult {
 	return ProbeResult{SessionID: p.sessionID, Status: p.status, OK: true}
 }
 
-func fuzzScenarioPreferLiveEntry(t *testing.T) {
+func TestPreferLiveEntry(t *testing.T) {
 	base := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name      string
@@ -1231,7 +1034,7 @@ func fuzzScenarioPreferLiveEntry(t *testing.T) {
 	}
 }
 
-func fuzzScenarioProcessAlive(t *testing.T) {
+func TestProcessAlive(t *testing.T) {
 	if processAlive(0) {
 		t.Fatal("processAlive(0) should be false")
 	}
@@ -1261,7 +1064,7 @@ func (p *statusProber) Probe(rendezvous.Entry) ProbeResult {
 // consecutive Refresh snapshots must fire the status hook with that
 // session's id, so the hub can re-read just that session's on-disk meta
 // instead of waiting for the next full past-index rebuild.
-func fuzzScenarioRoster_OnStatusChangeFiresForTransitioningSession(t *testing.T) {
+func TestRoster_OnStatusChangeFiresForTransitioningSession(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{PID: 1001, Address: "127.0.0.1:50001"})
 
@@ -1284,7 +1087,7 @@ func fuzzScenarioRoster_OnStatusChangeFiresForTransitioningSession(t *testing.T)
 // a Refresh whose per-session status set is identical to the prior snapshot
 // must not fire the hook, so a targeted re-read isn't triggered on every
 // roster poll (only genuine transitions).
-func fuzzScenarioRoster_OnStatusChangeNotFiredWhenStatusUnchanged(t *testing.T) {
+func TestRoster_OnStatusChangeNotFiredWhenStatusUnchanged(t *testing.T) {
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{PID: 1001, Address: "127.0.0.1:50001"})
 
@@ -1303,7 +1106,7 @@ func fuzzScenarioRoster_OnStatusChangeNotFiredWhenStatusUnchanged(t *testing.T) 
 
 // A status transition drives PastIndex.RefreshStatus, which re-reads the
 // session's on-disk meta and bumps navigation's InputsVersion on a root change.
-func fuzzScenarioRoster_StatusChangeDrivesPastIndexRefreshAndVersionBump(t *testing.T) {
+func TestRoster_StatusChangeDrivesPastIndexRefreshAndVersionBump(t *testing.T) {
 	stateRoot := t.TempDir()
 	proj := filepath.Join(stateRoot, "project-test-0123456789")
 	base := time.Unix(1_700_000_000, 0)
@@ -1357,7 +1160,7 @@ func fuzzScenarioRoster_StatusChangeDrivesPastIndexRefreshAndVersionBump(t *test
 	}
 }
 
-func fuzzScenarioNewRosterWithEntries(t *testing.T) {
+func TestNewRosterWithEntries(t *testing.T) {
 	r := NewRosterWithEntries(
 		LiveEntry{PID: 1, Address: "127.0.0.1:1", SessionID: "01A"},
 		LiveEntry{PID: 2, Address: "127.0.0.1:2", SessionID: "01B"},
@@ -2478,7 +2281,11 @@ func TestRosterAnnouncesASessionGoneOnceAndOnlyForGood(t *testing.T) {
 	roster := NewRoster(dir, prober)
 	roster.SetProcessAlive(func(int) bool { return true })
 	var announced []string
-	roster.SetOnSessionGone(func(gone LiveEntry) { announced = append(announced, gone.SessionID) })
+	var crashed bool
+	roster.SetOnSessionGone(func(gone LiveEntry) {
+		announced = append(announced, gone.SessionID)
+		crashed = gone.Crashed
+	})
 	roster.Refresh()
 	if len(announced) != 0 {
 		t.Fatalf("a confirmed daemon was announced gone: %v", announced)
@@ -2512,6 +2319,9 @@ func TestRosterAnnouncesASessionGoneOnceAndOnlyForGood(t *testing.T) {
 	if len(announced) != 1 || announced[0] != "01GONE" {
 		t.Fatalf("crashed daemon announced %v, want once", announced)
 	}
+	if !crashed {
+		t.Fatal("a daemon whose process died was announced as an ordinary exit")
+	}
 	announced = nil
 
 	// Confirmed again (the crashed path removed the stale file; a daemon
@@ -2526,6 +2336,9 @@ func TestRosterAnnouncesASessionGoneOnceAndOnlyForGood(t *testing.T) {
 	roster.Refresh()
 	if len(announced) != 1 || announced[0] != "01GONE" {
 		t.Fatalf("exited daemon announced %v, want once", announced)
+	}
+	if crashed {
+		t.Fatal("a daemon that removed its file was announced as a crash")
 	}
 	announced = nil
 
@@ -2701,38 +2514,64 @@ func TestRosterSubagentStateEmptyID(t *testing.T) {
 	}
 }
 
-// TestSnapshotSkipsThePerPIDProjection pins the cost separation between the two
-// snapshot shapes. Navigation calls Snapshot and never reads a per-PID
-// projection, so Snapshot must not build one; the ownership question needs every
-// process before the per-session dedup, which only OwnershipSnapshot carries.
-//
-// The assertion is on allocations, not time: the projection deep-copies every
-// entry, so a Snapshot that built it would allocate markedly more than one that
-// does not. Both are measured over an entry carrying real child, job and watch
-// state, which is the state a navigation snapshot pays to copy.
-func TestSnapshotSkipsThePerPIDProjection(t *testing.T) {
-	// Not parallel: testing.AllocsPerRun pins GOMAXPROCS to 1.
-	entry := LiveEntry{
-		Entry:              rendezvous.Entry{PID: 4242, ThreadID: "thread", SessionID: "thread"},
-		SessionID:          "thread",
-		Status:             "active",
-		RunningSubagentIDs: []string{"child-a", "child-b"},
+// TestOwnershipSnapshotCarriesEveryConfirmedProcess pins the per-PID projection
+// the ownership question needs: two processes serving one session are both in
+// Confirmed, while the navigation listing keeps one row for the session.
+func TestOwnershipSnapshotCarriesEveryConfirmedProcess(t *testing.T) {
+	process := func(pid int) LiveEntry {
+		return LiveEntry{
+			Entry:     rendezvous.Entry{PID: pid, ThreadID: "thread", SessionID: "thread"},
+			SessionID: "thread",
+			Status:    "active",
+		}
 	}
-	roster := NewRosterWithEntries(entry)
-	if got := len(roster.OwnershipSnapshot().Confirmed); got != 1 {
-		t.Fatalf("ownership snapshot carries %d confirmed processes, want 1", got)
+	snapshot := NewRosterWithEntries(process(4242), process(4243)).OwnershipSnapshot()
+	var pids []int
+	for _, entry := range snapshot.Confirmed {
+		pids = append(pids, entry.PID)
 	}
-	// Snapshot has no per-PID projection to reach for: the shape carries only
-	// the navigation answers. The compile-time absence is the strong claim this
-	// allocation check backs up.
-	navAllocs := testing.AllocsPerRun(50, func() { _ = roster.Snapshot() })
-	ownAllocs := testing.AllocsPerRun(50, func() { _ = roster.OwnershipSnapshot() })
-	// Navigation must be strictly cheaper, which is only true while it builds no
-	// per-PID projection. The measured gap on this fixture is small because the
-	// entry carries little copied state, so the assertion is the direction, not a
-	// hand-picked margin: a Snapshot that also built the projection would land on
-	// the same count as the ownership call.
-	if navAllocs >= ownAllocs {
-		t.Fatalf("navigation snapshot allocated %.0f, ownership snapshot %.0f: navigation is still paying for the per-PID projection", navAllocs, ownAllocs)
+	slices.Sort(pids)
+	if !slices.Equal(pids, []int{4242, 4243}) {
+		t.Fatalf("ownership snapshot confirms processes %v, want 4242 and 4243", pids)
+	}
+	if got := len(snapshot.Live); got != 1 {
+		t.Fatalf("navigation listing carries %d rows for one session, want 1", got)
+	}
+}
+
+// A daemon of another protocol fences its session for as long as it may still
+// be there. The end is announced once, whether the daemon was listed or its
+// claim was parked unresolved when it went.
+func TestRosterAnnouncesTheEndOfAFenceOnce(t *testing.T) {
+	for name, parked := range map[string]bool{"listed": false, "parked unresolved": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			entry := rendezvous.Entry{PID: 1001, SessionID: "01OLD", ThreadID: "01OLD", Protocol: "evener-appwire-v1", Endpoint: "ws://daemon/rpc"}
+			writeRendezvous(t, dir, entry)
+			roster := NewRoster(dir, mismatchProber{sessionID: "01OLD"}).SetProcessAlive(func(int) bool { return true })
+			var ended []string
+			roster.SetOnFenceEnded(func(was LiveEntry) { ended = append(ended, was.SessionID) })
+			roster.Refresh()
+			if parked {
+				entry.Endpoint = "ws://moved/rpc"
+				writeRendezvous(t, dir, entry)
+				roster.prober = &flakyProber{sessionID: "01OLD", fail: true}
+			}
+			roster.Refresh()
+			if got := len(roster.UnconfirmedEntries()) != 0; got != parked {
+				t.Fatalf("unresolved claim = %t, want %t", got, parked)
+			}
+			if len(ended) != 0 {
+				t.Fatalf("announced %q while the daemon may still be there", ended)
+			}
+			if err := os.Remove(filepath.Join(dir, "1001.json")); err != nil {
+				t.Fatal(err)
+			}
+			roster.Refresh()
+			roster.Refresh()
+			if !slices.Equal(ended, []string{"01OLD"}) {
+				t.Errorf("announced %q, want the session once", ended)
+			}
+		})
 	}
 }

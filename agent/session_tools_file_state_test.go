@@ -493,8 +493,8 @@ func TestApplyPatchTracksReadAndMismatchState(t *testing.T) {
 		// Destination directory must not be tracked as read or stamped.
 		blockedKey := s.resolveFilePath(blockedDir)
 		s.readFilesMu.RLock()
-		_, dstRead := s.readFiles[blockedKey]
-		_, dstStamped := s.fileStamps[blockedKey]
+		dstRead := s.readHistory.WasRead(blockedKey)
+		_, dstStamped := s.readHistory.Stamp(blockedKey)
 		s.readFilesMu.RUnlock()
 		if dstRead || dstStamped {
 			t.Fatalf("failed move tracked destination directory: read=%v stamped=%v", dstRead, dstStamped)
@@ -691,7 +691,7 @@ func TestMemoryWriteAndEditTrackReadState(t *testing.T) {
 		}); !res.IsError {
 			t.Fatalf("expected memory_write without when to fail: %+v", res)
 		}
-		if s.fileReadGuard(env).ReadBeforeWriteWarning(abs) == "" {
+		if s.fileToolTracker(env).ReadBeforeWriteWarning(abs) == "" {
 			t.Fatal("failed memory_write tracked unread page")
 		}
 
@@ -703,7 +703,7 @@ func TestMemoryWriteAndEditTrackReadState(t *testing.T) {
 		}); !res.IsError {
 			t.Fatalf("expected memory_edit mismatch to fail: %+v", res)
 		}
-		if s.fileReadGuard(env).ReadBeforeWriteWarning(abs) == "" {
+		if s.fileToolTracker(env).ReadBeforeWriteWarning(abs) == "" {
 			t.Fatal("failed memory_edit tracked unread page")
 		}
 
@@ -717,7 +717,7 @@ func TestMemoryWriteAndEditTrackReadState(t *testing.T) {
 		}
 		key := s.resolveFilePath(abs)
 		s.readFilesMu.RLock()
-		_, hasStampBeforeDelete := s.fileStamps[key]
+		_, hasStampBeforeDelete := s.readHistory.Stamp(key)
 		s.readFilesMu.RUnlock()
 		if !hasStampBeforeDelete {
 			t.Fatal("successful memory_edit did not record file stamp")
@@ -730,7 +730,7 @@ func TestMemoryWriteAndEditTrackReadState(t *testing.T) {
 			t.Fatalf("memory_delete failed: %s", res.Output)
 		}
 		s.readFilesMu.RLock()
-		_, hasStampAfterDelete := s.fileStamps[key]
+		_, hasStampAfterDelete := s.readHistory.Stamp(key)
 		s.readFilesMu.RUnlock()
 		if hasStampAfterDelete {
 			t.Fatal("memory_delete did not remove recorded file stamp")

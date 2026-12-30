@@ -190,7 +190,7 @@ export function isMobileViewport(): boolean {
 }
 
 /** Whether the primary pointer hovers with fine precision, the input a pane
- * mount may safely move keyboard focus for. A missing matchMedia (jsdom, SSR)
+ * mount may safely move keyboard focus for. A missing matchMedia (SSR)
  * counts as capable, keeping the desktop default those environments render. */
 export function hasFineHoverPointer(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;

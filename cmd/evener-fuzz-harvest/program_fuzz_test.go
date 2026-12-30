@@ -5,45 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"testing"
 )
-
-// harvestProgramScenarios is the deterministic filesystem, parser, sanitizer,
-// emitter, and CLI scenario table. Every entry replays a fixed behavioral
-// program with fixed fixtures, so it is an ordinary table test rather than a
-// fuzz target: TestHarvestProgramScenarios runs all of them, and the fuzz
-// estate keeps replaying the table as a support row.
-func harvestProgramScenarios() []func(*testing.T) {
-	return []func(*testing.T){
-		scenarioHarvestRunFailuresAndMain, scenarioMixedSurfaceFixtures, scenarioSanitizerRemainingPrimitiveBranches,
-		scenarioGitleaksScanOutcomes, scenarioHarvestLeakExitAndSmallHelpers, scenarioEmitterWriteFileFailure,
-		scenarioHarvesterInjectedSanitizeAndEmitFailures, scenarioReverseHTTPNoMatchAndBadQuery,
-		scenarioReverseHTTPAuthPathTokenNeverHarvested, scenarioReverseHTTPLegitimateSessionSuffixNotRedacted,
-		scenarioReverseHTTPAuthPathTokenCaseInsensitive, scenarioIsAuthBootstrapPathShapes,
-		scenarioForEachJSONLineOpenAndEmpty, scenarioRemainingFilesystemAndGateBranches,
-		scenarioRunLogAndPersonalKeepNote, scenarioToolArgsSecondDecodeAndSanitizeFailure,
-		scenarioHarvestRunInjectedOutcomes, scenarioRunnerFailureAccountingAndHelpers,
-		scenarioEncodeBytesSeedRoundTrips, scenarioEmitWritesDedupsAndIsIdempotent,
-		scenarioEmitDropsOversize, scenarioEmitDryRunWritesNothing, scenarioEmitIntBytesShape,
-		scenarioHarvestEndToEnd, scenarioHarvestPersonalSourceForcesScrub,
-		scenarioDiscoverSourcesFindsCanonicalSessionLogs, scenarioSplitSSEEvents,
-		scenarioSSESeedWindows, scenarioSSESeedWindows_SkipsOversizedEvent,
-		scenarioShapeScrubStripsPlantedSecret, scenarioAbortGateCatchesSecretInEnumValue,
-		scenarioKeepValuesRedactsKnownSecret, scenarioKeepValuesEntropyQuarantineAborts,
-		scenarioScrubSSEPreservesFraming, scenarioShapeScrubDeterministicAndCollapsing,
-		scenarioShapeScrubKeepsTimestampsDecodable,
-	}
-}
-
-// TestHarvestProgramScenarios replays every deterministic scenario. It replaces
-// the selector byte FuzzHarvestProgram used to carry: the scenarios are fixed
-// programs, so selecting one by fuzz byte added no input domain.
-func TestHarvestProgramScenarios(t *testing.T) {
-	for i, scenario := range harvestProgramScenarios() {
-		t.Run(strconv.Itoa(i), scenario)
-	}
-}
 
 const (
 	// harvestProgramSurfaces is the number of per-surface record parsers the
@@ -59,8 +22,7 @@ const (
 // recorder log, jobs log, or transcript — and the payload becomes that file's
 // content. The oracle is the never-panic floor plus the harvester's never-leak
 // contract: re-reading everything it emitted must find no gated secret. Fixed
-// scenario coverage lives in TestHarvestProgramScenarios, not in a selector
-// byte, so fuzz bytes are a real parsing input.
+// scenarios are ordinary tests, so fuzz bytes are a real parsing input.
 func FuzzHarvestProgram(f *testing.F) {
 	for _, seed := range [][]byte{
 		{0},

@@ -1,7 +1,6 @@
 package hubcore
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -20,17 +19,13 @@ import (
 // the index, and returns it with the session id.
 func searchContractIndex(t *testing.T, id, prompt string) (*PastIndex, string) {
 	t.Helper()
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "search")
+	root, project := newPastHubProject(t, "search")
 	writeMeta(t, project, schema.SessionMeta{
 		ID:             id,
 		OriginalPrompt: prompt,
 		UpdatedAt:      time.Unix(1_700_000_000, 0).UTC(),
 	})
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db"))
 	return idx, id
 }
 
@@ -92,16 +87,12 @@ func TestFTSQueryWork(t *testing.T) {
 }
 
 func TestFTSReplacementsFollowSessionAcrossRankChanges(t *testing.T) {
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "search")
+	root, project := newPastHubProject(t, "search")
 	a := schema.SessionMeta{ID: hubtest.SessionID(t), OriginalPrompt: "needle alpha", UpdatedAt: time.Unix(1, 0)}
 	b := schema.SessionMeta{ID: hubtest.SessionID(t), OriginalPrompt: "needle bravo", UpdatedAt: time.Unix(2, 0)}
 	writeMeta(t, project, a)
 	writeMeta(t, project, b)
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db"))
 	assertOrder := func() {
 		t.Helper()
 		hits, ok := idx.searchFTS("needle")
@@ -230,8 +221,7 @@ func TestFTSMatchesASubstringInsideAWord(t *testing.T) {
 // literal phrase. Splitting it into words would make "work/repo" match
 // "/work/monorepo", whose path contains both words but not the fragment.
 func TestSearchKeepsASlashTermLiteral(t *testing.T) {
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "slash")
+	root, project := newPastHubProject(t, "slash")
 	repo := hubtest.SessionID(t)
 	monorepo := hubtest.SessionID(t)
 	writeMeta(t, project, schema.SessionMeta{
@@ -242,10 +232,7 @@ func TestSearchKeepsASlashTermLiteral(t *testing.T) {
 		ID: monorepo, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/work/monorepo"}, OriginalPrompt: "second session",
 		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
 	})
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db"))
 	for _, query := range []string{"work/repo", "/work/repo."} {
 		results := idx.Search(query, 10, 0)
 		if !containsEntryID(results, repo) {
@@ -261,8 +248,7 @@ func TestSearchKeepsASlashTermLiteral(t *testing.T) {
 // stay intact instead of trimming to "./.." and matching a parent directory.
 // Trailing punctuation after the selector stays attached to that literal.
 func TestSearchPreservesRecursivePackageSelector(t *testing.T) {
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "selector")
+	root, project := newPastHubProject(t, "selector")
 	recursive := hubtest.SessionID(t)
 	punctuated := hubtest.SessionID(t)
 	parent := hubtest.SessionID(t)
@@ -275,10 +261,7 @@ func TestSearchPreservesRecursivePackageSelector(t *testing.T) {
 	writeMeta(t, project, schema.SessionMeta{
 		ID: parent, OriginalPrompt: "go test ./../pkg", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
 	})
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db"))
 	for _, query := range []string{"go test ./...", "./..."} {
 		results := idx.Search(query, 10, 0)
 		if !containsEntryID(results, recursive) {
@@ -383,8 +366,7 @@ func TestPastSearchTermsPreserveCodePunctuation(t *testing.T) {
 // Shell status variables keep their final punctuation as part of the literal,
 // including sentence punctuation that follows them.
 func TestSearchPreservesShellStatusPunctuation(t *testing.T) {
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "shell-status")
+	root, project := newPastHubProject(t, "shell-status")
 	literal := hubtest.SessionID(t)
 	plain := hubtest.SessionID(t)
 	status := hubtest.SessionID(t)
@@ -400,10 +382,7 @@ func TestSearchPreservesShellStatusPunctuation(t *testing.T) {
 		ID: status, OriginalPrompt: "run rc=$status and wait for $x now",
 		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
 	})
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db"))
 	for _, query := range []string{"rc=$?.", "$!."} {
 		results := idx.Search(query, 10, 0)
 		if !containsEntryID(results, literal) {
@@ -492,16 +471,12 @@ func TestFTSMatchesAPunctuationOnlyQueryBeyondTheTitlePrefix(t *testing.T) {
 func TestFTSDeltaRefreshesAPromptBeyondAnUnchangedPrefix(t *testing.T) {
 	header := strings.Repeat("header ", 40)
 	id := hubtest.SessionID(t)
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "refresh")
+	root, project := newPastHubProject(t, "refresh")
 	writeMeta(t, project, schema.SessionMeta{
 		ID: id, OriginalPrompt: header + "первый-щвост", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	dbPath := filepath.Join(t.TempDir(), "index.db")
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), dbPath)
 	idx.UpdateMeta(id, schema.SessionMeta{
 		ID: id, OriginalPrompt: header + "второй-щвост", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
 	})
@@ -619,17 +594,13 @@ func TestFTSSearchWaiterReusesCurrentPublication(t *testing.T) {
 func TestFTSRefreshOneReusesCommittedDeltaDuringOverlap(t *testing.T) {
 	for _, order := range []string{"serial", "overlap", "failed", "skipped"} {
 		t.Run(order, func(t *testing.T) {
-			root := t.TempDir()
-			project := hubtest.ProjectDir(t, root, "overlap")
+			root, project := newPastHubProject(t, "overlap")
 			first, second, untouched := hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t)
 			header := strings.Repeat("header ", 40)
 			for _, id := range []string{first, second, untouched} {
 				writeMeta(t, project, schema.SessionMeta{ID: id, OriginalPrompt: header + "старый"})
 			}
-			idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-			if _, err := idx.RebuildContext(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db"))
 			decodes := countRebuildDecodes(t)
 			writeMeta(t, project, schema.SessionMeta{ID: first, OriginalPrompt: header + "первый"})
 			writeMeta(t, project, schema.SessionMeta{ID: second, OriginalPrompt: header + "второй"})
@@ -752,16 +723,12 @@ func TestFTSDoesNotJoinOldMatchesToARenamedRow(t *testing.T) {
 func TestFTSRepairReadsTheNewestPrompt(t *testing.T) {
 	prompt := strings.Repeat("filler words before the interesting part ", 40) + "needle-beyond-prefix"
 	id := hubtest.SessionID(t)
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "repair")
+	root, project := newPastHubProject(t, "repair")
 	writeMeta(t, project, schema.SessionMeta{
 		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	dbPath := filepath.Join(t.TempDir(), "index.db")
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), dbPath)
 	changed := strings.Repeat("filler words before the interesting part ", 40) + "needle-after-repair"
 	writeMeta(t, project, schema.SessionMeta{
 		ID: id, OriginalPrompt: changed,
@@ -800,16 +767,12 @@ func TestFTSRepairRereadsTheMetadataInsteadOfTheMirror(t *testing.T) {
 	prompt := header + "старыйщвост"
 	changed := header + "новыйщвост"
 	id := hubtest.SessionID(t)
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "repair-reread")
+	root, project := newPastHubProject(t, "repair-reread")
 	writeMeta(t, project, schema.SessionMeta{
 		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	dbPath := filepath.Join(t.TempDir(), "index.db")
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), dbPath)
 	writeMeta(t, project, schema.SessionMeta{
 		ID: id, OriginalPrompt: changed,
 		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
@@ -846,15 +809,11 @@ func TestFTSRepairAfterAFailedPublishReadsTheNewestPrompt(t *testing.T) {
 	prompt := header + "прежнийщвост"
 	changed := header + "свежийщвост"
 	id := hubtest.SessionID(t)
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "repair-failed-publish")
+	root, project := newPastHubProject(t, "repair-failed-publish")
 	writeMeta(t, project, schema.SessionMeta{
 		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db"))
 	writeMeta(t, project, schema.SessionMeta{
 		ID: id, OriginalPrompt: changed,
 		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
@@ -866,9 +825,7 @@ func TestFTSRepairAfterAFailedPublishReadsTheNewestPrompt(t *testing.T) {
 	idx.mu.Lock()
 	idx.openDB = func(_, _ string) (*sql.DB, error) { return nil, errors.New("db unavailable") }
 	idx.mu.Unlock()
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	rebuildPastIndex(t, idx)
 	idx.mu.Lock()
 	idx.openDB = origOpen
 	markedStale := !idx.fts
@@ -891,14 +848,13 @@ func TestFTSRepairAfterAFailedPublishReadsTheNewestPrompt(t *testing.T) {
 // projection, so the mirror keeps searching text the roster does not show.
 func TestFTSRebuildPublishesTheScannedPromptWithoutMetaFor(t *testing.T) {
 	id := hubtest.SessionID(t)
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "startup")
+	root, project := newPastHubProject(t, "startup")
 	prompt := strings.Repeat("filler words before the interesting part ", 40) + "needle-beyond-prefix"
 	writeMeta(t, project, schema.SessionMeta{
 		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	dbPath := filepath.Join(t.TempDir(), "index.db")
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
+	idx := newPastIndexWithDB(t, filepath.Join(root, "*"), dbPath)
 	var rereads atomic.Int32
 	restore := SetSessionMetaLoaderForTest(func(_, sessionID string) (schema.SessionMeta, error) {
 		rereads.Add(1)
@@ -912,9 +868,7 @@ func TestFTSRebuildPublishesTheScannedPromptWithoutMetaFor(t *testing.T) {
 		return previousScanLoad(stateDir, sessionID)
 	}
 	t.Cleanup(func() { loadSessionMetaForRebuild = previousScanLoad })
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	rebuildPastIndex(t, idx)
 	if got := scanLoads.Load(); got != 1 {
 		t.Fatalf("startup decoded the session %d times, want 1 (the scan's own read; the feed must not decode again)", got)
 	}
@@ -933,23 +887,18 @@ func TestFTSRebuildPublishesTheScannedPromptWithoutMetaFor(t *testing.T) {
 func TestSearchFoldsTheResidentFallback(t *testing.T) {
 	t.Run("short query and accented title", func(t *testing.T) {
 		id := hubtest.SessionID(t)
-		root := t.TempDir()
-		project := hubtest.ProjectDir(t, root, "fold")
+		root, project := newPastHubProject(t, "fold")
 		writeMeta(t, project, schema.SessionMeta{
 			ID: id, Name: "Réconciliation", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 		})
-		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-		if _, err := idx.RebuildContext(context.Background()); err != nil {
-			t.Fatalf("Rebuild: %v", err)
-		}
+		idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db"))
 		if results := idx.Search("re", 10, 0); !containsEntryID(results, id) {
 			t.Fatal("a short query did not find an accented title")
 		}
 	})
 
 	t.Run("decomposed hangul stays distinct", func(t *testing.T) {
-		root := t.TempDir()
-		project := hubtest.ProjectDir(t, root, "fold")
+		root, project := newPastHubProject(t, "fold")
 		doctor := hubtest.SessionID(t)
 		costume := hubtest.SessionID(t)
 		writeMeta(t, project, schema.SessionMeta{
@@ -958,10 +907,7 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 		writeMeta(t, project, schema.SessionMeta{
 			ID: costume, OriginalPrompt: norm.NFD.String("의상"), UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
 		})
-		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-		if _, err := idx.RebuildContext(context.Background()); err != nil {
-			t.Fatalf("Rebuild: %v", err)
-		}
+		idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db"))
 		results := idx.Search(norm.NFD.String("의사"), 10, 0)
 		if !containsEntryID(results, doctor) {
 			t.Fatal("the decomposed query did not find its own session")
@@ -973,16 +919,12 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 
 	t.Run("mixed short and long terms", func(t *testing.T) {
 		id := hubtest.SessionID(t)
-		root := t.TempDir()
-		project := hubtest.ProjectDir(t, root, "fold")
+		root, project := newPastHubProject(t, "fold")
 		writeMeta(t, project, schema.SessionMeta{
 			ID: id, Name: "UI rendering flicker", OriginalPrompt: "settle the accounts",
 			UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 		})
-		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-		if _, err := idx.RebuildContext(context.Background()); err != nil {
-			t.Fatalf("Rebuild: %v", err)
-		}
+		idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db"))
 		if results := idx.Search("ui flicker", 10, 0); !containsEntryID(results, id) {
 			t.Fatal("a short and a long term did not both match")
 		}
@@ -1004,16 +946,12 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 
 	t.Run("mark-only query", func(t *testing.T) {
 		id := hubtest.SessionID(t)
-		root := t.TempDir()
-		project := hubtest.ProjectDir(t, root, "emoji")
+		root, project := newPastHubProject(t, "emoji")
 		writeMeta(t, project, schema.SessionMeta{
 			ID: id, Name: "☀️ Solar notes", OriginalPrompt: "warm light",
 			UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 		})
-		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-		if _, err := idx.RebuildContext(context.Background()); err != nil {
-			t.Fatalf("Rebuild: %v", err)
-		}
+		idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db"))
 		if results := idx.Search("☀️", 10, 0); !containsEntryID(results, id) {
 			t.Fatal("an emoji did not find the row it appears in")
 		}
@@ -1024,16 +962,12 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 
 	t.Run("comma-separated words", func(t *testing.T) {
 		id := hubtest.SessionID(t)
-		root := t.TempDir()
-		project := hubtest.ProjectDir(t, root, "comma")
+		root, project := newPastHubProject(t, "comma")
 		writeMeta(t, project, schema.SessionMeta{
 			ID: id, Name: "UI settings", OriginalPrompt: "adjust the toggles",
 			UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 		})
-		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-		if _, err := idx.RebuildContext(context.Background()); err != nil {
-			t.Fatalf("Rebuild: %v", err)
-		}
+		idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db"))
 		if results := idx.Search("UI, settings", 10, 0); !containsEntryID(results, id) {
 			t.Fatal("a comma between words did not stay a word boundary")
 		}
@@ -1046,13 +980,9 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 // not contain, and the two search paths would disagree.
 func TestFTSMirrorPublishesTheFoldedRowText(t *testing.T) {
 	id := hubtest.SessionID(t)
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "folded")
+	root, project := newPastHubProject(t, "folded")
 	dbPath := filepath.Join(t.TempDir(), "index.db")
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), dbPath)
 	writeMeta(t, project, schema.SessionMeta{
 		ID: id, OriginalPrompt: "probe body первый-щвост", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
@@ -1088,8 +1018,7 @@ tokenize='trigram')`,
 	}
 	for name, ddl := range legacyDDLs {
 		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			project := hubtest.ProjectDir(t, root, "foreign")
+			root, project := newPastHubProject(t, "foreign")
 			id := hubtest.SessionID(t)
 			writeMeta(t, project, schema.SessionMeta{
 				ID: id, OriginalPrompt: "Réconciliation of authorization records", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
@@ -1110,10 +1039,7 @@ tokenize='trigram')`,
 			if err := db.Close(); err != nil {
 				t.Fatalf("close legacy mirror: %v", err)
 			}
-			idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-			if _, err := idx.RebuildContext(context.Background()); err != nil {
-				t.Fatalf("Rebuild: %v", err)
-			}
+			idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), dbPath)
 			results, ok := idx.searchFTS("reconciliation")
 			if !ok || !containsEntryID(results, id) {
 				t.Fatalf("legacy mirror was not replaced (ok=%v results=%d)", ok, len(results))

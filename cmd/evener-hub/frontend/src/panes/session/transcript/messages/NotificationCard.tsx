@@ -57,6 +57,7 @@ import {
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { EntityRef } from "../EntityRef";
 import { OpenTranscriptButton } from "../openTranscript";
+import { navigablePeerSessionRef } from "../peerSessionRef";
 import styles from "./notificationcard.module.css";
 import {
   boundedMessage,
@@ -414,7 +415,14 @@ export function NotificationCard({
     notification.type === "delegate" || notification.type === "session"
       ? [notification.transcriptRef, resolvedRef].find(isValidTranscriptRef)
       : undefined;
-  const transcriptRef = notifiedRef && sessionRef ? qualifySessionRef(notifiedRef, sessionRef) : notifiedRef;
+  const transcriptRef =
+    notifiedRef === undefined
+      ? undefined
+      : notification.type === "session"
+        ? navigablePeerSessionRef(notifiedRef, sessionRef)
+        : sessionRef
+          ? qualifySessionRef(notifiedRef, sessionRef)
+          : notifiedRef;
   // The delegate head's identity (mockups 24-delegate-complete §A): the name
   // is the shared entity-card trigger, with the ending a failed or stopped run
   // appends riding after it - the same composition the parser's `secondary`

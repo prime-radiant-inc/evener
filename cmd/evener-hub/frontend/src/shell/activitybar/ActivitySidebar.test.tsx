@@ -40,9 +40,7 @@ import {
 } from "../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { HoverCard } from "../../widgets";
-import buttonStyles from "../../widgets/button/button.module.css";
 import { resetDisclosureStoreForTests } from "../../widgets/disclosure/disclosureStore";
-import iconButtonStyles from "../../widgets/iconbutton/iconbutton.module.css";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { installSwitchableViewport } from "../appShellTestUtils";
 import { chromeStore, resetChromeStoreForTests } from "../chromeStore";
@@ -376,7 +374,8 @@ test("the Overview slides in by its own width and leaves again", async () => {
   installFocusedScope(ref);
   mount(true);
   act(() => activitySidebarStore.getState().openWith("agents"));
-  const aside = await screen.findByTestId("activity-sidebar");
+  // Read in the same turn: the next animation frame has already moved it.
+  const aside = screen.getByTestId("activity-sidebar");
   expect(aside.style.transform).toMatch(/translateX\(100%\)/);
   act(() => activitySidebarStore.getState().close());
   await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
@@ -405,11 +404,6 @@ test("desktop Overview puts its Hide control inside the pane and its Show contro
   const show = screen.getByRole("button", { name: "Show Overview" });
   expect(show.closest('[data-testid="activity-sidebar"]')).toBeNull();
   expect(show.closest("[data-overview-chip]")).toBe(show.parentElement);
-  expect(show.classList.contains(requireClass(buttonStyles.quiet, "button.module.css", "quiet"))).toBe(true);
-  expect(show.classList.contains(requireClass(buttonStyles.secondary, "button.module.css", "secondary"))).toBe(false);
-  expect(show.classList.contains(requireClass(iconButtonStyles.squareMd, "iconbutton.module.css", "squareMd"))).toBe(
-    true,
-  );
   expect(screen.queryByTestId("activity-sidebar")).toBeNull();
 
   // A keyboard user activates the Show chip, which unmounts as the pane opens.

@@ -14,12 +14,16 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
 
@@ -38,7 +42,8 @@ import (
 //   - stmRunJobTranscriptContracts seeds a durable job record and
 //     output under a test temp dir, then reads it through read_transcript. It
 //     asserts that the rendered transcript remains a well-formed markdown
-//     envelope and that unsupported formats stay clean errors.
+//     envelope and that unsupported formats stay clean errors. It runs from
+//     FuzzStatefulSessionToolsProgram.
 //
 // Every Session uses only a ScriptedAdapter, FakeClock, DenyEnv, and test-owned
 // temp directories. DenyEnv never reads or writes a real workspace, executes a
@@ -46,30 +51,12 @@ import (
 // delegate, worktree, web, or job-control handlers; those have dedicated safe
 // harnesses and are outside this tool-contract surface.
 
-// FuzzReadTranscriptRetainedContracts replays deterministic seeds across the
-// public artifact page and job page/search operations. The helper also pins
-// the legacy no-operation job markdown view in the same fixture.
-func FuzzReadTranscriptRetainedContracts(f *testing.F) {
-	for _, seed := range [][]byte{
-		nil,
-		{0},
-		{1, 2, 3, 4},
-		{5, 8, 13, 21, 34},
-		{255, 0, 255, 0, 255, 0},
-	} {
-		f.Add(seed)
-	}
-	f.Fuzz(func(t *testing.T, program []byte) {
-		stmRunJobTranscriptContracts(t, program)
-	})
-}
-
 func stmRunRestoreContracts(t *testing.T, program []byte) {
 	t.Helper()
 	r := &stmReader{data: program}
 	validArgs := stmAskArgs(r)
 	validRaw := stmMarshal(t, validArgs)
-	want, err := parseAskQuestions(validArgs)
+	want, err := admission.ParseAskQuestions(validArgs)
 	if err != nil || len(want) == 0 {
 		t.Fatalf("fixture valid ask did not parse: questions=%#v err=%v", validArgs, err)
 	}
@@ -93,10 +80,10 @@ func stmRunRestoreContracts(t *testing.T, program []byte) {
 		completed,
 	}
 
-	if state, _, _ := deriveRestoredState(history, 0, nil); state != SessionAwaiting {
+	state, pending, isAskRound := admission.DeriveRestoredState(history, 0, nil)
+	if state != SessionAwaiting {
 		t.Fatalf("completed ask round restored as %q, want %q", state, SessionAwaiting)
 	}
-	pending, isAskRound := deriveRestoredAskPending(history, 0, nil)
 	if !isAskRound {
 		t.Fatal("completed ask round was not recognized during restore")
 	}
@@ -106,10 +93,11 @@ func stmRunRestoreContracts(t *testing.T, program []byte) {
 
 	// A later user input resolves the hold regardless of earlier completed asks.
 	history = append(history, schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("answer")})
-	if state, _, _ := deriveRestoredState(history, 0, nil); state != SessionIdle {
+	state, pending, isAskRound = admission.DeriveRestoredState(history, 0, nil)
+	if state != SessionIdle {
 		t.Fatalf("user reply restored as %q, want %q", state, SessionIdle)
 	}
-	if pending, isAskRound := deriveRestoredAskPending(history, 0, nil); isAskRound || len(pending) != 0 {
+	if isAskRound || len(pending) != 0 {
 		t.Fatalf("user reply left pending ask state: pending=%#v isAskRound=%v", pending, isAskRound)
 	}
 
@@ -120,88 +108,13 @@ func stmRunRestoreContracts(t *testing.T, program []byte) {
 		assistant,
 		stmToolResultsTurn(stmToolResult("ask-valid", "ask_user", true)),
 	}
-	if state, _, _ := deriveRestoredState(errorOnly, 0, nil); state != SessionIdle {
+	state, pending, isAskRound = admission.DeriveRestoredState(errorOnly, 0, nil)
+	if state != SessionIdle {
 		t.Fatalf("error-only ask round restored as %q, want %q", state, SessionIdle)
 	}
-	if pending, isAskRound := deriveRestoredAskPending(errorOnly, 0, nil); isAskRound || len(pending) != 0 {
+	if isAskRound || len(pending) != 0 {
 		t.Fatalf("error-only ask round created pending state: pending=%#v isAskRound=%v", pending, isAskRound)
 	}
-
-	// Historical communicate results never manufacture a pending ask.
-	call := rawCommunicateCall
-	in := func(turnID string, turns ...schema.Turn) []schema.Turn {
-		for i := range turns {
-			turns[i].TurnID = turnID
-		}
-		return turns
-	}
-	const (
-		done          = `{"message":"done","end_turn":true}`
-		needsResponse = `{"message":"which?","end_turn":true,"end_reason":"needs_response"}`
-	)
-	user := schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("go")}
-	steer := schema.Turn{Kind: schema.TurnSteering, Message: llm.User("job finished")}
-	for _, tc := range []struct {
-		name  string
-		turns []schema.Turn
-		want  SessionState
-	}{
-		{"plain reply", in("t1", user, stmAssistantTurn(call("c1", done)), stmToolResultsTurn(stmCommunicateResult("c1", "done"))), SessionIdle},
-		{"waiting on work", in("t1", user, stmAssistantTurn(call("c1", done)), stmToolResultsTurn(stmCommunicateResult("c1", "waiting_on_work"))), SessionIdle},
-		{"needs response", in("t1", user, stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "needs_response"), stmToolResult("other", "other", false))), SessionIdle},
-		{"needs response that lost the capture", in("t1", user, stmAssistantTurn(call("c1", done), call("c2", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "done"), stmCommunicateResult("c2", ""))), SessionIdle},
-		{"needs response a Stop hook carried past", in("t1",
-			user,
-			stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "needs_response")),
-			stmAssistantTurn(call("c2", done)), stmToolResultsTurn(stmCommunicateResult("c2", "")),
-		), SessionIdle},
-		{"needs response whose hook context failed", in("t1", user, stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(func() llm.ContentPart {
-			part := stmCommunicateResult("c1", "needs_response")
-			part.ToolResult.IsError = true
-			return part
-		}())), SessionIdle},
-		{"an attempt recovery reran under the same TurnID", in("t1",
-			user,
-			stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "needs_response")),
-			stmAssistantTurn(call("c2", done)), stmToolResultsTurn(stmCommunicateResult("c2", "done")),
-		), SessionIdle},
-		{"needs response in an earlier input", append(
-			in("t1", user, stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "needs_response"))),
-			in("t2", user, stmAssistantTurn(call("c2", done)), stmToolResultsTurn(stmCommunicateResult("c2", "done")))...,
-		), SessionIdle},
-		{"needs response before a notification-opened input", append(
-			in("t1", user, stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "needs_response"))),
-			in("t2", steer, stmAssistantTurn(call("c2", done)), stmToolResultsTurn(stmCommunicateResult("c2", "done")))...,
-		), SessionIdle},
-		{"another tool's end_reason state", in("t1", user, stmAssistantTurn(call("c1", done)), stmToolResultsTurn(stmCommunicateResult("c1", "done"), func() llm.ContentPart {
-			part := stmToolResult("w1", "job_watch", false)
-			part.ToolResult.ToolState = json.RawMessage(`{"end_reason":"needs_response"}`)
-			return part
-		}())), SessionIdle},
-		{"history without turn ids reads only the decisive round", []schema.Turn{
-			user,
-			stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "needs_response")),
-			stmAssistantTurn(call("c2", done)), stmToolResultsTurn(stmCommunicateResult("c2", "")),
-		}, SessionIdle},
-	} {
-		if state, _, _ := deriveRestoredState(tc.turns, 0, nil); state != tc.want {
-			t.Fatalf("%s: restored as %q, want %q", tc.name, state, tc.want)
-		}
-		if pending, isAskRound := deriveRestoredAskPending(tc.turns, 0, nil); isAskRound || len(pending) != 0 {
-			t.Fatalf("%s: created ask state: pending=%#v isAskRound=%v", tc.name, pending, isAskRound)
-		}
-	}
-}
-
-// stmCommunicateResult is a communicate call's completed result. The call the
-// input accepted carries its end reason in its tool state; a call that lost
-// the terminal capture (reason "") carries none.
-func stmCommunicateResult(id, acceptedReason string) llm.ContentPart {
-	part := stmToolResult(id, "communicate", false)
-	if acceptedReason != "" {
-		part.ToolResult.ToolState = json.RawMessage(fmt.Sprintf(`{"communicate_end_reason":%q}`, acceptedReason))
-	}
-	return part
 }
 
 func stmRunRoundContracts(t *testing.T, program []byte) {
@@ -335,13 +248,12 @@ func stmRunRoundContracts(t *testing.T, program []byte) {
 	}
 
 	s.Steer("queued " + value)
-	var sigs []string
-	var sigFailed []bool
-	if _, err := s.injectPostToolSteering(ctx, calls, nil, &sigs, &sigFailed); err != nil {
+	var loops turn.ToolLoops
+	if _, err := s.injectPostToolSteering(ctx, calls, nil, &loops); err != nil {
 		t.Fatalf("inject post-tool steering: %v", err)
 	}
-	if len(sigs) != len(calls) {
-		t.Fatalf("tool signatures = %#v, want %d", sigs, len(calls))
+	if len(loops) != len(calls) {
+		t.Fatalf("tool signatures = %#v, want %d", loops, len(calls))
 	}
 	if !stmHistoryContains(stmHistory(s), "queued "+value) {
 		t.Fatalf("queued steering was not persisted in history: %#v", stmHistory(s))
@@ -430,7 +342,7 @@ func stmRunJobTranscriptContracts(t *testing.T, program []byte) {
 		t.Fatalf("seed job finish: %v", err)
 	}
 
-	result := stmExec(t, s, context.Background(), "job-read", "read_transcript", map[string]any{"transcript_ref": "job:" + jobID, "format": formatMarkdown})
+	result := stmExec(t, s, context.Background(), "job-read", "read_transcript", map[string]any{"transcript_ref": "job:" + jobID, "format": transcriptview.FormatMarkdown})
 	if result.IsError {
 		t.Fatalf("read job transcript: %#v", result)
 	}
@@ -496,7 +408,7 @@ func stmRunJobTranscriptContracts(t *testing.T, program []byte) {
 		t.Fatalf("artifact envelope carries job status: %#v", artifactEnvelope)
 	}
 
-	unsupported := stmExec(t, s, context.Background(), "job-unsupported", "read_transcript", map[string]any{"transcript_ref": "job:" + jobID, "format": formatJSONL})
+	unsupported := stmExec(t, s, context.Background(), "job-unsupported", "read_transcript", map[string]any{"transcript_ref": "job:" + jobID, "format": transcriptview.FormatJSONL})
 	if !unsupported.IsError || !strings.Contains(unsupported.Output, "invalid_request") {
 		t.Fatalf("unsupported job transcript format = %#v", unsupported)
 	}
@@ -575,7 +487,7 @@ func stmToolResultsTurn(parts ...llm.ContentPart) schema.Turn {
 
 func stmNewSession(t *testing.T, program []byte) (*Session, *agenttest.DenyEnv, *agenttest.ScriptedAdapter) {
 	t.Helper()
-	root := t.TempDir()
+	root := testfs.CanonicalTempDir(t)
 	env := &agenttest.DenyEnv{WorkDir: root, Seed: stmSeed(program)}
 	adapter := &agenttest.ScriptedAdapter{
 		Provider: "openai",

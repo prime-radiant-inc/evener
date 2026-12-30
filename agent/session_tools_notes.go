@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/notes"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -20,8 +23,8 @@ import (
 // serialized unit through the notesGuard mutate* helpers (notesUpdateMu from
 // store through emission), so concurrent mutations publish in store order and
 // a stale event never wins at the projector (G1).
-func registerNotesTools(reg *tool.Registry, deps *toolDeps) {
-	_ = reg.Register(tool.RegisteredTool{
+func registerNotesTools(reg *tool.Registry, deps *toolDeps) error {
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefNotesAgentSet(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = ctx
@@ -36,8 +39,10 @@ func registerNotesTools(reg *tool.Registry, deps *toolDeps) {
 				State:  map[string]any{"agentNote": stored},
 			}, nil
 		},
-	})
-	_ = reg.Register(tool.RegisteredTool{
+	}); err != nil {
+		return err
+	}
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefUrlsAdd(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = ctx
@@ -52,12 +57,14 @@ func registerNotesTools(reg *tool.Registry, deps *toolDeps) {
 				// The model never sees the State side-channel (only Output
 				// reaches it), yet urls_remove requires the entry id — so the
 				// id rides the human-readable output beside the URL/label.
-				Output: notesURLAddedPrefix + formatNotesLinkLine(entry),
+				Output: replay.NotesURLAddedPrefix + notes.FormatLinkLine(entry),
 				State:  entry,
 			}, nil
 		},
-	})
-	_ = reg.Register(tool.RegisteredTool{
+	}); err != nil {
+		return err
+	}
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefUrlsRemove(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = ctx
@@ -75,8 +82,10 @@ func registerNotesTools(reg *tool.Registry, deps *toolDeps) {
 				State:  map[string]any{"id": id},
 			}, nil
 		},
-	})
-	_ = reg.Register(tool.RegisteredTool{
+	}); err != nil {
+		return err
+	}
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefNotesRead(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = ctx
@@ -85,13 +94,13 @@ func registerNotesTools(reg *tool.Registry, deps *toolDeps) {
 			human, agent, urls := deps.notesGuard.SnapshotAll()
 			lines := []string{}
 			if human != "" {
-				lines = append(lines, formatNotesField("Human:", human))
+				lines = append(lines, notes.FormatField("Human:", human))
 			}
 			if agent != "" {
-				lines = append(lines, formatNotesField("Agent:", agent))
+				lines = append(lines, notes.FormatField("Agent:", agent))
 			}
 			for _, u := range urls {
-				lines = append(lines, formatNotesLinkLine(u))
+				lines = append(lines, notes.FormatLinkLine(u))
 			}
 			out := strings.Join(lines, "\n")
 			if out == "" {
@@ -106,7 +115,10 @@ func registerNotesTools(reg *tool.Registry, deps *toolDeps) {
 				},
 			}, nil
 		},
-	})
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // notesUpdatedData converts a notes snapshot into the public event payload

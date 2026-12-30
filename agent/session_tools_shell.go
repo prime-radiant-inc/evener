@@ -9,184 +9,22 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/cappedoutput"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/searchresult"
 )
-
-const (
-	// defaultListDirLimit caps how many entries a list_dir call returns when the
-	// caller gives no limit. The char budget below usually binds first on a large
-	// directory; this is the ceiling for a directory of very short names.
-	defaultListDirLimit = 1000
-	// listDirCharBudget bounds the rendered listing so it stays well under list_dir's
-	// tool-output char cap (registry defaultToolLimit, 20k) and never trips the
-	// generic middle-truncator. list_dir is ls: truncation drops whole trailing
-	// records, in record units, with an accurate count — not characters from the
-	// middle.
-	listDirCharBudget = 16_000
-)
-
-// listDirResult is a bounded page of directory entries plus the totals an agent
-// needs to decide whether to page further or narrow the path/depth. It is
-// rendered to plain text by formatDirListing.
-type listDirResult struct {
-	Path      string
-	Entries   []execenv.DirEntry
-	Total     int
-	Returned  int
-	Offset    int
-	Truncated bool
-	ToolName  string
-	Depth     int
-	// WalkTruncatedAt is the entry-visit cap that stopped the listing's walk
-	// short of the whole requested subtree (#2375), 0 when the walk enumerated
-	// everything. While set, Total is a lower bound — how far the walk got —
-	// not the subtree's size, so the footer reports the cap instead of an
-	// exhaustive total.
-	WalkTruncatedAt int
-	// HitWalkCap marks that maxListDirWalkEntries clamped the walk rather than
-	// an ordinary page limit or rendered character budget.
-	HitWalkCap bool
-}
-
-// dirEntrySize over-estimates an entry's rendered line length (name as
-// formatDirListing writes it, an optional slash or tab-separated size, and a
-// newline) so the running budget keeps the rendered listing under the cap.
-func dirEntrySize(e execenv.DirEntry) int {
-	return execenv.DirEntryRenderSize(e)
-}
-
-// formatDirListing renders a page as plain text, ls-style: one entry per line,
-// directories suffixed with "/", files shown as "name\tsize", followed by a count
-// footer that says how to page when the listing is truncated.
-func formatDirListing(r listDirResult) string {
-	var b strings.Builder
-	for i, e := range r.Entries {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(execenv.OneLinePath(e.Name))
-		switch {
-		case e.IsDir:
-			b.WriteByte('/')
-		case e.IsSymlink:
-			b.WriteByte('@')
-		case e.IsExec:
-			b.WriteByte('*')
-		}
-		if !e.IsDir {
-			b.WriteByte('\t')
-			b.WriteString(strconv.FormatInt(e.Size, 10))
-		}
-	}
-	if b.Len() > 0 {
-		b.WriteString("\n\n")
-	}
-	toolName := r.ToolName
-	if toolName == "" {
-		toolName = "list_dir"
-	}
-	nextOffset := r.Offset + r.Returned
-	// A walk the budget stopped never learned the subtree's true size, so its
-	// Total is a lower bound; printing "x of N" with it would read as the
-	// exhaustive count the completed-walk footer prints. The cap line says
-	// what actually stopped the listing and how to see more.
-	switch {
-	case r.WalkTruncatedAt > 0:
-		switch {
-		case r.Truncated:
-			fmt.Fprintf(&b, "%d entries (offset %d) — more with %s(offset=%d)", r.Returned, r.Offset, toolName, nextOffset)
-		case r.Offset > 0:
-			fmt.Fprintf(&b, "%d entries (offset %d)", r.Returned, r.Offset)
-		default:
-			fmt.Fprintf(&b, "%d entries", r.Returned)
-		}
-		if r.HitWalkCap {
-			if r.Depth > 1 {
-				fmt.Fprintf(&b, "\nWalk cap (%d entries) reached; narrow path, reduce depth, or page with %s(offset=%d).", r.WalkTruncatedAt, toolName, nextOffset)
-			} else {
-				fmt.Fprintf(&b, "\nWalk cap (%d entries) reached; narrow path or page with %s(offset=%d).", r.WalkTruncatedAt, toolName, nextOffset)
-			}
-		} else {
-			fmt.Fprintf(&b, "\nWalk stopped at %d entries (total unenumerated).", r.WalkTruncatedAt)
-			if r.Depth > 1 {
-				fmt.Fprintf(&b, " Page with %s(offset=%d), narrow the path, or reduce depth.", toolName, nextOffset)
-			}
-		}
-	case r.Truncated:
-		fmt.Fprintf(&b, "%d of %d entries (offset %d) — more with %s(offset=%d)", r.Returned, r.Total, r.Offset, toolName, nextOffset)
-	case r.Offset > 0:
-		fmt.Fprintf(&b, "%d of %d entries (offset %d)", r.Returned, r.Total, r.Offset)
-	default:
-		fmt.Fprintf(&b, "%d entries", r.Total)
-	}
-	return b.String()
-}
-
-// paginateDirEntries returns the entries starting at offset as a page bounded by
-// both limit (entry count; <= 0 applies defaultListDirLimit, matching the
-// strict-schema unset-as-zero convention) and listDirCharBudget (marshalled
-// size), whichever binds first, and reports the totals. At least one entry is
-// always returned when any remain past offset. The page is a non-nil slice so it
-// serializes as [] rather than null when empty.
-func paginateDirEntries(path string, entries []execenv.DirEntry, offset, limit int) listDirResult {
-	if offset < 0 {
-		offset = 0
-	}
-	if limit <= 0 {
-		limit = defaultListDirLimit
-	}
-	total := len(entries)
-	start := min(offset, total)
-	// Cap the pre-allocation to the entries actually available past the offset: a
-	// page can never exceed that, so sizing it by the raw (caller-supplied) limit
-	// would let a huge limit (e.g. 1e10) allocate an enormous slice and OOM before
-	// a single entry is read. The char budget and limit still bound what is filled.
-	capHint := limit
-	if remaining := total - start; capHint > remaining {
-		capHint = remaining
-	}
-	page := make([]execenv.DirEntry, 0, capHint)
-	used := 0
-	end := start
-	for end < total && len(page) < limit {
-		sz := dirEntrySize(entries[end])
-		if len(page) > 0 && used+sz > listDirCharBudget {
-			break
-		}
-		page = append(page, entries[end])
-		used += sz
-		end++
-	}
-	return listDirResult{
-		Path:      path,
-		Entries:   page,
-		Total:     total,
-		Returned:  len(page),
-		Offset:    offset,
-		Truncated: end < total,
-	}
-}
 
 func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
-	register := reg.Register
-	if deps != nil && deps.registerTool != nil {
-		register = func(registered tool.RegisteredTool) error {
-			return deps.registerTool(reg, registered)
-		}
-	}
 	// shell
-	if err := register(tool.RegisteredTool{
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefShell(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			shellArgs, err := parseShellToolArgs(ctx, args)
@@ -199,7 +37,7 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 			// Resolve shellArgs.WorkingDir (the raw, possibly-relative model-supplied
 			// cwd, or "" if omitted) against env now, once, for both the streaming and
 			// buffered dispatch paths below. Recorded on the job (see
-			// shellArgs.WorkingDir doc) for the manage_worktree remove/prune live-work
+			// shellArgs.WorkingDir doc) for the manage_worktree remove/sweep live-work
 			// guard (liveWorkUnder) regardless of whether the model chose it.
 			resolvedWorkingDir, err := resolveShellWorkingDir(env, shellArgs.WorkingDir)
 			if err != nil {
@@ -222,185 +60,6 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 		return err
 	}
 
-	// list_dir (Gemini-aligned)
-	_ = reg.Register(tool.RegisteredTool{
-		Definition: tool.DefListDir(), ReadOnly: true,
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			path := stringArg(args, "path")
-			depth := 1
-			if v, ok := args["depth"].(float64); ok && int(v) > 0 {
-				depth = int(v)
-			}
-			offset := 0
-			if v, ok := args["offset"].(float64); ok && int(v) > 0 {
-				offset = int(v)
-			}
-			limit := 0
-			if v, ok := args["limit"].(float64); ok && int(v) > 0 {
-				limit = int(v)
-			}
-			// Resolved before the budget is built: the budgeted walk has to
-			// collect for the same page size paginateDirEntries renders, so an
-			// unset limit means defaultListDirLimit in both.
-			if limit <= 0 {
-				limit = defaultListDirLimit
-			}
-			// The budgeted walk stops once it has collected enough entries to
-			// answer this page (#2375) instead of enumerating the whole
-			// requested subtree, and ctx cancels it; both arms bound depth at
-			// MaxListDirDepth. Environments without the capability (test
-			// doubles) keep the legacy whole-tree walk.
-			var entries []execenv.DirEntry
-			var res listDirResult
-			switch ld := env.(type) {
-			case execenv.DirListBudgeter:
-				budget := execenv.NewDirListBudget(offset, limit, listDirCharBudget)
-				var err error
-				entries, err = ld.ListDirectoryWithBudget(ctx, path, depth, budget)
-				if err != nil {
-					return nil, err
-				}
-				// The budgeted walk returns only the page window — the offset
-				// prefix was charged and discarded — so the page starts at the
-				// window's head while the footer still displays the requested
-				// offset, and a completed walk's exhaustive total is what it
-				// charged in total, not what it retained.
-				res = paginateDirEntries(path, entries, 0, limit)
-				res.Offset = offset
-				res.WalkTruncatedAt = budget.TruncatedAt()
-				res.HitWalkCap = budget.HitWalkCap()
-				if res.WalkTruncatedAt == 0 {
-					res.Total = budget.Visited()
-				}
-			default:
-				var err error
-				entries, err = env.ListDirectory(path, depth)
-				if err != nil {
-					return nil, err
-				}
-				res = paginateDirEntries(path, entries, offset, limit)
-			}
-			if s != nil {
-				res.ToolName = s.providerVisibleToolName("list_dir")
-			}
-			res.Depth = depth
-			structuredEntries := res.Entries
-			if structuredEntries == nil {
-				structuredEntries = []execenv.DirEntry{}
-			}
-			return tool.StructuredResult{
-				Output: formatDirListing(res),
-				Value: map[string]any{
-					"entries":   structuredEntries,
-					"truncated": res.Truncated || res.WalkTruncatedAt > 0,
-				},
-			}, nil
-		},
-	})
-
-	// grep
-	if err := register(tool.RegisteredTool{
-		Definition: tool.DefGrep(), ReadOnly: true,
-		Exec: execFileGrep,
-	}); err != nil {
-		return err
-	}
-
-	// glob
-	if err := register(tool.RegisteredTool{
-		Definition: tool.DefGlob(), ReadOnly: true,
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			pat := stringArg(args, "pattern")
-			path := stringArg(args, "path")
-			includeIgnored := false
-			if v, ok := args["include_ignored"].(bool); ok {
-				includeIgnored = v
-			}
-			var matches []string
-			var excluded int
-			var truncatedAt int
-			var err error
-			switch g := env.(type) {
-			case execenv.GlobBudgeter:
-				budget := execenv.NewGlobBudget()
-				matches, excluded, err = g.GlobWithBudget(ctx, pat, path, includeIgnored, budget)
-				truncatedAt = budget.TruncatedAt()
-			default:
-				matches, err = env.Glob(ctx, pat, path, includeIgnored)
-			}
-			if err != nil {
-				return "", err
-			}
-			// StructuredValue["paths"] keeps raw pre-OneLinePath paths for
-			// programmatic callers, while direct Output uses sanitized lines.
-			var sb strings.Builder
-			for i, match := range matches {
-				if i > 0 {
-					sb.WriteByte('\n')
-				}
-				sb.WriteString(execenv.OneLinePath(match))
-			}
-			result := sb.String()
-			// Notes about the result follow its paths after a blank line
-			// (searchresult.WithNotes), so a reader never counts one as a path.
-			var notes []string
-			// Silent-empty is the enemy: a bare "" here is indistinguishable
-			// from "genuinely no matches" when it's actually "every match was
-			// filtered out by the default dotfile/gitignore exclusion" (D2).
-			if len(matches) == 0 && excluded > 0 {
-				notes = append(notes, fmt.Sprintf("0 matches after excluding %d dotfile/gitignored path(s); set include_ignored to include them", excluded))
-			}
-			if truncatedAt > 0 {
-				notes = append(notes, fmt.Sprintf("Glob cap (%d candidate matches) reached before exclusions; narrow pattern or path to see more.", truncatedAt))
-			}
-			output := result
-			if len(notes) > 0 {
-				output = searchresult.WithNotes(result, notes...)
-			}
-			structuredPaths := matches
-			if structuredPaths == nil {
-				structuredPaths = []string{}
-			}
-			return tool.StructuredResult{
-				Output: output,
-				Value: map[string]any{
-					"paths":     structuredPaths,
-					"truncated": truncatedAt > 0,
-				},
-			}, nil
-		},
-	}); err != nil {
-		return err
-	}
-
-	// apply_patch (OpenAI-specific; best-effort implementation lives in this repo)
-	_ = reg.Register(tool.RegisteredTool{
-		Definition: tool.DefApplyPatch(),
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			patch := fmt.Sprint(args["patch"])
-			fm, ok := env.(execenv.FileMutator)
-			if !ok {
-				return "", errors.New("apply_patch: execution environment does not support file mutation")
-			}
-			var guard readGuard
-			if deps != nil {
-				guard = deps.readGuard
-			}
-			out, effects, err := tool.ApplyPatch(ctx, fm, patch)
-			if mismatch, ok := errors.AsType[*tool.PatchMismatchError](err); ok && mismatch.Path != "" {
-				mismatch.FileState = guard.PatchFileState(mismatch.Path)
-				target := resolvePathIn(env, mismatch.Path)
-				if slices.ContainsFunc(effects, func(e tool.PatchEffect) bool { return resolvePathIn(env, e.Path) == target }) {
-					mismatch.FileState = tool.PatchFileStateChanged
-				}
-			}
-			for _, e := range effects {
-				guard.TrackChange(e.Path, e.Deleted)
-			}
-			return out, err
-		},
-	})
-
 	return nil
 }
 
@@ -413,7 +72,7 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 	}
 	parsed := shellArgs{
 		Command:     fmt.Sprint(args["command"]),
-		Description: stringArg(args, "description"),
+		Description: tool.StringArg(args, "description"),
 		// The registry stripped intent from args before dispatch; recover it
 		// from the exec context (see tool.IntentFromContext).
 		Intent:     tool.IntentFromContext(ctx),
@@ -423,13 +82,13 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 		// resolved (relative paths joined against env.WorkingDirectory(), validated
 		// against the active command policy) by resolveShellWorkingDir before
 		// dispatch, which also supplies the env.WorkingDirectory() fallback.
-		WorkingDir: stringArg(args, "cwd"),
+		WorkingDir: tool.StringArg(args, "cwd"),
 	}
 	if strings.IndexByte(parsed.Command, 0) >= 0 {
 		return shellArgs{}, errors.New("shell command contains an embedded NUL byte (0x00); in JavaScript template literals \\x00 and \\0 evaluate to literal NUL bytes, so use String.raw`...`, escape as \\\\x00/\\\\0, or write scripts via write_file")
 	}
 	var ok bool
-	if parsed.MaxRuntimeMS, ok = shellIntArg(args, "max_runtime_ms"); !ok {
+	if parsed.MaxRuntimeMS, ok = tool.IntArg(args, "max_runtime_ms"); !ok {
 		parsed.MaxRuntimeMS = 0
 	}
 	if parsed.MaxRuntimeMS < 0 {
@@ -454,7 +113,7 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 		}
 		if parsed.Mode == shellModeForeground {
 			parsed.WaitForRuntimeDeadline = true
-			parsed.BlockTimeoutMS = min(parsed.MaxRuntimeMS+5000, maxShellBlockTimeoutMS)
+			parsed.BlockTimeoutMS = min(parsed.MaxRuntimeMS+5000, job.MaxBlockTimeoutMS)
 		}
 	}
 	return parsed, nil
@@ -605,24 +264,6 @@ func (s *Session) shellToolForDiagnostics(t *tool.RegisteredTool) *tool.Register
 	narrowed := *t
 	narrowed.Definition.Parameters = params
 	return &narrowed
-}
-
-func shellBoolArg(args map[string]any, key string) bool {
-	if v, ok := args[key].(bool); ok {
-		return v
-	}
-	return false
-}
-
-func shellIntArg(args map[string]any, key string) (int, bool) {
-	switch v := args[key].(type) {
-	case float64:
-		return int(v), true
-	case int:
-		return v, true
-	default:
-		return 0, false
-	}
 }
 
 const (
@@ -799,9 +440,9 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 	}
 	ref := ""
 	if jobID != "" {
-		ref = shellTranscriptRef(jobID)
+		ref = jobstore.ShellTranscriptRef(jobID)
 	}
-	digest := shellInlineDigestWithinWithRef(res.Output, res.TotalBytes, res.DroppedBytes, maxLines, charBudget, ref)
+	digest := jobview.InlineDigest(res.Output, res.TotalBytes, res.DroppedBytes, maxLines, charBudget, ref)
 	peekTruncated := true
 	out.Output = &digest
 	out.Truncated = &peekTruncated
@@ -817,7 +458,7 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 	// with a compact digest, so every retained foreground completion receives a
 	// bounded one-turn preview before folding to that digest on the next turn.
 	if !isErr && ref != "" && len(res.Output) > 0 && maxLines != 1 {
-		uncachedTurnOutput = formatOneTurnPreview(res.Output, res.TotalBytes, res.DroppedBytes, ref, footer)
+		uncachedTurnOutput = jobview.OneTurnPreview(res.Output, res.TotalBytes, res.DroppedBytes, ref, footer)
 	}
 	return tool.StateResult{
 		Output:             rendered,
@@ -952,10 +593,14 @@ func formatShellResult(out shellToolResult) string {
 			foot = append(foot, "no output before the limit — it may still have been working, e.g. compiling")
 		}
 	case promoted:
+		guidance := "completion arrives by notification — do not relaunch or poll"
+		if out.NoAutoWake || out.TurnEndsProcess {
+			guidance = "do not relaunch or poll"
+		}
 		foot = append(foot,
 			foregroundWaitEndedLine(out.WaitElapsedMS),
 			fmt.Sprintf("read_transcript(transcript_ref=%q)", "job:"+out.JobID),
-			"completion arrives by notification — do not relaunch or poll",
+			guidance,
 		)
 	case directBackground:
 		// The identifying footer is appended after optional retention details so
@@ -995,11 +640,11 @@ func formatBackgroundShellReminder(out shellToolResult, promoted bool) string {
 	}
 	if out.NoResultTool {
 		if out.NoAutoWake {
-			return lead + " Nothing wakes this run automatically; ending your turn finishes this run. Run commands whose results you need in the foreground and deliver your final response only once the results are in."
+			return lead + " Nothing wakes this run automatically. Collect results before ending your turn. If the job is still pending, tell the parent and include the job ID."
 		}
 		if out.TurnEndsProcess {
 			return fmt.Sprintf(
-				`%s One-shot: unwatched jobs stop at turn end. If you need completion, call job_watch(operation="create", source=%q, progress_interval_ms=180000), then work or end your turn without calling a tool (no sleep/polling/killing). Use output_match instead to wake when ready.`,
+				`%s This one-shot run can exit and stop unwatched jobs. If you need completion, call job_watch(operation="create", source=%q, progress_interval_ms=180000), then work or end your turn without calling a tool (no sleep/polling/killing). Use output_match instead to wake when ready.`,
 				lead, out.JobID,
 			)
 		}
@@ -1011,7 +656,7 @@ func formatBackgroundShellReminder(out shellToolResult, promoted bool) string {
 	}
 	if out.TurnEndsProcess {
 		return fmt.Sprintf(
-			`%s One-shot: unwatched jobs stop at turn end. If you need completion, call job_watch(operation="create", source=%q, progress_interval_ms=180000), then work or call %s(next="log_quietly_and_end_turn", content="Waiting.") (no sleep/polling/killing). Use output_match instead to wake when ready.`,
+			`%s This one-shot run can exit and stop unwatched jobs. If you need completion, call job_watch(operation="create", source=%q, progress_interval_ms=180000), then work or call %s(next="log_quietly_and_end_turn", content="Waiting.") (no sleep/polling/killing). Use output_match instead to wake when ready.`,
 			lead, out.JobID, resultTool,
 		)
 	}
@@ -1141,7 +786,7 @@ func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, dep
 			waitErr = err
 		}
 	}
-	status, _ := shellTerminalDecisionWithSignal(stopStatus, "", res.ExitCode, "", res.TimedOut, waitErr)
+	status, _ := job.TerminalDecision(stopStatus, "", res.ExitCode, "", res.TimedOut, waitErr)
 
 	var combined string
 	switch {
@@ -1172,106 +817,4 @@ func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, dep
 		Output: b.String(),
 		Value:  sv,
 	}, err
-}
-
-const maxGrepStructuredEncodedBytes = 2 << 20
-
-func jsonEncodedBytes(v any) int {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return 0
-	}
-	return len(b)
-}
-
-func boundGrepStructuredMatches(all []tool.GrepMatch) ([]tool.GrepMatch, bool) {
-	const envelopeBytes = len(`{"matches":[],"truncated":true,"artifactRef":"artifact:01234567890123456789012345"}`) + 64
-	if len(all) == 0 {
-		return []tool.GrepMatch{}, false
-	}
-	// Fast upper bound: each JSON byte escapes to at most 6 bytes (\uXXXX), plus
-	// fixed field overhead (~80 bytes per row). Skip json.Marshal entirely when
-	// the conservative sum fits comfortably within the 2 MiB budget.
-	upper := envelopeBytes
-	for _, m := range all {
-		upper += len(m.Path)*6 + len(m.Text)*6 + 80
-		if upper > maxGrepStructuredEncodedBytes {
-			break
-		}
-	}
-	if upper <= maxGrepStructuredEncodedBytes {
-		return all, false
-	}
-
-	usedBytes := envelopeBytes
-	truncated := false
-	for i := range all {
-		mBytes := jsonEncodedBytes(all[i]) + 1
-		if i == 0 && usedBytes+mBytes > maxGrepStructuredEncodedBytes {
-			for len(all[0].Text) > 0 && usedBytes+mBytes > maxGrepStructuredEncodedBytes {
-				all[0].Text = runetrim.Cut(all[0].Text, len(all[0].Text)/2)
-				mBytes = jsonEncodedBytes(all[0]) + 1
-			}
-			if usedBytes+mBytes > maxGrepStructuredEncodedBytes {
-				return []tool.GrepMatch{}, true
-			}
-			usedBytes += mBytes
-			truncated = true
-			continue
-		}
-		if usedBytes+mBytes > maxGrepStructuredEncodedBytes {
-			return all[:i], true
-		}
-		usedBytes += mBytes
-	}
-	return all, truncated
-}
-
-func execFileGrep(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-	g := parseFileGrepArgs(args)
-	if se, ok := env.(execenv.StructuredGrepExecutor); ok {
-		res, err := se.GrepStructured(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines)
-		if err != nil {
-			return res.Text, err
-		}
-		matches, sizeTruncated := boundGrepStructuredMatches(res.Rows)
-		return tool.StructuredResult{
-			Output: res.Text,
-			Value: map[string]any{
-				"matches":   matches,
-				"truncated": res.Truncated || sizeTruncated,
-				"timed_out": tool.HasTrailingGrepTimeoutNote(res.Text),
-			},
-		}, nil
-	}
-	return env.Grep(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines)
-}
-
-// fileGrepArgs are a grep tool call's arguments with their defaults applied.
-type fileGrepArgs struct {
-	pattern, path, glob, outputMode string
-	caseInsensitive                 bool
-	maxResults, contextLines        int
-}
-
-func parseFileGrepArgs(args map[string]any) fileGrepArgs {
-	g := fileGrepArgs{
-		pattern:    stringArg(args, "pattern"),
-		path:       stringArg(args, "path"),
-		glob:       stringArg(args, "glob_filter"),
-		maxResults: execenv.DefaultGrepMaxResults,
-	}
-	if v, ok := args["case_insensitive"].(bool); ok {
-		g.caseInsensitive = v
-	}
-	if v, ok := args["max_results"].(float64); ok && int(v) > 0 {
-		g.maxResults = int(v)
-	}
-	if v, ok := args["output_mode"].(string); ok {
-		g.outputMode = v
-	}
-	if v, ok := args["context_lines"].(float64); ok && int(v) > 0 {
-		g.contextLines = min(int(v), 10)
-	}
-	return g
 }

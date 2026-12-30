@@ -142,6 +142,15 @@ func TestMetricSourceResolve(t *testing.T) {
 		apiHealth:     APIHealthResult{RecordedEmpty: 13, RetryStormGroups: 14, UnsettledGroups: 15, Refusals: 17, ErrorsByClass: map[string]int{"permanent": 16}},
 		haveAPIHealth: true,
 	}
+	emptyJobs := metricSource{health: HealthResult{Jobs: JobsHealth{ByTerminalReason: map[string]int{}}}}
+	emptyHealth := metricSource{health: HealthResult{}}
+	populatedFabrications := metricSource{health: HealthResult{
+		AssistantFabrications: 3,
+		AssistantFabricationsByKind: map[string]int{
+			fabricationKindHarnessEnvelope: 2,
+			fabricationKindToolMarkup:      1,
+		},
+	}}
 	for _, tc := range []struct {
 		name    string
 		src     metricSource
@@ -193,6 +202,25 @@ func TestMetricSourceResolve(t *testing.T) {
 		{name: "apilog errors by empty class", src: apiHealth, path: "apilog.errors_by_class.", wantErr: true},
 		{name: "apilog unknown health metric", src: apiHealth, path: "apilog.unknown_metric", wantErr: true},
 		{name: "apilog health not loaded", src: metricSource{}, path: "apilog.recorded_empty", wantErr: true},
+		// writing-runbooks.md promises a malformed metric path is a loud
+		// parse/eval error, never a silent zero. Trailing junk on a scalar
+		// metric and on jobs.zero_output_terminal must error rather than
+		// resolve silently through the jobs map's zero-value-on-miss behavior.
+		{name: "truncation warnings dotted junk", src: emptyJobs, path: "truncation_warnings.junk", wantErr: true},
+		{name: "stale notifications dotted junk", src: emptyJobs, path: "stale_notifications.x", wantErr: true},
+		{name: "user corrections dotted junk", src: emptyJobs, path: "user_corrections.x", wantErr: true},
+		{name: "jobs zero-output trailing path with empty map", src: emptyJobs, path: "jobs.zero_output_terminal.x", wantErr: true},
+		// A legitimate jobs.<reason> path (a reason name is just a bare
+		// string, never dotted) resolves, silently zero when absent.
+		{name: "jobs run_timeout absent reason", src: emptyJobs, path: "jobs.run_timeout", want: 0},
+		{name: "assistant fabrications absent", src: emptyHealth, path: "assistant_fabrications", want: 0},
+		{name: "assistant fabrications harness envelope absent", src: emptyHealth, path: "assistant_fabrications.harness_envelope", want: 0},
+		{name: "assistant fabrications tool markup absent", src: emptyHealth, path: "assistant_fabrications.tool_markup", want: 0},
+		{name: "assistant fabrications total", src: populatedFabrications, path: "assistant_fabrications", want: 3},
+		{name: "assistant fabrications harness envelope", src: populatedFabrications, path: "assistant_fabrications.harness_envelope", want: 2},
+		{name: "assistant fabrications tool markup", src: populatedFabrications, path: "assistant_fabrications.tool_markup", want: 1},
+		{name: "assistant fabrications unknown kind", src: populatedFabrications, path: "assistant_fabrications.bogus", wantErr: true},
+		{name: "assistant fabrications nested path", src: populatedFabrications, path: "assistant_fabrications.harness_envelope.extra", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := tc.src.resolve(tc.path)

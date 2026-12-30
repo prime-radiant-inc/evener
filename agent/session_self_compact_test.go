@@ -12,10 +12,12 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -158,12 +160,8 @@ func TestRunPreCompactHook_HandoffIsOneShot(t *testing.T) {
 
 // TestRunPreCompactHook_StampsEachSourceItsOwnKind is the plugin-less case
 // (no hookRunner): runPreCompactHook merges the pinned-note handoff and the
-// goal objective into one messages slice, and flushSteeringTurnRecords used
-// to stamp every record in that slice SteeringKindPrecompactHook regardless
-// of which of the three sources produced it. With no plugin loaded at all,
-// that made a plugin-less session emit ONLY mislabelled records — a goal
-// objective confidently labeled as a hook. Each source must carry its own
-// kind instead.
+// goal objective into one messages slice, and each record must carry the kind
+// of the source that produced it.
 func TestRunPreCompactHook_StampsEachSourceItsOwnKind(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
@@ -238,14 +236,14 @@ func TestRunPreCompactHook_PluginModelContextKeepsPrecompactHookKind(t *testing.
 	}
 }
 
-// TestFlushSteeringTurnRecords_EmitsPerRecordKind pins the mechanism:
-// flushSteeringTurnRecords must emit each record's OWN kind, not one constant
+// TestEmitSteeringTurnRecords_EmitsPerRecordKind pins the mechanism:
+// emitSteeringTurnRecords must emit each record's OWN kind, not one constant
 // shared across the whole batch. Uses
 // collectEvents (session_parity_test.go) rather than reading s.Events()
 // directly since NewSession itself emits onto the channel (SESSION_START)
 // before this test's own sends, so a fixed read-order assumption would pick
 // up the wrong event.
-func TestFlushSteeringTurnRecords_EmitsPerRecordKind(t *testing.T) {
+func TestEmitSteeringTurnRecords_EmitsPerRecordKind(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	evs, mu, doneCh := collectEvents(s)
@@ -259,7 +257,7 @@ func TestFlushSteeringTurnRecords_EmitsPerRecordKind(t *testing.T) {
 	if len(records) != 3 {
 		t.Fatalf("records = %d, want 3", len(records))
 	}
-	s.flushSteeringTurnRecords(records)
+	s.emitSteeringTurnRecords(records)
 	s.Close()
 	<-doneCh
 
@@ -330,7 +328,7 @@ func currentHistory(t *testing.T, s *Session) []schema.Turn {
 	s.mu.Unlock()
 	// A turn past the preserve tail carries a stub between turns, so a fold's
 	// assertions read the history hydrated.
-	return s.hydrateCapturedTurnsBestEffort(turns)
+	return s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, turns)
 }
 
 func TestApplyPendingForceCompact_CompactsWithNote(t *testing.T) {
@@ -375,7 +373,7 @@ func TestApplyPendingForceCompact_NoRequest_NoOp(t *testing.T) {
 // compact_context tool, run at every round tail (session_lifecycle.go) — runs
 // the identical ForceCompact fold as the content-filter retry path
 // (handleModelError's modelErrorContentFilterRetry, already fixed) but was
-// never wired to the paired boundary shrink, so turnBoundaries.inFlight silently
+// never wired to the paired boundary shrink, so replay.Boundaries.InFlight silently
 // drifted right every time an agent self-compacted mid-turn via
 // compact_context — the exact symptom issue #634 was filed to eliminate,
 // reachable through a third path. Ground-truthed the same way as the
@@ -400,7 +398,7 @@ func testApplyPendingForceCompactAdjustsBaseline(t *testing.T, withGoalSteering 
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnBoundaries.inFlight = baselineIdx
+	s.turnBoundaries.InFlight = baselineIdx
 	s.mu.Unlock()
 
 	if err := s.requestForceCompact("drop the file dumps"); err != nil {
@@ -418,11 +416,11 @@ func testApplyPendingForceCompactAdjustsBaseline(t *testing.T, withGoalSteering 
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -512,7 +510,7 @@ func TestSessionCompact_AdjustsTurnHistoryBaselineOnFold(t *testing.T) {
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn (mid-turn Compact())
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnBoundaries.inFlight = baselineIdx
+	s.turnBoundaries.InFlight = baselineIdx
 	s.mu.Unlock()
 
 	if err := s.Compact(context.Background()); err != nil {
@@ -529,11 +527,11 @@ func TestSessionCompact_AdjustsTurnHistoryBaselineOnFold(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -801,18 +799,19 @@ func TestFoldConflict_LosingAttemptDoesNotConsumeSideEffects(t *testing.T) {
 	})
 	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), blockingProvider+"/model")
 
-	s := newSession(t, withClient(client), withProfile(profile))
+	dir := t.TempDir()
+	s := newSession(t, withClient(client), withProfile(profile), withStateDir(dir))
 	seedNumberedSessionHistory(t, s, 12) // > PreserveRecentTurns(6): forces an actual checkpoint fold for the first (losing) attempt
 
 	s.setPinnedNote("REMEMBER: the API signature")
 
-	var transcriptWrites atomic.Int32
-	updateSessionTestConfig(s, func(cfg *testConfig) {
-		cfg.appendCompactionTurn = func(schema.Turn) error {
-			transcriptWrites.Add(1)
-			return nil
+	recordedHandoffs := func() int {
+		n := 0
+		for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
+			n += countSteering([]schema.Turn{entry.Turn}, noteHandoffPrefix)
 		}
-	})
+		return n
+	}
 
 	errA := make(chan error, 1)
 	go func() {
@@ -826,7 +825,7 @@ func TestFoldConflict_LosingAttemptDoesNotConsumeSideEffects(t *testing.T) {
 	if s.pinnedNote() == "" {
 		t.Fatal("the pinned note was cleared before any fold won publication -- a losing attempt's side effects must not commit eagerly")
 	}
-	if n := transcriptWrites.Load(); n != 0 {
+	if n := recordedHandoffs(); n != 0 {
 		t.Fatalf("expected no transcript writes before any fold has published, got %d", n)
 	}
 
@@ -858,7 +857,7 @@ func TestFoldConflict_LosingAttemptDoesNotConsumeSideEffects(t *testing.T) {
 	if n := countSteering(currentHistory(t, s), noteHandoffPrefix); n != 1 {
 		t.Fatalf("expected exactly one note handoff turn in the published history, got %d", n)
 	}
-	if n := transcriptWrites.Load(); n != 1 {
+	if n := recordedHandoffs(); n != 1 {
 		t.Fatalf("expected exactly one transcript write (the winning retry's), got %d", n)
 	}
 }
@@ -1070,7 +1069,7 @@ func TestMaybeElicitNoteBeforeCompaction_AttentionResolutionDoesNotCreateFoldabl
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent answer")),
 	}
 	for i := range 6 {
-		marker := delegateAttentionResolutionTurn(fmt.Sprintf("private-%d", i), delegateAttentionConsumed)
+		marker := delegateAttentionResolutionTurn(fmt.Sprintf("private-%d", i), attentionfold.Consumed)
 		history = append(history, marker)
 	}
 	history = append(history, schema.NewTurn(schema.TurnUserInput, llm.User("latest")))
@@ -1131,7 +1130,7 @@ func TestForceCompact_EnqueuesSingleTaskListReminder(t *testing.T) {
 	sess.applyPendingForceCompact(context.Background())
 
 	sess.mu.Lock()
-	queued := append([]steeringMessage(nil), sess.steeringQueue...)
+	queued := sess.inbox.SteeringSnapshot()
 	sess.mu.Unlock()
 	var taskReminders int
 	for _, msg := range queued {
@@ -1144,11 +1143,11 @@ func TestForceCompact_EnqueuesSingleTaskListReminder(t *testing.T) {
 	}
 
 	sess.mu.Lock()
-	sess.steeringQueue = nil
+	sess.inbox.ReplaceSteering(nil)
 	sess.mu.Unlock()
 	sess.handleCompactionTurn(schema.NewTurn(schema.TurnUserInput, llm.User("ordinary turn")))
 	sess.mu.Lock()
-	afterNonCompaction := append([]steeringMessage(nil), sess.steeringQueue...)
+	afterNonCompaction := sess.inbox.SteeringSnapshot()
 	sess.mu.Unlock()
 	for _, msg := range afterNonCompaction {
 		if msg.Kind == events.SteeringKindTaskList {

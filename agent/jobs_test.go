@@ -6,15 +6,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // Shrink the graceful-shutdown grace so tests whose jobs never naturally
@@ -29,7 +30,7 @@ func init() {
 
 func newTestJM(t *testing.T) *jobManager {
 	t.Helper()
-	jm, err := newJobManagerNoSync(t.TempDir(), testOwnerSessionID, func(jobNotification) {})
+	jm, err := newJobManagerNoSync(t.TempDir(), testOwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -44,158 +45,18 @@ func newTestJM(t *testing.T) *jobManager {
 func TestLateFeedsAfterJobExitDoNotResurrectOffsetGuard(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	runningJobByID(t, jm, rec.JobID)
-	jm.feedJobOutput(rec.JobID, []byte("hello\n"), 6)
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("hello\n"), 6, nil)
 	finishRunningTestJob(t, jm, rec.JobID)
 	baseline := len(notified) // the job's own completion notice, if any
-	jm.feedJobOutput(rec.JobID, []byte("late1\n"), 11)
-	jm.feedJobOutput(rec.JobID, []byte("late2\n"), 5)
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("late1\n"), 11, nil)
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("late2\n"), 5, nil)
 	if len(notified) != baseline {
 		t.Fatalf("late feeds after exit produced %d new notifications (baseline %d); the offset guard must not outlive the job", len(notified), baseline)
-	}
-}
-
-func TestCreateJobOutputRetriesWithoutOverwritingCollision(t *testing.T) {
-	const owner = "02wMz5TxvEMoJEDTDGOTil"
-	jm, err := newJobManagerNoSync(t.TempDir(), owner, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = jm.store.Close() })
-	first := "job_" + owner + "_000000000000"
-	second := "job_" + owner + "_000000000001"
-	occupied := filepath.Join(jm.dir, "jobs", first+".log")
-	if err := os.WriteFile(occupied, []byte("keep me\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ids := []string{first, second}
-	jm.newJobID = func(string) (string, error) {
-		id := ids[0]
-		ids = ids[1:]
-		return id, nil
-	}
-	jobID, _, output, err := jm.createJobOutput()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = output.Close() })
-	if jobID != second {
-		t.Fatalf("job id = %q, want %q", jobID, second)
-	}
-	if got, _ := os.ReadFile(occupied); string(got) != "keep me\n" {
-		t.Fatalf("occupied artifact changed: %q", got)
-	}
-}
-
-func TestCreateJobOutputRetriesDurableRecordCollision(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	first := "job_" + jm.sessionID + "_000000000000"
-	second := "job_" + jm.sessionID + "_000000000001"
-	startedAt := jm.now()
-	if err := jm.appendEvent(jobstore.Event{
-		Kind:           jobstore.EventJobStarted,
-		TS:             startedAt,
-		JobID:          first,
-		Type:           jobstore.JobShell,
-		OwnerSessionID: jm.sessionID,
-		StartedAt:      &startedAt,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ids := []string{first, second}
-	jm.newJobID = func(string) (string, error) {
-		id := ids[0]
-		ids = ids[1:]
-		return id, nil
-	}
-
-	jobID, _, output, err := jm.createJobOutput()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = output.Close() })
-	if jobID != second {
-		t.Fatalf("job id = %q, want %q", jobID, second)
-	}
-}
-
-func TestCreateJobOutputExhaustsExactlyEightCollisions(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	jobID := "job_" + jm.sessionID + "_000000000000"
-	generationCalls := 0
-	creationCalls := 0
-	jm.newJobID = func(string) (string, error) {
-		generationCalls++
-		return jobID, nil
-	}
-	jm.createOutput = func(string, int64) (*jobstore.OutputStore, error) {
-		creationCalls++
-		return nil, &os.PathError{Op: "open", Path: "occupied", Err: os.ErrExist}
-	}
-
-	gotID, gotPath, output, err := jm.createJobOutput()
-	if gotID != "" || gotPath != "" || output != nil {
-		t.Fatalf("createJobOutput = (%q, %q, %v, %v), want empty allocation", gotID, gotPath, output, err)
-	}
-	if !errors.Is(err, errJobIDAllocationExhausted) {
-		t.Fatalf("createJobOutput error = %v, want %v", err, errJobIDAllocationExhausted)
-	}
-	if generationCalls != 8 || creationCalls != 8 {
-		t.Fatalf("allocation attempts = generation:%d creation:%d, want 8/8", generationCalls, creationCalls)
-	}
-}
-
-func TestCreateJobOutputRandomSourceFailureReturnsImmediately(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	want := errors.New("random source failed")
-	generationCalls := 0
-	jm.newJobID = func(string) (string, error) {
-		generationCalls++
-		return "", want
-	}
-	jm.createOutput = func(string, int64) (*jobstore.OutputStore, error) {
-		t.Fatal("random source failure reached output creation")
-		return nil, nil
-	}
-
-	_, _, output, err := jm.createJobOutput()
-	if output != nil || !errors.Is(err, want) {
-		t.Fatalf("createJobOutput = (%v, %v), want nil/%v", output, err, want)
-	}
-	if generationCalls != 1 {
-		t.Fatalf("job ID generation calls = %d, want 1", generationCalls)
-	}
-}
-
-func TestCreateJobOutputOrdinaryCreationFailureReturnsImmediately(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	jobID := "job_" + jm.sessionID + "_000000000000"
-	want := errors.New("output filesystem failed")
-	generationCalls := 0
-	creationCalls := 0
-	jm.newJobID = func(string) (string, error) {
-		generationCalls++
-		return jobID, nil
-	}
-	jm.createOutput = func(string, int64) (*jobstore.OutputStore, error) {
-		creationCalls++
-		return nil, want
-	}
-
-	_, _, output, err := jm.createJobOutput()
-	if output != nil || !errors.Is(err, want) {
-		t.Fatalf("createJobOutput = (%v, %v), want nil/%v", output, err, want)
-	}
-	if generationCalls != 1 || creationCalls != 1 {
-		t.Fatalf("allocation attempts = generation:%d creation:%d, want 1/1", generationCalls, creationCalls)
 	}
 }
 
@@ -226,32 +87,6 @@ func requireOutputEvidence(t *testing.T, path string) {
 
 func TestPreDurableJobStartFailureRemovesOutputArtifacts(t *testing.T) {
 	t.Parallel()
-	t.Run("shell manager closing", func(t *testing.T) {
-		jm := newTestJM(t)
-		jobID := jobstore.NewJobID(jm.sessionID)
-		jm.newJobID = func(string) (string, error) { return jobID, nil }
-		jm.mu.Lock()
-		jm.closing = true
-		jm.mu.Unlock()
-
-		if _, err := jm.createShell(createShellOpts{Command: "true"}); !errors.Is(err, errJobManagerClosing) {
-			t.Fatalf("createShell error = %v, want errJobManagerClosing", err)
-		}
-		requireNoOutputArtifacts(t, filepath.Join(jm.dir, "jobs", jobID+".log"))
-	})
-
-	t.Run("shell start append", func(t *testing.T) {
-		jm := newTestJM(t)
-		jobID := jobstore.NewJobID(jm.sessionID)
-		jm.newJobID = func(string) (string, error) { return jobID, nil }
-		jm.appendEvent = func(jobstore.Event) error { return errors.New("append failed") }
-
-		if _, err := jm.createShell(createShellOpts{Command: "true"}); err == nil {
-			t.Fatal("createShell succeeded, want append failure")
-		}
-		requireNoOutputArtifacts(t, filepath.Join(jm.dir, "jobs", jobID+".log"))
-	})
-
 	t.Run("delayed shell manager closing", func(t *testing.T) {
 		jm := newTestJM(t)
 		jobID := jobstore.NewJobID(jm.sessionID)
@@ -299,27 +134,6 @@ func TestShellDurableStartForwardFailureRetainsOutputArtifacts(t *testing.T) {
 	t.Cleanup(func() { _ = jobstore.RemoveOutputArtifacts(outputPath) })
 }
 
-func TestCreateJobOutputForIDValidatesOwnerBeforeFilesystemAccess(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	filesystemAccessed := false
-	jm.createOutput = func(string, int64) (*jobstore.OutputStore, error) {
-		filesystemAccessed = true
-		return nil, errors.New("unexpected filesystem access")
-	}
-	for _, jobID := range []string{
-		"job_invalid",
-		"job_02wMz5Txv1C3Hut0M8GCeB_000000000000",
-	} {
-		if _, _, err := jm.createJobOutputForID(jobID); err == nil {
-			t.Fatalf("createJobOutputForID(%q) succeeded", jobID)
-		}
-	}
-	if filesystemAccessed {
-		t.Fatal("createJobOutputForID reached filesystem before rejecting the owner")
-	}
-}
-
 type feedKey struct {
 	jm    *jobManager
 	jobID string
@@ -330,7 +144,7 @@ var (
 	feedOffsets   = map[feedKey]int64{}
 )
 
-// feedJob drives feedJobOutput with the running lifetime offset for a job,
+// feedJob drives feedJobOutputWithProvenance with the running lifetime offset for a job,
 // mirroring the production contract where each chunk's end offset is the job's
 // cumulative output byte count. Tests that feed the matcher directly (without an
 // OutputStore append) use this so the matcher's monotone-offset invariant holds
@@ -341,7 +155,7 @@ func feedJob(jm *jobManager, jobID string, chunk []byte) {
 	feedOffsets[key] += int64(len(chunk))
 	end := feedOffsets[key]
 	feedOffsetsMu.Unlock()
-	jm.feedJobOutput(jobID, chunk, end)
+	jm.feedJobOutputWithProvenance(jobID, chunk, end, nil)
 }
 
 func TestJobManagerCreateAndList(t *testing.T) {
@@ -354,7 +168,7 @@ func TestJobManagerCreateAndList(t *testing.T) {
 	if rec.JobID == "" || rec.Type != jobstore.JobShell || rec.Status != jobstore.StatusRunning {
 		t.Fatalf("bad record: %+v", rec)
 	}
-	jobs := jm.list(listFilter{})
+	jobs := jm.list(jobview.Filter{})
 	if len(jobs) != 1 || jobs[0].JobID != rec.JobID {
 		t.Fatalf("list = %+v", jobs)
 	}
@@ -377,7 +191,7 @@ func TestJobListReportsLiveOutputBytesForRunningJob(t *testing.T) {
 		t.Fatalf("append output: %v", err)
 	}
 
-	jobs := jm.list(listFilter{})
+	jobs := jm.list(jobview.Filter{})
 	listed := findListedJob(jobs, rec.JobID)
 	if listed == nil {
 		t.Fatalf("job %q not listed: %+v", rec.JobID, jobs)
@@ -387,6 +201,47 @@ func TestJobListReportsLiveOutputBytesForRunningJob(t *testing.T) {
 	}
 	if listed.OutputBytes != int64(len(payload)) {
 		t.Fatalf("output_bytes = %d, want %d (live retained bytes)", listed.OutputBytes, len(payload))
+	}
+}
+
+// A job that starts while a listing is being selected is in the store but not
+// in the live snapshot the listing began with. It is still listed with the
+// fields only its live record carries.
+func TestListingOverlaysAJobThatStartsDuringSelection(t *testing.T) {
+	jm := newTestJM(t)
+	const jobID = "job_started_mid_listing"
+	started := jm.now()
+	if err := jm.store.Append(jobstore.Event{
+		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
+		OwnerSessionID: jm.sessionID, VisibleToSession: jm.sessionID, StartedAt: &started,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := jm.store.LoadJob(jobID)
+	if err != nil || stored == nil {
+		t.Fatalf("LoadJob = %v, %v", stored, err)
+	}
+
+	const phase = "phase only the live record knows"
+	run := &runningJob{rec: stored.Clone(), done: make(chan struct{})}
+	jm.mu.Lock()
+	jm.running[jobID] = run
+	jm.mu.Unlock()
+	jobs, err := jm.selectListedJobs(jobview.Filter{}, func(jobs []*jobstore.JobRecord) []*jobstore.JobRecord {
+		// This test owns the only goroutine using run. Publish the durable
+		// start between snapshots without taking jm.mu under the store lock.
+		run.rec.Phase = phase
+		run.durableStarted = true
+		return jobs
+	})
+	jm.mu.Lock()
+	delete(jm.running, jobID)
+	jm.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 || jobs[0].JobID != jobID || jobs[0].Phase != phase {
+		t.Fatalf("listing = %+v, want %s with its live phase", jobs, jobID)
 	}
 }
 
@@ -407,7 +262,7 @@ func TestFinalizeEnqueuesNotificationBeforeDoneCloses(t *testing.T) {
 	}
 
 	var enqueued, doneClosedAtEnqueue atomic.Bool
-	jm.enqueue = func(jobNotification) {
+	jm.enqueue = func(delivery.JobNotification) {
 		enqueued.Store(true)
 		select {
 		case <-done:
@@ -442,9 +297,6 @@ func TestAbandonRunningJobsClosesCapturedDoneChannels(t *testing.T) {
 
 	select {
 	case <-done:
-	// TRIPWIRE: abandonRunningJobs closes captured done channels
-	// synchronously before it returns; this only fires if that
-	// invariant regresses into an async close, not on a slow machine.
 	case <-time.After(30 * time.Second):
 		t.Fatal("captured done channel did not close after abandon")
 	}
@@ -677,9 +529,6 @@ func TestJobManagerTerminalOutputValidatesRetainedSidecar(t *testing.T) {
 	if content, total, truncated, err := jm.readOutput(jobID, 1024); err == nil {
 		t.Fatalf("readOutput content=%q total=%d truncated=%v, want sidecar validation error", content, total, truncated)
 	}
-	if matches, err := jm.grepOutput(jobID, regexp.MustCompile(`more`)); err == nil {
-		t.Fatalf("grepOutput matches=%+v, want sidecar validation error", matches)
-	}
 }
 
 func TestJobManagerRunningRecordOutputUsesSidecarTotal(t *testing.T) {
@@ -718,13 +567,6 @@ func TestJobManagerRunningRecordOutputUsesSidecarTotal(t *testing.T) {
 	}
 	if content != "still running\n" || total != int64(len("still running\n")) || truncated {
 		t.Fatalf("readOutput = %q, %d, %v", content, total, truncated)
-	}
-	matches, err := jm.grepOutput(jobID, regexp.MustCompile(`running`))
-	if err != nil {
-		t.Fatalf("grepOutput returned error: %v", err)
-	}
-	if len(matches) != 1 || matches[0].Line != "still running" {
-		t.Fatalf("grepOutput matches = %+v, want retained running output", matches)
 	}
 }
 
@@ -842,10 +684,10 @@ func TestJobManagerCloseContinuesAfterWatchSendCleanupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := jm.configureWatch(watchArgs{
+	if _, err := jm.configureWatch(watch.Request{
 		Target:      rec.JobID,
 		OutputMatch: "ready",
-		Send:        &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:        &watch.Send{To: watch.Caller},
 	}); err != nil {
 		t.Fatalf("configure watch: %v", err)
 	}
@@ -853,7 +695,7 @@ func TestJobManagerCloseContinuesAfterWatchSendCleanupFailure(t *testing.T) {
 		VisibleSessionID:        jm.sessionID,
 		WatchTarget:             rec.JobID,
 		ResolvedWatchedIdentity: rec.JobID,
-		ResolvedSendTo:          runtimeMessageAliasCaller,
+		ResolvedSendTo:          watch.Caller,
 	}
 	jm.mu.Lock()
 	var cfg *watchConfig
@@ -911,27 +753,6 @@ func TestJobManagerCloseContinuesAfterWatchSendCleanupFailure(t *testing.T) {
 	}
 }
 
-func TestGrepOutputFileSkipsOverlongLine(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "job_A.log")
-	overlong := strings.Repeat("x", maxJobGrepLineBytes+1024) + "ready\n"
-	if err := os.WriteFile(path, []byte(overlong+"later ready\n"), 0o644); err != nil {
-		t.Fatalf("write output: %v", err)
-	}
-
-	matches, err := grepOutputFile(path, regexp.MustCompile(`ready`), 4096, nil)
-	if err != nil {
-		t.Fatalf("grepOutputFile: %v", err)
-	}
-	if len(matches) != 1 || matches[0].Line != "later ready" {
-		t.Fatalf("matches = %+v, want only bounded later line", matches)
-	}
-	if matches[0].ByteOffset != int64(len(overlong)) {
-		t.Fatalf("byte offset = %d, want %d", matches[0].ByteOffset, len(overlong))
-	}
-}
-
 func TestJobManagerCreateDoesNotPersistWhenOutputOpenFails(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
@@ -962,18 +783,18 @@ func TestJobManagerListWithErrorSurfacesLoadFailure(t *testing.T) {
 		t.Fatalf("close store: %v", err)
 	}
 
-	if _, _, err := jm.listWithError(listFilter{}); err == nil {
+	if _, _, err := jm.listWithError(jobview.Filter{}); err == nil {
 		t.Fatal("listWithError returned nil error")
 	}
-	if jobs := jm.list(listFilter{}); jobs != nil {
+	if jobs := jm.list(jobview.Filter{}); jobs != nil {
 		t.Fatalf("list = %+v, want nil on load error", jobs)
 	}
 }
 
 func TestJobManagerFinalize(t *testing.T) {
 	t.Parallel()
-	var queued []jobNotification
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n jobNotification) {
+	var queued []delivery.JobNotification
+	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -1018,8 +839,8 @@ func TestJobManagerFinalize(t *testing.T) {
 
 func TestJobManagerFinalizeFinishAppendFailureKeepsRuntime(t *testing.T) {
 	t.Parallel()
-	var queued []jobNotification
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n jobNotification) {
+	var queued []delivery.JobNotification
+	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -1071,8 +892,8 @@ func TestJobManagerFinalizeFinishAppendFailureKeepsRuntime(t *testing.T) {
 
 func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *testing.T) {
 	t.Parallel()
-	var queued []jobNotification
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n jobNotification) {
+	var queued []delivery.JobNotification
+	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -1118,7 +939,7 @@ func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *tes
 	if got.NotifyState != jobstore.NotifyNotArmed {
 		t.Fatalf("notify state = %q, want not_armed", got.NotifyState)
 	}
-	jobs := jm.list(listFilter{})
+	jobs := jm.list(jobview.Filter{})
 	if len(jobs) != 1 || jobs[0].Status != jobstore.StatusCompleted {
 		t.Fatalf("list during retry window = %+v", jobs)
 	}
@@ -1158,7 +979,7 @@ func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *tes
 func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 	t.Parallel()
 	var queued atomic.Int32
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(jobNotification) {
+	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(delivery.JobNotification) {
 		queued.Add(1)
 	})
 	if err != nil {
@@ -1192,8 +1013,6 @@ func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 
 	select {
 	case <-pendingStarted:
-	// TRIPWIRE: appendEvent is called in-process with no real I/O;
-	// the pending append is reached in well under a second normally.
 	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for first pending append")
 	}
@@ -1204,12 +1023,6 @@ func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 	select {
 	case err := <-waitErrc:
 		t.Fatalf("concurrent finalize returned before pending append completed: %v", err)
-	// TRIPWIRE: not a hang guard -- this window is the assertion itself.
-	// jm.finalize's second, concurrent call is expected to block behind the
-	// first call's held-open append (releasePending is not yet closed), so
-	// the test proves that by outracing waitErrc. 50ms is deliberately kept
-	// short: raising it would only slow the test, since the passing path
-	// always waits out the full duration.
 	case <-time.After(50 * time.Millisecond):
 	}
 	if got := pendingAppends.Load(); got != 1 {
@@ -1222,8 +1035,6 @@ func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 		if err != nil {
 			t.Fatalf("first finalize: %v", err)
 		}
-	// TRIPWIRE: releasePending is already closed above; finalize
-	// completes in-process in well under a second normally.
 	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for first finalize")
 	}
@@ -1232,8 +1043,6 @@ func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 		if err != nil {
 			t.Fatalf("concurrent finalize: %v", err)
 		}
-	// TRIPWIRE: releasePending is already closed above; finalize
-	// completes in-process in well under a second normally.
 	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for concurrent finalize")
 	}
@@ -1263,7 +1072,7 @@ func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 	t.Parallel()
 	var queued atomic.Int32
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(jobNotification) {
+	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(delivery.JobNotification) {
 		queued.Add(1)
 	})
 	if err != nil {
@@ -1299,8 +1108,6 @@ func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 
 	select {
 	case <-pendingStarted:
-	// TRIPWIRE: appendEvent is called in-process with no real I/O;
-	// the pending append is reached in well under a second normally.
 	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for first pending append")
 	}
@@ -1311,12 +1118,6 @@ func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 	select {
 	case err := <-waitErrc:
 		t.Fatalf("concurrent finalize returned before pending append failed: %v", err)
-	// TRIPWIRE: not a hang guard -- this window is the assertion itself.
-	// jm.finalize's second, concurrent call is expected to block behind the
-	// first call's held-open append (releasePending is not yet closed), so
-	// the test proves that by outracing waitErrc. 50ms is deliberately kept
-	// short: raising it would only slow the test, since the passing path
-	// always waits out the full duration.
 	case <-time.After(50 * time.Millisecond):
 	}
 
@@ -1326,8 +1127,6 @@ func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 		if !errors.Is(err, appendErr) {
 			t.Fatalf("first finalize error = %v, want %v", err, appendErr)
 		}
-	// TRIPWIRE: releasePending is already closed above; finalize
-	// completes in-process in well under a second normally.
 	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for first finalize")
 	}
@@ -1336,8 +1135,6 @@ func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 		if !errors.Is(err, appendErr) {
 			t.Fatalf("concurrent finalize error = %v, want %v", err, appendErr)
 		}
-	// TRIPWIRE: releasePending is already closed above; finalize
-	// completes in-process in well under a second normally.
 	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for concurrent finalize")
 	}
@@ -1360,7 +1157,7 @@ func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 func TestJobManagerArmPendingTerminalNotificationsRecoversAfterRestart(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	jm, err := newJobManager(stateDir, testOwnerSessionID, func(jobNotification) {})
+	jm, err := newJobManager(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -1390,8 +1187,8 @@ func TestJobManagerArmPendingTerminalNotificationsRecoversAfterRestart(t *testin
 		t.Fatalf("record before recovery = %+v", recs[rec.JobID])
 	}
 
-	var queued []jobNotification
-	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n jobNotification) {
+	var queued []delivery.JobNotification
+	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -1421,7 +1218,7 @@ func TestJobManagerArmPendingTerminalNotificationsRecoversAfterRestart(t *testin
 func TestJobManagerArmPendingTerminalNotificationsEnqueuesAlreadyPending(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	jm, err := newJobManager(stateDir, testOwnerSessionID, func(jobNotification) {})
+	jm, err := newJobManager(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -1441,8 +1238,8 @@ func TestJobManagerArmPendingTerminalNotificationsEnqueuesAlreadyPending(t *test
 		t.Fatalf("notify state before restart = %q, want pending", recs[rec.JobID].NotifyState)
 	}
 
-	var queued []jobNotification
-	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n jobNotification) {
+	var queued []delivery.JobNotification
+	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -1466,7 +1263,7 @@ func TestJobManagerArmPendingTerminalNotificationsEnqueuesAlreadyPending(t *test
 func TestJobManagerArmPendingTerminalNotificationsSkipsDelivered(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	jm, err := newJobManager(stateDir, testOwnerSessionID, func(jobNotification) {})
+	jm, err := newJobManager(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -1491,8 +1288,8 @@ func TestJobManagerArmPendingTerminalNotificationsSkipsDelivered(t *testing.T) {
 		t.Fatalf("append delivered: %v", err)
 	}
 
-	var queued []jobNotification
-	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n jobNotification) {
+	var queued []delivery.JobNotification
+	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {

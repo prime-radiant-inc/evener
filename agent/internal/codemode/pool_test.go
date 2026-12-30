@@ -27,28 +27,23 @@ import (
 type fakeWorkerBehavior struct {
 	buildID         string
 	protocolVersion int
-	readyErrCode    string
-	readyOK         *bool
-	manifest        []codemodewire.ManifestEntry
 	stderrLine      string
 	onEval          func(req codemodewire.Frame, write func(codemodewire.Frame) error)
-	blockHandshake  chan struct{}
 }
 
 // fakePipeWorker simulates a _code-worker subprocess over io.Pipe pairs with
 // atomic kill/exit counters so tests assert real lifecycle side effects.
 type fakePipeWorker struct {
-	killed     atomic.Bool
-	exited     atomic.Bool
-	shutdownRx atomic.Bool
-	exitCh     chan struct{}
-	closeOnce  sync.Once
-	inReader   *io.PipeReader
-	inWriter   *io.PipeWriter
-	outReader  *io.PipeReader
-	outWriter  *io.PipeWriter
-	errReader  *io.PipeReader
-	errWriter  *io.PipeWriter
+	killed    atomic.Bool
+	exited    atomic.Bool
+	exitCh    chan struct{}
+	closeOnce sync.Once
+	inReader  *io.PipeReader
+	inWriter  *io.PipeWriter
+	outReader *io.PipeReader
+	outWriter *io.PipeWriter
+	errReader *io.PipeReader
+	errWriter *io.PipeWriter
 }
 
 func spawnFakePipeWorker(beh fakeWorkerBehavior) (*execenv.PipeHandle, *fakePipeWorker) {
@@ -91,11 +86,6 @@ func spawnFakePipeWorker(beh fakeWorkerBehavior) (*execenv.PipeHandle, *fakePipe
 			return codemodewire.WriteFrame(outW, f)
 		}
 
-		if beh.blockHandshake != nil {
-			<-beh.blockHandshake
-			return
-		}
-
 		initFrame, err := fr.ReadFrame()
 		if err != nil {
 			return
@@ -112,13 +102,8 @@ func spawnFakePipeWorker(beh fakeWorkerBehavior) (*execenv.PipeHandle, *fakePipe
 			buildID = initPayload.BuildID
 		}
 		ok := true
-		if beh.readyOK != nil {
-			ok = *beh.readyOK
-		}
-		errCode := beh.readyErrCode
-		if errCode != "" {
-			ok = false
-		} else if initPayload.ProtocolVersion != proto {
+		errCode := ""
+		if initPayload.ProtocolVersion != proto {
 			ok = false
 			errCode = codemodewire.ErrCodeProtocolMismatch
 		} else if initPayload.BuildID != "" && buildID != initPayload.BuildID {
@@ -131,7 +116,6 @@ func spawnFakePipeWorker(beh fakeWorkerBehavior) (*execenv.PipeHandle, *fakePipe
 			ProtocolVersion: proto,
 			BuildID:         buildID,
 			ErrorCode:       errCode,
-			Manifest:        beh.manifest,
 		})
 		if err != nil {
 			return
@@ -150,7 +134,6 @@ func spawnFakePipeWorker(beh fakeWorkerBehavior) (*execenv.PipeHandle, *fakePipe
 			}
 			switch f.Type {
 			case codemodewire.FrameShutdown:
-				fw.shutdownRx.Store(true)
 				return
 			case codemodewire.FrameEvalCell:
 				if beh.onEval != nil {
@@ -184,6 +167,11 @@ func spawnFakePipeWorker(beh fakeWorkerBehavior) (*execenv.PipeHandle, *fakePipe
 		},
 	}
 	return handle, fw
+}
+
+// handshakeOnlyScript never runs; pool tests that only acquire and release
+// workers use it so each scripted worker completes the init handshake.
+func handshakeOnlyScript(uint64, codemodewire.Frame, *codemodewire.FrameReader, func(codemodewire.Frame) error) {
 }
 
 func TestWorkerPool_IdleEvictionAndLRUDoesNotEvictActiveWorker(t *testing.T) {
@@ -347,15 +335,11 @@ func TestWorkerPool_MaxActiveCPUEnforcedAcrossSessions(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		pool := NewWorkerPool(PoolConfig{
+		pool := newScriptedPool(PoolConfig{
 			MaxActiveCPU:   1,
 			MaxLiveWorkers: 4,
 			BuildID:        "cpu-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				h, _ := spawnFakePipeWorker(fakeWorkerBehavior{buildID: "cpu-test"})
-				return h, nil
-			},
-		})
+		}, handshakeOnlyScript)
 		defer pool.Close()
 
 		ctx := context.Background()
@@ -419,15 +403,11 @@ func TestWorkerLease_CPUPermitReleaseAndReacquire(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		pool := NewWorkerPool(PoolConfig{
+		pool := newScriptedPool(PoolConfig{
 			MaxActiveCPU:   1,
 			MaxLiveWorkers: 4,
 			BuildID:        "permit-handoff-test",
-			SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
-				h, _ := spawnFakePipeWorker(fakeWorkerBehavior{buildID: "permit-handoff-test"})
-				return h, nil
-			},
-		})
+		}, handshakeOnlyScript)
 		defer pool.Close()
 		ctx := context.Background()
 
@@ -1034,7 +1014,7 @@ func (s *stubPipeArgvExecutor) SpawnPipeArgv(ctx context.Context, name string, a
 	return s.handle, nil
 }
 
-func TestWorkerPool_NewWorkerSpawnFnConsumesWrapperAndExecutor(t *testing.T) {
+func TestWorkerPool_NewWorkerCommandSpawnFnForwardsArgvAndEnv(t *testing.T) {
 	t.Parallel()
 
 	exe := filepath.Join(t.TempDir(), "evener")
@@ -1183,15 +1163,11 @@ func TestWorkerPool_ReserveDescendantSlotFor(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		pool := NewWorkerPool(PoolConfig{
+		pool := newScriptedPool(PoolConfig{
 			MaxActiveCPU:   2,
 			MaxLiveWorkers: 2,
 			BuildID:        "reserve-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				h, _ := spawnFakePipeWorker(fakeWorkerBehavior{buildID: "reserve-test"})
-				return h, nil
-			},
-		})
+		}, handshakeOnlyScript)
 		defer pool.Close()
 
 		ctx := context.Background()

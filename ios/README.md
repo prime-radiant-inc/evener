@@ -4,30 +4,32 @@ The native iOS client for an Evener hub, written in Swift and SwiftUI. It
 speaks AppWire to the hub directly. There is no web view.
 
 On the Board, tap a section count under the hub name to jump to its sessions.
-In a conversation, the title has room to wrap above the transcript. The header
-shows the project when known, or the parent conversation for a delegate.
-Scroll toward earlier messages to hide the heading and make room to read.
-A short scroll back from the latest messages leaves it in place.
-Scroll back toward the latest messages to bring it back.
-While the heading is away, and while Find is open, the bar shows the name.
+The conversation title stays small in the navigation bar while you scroll
+or use Find. The session state or a delegate's parent conversation appears
+below the title. Tap a delegate's name to see its full identity. Look for
+the project at the top of the **Session details** menu.
 In landscape, while the on-screen keyboard is up for a message or an answer,
 the toolbar and the heading step aside. A question's card keeps the question,
 cut to what fits, your answer or note, and Next or Send beside it. It all comes
 back when the keyboard goes.
 On a Duo the side toolbar stays. Nothing steps aside during Find, with a
 hardware keyboard, or at the accessibility text sizes.
-The current activity stays at the top, even when the title scrolls away.
+At the bottom of the thread, current activity appears just below the title.
 It uses the Board's description unless the conversation has moved on to
-a new step or retry. Tap a wait on agents to see who's running.
+a new step or retry. Tap a wait on agents to see who's running. Scroll back
+and routine activity disappears. Warnings stay visible.
 
 Your messages sit in trailing chat bubbles. Pull the transcript left to see
-when you sent a message, when the agent replied, or when an action started. In Find, the time moves from the start
+when you sent a message, when the agent replied, or when an action started.
+For earlier days, the date appears beside the time. In Find, the time moves from the start
 of the reply to the selected passage, including an excerpt below a code
-block. Let go to hide the times. Scrolling a
+block. Let go to hide the times. Pauses and changes of day leave no
+timestamps in the conversation. Scrolling a
 wide photo strip, code block, table or diff sideways leaves the transcript
 still. The agent's work between two things it says is one action group,
 headed by its count at every level: closed at Chat and open at every other
-level. A group belongs to one turn and lists a call from its start. Hook
+level. Consecutive actions share a count even across turns. A message,
+report, unread divider or other visible item separates groups. Hook
 results and notes handed over count as actions; thoughts, nudges and
 reminders sit among them uncounted. A group counts what it opens to at the
 current level, so Chat, which hides hook context and handed-over notes,
@@ -36,12 +38,9 @@ level. The count line stays in its place from
 the first action, carries that action's time, and says how many of its actions failed, open or folded,
 with the failed mark ahead of its words, or the working ring while any of
 its work runs. At Tools, Activity, Full and Custom each later action keeps
-its own time; at Chat and Intent the count line's time stands for them all.
-A running call carries the ring in place of its glyph. The
-unread divider sits
-between turns, so it never splits a group.
-If a reading preset folds the time marker you stopped at, you stay at the
-action that replaced it.
+its own time. In an expanded Chat or Intent group, pulling sideways also
+shows the time of the first action in each later turn.
+A running call carries the ring in place of its glyph.
 
 What you open or close in the recorded transcript stays that way, kept
 with your reading place for each conversation through leaving it, new work
@@ -213,16 +212,26 @@ An exact project name or directory appears above the matching sessions.
 Closing search returns to the project catalog and expanded projects you were browsing.
 
 Hold a passage in an assistant reply and choose **Quote in reply** to append
-it to your draft. At the live end, the activity line above the composer opens
-the tool the agent is using or the delegates it is waiting for. In a multi-file
-patch, **Changed files** jumps to the chosen diff.
+it to your draft. In a multi-file patch, **Changed files** jumps to the chosen diff.
 
-Open the conversation’s sections menu to go straight to **Session info**,
+At the live end, tap the activity line under the title to open the current tool
+or the delegates the agent is waiting for. Scroll back and the line hides.
+Warnings stay visible.
+
+Open the conversation’s sections menu to see the project name at the top.
+Use the shortcuts to go straight to **Session info**,
 Agents, Jobs, Watches, Tasks, Saved links or Notes. Choose **Session details**
 to browse the directory, including Files. In a read-only subagent transcript the menu
 belongs to that agent: **Tasks** opens its checklist and **Agents** opens its
 children. Open a delegate or job from a list and Back returns to that list.
 Closing session details returns to the passage and draft you left.
+
+**Jobs** lists this session's background commands. Search by job ID,
+description, or command. Tap **More jobs** outside search to load
+another page. Tap a job to read its log. Scroll back for earlier
+output and tap **Jump to the end** to follow the tail again. The
+**Copy** menu can copy the command or the loaded output. A gap in
+the log means the copy may be incomplete.
 
 In **Notes**, leaving the field schedules a save after ten seconds. If the hub
 connection drops during a save, the iPhone keeps your note and retries when
@@ -285,8 +294,10 @@ Folder listings and file reads come from the session’s host and need a
 connection. The phone does not download the working directory for offline use.
 
 Tap a file to read its current contents. The same reader opens paths in
-replies, delivered attachments and recorded tool calls. Markdown can switch
-between rendered text and source. Tap an image to zoom. **Share file** and
+replies, delivered attachments and recorded tool calls. Text and Markdown links
+appear immediately. File paths become tappable as the reply streams, without
+moving the text. Markdown can switch between rendered text and source.
+Tap an image to zoom. **Share file** and
 **Save file** export the full file even when its preview is truncated. An
 unfolded Duo can keep the file beside its source. Back on a narrow screen
 returns to the folder, search results or message you opened it from.
@@ -407,9 +418,9 @@ among the rows around it that opens to what failed. A failed turn states
 its error once: an error notice that says the same thing is left out, and
 an earlier, different error stays. When the agent ends a turn quietly, its
 note is said as a reply is, on the replies' edge, in lighter ink, and its
-commentary is set as a reply's Markdown in the same ink. A turn's timing,
-tokens and cost, when Diagnostics shows them, are a small marker under the
-turn, like its time.
+commentary is set as a reply's Markdown in the same ink. Diagnostics can
+show a turn's duration, token count and cost under it. Pull left to see
+when a message arrived.
 
 What the agent thought or did unfolds in place, with a chevron after its
 words. What lives elsewhere, a job, a watch or an agent, is a row with a
@@ -497,27 +508,68 @@ launch field edit preserves the other fields in that read. The hub accepts
 whole-document and whole-layer writes, so two clients saving at the same
 instant can still overwrite one another.
 
-Queued messages show the names and sizes the hub supplies for staged files.
-Each waiting message has its own card above the composer, and a row under the
-last one steers the running turn with all queued messages.
-It shows there and not in the transcript. A message on its way to the hub, or
-one the dock has no room to show, is in the transcript.
-This leaves any text you are composing in place.
-Available photo previews stay with a message through **Steer now**.
-**Edit** restores the full text and its skill and command selections to the
-draft before removing the queue entry. Entries with attachments, inline
-mentions or incomplete input information remain available to steer or remove.
-If the hub refuses **Steer now**, the phone can restore a complete text and
-selection copy after relaunch. When it only holds a preview, the refused
-entry stays available for review.
+## Change a waiting message
+
+Look above the message box for a waiting card. If it has several
+actions, tap **More** to see them all. If the dock has no room,
+look in the transcript.
+A message on its way appears there too. The phone shows at most
+three queued messages across both places and counts the rest.
+The queue can include messages from other devices and Manager sessions.
+Tap **Manager** above a message to open the session that sent it.
+The same link works after delivery.
+
+- To bring one queued message forward, choose **Steer now** while
+  the agent works or **Send now** when it rests. Where offered,
+  **Steer with all queued messages** or **Send all queued messages
+  now** includes the messages you see only as a count. Use it only
+  if you want to send them all. It leaves your draft alone. Sending
+  work after Stop can release other waiting messages.
+- To change queued text, choose **Edit**. The phone adds the text
+  after your draft and keeps the skill and command selections,
+  including valid inline mentions. Then it asks the hub to take the
+  message out of the queue. If the phone warns that the
+  message may still be queued, check the queue and transcript
+  before sending. The original may still run.
+- **Remove** asks the session to take one message out of its queue.
+  Queue actions need a connection and a session that can accept them.
+  A shut-down session shows its queue without those controls.
+- A waiting card can list attachments by name or type and show
+  available file sizes. A held or refused card may show only text
+  or an attachment count. A pending message appears on a card or
+  in the transcript. Only the transcript shows available photo
+  previews. **Steer now** keeps available previews. A message with attachments or
+  incomplete input may offer steering and removal without Edit.
+  If the hub refuses a promotion, the phone can restore a complete
+  saved text and selection copy. A preview alone stays available
+  for review.
+- For a message that hasn't left the phone, look for **Discard** on
+  its waiting card. It may be the only button. If the message appears
+  in the transcript, touch and hold it there. If Stop held it, use
+  **Send now** or **Discard** on its card. A held request to send
+  the whole queue loses **Send now** if the queue changes.
+- If the phone cannot confirm delivery, check the conversation before
+  repeating the request. Discarding a local copy cannot recall it.
+  If the hub cannot read the conversation, you can edit a restorable
+  waiting message. **Send** can retry a message restored by itself
+  and left unchanged under the original ID. Changing its text, adding
+  it to another draft, or choosing **Steer** creates a new request.
+- When restoring an older message, check every image and file
+  reference before sending. The phone can renumber text such as
+  `[image 2]` even if you meant it literally.
+
+A correction the session has accepted for a later turn stays in the
+transcript until it can run. It says it delivers with the next turn.
 
 **Send and resume** saves the message on the phone before reconnecting to
 the hub. If the daemon returns a replacement session, the conversation and
 the draft follow it. A Stop received while resuming holds the pending input.
 
-It needs Xcode 27.2 or newer, iOS 27.1 or newer, and
-[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 ## Build and run
+
+Use Xcode 27.2 to match CI and install
+[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+The app runs on iOS 27.1 or later.
 
 From the repository root:
 
@@ -579,9 +631,10 @@ nothing of it is left running:
 ios/scripts/test-live.sh
 ```
 
-Swift CI runs the pairing and empty-Board cases from this suite. They exercise
-credential approval, the AppWire handshake and the navigation manifest against
-the Go hub from the same checkout, using the repository's pinned Go toolchain.
+Swift CI runs the same command against the Go hub from the same checkout,
+using the repository's pinned Go toolchain. One test makes the hub ask GitHub
+for the newest release, so it is skipped unless `EVENER_UPDATE_CHECK_E2E=1`
+is set as well.
 
 [Building and distributing](../docs/design/mobile/ios-build-distribution.md)
 says what each lane of Swift CI proves and which changes run it. When a test
@@ -597,6 +650,7 @@ store behind the screen is the real one.
 ```sh
 ios/scripts/build-app.sh --launch -- -demo
 ios/scripts/build-app.sh --launch -- -demo -session question
+ios/scripts/build-app.sh --launch -- -demo manager-messages -session local:worker
 ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo -session working -sheet overview
 ```
 
@@ -673,6 +727,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `board.invitation`, `board.invitation.newSession`, `board.note` | An empty hub's invitation; the line when the first read cannot land |
 | `board.hubMenu.add`, `board.hubMenu.leaveDemo` | The hub menu |
 | `transcript` | The transcript, as a container |
+| `message.manager.<ref>` | Opens the Manager session that sent a waiting or recorded message |
 | `markdown.diagram`, `markdown.diagram.picture`, `markdown.diagram.toggle`, `markdown.diagram.fullScreen`, `markdown.diagram.close` | A drawn mermaid diagram, its picture, the control that flips it to source, and the full-screen view with its close button |
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.menu.details` | The menu item on the row of a call that started or messaged an agent; opens the call's evidence page |
@@ -694,14 +749,16 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `overview.watch.notifies`, `.created`, `.ended` | A watch's facts on its details: whom it notifies (this session; absent if the receiver is any other), when it was created, why it ended |
 | `transcript.saved` | The bar over a transcript drawn from its saved copy while the hub cannot confirm it (out of reach, or the check failed) |
 | `transcript.pending`, `transcript.moreQueued` | A message on its way to the hub. Also a waiting one, and the count of queued ones not shown, while the dock has no room for its cards |
+| `transcript.pending.discard` | Discard, on touch and hold of a message that has not gone out |
 | `transcript.jumpToLatest`, `transcript.newBelow`, `transcript.jumpToApproval` | Return to the live end or jump directly to a pending approval from history; absent while a question's or approval's card is on screen |
 | `transcript.loading`, `transcript.unavailable` | What stands in for a transcript that is slow to load, or cannot be |
 | `imageViewer`, `imageViewer.done` | An image opened to the full screen |
 | `conversation.overview`, `conversation.overview.details`, `conversation.section.<section>` | The session sections menu, its directory, and its direct section choices |
 | `conversation.find` | Find in the transcript |
-| `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title and its identity sheet |
+| `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title (alias with the parent as its value) and its identity sheet |
 | `conversation.needsYou`, `conversation.needsYou.<ref>` | The floating triage button and the sessions its hold lists |
-| `conversation.heading`, `conversation.title`, `conversation.project`, `conversation.parent` | Transcript header, session title, and project or parent |
+| `conversation.heading`, `conversation.title`, `conversation.state` | Compact transcript header, session title and optional state |
+| `conversation.project` | Project name above the shortcuts in the Session details menu |
 | `board.rowAction.info`, `overview.info.actions`, `overview.info.action.<command>` | Session info from the Board and its command menu |
 | `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |
 | `find.field`, `find.count`, `find.previous`, `find.next`, `find.done` | Find's bar |
@@ -709,8 +766,8 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.field`, `dock.send`, `dock.stop`, `dock.steer`, `dock.notice` | The composer, its actions, and the line above it |
 | `dock.context`, `dock.model`, `dock.effort` | The composer’s context indicator and model and reasoning-effort controls while it is focused or holds a draft |
 | `dock.add`, `dock.add.photos`, `.camera`, `.files`, `.paste`; `dock.attachments`, `dock.attachment`, `dock.attachment.remove` | The "+" menu; the draft's attachment chips |
-| `conversation.status` | Current activity at the top of the conversation |
-| `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more`, `.editWaits` | Messages waiting to reach the agent, and their actions |
+| `conversation.status` | Activity under the title at the live end, or a warning even when reading back |
+| `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerAll`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more`, `.editWaits` | Messages waiting to reach the agent, and their actions |
 | `transcript.approval`, `transcript.approval.details`, `transcript.approval.allow`, `transcript.approval.deny` | The current sandbox request, its scope and its decision buttons |
 | `dock.acp.permission`, `dock.acp.permission.option.<id>` | A harness permission choice the session waits on, and one button per offered option |
 | `dock.harness.reconnect`, `dock.harness.resume` | The bar a saved harness resumes from, and its Resume button |
@@ -721,7 +778,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `sheet.overview`, `sheet.overview.done`, `overview.directory.<section>` | Session details and its category destinations |
 | `overview.sections`, `overview.jump.<section>`, `overview.more.agents`, `.jobs`, `.watches` | Section navigation and additional activity pages |
 | `overview.agent`, `overview.agent.stop`, `overview.agent.stop.confirm`, `overview.job`, `overview.watch`, `overview.task` | Overview rows; Stop on a running agent and its confirmation |
-| `overview.note`, `overview.note.count`, `overview.agentNote`, `overview.link`, `overview.link.remove` | Overview notes and links |
+| `overview.note`, `overview.note.count`, `overview.note.link`, `overview.agentNote`, `overview.link`, `overview.link.remove` | Overview notes and links |
 | `overview.info.name`, `.goal`, `.model`, `.effort`, `.pin`, `.context`, `.directory`, `.technical` | Session info controls and facts |
 | `overview.copy` | Copy in the long-press menu of a fact, of the agent's note or, at accessibility sizes, of the line that names a file in a patch's preview |
 | `overview.directory.files`, `files.folder.<name>`, `files.file.<name>`, `files.result.<path>`, `files.showHidden`, `files.more` | The inspected workspace, folders, recursive search and hidden files |

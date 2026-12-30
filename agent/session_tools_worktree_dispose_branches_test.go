@@ -40,81 +40,6 @@ func TestIsDelegateID(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// laneWorktreePresent
-// ---------------------------------------------------------------------------
-
-func TestLaneWorktreePresent(t *testing.T) {
-	t.Parallel()
-	t.Run("present", func(t *testing.T) {
-		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /somewhere"), 0644); err != nil {
-			t.Fatalf("write .git: %v", err)
-		}
-		if !laneWorktreePresent(dir) {
-			t.Fatalf("expected lane to be present")
-		}
-	})
-	t.Run("absent", func(t *testing.T) {
-		dir := t.TempDir()
-		if laneWorktreePresent(dir) {
-			t.Fatalf("expected lane to be absent")
-		}
-	})
-	t.Run("nonexistent dir", func(t *testing.T) {
-		if laneWorktreePresent("/nonexistent/path/that/does/not/exist") {
-			t.Fatalf("expected false for nonexistent path")
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
-// laneAheadCount
-// ---------------------------------------------------------------------------
-
-func TestLaneAheadCount(t *testing.T) {
-	t.Parallel()
-	t.Run("valid count", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			if args[0] == "-C" && args[2] == "rev-list" && args[3] == "--count" {
-				return "5\n", nil
-			}
-			return "", errors.New("unexpected args")
-		}
-		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA")
-		if !ok || n != 5 {
-			t.Fatalf("n=%d ok=%v", n, ok)
-		}
-	})
-	t.Run("zero count", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "0\n", nil
-		}
-		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA")
-		if !ok || n != 0 {
-			t.Fatalf("n=%d ok=%v", n, ok)
-		}
-	})
-	t.Run("git error", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "", errors.New("git failed")
-		}
-		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA")
-		if ok || n != 0 {
-			t.Fatalf("n=%d ok=%v, want ok=false", n, ok)
-		}
-	})
-	t.Run("non-numeric output", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "not-a-number\n", nil
-		}
-		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA")
-		if ok || n != 0 {
-			t.Fatalf("n=%d ok=%v, want ok=false", n, ok)
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
 // disposeAlreadyDisposedGone
 // ---------------------------------------------------------------------------
 
@@ -153,27 +78,6 @@ func TestDisposeAlreadyDisposedGone(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// metaDirForLane
-// ---------------------------------------------------------------------------
-
-func TestMetaDirForLane(t *testing.T) {
-	t.Parallel()
-	t.Run("basic", func(t *testing.T) {
-		result := metaDirForLane("/path/to/lane")
-		if result != filepath.Join("/path/to", ".meta") { //nolint:gocritic // test needs absolute path
-			t.Fatalf("metaDir = %q", result)
-		}
-	})
-	t.Run("relative path", func(t *testing.T) {
-		result := metaDirForLane("lane")
-		expected := filepath.Join(".", ".meta")
-		if result != expected {
-			t.Fatalf("metaDir = %q, want %q", result, expected)
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
 // stableWorktreeDisposalReason constant
 // ---------------------------------------------------------------------------
 
@@ -191,9 +95,7 @@ func TestStableWorktreeDisposalReason(t *testing.T) {
 func TestSubtreeWatchesTargetingNoJobManager(t *testing.T) {
 	t.Parallel()
 	s := &Session{
-		subagents: &subagentManager{
-			subs: map[string]*subagent{},
-		},
+		subagents: &subagentManager{},
 	}
 	// jobManager is nil, subagents is initialized but empty
 	if s.subtreeWatchesTargeting("dlg_test", "") {
@@ -214,21 +116,6 @@ func TestWatchesTargetingEmpty(t *testing.T) {
 	// Call watchesTargeting — it will lock jm.mu and iterate empty maps
 	if jm.watchesTargeting("dlg_test", "") {
 		t.Fatalf("expected false with empty watches")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// laneAheadCount: whitespace trimming
-// ---------------------------------------------------------------------------
-
-func TestLaneAheadCountWhitespaceTrimmed(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "  42  \n", nil
-	}
-	n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA")
-	if !ok || n != 42 {
-		t.Fatalf("n=%d ok=%v, want 42", n, ok)
 	}
 }
 
@@ -256,7 +143,7 @@ func TestWorktreeDispose_CleansResidentPointerWhenCleanupKeepsLane(t *testing.T)
 		_ = os.WriteFile(filepath.Join(path, "late-dirty.txt"), []byte("late\n"), 0o644)
 	}
 
-	if _, err := r.s.worktreeDispose(context.Background(), delegateID, false, false); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), delegateID, worktree.DisposeOptions{}); err != nil {
 		t.Fatalf("first dispose: %v", err)
 	}
 	if _, err := os.Stat(lanePath); err != nil {
@@ -274,7 +161,7 @@ func TestWorktreeDispose_CleansResidentPointerWhenCleanupKeepsLane(t *testing.T)
 		t.Fatal("first dispose left the controller's resident runtime pointer in place")
 	}
 
-	if _, err := r.s.worktreeDispose(context.Background(), delegateID, false, true); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), delegateID, worktree.DisposeOptions{ForceDirty: true}); err != nil {
 		t.Fatalf("dispose retry after kept lane: %v", err)
 	}
 }
@@ -289,7 +176,7 @@ func TestWorktreeDisposeEmptyID(t *testing.T) {
 	// This will fail at beginDispose or earlier, depending on session state.
 	// We can't easily call worktreeDispose without a valid Session, but
 	// the validation for empty id happens before beginDispose.
-	_, err := s.worktreeDispose(context.TODO(), "", false, false)
+	_, err := s.worktreeDispose(context.TODO(), "", worktree.DisposeOptions{})
 	if err == nil {
 		t.Fatalf("expected error for empty id")
 	}
@@ -301,7 +188,7 @@ func TestWorktreeDisposeEmptyID(t *testing.T) {
 func TestWorktreeDisposeNonDelegateID(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
-	_, err := s.worktreeDispose(context.TODO(), "not_a_delegate_id", false, false)
+	_, err := s.worktreeDispose(context.TODO(), "not_a_delegate_id", worktree.DisposeOptions{})
 	if err == nil {
 		t.Fatalf("expected error for non-delegate id")
 	}
@@ -315,7 +202,7 @@ func TestWorktreeDisposeRefusesOnClosingSession(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	s.closing = true
-	_, err := s.worktreeDispose(context.TODO(), "dlg_valid", false, false)
+	_, err := s.worktreeDispose(context.TODO(), "dlg_valid", worktree.DisposeOptions{})
 	if err == nil {
 		t.Fatal("expected a refusal on a closing session")
 	}
@@ -330,7 +217,7 @@ func TestWorktreeDisposeRefusesOnClosingSession(t *testing.T) {
 func TestWorktreeDisposeRefusedAdmissionReleasesCloseGate(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
-	if _, err := s.worktreeDispose(context.TODO(), "dlg_never_seeded", false, false); err == nil {
+	if _, err := s.worktreeDispose(context.TODO(), "dlg_never_seeded", worktree.DisposeOptions{}); err == nil {
 		t.Fatal("expected a refusal for an unseeded delegate id")
 	}
 	done := make(chan struct{})
@@ -340,9 +227,6 @@ func TestWorktreeDisposeRefusedAdmissionReleasesCloseGate(t *testing.T) {
 	}()
 	select {
 	case <-done:
-		// TRIPWIRE: Close returns in milliseconds once a refused admission
-		// has released the close-gate registration; 30s only fires on a
-		// genuine leaked-registration hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("Close did not return after a refused admission; the close-gate registration leaked")
 	}
@@ -352,7 +236,7 @@ func TestWorktreeDisposeWhitespaceID(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	// Whitespace-only id should be trimmed to empty
-	_, err := s.worktreeDispose(context.TODO(), "   ", false, false)
+	_, err := s.worktreeDispose(context.TODO(), "   ", worktree.DisposeOptions{})
 	if err == nil {
 		t.Fatalf("expected error for whitespace id")
 	}
@@ -366,7 +250,7 @@ func TestWorktreeDisposeValidDelegateID(t *testing.T) {
 	s := &Session{}
 	// A valid delegate id passes the id check but fails at disposeDelegateLane
 	// since delegateController is nil
-	_, err := s.worktreeDispose(context.TODO(), "dlg_abc123", false, false)
+	_, err := s.worktreeDispose(context.TODO(), "dlg_abc123", worktree.DisposeOptions{})
 	if err == nil {
 		t.Fatalf("expected error (session not initialized)")
 	}

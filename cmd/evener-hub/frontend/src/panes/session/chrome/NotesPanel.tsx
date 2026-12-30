@@ -5,6 +5,7 @@ import {
   blurHumanNote,
   editHumanNote,
   focusHumanNote,
+  type HumanNoteDraft,
   syncHumanNote,
   unmountHumanNote,
   useHumanNoteDraft,
@@ -22,6 +23,24 @@ export function hasNoteText(text: string): boolean {
   return text.trim() !== "";
 }
 
+/** What a session that can't take notes shows as your note: words that differ
+ * from the saved note, and why they are unsaved, else the saved note. A draft
+ * emptied of words has nothing to read, so the saved note stays. The collapsed
+ * summary and the expanded body both read this, so they agree. */
+export function readOnlyHumanNote(
+  draft: HumanNoteDraft | undefined,
+  savedNote: string,
+): { text: string; error: string | null; unsaved: boolean } {
+  if (!draft?.dirty || draft.text === savedNote) return { text: savedNote, error: null, unsaved: false };
+  return { text: hasNoteText(draft.text) ? draft.text : savedNote, error: draft.error, unsaved: isUnsaved(draft) };
+}
+
+/** Whether words the person has left are only in this browser: their save waits
+ * for the session, or closing the panel scheduled none. */
+function isUnsaved(draft: HumanNoteDraft | undefined): boolean {
+  return !!draft?.dirty && draft.focusOwners.size === 0 && draft.timer === undefined && draft.submitted === undefined;
+}
+
 export interface NotesPanelBodyProps {
   sessionRef: string;
   model: ThreadModel;
@@ -34,7 +53,7 @@ const CLASS = {
 };
 
 // The human note's save status line: exactly one of saving / saved / error /
-// idle-hint / nothing. The idle-wake copy names the steering-carrier cost
+// unsaved / idle-hint / nothing. The idle-wake copy names the steering-carrier cost
 // before the save (design spec §Wire RPCs), mirroring the composer; it shows
 // persistently while idle rather than only mid-save so the cost is visible
 // before any typing begins.
@@ -42,11 +61,13 @@ function HumanStatus({
   saving,
   saved,
   error,
+  unsaved,
   idleWake,
 }: {
   saving: boolean;
   saved: boolean;
   error: string | null;
+  unsaved: boolean;
   idleWake: boolean;
 }) {
   if (saving) {
@@ -61,6 +82,9 @@ function HumanStatus({
   }
   if (saved) {
     return <InlineNotice data-testid="shared-notes-saved">Saved</InlineNotice>;
+  }
+  if (unsaved) {
+    return <InlineNotice data-testid="shared-notes-unsaved">Not saved yet.</InlineNotice>;
   }
   if (idleWake) {
     return (
@@ -101,7 +125,8 @@ export function NotesPanelBody({ sessionRef, model, editorRef }: NotesPanelBodyP
   // body entirely. After the hooks above (Rules of Hooks).
   if (!canReadSharedNotes(model)) return null;
 
-  const hasContent = hasNoteText(model.humanNote) || hasNoteText(model.agentNote);
+  const readOnly = readOnlyHumanNote(state, model.humanNote);
+  const hasContent = hasNoteText(readOnly.text) || hasNoteText(model.agentNote);
 
   return (
     <div data-testid="shared-notes-section">
@@ -122,12 +147,21 @@ export function NotesPanelBody({ sessionRef, model, editorRef }: NotesPanelBodyP
                 fill
               />
             </div>
-            <HumanStatus saving={saving} saved={saved} error={error} idleWake={idleWake} />
+            <HumanStatus saving={saving} saved={saved} error={error} unsaved={isUnsaved(state)} idleWake={idleWake} />
           </div>
-        ) : hasNoteText(model.humanNote) ? (
-          <p className={CLASS.prose} data-testid="shared-notes-human">
-            {model.humanNote}
-          </p>
+        ) : hasNoteText(readOnly.text) ? (
+          <div className={CLASS.editorGroup}>
+            <p className={CLASS.prose} data-testid="shared-notes-human">
+              {readOnly.text}
+            </p>
+            <HumanStatus
+              saving={false}
+              saved={false}
+              error={readOnly.error}
+              unsaved={readOnly.unsaved}
+              idleWake={false}
+            />
+          </div>
         ) : null}
       </PanelSection>
       {(hasNoteText(model.agentNote) || live) && (

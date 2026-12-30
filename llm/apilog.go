@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
 	apilog "primeradiant.com/evener/llm/apilog"
 )
@@ -91,7 +92,7 @@ type APILogger struct {
 
 // NewAPILogger opens one private canonical API-log file for durable appends.
 func NewAPILogger(path string) (*APILogger, error) {
-	if err := ensurePrivateAPILogDirectory(filepath.Dir(path)); err != nil {
+	if err := fsatomic.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
 	f, err := openPrivateAPILogFile(path)
@@ -111,15 +112,14 @@ func NewSessionAPILogger(stateDir string) (*APILogger, error) {
 // NewSessionAPILogger routes — creating and privately locking each session's
 // file so ReserveSession/ReleaseSession ownership behaves identically — but
 // discards durable appends. This is the attach mode for sessions that did not
-// opt into API-request logging: the ownership file stays empty instead of
-// persisting every provider request and response body.
+// opt into API-request logging. The file may hold earlier records.
 func NewSessionOwnershipAPILogger(stateDir string) (*APILogger, error) {
 	return newSessionAPILogger(stateDir, true)
 }
 
 func newSessionAPILogger(stateDir string, discardRecords bool) (*APILogger, error) {
 	sessionsDir := filepath.Join(stateDir, "sessions")
-	if err := ensurePrivateAPILogDirectory(sessionsDir); err != nil {
+	if err := fsatomic.MkdirAll(sessionsDir, 0o700); err != nil {
 		return nil, err
 	}
 	return &APILogger{
@@ -224,15 +224,6 @@ func (l *APILogger) ReleaseSession(sessionID string) error {
 	syncErr := l.syncFileLocked(f)
 	closeErr := apiLogFileClose(f)
 	return errors.Join(syncErr, closeErr)
-}
-
-func ensurePrivateAPILogDirectory(path string) error {
-	if _, err := os.Stat(path); err == nil {
-		return nil
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	return os.MkdirAll(path, 0o700)
 }
 
 func recoverCanonicalAPILogTail(file *os.File, maxLineBytes int) error {
@@ -363,7 +354,8 @@ func (s *apiAttemptSettlementStream) Close() error {
 	return err
 }
 
-// AppendAttempt durably appends one canonical provider-attempt record.
+// AppendAttempt writes one attempt in recording mode. Settlement, release,
+// or close syncs the file.
 func (l *APILogger) AppendAttempt(ctx context.Context, rec apilog.APIAttemptRecord) error {
 	failure := APILogFailure{
 		Operation: "append_attempt", SessionID: apiLogSessionID(ctx),

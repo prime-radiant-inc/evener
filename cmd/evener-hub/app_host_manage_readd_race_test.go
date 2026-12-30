@@ -3,8 +3,6 @@ package hub
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,11 +30,7 @@ import (
 // blocks on release, so the remove/re-add lands inside the round-trip
 // exactly.
 func TestHostManageRemoveReAddDuringInFlightListSkipsLastGoodStoreWithoutCache(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	// No RemoteThreadCache — the nil-cache shape the finding names — and no
 	// attached-only lookup, the walk gate's documented test mode, so the walk
 	// reaches the victim's list without a live SSH channel.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -41,7 +42,13 @@ type executionState struct {
 	startedAt time.Time
 	// failed records a TURN_FAILURE recorded during the execution: its
 	// completion then records failed whatever the input loop saw.
-	failed                     bool
+	failed bool
+	// spentRounds is how many tool rounds the turn recorded before it was cut
+	// short and ran again: they count against its budget.
+	spentRounds int
+	// reply is the model's reply that the turn, cut short before it was recorded,
+	// goes on from; nil once it has.
+	reply                      *refusedReply
 	acceptedCommunicateCallID  string
 	replacementReply           *string
 	awaitingAnswerOriginTurnID string
@@ -50,8 +57,8 @@ type executionState struct {
 func (s *Session) captureExecutionAwaitingAnswerOrigin() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.execution.running && s.awaitingAnswer && len(s.askPending) == 0 && s.awaitingAnswerTurnID != "" && s.awaitingAnswerTurnID != s.execution.turnID {
-		s.execution.awaitingAnswerOriginTurnID = s.awaitingAnswerTurnID
+	if origin := s.questions.AwaitingOriginFor(s.execution.running, s.execution.turnID); origin != "" {
+		s.execution.awaitingAnswerOriginTurnID = origin
 	}
 }
 
@@ -69,7 +76,7 @@ func (s *Session) executionAwaitingAnswerLinks() []string {
 // no name, and for a legacy-spelled recovered name (turn_<n>), which runs
 // again under a fresh id while the turn it names stays as it was recorded.
 func executionTurnID(name string) string {
-	if _, ok := clientMutationStartSequence(name); ok {
+	if _, ok := admission.StartSequence(name); ok {
 		return name
 	}
 	return identifier.MustNewTurnID()
@@ -82,8 +89,7 @@ func (s *Session) beginExecution(name string) {
 	turnID := executionTurnID(name)
 	s.mu.Lock()
 	announced := s.sessionStarted
-	s.conversation.generation++
-	s.conversation.active = nil
+	s.conversation.beginRun()
 	s.execution = executionState{running: true, turnID: turnID, slotID: name, announced: announced, startedAt: s.sclock().Now()}
 	// A turn already recorded runs again only when recovery reclaims it: it
 	// reopens, and stays open until its next completion.
@@ -102,7 +108,20 @@ func (s *Session) beginExecution(name string) {
 	}
 	s.attachedTranscript().BeginExecution(turnID, reopen)
 	if reopen {
-		_ = s.recordTranscriptOnlyAt(schema.Turn{Kind: schema.TurnReopen}, transcript.PlaceSession)
+		var err error
+		cut := s.failedClosed.cutTurn.Load()
+		waited := cut != nil && cut.name == turnID
+		if !waited || !cut.reopened.Swap(false) {
+			_, err = s.recordTranscriptOnlyThrough(schema.Turn{Kind: schema.TurnReopen}, transcript.DoorBuffered, transcript.PlaceSession)
+		}
+		if waited {
+			s.goOnFromReply(cut)
+		}
+		err = errors.Join(err, s.resumeCutOffRound(turnID))
+		if refused, ok := errors.AsType[refusedEntryError](err); ok {
+			// The model must not be asked while the disk still refuses the turn.
+			_ = s.failClosed(fmt.Errorf("a turn could not go on: %w", refused))
+		}
 	}
 }
 
@@ -111,14 +130,10 @@ func (s *Session) beginExecution(name string) {
 // run makes it failed. With no execution running, or one that recorded
 // nothing, there is nothing to complete and nothing is written. It announces
 // the end of the execution's last round, then, after the completion entry,
-// the end of the execution with the status recorded (status when nothing was).
+// the end of the execution with the status recorded, or owed to a transcript
+// that stopped the session (status when neither).
 func (s *Session) completeExecution(status schema.TurnCompletionStatus) {
-	s.mu.Lock()
-	execution := s.execution
-	s.execution = executionState{}
-	s.roundID = ""
-	s.mu.Unlock()
-	s.endLastRound()
+	execution := s.takeExecution()
 	if !execution.running {
 		return
 	}
@@ -133,11 +148,8 @@ func (s *Session) completeExecution(status schema.TurnCompletionStatus) {
 			completion.AcceptedCommunicateCallID = execution.acceptedCommunicateCallID
 			completion.ReplacementReply = execution.replacementReply
 		}
-		rec, err := s.recordTranscriptOnlyThrough(schema.Turn{
-			Kind:       schema.TurnCompletion,
-			Timestamp:  now,
-			Completion: completion,
-		}, transcript.DoorSynced, transcript.PlaceCompletion)
+		entry := schema.Turn{Kind: schema.TurnCompletion, Timestamp: now, Completion: completion}
+		rec, err := s.recordTranscriptOnlyThrough(entry, transcript.DoorSynced, transcript.PlaceCompletion)
 		if rec.Recorded {
 			ended = status
 		}
@@ -145,11 +157,40 @@ func (s *Session) completeExecution(status schema.TurnCompletionStatus) {
 		if retained := retainedUnsyncedError(err); retained != nil {
 			s.settleRetainedUnsynced(retained, "a turn completion")
 		} else if s.failClosedUnlessRecorded(rec, err, "a turn completion") != nil {
+			ended = status
+			s.attentionMu.Lock()
+			s.failedClosed.owedCompletion = &entry
+			s.attentionMu.Unlock()
 			s.announceFailClosed()
 		}
 	}
+	s.announceExecutionEnd(execution, ended)
+}
+
+// takeExecution ends the running execution's bookkeeping, and announces the end
+// of its last round. The turn was left open to run again at most until here.
+func (s *Session) takeExecution() executionState {
+	s.mu.Lock()
+	execution := s.execution
+	s.execution = executionState{}
+	s.roundID = ""
+	delete(s.openPendingExecutions, execution.turnID)
+	s.mu.Unlock()
+	s.endLastRound()
+	return execution
+}
+
+// executionSpentRounds is how many tool rounds the running turn had recorded
+// before it was cut short and ran again.
+func (s *Session) executionSpentRounds() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.execution.spentRounds
+}
+
+func (s *Session) announceExecutionEnd(execution executionState, status schema.TurnCompletionStatus) {
 	if execution.announced {
-		s.emit(events.ExecutionEndedData{TurnID: execution.turnID, Status: string(ended)})
+		s.emit(events.ExecutionEndedData{TurnID: execution.turnID, Status: string(status)})
 	}
 }
 
@@ -159,7 +200,7 @@ func (s *Session) completeExecution(status schema.TurnCompletionStatus) {
 // execution, and a USER_INPUT entry's index, which its USER_INPUT event
 // reports. Callers hold s.mu.
 func (s *Session) noteRecordedLocked(rec transcript.Record) {
-	s.lastRecorded = recordedOrdinal{recorded: rec.Recorded, ordinal: rec.Ordinal, offset: rec.Offset, length: rec.Length, model: rec.Turn.Model}
+	s.recorder.NoteRecord(rec)
 	if !rec.Recorded || rec.Turn.OriginalOrdinal != nil {
 		// A fold's copy of an entry recorded earlier says nothing about the
 		// execution running when the copy is written.
@@ -187,7 +228,7 @@ func (s *Session) noteRecordedLocked(rec transcript.Record) {
 // its client turns. Reopen still answers correctly (every TurnID is unique);
 // the cost is memory, slowly, over a very long session. Callers hold s.mu.
 func (s *Session) noteRecordedExecutionLocked(turnID string) {
-	if _, ok := clientMutationStartSequence(turnID); !ok {
+	if _, ok := admission.StartSequence(turnID); !ok {
 		return
 	}
 	if s.recordedExecutions == nil {
@@ -315,15 +356,37 @@ func descendantRecordedHook(fn func(sessionID string, rec transcript.Record), se
 	return func(rec transcript.Record) { fn(sessionID, rec) }
 }
 
-// closeCrashedExecutions records an interrupted completion for every
-// execution a crash left open in entries, except the turns pending client
-// work will run again: recovery reclaims those, and they reopen. It runs once
-// at restore, after the writer is attached, and reports whether it recorded
-// anything.
-func (s *Session) closeCrashedExecutions(entries iter.Seq2[int, transcript.Entry]) bool {
+// closeCrashedExecutions ends every execution that a crash, or a stop the disk
+// caused, left open in entries: one that had given its final answer is finished,
+// completed, and the rest record an interrupted completion, except the turns
+// pending client work will run again: recovery reclaims those, they reopen, and
+// the results their last round misses are recorded then. It also settles the
+// client message of an execution that had ended. It runs while no execution
+// does: at restore, after the writer is attached, and before such a stop ends.
+// It tells failed what it could not record or save, and reports whether it
+// recorded anything.
+func (s *Session) closeCrashedExecutions(entries iter.Seq2[int, transcript.Entry], failed func(error)) bool {
 	executions := transcript.ExecutionTurns(entries)
+	unsettled := s.turnsPendingWork()
+	for turnID, open := range executions {
+		if open {
+			unsettled[turnID] = true
+		}
+	}
+	rounds, ended := lastRecordedRounds(entries, unsettled)
+	s.settleEndedInputs(ended, failed)
+	recorded := s.finishAnsweredExecutions(rounds, executions, failed)
 	pending := s.turnsPendingWork()
 	s.mu.Lock()
+	for turnID, round := range rounds {
+		if !pending[turnID] {
+			continue
+		}
+		if s.cutOffRounds == nil {
+			s.cutOffRounds = map[string]*recordedRound{}
+		}
+		s.cutOffRounds[turnID] = round
+	}
 	for turnID, open := range executions {
 		s.noteRecordedExecutionLocked(turnID)
 		if open && pending[turnID] {
@@ -334,29 +397,28 @@ func (s *Session) closeCrashedExecutions(entries iter.Seq2[int, transcript.Entry
 		}
 	}
 	s.mu.Unlock()
-	recorded := false
 	for _, turnID := range closeCrashedExecutionTargets(executions, pending) {
 		rec, err := s.completeTurn(turnID, schema.TurnInterrupted)
 		if err != nil {
-			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
+			failed(fmt.Errorf("transcript write failed: %w", err))
 		}
 		recorded = recorded || rec.Recorded
 	}
 	return recorded
 }
 
-// closeAbandonedExecutions closes, interrupted, every execution restore left
-// open for pending work that recovery then retired without running it — a
-// turn an accepted Stop finalized. It runs after restore's recovery passes and
+// closeAbandonedExecutions closes, interrupted, every execution left open for
+// pending work that was then retired without running it — a turn an accepted
+// Stop finalized. One that runs again meanwhile ends by itself. It tells failed
+// about each it could not close, which stays marked for the next call, and
 // reports whether it recorded anything.
-func (s *Session) closeAbandonedExecutions() bool {
+func (s *Session) closeAbandonedExecutions(failed func(error)) bool {
 	pending := s.turnsPendingWork()
 	s.mu.Lock()
 	var abandoned []string
 	for turnID := range s.openPendingExecutions {
-		if !pending[turnID] {
+		if !pending[turnID] && (!s.execution.running || s.execution.turnID != turnID) {
 			abandoned = append(abandoned, turnID)
-			delete(s.openPendingExecutions, turnID)
 		}
 	}
 	s.mu.Unlock()
@@ -365,7 +427,10 @@ func (s *Session) closeAbandonedExecutions() bool {
 	for _, turnID := range abandoned {
 		rec, err := s.completeTurn(turnID, schema.TurnInterrupted)
 		if err != nil {
-			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
+			failed(fmt.Errorf("transcript write failed: %w", err))
+		}
+		if rec.Recorded || err == nil {
+			s.takeOpenPendingExecution(turnID)
 		}
 		recorded = recorded || rec.Recorded
 	}
@@ -375,11 +440,21 @@ func (s *Session) closeAbandonedExecutions() bool {
 // completeTurn records a completion of status for turnID, an execution no
 // running process owns any more, through the synced door.
 func (s *Session) completeTurn(turnID string, status schema.TurnCompletionStatus) (transcript.Record, error) {
-	now := s.sclock().Now().UTC()
-	turn := schema.Turn{Kind: schema.TurnCompletion, Timestamp: now, Completion: &schema.TurnCompletionInfo{Status: status, CompletedAt: now}}
+	return s.recordInTurn(turnID, schema.Turn{Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: status, CompletedAt: s.sclock().Now().UTC()}})
+}
+
+// recordInTurn records an entry of turnID, an execution no running process
+// owns any more, through the synced door.
+func (s *Session) recordInTurn(turnID string, turn schema.Turn) (transcript.Record, error) {
+	turn.Timestamp = s.sclock().Now().UTC()
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	return s.recordTranscriptLocked(turn, transcript.DoorSynced, transcript.PlaceInTurn(turnID))
+	place := transcript.PlaceInTurn(turnID)
+	if turn.Kind == schema.TurnCompletion && s.attachedTranscript().RunningTurnID() == turnID {
+		// A stop cut the turn short, and the writer still has it running.
+		place = transcript.PlaceCompletion
+	}
+	return s.recordTranscriptLocked(turn, transcript.DoorSynced, place)
 }
 
 // takeOpenPendingExecution reports whether turnID was an open execution that
@@ -424,22 +499,12 @@ func (s *Session) turnsPendingWork() map[string]bool {
 	if s.clientMutations == nil {
 		return pending
 	}
-	for _, execution := range s.clientMutations.committed().PendingExecutions {
+	for _, execution := range s.clientMutations.Committed().PendingExecutions {
 		if execution.TurnID != "" {
 			pending[execution.TurnID] = true
 		}
 	}
 	return pending
-}
-
-// recordedOrdinal is whether a write was recorded, at which entry ordinal and
-// byte range, and with which model.
-type recordedOrdinal struct {
-	recorded bool
-	ordinal  uint64
-	offset   int64
-	length   int64
-	model    string
 }
 
 // recordTranscriptOnlyAt records a transcript-only entry with the given
@@ -557,7 +622,7 @@ func highestClientMutationTurnSequence(entries iter.Seq2[int, transcript.Entry])
 	for _, entry := range entries {
 		turn := entry.Turn
 		for _, name := range []string{turn.TurnID, turn.StableTurnID, turn.OwningTurnID} {
-			if sequence, ok := clientMutationStartSequence(name); ok {
+			if sequence, ok := admission.StartSequence(name); ok {
 				highest = max(highest, sequence)
 			}
 		}

@@ -116,7 +116,8 @@ func TestWriteDevicePairingVectors(t *testing.T) {
 		{"root dot hostname", "https://EXAMPLE.TEST.:443/", false, "t"},
 		{"tailnet IPv4 with the longest credential", "http://100.64.1.2:9180", true, "!" + strings.Repeat("~", 510)},
 	} {
-		web := NewWebServer(hubcore.WebConfig{AuthToken: tc.token})
+		web := NewWebServer(hubcore.WebConfig{AuthToken: "synthetic-hub-token"})
+		web.pairings.pair = func(string) (string, error) { return tc.token, nil }
 		invite, err := pairingRPC[appwire.DevicePairingInvitation](t, web, "evener/devicePairing/create", appwire.DevicePairingCreateParams{Origin: tc.origin, Tailnet: tc.tailnet})
 		if err != nil {
 			t.Fatal(err)

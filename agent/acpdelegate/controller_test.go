@@ -197,6 +197,7 @@ func receiveTransition(t *testing.T, transitions <-chan events.DelegateUpdatedDa
 
 // TestStartRefusesFencedWork: interrupted turns and begun shutdowns refuse starts.
 func TestStartRefusesFencedWork(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, requestID, code, turn string
 		fence                       func(*Controller)
@@ -234,6 +235,7 @@ func TestStartRefusesFencedWork(t *testing.T) {
 
 // TestStartNamesHostedSessionSeparatelyFromDelegate: delegate and hosted ids differ.
 func TestStartNamesHostedSessionSeparatelyFromDelegate(t *testing.T) {
+	t.Parallel()
 	c, err := New(controllerOptions(t, settledDriver{text: "hello"}))
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -268,6 +270,7 @@ func TestStartNamesHostedSessionSeparatelyFromDelegate(t *testing.T) {
 
 // TestReadAfterReloadKeepsSettledReport: a reload reads the journaled packet.
 func TestReadAfterReloadKeepsSettledReport(t *testing.T) {
+	t.Parallel()
 	const text = "the reloaded report"
 	opts := controllerOptions(t, settledDriver{text: text})
 
@@ -306,6 +309,7 @@ func TestReadAfterReloadKeepsSettledReport(t *testing.T) {
 
 // TestReadUsesThePreparedPacketWhenTheFinishOmitsIt: a finish keeps the prepared packet.
 func TestReadUsesThePreparedPacketWhenTheFinishOmitsIt(t *testing.T) {
+	t.Parallel()
 	const text = "prepared before the finish"
 	opts := controllerOptions(t, settledDriver{text: ""})
 	childID := identifier.MustNewDelegateID()
@@ -354,6 +358,7 @@ func TestReadUsesThePreparedPacketWhenTheFinishOmitsIt(t *testing.T) {
 
 // TestTransitionKeepsLifecycleRunningWhileStopping: the phase rides in Phase alone.
 func TestTransitionKeepsLifecycleRunningWhileStopping(t *testing.T) {
+	t.Parallel()
 	d := newGatedStopDriver()
 	transitions := make(chan events.DelegateUpdatedData, 64)
 	opts := controllerOptions(t, d)
@@ -390,6 +395,7 @@ func TestTransitionKeepsLifecycleRunningWhileStopping(t *testing.T) {
 
 // TestTransitionPublishesTheFoldedProjection: frames carry the journal's folded revision.
 func TestTransitionPublishesTheFoldedProjection(t *testing.T) {
+	t.Parallel()
 	d := newGatedStopDriver()
 	var mu sync.Mutex
 	frames := make(map[string][]events.DelegateUpdatedData)
@@ -454,6 +460,7 @@ func TestTransitionPublishesTheFoldedProjection(t *testing.T) {
 
 // TestSendResumeDoesNotHoldTheControllerLock: reads answer while ResumeChild blocks.
 func TestSendResumeDoesNotHoldTheControllerLock(t *testing.T) {
+	t.Parallel()
 	base := controllerOptions(t, settledDriver{text: "generation one"})
 	first, err := New(base)
 	if err != nil {
@@ -489,7 +496,7 @@ func TestSendResumeDoesNotHoldTheControllerLock(t *testing.T) {
 	}()
 	select {
 	case <-driver.entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Send never reached the resume path for a child from an earlier controller")
 	}
 
@@ -502,8 +509,8 @@ func TestSendResumeDoesNotHoldTheControllerLock(t *testing.T) {
 	}()
 	select {
 	case <-readDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Read blocked for 2s while ResumeChild was blocked: Send held the controller lock across resume")
+	case <-time.After(10 * time.Second):
+		t.Fatal("Read blocked for 10s while ResumeChild was blocked: Send held the controller lock across resume")
 	}
 
 	release()
@@ -562,6 +569,7 @@ func TestSendEnforcesConcurrencyLimit(t *testing.T) {
 
 // TestSendReChecksAdmissionAfterResume: a post-resume refusal closes the resumed child.
 func TestSendReChecksAdmissionAfterResume(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		fault func(*Controller)
@@ -627,6 +635,7 @@ func (d notInstalledDriver) CheckAdmission(context.Context, string) (LaunchCheck
 // TestStartNotInstalledRefusalCarriesTheDriversNextStep: the refusal answers
 // not_installed and its message carries the driver's next step.
 func TestStartNotInstalledRefusalCarriesTheDriversNextStep(t *testing.T) {
+	t.Parallel()
 	const sentinel = "NEXT-STEP-SENTINEL"
 	c, err := New(controllerOptions(t, notInstalledDriver{nextStep: sentinel}))
 	if err != nil {

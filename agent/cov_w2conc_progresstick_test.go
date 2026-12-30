@@ -3,6 +3,8 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -12,7 +14,7 @@ func TestW2Conc_FireProgressTickClosingBails(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	cfg, err := newWatchConfig(watchArgs{Target: rec.JobID, ProgressIntervalMS: minWatchProgressIntervalMS}, jm.now(), "")
+	cfg, err := newWatchConfig(watch.Request{Target: rec.JobID, ProgressIntervalMS: watch.MinProgressIntervalMS}, jm.now(), "")
 	if err != nil {
 		t.Fatalf("newWatchConfig: %v", err)
 	}
@@ -27,12 +29,13 @@ func TestW2Conc_FireProgressTickClosingBails(t *testing.T) {
 	}
 }
 
-// TestW2Conc_FireProgressTickClearRace tests concurrent fireProgressTick and clearWatchByID.
+// A watch cleared while its ticks are firing stays cleared, and a tick that
+// arrives afterwards does nothing.
 func TestW2Conc_FireProgressTickClearRace(t *testing.T) {
 	t.Parallel()
 	for range 50 {
 		jm := newTestJM(t)
-		res, err := jm.configureWatch(watchArgs{
+		res, err := jm.configureWatch(watch.Request{
 			Operation:     "create",
 			Source:        "self",
 			Target:        "self",
@@ -44,8 +47,11 @@ func TestW2Conc_FireProgressTickClearRace(t *testing.T) {
 		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: res.WatchID}]
 		key := watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: res.WatchID}
 
-		done := make(chan struct{})
+		ticking, done, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		go func() {
+			defer close(stopped)
+			jm.fireProgressTick(key, cfg)
+			close(ticking)
 			for {
 				select {
 				case <-done:
@@ -55,8 +61,21 @@ func TestW2Conc_FireProgressTickClearRace(t *testing.T) {
 				}
 			}
 		}()
-		_, _ = jm.clearWatchByID(res.WatchID)
+		<-ticking
+		if _, err := jm.clearWatchByID(res.WatchID); err != nil {
+			t.Fatalf("clearWatchByID: %v", err)
+		}
 		close(done)
+		<-stopped
+		if jm.fireProgressTick(key, cfg) {
+			t.Fatal("a tick fired for a cleared watch")
+		}
+		jm.mu.Lock()
+		_, installed := jm.watches[key]
+		jm.mu.Unlock()
+		if installed {
+			t.Fatal("a racing tick reinstalled the cleared watch")
+		}
 	}
 }
 
@@ -66,7 +85,7 @@ func TestW2Conc_FireProgressTickStaleConfigBails(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	cfg, err := newWatchConfig(watchArgs{Target: rec.JobID, ProgressIntervalMS: minWatchProgressIntervalMS}, jm.now(), "")
+	cfg, err := newWatchConfig(watch.Request{Target: rec.JobID, ProgressIntervalMS: watch.MinProgressIntervalMS}, jm.now(), "")
 	if err != nil {
 		t.Fatalf("newWatchConfig: %v", err)
 	}
@@ -82,7 +101,7 @@ func TestW2Conc_FireProgressTickStaleConfigBails(t *testing.T) {
 func TestW2Conc_FireProgressTickJobTargetGoneBails(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	cfg, err := newWatchConfig(watchArgs{Target: "job_gone", ProgressIntervalMS: minWatchProgressIntervalMS}, jm.now(), "")
+	cfg, err := newWatchConfig(watch.Request{Target: "job_gone", ProgressIntervalMS: watch.MinProgressIntervalMS}, jm.now(), "")
 	if err != nil {
 		t.Fatalf("newWatchConfig: %v", err)
 	}
@@ -103,11 +122,11 @@ func TestW2Conc_FireProgressTickJobTargetGoneBails(t *testing.T) {
 func TestW2Conc_FireProgressTickCountsDeliveryAndStaysInstalled(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	cfg, err := newWatchConfig(watchArgs{Target: rec.JobID, ProgressIntervalMS: minWatchProgressIntervalMS}, jm.now(), "")
+	cfg, err := newWatchConfig(watch.Request{Target: rec.JobID, ProgressIntervalMS: watch.MinProgressIntervalMS}, jm.now(), "")
 	if err != nil {
 		t.Fatalf("newWatchConfig: %v", err)
 	}
@@ -119,8 +138,8 @@ func TestW2Conc_FireProgressTickCountsDeliveryAndStaysInstalled(t *testing.T) {
 	if !jm.fireProgressTick(key, cfg) {
 		t.Fatal("fireProgressTick returned false for a live watch, want true")
 	}
-	if cfg.deliveries != 1 {
-		t.Fatalf("deliveries = %d, want 1", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 1 {
+		t.Fatalf("deliveries = %d, want 1", cfg.accounting.Deliveries())
 	}
 	if len(notified) != 1 {
 		t.Fatalf("notifications = %+v, want the one progress tick", notified)
@@ -141,10 +160,10 @@ func TestW2Conc_FireProgressTickSendPathSnapshots(t *testing.T) {
 	jm := newTestJM(t)
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Target:             rec.JobID,
-		ProgressIntervalMS: minWatchProgressIntervalMS,
-		Send:               &watchSendArgs{To: "dlg_obs"},
+		ProgressIntervalMS: watch.MinProgressIntervalMS,
+		Send:               &watch.Send{To: "dlg_obs"},
 	})
 	cfg := onlyWatchConfigForTest(t, jm)
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: "dlg_obs"}

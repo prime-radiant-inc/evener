@@ -20,12 +20,22 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/htmlapps"
 	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/auth/openai/oaitest"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/plugins"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
+)
+
+// Sentinels a test seam returns to stop a run at a known boundary; tests match
+// them with errors.Is rather than on their text.
+var (
+	errStopAfterConfig            = errors.New("stop after config")
+	errStopAfterRestoreConfig     = errors.New("stop after restore config")
+	errStopAfterResumeWithRestore = errors.New("stop after resume-with restore")
 )
 
 // A selection that cannot be honoured stops the launch before it seeds
@@ -130,13 +140,13 @@ func TestRunPassesResolvedPluginDirsToSessionConfig(t *testing.T) {
 	var got []string
 	runProvisionSandbox = func(_ *execenv.LocalExecutionEnvironment, cfg *agent.SessionConfig, _ string) error {
 		got = append([]string(nil), cfg.PluginDirs...)
-		return errors.New("stop after config")
+		return errStopAfterConfig
 	}
 	err := run(context.Background(), runConfig{
 		prompt: "prompt", model: "openai/gpt-test", workDir: t.TempDir(), stateDir: t.TempDir(),
 		noDefaultMarketplaces: true, enabledPlugins: &selected, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
 	})
-	if err == nil || !strings.Contains(err.Error(), "stop after config") {
+	if !errors.Is(err, errStopAfterConfig) {
 		t.Fatalf("run error = %v", err)
 	}
 	if !reflect.DeepEqual(got, []string{selectedDir}) {
@@ -164,7 +174,7 @@ func TestRunResumeRestoresRecordedPluginDirs(t *testing.T) {
 	var got []string
 	runRestoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, meta schema.SessionMeta, _ agent.RestoreSessionConfig) (*agent.Session, error) {
 		got = append([]string(nil), meta.Config.PluginDirs...)
-		return nil, errors.New("stop after restore config")
+		return nil, errStopAfterRestoreConfig
 	}
 	runAttachAPILogger = func(*llm.Client, string, io.Writer, bool) (func(string) error, func() error, error) {
 		return func(string) error { return nil }, func() error { return nil }, nil
@@ -190,7 +200,7 @@ func TestRunResumeRestoresRecordedPluginDirs(t *testing.T) {
 			cfg := runConfig{workDir: stateDir, stateDir: stateDir, noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 			tc.set(&cfg, sessionID)
 			err := run(context.Background(), cfg)
-			if err == nil || !strings.Contains(err.Error(), "stop after restore config") {
+			if !errors.Is(err, errStopAfterRestoreConfig) {
 				t.Fatalf("run error = %v", err)
 			}
 			if !reflect.DeepEqual(got, old) {
@@ -250,7 +260,7 @@ func TestRunResumeWithCreatesFreshPluginSnapshot(t *testing.T) {
 		if err != nil {
 			return nil, fmt.Errorf("reload child metadata: %w", err)
 		}
-		return nil, errors.New("stop after resume-with restore")
+		return nil, errStopAfterResumeWithRestore
 	}
 
 	const sourceID = "02wMz5Txv1C3Hut0M8GCeB"
@@ -277,7 +287,7 @@ func TestRunResumeWithCreatesFreshPluginSnapshot(t *testing.T) {
 		resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
 		noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
 	})
-	if err == nil || !strings.Contains(err.Error(), "stop after resume-with restore") {
+	if !errors.Is(err, errStopAfterResumeWithRestore) {
 		t.Fatalf("run error = %v", err)
 	}
 	if restored.ID == "" || restored.ID == sourceID || restored.ParentSessionID != sourceID {
@@ -313,7 +323,6 @@ func TestRunResumeWithCreatesFreshPluginSnapshot(t *testing.T) {
 // resume-with child that inherits the parent's published HTML display, the
 // same as an absolute spelling of the same directory.
 func TestRunResumeWithRelativeStateDirInheritsDisplays(t *testing.T) {
-	stopRestore := errors.New("stop after resume-with restore")
 	for name, tc := range map[string]struct{ project, display bool }{
 		"without published display":         {},
 		"with published display":            {display: true},
@@ -381,11 +390,11 @@ func TestRunResumeWithRelativeStateDirInheritsDisplays(t *testing.T) {
 					data, readErr := os.ReadFile(filepath.Join(apps, published.Path))
 					t.Errorf("expected no one-shot apps directory before restore, lstat = %v; %q = %q, %v", err, published.Path, data, readErr)
 				}
-				return nil, stopRestore
+				return nil, errStopAfterResumeWithRestore
 			}
 			var stderr bytes.Buffer
 			err = run(context.Background(), runConfig{resumeWith: sourceID, prompt: "new prompt", workDir: base, stateDir: relState, noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &stderr})
-			if !errors.Is(err, stopRestore) {
+			if !errors.Is(err, errStopAfterResumeWithRestore) {
 				t.Fatalf("run error = %v", err)
 			}
 			if childID == "" || childID == sourceID {
@@ -436,41 +445,24 @@ func TestRunResumeWithCarriesInvocationATIFExport(t *testing.T) {
 		return func(string) error { return nil }, func() error { return nil }, nil
 	}
 	var restoreCfg agent.RestoreSessionConfig
-	stopRestore := errors.New("stop after resume-with restore")
 	runRestoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, _ schema.SessionMeta, cfg agent.RestoreSessionConfig) (*agent.Session, error) {
 		restoreCfg = cfg
-		return nil, stopRestore
+		return nil, errStopAfterResumeWithRestore
 	}
 
 	const sourceID = "02wMz5Txv1C3Hut0M8GCeB"
 	stateDir := t.TempDir()
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID: sourceID, ProfileID: "openai", Model: "gpt-test",
-	}); err != nil {
-		t.Fatalf("SaveSessionMeta: %v", err)
-	}
-	writer, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sourceID+".transcript.jsonl"), transcript.Header{
-		SessionID: sourceID, ProfileID: "openai", Model: "gpt-test", WorkingDir: stateDir,
-	})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	if _, err := writer.Record(schema.NewTurn(schema.TurnUserInput, llm.User("source context")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("Close writer: %v", err)
-	}
+	seedResumableSession(t, stateDir, sourceID, sourceID)
 
 	exportPath := filepath.Join(t.TempDir(), "trajectory.json")
-	err = run(context.Background(), runConfig{
+	err := run(context.Background(), runConfig{
 		resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
 		exportATIF: exportPath, exportATIFProviderHandles: "raw-local",
 		preloadTools:          []string{"manage_worktree"},
 		noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
 	})
-	if !errors.Is(err, stopRestore) {
-		t.Fatalf("run error = %v, want %v", err, stopRestore)
+	if !errors.Is(err, errStopAfterResumeWithRestore) {
+		t.Fatalf("run error = %v, want %v", err, errStopAfterResumeWithRestore)
 	}
 	if restoreCfg.ExportATIFPath != exportPath || restoreCfg.ExportATIFProviderHandles != "raw-local" {
 		t.Fatalf("resume-with restore export = %q %q, want %q %q",
@@ -498,81 +490,90 @@ func TestRunResumeWithNonLockReservationFailureRemovesChild(t *testing.T) {
 		return plugins.LaunchPluginResolution{}, nil
 	}
 	runRestoreSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
-		t.Fatal("restore called after reservation failure")
+		t.Fatal("restore called after resume-with failure")
 		return nil, nil
 	}
-
-	stateDir := t.TempDir()
-	reservationErr := errors.New("quarantine API log target")
-	var childID string
-	runAttachAPILogger = func(*llm.Client, string, io.Writer, bool) (func(string) error, func() error, error) {
-		return func(id string) error {
-			childID = id
-			return reservationErr
-		}, func() error { return nil }, nil
-	}
-
-	const sourceID = "02wMz5Txv1C3Hut0M8GCeD"
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID: sourceID, ProfileID: "openai", Model: "gpt-test",
-	}); err != nil {
-		t.Fatalf("SaveSessionMeta: %v", err)
-	}
-	writer, err := transcript.NewWriter(
-		filepath.Join(stateDir, "sessions", sourceID+".transcript.jsonl"),
-		transcript.Header{SessionID: sourceID, ProfileID: "openai", Model: "gpt-test", WorkingDir: stateDir},
-	)
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("Close writer: %v", err)
-	}
-
-	err = run(context.Background(), runConfig{
-		resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
-		noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
-	})
-	if !errors.Is(err, reservationErr) {
-		t.Fatalf("run error = %v, want %v", err, reservationErr)
-	}
-	if childID == "" {
-		t.Fatal("resume-with child was never reserved")
-	}
-	for _, suffix := range []string{".meta.json", ".transcript.jsonl", ".api.jsonl", ".log.jsonl"} {
-		if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID+suffix)); !os.IsNotExist(err) {
-			t.Fatalf("failed resume-with child artifact %q remains: %v", suffix, err)
+	assertRemoved := func(t *testing.T, stateDir, childID string) {
+		t.Helper()
+		for _, suffix := range []string{".meta.json", ".transcript.jsonl", ".api.jsonl", ".log.jsonl"} {
+			if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID+suffix)); !os.IsNotExist(err) {
+				t.Fatalf("failed resume-with child artifact %q remains: %v", suffix, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID)); !os.IsNotExist(err) {
+			t.Fatalf("failed resume-with child jobs directory remains: %v", err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID)); !os.IsNotExist(err) {
-		t.Fatalf("failed resume-with child jobs directory remains: %v", err)
-	}
-}
 
-// TestRunWithArgs verifies that the run function processes a prompt from CLI args
-// and produces output on stdout.
-func TestRunWithArgs(t *testing.T) {
-	installRunScriptedProvider(t, &scriptedProvider{
-		name: "openai",
-		steps: []func(llm.Request) llm.Response{
-			func(llm.Request) llm.Response { return scriptedCommunicate("PONG") },
-		},
+	t.Run("injected reservation failure", func(t *testing.T) {
+		stateDir := t.TempDir()
+		reservationErr := errors.New("quarantine API log target")
+		var childID string
+		runAttachAPILogger = func(*llm.Client, string, io.Writer, bool) (func(string) error, func() error, error) {
+			return func(id string) error {
+				childID = id
+				return reservationErr
+			}, func() error { return nil }, nil
+		}
+		const sourceID = "02wMz5Txv1C3Hut0M8GCeD"
+		seedResumableSession(t, stateDir, sourceID, sourceID)
+		err := run(context.Background(), runConfig{
+			resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
+			noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
+		})
+		if !errors.Is(err, reservationErr) {
+			t.Fatalf("run error = %v, want %v", err, reservationErr)
+		}
+		if childID == "" {
+			t.Fatal("resume-with child was never reserved")
+		}
+		assertRemoved(t, stateDir, childID)
 	})
 
-	var stdout, stderr bytes.Buffer
-	err := run(context.Background(), runConfig{
-		prompt:  "Reply with exactly the word PONG and nothing else.",
-		model:   "openai/gpt-test",
-		workDir: t.TempDir(),
-		stdout:  &stdout,
-		stderr:  &stderr,
+	t.Run("aside creation failure after reservation", func(t *testing.T) {
+		stateDir := t.TempDir()
+		var childID string
+		runAttachAPILogger = func(client *llm.Client, gotStateDir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
+			reserveCreator, closeCreator, err := oldAttach(client, gotStateDir, warnings, recordAttempts)
+			if err != nil {
+				return nil, nil, err
+			}
+			return func(id string) error {
+				childID = id
+				if err := reserveCreator(id); err != nil {
+					return err
+				}
+				if _, err := os.Stat(schema.SessionAPILogPath(gotStateDir, id)); err != nil {
+					return fmt.Errorf("reservation did not create child API log: %w", err)
+				}
+				return nil
+			}, closeCreator, nil
+		}
+		const sourceID = "02wMz5Txv1C3Hut0M8GCeF"
+		if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sourceID, ProfileID: "openai", Model: "gpt-test"}); err != nil {
+			t.Fatalf("SaveSessionMeta: %v", err)
+		}
+		sourceMetaPath := schema.SessionMetaPath(stateDir, sourceID)
+		sourceMeta, err := os.ReadFile(sourceMetaPath)
+		if err != nil {
+			t.Fatalf("read source metadata: %v", err)
+		}
+		err = run(context.Background(), runConfig{
+			resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
+			noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
+		})
+		if err == nil {
+			t.Fatal("run error = nil, want aside creation failure")
+		}
+		if childID == "" {
+			t.Fatal("resume-with child was never reserved")
+		}
+		assertRemoved(t, stateDir, childID)
+		gotSource, err := os.ReadFile(sourceMetaPath)
+		if err != nil || !bytes.Equal(gotSource, sourceMeta) {
+			t.Fatalf("source metadata changed: %v", err)
+		}
 	})
-	if err != nil {
-		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
-	}
-	if !strings.Contains(strings.ToUpper(stdout.String()), "PONG") {
-		t.Fatalf("expected stdout to contain PONG, got: %q", stdout.String())
-	}
 }
 
 // TestRunEmitsToolEvents verifies that tool call events are written to stderr
@@ -1392,28 +1393,88 @@ func TestDrainEventsHuman_PluginEvents(t *testing.T) {
 	}
 }
 
-func TestRunWithContextStrategy_DoesNotError(t *testing.T) {
-	installRunScriptedProvider(t, &scriptedProvider{
-		name: "openai",
-		steps: []func(llm.Request) llm.Response{
-			func(llm.Request) llm.Response { return scriptedCommunicate("PONG") },
-		},
-	})
-
-	var stdout, stderr bytes.Buffer
-	err := run(context.Background(), runConfig{
-		prompt:          "Reply with exactly the word PONG and nothing else.",
-		model:           "openai/gpt-test",
-		workDir:         t.TempDir(),
-		contextStrategy: "compact",
-		stdout:          &stdout,
-		stderr:          &stderr,
-	})
-	if err != nil {
-		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
-	}
-	if !strings.Contains(strings.ToUpper(stdout.String()), "PONG") {
-		t.Fatalf("expected stdout to contain PONG, got: %q", stdout.String())
+// TestRunArgsAndContextStrategy checks that a one-shot run answers its prompt
+// and that --context-strategy reaches the new session's config on both launch
+// paths. The run rows parse the flag through mainWithDeps with its run
+// dependency wired to run, and the session-log row is non-default so a dropped
+// assignment cannot pass by falling back to the default strategy.
+func TestRunArgsAndContextStrategy(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		contextStrategy string
+		serve           bool
+	}{
+		{name: "run default strategy"},
+		{name: "run compact strategy", contextStrategy: "compact"},
+		{name: "run session-log strategy", contextStrategy: "session-log"},
+		{name: "serve session-log strategy", contextStrategy: "session-log", serve: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			if tc.serve {
+				installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
+				deps := defaultServeDeps()
+				deps.ensureConfigDirs = func() error { return nil }
+				deps.seedMarketplaces = func(context.Context) error { return nil }
+				deps.newSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+					got = cfg.ContextStrategy
+					return nil, errNoSessionToday
+				}
+				args := []string{
+					"--model", "openai/gpt-test",
+					"--dir", t.TempDir(),
+					"--state-dir", t.TempDir(),
+					"--context-strategy", tc.contextStrategy,
+				}
+				err := runServeWithDeps(args, deps)
+				if !errors.Is(err, errNoSessionToday) {
+					t.Fatalf("serve error = %v, want the session-creation failure", err)
+				}
+				if got != tc.contextStrategy {
+					t.Fatalf("SessionConfig.ContextStrategy = %q, want %q", got, tc.contextStrategy)
+				}
+				return
+			}
+			installRunScriptedProvider(t, &scriptedProvider{
+				name: "openai",
+				steps: []func(llm.Request) llm.Response{
+					func(llm.Request) llm.Response { return scriptedCommunicate("PONG") },
+				},
+			})
+			oldNewSession := runNewSession
+			t.Cleanup(func() { runNewSession = oldNewSession })
+			runNewSession = func(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+				got = cfg.ContextStrategy
+				return oldNewSession(client, profile, env, cfg)
+			}
+			var stdout, stderr bytes.Buffer
+			var exitCode int
+			args := []string{
+				"--model", "openai/gpt-test",
+				"--dir", t.TempDir(),
+				"--state-dir", t.TempDir(),
+				"--context-strategy", tc.contextStrategy,
+				"Reply with exactly the word PONG and nothing else.",
+			}
+			deps := defaultMainDeps()
+			deps.args = args
+			deps.stdin = strings.NewReader("")
+			deps.stdout = &stdout
+			deps.stderr = &stderr
+			deps.stdinMode = func() (os.FileMode, error) { return os.ModeCharDevice, nil }
+			deps.exit = func(code int) { exitCode = code }
+			deps.run = run
+			mainWithDeps(deps)
+			if exitCode != 0 {
+				t.Fatalf("run exited %d; stderr: %s", exitCode, stderr.String())
+			}
+			if !strings.Contains(strings.ToUpper(stdout.String()), "PONG") {
+				t.Fatalf("expected stdout to contain PONG, got: %q", stdout.String())
+			}
+			if got != tc.contextStrategy {
+				t.Fatalf("SessionConfig.ContextStrategy = %q, want %q", got, tc.contextStrategy)
+			}
+		})
 	}
 }
 
@@ -1878,5 +1939,41 @@ func TestRootBareTextFallbackRunStdout(t *testing.T) {
 	}
 	if strings.Contains(errOut, "[communicate:end_turn]") {
 		t.Fatalf("expected [communicate:end_turn] echo to be omitted from stderr:\n%s", errOut)
+	}
+}
+
+// A run started by another session's command says where its scratch is when it
+// had to go in that session's temp directory, and says nothing when it is kept.
+func TestRunReportsScratchThatGoesWithTheOuterSession(t *testing.T) {
+	outer := filepath.Join(sandbox.UserTempDir(testfs.CanonicalTempDir(t)), "tmp", "OUTER")
+	lasting := testfs.CanonicalTempDir(t)
+	if err := errors.Join(os.MkdirAll(outer, 0o700), os.Chmod(lasting, 0o777|os.ModeSticky)); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		world    []string
+		reported bool
+	}{
+		"no other base":       {nil, true},
+		"another base serves": {[]string{lasting}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("TMPDIR", outer)
+			t.Cleanup(sandbox.SetWorldTempBasesForTesting(tc.world))
+			installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+			oldEnsure := runEnsureUserConfigDirs
+			t.Cleanup(func() { runEnsureUserConfigDirs = oldEnsure })
+			runEnsureUserConfigDirs = func() error { return nil }
+			dir, stderr := testfs.CanonicalTempDir(t), &bytes.Buffer{}
+			if err := run(context.Background(), runConfig{
+				prompt: "hello", model: "openai/gpt-test", workDir: dir, stateDir: dir,
+				noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: stderr,
+			}); err != nil {
+				t.Fatalf("run: %v\n%s", err, stderr)
+			}
+			if got := strings.Contains(stderr.String(), outer); got != tc.reported {
+				t.Errorf("reported %t, want %t:\n%s", got, tc.reported, stderr)
+			}
+		})
 	}
 }

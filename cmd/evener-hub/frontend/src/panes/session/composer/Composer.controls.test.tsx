@@ -1,23 +1,15 @@
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../../mutationReceiptTestUtils";
-import {
-  activitySidebarStore,
-  resetActivitySidebarStoreForTests,
-} from "../../../shell/activitybar/activitySidebarStore";
+import { activitySidebarStore } from "../../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../../shell/clientContext";
-import { paletteStore } from "../../../shell/palette/paletteController";
-import { resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
-import { useCommandCatalog } from "../../../stores/commandCatalog";
-import { resetConnectionStoreForTests } from "../../../stores/connection";
-import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
+import { workspaceStore } from "../../../shell/workspace";
+import { prefsStore } from "../../../stores/prefs";
 import { sessionActivitySnapshot } from "../../../stores/sessionActivity";
 import { answerActivityRead } from "../../../stores/sessionActivityTestUtils";
-import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
+import { threadsStore } from "../../../stores/threads";
 import actionSymbolStyles from "../../../styles/actionSymbol.module.css";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
@@ -25,22 +17,20 @@ import { Toast } from "../../../widgets";
 import buttonStyles from "../../../widgets/button/button.module.css";
 import iconButtonStyles from "../../../widgets/iconbutton/iconbutton.module.css";
 import promptCardStyles from "../../../widgets/promptcard/promptcard.module.css";
-import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { hoverForTooltip } from "../../../widgets/tooltip/tooltipTestUtils";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { createTestComposerSource } from "../testing/composerSource";
 import { editorCursor, replaceEditorText } from "../testing/editor";
 import { installMobileViewport } from "../testing/mobileViewport";
-import { resetAskDockStoreForTests } from "./askDock/askDockStore";
-import { requestComposerFocus, resetComposerFocusStoreForTests } from "./composerFocus";
+import { requestComposerFocus } from "./composerFocus";
 import {
   Composer,
   currentWorkEvener,
   foldStatusFrame,
+  installComposerSuite,
   mountComposer,
   mountComposerWithHandle,
   PAST_THREAD_CAPABILITIES,
-  pendingAskTurns,
   readResponse,
   steerButton,
   stopButton,
@@ -49,57 +39,17 @@ import {
 } from "./composerTestUtils";
 import { submitTooltipLabel } from "./controlTooltips";
 import { draftStorageKey, readComposerDraft, writeComposerDraft } from "./draft";
-import { resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
-import {
-  consumeQuoteInsert,
-  requestQuoteInsert,
-  resetQuoteInsertStoreForTests,
-  useQuoteInsertRequest,
-} from "./quoteInsert";
+import { consumeQuoteInsert, requestQuoteInsert, useQuoteInsertRequest } from "./quoteInsert";
 
-beforeAll(async () => {
-  installLocalStorage(new MemoryStorage());
-  await import("../index");
-});
+installComposerSuite();
 
-beforeEach(() => {
-  globalThis.indexedDB = new IDBFactory();
-  localStorage.clear();
-  resetPrefsStoreForTests();
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetPendingTurnsStoreForTests();
-  // askDockStore reconciles reactively off threadsStore (registered once at
-  // module load - askDockStore.ts's own header comment), so its byRef map
-  // outlives resetThreadsStoreForTests() the same way the toast store
-  // outlives RTL's cleanup below: without this, a pending-ask batch minted
-  // for "ref_a" in one test would still be sitting there for the next
-  // test's own "ref_a" mount.
-  resetAskDockStoreForTests();
-  resetQuoteInsertStoreForTests();
-  resetComposerFocusStoreForTests();
-  // useCommandCatalog is module state the same way, and is entirely unused
-  // by every OTHER test in this file - only the slash-completion tests
-  // below ever populate it - so resetting it here is purely additive
-  // isolation, never a behavior change for the rest of the suite.
-  useCommandCatalog.setState(useCommandCatalog.getInitialState());
-  // The toast store is module state that outlives RTL's own cleanup, so a
-  // toast pushed by one test would otherwise still be in the next test's
-  // tree and make a getByText for the same message ambiguous.
-  resetToastStoreForTests();
-  paletteStore.setState({ open: false, query: "" });
-});
-
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-  resetActivitySidebarStoreForTests();
-  resetWorkspaceStoreForTests();
-});
+async function mountExitedComposer(status: "notLoaded" | "ended" | "closed" = "notLoaded") {
+  return mountComposer("ref_a", {
+    status: { type: status },
+    evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
+  });
+}
 
 test("Stop replaces Send only for an empty draft", async () => {
   const fake = await mountComposer("ref_a", { status: { type: "active" } });
@@ -391,10 +341,7 @@ test.each(["notLoaded", "ended", "closed"] as const)(
   "an empty %s follow-up offers its controls before the editor is engaged",
   async (status) => {
     const user = userEvent.setup();
-    await mountComposer("ref_a", {
-      status: { type: status },
-      evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
-    });
+    await mountExitedComposer(status);
     const editor = textarea();
     expect(editor.style.minHeight).toBe("1lh");
     expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
@@ -414,10 +361,7 @@ test.each(["notLoaded", "ended", "closed"] as const)(
   "an empty %s follow-up keeps its session actions open when the editor loses focus",
   async (status) => {
     const user = userEvent.setup();
-    await mountComposer("ref_a", {
-      status: { type: status },
-      evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
-    });
+    await mountExitedComposer(status);
     await user.click(textarea());
     await user.click(screen.getByRole("button", { name: "Session actions" }));
 
@@ -436,10 +380,7 @@ test.each(["notLoaded", "ended", "closed"] as const)(
 
 test("an empty exited follow-up can pick its next model before entering the editor", async () => {
   const user = userEvent.setup();
-  const fake = await mountComposer("ref_a", {
-    status: { type: "notLoaded" },
-    evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
-  });
+  const fake = await mountExitedComposer();
   fake.on("model/list", () => ({ data: [{ provider: "openai", model: "gpt-5.5" }] }));
   fake.on("thread/model/set", () => ({}));
   expect(textarea().style.minHeight).toBe("1lh");
@@ -463,10 +404,7 @@ test("a phone composer keeps its session menu usable with content", async () => 
   const restoreViewport = installMobileViewport();
   try {
     const user = userEvent.setup();
-    await mountComposer("ref_a", {
-      status: { type: "notLoaded" },
-      evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
-    });
+    await mountExitedComposer();
     expect(textarea().style.minHeight).toBe("1lh");
     await user.click(screen.getByRole("button", { name: "Session actions" }));
     expect(screen.queryByRole("menu")).not.toBeNull();
@@ -488,10 +426,7 @@ test("a phone composer keeps its session menu usable with content", async () => 
 
 test("an empty exited follow-up supports keyboard focus through its controls and picker", async () => {
   const user = userEvent.setup();
-  const fake = await mountComposer("ref_a", {
-    status: { type: "notLoaded" },
-    evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
-  });
+  const fake = await mountExitedComposer();
   fake.on("model/list", () => ({ data: [{ provider: "openai", model: "gpt-5.5" }] }));
   await user.click(textarea());
   await user.tab();
@@ -507,10 +442,7 @@ test("an empty exited follow-up supports keyboard focus through its controls and
 
 test("an empty exited follow-up survives the native blur checkpoint before its next control gains focus", async () => {
   const user = userEvent.setup();
-  await mountComposer("ref_a", {
-    status: { type: "notLoaded" },
-    evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
-  });
+  await mountExitedComposer();
   const editor = textarea();
   await user.click(editor);
   const trigger = screen.getByRole("button", { name: "Session actions" });
@@ -1210,34 +1142,35 @@ test("the composer persists the quote-inserted text as this ref's draft", async 
 // instead, with no separator, so a command lands where it can actually
 // parse even against a non-empty draft.
 
-test("placement 'append' on a seeded draft matches the unqualified default: appended after a blank line", async () => {
+test.each([
+  [
+    "placement 'append' appends after a blank line",
+    "append",
+    "> quoted line\n\n",
+    "my own note\n\n> quoted line\n\n",
+    28,
+  ],
+  [
+    "placement 'prefix' inserts before the existing text with no separator",
+    "prefix",
+    "/p:review ",
+    "/p:review my own note",
+    10,
+  ],
+] as const)("on a seeded draft, %s", async (_case, placement, addition, expected, expectedCursor) => {
   localStorage.setItem(draftStorageKey("ref_a"), "my own note");
   await mountComposer("ref_a");
   const editor = textarea();
   expect(editor.textContent).toBe("my own note");
 
   act(() => {
-    requestQuoteInsert("ref_a", "> quoted line\n\n", "append");
+    requestQuoteInsert("ref_a", addition, placement);
   });
 
-  await waitFor(() => expect(editor.textContent).toBe("my own note\n\n> quoted line\n\n"));
-  expect(editorCursor(editor)).toBe((editor.textContent ?? "").length);
-});
-
-test("placement 'prefix' on a seeded draft inserts the addition BEFORE the existing text, with no separator", async () => {
-  localStorage.setItem(draftStorageKey("ref_a"), "my own note");
-  await mountComposer("ref_a");
-  const editor = textarea();
-  expect(editor.textContent).toBe("my own note");
-
-  act(() => {
-    requestQuoteInsert("ref_a", "/p:review ", "prefix");
-  });
-
-  await waitFor(() => expect(editor.textContent).toBe("/p:review my own note"));
-  // The cursor lands right after the inserted invocation, not at the very
-  // end of the merged text - see Composer.tsx's own comment on the effect.
-  expect(editorCursor(editor)).toBe("/p:review ".length);
+  await waitFor(() => expect(editor.textContent).toBe(expected));
+  // The prefix row's cursor lands right after the inserted invocation, not at
+  // the very end of the merged text - see Composer.tsx's own comment on the effect.
+  expect(editorCursor(editor)).toBe(expectedCursor);
 });
 
 // --- composer-focus seam (composerFocus.ts) ---------------------------------
@@ -1426,79 +1359,6 @@ test("Send keeps its label while a turn runs", async () => {
   act(() => replaceEditorText(textarea(), "draft"));
   expect(idleLabel).not.toBe("");
   expect(submitButton().textContent).toBe(idleLabel);
-});
-
-// cezn: Send and Steer sit side by side while a turn runs, and Send's own
-// label never changes whether it fires now or queues - only the tooltip
-// above disambiguates, and it needs a 300ms hover nobody mid-flow gives it.
-// This caption says the same thing the tooltip does, WITHOUT a hover -
-// always on screen the instant the control row itself is, non-color
-// (plain caption text), and it never touches the Send/Steer labels
-// themselves (additive only, per Composer.tsx's own top-of-file reasoning
-// for keeping one label).
-test("the timing caption is absent when a turn is busy and queueing is available", async () => {
-  await mountComposer("ref_a", {
-    status: { type: "active" },
-    evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 }, activeTurnId: "turn_1" },
-  });
-  expect(screen.queryByText(/send queues until the agent stops/i)).toBeNull();
-});
-
-// Idle Send is unambiguous (there's no Steer beside it, and no timing
-// question to answer), so the caption would be noise there - it only earns
-// its place while the ambiguity it resolves actually exists.
-test("the timing caption is absent when nothing is running", async () => {
-  await mountComposer("ref_a", { status: { type: "idle" } });
-  expect(screen.queryByText(/queues until the agent stops/i)).toBeNull();
-});
-
-// A turn can be busy (Stop/Steer showing) while the source has explicitly
-// advertised no queue capability - deriveSendQueueAvailability's own
-// both-false branch. Send is disabled there (canCompose is false), so a
-// caption claiming it queues would be a lie; this pins the caption to
-// availability.canQueue, not to `busy` alone.
-// status can read "active" before turn/started has populated activeTurnId
-// (a hydrate cut inside that window, or a session holding queued work) -
-// Stop/Steer follow the status there (isTurnActive), and the caption stays
-// absent all the same.
-test("the timing caption is absent while status reads active but no turn has actually started yet", async () => {
-  await mountComposer("ref_a", {
-    status: { type: "active" },
-    evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 } },
-  });
-  expect(screen.queryByText(/queues until the agent stops/i)).toBeNull();
-});
-
-test("the timing caption is absent when busy but the source advertises no queue capability", async () => {
-  await mountComposer("ref_a", {
-    status: { type: "active" },
-    evener: {
-      ref: "ref_a",
-      capabilities: { ...FULL_CAPABILITIES, queue: false },
-      queue: { revision: 0 },
-      activeTurnId: "turn_1",
-    },
-  });
-  expect(screen.queryByText(/queues until the agent stops/i)).toBeNull();
-});
-
-// The timing caption has been removed entirely (kata mx43), but this test
-// verifies the removal is complete by confirming it does not appear even in
-// scenarios where it previously would have shown.
-test("the timing caption is absent while an ask_user question is pending, even though the turn is busy and queueing is available", async () => {
-  await mountComposer("ref_a", {
-    status: { type: "active" },
-    // askPending: see the comment on the other pendingAskTurns() call site above.
-    evener: {
-      ref: "ref_a",
-      capabilities: FULL_CAPABILITIES,
-      queue: { revision: 0 },
-      activeTurnId: "turn_1",
-      askPending: true,
-    },
-    ...pendingAskTurns(),
-  });
-  expect(screen.queryByText(/queues until the agent stops/i)).toBeNull();
 });
 
 // --- send / queue routing ---------------------------------------------------

@@ -203,6 +203,26 @@ func bridgeParitySession(t *testing.T, sess *agent.Session, stateDir string) *pa
 	return ps
 }
 
+// restoreParitySession restores a session over its transcript into its own
+// server, as a restarted daemon does.
+func restoreParitySession(t *testing.T, script *parityProvider, workDir, stateDir string, meta schema.SessionMeta, retry *llm.RetryPolicy) (*agent.Session, *paritySession) {
+	t.Helper()
+	client := llm.NewClient()
+	client.Register(script)
+	resumed, err := agent.RestoreSessionFromMetaWithConfig(client, provider.NewOpenAIProfile(meta.Model), execenv.NewLocalExecutionEnvironment(workDir), meta, agent.RestoreSessionConfig{
+		StateDir:       stateDir,
+		LLMRetryPolicy: retry,
+		LLMSleep:       noSleep,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed.SetClientMutationStartWakeFunc(func() {})
+	ps := bridgeParitySession(t, resumed, stateDir)
+	t.Cleanup(func() { ps.close(t) })
+	return resumed, ps
+}
+
 // await returns the first event of kind after the previous await that match
 // accepts.
 func (ps *paritySession) await(t *testing.T, kind events.EventKind, match func(events.SessionEvent) bool) events.SessionEvent {
@@ -610,17 +630,7 @@ func TestTranscriptParity(t *testing.T) {
 	if err := os.MkdirAll(restartDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	resumed, err := agent.RestoreSessionFromMetaWithConfig(client, provider.NewOpenAIProfile(meta.Model), execenv.NewLocalExecutionEnvironment(restartDir), meta, agent.RestoreSessionConfig{
-		StateDir:       stateDir,
-		LLMRetryPolicy: retry,
-		LLMSleep:       noSleep,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resumed.SetClientMutationStartWakeFunc(func() {})
-	restarted := bridgeParitySession(t, resumed, stateDir)
-	t.Cleanup(func() { restarted.close(t) })
+	resumed, restarted := restoreParitySession(t, script, restartDir, stateDir, meta, retry)
 	script.script(step(parityCommunicate("comm-11", "Back after the restart.", true)))
 	if _, err := resumed.ProcessInput(ctx, "after the restart", nil); err != nil {
 		t.Fatal(err)
@@ -742,20 +752,9 @@ func TestTranscriptParityAcrossACrashAndReclaimedTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := llm.NewClient()
 	restoredScript := &parityProvider{childRelease: make(chan struct{})}
-	client.Register(restoredScript)
 	restoredScript.script(step(parityCommunicate("comm-reclaim", "Recovered from the crash.", true)))
-	restored, err := agent.RestoreSessionFromMetaWithConfig(client, provider.NewOpenAIProfile(meta.Model), execenv.NewLocalExecutionEnvironment(workDir), meta, agent.RestoreSessionConfig{
-		StateDir: stateDir,
-		LLMSleep: noSleep,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	restored.SetClientMutationStartWakeFunc(func() {})
-	ps := bridgeParitySession(t, restored, stateDir)
-	t.Cleanup(func() { ps.close(t) })
+	restored, ps := restoreParitySession(t, restoredScript, workDir, stateDir, meta, nil)
 	if _, _, err := restored.ProcessClientMutationStart(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -849,18 +848,7 @@ func TestTranscriptParityOfALegacyPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := llm.NewClient()
-	client.Register(script)
-	restored, err := agent.RestoreSessionFromMetaWithConfig(client, provider.NewOpenAIProfile(meta.Model), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, agent.RestoreSessionConfig{
-		StateDir: stateDir,
-		LLMSleep: noSleep,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	restored.SetClientMutationStartWakeFunc(func() {})
-	ps := bridgeParitySession(t, restored, stateDir)
-	t.Cleanup(func() { ps.close(t) })
+	restored, ps := restoreParitySession(t, script, t.TempDir(), stateDir, meta, nil)
 	script.script(step(parityCommunicate("comm-legacy", "Answering after the legacy prefix.", true)))
 	if _, err := restored.ProcessInput(context.Background(), "a question after resume", nil); err != nil {
 		t.Fatal(err)

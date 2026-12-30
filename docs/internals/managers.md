@@ -4,14 +4,27 @@ How Manager state, roster watches, question fences, completion watches and the h
 
 ## Manager property and projection
 
-Start a Manager by setting `manager: true` in the AppWire `thread/start`
-parameters. Anyone authorized to start a session may supply it. Manager is an
-immutable session property: an existing session cannot gain or lose it.
+Anyone authorized to start a native Evener session can set `manager: true` in
+the AppWire `thread/start` parameters. Manager is an immutable session
+property: an existing session cannot gain or lose it.
 
-From a client, the web form's **Start as Manager** switch (under Advanced
-options) sends that parameter with the launch. From a shell, `evener serve
---manager` starts the daemon session with the same property. A one-shot `evener`
-invocation has no hub connection, so it has no Manager mode.
+Choose **Start as Manager** under **Advanced** on the web or **Options** on
+iOS. The hub rejects `manager: true` for ACP launches.
+
+From a shell, `evener serve --manager` starts a native Evener Manager. To use
+an installed ACP harness configured for full mode, run
+`evener serve --manager --acp-harness <id>`. A one-shot `evener` invocation
+has no hub connection, so it has no Manager mode.
+
+A Manager can observe and control local and remote sessions its hub can reach,
+regardless of who started them. For a native Manager with the `delegate` tool,
+`delegate` with `hub` creates an independent top-level worker addressed by
+session ref. Without `hub`, ordinary delegation creates an owned delegate
+addressed by `delegate_id` when allowed.
+
+A full-mode ACP Manager can supervise existing sessions but has no `delegate`
+tool to start independent workers. With [ACP delegation](../product/acp-harnesses.md#delegate-to-another-harness)
+enabled, `delegate_start` creates an owned ACP child.
 
 The session saves the bit in its metadata. Resume, process restart and Clear
 preserve it. Fresh roots and forks do not inherit it; a new Manager requires an
@@ -153,9 +166,10 @@ Ending a Watch stops observations waiting to send. An observation already admitt
 to the wire finishes within the existing write budget under the binding's lifetime,
 so cancelling one Watch preserves the shared connection. Binding shutdown cancels
 accepted writes; genuine write failures retire the connection.
-The authenticated connection supplies caller identity, and the hub checks the
-daemon's Manager projection before admitting an operation. Tool arguments cannot
-grant Manager status or choose a different caller.
+The authenticated connection supplies caller identity. The hub checks the
+daemon's Manager projection for watches and all session operations except peer
+listing and messaging. Those two operations require `peer_messaging` on the hub
+instead. Tool arguments cannot grant Manager status or choose a different caller.
 
 ## Completion watches
 

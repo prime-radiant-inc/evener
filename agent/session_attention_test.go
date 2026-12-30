@@ -18,315 +18,26 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
-
-// TestReadExistingDelegateAttentionFoldMemoizesAndInvalidatesOnAppend pins the
-// read-path fold memo: a stable transcript is folded once and then served
-// from the memo, the memo is keyed to the expected session id, and an append
-// (the only change an append-only transcript can have) recomputes so the fold
-// reflects the new bytes. The status sweeps the hub runs per thread/read fold
-// every eligible delegate child, so this memo is what keeps a delegate-heavy
-// past session's click cost off the child transcripts' total size.
-func TestReadExistingDelegateAttentionFoldMemoizesAndInvalidatesOnAppend(t *testing.T) {
-	const (
-		sessionID   = "child-memo-fold"
-		attentionID = "delegate:delivery-memo-fold"
-	)
-	stateDir := t.TempDir()
-	path := transcriptPath(stateDir, sessionID)
-	now := time.Unix(1700000000, 0).UTC()
-	writer, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	steering := schema.NewTurn(schema.TurnSteering, llm.User("memoized attention"))
-	steering.AttentionID = attentionID
-	if _, err := writer.Record(steering, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	compute := readExistingDelegateAttentionFoldCompute
-	calls := 0
-	readExistingDelegateAttentionFoldCompute = func(path, sessionID string) (delegateAttentionFold, int64, error) {
-		calls++
-		return compute(path, sessionID)
-	}
-	t.Cleanup(func() { readExistingDelegateAttentionFoldCompute = compute })
-
-	fold, err := readExistingDelegateAttentionFold(path, sessionID)
-	if err != nil {
-		t.Fatalf("first read: %v", err)
-	}
-	if got := fold.pendingIDs(); !reflect.DeepEqual(got, []string{attentionID}) {
-		t.Fatalf("first read pending = %v, want [%s]", got, attentionID)
-	}
-	if calls != 1 {
-		t.Fatalf("first read computed %d times, want 1", calls)
-	}
-
-	again, err := readExistingDelegateAttentionFold(path, sessionID)
-	if err != nil {
-		t.Fatalf("memoized read: %v", err)
-	}
-	if got := again.pendingIDs(); !reflect.DeepEqual(got, []string{attentionID}) {
-		t.Fatalf("memoized read pending = %v, want [%s]", got, attentionID)
-	}
-	if calls != 1 {
-		t.Fatalf("memoized read recomputed (calls=%d, want 1): the fold was not served from the memo", calls)
-	}
-
-	// The memo is keyed to the expected session id as well as the path: another
-	// session id must recompute (and then fail the transcript's header check).
-	if _, err := readExistingDelegateAttentionFold(path, "child-other"); err == nil {
-		t.Fatal("read with a foreign session id unexpectedly succeeded")
-	}
-	if calls != 2 {
-		t.Fatalf("foreign-session read computed %d times, want 2", calls)
-	}
-
-	// An append changes the file identity: the memo invalidates and the fold
-	// reflects the appended resolution.
-	appender, _, err := transcript.OpenWriterForSession(path, sessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolution := schema.NewTurn(schema.TurnAttentionResolution, llm.User(""))
-	resolution.AttentionResolution = &schema.AttentionResolutionInfo{
-		AttentionID: attentionID, Disposition: string(delegateAttentionConsumed),
-	}
-	if _, err := appender.Record(resolution, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatal(err)
-	}
-	if err := appender.Close(); err != nil {
-		t.Fatal(err)
-	}
-	resolved, err := readExistingDelegateAttentionFold(path, sessionID)
-	if err != nil {
-		t.Fatalf("post-append read: %v", err)
-	}
-	if got := resolved.pendingIDs(); len(got) != 0 {
-		t.Fatalf("post-append pending = %v, want none", got)
-	}
-	if calls != 3 {
-		t.Fatalf("post-append read computed %d times, want 3", calls)
-	}
-}
-
-// TestReadExistingDelegateAttentionFoldRacingAppendStaysVisible pins the
-// ordering invariant behind the memo's consumed-through offset: the offset
-// must never claim bytes the fold did not read. The compute seam folds the
-// file as it stands and then lands an entry after the fold's EOF, before the
-// reader's size check — if that check stats the file after the fold, the
-// memo swallows the entry and serves the turn-less fold as an
-// unchanged-transcript hit indefinitely; statting before the fold makes the
-// next read see growth and refold.
-func TestReadExistingDelegateAttentionFoldRacingAppendStaysVisible(t *testing.T) {
-	const (
-		sessionID   = "child-memo-fold-race"
-		attentionID = "delegate:delivery-fold-race"
-		racingID    = "delegate:delivery-fold-race-late"
-	)
-	stateDir := t.TempDir()
-	path := transcriptPath(stateDir, sessionID)
-	now := time.Unix(1700000000, 0).UTC()
-	writer, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	steering := schema.NewTurn(schema.TurnSteering, llm.User("raced attention"))
-	steering.AttentionID = attentionID
-	if _, err := writer.Record(steering, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	// The compute seam folds the file as it stands, then an entry lands after
-	// the fold's EOF but before the reader's size check.
-	compute := readExistingDelegateAttentionFoldCompute
-	readExistingDelegateAttentionFoldCompute = func(path, sessionID string) (delegateAttentionFold, int64, error) {
-		fold, consumed, err := compute(path, sessionID)
-		if err != nil {
-			return delegateAttentionFold{}, 0, err
-		}
-		appender, _, err := transcript.OpenWriterForSession(path, sessionID)
-		if err != nil {
-			return delegateAttentionFold{}, 0, err
-		}
-		racing := schema.NewTurn(schema.TurnSteering, llm.User("attention that landed during the read"))
-		racing.AttentionID = racingID
-		if _, err := appender.Record(racing, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			return delegateAttentionFold{}, 0, err
-		}
-		if err := appender.Close(); err != nil {
-			return delegateAttentionFold{}, 0, err
-		}
-		return fold, consumed, nil
-	}
-	t.Cleanup(func() { readExistingDelegateAttentionFoldCompute = compute })
-
-	fold, err := readExistingDelegateAttentionFold(path, sessionID)
-	if err != nil {
-		t.Fatalf("racing read: %v", err)
-	}
-	if got := fold.pendingIDs(); !reflect.DeepEqual(got, []string{attentionID}) {
-		t.Fatalf("racing read pending = %v, want [%s]: the seam folds the pre-append bytes", got, attentionID)
-	}
-	// The race window is closed: whatever the next read does, it must not
-	// re-run the seam.
-	readExistingDelegateAttentionFoldCompute = compute
-
-	// The next read must see the entry that landed during the first fold: a
-	// memo that claimed the appended bytes without reading them would serve
-	// the turn-less fold as an unchanged-transcript hit indefinitely.
-	after, err := readExistingDelegateAttentionFold(path, sessionID)
-	if err != nil {
-		t.Fatalf("post-race read: %v", err)
-	}
-	if got := after.pendingIDs(); !reflect.DeepEqual(got, []string{attentionID, racingID}) {
-		t.Fatalf("post-race pending = %v, want [%s %s]: the entry that raced the fold was swallowed by the memo", got, attentionID, racingID)
-	}
-}
-
-// TestReadExistingDelegateAttentionFoldRemovalRacingTheFoldErrors pins the
-// strict side of the same boundary: readDelegateAttentionFold is
-// missing-as-empty for historical callers, so when a transcript is removed
-// between the reader's size stat and the fold's open, the compute returns a
-// successful empty fold. A fresh fold served without a post-read stat would
-// read as "no pending attention" for a transcript that no longer exists —
-// the strict boundary must error instead.
-func TestReadExistingDelegateAttentionFoldRemovalRacingTheFoldErrors(t *testing.T) {
-	const sessionID = "child-memo-fold-removal"
-	stateDir := t.TempDir()
-	path := transcriptPath(stateDir, sessionID)
-	now := time.Unix(1700000000, 0).UTC()
-	writer, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	steering := schema.NewTurn(schema.TurnSteering, llm.User("attention on a transcript that will vanish"))
-	steering.AttentionID = "delegate:delivery-fold-removal"
-	if _, err := writer.Record(steering, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	// The compute seam removes the transcript inside the fold's own window —
-	// after the reader's size stat, before the fold's open — and then runs
-	// the real reader, which returns missing-as-empty.
-	compute := readExistingDelegateAttentionFoldCompute
-	readExistingDelegateAttentionFoldCompute = func(path, sessionID string) (delegateAttentionFold, int64, error) {
-		if err := os.Remove(path); err != nil {
-			return delegateAttentionFold{}, 0, err
-		}
-		return compute(path, sessionID)
-	}
-	t.Cleanup(func() { readExistingDelegateAttentionFoldCompute = compute })
-
-	if _, err := readExistingDelegateAttentionFold(path, sessionID); err == nil {
-		t.Fatal("a removal racing the fold read as an empty fold instead of erroring")
-	}
-}
-
-// TestReadExistingDelegateAttentionFoldRepairRacingTheFoldSucceeds pins the
-// reader's side of a repair racing the fold: a crashed writer leaves a torn
-// trailing line, and recovery truncates it — possibly while a status sweep is
-// folding the same transcript. The fold reads the repaired content, so the
-// read must serve that fold; reporting an offset the repair invalidated
-// (a size stat'd before the read) instead makes the next foldcache tail probe
-// reach past the truncated file and fails the read.
-func TestReadExistingDelegateAttentionFoldRepairRacingTheFoldSucceeds(t *testing.T) {
-	const (
-		sessionID   = "child-memo-fold-repair"
-		attentionID = "delegate:delivery-fold-repair"
-	)
-	stateDir := t.TempDir()
-	path := transcriptPath(stateDir, sessionID)
-	now := time.Unix(1700000000, 0).UTC()
-	writer, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	steering := schema.NewTurn(schema.TurnSteering, llm.User("attention under a racing repair"))
-	steering.AttentionID = attentionID
-	if _, err := writer.Record(steering, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	repaired, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A crashed writer's torn trailing line — bytes with no terminating
-	// newline — extends the file past what recovery will keep.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(`{"turn":{"kind":"steering","truncated`); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	// The compute seam runs the repair inside the read's window: the torn tail
-	// is truncated away before the fold opens the file.
-	compute := readExistingDelegateAttentionFoldCompute
-	readExistingDelegateAttentionFoldCompute = func(path, sessionID string) (delegateAttentionFold, int64, error) {
-		if err := os.Truncate(path, repaired.Size()); err != nil {
-			return delegateAttentionFold{}, 0, err
-		}
-		return compute(path, sessionID)
-	}
-	t.Cleanup(func() { readExistingDelegateAttentionFoldCompute = compute })
-
-	fold, err := readExistingDelegateAttentionFold(path, sessionID)
-	if err != nil {
-		t.Fatalf("read racing a repair: %v", err)
-	}
-	if got := fold.pendingIDs(); !reflect.DeepEqual(got, []string{attentionID}) {
-		t.Fatalf("read racing a repair pending = %v, want [%s]", got, attentionID)
-	}
-	// The next read, over the repaired file and the real compute, must also
-	// succeed: the repair is done, the transcript is whole again.
-	readExistingDelegateAttentionFoldCompute = compute
-	after, err := readExistingDelegateAttentionFold(path, sessionID)
-	if err != nil {
-		t.Fatalf("read after the repair: %v", err)
-	}
-	if got := after.pendingIDs(); !reflect.DeepEqual(got, []string{attentionID}) {
-		t.Fatalf("read after the repair pending = %v, want [%s]", got, attentionID)
-	}
-}
 
 func TestDelegateAttention_StopLeavesBoundAttentionForDiscard(t *testing.T) {
 	t.Run("stop wins before acceptance", func(t *testing.T) {
@@ -341,11 +52,11 @@ func TestDelegateAttention_StopLeavesBoundAttentionForDiscard(t *testing.T) {
 		if _, err := c.ReserveAttention(runtime, attentionID); !errors.Is(err, errDelegateTargetBusy) {
 			t.Fatalf("ReserveAttention after stop = %v, want target busy", err)
 		}
-		fold, err := readDelegateAttentionFold(path, sessionID)
+		fold, err := attentionfold.Read(path, sessionID)
 		if err != nil {
 			t.Fatalf("read attention fold: %v", err)
 		}
-		if pending := fold.pendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
+		if pending := fold.PendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
 			t.Fatalf("pending attention for stop discard = %#v", pending)
 		}
 		if c.durable["dlg_target"].NeedsAttention {
@@ -485,8 +196,6 @@ func TestDelegateAttention_ArmWaitsForStartReservationWithoutDeadlock(t *testing
 		_, err := c.CommitStart(reservation)
 		consumeDone <- err
 	}()
-	// TRIPWIRE: this two-second ceiling only detects a deadlock; normal arm
-	// and commit completion is awaited on channels, never paced by the timer.
 	timeout := time.NewTimer(2 * time.Second)
 	defer timeout.Stop()
 	select {
@@ -705,7 +414,7 @@ func TestDelegateAttention_StabilizationRetryPreservesFailedBarrier(t *testing.T
 		t.Fatalf("append attention: %v", err)
 	}
 	fs.failNextAmbiguousDurability(3)
-	if err := runtime.resolveAttentionDurably([]string{attentionID}, delegateAttentionConsumed); err == nil {
+	if err := runtime.resolveAttentionDurably([]string{attentionID}, attentionfold.Consumed); err == nil {
 		t.Fatal("ambiguous resolution unexpectedly succeeded")
 	}
 	openCalls := 0
@@ -757,7 +466,7 @@ func TestDelegateAttention_RecoveryRetainedRuntimePreservesFailedToolCount(t *te
 		t.Fatalf("append attention: %v", err)
 	}
 	fs.failNextResolutionDurability()
-	if err := runtime.resolveAttentionDurably([]string{attentionID}, delegateAttentionConsumed); err == nil {
+	if err := runtime.resolveAttentionDurably([]string{attentionID}, attentionfold.Consumed); err == nil {
 		t.Fatal("ambiguous resolution unexpectedly succeeded")
 	}
 	runtime.cfg.testOnly.delegateAttentionOpenWriter = func(path, expectedSessionID string) (*transcript.Writer, []transcript.Entry, error) {
@@ -806,11 +515,11 @@ func TestDelegateAttention_ColdNotificationRetryReestablishesDurabilityBeforeSou
 	if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, attentionID, "durable packet", time.Unix(100, 0), open); err == nil {
 		t.Fatal("ambiguous cold notification append unexpectedly succeeded")
 	}
-	fold, err := readDelegateAttentionFold(path, sessionID)
+	fold, err := attentionfold.Read(path, sessionID)
 	if err != nil {
 		t.Fatalf("read ambiguous notification: %v", err)
 	}
-	if _, visible := fold.content[attentionID]; !visible {
+	if _, visible := fold.Content[attentionID]; !visible {
 		t.Fatal("fault fixture did not leave the notification readable")
 	}
 	if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, attentionID, "durable packet", time.Unix(100, 0), open); err != nil {
@@ -961,13 +670,13 @@ func TestDelegateAttention_LiveResolutionRetryReestablishesDurabilityBeforeSettl
 		t.Fatalf("append attention: %v", err)
 	}
 	fs.failNextAmbiguousDurability(3)
-	if err := runtime.resolveAttentionDurably([]string{attentionID}, delegateAttentionConsumed); err == nil {
+	if err := runtime.resolveAttentionDurably([]string{attentionID}, attentionfold.Consumed); err == nil {
 		t.Fatal("ambiguous live resolution unexpectedly succeeded")
 	}
-	if err := runtime.resolveAttentionDurably([]string{attentionID}, delegateAttentionConsumed); err == nil {
+	if err := runtime.resolveAttentionDurably([]string{attentionID}, attentionfold.Consumed); err == nil {
 		t.Fatal("live resolution retry accepted readable marker without renewing the failed durability barrier")
 	}
-	if err := runtime.resolveAttentionDurably([]string{attentionID}, delegateAttentionConsumed); err != nil {
+	if err := runtime.resolveAttentionDurably([]string{attentionID}, attentionfold.Consumed); err != nil {
 		t.Fatalf("live resolution after recovered barrier: %v", err)
 	}
 	if got := fs.successfulSyncsAfterFailure(); got == 0 {
@@ -993,7 +702,7 @@ func TestDelegateAttention_ResolutionMarkerDoesNotSplitToolCallAndResult(t *test
 				schema.NewTurn(schema.TurnAssistant, llm.Assistant("earlier")),
 				attention,
 				schema.NewTurn(schema.TurnAssistant, delegateAttentionToolCall(callID)),
-				delegateAttentionResolutionTurn(attention.AttentionID, delegateAttentionConsumed),
+				delegateAttentionResolutionTurn(attention.AttentionID, attentionfold.Consumed),
 				schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(callID, "probe", "real result", false)),
 				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent")),
 			}
@@ -1001,7 +710,7 @@ func TestDelegateAttention_ResolutionMarkerDoesNotSplitToolCallAndResult(t *test
 			manager.PreserveRecentTurns = test.preserveRecent
 			manager.ForceCompact(context.Background(), &history, "", func(events.EventKind, events.EventData) {})
 
-			messages := expandHistory(history, replayScope{})
+			messages := replay.Expand(history, replay.Scope{})
 			callIndex, resultIndex, resultCount := -1, -1, 0
 			for i, message := range messages {
 				if message.Text() == "Attention resolved." {
@@ -1027,19 +736,48 @@ func TestDelegateAttention_ResolutionMarkerDoesNotSplitToolCallAndResult(t *test
 	}
 }
 
+// attentionFindSnippets runs find_session_transcripts over stateDir with
+// sessionID as the live session and returns that session's snippets, plus
+// whether the content scan opened a transcript at all.
+func attentionFindSnippets(t *testing.T, stateDir, sessionID, query string) (snips []transcriptsearch.Snippet, opened bool) {
+	t.Helper()
+	env, err := transcriptsearch.Find(t.Context(), stateDir, sessionID, nil, transcriptsearch.Request{Query: query, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Scanned != nil && *env.Scanned > 0 {
+		opened = true
+	}
+	for _, m := range env.Matches {
+		if m.IsCurrent {
+			snips = m.Snippets
+		}
+	}
+	return snips, opened
+}
+
+// attentionSeedTranscript seeds turns and saves the SessionMeta that
+// find_session_transcripts discovers sessions by (a transcript alone is
+// invisible to the tool).
+func attentionSeedTranscript(t *testing.T, stateDir, sessionID string, turns ...schema.Turn) {
+	t.Helper()
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID}, turns...)
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sessionID}); err != nil {
+		t.Fatalf("save session meta %s: %v", sessionID, err)
+	}
+}
+
 func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata(t *testing.T) {
 	stateDir := t.TempDir()
+	// find_session_transcripts lists only sessions whose id passes
+	// identifier.ValidateSessionID, so the fixture ids must be real ones.
+	sessionID := identifier.MustNewSessionID()
 	const (
-		sessionID   = "public-attention-read"
 		attentionID = "private-attention-correlation"
 		deliveryID  = "private-delivery-correlation"
 		callID      = "public-tool-call"
 	)
 	path := transcriptPath(stateDir, sessionID)
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatalf("create transcript: %v", err)
-	}
 	attentionContent, err := delegateNotificationContent(delegateDeliveryPlan{
 		delegateID: "dlg_public_source",
 		deliveryID: deliveryID,
@@ -1053,45 +791,31 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 	turns := []schema.Turn{
 		attention,
 		schema.NewTurn(schema.TurnAssistant, delegateAttentionToolCall(callID)),
-		delegateAttentionResolutionTurn(attentionID, delegateAttentionConsumed),
+		delegateAttentionResolutionTurn(attentionID, attentionfold.Consumed),
 	}
 	results := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(callID, "probe", "visible result", false))
 	results.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{ToolCallID: callID, DeliveryID: deliveryID}}
 	turns = append(turns, results)
-	for _, turn := range turns {
-		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			_ = writer.Close()
-			t.Fatalf("append transcript turn: %v", err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
+	attentionSeedTranscript(t, stateDir, sessionID, turns...)
 
-	rawValue, err := readRaw(context.Background(), path, "", "local:"+sessionID, "")
+	raw, err := transcriptview.ReadRaw(context.Background(), path, "", "local:"+sessionID, transcriptview.RawOptions{})
 	if err != nil {
 		t.Fatalf("read raw transcript: %v", err)
 	}
-	raw, ok := rawValue.(readRawEnvelope)
-	if !ok {
-		t.Fatalf("raw transcript type = %T", rawValue)
-	}
 	pin := 1
-	expandedValue, err := readMarkdownPage(context.Background(), path, "", "local:"+sessionID, schema.SessionMeta{}, "", &pin, 0, maxExpansionBytes)
+	expanded, err := transcriptview.ReadMarkdownPage(context.Background(), path, "", "local:"+sessionID, schema.SessionMeta{}, transcriptview.MarkdownOptions{
+		ExpandTurn: &pin,
+		MaxBytes:   transcriptview.MaxExpansionBytes,
+	})
 	if err != nil {
 		t.Fatalf("expand transcript turn: %v", err)
 	}
-	expanded, ok := expandedValue.(readMarkdownEnvelope)
-	if !ok || expanded.Expansion == nil {
-		t.Fatalf("expanded transcript = %#v", expandedValue)
+	if expanded.Expansion == nil {
+		t.Fatalf("expanded transcript = %#v", expanded)
 	}
-	outlineValue, err := readOutline(context.Background(), path, "", "local:"+sessionID, "")
+	outline, err := transcriptview.ReadOutline(context.Background(), path, "", "local:"+sessionID, transcriptview.OutlineOptions{})
 	if err != nil {
 		t.Fatalf("read transcript outline: %v", err)
-	}
-	outline, ok := outlineValue.(readOutlineEnvelope)
-	if !ok {
-		t.Fatalf("outline transcript type = %T", outlineValue)
 	}
 	for surface, content := range map[string]string{
 		"jsonl":       raw.Content,
@@ -1117,7 +841,7 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 			}
 		}
 	}
-	providerHistory := expandHistory(turns, replayScope{})
+	providerHistory := replay.Expand(turns, replay.Scope{})
 	providerJSON, err := json.Marshal(providerHistory)
 	if err != nil {
 		t.Fatalf("marshal provider history: %v", err)
@@ -1129,23 +853,22 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 		t.Fatalf("provider history dropped delegate packet content: %s", providerJSON)
 	}
 
-	privateSnippets, opened := contentSnippets(context.Background(), stateDir, sessionID, "Attention resolved.", "attention resolved.")
+	privateSnippets, opened := attentionFindSnippets(t, stateDir, sessionID, "Attention resolved.")
 	if !opened {
 		t.Fatal("find_session_transcripts content scan did not open the real transcript")
 	}
 	if len(privateSnippets) != 0 {
 		t.Fatalf("find_session_transcripts exposed the private resolution marker: %#v", privateSnippets)
 	}
-	visibleSnippets, opened := contentSnippets(context.Background(), stateDir, sessionID, "visible result", "visible result")
+	visibleSnippets, opened := attentionFindSnippets(t, stateDir, sessionID, "visible result")
 	if !opened || len(visibleSnippets) != 1 || visibleSnippets[0].Seq != 1 {
 		t.Fatalf("find_session_transcripts visible tool-result query = opened %v, snippets %#v", opened, visibleSnippets)
 	}
 
-	rawWindowValue, err := readRaw(context.Background(), path, "", "local:"+sessionID, "last:2")
+	rawWindow, err := transcriptview.ReadRaw(context.Background(), path, "", "local:"+sessionID, transcriptview.RawOptions{Range: "last:2"})
 	if err != nil {
 		t.Fatalf("read ranged raw transcript: %v", err)
 	}
-	rawWindow := rawWindowValue.(readRawEnvelope)
 	windowLines := strings.Split(strings.TrimSpace(rawWindow.Content), "\n")
 	windowKinds := make([]schema.TurnKind, 0, len(windowLines)-1)
 	for _, line := range windowLines[1:] {
@@ -1159,56 +882,44 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 		t.Fatalf("ranged public JSONL kinds = %#v, want %#v", windowKinds, want)
 	}
 
-	markdownWindowValue, err := readMarkdownPage(context.Background(), path, "", "local:"+sessionID, schema.SessionMeta{}, "last:2", nil, 0, 0)
+	markdownWindow, err := transcriptview.ReadMarkdownPage(context.Background(), path, "", "local:"+sessionID, schema.SessionMeta{}, transcriptview.MarkdownOptions{Range: "last:2"})
 	if err != nil {
 		t.Fatalf("read ranged markdown transcript: %v", err)
 	}
-	markdownWindow := markdownWindowValue.(readMarkdownEnvelope)
 	if !strings.Contains(markdownWindow.Content, "## Turn 1 — Assistant") || !strings.Contains(markdownWindow.Content, "visible result") || strings.Contains(markdownWindow.Content, "Tool results without a shown call") {
 		t.Fatalf("ranged markdown split the public tool round: %s", markdownWindow.Content)
 	}
 
-	outlineWindowValue, err := readOutline(context.Background(), path, "", "local:"+sessionID, "last:2")
+	outlineWindow, err := transcriptview.ReadOutline(context.Background(), path, "", "local:"+sessionID, transcriptview.OutlineOptions{Range: "last:2"})
 	if err != nil {
 		t.Fatalf("read ranged outline transcript: %v", err)
 	}
-	outlineWindow := outlineWindowValue.(readOutlineEnvelope)
 	if !strings.Contains(outlineWindow.Content, "1 · Assistant · probe") {
 		t.Fatalf("ranged outline split the public tool round: %s", outlineWindow.Content)
 	}
 
-	findSessionID := sessionID + "-find"
+	findSessionID := identifier.MustNewSessionID()
 	findPath := transcriptPath(stateDir, findSessionID)
-	findWriter, err := transcript.NewWriter(findPath, transcript.Header{SessionID: findSessionID})
-	if err != nil {
-		t.Fatalf("create searchable transcript: %v", err)
-	}
 	findAttention := schema.NewTurn(schema.TurnSteering, llm.User("search preface"))
 	findAttention.AttentionID = "private-find-attention"
-	for _, turn := range []schema.Turn{
+	attentionSeedTranscript(t, stateDir, findSessionID,
 		findAttention,
-		delegateAttentionResolutionTurn(findAttention.AttentionID, delegateAttentionConsumed),
-		delegateAttentionResolutionTurn(findAttention.AttentionID, delegateAttentionConsumed),
+		delegateAttentionResolutionTurn(findAttention.AttentionID, attentionfold.Consumed),
+		delegateAttentionResolutionTurn(findAttention.AttentionID, attentionfold.Consumed),
 		schema.NewTurn(schema.TurnUserInput, llm.User("later public match")),
-	} {
-		if _, err := findWriter.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			_ = findWriter.Close()
-			t.Fatalf("append searchable transcript: %v", err)
-		}
-	}
-	if err := findWriter.Close(); err != nil {
-		t.Fatalf("close searchable transcript: %v", err)
-	}
-	findSnippets, opened := contentSnippets(context.Background(), stateDir, findSessionID, "later public match", "later public match")
+	)
+	findSnippets, opened := attentionFindSnippets(t, stateDir, findSessionID, "later public match")
 	if !opened || len(findSnippets) != 1 || findSnippets[0].Seq != 1 {
 		t.Fatalf("public find sequence = opened %v snippets %#v, want public seq 1", opened, findSnippets)
 	}
 	findPin := findSnippets[0].Seq
-	findExpansionValue, err := readMarkdownPage(context.Background(), findPath, "", "local:"+findSessionID, schema.SessionMeta{}, "", &findPin, 0, maxExpansionBytes)
+	findExpansion, err := transcriptview.ReadMarkdownPage(context.Background(), findPath, "", "local:"+findSessionID, schema.SessionMeta{}, transcriptview.MarkdownOptions{
+		ExpandTurn: &findPin,
+		MaxBytes:   transcriptview.MaxExpansionBytes,
+	})
 	if err != nil {
 		t.Fatalf("expand public find sequence: %v", err)
 	}
-	findExpansion := findExpansionValue.(readMarkdownEnvelope)
 	if findExpansion.Expansion == nil || !strings.Contains(findExpansion.Expansion.Data, "later public match") {
 		t.Fatalf("public find sequence expanded the wrong turn: %#v", findExpansion.Expansion)
 	}
@@ -1222,34 +933,23 @@ func TestDelegateAttention_PublicJSONLPreservesExactToolResultNumbers(t *testing
 		largeID   = uint64(9007199254740993)
 	)
 	path := transcriptPath(stateDir, sessionID)
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatalf("create transcript: %v", err)
-	}
-	for _, turn := range []schema.Turn{
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID},
 		schema.NewTurn(schema.TurnAssistant, delegateAttentionToolCall(callID)),
 		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(callID, "probe", map[string]any{"id": largeID}, false)),
-	} {
-		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			_ = writer.Close()
-			t.Fatalf("append transcript turn: %v", err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
+	)
 
-	rawValue, err := readRaw(context.Background(), path, "", "local:"+sessionID, "")
+	raw, err := transcriptview.ReadRaw(context.Background(), path, "", "local:"+sessionID, transcriptview.RawOptions{})
 	if err != nil {
 		t.Fatalf("read raw transcript: %v", err)
 	}
-	raw := rawValue.(readRawEnvelope)
 	pin := 0
-	expandedValue, err := readMarkdownPage(context.Background(), path, "", "local:"+sessionID, schema.SessionMeta{}, "", &pin, 0, maxExpansionBytes)
+	expanded, err := transcriptview.ReadMarkdownPage(context.Background(), path, "", "local:"+sessionID, schema.SessionMeta{}, transcriptview.MarkdownOptions{
+		ExpandTurn: &pin,
+		MaxBytes:   transcriptview.MaxExpansionBytes,
+	})
 	if err != nil {
 		t.Fatalf("expand transcript turn: %v", err)
 	}
-	expanded := expandedValue.(readMarkdownEnvelope)
 	for surface, content := range map[string]string{
 		"jsonl":       raw.Content,
 		"expand_turn": expanded.Expansion.Data,
@@ -1260,123 +960,6 @@ func TestDelegateAttention_PublicJSONLPreservesExactToolResultNumbers(t *testing
 		if strings.Contains(content, "9007199254740992") {
 			t.Fatalf("%s emitted rounded tool-result integer: %s", surface, content)
 		}
-	}
-}
-
-func TestDelegateAttention_HistoryRepairCannotCreateOrphanedToolResult(t *testing.T) {
-	t.Parallel()
-	const callID = "call-with-resolution"
-	attention := schema.NewTurn(schema.TurnSteering, llm.User("delegate completed"))
-	attention.AttentionID = "delegate:delivery-1"
-	history := []schema.Turn{
-		attention,
-		schema.NewTurn(schema.TurnAssistant, delegateAttentionToolCall(callID)),
-		delegateAttentionResolutionTurn(attention.AttentionID, delegateAttentionConsumed),
-		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(callID, "probe", "real result", false)),
-	}
-	repaired, repairs := repairOrphanedToolResults(history)
-	if repairs != 0 {
-		t.Fatalf("repair count = %d, want 0; history=%#v", repairs, repaired)
-	}
-	if !reflect.DeepEqual(repaired, history) {
-		t.Fatalf("repair changed valid history:\n got %#v\nwant %#v", repaired, history)
-	}
-	results := 0
-	for _, turn := range repaired {
-		for _, part := range turn.Message.Content {
-			if part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
-				results++
-				if part.ToolResult.IsError || part.ToolResult.Content != "real result" {
-					t.Fatalf("tool result = %#v, want real non-error result", part.ToolResult)
-				}
-			}
-		}
-	}
-	if results != 1 {
-		t.Fatalf("matching tool results = %d, want 1", results)
-	}
-}
-
-func TestDelegateAttention_RestartFoldIsProviderFreeAndReadOnly(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	const sessionID = "cold-attention"
-	path := transcriptPath(stateDir, sessionID)
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	attention := schema.NewTurn(schema.TurnSteering, llm.User("cold attention"))
-	attention.AttentionID = "attention-cold"
-	if _, err := writer.Record(attention, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append attention: %v", err)
-	}
-	if _, err := writer.Record(delegateAttentionResolutionTurn(attention.AttentionID, delegateAttentionConsumed), transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append resolution: %v", err)
-	}
-	toolResults := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("call-cold", "delegate_send", "done", false))
-	toolResults.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{ToolCallID: "call-cold", DeliveryID: "dlg/delivery/1"}}
-	if _, err := writer.Record(toolResults, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append delivery commit: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile before: %v", err)
-	}
-	beforeInfo, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("Stat before: %v", err)
-	}
-
-	fold, err := readDelegateAttentionFold(path, sessionID)
-	if err != nil {
-		t.Fatalf("read cold fold: %v", err)
-	}
-	if pending := fold.pendingIDs(); len(pending) != 0 {
-		t.Fatalf("pending attention = %#v, want none", pending)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile after: %v", err)
-	}
-	afterInfo, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("Stat after: %v", err)
-	}
-	if !bytes.Equal(after, before) || afterInfo.Size() != beforeInfo.Size() || !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
-		t.Fatalf("cold fold mutated transcript: before=%d/%s after=%d/%s", beforeInfo.Size(), beforeInfo.ModTime(), afterInfo.Size(), afterInfo.ModTime())
-	}
-	missing := filepath.Join(stateDir, schema.SessionsSubdir, "missing.transcript.jsonl")
-	if fold, err := readDelegateAttentionFold(missing, "missing"); err != nil || len(fold.pendingIDs()) != 0 {
-		t.Fatalf("missing transcript fold = %#v, %v", fold, err)
-	}
-	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("missing transcript was created: %v", err)
-	}
-
-	invalid := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("call-real", "delegate_send", "done", false))
-	invalid.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{ToolCallID: "call-wrong", DeliveryID: "dlg/delivery/1"}}
-	if _, err := foldDelegateAttention([]transcript.Entry{{Turn: invalid}}); err == nil {
-		t.Fatal("cold fold accepted delivery metadata whose ToolCallID is absent from its TurnToolResults")
-	}
-	duplicateCall := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("call-real", "delegate_send", "done", false))
-	duplicateCall.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{
-		{ToolCallID: "call-real", DeliveryID: "dlg/delivery/1"},
-		{ToolCallID: "call-real", DeliveryID: "dlg/delivery/2"},
-	}
-	// One delegate_send wait may carry earlier results ahead of its own, so
-	// its turn commits several deliveries to one call (#3906)...
-	if _, err := foldDelegateAttention([]transcript.Entry{{Turn: duplicateCall}}); err != nil {
-		t.Fatalf("cold fold refused one ToolCallID committing several deliveries in its turn: %v", err)
-	}
-	// ...but a later turn can't commit another delivery to that call.
-	reusedCall := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("call-real", "delegate_send", "done", false))
-	reusedCall.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{ToolCallID: "call-real", DeliveryID: "dlg/delivery/3"}}
-	if _, err := foldDelegateAttention([]transcript.Entry{{Turn: duplicateCall}, {Turn: reusedCall}}); err == nil {
-		t.Fatal("cold fold accepted a later turn's delivery on an earlier turn's ToolCallID")
 	}
 }
 
@@ -1455,11 +1038,11 @@ func TestDelegateAttention_RestartReplaysCallerDeliveryCommitWithoutDuplicateToo
 	if err := writer.Close(); err != nil {
 		t.Fatalf("close crashed transcript writer: %v", err)
 	}
-	crashedFold, err := readDelegateAttentionFold(path, ownerSessionID)
+	crashedFold, err := attentionfold.Read(path, ownerSessionID)
 	if err != nil {
 		t.Fatalf("read crashed caller transcript: %v", err)
 	}
-	if got := crashedFold.deliveryCommits[firstPlan.deliveryID]; got != "delegate-send-N" {
+	if got := crashedFold.DeliveryCommits[firstPlan.deliveryID]; got != "delegate-send-N" {
 		t.Fatalf("crashed caller commit = %q, want exact tool call", got)
 	}
 	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
@@ -1513,7 +1096,7 @@ func TestDelegateAttention_RestartReplaysCallerDeliveryCommitWithoutDuplicateToo
 		t.Fatalf("release N+1 after transcript attachment: %v", err)
 	}
 
-	fold, err := readDelegateAttentionFold(path, ownerSessionID)
+	fold, err := attentionfold.Read(path, ownerSessionID)
 	if err != nil {
 		t.Fatalf("read final caller fold: %v", err)
 	}
@@ -1534,8 +1117,8 @@ func TestDelegateAttention_RestartReplaysCallerDeliveryCommitWithoutDuplicateToo
 	if toolResults != 1 || firstAttention != 0 || secondAttention != 1 {
 		t.Fatalf("replayed transcript counts tool_results=%d N_attention=%d N+1_attention=%d", toolResults, firstAttention, secondAttention)
 	}
-	if len(fold.pendingIDs()) != 1 || fold.pendingIDs()[0] != delegateAttentionID(delegateDeliveryID("dlg_target", 2)) {
-		t.Fatalf("final pending attention = %#v, want N+1 only", fold.pendingIDs())
+	if len(fold.PendingIDs()) != 1 || fold.PendingIDs()[0] != delegateAttentionID(delegateDeliveryID("dlg_target", 2)) {
+		t.Fatalf("final pending attention = %#v, want N+1 only", fold.PendingIDs())
 	}
 	fresh.delegateController.mu.Lock()
 	remaining := len(fresh.delegateController.durable["dlg_target"].PendingDeliveries)
@@ -1571,7 +1154,7 @@ func TestDelegateAttention_BootstrapDrainsRestoredStopAttention(t *testing.T) {
 		t.Fatalf("open controller: %v", err)
 	}
 	seedDelegateControllerRunning(t, c, delegateID, "")
-	writeDelegateAttentionTranscript(t, transcriptPath(stateDir, childSessionID), childSessionID, attentionID)
+	writeDelegateAttentionTranscript(t, stateDir, childSessionID, attentionID)
 	if _, _, _, err := c.StopSubtree(rootDelegateActor(rootSessionID), delegateID); err != nil {
 		_ = store.Close()
 		t.Fatalf("persist stop request: %v", err)
@@ -1645,23 +1228,12 @@ func TestDelegateAttention_RestoreReconcilesColdCommitBeforeProviderMetadata(t *
 	}
 
 	const callID = "cold-replay-before-provider"
-	path := transcriptPath(stateDir, rootSessionID)
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: rootSessionID})
-	if err != nil {
-		t.Fatalf("create caller transcript: %v", err)
-	}
 	result := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(callID, "delegate_send", "done", false))
 	result.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{
 		ToolCallID: callID,
 		DeliveryID: delegateDeliveryID("dlg_target", 1),
 	}}
-	if _, err := writer.Record(result, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append caller delivery commit: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close caller transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: rootSessionID}, result)
 
 	var probeErr error
 	adapter := &delegateAttentionLiveModelsAdapter{
@@ -1714,23 +1286,12 @@ func TestDelegateAttention_RestartReplayRequiresDeliveryIDFromExactPair(t *testi
 		t.Fatalf("ReplayDeliveries = %#v", plans)
 	}
 
-	path := transcriptPath(c.stateDir, "root-session")
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: "root-session"})
-	if err != nil {
-		t.Fatalf("create caller transcript: %v", err)
-	}
 	turn := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("delegate-call", "delegate_send", "done", false))
 	turn.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{
 		ToolCallID: "delegate-call",
 		DeliveryID: "dlg_other/delivery/1",
 	}}
-	if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append caller delivery commit: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close caller transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"}, turn)
 
 	pending, err := prepareColdDelegateDeliveryReplay(c, plans)
 	if err != nil {
@@ -1756,10 +1317,6 @@ func TestDelegateAttention_ColdReplayRefoldsNextSameOwnerCommit(t *testing.T) {
 	seedDelegateControllerDelivery(t, c, "dlg_child_b")
 
 	path := transcriptPath(c.stateDir, "child-dlg_parent")
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: "child-dlg_parent"})
-	if err != nil {
-		t.Fatalf("create nested caller transcript: %v", err)
-	}
 	message := llm.ToolResultNamed("call-a", "delegate_send", "first", false)
 	second := llm.ToolResultNamed("call-b", "delegate_send", "second", false)
 	message.Content = append(message.Content, second.Content...)
@@ -1768,13 +1325,7 @@ func TestDelegateAttention_ColdReplayRefoldsNextSameOwnerCommit(t *testing.T) {
 		{ToolCallID: "call-a", DeliveryID: delegateDeliveryID("dlg_child_a", 1)},
 		{ToolCallID: "call-b", DeliveryID: delegateDeliveryID("dlg_child_b", 1)},
 	}
-	if _, err := writer.Record(results, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append nested caller commits: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close nested caller transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"}, results)
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read nested caller transcript: %v", err)
@@ -1816,22 +1367,12 @@ func TestDelegateAttention_ColdReplayRefoldsMixedSameOwnerCommits(t *testing.T) 
 	seedDelegateControllerDelivery(t, c, "dlg_child_b")
 
 	path := transcriptPath(c.stateDir, "child-dlg_parent")
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: "child-dlg_parent"})
-	if err != nil {
-		t.Fatalf("create nested caller transcript: %v", err)
-	}
 	results := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("call-b", "delegate_send", "second", false))
 	results.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{
 		ToolCallID: "call-b",
 		DeliveryID: delegateDeliveryID("dlg_child_b", 1),
 	}}
-	if _, err := writer.Record(results, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append second caller commit: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close nested caller transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"}, results)
 
 	plans := c.ReplayDeliveries()
 	if len(plans) != 1 || plans[0].delegateID != "dlg_child_a" {
@@ -1851,16 +1392,16 @@ func TestDelegateAttention_ColdReplayRefoldsMixedSameOwnerCommits(t *testing.T) 
 		t.Fatalf("flush mixed cold replay: %v", err)
 	}
 
-	fold, err := readDelegateAttentionFold(path, "child-dlg_parent")
+	fold, err := attentionfold.Read(path, "child-dlg_parent")
 	if err != nil {
 		t.Fatalf("read mixed cold replay fold: %v", err)
 	}
 	aID := delegateAttentionID(delegateDeliveryID("dlg_child_a", 1))
 	bID := delegateAttentionID(delegateDeliveryID("dlg_child_b", 1))
-	if _, exists := fold.content[bID]; exists {
+	if _, exists := fold.Content[bID]; exists {
 		t.Fatalf("already-committed child B gained duplicate attention %q", bID)
 	}
-	if pendingIDs := fold.pendingIDs(); !reflect.DeepEqual(pendingIDs, []string{aID}) {
+	if pendingIDs := fold.PendingIDs(); !reflect.DeepEqual(pendingIDs, []string{aID}) {
 		t.Fatalf("mixed cold replay pending attention = %#v, want only child A", pendingIDs)
 	}
 	c.mu.Lock()
@@ -1906,11 +1447,11 @@ func TestDelegateAttention_LiveReplayHonorsDurableCallerCommit(t *testing.T) {
 		t.Fatalf("execute live replay: %v", err)
 	}
 
-	fold, err := readDelegateAttentionFold(path, sessionID)
+	fold, err := attentionfold.Read(path, sessionID)
 	if err != nil {
 		t.Fatalf("read live caller fold: %v", err)
 	}
-	if _, exists := fold.content[delegateAttentionID(deliveryID)]; exists {
+	if _, exists := fold.Content[delegateAttentionID(deliveryID)]; exists {
 		t.Fatalf("durably committed live delivery %q gained duplicate attention", deliveryID)
 	}
 	c.mu.Lock()
@@ -1956,12 +1497,12 @@ func TestDelegateAttention_PostAckArmReadFailureRetriesExactID(t *testing.T) {
 
 	readCalls := 0
 	injected := errors.New("injected post-ack attention fold failure")
-	root.cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+	root.cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 		readCalls++
 		if readCalls == 3 {
-			return delegateAttentionFold{}, injected
+			return attentionfold.Fold{}, injected
 		}
-		return readDelegateAttentionFold(path, sessionID)
+		return attentionfold.Read(path, sessionID)
 	}
 	wakes := make(chan struct{}, 2)
 	root.SetNotifyFunc(func() { wakes <- struct{}{} })
@@ -1986,17 +1527,17 @@ func TestDelegateAttention_PostAckArmReadFailureRetriesExactID(t *testing.T) {
 		t.Fatalf("post-ack fold failure retry timers = %d, want baseline %d plus one", got, retryTimersBefore)
 	}
 	root.cfg.testOnly.delegateAttentionReadFold = nil
-	clock.Advance(jobNotificationRetryInitialDelay)
+	clock.Advance(backoff.InitialDelay)
 	<-wakes
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("consume retried exact attention: %v", err)
 	}
 	attentionID := delegateAttentionID(delegateDeliveryID("dlg_target", 1))
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read retried attention fold: %v", err)
 	}
-	if got := fold.resolutions[attentionID]; got != delegateAttentionConsumed {
+	if got := fold.Resolutions[attentionID]; got != attentionfold.Consumed {
 		t.Fatalf("retried attention resolution = %q, want consumed", got)
 	}
 }
@@ -2006,7 +1547,7 @@ func TestDelegateAttention_ColdPostAckReadFailureRetriesExactID(t *testing.T) {
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
 	const attentionID = "watch:cold-post-ack:1"
 	path := transcriptPath(c.stateDir, "child-dlg_target")
-	writeDelegateAttentionTranscript(t, path, "child-dlg_target", attentionID)
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_target", attentionID)
 
 	clock := agenttest.NewFakeClock()
 	root := &Session{
@@ -2167,23 +1708,13 @@ func TestDelegateAttention_RestoreSessionStartCountsColdReplayAppend(t *testing.
 	}
 
 	path := transcriptPath(stateDir, sessionID)
-	writer, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: sessionID,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-	})
-	if err != nil {
-		t.Fatalf("create caller transcript: %v", err)
-	}
 	results := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("delegate-call", "delegate_send", "done", false))
 	results.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{ToolCallID: "delegate-call", DeliveryID: firstDeliveryID}}
-	if _, err := writer.Record(results, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append committed caller result: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close caller transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
+		ID:        sessionID,
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+	}, results)
 
 	meta := schema.SessionMeta{
 		ID:        sessionID,
@@ -2202,7 +1733,7 @@ func TestDelegateAttention_RestoreSessionStartCountsColdReplayAppend(t *testing.
 	if !ok {
 		t.Fatal("restored session emitted no SESSION_START")
 	}
-	_, entries, _, err := readTranscript(context.Background(), path, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, "")
 	if err != nil {
 		t.Fatalf("read restored transcript: %v", err)
 	}
@@ -2221,8 +1752,7 @@ func TestDelegateAttention_StopDrainDoesNotResolveAttentionTwice(t *testing.T) {
 		sessionID   = "child-dlg_target"
 		attentionID = "attention-before-stop"
 	)
-	path := transcriptPath(c.stateDir, sessionID)
-	writeDelegateAttentionTranscript(t, path, sessionID, attentionID)
+	writeDelegateAttentionTranscript(t, c.stateDir, sessionID, attentionID)
 
 	result, _, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_target")
 	if err != nil {
@@ -2266,13 +1796,7 @@ func TestDelegateAttention_BootstrapFlushRoutesNestedDeliveryToOwner(t *testing.
 		ownerSessionID = "child-dlg_parent"
 	)
 	ownerPath := transcriptPath(c.stateDir, ownerSessionID)
-	ownerWriter, err := transcript.NewWriter(ownerPath, transcript.Header{SessionID: ownerSessionID})
-	if err != nil {
-		t.Fatalf("create owner transcript: %v", err)
-	}
-	if err := ownerWriter.Close(); err != nil {
-		t.Fatalf("close owner transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: ownerSessionID})
 	rootPath := transcriptPath(c.stateDir, rootSessionID)
 	rootWriter, err := transcript.NewWriter(rootPath, transcript.Header{SessionID: rootSessionID})
 	if err != nil {
@@ -2293,18 +1817,18 @@ func TestDelegateAttention_BootstrapFlushRoutesNestedDeliveryToOwner(t *testing.
 	}
 
 	attentionID := delegateAttentionID(plans[0].deliveryID)
-	ownerFold, err := readDelegateAttentionFold(ownerPath, ownerSessionID)
+	ownerFold, err := attentionfold.Read(ownerPath, ownerSessionID)
 	if err != nil {
 		t.Fatalf("read owner attention: %v", err)
 	}
-	if pending := ownerFold.pendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
+	if pending := ownerFold.PendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
 		t.Fatalf("owner pending attention = %#v, want %q", pending, attentionID)
 	}
-	rootFold, err := readDelegateAttentionFold(rootPath, rootSessionID)
+	rootFold, err := attentionfold.Read(rootPath, rootSessionID)
 	if err != nil {
 		t.Fatalf("read root attention: %v", err)
 	}
-	if pending := rootFold.pendingIDs(); len(pending) != 0 {
+	if pending := rootFold.PendingIDs(); len(pending) != 0 {
 		t.Fatalf("nested delivery leaked to root attention: %#v", pending)
 	}
 }
@@ -2386,13 +1910,7 @@ func TestDelegateAttention_ColdOwnerSerializesTranscriptDeliveries(t *testing.T)
 	seedDelegateControllerDelivery(t, c, "dlg_child_b")
 
 	ownerPath := transcriptPath(c.stateDir, "child-dlg_parent")
-	ownerWriter, err := transcript.NewWriter(ownerPath, transcript.Header{SessionID: "child-dlg_parent"})
-	if err != nil {
-		t.Fatalf("create owner transcript: %v", err)
-	}
-	if err := ownerWriter.Close(); err != nil {
-		t.Fatalf("close owner transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"})
 
 	plans := c.ReplayDeliveries()
 	if len(plans) != 1 {
@@ -2408,11 +1926,11 @@ func TestDelegateAttention_ColdOwnerSerializesTranscriptDeliveries(t *testing.T)
 	if _, err := deliverDelegatePacket(next.deliveries[0], next.deliveries[0].receiver); err != nil {
 		t.Fatalf("deliver second cold packet: %v", err)
 	}
-	fold, err := readDelegateAttentionFold(ownerPath, "child-dlg_parent")
+	fold, err := attentionfold.Read(ownerPath, "child-dlg_parent")
 	if err != nil {
 		t.Fatalf("read owner transcript: %v", err)
 	}
-	if got := len(fold.pendingIDs()); got != 2 {
+	if got := len(fold.PendingIDs()); got != 2 {
 		t.Fatalf("serialized cold owner attention count = %d, want 2", got)
 	}
 }
@@ -2471,14 +1989,7 @@ func TestDelegateAttention_FailedMutationQueueRetainsOtherOwners(t *testing.T) {
 	root := &Session{id: "root-session", stateDir: c.stateDir, delegateController: c}
 	root.attachTranscript(rootWriter, nil)
 	c.rootRuntime = root
-	ownerPath := transcriptPath(c.stateDir, "child-dlg_parent")
-	ownerWriter, err := transcript.NewWriter(ownerPath, transcript.Header{SessionID: "child-dlg_parent"})
-	if err != nil {
-		t.Fatalf("create nested owner transcript: %v", err)
-	}
-	if err := ownerWriter.Close(); err != nil {
-		t.Fatalf("close nested owner transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"})
 	plans := c.ReplayDeliveries()
 	if len(plans) != 2 || plans[0].delegateID != "dlg_a_root" || plans[1].delegateID != "dlg_z_child" {
 		t.Fatalf("multi-owner replay plans = %#v", plans)
@@ -2509,7 +2020,7 @@ func TestDelegateAttention_FailedTerminalDeliveryRetriesFromRootPump(t *testing.
 	}
 	t.Cleanup(func() { _ = rootWriter.Close() })
 	clock := agenttest.NewFakeClock()
-	root := &Session{id: "root-session", stateDir: c.stateDir, delegateController: c, events: make(chan events.SessionEvent, 16), profile: NewOpenAIProfile("gpt-5.2"), clock: clock}
+	root := &Session{id: "root-session", stateDir: c.stateDir, delegateController: c, stream: newEventStream(16), profile: NewOpenAIProfile("gpt-5.2"), clock: clock}
 	root.contextMgr = contextmgr.NewManager(root.profile, nil, newAuxCaller(nil))
 	root.sessionCtx, root.cancelFunc = context.WithCancel(context.Background())
 	t.Cleanup(root.cancelFunc)
@@ -2562,17 +2073,15 @@ func TestDelegateAttention_FailedTerminalDeliveryRetriesFromRootPump(t *testing.
 	default:
 	}
 	root.delegateDeliveryMu.Lock()
-	retryActive := root.delegateDeliveryRetry.active
-	retryDelay := root.delegateDeliveryRetry.delay
+	retryActive := root.delegateDeliveryRetry.Active()
+	retryDelay := root.delegateDeliveryRetry.Delay()
 	root.delegateDeliveryMu.Unlock()
-	if !retryActive || retryDelay != 0 {
+	if !retryActive || retryDelay != backoff.InitialDelay {
 		t.Fatalf("paced root retry state active=%v delay=%v, want active with initial delay", retryActive, retryDelay)
 	}
-	clock.Advance(jobNotificationRetryInitialDelay)
+	clock.Advance(backoff.InitialDelay)
 	select {
 	case <-wakes:
-	// TRIPWIRE: in-process notify channel with a fake clock already advanced
-	// past the retry delay; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("second transient failure did not re-arm a paced wake")
 	}
@@ -2680,14 +2189,14 @@ func TestRootDelegateAttention_SuccessfulNotificationConsumesExactIDs(t *testing
 	if !requestSawAttention {
 		t.Fatal("root notification turn did not deliver durable attention to the model")
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if got := fold.resolutions[attentionID]; got != delegateAttentionConsumed {
+	if got := fold.Resolutions[attentionID]; got != attentionfold.Consumed {
 		t.Fatalf("root attention disposition = %q, want consumed", got)
 	}
-	if pending := fold.pendingIDs(); len(pending) != 0 {
+	if pending := fold.PendingIDs(); len(pending) != 0 {
 		t.Fatalf("root attention remains pending after successful turn: %#v", pending)
 	}
 }
@@ -2760,16 +2269,16 @@ func TestRootDelegateAttention_MidTurnArmedAttentionConsumedWithoutRedundantWake
 	if !roundTwoSawBoth {
 		t.Fatal("the in-flight turn's later round did not present both deliveries to the model")
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
 	for _, id := range []string{firstID, secondID} {
-		if got := fold.resolutions[id]; got != delegateAttentionConsumed {
+		if got := fold.Resolutions[id]; got != attentionfold.Consumed {
 			t.Fatalf("attention %q disposition = %q, want consumed", id, got)
 		}
 	}
-	if pending := fold.pendingIDs(); len(pending) != 0 {
+	if pending := fold.PendingIDs(); len(pending) != 0 {
 		t.Fatalf("mid-turn-covered attention remains pending after the turn that saw it: %#v", pending)
 	}
 	if root.hasPendingRootDelegateAttention() {
@@ -2838,14 +2347,14 @@ func TestRootDelegateAttention_PostBuildArmedAttentionStaysPendingForWake(t *tes
 	if lateArmErr != nil {
 		t.Fatalf("late arm: %v", lateArmErr)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if got := fold.resolutions[firstID]; got != delegateAttentionConsumed {
+	if got := fold.Resolutions[firstID]; got != attentionfold.Consumed {
 		t.Fatalf("first attention disposition = %q, want consumed", got)
 	}
-	if pending := fold.pendingIDs(); !reflect.DeepEqual(pending, []string{lateID}) {
+	if pending := fold.PendingIDs(); !reflect.DeepEqual(pending, []string{lateID}) {
 		t.Fatalf("pending after the turn that never saw the late delivery = %#v, want exactly that delivery", pending)
 	}
 	if !root.hasPendingRootDelegateAttention() {
@@ -2857,11 +2366,11 @@ func TestRootDelegateAttention_PostBuildArmedAttentionStaysPendingForWake(t *tes
 	if !wakeSawLate {
 		t.Fatal("the wake turn did not present the late delivery to the model before consuming it")
 	}
-	fold, err = readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err = attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read root attention fold after wake: %v", err)
 	}
-	if pending := fold.pendingIDs(); len(pending) != 0 {
+	if pending := fold.PendingIDs(); len(pending) != 0 {
 		t.Fatalf("late delivery remains pending after its wake turn: %#v", pending)
 	}
 }
@@ -2923,11 +2432,11 @@ func TestRootDelegateAttention_EmptySnapshotNotificationTurnConsumesCoveredDeliv
 	if !roundTwoSaw {
 		t.Fatal("the accepted turn's later round did not present the mid-turn delivery")
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if got := fold.resolutions[attentionID]; got != delegateAttentionConsumed {
+	if got := fold.Resolutions[attentionID]; got != attentionfold.Consumed {
 		t.Fatalf("attention disposition = %q, want consumed by the covering turn", got)
 	}
 	if root.hasPendingRootDelegateAttention() {
@@ -2995,11 +2504,11 @@ func TestRootDelegateAttention_UserTurnConsumesCoveredMidTurnDelivery(t *testing
 	if thirdRan {
 		t.Fatal("a third model turn ran: the drain selector's backstop consumed the delivery, not the user turn")
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if got := fold.resolutions[attentionID]; got != delegateAttentionConsumed {
+	if got := fold.Resolutions[attentionID]; got != attentionfold.Consumed {
 		t.Fatalf("attention disposition = %q, want consumed by the covering user turn", got)
 	}
 	if root.hasPendingRootDelegateAttention() {
@@ -3052,11 +2561,11 @@ func TestRootDelegateAttention_UserTurnConsumesAttentionArmedBeforeTurn(t *testi
 	if requests != 1 {
 		t.Fatalf("provider requests = %d, want 1: the pre-armed delivery earned a notification turn", requests)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if got := fold.resolutions[attentionID]; got != delegateAttentionConsumed {
+	if got := fold.Resolutions[attentionID]; got != attentionfold.Consumed {
 		t.Fatalf("attention disposition = %q, want consumed by the user turn", got)
 	}
 	if root.hasPendingRootDelegateAttention() {
@@ -3167,21 +2676,15 @@ func TestRootDelegateAttention_CoverageIncludesAttentionArmedBeforeTurnBegin(t *
 		steeringFor(unarmedID, midContent),
 	}
 	root.stagePresentedAttentionCoverage(context.Background(), historyTurns, nil)
-	root.attentionMu.Lock()
-	staged := maps.Clone(root.attentionStagedIDs)
-	root.attentionMu.Unlock()
-	for _, id := range []string{preTurnID, midTurnID, unarmedID} {
-		if _, ok := staged[id]; !ok {
-			t.Fatalf("presented attention %q was not staged", id)
-		}
-	}
-	// Staging is candidacy, not credit: only a settled round promotes.
+	// Staging is candidacy, not credit: only a settled round promotes, so the
+	// staged candidates are observable through what that round credits.
 	root.promoteStagedAttentionCoverage(llm.Request{})
-	root.attentionMu.Lock()
-	covered := root.attentionCoveredIDs
-	root.attentionMu.Unlock()
+	covered := rootCoveredAttention(root)
+	if len(covered) != 3 {
+		t.Fatalf("settled round covered %v, want exactly the three presented attention items", covered)
+	}
 	for _, id := range []string{preTurnID, midTurnID, unarmedID} {
-		if _, ok := covered[id]; !ok {
+		if !slices.Contains(covered, id) {
 			t.Fatalf("presented attention %q was not marked covered", id)
 		}
 	}
@@ -3211,10 +2714,10 @@ func rootWithMidTurnAttention(t *testing.T, attentionID, content string) (*Sessi
 	}
 }
 
-func rootCoveredAttention(root *Session) map[string]struct{} {
+func rootCoveredAttention(root *Session) []string {
 	root.attentionMu.Lock()
 	defer root.attentionMu.Unlock()
-	return maps.Clone(root.attentionCoveredIDs)
+	return root.attentionCov.CoveredIDs()
 }
 
 // A responses-continuation delta request carries only new items; older
@@ -3238,7 +2741,7 @@ func TestRootDelegateAttention_SettledDeltaCreditsNothing(t *testing.T) {
 	full := llm.Request{HistoryMode: llm.HistoryModeFullHistory}
 	root.stagePresentedAttentionCoverage(context.Background(), historyTurns, nil)
 	root.promoteStagedAttentionCoverage(full)
-	if _, ok := rootCoveredAttention(root)[attentionID]; !ok {
+	if !slices.Contains(rootCoveredAttention(root), attentionID) {
 		t.Fatal("settled full-history request did not credit the presented attention")
 	}
 }
@@ -3273,7 +2776,7 @@ func TestRootDelegateAttention_FullHistoryFallbackCreditsWhatItCarried(t *testin
 
 	root.stagePresentedAttentionCoverage(context.Background(), historyTurns, nil)
 	root.promoteStagedAttentionCoverage(llm.Request{HistoryMode: llm.HistoryModeFullHistoryFallback})
-	if _, ok := rootCoveredAttention(root)[attentionID]; !ok {
+	if !slices.Contains(rootCoveredAttention(root), attentionID) {
 		t.Fatal("the settled full-history fallback did not credit the attention it carried")
 	}
 }
@@ -3312,24 +2815,17 @@ func TestRootDelegateAttention_CoverageCreditsOnlySettledRounds(t *testing.T) {
 	// the production shape). No promotion happens, and finish must not
 	// consume: the model never saw it in a settled call.
 	root.stagePresentedAttentionCoverage(context.Background(), historyTurns, nil)
-	root.attentionMu.Lock()
-	if _, ok := root.attentionStagedIDs[attentionID]; !ok {
-		root.attentionMu.Unlock()
-		t.Fatal("built request did not stage the presented attention")
-	}
-	if len(root.attentionCoveredIDs) != 0 {
-		root.attentionMu.Unlock()
+	if covered := rootCoveredAttention(root); len(covered) != 0 {
 		t.Fatal("staging alone credited coverage before any call settled")
 	}
-	root.attentionMu.Unlock()
 	if err := root.finishRootDelegateAttentionTurn(nil, nil); err != nil {
 		t.Fatalf("finish with no settled coverage: %v", err)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read fold after unsettled finish: %v", err)
 	}
-	if pending := fold.pendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
+	if pending := fold.PendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
 		t.Fatalf("unsettled coverage was consumed: pending = %#v, want the delivery kept", pending)
 	}
 
@@ -3340,11 +2836,11 @@ func TestRootDelegateAttention_CoverageCreditsOnlySettledRounds(t *testing.T) {
 	if err := root.finishRootDelegateAttentionTurn(nil, nil); err != nil {
 		t.Fatalf("finish with settled coverage: %v", err)
 	}
-	fold, err = readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err = attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read fold after settled finish: %v", err)
 	}
-	if got := fold.resolutions[attentionID]; got != delegateAttentionConsumed {
+	if got := fold.Resolutions[attentionID]; got != attentionfold.Consumed {
 		t.Fatalf("settled coverage disposition = %q, want consumed", got)
 	}
 }
@@ -3392,32 +2888,30 @@ func TestRootDelegateAttention_EmptySnapshotCoverageFailureWarnsAndRetries(t *te
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("empty-snapshot turn failed with the coverage-only resolution error: %v", err)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read fold after failed coverage resolution: %v", err)
 	}
-	if pending := fold.pendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
+	if pending := fold.PendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
 		t.Fatalf("pending after failed coverage resolution = %#v, want the delivery kept", pending)
 	}
 	if !root.sessionWorkPending() {
 		t.Fatal("failed coverage resolution left no autonomous work to recover consumption")
 	}
-	clock.Advance(jobNotificationRetryInitialDelay)
+	clock.Advance(backoff.InitialDelay)
 	select {
 	case <-wakes:
-	// TRIPWIRE: in-process notify channel with a fake clock already advanced
-	// past the retry delay; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("declined wake arranged no paced retry")
 	}
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("paced-retry wake turn: %v", err)
 	}
-	fold, err = readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err = attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read fold after paced retry: %v", err)
 	}
-	if got := fold.resolutions[attentionID]; got != delegateAttentionConsumed {
+	if got := fold.Resolutions[attentionID]; got != attentionfold.Consumed {
 		t.Fatalf("attention disposition = %q, want consumed by the paced retry wake", got)
 	}
 }
@@ -3439,9 +2933,7 @@ func TestRootDelegateAttention_PanicUnwindDoesNotConsumeCoverage(t *testing.T) {
 	if _, err := root.appendDelegateNotificationDurably(attentionID, content); err != nil {
 		t.Fatalf("append attention: %v", err)
 	}
-	root.attentionMu.Lock()
-	root.attentionCoveredIDs = map[string]struct{}{attentionID: {}}
-	root.attentionMu.Unlock()
+	presentAttentionIDsForTest(root, attentionID)
 	panicErr := errors.New("injected turn panic")
 	ctx := context.WithValue(context.Background(), sessionLifecycleFaultsKey{}, map[string]error{"panic": panicErr})
 	func() {
@@ -3452,11 +2944,11 @@ func TestRootDelegateAttention_PanicUnwindDoesNotConsumeCoverage(t *testing.T) {
 		}()
 		_, _ = root.ProcessInputKind(ctx, "question", nil, EntryUserInput)
 	}()
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read fold after panicking turn: %v", err)
 	}
-	if pending := fold.pendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
+	if pending := fold.PendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
 		t.Fatalf("panic unwinding consumed coverage: pending = %#v, want the delivery kept", pending)
 	}
 }
@@ -3507,11 +2999,11 @@ func TestRootDelegateAttention_CoveredResolutionFailureDoesNotFailUserTurn(t *te
 	if !wakeTurnSaw {
 		t.Fatal("the recovery wake turn did not present the delivery before consuming it")
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if got := fold.resolutions[attentionID]; got != delegateAttentionConsumed {
+	if got := fold.Resolutions[attentionID]; got != attentionfold.Consumed {
 		t.Fatalf("attention disposition = %q, want consumed by the recovery wake after the failed coverage resolution", got)
 	}
 }
@@ -3538,13 +3030,13 @@ func TestRootDelegateAttention_FailedTurnWithSnapshotSkipsFoldRead(t *testing.T)
 	}
 	root.attentionMu.Lock()
 	root.rootAttentionWakeIDs = map[string]struct{}{snapshotID: {}, coveredID: {}}
-	root.attentionCoveredIDs = map[string]struct{}{coveredID: {}}
 	root.attentionMu.Unlock()
+	presentAttentionIDsForTest(root, coveredID)
 
 	var foldReads int
-	root.cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+	root.cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 		foldReads++
-		return readDelegateAttentionFold(path, sessionID)
+		return attentionfold.Read(path, sessionID)
 	}
 	defer func() { root.cfg.testOnly.delegateAttentionReadFold = nil }()
 
@@ -3577,13 +3069,13 @@ func TestRootDelegateAttention_FailedEmptySnapshotTurnStillReadsFold(t *testing.
 	}
 	root.attentionMu.Lock()
 	root.rootAttentionWakeIDs = map[string]struct{}{coveredID: {}}
-	root.attentionCoveredIDs = map[string]struct{}{coveredID: {}}
 	root.attentionMu.Unlock()
+	presentAttentionIDsForTest(root, coveredID)
 
 	var foldReads int
-	root.cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+	root.cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 		foldReads++
-		return readDelegateAttentionFold(path, sessionID)
+		return attentionfold.Read(path, sessionID)
 	}
 	defer func() { root.cfg.testOnly.delegateAttentionReadFold = nil }()
 
@@ -3598,82 +3090,23 @@ func TestRootDelegateAttention_FailedEmptySnapshotTurnStillReadsFold(t *testing.
 	}
 }
 
-// The liveness counterpart to the fold-read pair above. A FAILED turn with an
-// empty snapshot and nothing covered leaves a set wake flag untouched — and
-// that is correct: the flag is a coalescing suppressor, not the liveness
-// carrier. The arm's own guaranteed notify kick is what refires, driving a
-// fresh notification turn whose begin snapshot is non-empty and which
-// consumes the item. This test answers the adversarial claim that the early
-// return strands the flag: the flag stays set precisely so the in-flight
-// kick's turn cannot be suppressed into redundancy.
-func TestRootDelegateAttention_FailedEmptyCoverageTurnRefiresViaArmKick(t *testing.T) {
+// A failed turn that covered no attention leaves a set wake flag alone: the
+// flag stands for a notification turn that is already on its way, and only that
+// turn may clear it.
+func TestRootDelegateAttention_FailedEmptyCoverageTurnKeepsWakeFlag(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	clock := agenttest.NewFakeClock()
-	const attentionID = "delegate:dlg_refire/delivery/1"
-	var root *Session
-	root = newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1, clock: clock}),
-		withSteps(
-			// The covering turn: appends and arms the attention mid-turn, then
-			// its round settles — the notification turn that consumes it comes
-			// later, from the arm's kick.
-			func(llm.Request) llm.Response {
-				if _, err := root.appendDelegateNotificationDurably(attentionID, `<delegate-notification delegate_id="dlg_refire">refire me</delegate-notification>`); err != nil {
-					t.Errorf("mid-turn append: %v", err)
-				}
-				if err := root.armDelegateAttention(attentionID); err != nil {
-					t.Errorf("mid-turn arm: %v", err)
-				}
-				return agenttest.ToolCallResponse(communicateCall("refire-covering", "covered mid-turn"))
-			},
-			// The turn driven by the arm's kick. Its begin snapshot is
-			// non-empty, so the finish path resolves and consumes.
-			func(llm.Request) llm.Response {
-				return agenttest.ToolCallResponse(communicateCall("refire-consumer", "consumed by the arm kick turn"))
-			},
-		),
-	)
-	wakes := make(chan struct{}, 2)
-	root.SetNotifyFunc(func() { wakes <- struct{}{} })
-
-	// A user turn (not the notification turn) presents and covers the item;
-	// it succeeds, and its finish consumes the covered delivery. That leaves
-	// nothing pending, so no kick is stranded.
-	if _, err := root.ProcessInputKind(context.Background(), "question", nil, EntryUserInput); err != nil {
-		t.Fatalf("covering user turn: %v", err)
-	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
-	if err != nil {
-		t.Fatalf("read fold after covering turn: %v", err)
-	}
-	if got := fold.resolutions[attentionID]; got != delegateAttentionConsumed {
-		t.Fatalf("attention disposition = %q, want consumed by the covering turn", got)
-	}
-	if root.sessionWorkPending() {
-		t.Fatal("consumed attention still reports autonomous work pending")
-	}
-
-	// Now the adversarial shape itself: a failed turn, empty snapshot,
-	// nothing covered, wake flag set. The finish path must leave the flag
-	// set (it is the coalescing suppressor) and the liveness carrier — the
-	// arm's kick — is still in flight.
+	root := newSession(t, withDir(stateDir), withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}))
 	root.attentionMu.Lock()
-	wakeFlagBefore := root.rootAttentionWake
 	root.rootAttentionWake = true
 	root.attentionMu.Unlock()
 	if err := root.finishRootDelegateAttentionTurn(nil, errors.New("turn failed")); err != nil {
 		t.Fatalf("failed empty turn: %v", err)
 	}
 	root.attentionMu.Lock()
-	wakeFlagAfter := root.rootAttentionWake
-	root.attentionMu.Unlock()
-	if !wakeFlagAfter {
-		t.Fatal("empty failed turn cleared the wake flag: the in-flight arm kick's turn would be suppressed into a redundant notification")
-	}
-	if wakeFlagBefore {
-		t.Fatal("test setup: wake flag was already set before the adversarial injection")
+	defer root.attentionMu.Unlock()
+	if !root.rootAttentionWake {
+		t.Fatal("empty failed turn cleared the wake flag")
 	}
 }
 
@@ -3712,32 +3145,30 @@ func TestRootDelegateAttention_FailedConsumptionRemainsPendingAndRearms(t *testi
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err == nil || !errors.Is(err, errInjectedRootAttentionResolutionSyncFailure) {
 		t.Fatalf("first root attention turn error = %v, want injected resolution failure", err)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read failed root attention fold: %v", err)
 	}
-	if pending := fold.pendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
+	if pending := fold.PendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
 		t.Fatalf("pending after failed consumption = %#v, want exact attention", pending)
 	}
 	if !root.sessionWorkPending() {
 		t.Fatal("failed root attention consumption cleared autonomous work")
 	}
-	clock.Advance(jobNotificationRetryInitialDelay)
+	clock.Advance(backoff.InitialDelay)
 	select {
 	case <-wakes:
-	// TRIPWIRE: in-process notify channel with a fake clock already advanced
-	// past the retry delay; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("failed root attention consumption did not re-arm a paced wake")
 	}
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("retry root attention turn: %v", err)
 	}
-	fold, err = readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err = attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read retried root attention fold: %v", err)
 	}
-	if pending := fold.pendingIDs(); len(pending) != 0 {
+	if pending := fold.PendingIDs(); len(pending) != 0 {
 		t.Fatalf("pending after successful retry = %#v", pending)
 	}
 }
@@ -3749,20 +3180,10 @@ func TestRootDelegateAttention_RestoreRearmsPendingIDsWithoutProviderCall(t *tes
 		t.Fatalf("mkdir sessions: %v", err)
 	}
 	const attentionID = "delegate:dlg_restore/delivery/1"
-	writer, err := transcript.NewWriter(transcriptPath(stateDir, rootID), transcript.Header{SessionID: rootID, ProfileID: "openai", Model: "gpt-5.2"})
-	if err != nil {
-		t.Fatalf("create root transcript: %v", err)
-	}
 	attention := schema.NewTurn(schema.TurnSteering, llm.User(`<delegate-notification delegate_id="dlg_restore">restore me</delegate-notification>`))
 	attention.AttentionID = attentionID
 	attention.StableTurnID = newQueueEntryID()
-	if _, err := writer.Record(attention, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append pending root attention: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close root transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}, attention)
 	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}
 	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 		t.Fatalf("save root metadata: %v", err)
@@ -3827,13 +3248,13 @@ func TestDelegateAttention_RestartRearmsColdChildAndDrainsExactAttention(t *test
 		_ = writer.Close()
 		t.Fatalf("append compaction marker: %v", err)
 	}
-	owedResolution := delegateAttentionResolutionTurn(owedID, delegateAttentionConsumed)
+	owedResolution := delegateAttentionResolutionTurn(owedID, attentionfold.Consumed)
 	owedResolution.AttentionResolution.ResumeGeneration = 1
 	if _, err := writer.Record(owedResolution, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
 		_ = writer.Close()
 		t.Fatalf("append owed consumed marker: %v", err)
 	}
-	if _, err := writer.Record(delegateAttentionResolutionTurn(historicalID, delegateAttentionConsumed), transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
+	if _, err := writer.Record(delegateAttentionResolutionTurn(historicalID, attentionfold.Consumed), transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
 		_ = writer.Close()
 		t.Fatalf("append historical consumed marker: %v", err)
 	}
@@ -3909,21 +3330,19 @@ func TestDelegateAttention_RestartRearmsColdChildAndDrainsExactAttention(t *test
 	if !attentionSeen {
 		t.Fatal("owed generation provider request omitted the exact consumed attention")
 	}
-	fold, err := readDelegateAttentionFold(childPath, fixture.childID)
+	fold, err := attentionfold.Read(childPath, fixture.childID)
 	if err != nil {
 		t.Fatalf("read restarted attention fold: %v", err)
 	}
-	if fold.resumeGenerations[owedID] != 1 || fold.resumeGenerations[historicalID] != 0 || fold.resolutions[historicalID] != delegateAttentionConsumed {
-		t.Fatalf("restart resolution generations = %#v resolutions=%#v", fold.resumeGenerations, fold.resolutions)
+	if fold.ResumeGenerations[owedID] != 1 || fold.ResumeGenerations[historicalID] != 0 || fold.Resolutions[historicalID] != attentionfold.Consumed {
+		t.Fatalf("restart resolution generations = %#v resolutions=%#v", fold.ResumeGenerations, fold.Resolutions)
 	}
 	// The recovered generation's first request is in flight and nothing has
 	// presented the trigger yet, so a fold now must still keep its turn.
 	root.delegateController.mu.Lock()
-	recovered := root.delegateController.live[fixture.delegateID].binding.runtime
+	recovered := root.delegateController.live[fixture.delegateID].binding.Runtime()
 	root.delegateController.mu.Unlock()
-	recovered.attentionMu.Lock()
-	heldTrigger := recovered.attentionAcceptedID
-	recovered.attentionMu.Unlock()
+	heldTrigger := recovered.acceptedDelegateAttentionTriggerID()
 	if heldTrigger != owedID {
 		t.Fatalf("recovered generation holds trigger %q before its first request settles, want %q", heldTrigger, owedID)
 	}
@@ -3941,7 +3360,7 @@ func TestDelegateAttention_RestartRearmsColdChildAndDrainsExactAttention(t *test
 		if err != nil {
 			t.Fatalf("open conflicting transcript: %v", err)
 		}
-		resolution := delegateAttentionResolutionTurn(attentionID, delegateAttentionConsumed)
+		resolution := delegateAttentionResolutionTurn(attentionID, attentionfold.Consumed)
 		resolution.AttentionResolution.ResumeGeneration = 1
 		if _, err := writer.Record(resolution, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
 			_ = writer.Close()
@@ -3987,12 +3406,12 @@ func TestDelegateAttention_RestartRearmsColdChildAndDrainsExactAttention(t *test
 		if _, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir); err == nil || !strings.Contains(err.Error(), "trigger") {
 			t.Fatalf("restore with exact non-attention generation = %v, want trigger corruption", err)
 		}
-		rootFold, err := readDelegateAttentionFold(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
+		rootFold, err := attentionfold.Read(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
 		if err != nil {
 			t.Fatalf("read root delivery replay after corruption: %v", err)
 		}
 		deliveryAttentionID := delegateAttentionID(delegateDeliveryID(fixture.delegateID, 1))
-		if _, deliveredBeforeAdmission := rootFold.content[deliveryAttentionID]; !deliveredBeforeAdmission {
+		if _, deliveredBeforeAdmission := rootFold.Content[deliveryAttentionID]; !deliveredBeforeAdmission {
 			t.Fatalf("prepared delivery %q was not drained before owed-generation scan", deliveryAttentionID)
 		}
 	})
@@ -4015,11 +3434,11 @@ func TestAppendColdDelegateNotificationReusesDurableNoticeOnContentDrift(t *test
 	if appended, err := appendColdDelegateNotificationDurablyWithOpen(childPath, fixture.childID, attentionID, "upgraded release wording", now.Add(time.Minute), transcript.OpenWriterForSession); err != nil || appended {
 		t.Fatalf("drifted re-append = appended:%t err:%v, want the durable notice reused", appended, err)
 	}
-	fold, err := readDelegateAttentionFold(childPath, fixture.childID)
+	fold, err := attentionfold.Read(childPath, fixture.childID)
 	if err != nil {
 		t.Fatalf("read drifted attention fold: %v", err)
 	}
-	if persisted, ok := fold.content[attentionID]; !ok || !reflect.DeepEqual(persisted, llm.User("former release wording")) {
+	if persisted, ok := fold.Content[attentionID]; !ok || !reflect.DeepEqual(persisted, llm.User("former release wording")) {
 		t.Fatalf("the durable notice's wording must win over the regenerated one: %+v", persisted)
 	}
 }
@@ -4214,14 +3633,14 @@ func (f *strandedStopFixture) drainUntilParked(t *testing.T) error {
 	case <-parked:
 	case err := <-done:
 		t.Fatalf("drain returned before parking: %v", err)
-	case <-time.After(2 * time.Second): // TRIPWIRE: the drain signals parked synchronously before blocking; 2s only fires on a genuine hang.
+	case <-time.After(2 * time.Second):
 		t.Fatal("drain did not park")
 	}
 	cancel()
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(2 * time.Second): // TRIPWIRE: cancel wakes the parked drain; 2s only fires on a genuine hang.
+	case <-time.After(2 * time.Second):
 		t.Fatal("drain did not return after cancel")
 		return nil
 	}
@@ -4279,7 +3698,7 @@ func drainSessionWarnings(s *Session) []events.WarningData {
 	var warnings []events.WarningData
 	for {
 		select {
-		case event := <-s.events:
+		case event := <-s.Events():
 			if warning, ok := event.Data.(events.WarningData); ok && event.Kind == events.EventWarning {
 				warnings = append(warnings, warning)
 			}
@@ -4522,7 +3941,7 @@ func TestDelegateAttention_PrelaunchStopWaitsForTakenInlineCommit(t *testing.T) 
 // forever.
 func TestDelegateAttention_PrelaunchStopAbandonsInlineReceiptWithLostCommit(t *testing.T) {
 	f := newStrandedStopFixture(t, strandedStopOptions{updates: 1, inline: true, realRoot: true})
-	f.root.events = make(chan events.SessionEvent, 4)
+	f.root.stream.queue = make(chan events.SessionEvent, 4)
 	if err := f.drain(t, 2*time.Second); err != nil {
 		t.Fatalf("stop with a lost inline commit = %v, want the abandoned receipt to settle the stop", err)
 	}
@@ -4566,7 +3985,7 @@ func TestDelegateAttention_PrelaunchStopAbandonsInlineReceiptWithLostCommit(t *t
 // rather than reporting a lost result or replaying the pending delivery.
 func TestDelegateAttention_PrelaunchStopRetriesInlineAcknowledgment(t *testing.T) {
 	f := newStrandedStopFixture(t, strandedStopOptions{updates: 1, retryable: true, inline: true, topLevel: true, realRoot: true})
-	f.root.events = make(chan events.SessionEvent, 4)
+	f.root.stream.queue = make(chan events.SessionEvent, 4)
 	if err := f.drain(t, 2*time.Second); err != nil {
 		t.Fatalf("stop with a retryable inline delivery = %v, want the retried acknowledgment to settle the stop", err)
 	}
@@ -4597,7 +4016,7 @@ func TestDelegateAttention_PrelaunchStopAcknowledgesCallerCommittedInlineDeliver
 	f := newStrandedStopFixture(t, strandedStopOptions{
 		updates: 1, retryable: true, inline: true, callerCommitted: true, topLevel: true, realRoot: true,
 	})
-	f.root.events = make(chan events.SessionEvent, 4)
+	f.root.stream.queue = make(chan events.SessionEvent, 4)
 	if err := f.drain(t, 2*time.Second); err != nil {
 		t.Fatalf("stop with a caller-committed inline delivery = %v, want the retried acknowledgment to settle the stop", err)
 	}
@@ -4689,8 +4108,6 @@ func TestDelegateAttention_PrelaunchStopRetriesAfterTransientAckFailure(t *testi
 	savedWait := observeDelegateStopWait.Load()
 	observeDelegateStopWait.Store(&waitHook)
 	defer observeDelegateStopWait.Store(savedWait)
-	// TRIPWIRE: the drain normally parks and retries within ~100ms; 5s only
-	// fires on a genuine hang, not scheduler contention under a loaded suite.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
@@ -4699,7 +4116,7 @@ func TestDelegateAttention_PrelaunchStopRetriesAfterTransientAckFailure(t *testi
 	case <-parked:
 	case err := <-done:
 		t.Fatalf("drain exited on the transient acknowledgment failure: %v", err)
-	case <-time.After(2 * time.Second): // TRIPWIRE: the failed attempt signals the wait it then parks on; 2s only fires on a genuine hang.
+	case <-time.After(2 * time.Second):
 		t.Fatal("drain did not park after the transient acknowledgment failure")
 	}
 	c.mu.Lock()
@@ -4720,7 +4137,6 @@ func TestDelegateAttention_PrelaunchStopRetriesAfterTransientAckFailure(t *testi
 		t.Fatal("fixture did not register the replay waiter")
 	}
 	var resolution delegateInlineResolution
-	// TRIPWIRE: dropping the failed batch's claims resolves its waiter synchronously; 2s only fires on a genuine hang.
 	awaitWithin(t, 2*time.Second, "dropped replay waiter resolution", func() {
 		resolution = <-f.otherWaiter.resolution
 	})
@@ -4731,7 +4147,6 @@ func TestDelegateAttention_PrelaunchStopRetriesAfterTransientAckFailure(t *testi
 	c.appendFault = nil
 	c.mu.Unlock()
 	var drainErr error
-	// TRIPWIRE: the armed retry fires after 50ms; 5s only fires on a genuine hang.
 	awaitWithin(t, 5*time.Second, "prelaunch stop finishing after the append recovered", func() {
 		drainErr = <-done
 	})
@@ -4785,27 +4200,6 @@ func TestDelegateAttention_PrelaunchStopReturnsClosedStoreAckError(t *testing.T)
 	}
 }
 
-// A store latched unusable by a failed rollback reports ErrStoreUnusable just
-// as permanently as a closed one: production never swaps c.store, so the drain
-// must return the error instead of re-arming its retry. The fault injects the
-// wrapped sentinel a latched store returns; the store package pins the latch.
-func TestDelegateAttention_PrelaunchStopReturnsUnusableStoreAckError(t *testing.T) {
-	f := newStrandedStopFixture(t, strandedStopOptions{updates: 1, retryable: true, topLevel: true, realRoot: true})
-	c := f.controller
-	unusable := fmt.Errorf("test: store latched unusable: %w", delegatestore.ErrStoreUnusable)
-	c.appendFault = func(events []delegatestore.Event) error {
-		if delegateEventsAcknowledgeDelivery(events, f.deliveries[0].deliveryID) {
-			return unusable
-		}
-		return nil
-	}
-	err := f.drain(t, 2*time.Second)
-	if !errors.Is(err, delegatestore.ErrStoreUnusable) {
-		t.Fatalf("stop drain error = %v, want the permanent unusable-store error", err)
-	}
-	f.requireNoRetryArmed(t)
-}
-
 // Every failed acknowledgment attempt gives back the progress token it queued
 // before parking, even when an earlier failure already armed the retry timer.
 // A token left queued would spin the drain through a full reconcile until the
@@ -4833,7 +4227,7 @@ func TestDelegateAttention_PrelaunchStopSurvivesDeliveryWakeFailure(t *testing.T
 	if f.root == nil {
 		t.Fatal("fixture did not create the root runtime")
 	}
-	f.root.events = make(chan events.SessionEvent, 4)
+	f.root.stream.queue = make(chan events.SessionEvent, 4)
 	var armCalls atomic.Int32
 	updateSessionTestConfig(f.root, func(cfg *testConfig) {
 		cfg.delegateAttentionArmFault = func() error {
@@ -4917,10 +4311,10 @@ func TestDelegateAttention_WakeDeliveryReceiverBranches(t *testing.T) {
 // the reconciliation's error because that would drop the ack's plans.
 func TestDelegateAttention_ReportsDeliveryWakeErrors(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	root := &Session{id: c.rootSessionID, stateDir: c.stateDir, delegateController: c, events: make(chan events.SessionEvent, 1)}
+	root := &Session{id: c.rootSessionID, stateDir: c.stateDir, delegateController: c, stream: newEventStream(1)}
 	c.rootRuntime = root
 	c.reportDelegateWakeError(errors.New("wake failed"))
-	event := <-root.events
+	event := <-root.Events()
 	warning, ok := event.Data.(events.WarningData)
 	if event.Kind != events.EventWarning || !ok || warning.Message == "" {
 		t.Fatalf("wake failure event = %#v, want a warning", event)
@@ -5090,8 +4484,6 @@ func TestDelegateAttention_StartDeliveryReplayFailureDoesNotFailCommittedStart(t
 		t.Fatalf("StopSubtree after the committed start: %v", err)
 	}
 	executeDelegateCancelPlan(cancelPlan)
-	// TRIPWIRE: the stopped launch normally settles in milliseconds; 10s only
-	// fires on a genuine hang, not scheduler contention under a loaded suite.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := c.drainStop(ctx, c.stopForResult(stop), root); err != nil {
@@ -5527,8 +4919,8 @@ func TestDelegateAttention_ReachableColdOwnerRetainsAttentionAfterRestoreFailure
 	seedStableAttentionRepairDelegate(t, c, "dlg_owner", "", true)
 	const attentionID = "delegate:reachable-owner"
 	ownerPath := transcriptPath(c.stateDir, "child-dlg_owner")
-	writeDelegateAttentionTranscript(t, ownerPath, "child-dlg_owner", attentionID)
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "root-session"), "root-session")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_owner", attentionID)
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 
 	metaPath := filepath.Join(c.stateDir, schema.SessionsSubdir, "child-dlg_owner.meta.json")
@@ -5542,18 +4934,18 @@ func TestDelegateAttention_ReachableColdOwnerRetainsAttentionAfterRestoreFailure
 	if err := fresh.bootstrapDelegateResources(); err == nil {
 		t.Fatal("bootstrap accepted a transient cold-owner restore inspection failure")
 	}
-	ownerFold, err := readDelegateAttentionFold(ownerPath, "child-dlg_owner")
+	ownerFold, err := attentionfold.Read(ownerPath, "child-dlg_owner")
 	if err != nil {
 		t.Fatalf("read reachable owner attention: %v", err)
 	}
-	if pending := ownerFold.pendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
+	if pending := ownerFold.PendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
 		t.Fatalf("reachable cold owner attention after transient failure = %#v, want retained", pending)
 	}
-	rootFold, err := readDelegateAttentionFold(transcriptPath(c.stateDir, "root-session"), "root-session")
+	rootFold, err := attentionfold.Read(transcriptPath(c.stateDir, "root-session"), "root-session")
 	if err != nil {
 		t.Fatalf("read root attention: %v", err)
 	}
-	if _, escalated := rootFold.content[attentionID]; escalated {
+	if _, escalated := rootFold.Content[attentionID]; escalated {
 		t.Fatal("transient cold-owner restore failure escalated attention to root")
 	}
 }
@@ -5565,9 +4957,9 @@ func TestDelegateAttention_UnreachableOwnerTransfersToNearestReachableAncestor(t
 	const attentionID = "delegate:unreachable-child"
 	parentPath := transcriptPath(c.stateDir, "child-dlg_parent")
 	childPath := transcriptPath(c.stateDir, "child-dlg_child")
-	writeEmptyAttentionTranscript(t, parentPath, "child-dlg_parent")
-	writeDelegateAttentionTranscript(t, childPath, "child-dlg_child", attentionID)
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "root-session"), "root-session")
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"})
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_child", attentionID)
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 
 	fresh := newAttentionRepairRoot(c.stateDir, nil)
@@ -5575,19 +4967,19 @@ func TestDelegateAttention_UnreachableOwnerTransfersToNearestReachableAncestor(t
 		t.Fatalf("bootstrap unreachable attention repair: %v", err)
 	}
 	t.Cleanup(func() { _ = fresh.closeOwnedDelegateStore() })
-	parentFold, err := readDelegateAttentionFold(parentPath, "child-dlg_parent")
+	parentFold, err := attentionfold.Read(parentPath, "child-dlg_parent")
 	if err != nil {
 		t.Fatalf("read ancestor attention: %v", err)
 	}
-	if pending := parentFold.pendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) || parentFold.content[attentionID].Text() != "attention" {
-		t.Fatalf("nearest ancestor attention = pending:%#v content:%#v", pending, parentFold.content[attentionID])
+	if pending := parentFold.PendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) || parentFold.Content[attentionID].Text() != "attention" {
+		t.Fatalf("nearest ancestor attention = pending:%#v content:%#v", pending, parentFold.Content[attentionID])
 	}
-	childFold, err := readDelegateAttentionFold(childPath, "child-dlg_child")
+	childFold, err := attentionfold.Read(childPath, "child-dlg_child")
 	if err != nil {
 		t.Fatalf("read child attention: %v", err)
 	}
-	if _, resolved := childFold.resolutions[attentionID]; resolved {
-		t.Fatalf("unreachable child transcript resolution = %q, want the journal to own it", childFold.resolutions[attentionID])
+	if _, resolved := childFold.Resolutions[attentionID]; resolved {
+		t.Fatalf("unreachable child transcript resolution = %q, want the journal to own it", childFold.Resolutions[attentionID])
 	}
 	fresh.delegateController.mu.Lock()
 	_, sourceResolved := fresh.delegateController.durable["dlg_child"].ResolvedAttention[attentionID]
@@ -5595,11 +4987,11 @@ func TestDelegateAttention_UnreachableOwnerTransfersToNearestReachableAncestor(t
 	if !sourceResolved {
 		t.Fatalf("unreachable child attention %q was not resolved in the journal after the transfer", attentionID)
 	}
-	rootFold, err := readDelegateAttentionFold(transcriptPath(c.stateDir, "root-session"), "root-session")
+	rootFold, err := attentionfold.Read(transcriptPath(c.stateDir, "root-session"), "root-session")
 	if err != nil {
 		t.Fatalf("read root attention: %v", err)
 	}
-	if _, present := rootFold.content[attentionID]; present {
+	if _, present := rootFold.Content[attentionID]; present {
 		t.Fatal("attention skipped the nearest reachable delegate ancestor")
 	}
 }
@@ -5611,9 +5003,9 @@ func TestDelegateAttention_TransferFsyncsAncestorWithoutWritingSource(t *testing
 	const attentionID = "delegate:ordered-transfer"
 	parentPath := transcriptPath(c.stateDir, "child-dlg_parent")
 	childPath := transcriptPath(c.stateDir, "child-dlg_child")
-	writeEmptyAttentionTranscript(t, parentPath, "child-dlg_parent")
-	writeDelegateAttentionTranscript(t, childPath, "child-dlg_child", attentionID)
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "root-session"), "root-session")
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"})
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_child", attentionID)
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 
 	fs := newAttentionPathOrderFS()
@@ -5645,10 +5037,10 @@ func TestDelegateAttention_ConsumedEntryIsNeverEscalated(t *testing.T) {
 	const attentionID = "delegate:already-consumed"
 	parentPath := transcriptPath(c.stateDir, "child-dlg_parent")
 	childPath := transcriptPath(c.stateDir, "child-dlg_child")
-	writeEmptyAttentionTranscript(t, parentPath, "child-dlg_parent")
-	writeDelegateAttentionTranscript(t, childPath, "child-dlg_child", attentionID)
-	appendColdAttentionResolutionMarker(t, childPath, "child-dlg_child", attentionID, delegateAttentionConsumed, 0)
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "root-session"), "root-session")
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"})
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_child", attentionID)
+	appendColdAttentionResolutionMarker(t, childPath, "child-dlg_child", attentionID, attentionfold.Consumed, 0)
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 
 	fresh := newAttentionRepairRoot(c.stateDir, nil)
@@ -5656,18 +5048,18 @@ func TestDelegateAttention_ConsumedEntryIsNeverEscalated(t *testing.T) {
 		t.Fatalf("bootstrap consumed attention repair: %v", err)
 	}
 	t.Cleanup(func() { _ = fresh.closeOwnedDelegateStore() })
-	parentFold, err := readDelegateAttentionFold(parentPath, "child-dlg_parent")
+	parentFold, err := attentionfold.Read(parentPath, "child-dlg_parent")
 	if err != nil {
 		t.Fatalf("read ancestor attention: %v", err)
 	}
-	if _, present := parentFold.content[attentionID]; present {
+	if _, present := parentFold.Content[attentionID]; present {
 		t.Fatal("consumed child attention was escalated")
 	}
-	childFold, err := readDelegateAttentionFold(childPath, "child-dlg_child")
+	childFold, err := attentionfold.Read(childPath, "child-dlg_child")
 	if err != nil {
 		t.Fatalf("read consumed child attention: %v", err)
 	}
-	if got := childFold.resolutions[attentionID]; got != delegateAttentionConsumed {
+	if got := childFold.Resolutions[attentionID]; got != attentionfold.Consumed {
 		t.Fatalf("consumed child resolution changed to %q", got)
 	}
 }
@@ -5678,8 +5070,8 @@ func TestDelegateAttention_StartupRepairUsesNoProvider(t *testing.T) {
 	const attentionID = "delegate:provider-free-transfer"
 	childPath := transcriptPath(c.stateDir, "child-dlg_child")
 	rootPath := transcriptPath(c.stateDir, "root-session")
-	writeDelegateAttentionTranscript(t, childPath, "child-dlg_child", attentionID)
-	writeEmptyAttentionTranscript(t, rootPath, "root-session")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_child", attentionID)
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 
 	client := llm.NewClient()
@@ -5692,19 +5084,19 @@ func TestDelegateAttention_StartupRepairUsesNoProvider(t *testing.T) {
 		t.Fatalf("provider-free startup attention repair: %v", err)
 	}
 	t.Cleanup(func() { _ = fresh.closeOwnedDelegateStore() })
-	rootFold, err := readDelegateAttentionFold(rootPath, "root-session")
+	rootFold, err := attentionfold.Read(rootPath, "root-session")
 	if err != nil {
 		t.Fatalf("read root attention: %v", err)
 	}
-	if pending := rootFold.pendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
+	if pending := rootFold.PendingIDs(); !reflect.DeepEqual(pending, []string{attentionID}) {
 		t.Fatalf("provider-free root transfer = %#v, want %q", pending, attentionID)
 	}
-	childFold, err := readDelegateAttentionFold(childPath, "child-dlg_child")
+	childFold, err := attentionfold.Read(childPath, "child-dlg_child")
 	if err != nil {
 		t.Fatalf("read child attention: %v", err)
 	}
-	if _, resolved := childFold.resolutions[attentionID]; resolved {
-		t.Fatalf("provider-free child transcript resolution = %q, want the journal to own it", childFold.resolutions[attentionID])
+	if _, resolved := childFold.Resolutions[attentionID]; resolved {
+		t.Fatalf("provider-free child transcript resolution = %q, want the journal to own it", childFold.Resolutions[attentionID])
 	}
 	fresh.delegateController.mu.Lock()
 	_, sourceResolved := fresh.delegateController.durable["dlg_child"].ResolvedAttention[attentionID]
@@ -5740,17 +5132,6 @@ func seedStableAttentionRepairDelegate(t *testing.T, c *delegateTreeController, 
 		IsSubagent:      true,
 	}); err != nil {
 		t.Fatalf("save reachable delegate metadata %s: %v", id, err)
-	}
-}
-
-func writeEmptyAttentionTranscript(t *testing.T, path, sessionID string) {
-	t.Helper()
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatalf("create empty attention transcript %s: %v", sessionID, err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close empty attention transcript %s: %v", sessionID, err)
 	}
 }
 

@@ -93,14 +93,23 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		// process groups running, so the same announcement reaps them (#4843).
 		// The reap runs off this path because it reads journals and signals process
 		// groups, and the announcement owes it no ordering; it is idempotent, so
-		// one cut short by a hub exit is finished by the next start's sweep.
+		// one cut short by a hub exit is finished by the next start's sweep. It
+		// comes before the restart, whose daemon may start jobs of its own.
 		stillLive := sessionStillLive(roster)
 		roster.SetOnSessionGone(func(gone hubcore.LiveEntry) {
+			if cfg.Past != nil {
+				indexDepartedConversation(cfg.Past, roster, gone)
+			}
 			local.AnnounceDaemonGone(gone.Entry, gone.SessionID)
 			if cfg.ScratchReconcile != nil {
 				cfg.ScratchReconcile()
 			}
-			go reapDepartedSession(stillLive, cfg.ReapSessionJobs, gone)
+			go func() {
+				reapDepartedSession(stillLive, cfg.ReapSessionJobs, gone)
+				if cfg.RestartCrashed != nil {
+					cfg.RestartCrashed(gone)
+				}
+			}()
 		})
 		registry.Add(local)
 	}
@@ -122,6 +131,23 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		}
 	}
 	return registry
+}
+
+// indexDepartedConversation makes the index current for the conversation gone
+// served. From here on the saved record alone says which session answers for it,
+// so the index holds that record before anyone re-reads. A daemon that died
+// inside a thread/clear announced no replacement; the marker it left names it.
+func indexDepartedConversation(past *hubcore.PastIndex, roster *hubcore.Roster, gone hubcore.LiveEntry) {
+	past.FindForRead(gone.SessionID)
+	ref := hubcore.LiveRowRef(gone)
+	for _, left := range roster.Listing() {
+		if left.Crashed && hubcore.LiveRowRef(left) == ref {
+			past.FindForRead(left.SessionID)
+		}
+	}
+	if conversation, err := appwire.ParseRef(ref); err == nil {
+		past.RefreshStatus(past.RootIndex().ConversationSessions(conversation.ThreadID)...)
+	}
 }
 
 // localRosterEntriesView is the local source's shared display view of the
@@ -569,6 +595,22 @@ func blockedUnknownMutationError(clientMutationID string, err error) error {
 	return appwire.MutationUnknown(clientMutationID, err.Error())
 }
 
+// unservedMutationError reports a mutation that no daemon took: none served its
+// session, and err says why none could be started or reached. Nothing is
+// unknown about it, and the cause can pass without anyone acting, so the caller
+// keeps the message as unsent and offers it again.
+func unservedMutationError(clientMutationID string, err error) error {
+	refusal, _ := appwire.SessionUnavailable(err.Error()).WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic)
+	return refusal
+}
+
+// resumeMayRecover reports whether a resume that failed with err can succeed
+// later by itself. A deleted target stays deleted, and a recovery or restart
+// fence waits for a person.
+func resumeMayRecover(err error) bool {
+	return !isTargetDeletedError(err) && !isDaemonRestartRequiredError(err) && !isSessionRecoveryAdmissionError(err)
+}
+
 // mutationResumeFailureError reports a resume failure the way the mutation that
 // needed the resume must see it.
 //
@@ -594,9 +636,14 @@ func blockedUnknownMutationError(clientMutationID string, err error) error {
 // deletionFenceError, the single-target fence, which answers for the requested
 // target and names the caller's own id -- instead of trusting whichever alias the
 // resume reported. When it answers, that refusal is returned (the deletion, named
-// for this caller, with its own outcome); when it does not, the failure keeps
-// exactly the blocked-unknown envelope it gets today, as does every non-deletion
-// resume failure. Nothing here touches the id the daemon stored.
+// for this caller, with its own outcome); when it does not, the failure keeps the
+// blocked-unknown envelope.
+//
+// A resume that failed for any reason that can pass leaves the mutation not
+// accepted. A mutation asks for a resume only after its own attempt ended before
+// a daemon took it: no source, no daemon to reach, or a daemon that refused it
+// because it was retiring. A response lost after the request went out is
+// mutationOutcomeUnknown, which asks for no resume.
 func mutationResumeFailureError(cfg hubcore.WebConfig, ref, threadID, clientMutationID string, resumeErr error) error {
 	if clientMutationID == "" {
 		return resumeErr
@@ -618,6 +665,9 @@ func mutationResumeFailureError(cfg hubcore.WebConfig, ref, threadID, clientMuta
 				return own
 			}
 		}
+	}
+	if resumeMayRecover(resumeErr) {
+		return unservedMutationError(clientMutationID, resumeErr)
 	}
 	return blockedUnknownMutationError(clientMutationID, resumeErr)
 }
@@ -777,7 +827,7 @@ func adoptCallerMutationReceipt(receipt appwire.MutationReceipt, clientMutationI
 // direct mutation path returned: first nameTargetDeletedFailure's stamp for an
 // ID-LESS target deletion, then adoptCallerMutationID's canonical rewrite.
 //
-// A target deletion is the one failure the hub can always attribute to the
+// A target deletion is one failure the hub can always attribute to the
 // caller whose mutation hit it, even when the error says nothing about which
 // mutation that was: a preflight thread/read deletion relayed from a remote hub
 // reaches the hub with no clientMutationId at all (app_relay.go's startTurn
@@ -788,11 +838,16 @@ func adoptCallerMutationReceipt(receipt appwire.MutationReceipt, clientMutationI
 // is reused exactly as the retry path uses it -- it already refuses to touch a
 // deletion that names a different mutation.
 //
+// A mutation this hub never forwarded to the session's remote hub is the other:
+// the refusal is about this request, and nothing was sent. It is named as not
+// accepted and safe to retry, or the client would keep the attempt as one that
+// may have arrived.
+//
 // Nothing else acquires an id here. An error that already names a DIFFERENT
 // mutation is not this caller's to own (adoptCallerMutationID leaves it, and
-// nameTargetDeletedFailure declines it), and an ID-LESS error that is not a
-// deletion could belong to any caller, so it is left exactly as it is rather
-// than claimed for this one.
+// nameTargetDeletedFailure declines it), and any other ID-LESS error could
+// belong to any caller, so it is left exactly as it is rather than claimed for
+// this one.
 func adoptFailureClientMutationID(err error, clientMutationID string) error {
 	if err == nil || clientMutationID == "" {
 		return err
@@ -802,7 +857,52 @@ func adoptFailureClientMutationID(err error, clientMutationID string) error {
 			return enriched
 		}
 	}
+	if refusal, ok := appsource.MutationNeverForwarded(err); ok {
+		refusal, _ = refusal.WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic)
+		return refusal
+	}
 	return adoptCallerMutationID(err, clientMutationID)
+}
+
+// refusedBeforeSend names clientMutationID as not accepted by err, a failure
+// the hub met before it sent the mutation to a daemon. Only the place that
+// knows nothing was sent may call it: a daemon can answer with the same code
+// and text.
+//
+// A few failures keep their own answer. A read that failed decided nothing (see
+// uncheckedError); a session without a daemon is what a resume is for; a
+// deleted target, a recovery or restart fence and a refused request shape each
+// tell the client more; and the caller's own cancellation is no mutation
+// outcome.
+//
+// A failure that says it passes by itself, as a daemon on its way out does,
+// leaves the mutation to be sent again.
+func refusedBeforeSend(clientMutationID string, err error) error {
+	if _, unchecked := errors.AsType[uncheckedError](err); unchecked ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		isSessionUnavailableError(err) || !resumeMayRecover(err) || isShapeRefusal(err) {
+		return err
+	}
+	refusal := appserver.WireError(err)
+	if data, _ := typedWireErrorData(err); data.RetryDisposition == appwire.RetryDispositionAutomatic {
+		refusal, _ = refusal.WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic)
+	} else {
+		refusal = refusal.NotAccepted(clientMutationID)
+	}
+	return causedWireError{wire: refusal, cause: err}
+}
+
+// uncheckedError is the failure of a read that a check before the send needed.
+// The check could not be made, which says nothing for or against the request.
+type uncheckedError struct{ error }
+
+func (e uncheckedError) Unwrap() error { return e.error }
+
+// refusesRead reports whether a read failed with an answer that asking again
+// would only repeat: the request, its method or its target is refused.
+func refusesRead(err error) bool {
+	wire := appserver.WireError(err)
+	return wire.Code == appwire.CodeInvalidParams || wire.Code == appwire.CodeInvalidRequest || wire.Code == appwire.CodeMethodNotFound
 }
 
 // requireClientMutationID refuses a mutation request that carries no
@@ -862,17 +962,16 @@ func isShapeRefusal(err error) bool {
 	return evenerErrorInfoFromData(wire.Data) == string(appwire.ErrorInvalidParams)
 }
 
-// shapeRefusalNamesOtherMutation reports whether a shape refusal names a
-// clientMutationId that belongs to a caller other than this one: a non-empty id
-// that is not the caller's. The client dispatcher correlates by that id alone,
-// so such a refusal is unrelated to this caller's record and must not be
-// returned as the shape refusal it is.
+// namesOtherMutation reports whether a refusal names a clientMutationId that
+// belongs to a caller other than this one: a non-empty id that is not the
+// caller's. The client dispatcher correlates by that id alone, so such a refusal
+// is unrelated to this caller's record and must not be returned as its own.
 //
 // The comparison is canonical, like errorNamesClientMutation's: the daemon names
 // the trimmed id while the hub holds the caller's verbatim one, so a padded
-// caller id must still recognize its own shape refusal rather than have it
+// caller id must still recognize its own refusal rather than have it
 // treated as another caller's.
-func shapeRefusalNamesOtherMutation(err error, clientMutationID string) bool {
+func namesOtherMutation(err error, clientMutationID string) bool {
 	wire, ok := wireErrorFromError(err)
 	if !ok || wire.Data == nil {
 		return false
@@ -901,6 +1000,9 @@ func shapeRefusalNamesOtherMutation(err error, clientMutationID string) bool {
 // blocked-unknown envelope so the mutation is retained for a retry rather than
 // left submitting forever (see blockedUnknownMutationError).
 //
+// A retry that again found no daemon was not accepted, like the attempt before
+// it, and is reported that way (see unservedMutationError).
+//
 // The one exemption that is enriched rather than returned unchanged is a target
 // deletion that names no mutation: it is handed back with this caller's
 // clientMutationId stamped on it (keeping MutationOutcomeTargetDeleted) so the
@@ -919,6 +1021,9 @@ func correlateRetryFailure(clientMutationID string, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return nil
 	}
+	if isSessionUnavailableError(err) && !namesOtherMutation(err, clientMutationID) {
+		return unservedMutationError(clientMutationID, err)
+	}
 	if errorNamesClientMutation(err, clientMutationID) {
 		return nil
 	}
@@ -927,7 +1032,7 @@ func correlateRetryFailure(clientMutationID string, err error) error {
 	// naming a DIFFERENT mutation is not this caller's to act on, and passing it
 	// through unchanged would leave this caller's record submitting, so it falls
 	// through to the blocked-unknown default below.
-	if isShapeRefusal(err) && !shapeRefusalNamesOtherMutation(err, clientMutationID) {
+	if isShapeRefusal(err) && !namesOtherMutation(err, clientMutationID) {
 		return nil
 	}
 	if isTargetDeletedError(err) {
@@ -946,6 +1051,14 @@ func correlateRetryFailure(clientMutationID string, err error) error {
 		if enriched := nameTargetDeletedFailure(clientMutationID, err); enriched != nil {
 			return enriched
 		}
+	}
+	// Nothing was sent when the read before it failed. The client offers the
+	// request again, unless the read would only get the same refusal.
+	if unchecked, ok := errors.AsType[uncheckedError](err); ok && resumeMayRecover(err) {
+		if refusesRead(err) {
+			return refusedBeforeSend(clientMutationID, unchecked.error)
+		}
+		return unservedMutationError(clientMutationID, err)
 	}
 	return blockedUnknownMutationError(clientMutationID, err)
 }
@@ -1090,8 +1203,9 @@ var navigationStatsLogFor = hubLogFor
 // Unavailable; forwardedDaemonControl admits a daemon retire forwarded to the
 // local daemon (#4080, #3921); forwardedProvisionPlan admits a plan whose
 // remote inventory reply can stall; forwardedMCPOverview admits the bare MCP
-// overview probe into the local pool. Each predicate keeps malformed or
-// invalid params inline so error order stays deterministic.
+// overview probe into the local pool; a connected hub's peer request reads git
+// or resumes a session, so it leaves the bridge's worker too. Each predicate
+// keeps malformed or invalid params inline so error order stays deterministic.
 func concurrentForwardedRequest(method string, params json.RawMessage) (pool string, ok bool) {
 	if pool, ok := forwardedHostRead(method, params); ok {
 		return pool, true
@@ -1113,6 +1227,9 @@ func concurrentForwardedRequest(method string, params json.RawMessage) (pool str
 	}
 	if pool, ok := forwardedThreadMetadataRead(method, params); ok {
 		return pool, true
+	}
+	if method == appwire.MethodHubSessionToolsPeer {
+		return appwire.LocalSourceID, true
 	}
 	return forwardedDaemonControl(method, params)
 }
@@ -1231,7 +1348,7 @@ func newHubAppServer(cfg hubcore.WebConfig, sources *appsource.Registry) *appser
 }
 
 func newHubAppServerWithNavigation(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver) *appserver.Server {
-	server, _, _, _, _, _ := newHubAppServerWithNavigationAndTrace(cfg, sources, navigation, resolve, nil)
+	server, _, _, _, _ := newHubAppServerWithNavigationAndTrace(cfg, sources, navigation, resolve, nil)
 	return server
 }
 
@@ -1243,12 +1360,12 @@ func newHubAppServerWithNavigation(cfg hubcore.WebConfig, sources *appsource.Reg
 // server directly, for a caller that never builds through newWebServer
 // (most tests, and any embedder calling this constructor's exported
 // wrappers directly).
-func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings) {
-	server, hostAdmin, hostManage, notices, authController, pairings, _, _ := newHubAppServerWithNavigationAndTraceAndSchedules(cfg, sources, navigation, resolve, appwireTrace)
-	return server, hostAdmin, hostManage, notices, authController, pairings
+func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController) {
+	server, hostAdmin, hostManage, notices, authController, _, _ := newHubAppServerWithNavigationAndTraceAndSchedules(cfg, sources, navigation, resolve, appwireTrace)
+	return server, hostAdmin, hostManage, notices, authController
 }
 
-func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings, *hubSchedules, *hubMCPAuthController) {
+func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *hubSchedules, *hubMCPAuthController) {
 	// One fallback registry when cfg carries no live one, built once here so
 	// every host surface below — attach, management, and the admin proxy —
 	// validates against the same instance: a host added at runtime must be
@@ -1296,7 +1413,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 			return admitSessionConnection(ctx, cfg)
 		},
 		RequestAdmissionContext: func(ctx context.Context, message appwire.Message) context.Context {
-			return admitSessionRecovery(ctx, cfg, message)
+			return admitSessionRecovery(admitConnectionRequest(ctx), cfg, message)
 		},
 		ConcurrentRequest: concurrentForwardedRequest,
 		SubscriptionAdmissionResolver: func(msg appwire.Message) appserver.SubscriptionAdmissionResolution {
@@ -1330,7 +1447,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 					return appserver.SubscriptionAdmissionResolution{Intent: appserver.SubscriptionAdmissionInvalid}
 				}
 				if threadRead && params.Subscribe {
-					if past, ok := pastEntryForRead(cfg, params); ok && past.Row().ID != "" {
+					if admitsSavedRead(cfg, params) {
 						return appserver.SubscriptionAdmissionResolution{Key: normalizedAdmissionRef(params), Intent: appserver.SubscriptionAdmissionResolved}
 					}
 				}
@@ -1345,7 +1462,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 			if daemon, ok := source.(*appsource.LocalDaemonSource); ok {
 				ref, err := daemon.ResolveSubscriptionAdmission(params)
 				if err != nil && threadRead && params.Subscribe {
-					if past, pastOK := pastEntryForRead(cfg, params); pastOK && past.Row().ID != "" {
+					if admitsSavedRead(cfg, params) {
 						return appserver.SubscriptionAdmissionResolution{Key: normalizedAdmissionRef(params), Intent: appserver.SubscriptionAdmissionResolved}
 					}
 					if cfg.Roster != nil {
@@ -1403,6 +1520,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 			TranscriptDisplaySettings:  true,
 			KeybindingsSettings:        true,
 			ThreadStartIdempotency:     cfg.CreationIdempotencyAvailable(),
+			ThreadForkIdempotency:      cfg.CreationIdempotencyAvailable(),
 			FileInput:                  true,
 			MutationStatusV1:           true,
 			HistoryOutlineV1:           true,
@@ -1463,6 +1581,13 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	})
 	pluginsController := &hubPluginsController{mgr: mgr, launchConfigRoot: hubLaunchConfigRoot(cfg), log: hubLog}
 	relay := newHubRelay(server, cfg, sources)
+	if sources != nil {
+		sources.SetOnSessionResumed(relay.resyncResumedThread)
+	}
+	if cfg.Roster != nil {
+		cfg.Roster.SetOnFenceEnded(relay.resyncUnfencedSession)
+		cfg.Roster.SetOnSubagentsServed(relay.resyncDelegates)
+	}
 	if observeHubRelay != nil {
 		observeHubRelay(relay)
 	}
@@ -1487,9 +1612,6 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	launchController := newHubLaunchController(hubLaunchConfigRoot(cfg), cfg.APILogDefault)
 	registerLaunchHandlers(server, launchController)
 	registerPluginHandlers(server, pluginsController)
-	registerMobilePairingHandler(server, cfg)
-	pairings := newDevicePairings(cfg)
-	registerDevicePairingHandlers(server, pairings)
 	registerNavigationReadHandler(server, navigation)
 	registerArchivedListHandler(server, navigation)
 	registerFavoriteHandler(server, cfg, navigation)
@@ -1603,7 +1725,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 		configRoot: hubLaunchConfigRoot(cfg),
 		userRoot:   hubUserConfigRoot(cfg),
 	})
-	return server, hostAdmin, hostManage, notices, authController, pairings, schedules, mcpAuth
+	return server, hostAdmin, hostManage, notices, authController, schedules, mcpAuth
 }
 
 func normalizedAdmissionRef(params appwire.ThreadReadParams) string {
@@ -1667,7 +1789,7 @@ func registerThreadHandlers(
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, readThread)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerThreadMetadataRead, operations.readMetadata)
 	operations.install()
-	registerSessionToolsPeer(server, cfg.HubID)
+	operations.registerPeerHubs()
 	operations.registerRemoteInput()
 	// thread/unsubscribe drops only the calling connection's downstream
 	// subscription — the browser's own read of a thread it is navigating away
@@ -1715,11 +1837,9 @@ func registerThreadHandlers(
 		}
 		markHistoryTarget(ctx, params.Ref, params.ThreadID)
 		if params.TurnWindow != nil {
-			// A window request is served by the same path the Manager's turns
-			// operation uses: an initial window is a windowed read, and only a
-			// cursor-bearing request resumes one. The plain item listing below
-			// ignores a window entirely, and a saved session's window must come
-			// from the past index instead of an empty cursor.
+			// The Manager's turns path handles remote message windows, saved
+			// sessions and window continuations. The plain item listing below
+			// ignores a window entirely.
 			return operations.turns(ctx, params)
 		}
 		params, err := appitempaging.ApplyBefore(params)
@@ -1784,7 +1904,7 @@ func registerThreadHandlers(
 			// session's normal serving path, not a fallback: stamping it would
 			// make clients treat an authoritative outline page as additive.
 			archivedOutline := params.ItemsView == appwire.ItemsViewOutline &&
-				rosterEstablishesAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
+				threadReadAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
 			if srcErr == nil && saved.ServingFacts != nil && !archivedOutline {
 				facts := *saved.ServingFacts
 				facts.FallbackReason = "live-read-empty"
@@ -1849,14 +1969,11 @@ func registerThreadHandlers(
 		if err != nil {
 			return appwire.ThreadStartResponse{}, err
 		}
-		if err := relays.startRelayForThread(ctx, resp.Thread); err != nil {
-			appserver.Notify(ctx, appwire.NotifyWarning, appwire.WarningParams{
-				ThreadID: resp.Thread.ID,
-				Ref:      resp.Thread.Evener.Ref,
-				Source:   "hub",
-				Title:    "Live updates unavailable",
-				Message:  "thread started, but Hub could not attach live updates: " + err.Error(),
-			})
+		if err := relays.startRelayForThreadWithRecovery(ctx, resp.Thread); err != nil {
+			// The start stands. Schedule hub-owned recovery so a caller that
+			// disconnected or never follows with thread/read still gets a relay.
+			log.Warn("Could not attach live updates to the started session", "ref", resp.Thread.Evener.Ref, "error", err)
+			relays.scheduleStartRelayRecovery(ctx, resp.Thread)
 		}
 		return resp, nil
 	})
@@ -1888,7 +2005,9 @@ func registerThreadHandlers(
 		if err := validateHubVoicePresentation(ctx, params.Input, appwire.MethodTurnStart, params.ExpectedInstanceID); err != nil {
 			return appwire.TurnStartResponse{}, err
 		}
-		return operations.Start(ctx, params)
+		resp, err := operations.Start(ctx, params)
+		endCrashRestartHoldAfterMessage(cfg, params.Ref, params.ThreadID, err)
+		return resp, err
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodTurnSteer, func(ctx context.Context, params appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
 		if params.ManagerProof != nil {
@@ -1897,17 +2016,15 @@ func registerThreadHandlers(
 		if err := validateHubVoicePresentation(ctx, params.Input, appwire.MethodTurnSteer, params.ExpectedInstanceID); err != nil {
 			return appwire.TurnSteerResponse{}, err
 		}
-		return operations.Steer(ctx, params)
+		resp, err := operations.Steer(ctx, params)
+		endCrashRestartHoldAfterMessage(cfg, params.Ref, params.ThreadID, err)
+		return resp, err
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodTurnInterrupt, func(ctx context.Context, params appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
 		if err := requireClientMutationID(params.ClientMutationID); err != nil {
 			return appwire.TurnInterruptResponse{}, err
 		}
-		resp, err := relayOwnedMutation(ctx, cfg, sources, params.Ref, params.ThreadID, params.ClientMutationID, func(source appsource.Source) (appwire.TurnInterruptResponse, error) {
-			return source.InterruptTurn(ctx, params)
-		})
-		err = adoptCallerMutationResult(&resp.Receipt, err, params.ClientMutationID)
-		return resp, err
+		return interruptTurnControl(ctx, cfg, sources, params)
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerACPPermissionResolve, operations.resolveACPPermission)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSandboxEscalationResolve, func(ctx context.Context, params appwire.SandboxEscalationResolveParams) (appwire.EmptyResponse, error) {
@@ -1932,7 +2049,9 @@ func registerThreadHandlers(
 		if err := validateHubVoicePresentation(ctx, params.Input, appwire.MethodTurnQueue, params.ExpectedInstanceID); err != nil {
 			return appwire.TurnQueueResponse{}, err
 		}
-		return operations.Queue(ctx, params)
+		resp, err := operations.Queue(ctx, params)
+		endCrashRestartHoldAfterMessage(cfg, params.Ref, "", err)
+		return resp, err
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodTurnDrainAsSteer, func(ctx context.Context, params appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
 		if params.ManagerProof != nil {
@@ -1954,13 +2073,16 @@ func registerThreadHandlers(
 			return source.DrainAsSteer(ctx, params)
 		})
 		err = adoptCallerMutationResult(&resp.Receipt, err, params.ClientMutationID)
+		endCrashRestartHoldAfterMessage(cfg, params.Ref, "", err)
 		return resp, err
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodTurnPromoteQueuedAsSteer, func(ctx context.Context, params appwire.TurnPromoteQueuedAsSteerParams) (appwire.TurnPromoteQueuedAsSteerResponse, error) {
 		if params.ManagerProof != nil {
 			return appwire.TurnPromoteQueuedAsSteerResponse{}, appwire.InvalidParams("actor metadata is not a human input argument")
 		}
-		return promoteQueuedControl(ctx, cfg, sources, params)
+		resp, err := promoteQueuedControl(ctx, cfg, sources, params)
+		endCrashRestartHoldAfterMessage(cfg, params.Ref, "", err)
+		return resp, err
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodTurnCancelQueued, func(ctx context.Context, params appwire.TurnCancelQueuedParams) (appwire.TurnCancelQueuedResponse, error) {
 		if params.Index < 0 {
@@ -2420,21 +2542,10 @@ func registerMiscHandlers(server *appserver.Server, cfg hubcore.WebConfig, sourc
 	})
 }
 
-// hubCommandList answers evener/command/list by loading every plugin a real
-// session would load — internal/plugins.Manager.ResolveForLaunch (explicit
-// --plugin-dir-equivalent PluginDirs first, then every installed+enabled
-// registry entry) — and flattening their discovered slash commands into a
-// catalog. This used to mirror discoverPluginsForSettings's display-only scan
-// (web_settings.go, pluginDirsFromConfig: an immediate-subdirectory glob of
-// the plugin store) instead, which could never see a plugin installed via the
-// marketplace/registry system (living at cache/<marketplace>/<plugin>/<sha>,
-// not a direct child of the plugins root) — so a registry-installed plugin's
-// commands never appeared here even though a spawned session loaded them.
-// The hub catalog combines enabled plugin commands with evener-wide commands.
-// Evener-wide discovery receives a nil environment because the hub is
-// multi-project: project commands are per-session and must never appear here.
-// Loading is fail-soft (plugin.LoadAllFailSoft), so one broken or mid-edit
-// plugin dir cannot blank out the whole command catalog.
+// hubCommandList answers evener/command/list for the controller's palette.
+// It merges default plugin commands with global commands. A nil environment
+// excludes project commands. For a launch draft use evener/spawn/slashCatalog.
+// For live completion use the session's own diagnostics in thread/read.
 func hubCommandList(ctx context.Context, cfg hubcore.WebConfig) (appwire.CommandListResponse, error) {
 	resolution, err := hubResolvePlugins(ctx, cfg.PluginRoot, cfg.PluginDirs, nil, cfg.PluginManager)
 	if err != nil {

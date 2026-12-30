@@ -13,7 +13,9 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -69,27 +71,6 @@ func sessionTranscriptPath(sess *Session) string {
 	return transcriptPath(sess.stateDir, sess.ID())
 }
 
-// consumeEventsLossless attaches the daemon's authoritative event consumer, so
-// the session mints durable turn ids the way a served session does, and returns
-// the collected events once the session has closed and drained.
-func consumeEventsLossless(t *testing.T, sess *Session) func() []events.SessionEvent {
-	t.Helper()
-	var mu sync.Mutex
-	var evs []events.SessionEvent
-	drained := make(chan struct{})
-	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
-		mu.Lock()
-		evs = append(evs, ev)
-		mu.Unlock()
-	}, func() { close(drained) })
-	return func() []events.SessionEvent {
-		<-drained
-		mu.Lock()
-		defer mu.Unlock()
-		return evs
-	}
-}
-
 // countObjectiveUserMessages counts newly appended user-role messages carrying
 // the objective text — provider replay of history included, so callers compare
 // across requests rather than against an absolute per-request expectation.
@@ -101,17 +82,6 @@ func countObjectiveUserMessages(req llm.Request, objective string) int {
 		}
 	}
 	return copies
-}
-
-// requestTextContains reports whether any message in the request carries the
-// needle, so wrapped steering formats (tags, prefixes) still match.
-func requestTextContains(req llm.Request, needle string) bool {
-	for _, m := range req.Messages {
-		if strings.Contains(m.Text(), needle) {
-			return true
-		}
-	}
-	return false
 }
 
 // requireTailKeepsToolResult asserts that the request ends with the named
@@ -165,7 +135,10 @@ func TestGoalRemindersFollowStops(t *testing.T) {
 	if err := sess.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	stop := consumeEventsLossless(t, sess)
+	// drainEventsLossless attaches the daemon's authoritative event consumer, so
+	// the session mints durable turn ids the way a served session does, and returns
+	// the collected events once the session has closed and drained.
+	stop := drainEventsLossless(sess)
 	ctx := tripwireCtx(t)
 	if _, err := sess.SetGoal(ctx, objective); err != nil {
 		t.Fatal(err)
@@ -202,7 +175,7 @@ func TestGoalRemindersFollowStops(t *testing.T) {
 	// writer committed, not the resident history, and require each record's
 	// payload and turn id to match a full admission's event.
 	rendered := goal.Render(objective)
-	_, entries, _, err := readTranscript(context.Background(), sessionTranscriptPath(sess), sess.stateDir)
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), sessionTranscriptPath(sess), sess.stateDir)
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}
@@ -240,22 +213,22 @@ func TestGoalRemindersFollowStops(t *testing.T) {
 // the drain picks a notification wake that filters to nothing at delivery: the
 // wake admits no turn and makes no boundary decision.
 func enqueueFilteredWatchTick(sess *Session) {
-	sess.enqueueJobNotification(jobNotification{
-		Kind:    jobNotificationKindWatch,
+	sess.enqueueJobNotification(delivery.JobNotification{
+		Kind:    delivery.JobNotificationKindWatch,
 		WatchID: "handoff-dead-watch",
 		JobID:   "handoff-dead-watch-job",
 	})
 }
 
-// newHandoffSession builds a fresh session on a scripted adapter, mirroring
-// TestNotification_InterleavesWithActiveGoal's setup, with the drain attached.
+// Capture long handoffs synchronously. The best-effort channel can drop
+// events, and an authoritative reader requires a durable turn journal.
 func newHandoffSession(t *testing.T, steps ...func(req llm.Request) llm.Response) (*Session, *fakeAdapter, func() []events.SessionEvent) {
 	t.Helper()
-	c := llm.NewClient()
 	adapter := newFakeAdapter("openai", steps...)
-	c.Register(adapter)
-	sess := newSession(t, withClient(c), withDir(t.TempDir()), withConfig(SessionConfig{}))
-	return sess, adapter, drainEvents(sess)
+	var recorder sessionEventRecorder
+	cfg := SessionConfig{spawn: spawnConfig{descendantEvent: recorder.record}}
+	sess := newSession(t, withClient(llm.NewClient()), withAdapter(adapter), withDir(t.TempDir()), withConfig(cfg))
+	return sess, adapter, recorder.snapshot
 }
 
 func setObjective(t *testing.T, sess *Session, objective string) {
@@ -427,7 +400,7 @@ func TestGoalHandoffInterleaving(t *testing.T) {
 		{
 			name:           "pending ask runs no autonomous request",
 			objective:      "handoff-pending-ask-objective",
-			steps:          scriptedSteps(agenttest.ToolCallResponse(askUserCall("handoff-ask", askUserArgsValid()))),
+			steps:          scriptedSteps(agenttest.ToolCallResponse(agenttest.AskUserCall("handoff-ask", agenttest.AskUserArgsValid()))),
 			injectAt:       -1,
 			wantRequests:   1,
 			wantPendingAsk: 1,
@@ -577,7 +550,7 @@ func TestGoalHandoffDuringAssessment(t *testing.T) {
 			if tc.typed != "" {
 				wantEq(t, "typed deliveries of the replacement prompt", countBudgetSteering(budgetHistory(sess), tc.typed), 1)
 				for _, req := range requests {
-					if requestTextContains(req, "stale-verdict-evidence-956ef840") {
+					if requestContainsText(req, "stale-verdict-evidence-956ef840") {
 						t.Fatal("the stale verdict's intervention reached the model")
 					}
 				}
@@ -679,14 +652,14 @@ func TestGoalHandoffRetargetBeforeInterventionPublish(t *testing.T) {
 	if len(requests) == 0 {
 		t.Fatal("no worker requests captured")
 	}
-	if !requestTextContains(requests[0], goal.Render(replacement)) {
+	if !requestContainsText(requests[0], goal.Render(replacement)) {
 		t.Fatal("the first request did not carry the replacement goal's prompt after the retarget won the serializer")
 	}
 	for _, req := range requests {
-		if requestTextContains(req, evidence) {
+		if requestContainsText(req, evidence) {
 			t.Fatal("the stale verdict's intervention reached the model after the retarget won the serializer")
 		}
-		if requestTextContains(req, goal.Render(objective)) {
+		if requestContainsText(req, goal.Render(objective)) {
 			t.Fatal("the old objective's prompt reached the model after the retarget won the serializer")
 		}
 	}
@@ -905,7 +878,7 @@ func TestGoalHandoffSupervision(t *testing.T) {
 	waitForStableSupervisionRun(t, root, fixture.childID)
 
 	sendAndAcknowledge(t, root, fixture.delegateID, "work")
-	waitForStableSupervisionRun(t, root, fixture.childID, fixture.adapter)
+	waitForStableSupervisionRun(t, root, fixture.childID)
 
 	requests := fixture.adapter.Requests()
 	wantEq(t, "child requests (warm, work, nudge)", len(requests), 3)
@@ -920,7 +893,7 @@ func TestGoalHandoffSupervision(t *testing.T) {
 		t.Fatal("the typed continuation record carries no model input")
 	}
 	wantEq(t, "supplied continuation deliveries in the recovery request", countMessageText(requests[2].Messages, suppliedPayload), 1)
-	if !requestTextContains(requests[2], steerText) {
+	if !requestContainsText(requests[2], steerText) {
 		t.Fatal("the recovered steering never reached the model")
 	}
 }

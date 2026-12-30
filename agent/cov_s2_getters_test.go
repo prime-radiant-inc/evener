@@ -38,11 +38,19 @@ func TestS2Cov_MutatorsAfterClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
+	model, effort := sess.currentProfile().Model(), sess.ReasoningEffort()
 	sess.Close()
 
-	// Post-close mutators must take the closed-guard early return, not panic.
-	sess.SetModel("", "gpt-5.1")
-	sess.SetReasoningEffort("high")
+	// A closed session ignores both mutators.
+	if err := sess.SetModel("", "gpt-5.1"); err != nil {
+		t.Fatalf("SetModel after close: %v", err)
+	}
+	if err := sess.SetReasoningEffort("high"); err != nil {
+		t.Fatalf("SetReasoningEffort after close: %v", err)
+	}
+	if gotModel, gotEffort := sess.currentProfile().Model(), sess.ReasoningEffort(); gotModel != model || gotEffort != effort {
+		t.Fatalf("closed session changed to %s/%q, want %s/%q", gotModel, gotEffort, model, effort)
+	}
 
 	if sess.State() != SessionClosed {
 		t.Fatalf("State = %v, want SessionClosed", sess.State())

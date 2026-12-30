@@ -19,7 +19,8 @@ const HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.setting
 
 type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; signIns: SignInEntry[] };
 
-/** The browsers signed in to this hub, each with the action that signs it out. */
+/** The browsers and paired devices signed in to this hub, each with the action
+ * that signs it out. */
 export function SignInsCard() {
   const client = useClient();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
@@ -59,14 +60,14 @@ export function SignInsCard() {
     }
   }
 
-  const pendingName = pending?.current ? "this browser" : describeUserAgent(pending?.userAgent ?? "");
+  const pendingName = pending === null || pending.current ? "this browser" : signInName(pending);
   return (
     <Card>
-      <h3 className={HEADING}>Signed-in browsers</h3>
-      <p className={CLASS.intro}>Sign out a browser you no longer use or have lost. Its open pages disconnect.</p>
+      <h3 className={HEADING}>Signed-in browsers and devices</h3>
+      <p className={CLASS.intro}>Sign out a browser, phone or other device you no longer use or have lost.</p>
       <div className={CLASS.facts}>
         {failure !== null && (
-          <InlineNotice tone="danger" data-reason="mutation-failed" title="Couldn't sign that browser out">
+          <InlineNotice tone="danger" data-reason="mutation-failed" title="Couldn't sign it out">
             {failure}
           </InlineNotice>
         )}
@@ -76,7 +77,7 @@ export function SignInsCard() {
             tone="danger"
             live="status"
             data-reason="load-failed"
-            title="Couldn't load the signed-in browsers"
+            title="Couldn't load the signed-in browsers and devices"
             action={
               <Button size="sm" variant="secondary" onClick={() => void read()}>
                 Try again
@@ -89,7 +90,7 @@ export function SignInsCard() {
         {load.kind === "ready" && (
           <ul className={CLASS.signIns}>
             {load.signIns.map((entry) => {
-              const name = describeUserAgent(entry.userAgent);
+              const name = signInName(entry);
               return (
                 <li key={entry.id}>
                   <ListRow
@@ -97,7 +98,11 @@ export function SignInsCard() {
                     aria-current={entry.current ? "true" : undefined}
                     label={name}
                     chips={entry.current ? <Chip>This browser</Chip> : undefined}
-                    meta={`Last used ${DATE_WITH_YEAR.format(entry.lastUsedAt)} · Signed in ${DATE_WITH_YEAR.format(entry.createdAt)}`}
+                    meta={
+                      entry.lastUsedAt === 0
+                        ? "Not connected yet"
+                        : `Last used ${DATE_WITH_YEAR.format(entry.lastUsedAt)} · Signed in ${DATE_WITH_YEAR.format(entry.createdAt)}`
+                    }
                     action={
                       <Button
                         size="sm"
@@ -116,8 +121,8 @@ export function SignInsCard() {
         )}
       </div>
       <p className={CLASS.help}>
-        A signed-out device can still get back in with a phone pairing code or its link, a sign-in link from an older
-        version of Evener, or an app installed from one. To stop those too, replace the Hub auth token.
+        Phones paired with an older version of Evener aren't listed. They share the Hub auth token, as do sign-in links
+        and installed apps from an older version. To stop those, replace the token.
       </p>
       <ConfirmDialog
         open={pending !== null}
@@ -132,16 +137,18 @@ export function SignInsCard() {
         }}
       >
         {pending?.current ? "You will need to sign in to use this browser again." : `${pendingName} disconnects now.`}{" "}
-        An app that shares its sign-in signs out too. Apps and sign-in links from an older version of Evener still work
-        until you replace the Hub auth token.
+        Anything that shares its sign-in signs out too. Phones, apps and sign-in links from an older version of Evener
+        still work until you replace the Hub auth token.
       </ConfirmDialog>
     </Card>
   );
 }
 
 // Every Chromium browser also claims to be Chrome and Safari, and Chrome on iOS
-// also claims Safari, so the most specific name comes first.
-const BROWSERS: readonly [RegExp, string][] = [
+// also claims Safari, so the most specific name comes first. The native apps send
+// only what their platform's network stack says about itself.
+const CLIENTS: readonly [RegExp, string][] = [
+  [/CFNetwork\/|okhttp\//, "Evener app"],
   [/Edg(e|A|iOS)?\//, "Edge"],
   [/OPR\//, "Opera"],
   [/Firefox\/|FxiOS\//, "Firefox"],
@@ -156,13 +163,21 @@ const DEVICES: readonly [RegExp, string][] = [
   [/Windows/, "Windows"],
   [/CrOS/, "ChromeOS"],
   [/Linux/, "Linux"],
+  [/CFNetwork\//, "iPhone"],
+  [/okhttp\//, "Android"],
 ];
 
-/** A short name for the browser and device in a user agent, or the user agent
+/** The name the user approved a device under, exactly as they saw it, or a short
+ * one for whatever else signed in. */
+function signInName({ name, userAgent }: SignInEntry): string {
+  return name || describeUserAgent(userAgent);
+}
+
+/** A short name for the client and device in a user agent, or the user agent
  * itself when neither is recognized. */
 export function describeUserAgent(userAgent: string): string {
-  const browser = BROWSERS.find(([pattern]) => pattern.test(userAgent))?.[1];
+  const client = CLIENTS.find(([pattern]) => pattern.test(userAgent))?.[1];
   const device = DEVICES.find(([pattern]) => pattern.test(userAgent))?.[1];
-  if (browser !== undefined && device !== undefined) return `${browser} on ${device}`;
-  return browser ?? device ?? (userAgent || "Unknown browser");
+  if (client !== undefined && device !== undefined) return `${client} on ${device}`;
+  return client ?? device ?? (userAgent || "Unknown device");
 }

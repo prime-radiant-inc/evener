@@ -45,6 +45,31 @@ type hubRelayHandle struct {
 	// is published. Queued commands and downstream handoffs are not discovery.
 	pendingRoutes int
 	routeChanged  chan struct{}
+	// frames counts the frames a relay of a non-atomic source has sent to its
+	// relay key's subscribers.
+	frames uint64
+}
+
+// relayReadStart is what a relay key had sent when a non-atomic read of its
+// thread began. A reader that registers only after the answer has missed every
+// frame sent since. nil means there is no such reader: the caller's connection
+// received the frames throughout.
+type relayReadStart struct {
+	handle *hubRelayHandle
+	frames uint64
+}
+
+// missedFrames reports whether handle sent anything after the read began. A
+// relay that replaced the one the read began under counts from its own start,
+// whose first frame asks for a re-read. The caller holds the relay's mu.
+func (s *relayReadStart) missedFrames(handle *hubRelayHandle) bool {
+	if s == nil {
+		return false
+	}
+	if handle != s.handle {
+		return handle.frames != 0
+	}
+	return handle.frames != s.frames
 }
 
 type relayKeyState struct {
@@ -430,6 +455,12 @@ var observeHubRelayDeliveryRead atomic.Pointer[func(string)]
 // loop refreshes the wake it parks on, so a test can select an ordinary
 // delivery while a departure is still retained. Production leaves it nil.
 var observeHubRelayAcceptEntry atomic.Pointer[func()]
+
+// observeHubRelayPendingKept runs when a pass over the pending deliveries
+// keeps one whose route is still unresolved, before the pass looks at the next
+// delivery, so a test can bind the route midway through the pass. Production
+// leaves it nil.
+var observeHubRelayPendingKept atomic.Pointer[func()]
 
 // threadRelayTarget resolves the relay key (source.ID()+":"+threadID) and the
 // bare threadID for a read-shaped request. This is the delivery routing

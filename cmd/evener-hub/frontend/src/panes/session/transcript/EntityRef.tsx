@@ -53,7 +53,7 @@ import {
 } from "../chrome/activityFormat";
 import { EntityLinkLabel } from "./EntityLinkLabel";
 import styles from "./entityref.module.css";
-import { fetchLatestJobTail, type LatestJobTail } from "./jobTail";
+import { type LatestJobTail, readLatestJobTail } from "./jobTail";
 import { openTranscript } from "./openTranscript";
 import { classifyJobStatus } from "./tools/subagentModuleStore";
 
@@ -176,19 +176,9 @@ function JobCard({ view, live }: { view: Extract<EntityView, { kind: "job" }>; l
   const { job } = view.row;
   // The tail read answers "what is it doing now?" in one bounded call and
   // carries the freshest owner-authoritative projection; the entity-view
-  // row stands in until it lands and when it fails.
+  // row stands in until it lands.
   const [read, setRead] = useState<LatestJobTail | undefined>(undefined);
-  useEffect(() => {
-    let cancelled = false;
-    fetchLatestJobTail(job.jobId, job.ownerRef).then((result) => {
-      // A failed read changes nothing the entity-view row was not already
-      // showing, so it never re-renders the card.
-      if (!cancelled && result !== null) setRead(result);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [job.jobId, job.ownerRef]);
+  useEffect(() => readLatestJobTail(job.jobId, job.ownerRef, setRead), [job.jobId, job.ownerRef]);
   const meta = read?.job ?? job;
   // Identity and state both read the one resolved projection: a tail read
   // that saw settlement must not leave the card stating the entity row's

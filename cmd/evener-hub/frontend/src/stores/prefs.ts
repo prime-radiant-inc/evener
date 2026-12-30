@@ -519,7 +519,7 @@ export function syncThemeColor(): void {
 // environment actually has matchMedia) rather than unconditionally at
 // module load, specifically so a test can stub matchMedia AFTER this
 // module has already been imported (module-eval order would otherwise
-// always see the real, matchMedia-less jsdom environment) and still
+// always see jsdom's own matchMedia) and still
 // observe this get wired up on its own next resetPrefsStoreForTests()/
 // applyTheme() call - see resetPrefsStoreForTests's own reset of the
 // installed-flag below. A no-op guard (early return inside the handler)

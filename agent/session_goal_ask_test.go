@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -34,7 +36,7 @@ import (
 // tail, once the gate's fold is skipped — must not kick either.
 func TestGoalHoldsAwaiting_ContinuationEndsViaAsk(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response {
 		t.Fatalf("should not reach a second LLM call: a continuation that asks must end the turn at the ask boundary, and the goal hold must not kick a further continuation")
 		return llm.Response{}
@@ -82,7 +84,7 @@ func TestGoalHoldsAwaiting_ContinuationEndsViaAsk(t *testing.T) {
 // notification turn's unanswered ask on the very next check.
 func TestGoalHoldsAwaiting_DeferredContinuationHeldPastNotificationAsk(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	enqueueNotif := llm.ToolCallData{ID: "notif1", Name: "enqueue_test_notification_goal", Arguments: json.RawMessage(`{}`), Type: "function"}
 	comm := communicateCall("c1", "made some progress")
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(enqueueNotif, comm) }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response {
@@ -94,7 +96,7 @@ func TestGoalHoldsAwaiting_DeferredContinuationHeldPastNotificationAsk(t *testin
 		"test-only: enqueues a job notification mid-round, simulating a job finishing during the goal's own continuation turn",
 		map[string]any{"type": "object", "properties": map[string]any{}},
 		func(context.Context, any) (any, error) {
-			sess.enqueueJobNotification(watchNotification("job_during_goal_turn", "output_match: done"))
+			sess.enqueueJobNotification(delivery.WatchNotification("job_during_goal_turn", "output_match: done"))
 			return "queued", nil
 		})
 
@@ -145,7 +147,8 @@ func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 
 	sess.mu.Lock()
 	sess.state = SessionAwaiting
-	sess.askPending = []askQuestion{{Header: "h", Question: "q"}}
+	sess.questions.Replace([]admission.AskQuestion{{Header: "h", Question: "q"}})
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 
 	started, err := sess.SetGoal(context.Background(), "ship the feature")
@@ -168,7 +171,8 @@ func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 	// goal.
 	sess.mu.Lock()
 	sess.state = SessionIdle
-	sess.askPending = nil
+	sess.questions.Replace(nil)
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 	sess.settleGoalOnIdle()
 
@@ -182,7 +186,7 @@ func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 
 // TestGoalHoldsAwaiting_RestoredActiveGoalNoStartupKick covers the fourth kick
 // path: a restored active goal. RestoreSessionFromMeta loads an active goal
-// into the store "loaded but idle" (agent/session_init.go:405-407 — restore
+// into the store "loaded but idle" (agent/session_restore.go — restore
 // itself contains no kick call at all, confirmed by inspection: the only
 // production sink for a kick is server.Server.SubmitContinuation, invoked
 // solely through the Session.kickFunc callback wired by bridgeSession AFTER
@@ -237,7 +241,8 @@ func TestGoalHoldsAwaiting_RestoredActiveGoalNoStartupKick(t *testing.T) {
 	// separate seam) and confirm a drain-tail settle still holds.
 	sess.mu.Lock()
 	sess.state = SessionAwaiting
-	sess.askPending = []askQuestion{{Header: "h", Question: "q"}}
+	sess.questions.Replace([]admission.AskQuestion{{Header: "h", Question: "q"}})
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 
 	sess.settleGoalOnIdle()
@@ -253,7 +258,8 @@ func TestGoalHoldsAwaiting_RestoredActiveGoalNoStartupKick(t *testing.T) {
 	// idle), and the next drain-tail settle kicks the restored goal.
 	sess.mu.Lock()
 	sess.state = SessionIdle
-	sess.askPending = nil
+	sess.questions.Replace(nil)
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 	sess.settleGoalOnIdle()
 	if kicked != 1 {
@@ -275,7 +281,7 @@ func TestGoalHoldsAwaiting_RestoredActiveGoalNoStartupKick(t *testing.T) {
 // must still be unchanged after the entire ask-to-reply-to-completion cascade.
 func TestGoalHoldsAwaiting_NoProgressBreakerUnaffected(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	completeGoal := llm.ToolCallData{ID: "ug1", Name: "update_goal", Arguments: json.RawMessage(`{"status":"complete"}`), Type: "function"}
 	comm := communicateCall("c1", "goal complete")
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response { return agenttest.FinalResponse("thanks, going with Postgres") }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(completeGoal, comm) })

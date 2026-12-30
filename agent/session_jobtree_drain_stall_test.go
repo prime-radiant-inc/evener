@@ -44,6 +44,7 @@ type stallDriver struct {
 	top     chan struct{}
 	release chan struct{}
 	recheck chan time.Time
+	parked  chan struct{}
 	done    chan struct{}
 	res     string
 	err     error
@@ -70,7 +71,17 @@ func newStallDriverWithProcess(ctx context.Context, sess *Session, process func(
 		top:     make(chan struct{}),
 		release: make(chan struct{}),
 		recheck: make(chan time.Time),
+		parked:  make(chan struct{}, 1),
 		done:    make(chan struct{}),
+	}
+	sess.cfg.testOnly.jobTreeDrainParked = func(s *Session) {
+		if s != sess { // a child session inherits the hook
+			return
+		}
+		select {
+		case d.parked <- struct{}{}:
+		default:
+		}
 	}
 	kick := func(context.Context) error {
 		d.top <- struct{}{}
@@ -107,12 +118,30 @@ func (d *stallDriver) releaseKick(t *testing.T) {
 // hanging the process — the same guard stallHandshakeTimeout gives every step.
 func (d *stallDriver) releaseKickSend(t *testing.T) {
 	t.Helper()
+	// The drain is inside its kick, so any park so far ended an earlier pass.
+	select {
+	case <-d.parked:
+	default:
+	}
 	select {
 	case d.release <- struct{}{}:
 	case <-d.done:
 		t.Fatal("drain returned before the kick was released")
 	case <-time.After(stallHandshakeTimeout):
 		t.Fatal("drain did not accept the kick release")
+	}
+}
+
+// wake ends the drain's wait with a recheck tick. Only a drain parked in its
+// wait takes one, so this also proves the drain had not returned.
+func (d *stallDriver) wake(t *testing.T) {
+	t.Helper()
+	select {
+	case d.recheck <- time.Time{}:
+	case <-d.done:
+		t.Fatal("drain returned instead of waiting for the next recheck")
+	case <-time.After(stallHandshakeTimeout):
+		t.Fatal("drain did not take the recheck tick")
 	}
 }
 
@@ -139,9 +168,6 @@ func TestDrainStallWatchdogFiresOnGenuineStall(t *testing.T) {
 				t.Fatalf("precondition: expected a genuine stall, got stalled=%v err=%v", stalled, err)
 			}
 
-			// TRIPWIRE: the driver single-steps a frozen fake clock with
-			// hand-synchronized channels; nothing here waits on real I/O or a
-			// real clock. 30s only fires on a genuine hang.
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			d := newStallDriver(ctx, sess)
@@ -149,14 +175,11 @@ func TestDrainStallWatchdogFiresOnGenuineStall(t *testing.T) {
 			d.assertParked(t, "iteration 1 must park, not fire before the timeout")
 
 			clk.Advance(DrainStallTimeout + time.Second)
-			d.recheck <- time.Time{}
+			d.wake(t)
 			d.releaseKick(t)
 
 			select {
 			case <-d.done:
-			// TRIPWIRE: awaits d.done, the drain goroutine's own completion
-			// signal; the fake-clock driver above should return immediately
-			// once its stall check trips. 30s only fires on a genuine hang.
 			case <-time.After(30 * time.Second):
 				t.Fatal("drain did not return after the stall timeout; watchdog failed to fire")
 			}
@@ -179,20 +202,18 @@ func TestDrainStallWatchdogFiresOnGenuineStall(t *testing.T) {
 	}
 }
 
-// assertParked fails the test unless the drain goroutine is still blocked in
-// waitDrainWake, i.e. this iteration kept waiting rather than firing or
-// returning. A short window with no done signal means it is still parked.
+// assertParked fails the test unless the pass released last ends by parking,
+// i.e. this iteration kept waiting rather than firing or returning. The pass
+// reads the clock before it parks, so once this returns the caller can advance
+// the clock without moving that pass's reading.
 func (d *stallDriver) assertParked(t *testing.T, msg string) {
 	t.Helper()
 	select {
+	case <-d.parked:
 	case <-d.done:
 		t.Fatalf("drain returned when it should have kept waiting: %s", msg)
-	// TRIPWIRE: not a completion-signal wait -- this deliberately blocks for a
-	// short window to positively confirm the goroutine stayed parked instead
-	// of firing early. releaseKick has already synchronized to the iteration
-	// boundary, so 50ms is generous slack for the negative result, not a
-	// budget for real work to finish.
-	case <-time.After(50 * time.Millisecond):
+	case <-time.After(stallHandshakeTimeout):
+		t.Fatalf("drain neither parked nor returned: %s", msg)
 	}
 }
 
@@ -241,11 +262,11 @@ func TestDrainStallWatchdogSpareDrivingChild(t *testing.T) {
 	// driving child is live, so the tree is not stalled.
 	seedOwnedDurablePending(t, root.jobManager, "shell-root", jobstore.JobShell)
 	root.subagents.mu.Lock()
-	root.subagents.subs[childID] = &subagent{id: childID, sess: child, driving: true}
+	root.subagents.children.Track(childID, &subagent{id: childID, sess: child, driving: true})
 	root.subagents.mu.Unlock()
 	defer func() {
 		root.subagents.mu.Lock()
-		delete(root.subagents.subs, childID)
+		root.subagents.children.Remove(childID)
 		root.subagents.mu.Unlock()
 	}()
 
@@ -400,7 +421,7 @@ func TestDrainCountsStrandedDelegateFinalizationRecoveryAsOutstanding(t *testing
 			})
 
 			root.subagents.mu.Lock()
-			root.subagents.subs[childID] = &subagent{id: childID, sess: child}
+			root.subagents.children.Track(childID, &subagent{id: childID, sess: child})
 			root.subagents.mu.Unlock()
 
 			outstanding, err := root.treeHasOutstandingWork()
@@ -432,7 +453,7 @@ func assertDrainNotCut(t *testing.T, sess *Session, clk *agenttest.FakeClock) {
 	// Advance far past the timeout and run another iteration: live work still
 	// resets the stall clock, so the drain must NOT fire.
 	clk.Advance(DrainStallTimeout * 10)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "live work must never be cut even past the timeout")
 
@@ -443,9 +464,6 @@ func assertDrainNotCut(t *testing.T, sess *Session, clk *agenttest.FakeClock) {
 	cancel()
 	select {
 	case <-d.done:
-	// TRIPWIRE: awaits d.done, the drain goroutine's own exit signal, after
-	// cancel(); the goroutine should observe ctx.Done() and return
-	// immediately. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("drain did not exit after context cancellation")
 	}
@@ -478,13 +496,7 @@ func TestDrainStallGiveUpRechecksTheWakeEdge(t *testing.T) {
 	d.assertParked(t, "iteration 1 must park, not fire before the timeout")
 
 	clk.Advance(DrainStallTimeout + time.Second)
-	select {
-	case d.recheck <- time.Time{}:
-	case <-d.done:
-		t.Fatal("drain returned before consuming the recheck tick")
-	case <-time.After(stallHandshakeTimeout):
-		t.Fatal("drain did not consume the recheck tick")
-	}
+	d.wake(t)
 	// Release the pass whose stall check will read the expired clock, raising a
 	// wake AFTER the pass consumed its top-of-loop edge (the kick blocks after
 	// takeDrainWake) and BEFORE its stall check runs.
@@ -549,27 +561,17 @@ func TestDrainStallGiveUpOnAThrottledPassKicksBeforeReturning(t *testing.T) {
 	seedOwnedDurablePending(t, sess.jobManager, "shell-wedge", jobstore.JobShell)
 
 	d := newStallDriver(t.Context(), sess)
-	sendRecheck := func() {
-		t.Helper()
-		select {
-		case d.recheck <- time.Time{}:
-		case <-d.done:
-			t.Fatal("drain returned before consuming the recheck tick")
-		case <-time.After(stallHandshakeTimeout):
-			t.Fatal("drain did not consume the recheck tick")
-		}
-	}
 	// Pass 0 and the full-rate prefix kick on every pass.
 	d.releaseKick(t)
 	for range drainIdleBackoffFullRatePasses {
-		sendRecheck()
+		d.wake(t)
 		d.releaseKick(t)
 	}
 	d.assertParked(t, "the full-rate prefix must keep waiting before the timeout")
 
 	// The next pass is the first throttled one and reads the expired clock.
 	clk.Advance(DrainStallTimeout + time.Second)
-	sendRecheck()
+	d.wake(t)
 	select {
 	case <-d.top:
 	case <-d.done:

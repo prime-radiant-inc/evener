@@ -3,12 +3,9 @@ package agent
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/memoryview"
 	"primeradiant.com/evener/agent/memorypages"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -110,7 +108,7 @@ const gardeningMemorySkillName = skill.GardeningMemorySkillName
 // catalog skill. The gardening-memory skill corrects pages with the memory save
 // tools, so a session without them (a delegate, a memory-disabled session, or a
 // profile that denies a save tool) must neither see it in its catalog nor
-// activate it. Every other skill is available as the catalog advertises it.
+// activate it. skill.SessionAvailability also gates the other tool guides.
 func (s *Session) skillAvailableToSession(name string) bool {
 	if d, ok := s.skills.Entries[name]; ok {
 		return s.skillAvailability().DescriptorAvailable(d)
@@ -147,50 +145,6 @@ func (s *Session) memorySaveInstructionsEnabled() bool {
 	return true
 }
 
-// memoryIndexBaseline is the index the session already knows for a scope:
-// the whole rendered index of a current scope, with the session's own page
-// writes patched in, or that the scope has no pages. Its page lines are
-// compared as a set, so their order carries no meaning.
-type memoryIndexBaseline struct {
-	status, index string
-}
-
-type memoryProjection struct {
-	Scope, Status string
-	// Content is the index as the model is shown it, within the projection
-	// budget; Index is the whole rendering, which baselines and change
-	// blocks compare, so a page moving past the budget is never a change.
-	Content, Index string
-	Truncated      bool
-}
-
-// memoryReadPageLimit bounds the pages per scope the session tracks for change
-// notices, so each turn-start read stays within the refresh budget.
-const memoryReadPageLimit = 32
-
-// memoryPageRecord is what the session last knew of a memory page it read:
-// the content's digest, or that the page was absent.
-type memoryPageRecord struct {
-	sum    [sha256.Size]byte
-	absent bool
-}
-
-type memoryIndexFlight struct {
-	done       chan struct{}
-	projection memoryProjection
-	// pages holds the current record of each read page the flight checked.
-	pages map[string]memoryPageRecord
-	// Guarded by memoryMu, the worker only sets projection and closes done.
-	// stale marks a result that no longer reflects what the session may rely
-	// on: the session's own write, compaction or revocation came after the
-	// read began. A stale flight keeps its slot until done closes, then is
-	// discarded for a fresh read. Any other flight is a genuine read: one a
-	// boundary stopped waiting for keeps its slot, and once done the next
-	// boundary publishes it instead of reading again, so a slow read cannot
-	// keep every boundary from publishing.
-	stale bool
-}
-
 type memoryEnvironmentFlight struct {
 	done chan struct{}
 	env  *execenv.LocalExecutionEnvironment
@@ -207,7 +161,7 @@ type memoryEnvironmentFlight struct {
 // the next one retries it. A failed listing leaves p as it was.
 // ctx is threaded to the listing and any migration it runs, so a cancelled
 // memory read ends a read parked on a stream.
-func (s *Session) renderMemoryScope(ctx context.Context, env *execenv.LocalExecutionEnvironment, p *memoryProjection) error {
+func (s *Session) renderMemoryScope(ctx context.Context, env *execenv.LocalExecutionEnvironment, p *memoryview.Projection) error {
 	if s.memorySaveInstructionsEnabled() {
 		if err := memorypages.MigrateScopeCtx(ctx, env); err != nil {
 			slog.Warn("memory migration failed; will retry on the next render", "session", s.ID(), "error", err)
@@ -242,7 +196,7 @@ func (s *Session) unavailableMemoryToolNames() []string {
 // decides what to keep, so a delegate keeps only read and search. Run after
 // registration, before caching definitions.
 func (s *Session) filterUnavailableMemoryTools() {
-	if memoryNamespaceUnavailable(s.cfg) {
+	if memoryNamespaceUnavailable(&s.cfg) {
 		for name := range s.reg.RegisteredNames() {
 			if strings.HasPrefix(name, "memory_") {
 				s.reg.Remove(name)
@@ -263,7 +217,8 @@ func (s *Session) filterUnavailableMemoryTools() {
 // memory_ name on exactly this condition (registerCommunicateTool), and the two
 // must not diverge. Session.memoryContextEnabled is deliberately NOT used — it
 // consults the registry, which is not yet installed while core tools register.
-func memoryNamespaceUnavailable(cfg SessionConfig) bool {
+// It takes the config by pointer for the reason interactiveRootSession does.
+func memoryNamespaceUnavailable(cfg *SessionConfig) bool {
 	return cfg.DisableMemory || cfg.MemoryStateRoot == ""
 }
 
@@ -422,8 +377,8 @@ func (s *Session) closeMemoryEnvironments() {
 // readMemoryScope reads scope's index and, beneath the same environment
 // lease, the current record of each named page.
 // ctx is threaded to each page read.
-func (s *Session) readMemoryScope(ctx context.Context, scope string, pages []string) (memoryProjection, map[string]memoryPageRecord) {
-	p := memoryProjection{Scope: scope, Status: "unavailable"}
+func (s *Session) readMemoryScope(ctx context.Context, scope string, pages []string) (memoryview.Projection, map[string]memoryview.PageRecord) {
+	p := memoryview.Projection{Scope: scope, Status: "unavailable"}
 	env, release, err := s.acquireMemoryEnvironment(scope)
 	if err != nil {
 		return p, nil
@@ -451,7 +406,7 @@ func (s *Session) readMemoryScope(ctx context.Context, scope string, pages []str
 		return p, nil
 	}
 	_ = s.renderMemoryScope(ctx, env, &p) // a failed rendering leaves p unavailable
-	records := make(map[string]memoryPageRecord, len(pages))
+	records := make(map[string]memoryview.PageRecord, len(pages))
 	for _, page := range pages {
 		if err := ctx.Err(); err != nil {
 			// A cancelled read must not return a degraded projection as success:
@@ -460,7 +415,7 @@ func (s *Session) readMemoryScope(ctx context.Context, scope string, pages []str
 			return p, nil
 		}
 		record, ok := readMemoryPageRecord(ctx, env, page)
-		// memoryPageRecordFrom reports a read failure as "no record", which would
+		// memoryview.RecordFromPage reports a read failure as "no record", which would
 		// swallow a cancellation during the LAST page's read: check ctx after the
 		// read, not only before the next one (#4621 round 4, class sweep).
 		if cerr := ctx.Err(); cerr != nil {
@@ -477,20 +432,8 @@ func (s *Session) readMemoryScope(ctx context.Context, scope string, pages []str
 // readMemoryPageRecord reads page's current record through env. It reports
 // false when the page could not be read, so its last record stands.
 // ctx is threaded to the read.
-func readMemoryPageRecord(ctx context.Context, env *execenv.LocalExecutionEnvironment, page string) (memoryPageRecord, bool) {
-	return memoryPageRecordFrom(env.ReadFileRawCtx(ctx, filepath.Join(env.WorkingDirectory(), page)))
-}
-
-// memoryPageRecordFrom turns a page read into its record, reporting false
-// when the read failed for any reason but absence.
-func memoryPageRecordFrom(raw []byte, err error) (memoryPageRecord, bool) {
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return memoryPageRecord{absent: true}, true
-	case err != nil:
-		return memoryPageRecord{}, false
-	}
-	return memoryPageRecord{sum: sha256.Sum256(raw)}, true
+func readMemoryPageRecord(ctx context.Context, env *execenv.LocalExecutionEnvironment, page string) (memoryview.PageRecord, bool) {
+	return memoryview.RecordFromPage(env.ReadFileRawCtx(ctx, filepath.Join(env.WorkingDirectory(), page)))
 }
 
 // recordOwnMemoryWrite makes what the session wrote, edited or deleted what
@@ -507,14 +450,15 @@ func memoryPageRecordFrom(raw []byte, err error) (memoryPageRecord, bool) {
 // index in full; the race is accepted as rare and cheap.
 func (s *Session) recordOwnMemoryWrite(env *execenv.LocalExecutionEnvironment, scope, listed string) {
 	file := filepath.FromSlash(listed)
-	adopt := s.memoryOwnWriteSetsBaseline(scope) && memorypages.IsPagePath(listed)
 	s.memoryMu.Lock()
-	_, tracked := s.memoryReadPages[scope][file]
-	s.memoryMu.Unlock()
+	adopt := s.memoryView.OwnWriteAdoptsBaseline(scope) && memorypages.IsPagePath(listed)
+	tracked := s.memoryView.Tracks(scope, file)
 	if !adopt && !tracked {
-		s.recordOwnMemoryIndex(scope, false, listed, "", nil)
+		s.memoryView.MarkStale(scope)
+		s.memoryMu.Unlock()
 		return
 	}
+	s.memoryMu.Unlock()
 	// ioErr is the pre-I/O hook refusing the read, which forgets what the
 	// session knew; a failed read itself is judged like any page read.
 	var raw []byte
@@ -527,131 +471,28 @@ func (s *Session) recordOwnMemoryWrite(env *execenv.LocalExecutionEnvironment, s
 			line = memorypages.IndexLine(page)
 		}
 	}
-	s.recordOwnMemoryIndex(scope, adopt, listed, line, ioErr)
+	s.memoryMu.Lock()
+	s.memoryView.RecordOwnIndex(scope, adopt, listed, line, ioErr)
 	if tracked {
-		s.recordMemoryContent(scope, file, raw, cmp.Or(ioErr, readErr), false)
+		s.memoryView.RecordContent(scope, file, raw, cmp.Or(ioErr, readErr), false)
 	}
-}
-
-// memoryOwnWriteSetsBaseline reports whether the session's own write to scope
-// is patched into a baseline: the one it already has, or an empty one when
-// the last projection found the scope missing, so the model knows it held
-// nothing before the write. After any other state, such as unavailable, the
-// model never saw the index; the scope stays unknown and the next boundary
-// delivers it in full.
-func (s *Session) memoryOwnWriteSetsBaseline(scope string) bool {
-	s.memoryMu.Lock()
-	defer s.memoryMu.Unlock()
-	_, known := s.memoryBaseline[scope]
-	return known || s.memoryLastProjected[scope].Status == "missing"
-}
-
-// recordOwnMemoryIndex records the session's own write of the page at rel in
-// scope. A read already in flight started before the write, so its result is
-// discarded. When adopt holds, line (the page's index line, or "" when it no
-// longer exists) replaces the page's old line in the baseline; a scope left
-// with no page lines is missing. A failed read-back forgets the scope, so the
-// next boundary delivers it in full.
-func (s *Session) recordOwnMemoryIndex(scope string, adopt bool, rel, line string, err error) {
-	s.memoryMu.Lock()
-	defer s.memoryMu.Unlock()
-	if flight := s.memoryIndexFlights[scope]; flight != nil {
-		flight.stale = true
-	}
-	if !adopt {
-		return
-	}
-	if err != nil {
-		delete(s.memoryBaseline, scope)
-		return
-	}
-	index := memorypages.PatchIndex(s.memoryBaseline[scope].index, rel, line)
-	if index == "" {
-		s.setMemoryBaselineLocked(scope, memoryIndexBaseline{status: "missing"})
-		return
-	}
-	s.setMemoryBaselineLocked(scope, memoryIndexBaseline{status: "current", index: index})
-}
-
-// recordMemoryContent records raw, the result of reading page file (err when
-// the read failed), as what the session knows of it. startTracking marks a
-// page the session read with memory_read, which starts tracking it; raw is
-// then exactly what that read loaded, so a change landing after it is
-// noticed. A failed read untracks the page. A read already in flight started
-// before this, so its result is discarded.
-func (s *Session) recordMemoryContent(scope, file string, raw []byte, err error, startTracking bool) {
-	s.memoryMu.Lock()
-	defer s.memoryMu.Unlock()
-	if flight := s.memoryIndexFlights[scope]; flight != nil {
-		flight.stale = true
-	}
-	record, ok := memoryPageRecordFrom(raw, err)
-	if !ok {
-		s.untrackMemoryPageLocked(scope, file)
-		return
-	}
-	if s.memoryReadPages == nil {
-		s.memoryReadPages = make(map[string]map[string]memoryPageRecord)
-	}
-	if s.memoryReadPages[scope] == nil {
-		s.memoryReadPages[scope] = make(map[string]memoryPageRecord)
-	}
-	s.memoryReadPages[scope][file] = record
-	if startTracking {
-		s.noteMemoryPageReadLocked(scope, file)
-	}
-}
-
-// noteMemoryPageReadLocked makes page the most recently read page of scope
-// and, past memoryReadPageLimit, stops tracking the least recently read one.
-// Only memory_read counts as reading; the session's own change to a tracked
-// page updates its record without moving it. Callers hold memoryMu.
-func (s *Session) noteMemoryPageReadLocked(scope, page string) {
-	if s.memoryReadPageOrder == nil {
-		s.memoryReadPageOrder = make(map[string][]string)
-	}
-	order := slices.DeleteFunc(s.memoryReadPageOrder[scope], func(p string) bool { return p == page })
-	order = append(order, page)
-	for len(order) > memoryReadPageLimit {
-		delete(s.memoryReadPages[scope], order[0])
-		order = order[1:]
-	}
-	s.memoryReadPageOrder[scope] = order
-}
-
-// untrackMemoryPageLocked stops tracking page. Callers hold memoryMu.
-func (s *Session) untrackMemoryPageLocked(scope, page string) {
-	delete(s.memoryReadPages[scope], page)
-	if order, ok := s.memoryReadPageOrder[scope]; ok {
-		s.memoryReadPageOrder[scope] = slices.DeleteFunc(order, func(p string) bool { return p == page })
-	}
+	s.memoryMu.Unlock()
 }
 
 // memoryReadPagesFor lists the pages of scope the session has read.
 func (s *Session) memoryReadPagesFor(scope string) []string {
 	s.memoryMu.Lock()
 	defer s.memoryMu.Unlock()
-	return slices.Sorted(maps.Keys(s.memoryReadPages[scope]))
+	return s.memoryView.ReadPages(scope)
 }
 
 // memoryPageChangesSection is the section naming each read page of scope
 // whose content changed since the session's record; it advances those
 // records, a page found removed included, so a removal is never reported
 // later. It never carries page contents.
-func (s *Session) memoryPageChangesSection(scope string, observed map[string]memoryPageRecord) memoryContextSection {
+func (s *Session) memoryPageChangesSection(scope string, observed map[string]memoryview.PageRecord) memoryContextSection {
 	return func() string {
-		var changes []string
-		for _, page := range slices.Sorted(maps.Keys(observed)) {
-			known, tracked := s.memoryReadPages[scope][page]
-			now := observed[page]
-			if !tracked || known == now {
-				continue
-			}
-			s.memoryReadPages[scope][page] = now
-			if !now.absent {
-				changes = append(changes, page)
-			}
-		}
+		changes := s.memoryView.PageChanges(scope, observed)
 		if len(changes) == 0 {
 			return ""
 		}
@@ -661,37 +502,23 @@ func (s *Session) memoryPageChangesSection(scope string, observed map[string]mem
 
 // Called only on the owner loop. A late result is not a read at this boundary.
 // A new flight also checks the named read pages.
-func (s *Session) memoryFlight(scope string, pages []string) *memoryIndexFlight {
+func (s *Session) memoryFlight(scope string, pages []string) *memoryview.IndexFlight {
 	s.memoryMu.Lock()
 	if s.memoryClosed {
 		s.memoryMu.Unlock()
 		return nil
 	}
-	if flight := s.memoryIndexFlights[scope]; flight != nil {
-		select {
-		case <-flight.done:
-			if !flight.stale {
-				// A late read that has since completed is published now.
-				s.memoryMu.Unlock()
-				return flight
-			}
-			delete(s.memoryIndexFlights, scope)
-		default:
-			s.memoryMu.Unlock()
-			return flight
-		}
+	if flight, _ := s.memoryView.ReusableFlight(scope); flight != nil {
+		s.memoryMu.Unlock()
+		return flight
 	}
-	flight := &memoryIndexFlight{done: make(chan struct{})}
-	if s.memoryIndexFlights == nil {
-		s.memoryIndexFlights = make(map[string]*memoryIndexFlight)
-	}
-	s.memoryIndexFlights[scope] = flight
+	flight := s.memoryView.StartFlight(scope)
 	s.memoryMu.Unlock()
 	go func() {
 		// A background flight has no caller context to observe; the read runs
 		// under context.Background().
-		flight.projection, flight.pages = s.readMemoryScope(context.Background(), scope, pages)
-		close(flight.done)
+		flight.Projection, flight.Pages = s.readMemoryScope(context.Background(), scope, pages)
+		close(flight.Done)
 	}()
 	return flight
 }
@@ -736,112 +563,14 @@ func (s *Session) appendMemoryContext(sections []memoryContextSection) {
 	s.appendTurnWithTranscriptMessage(schema.TurnMemoryContext, msg, msg)
 }
 
-// memoryIndexSection wraps body, the section reporting p, with the baseline
-// it leaves. body reports whether the model now knows p's current index: its
-// whole rendering, p.Index, becomes the baseline. Anything else forgets the
-// scope, so the next current read delivers the full index: the model was last
-// told the scope has no pages, that it could not be read, or that it is
-// revoked, or was told nothing about a first such state.
-func (s *Session) memoryIndexSection(p memoryProjection, body func() (text string, known bool)) memoryContextSection {
-	return func() string {
-		text, known := body()
-		if known {
-			s.setMemoryBaselineLocked(p.Scope, memoryIndexBaseline{status: p.Status, index: p.Index})
-		} else {
-			delete(s.memoryBaseline, p.Scope)
-		}
-		return text
-	}
-}
-
-// memoryProjectionSection reports p in full, unless the model already has
-// exactly p in context or p is a first observation of a scope with nothing in
-// it.
-func (s *Session) memoryProjectionSection(p memoryProjection) memoryContextSection {
-	return s.memoryIndexSection(p, func() (string, bool) {
-		if s.memoryLastProjected == nil {
-			s.memoryLastProjected = make(map[string]memoryProjection)
-		}
-		if s.memoryEverProjected == nil {
-			s.memoryEverProjected = make(map[string]bool)
-		}
-		prior, exists := s.memoryLastProjected[p.Scope]
-		inContext := exists && prior == p
-		suppressed := !inContext && !s.memoryEverProjected[p.Scope] && (p.Status == "missing" || p.Status == "revoked" || (p.Status == "current" && p.Content == ""))
-		known := p.Status == "current" && !suppressed && p.Content != ""
-		// A suppressed projection is recorded too: an own write reads the
-		// state the scope was last found in, even one the model was not shown.
-		s.memoryLastProjected[p.Scope] = p
-		if inContext || suppressed {
-			return "", known
-		}
-		s.memoryEverProjected[p.Scope] = true
-		return apptranscript.MemoryIndexSection(p.Scope, p.Status, p.Truncated, p.Content), known
-	})
-}
-
-// setMemoryBaselineLocked records baseline as the index the session knows for
-// scope. Callers hold memoryMu.
-func (s *Session) setMemoryBaselineLocked(scope string, baseline memoryIndexBaseline) {
-	if s.memoryBaseline == nil {
-		s.memoryBaseline = make(map[string]memoryIndexBaseline)
-	}
-	s.memoryBaseline[scope] = baseline
-}
-
-// memoryBaselineFor returns the index the session already knows for scope.
-func (s *Session) memoryBaselineFor(scope string) (memoryIndexBaseline, bool) {
-	s.memoryMu.Lock()
-	defer s.memoryMu.Unlock()
-	baseline, known := s.memoryBaseline[scope]
-	return baseline, known
-}
-
-// memoryIndexDeltaCap bounds the bytes of one index-change section; a larger
-// change is summarized as a line count with a route to memory_read.
-const memoryIndexDeltaCap = 2048
-
-// knownMemoryIndexSection reports a completed read of a scope whose index
-// the session already knows. A current index delivers only the lines added
-// since the baseline, which then advances; removed lines are never reported,
-// and an index that only lost lines delivers nothing. That covers another
-// session's edit and an index it created where the session had deleted its
-// own. A missing index the session knows it deleted delivers nothing. Any other missing index, or a failed
-// read, is projected as that state, as at any boundary. A read that missed
-// the boundary budget or went stale never reaches here.
-func (s *Session) knownMemoryIndexSection(baseline memoryIndexBaseline, p memoryProjection) memoryContextSection {
-	switch p.Status {
-	case "current":
-		return s.memoryIndexSection(p, func() (string, bool) { return memoryIndexDeltaSection(baseline.index, p), true })
-	case baseline.status:
-		return nil
-	default:
-		return s.memoryProjectionSection(p)
-	}
-}
-
-// memoryIndexDeltaSection lists the lines another session added to p's index
-// since the baseline index, or is "" when no line was added. A change whose
-// section would exceed memoryIndexDeltaCap is reported as a line count
-// instead.
-func memoryIndexDeltaSection(baseline string, p memoryProjection) string {
-	added := memorypages.IndexAddedLines(baseline, p.Index)
-	if len(added) == 0 {
-		return ""
-	}
-	if section := apptranscript.MemoryIndexChangesSection(p.Scope, added); len(section) <= memoryIndexDeltaCap {
-		return section
-	}
-	return apptranscript.MemoryIndexChangeCountsSection(p.Scope, len(added))
+// Defer projection until appendMemoryContext has checked for close under memoryMu.
+func (s *Session) memoryIndexSection(baseline memoryview.Baseline, p memoryview.Projection) memoryContextSection {
+	return func() string { return s.memoryView.Project(baseline, p) }
 }
 
 func (s *Session) resetMemoryProjectionAfterCompaction() {
 	s.memoryMu.Lock()
-	s.memoryLastProjected = nil
-	s.memoryBaseline = nil
-	for _, flight := range s.memoryIndexFlights {
-		flight.stale = true
-	}
+	s.memoryView.ResetAfterCompaction()
 	s.memoryMu.Unlock()
 }
 
@@ -856,9 +585,9 @@ func (s *Session) restoreMemoryProjection(history []schema.Turn) {
 	if s.cfg.DisableMemory || s.cfg.MemoryStateRoot == "" {
 		return
 	}
-	s.memoryEverProjected = make(map[string]bool)
+	var observed []string
 	for _, turn := range history {
-		if len(s.memoryEverProjected) == len(memoryScopes) {
+		if len(observed) == len(memoryScopes) {
 			break
 		}
 		if turn.Kind != schema.TurnMemoryContext {
@@ -866,11 +595,12 @@ func (s *Session) restoreMemoryProjection(history []schema.Turn) {
 		}
 		sections, _ := apptranscript.ParseMemoryContext(turn.Message.Text())
 		for _, section := range sections {
-			if section.Index != nil && slices.Contains(memoryScopes, section.Scope) {
-				s.memoryEverProjected[section.Scope] = true
+			if section.Index != nil && slices.Contains(memoryScopes, section.Scope) && !slices.Contains(observed, section.Scope) {
+				observed = append(observed, section.Scope)
 			}
 		}
 	}
+	s.memoryView.Restore(observed)
 }
 
 // memoryBoundaryBudget is how long a boundary waits for index reads before it
@@ -907,19 +637,20 @@ func (s *Session) maybeAppendMemoryContext(ctx context.Context, turnStart bool) 
 	}
 	timer := s.sclock().NewTimer(s.memoryBoundaryWait())
 	defer timer.Stop()
-	flights := make(map[string]*memoryIndexFlight)
+	flights := make(map[string]*memoryview.IndexFlight)
 	var sections []memoryContextSection
 	for _, scope := range memoryScopes {
 		if _, err := s.memoryScopeBinding(scope); !s.memoryContextEnabled() || err != nil {
 			s.memoryMu.Lock()
-			if flight := s.memoryIndexFlights[scope]; flight != nil {
-				flight.stale = true
-			}
+			s.memoryView.MarkStale(scope)
 			s.memoryMu.Unlock()
-			sections = append(sections, s.memoryProjectionSection(memoryProjection{Scope: scope, Status: "revoked"}))
+			sections = append(sections, s.memoryIndexSection(memoryview.Baseline{}, memoryview.Projection{Scope: scope, Status: "revoked"}))
 			continue
 		}
-		if _, known := s.memoryBaselineFor(scope); known && !turnStart {
+		s.memoryMu.Lock()
+		_, known := s.memoryView.Baseline(scope)
+		s.memoryMu.Unlock()
+		if known && !turnStart {
 			continue
 		}
 		var pages []string
@@ -942,7 +673,7 @@ func (s *Session) maybeAppendMemoryContext(ctx context.Context, turnStart bool) 
 			continue
 		}
 		select {
-		case <-flight.done:
+		case <-flight.Done:
 		case <-timer.C():
 			goto publish
 		case <-ctx.Done():
@@ -957,34 +688,16 @@ publish:
 		if flight == nil {
 			continue
 		}
-		p := memoryProjection{Scope: scope, Status: "unavailable"}
-		observed := false
-		var pages map[string]memoryPageRecord
 		s.memoryMu.Lock()
-		select {
-		case <-flight.done:
-			if !flight.stale {
-				p, pages, observed = flight.projection, flight.pages, true
-			}
-			delete(s.memoryIndexFlights, scope)
-		default:
-			// Still running: the slot stays for the next boundary.
-		}
+		p, pages, observed := s.memoryView.Settle(scope)
+		baseline, known := s.memoryView.Baseline(scope)
 		s.memoryMu.Unlock()
-		baseline, known := s.memoryBaselineFor(scope)
-		switch {
-		case known && !observed:
+		if known && !observed {
 			// A read that missed the budget, or that the session's own write
 			// made stale, observed nothing: what the session knows stands.
 			continue
-		case known:
-			sections = append(sections, s.knownMemoryIndexSection(baseline, p))
-		default:
-			// Without a baseline, a read that missed the budget is projected
-			// as unavailable, never presented as freshly read.
-			sections = append(sections, s.memoryProjectionSection(p))
 		}
-		sections = append(sections, s.memoryPageChangesSection(scope, pages))
+		sections = append(sections, s.memoryIndexSection(baseline, p), s.memoryPageChangesSection(scope, pages))
 	}
 	s.appendMemoryContext(sections)
 }

@@ -150,8 +150,9 @@ Stop/SubagentStop drop.
   Any deny wins.
 - `DenyMessage` = `PermissionReason` if set, else the exit-2 stderr
   (`SystemMessage` when `IsError`), else empty. (Preserves
-  `TestHookRunner_PreToolUse_ExitCode2Denies`, which asserts the exit-2 stderr in
-  `DenyMessage`.) The deny reason is **not** also routed to `UserMessages`.
+  `TestRunPreToolUseHookOutcomes`, row `exit 2 denies with stderr`, which asserts
+  the exit-2 stderr in `DenyMessage`.) The deny reason is **not** also routed to
+  `UserMessages`.
 - `allow` → explicit non-deny; does not override another hook's `deny` (Claude is
   silent on cross-hook precedence; evener keeps deny-wins). A non-deny
   `PermissionReason` has no Claude-defined destination and is recognized but not
@@ -210,8 +211,8 @@ too (so the wrapper is uniform across all events), and its `UserMessages` use
   - `agent/internal/hooks/exitcode_test.go` — PostToolUse exit-2 asserts
     `SystemMessages` → `ModelContext`.
   - `agent/internal/hooks/hooks_test.go` — `.SystemMessages`/`.AdditionalContext`
-    consumers → buckets; `TestParseHookOutput_PreToolUseDeny` (reads the old
-    `hso["reason"]` key) → `permissionDecisionReason`/`PermissionReason`; new
+    consumers → buckets; `TestParseHookOutput_PermissionDecisionDeny` (reads the
+    old `hso["reason"]` key) → `permissionDecisionReason`/`PermissionReason`; new
     parser/runner cases.
   - `agent/plugin_integration_test.go` — the SessionStart bootstrap assertions
     (`:112`, `:127`) now expect the `<SYSTEM-REMINDER>`-wrapped text.

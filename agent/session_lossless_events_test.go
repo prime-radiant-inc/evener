@@ -20,7 +20,7 @@ import (
 const testEventBuffer = 256
 
 func losslessTestSession(id string) *Session {
-	return &Session{id: id, events: make(chan events.SessionEvent, testEventBuffer)}
+	return &Session{id: id, stream: newEventStream(testEventBuffer)}
 }
 
 func emitN(s *Session, n int) {
@@ -54,15 +54,10 @@ func awaitWithin(t *testing.T, budget time.Duration, what string, fn func()) {
 // than as the contract being broken.
 func registerConsumer(t *testing.T, s *Session, consume func(events.SessionEvent)) {
 	t.Helper()
-	// TRIPWIRE: ConsumeEventsLossless registers synchronously against an
-	// in-process channel; this normally returns in well under a millisecond.
-	// 10s only fires on a genuine hang.
 	awaitWithin(t, 10*time.Second, "ConsumeEventsLossless returning once registered", func() {
 		s.ConsumeEventsLossless(consume, func() {})
 	})
-	s.eventsMu.RLock()
-	defer s.eventsMu.RUnlock()
-	if !s.authoritativeConsumer {
+	if !s.stream.hasConsumer() {
 		t.Fatal("ConsumeEventsLossless returned without the session marked; events emitted now would still drop")
 	}
 }
@@ -85,15 +80,11 @@ func TestSessionWithNoConsumerDropsRatherThanWedging(t *testing.T) {
 	t.Parallel()
 	s := losslessTestSession("no-consumer")
 
-	// TRIPWIRE: emitN sends on a buffered in-process channel with nothing
-	// draining it; this normally completes in well under a millisecond once
-	// the buffer is full. 10s only fires if a regression makes the send block
-	// forever instead of dropping.
 	awaitWithin(t, 10*time.Second, "emitting past the buffer with nobody reading", func() {
 		emitN(s, testEventBuffer*3)
 	})
 
-	if got := len(s.events); got != testEventBuffer {
+	if got := len(s.Events()); got != testEventBuffer {
 		t.Fatalf("buffered %d events, want the buffer full at %d", got, testEventBuffer)
 	}
 }
@@ -102,12 +93,12 @@ func TestSessionCloseReleasesBlockedAuthoritativeEmitters(t *testing.T) {
 	shortenCloseCascadeBudget(t, 20*time.Millisecond)
 
 	s := losslessTestSession("close-wedged")
-	s.subagents = newSubagentManager(0)
-	s.authoritativeConsumer = true
+	s.subagents = newSubagentManager(nil)
+	s.stream.authoritativeConsumer = true
 	emitN(s, testEventBuffer)
 	blocked := make(chan struct{})
 	var blockedOnce sync.Once
-	s.testOnlyBlockedSendEntered = func() { blockedOnce.Do(func() { close(blocked) }) }
+	s.stream.testOnlyBlockedSendEntered = func() { blockedOnce.Do(func() { close(blocked) }) }
 
 	emitterDone := make(chan struct{})
 	go func() {
@@ -116,8 +107,6 @@ func TestSessionCloseReleasesBlockedAuthoritativeEmitters(t *testing.T) {
 	}()
 	select {
 	case <-blocked:
-	// TRIPWIRE: this ceiling only fires if the emitter fails to reach the
-	// saturated channel; the callback is the deterministic synchronization.
 	case <-time.After(10 * time.Second):
 		t.Fatal("ordinary emitter did not reach the saturated channel")
 	}
@@ -130,15 +119,11 @@ func TestSessionCloseReleasesBlockedAuthoritativeEmitters(t *testing.T) {
 
 	select {
 	case <-closeDone:
-	// TRIPWIRE: this ceiling only fires if shutdown remains wedged after the
-	// bounded close path; closeDone is the real completion signal.
 	case <-time.After(10 * time.Second):
 		t.Fatal("close remained blocked behind a saturated authoritative event channel")
 	}
 	select {
 	case <-emitterDone:
-	// TRIPWIRE: this ceiling only fires if the emitter stays parked after the
-	// close deadline released it; emitterDone is the real completion signal.
 	case <-time.After(10 * time.Second):
 		t.Fatal("ordinary authoritative emitter remained blocked after close deadline")
 	}
@@ -147,7 +132,7 @@ func TestSessionCloseReleasesBlockedAuthoritativeEmitters(t *testing.T) {
 // A blocked authoritative send has to observe the session lifetime too, and for
 // the same structural reason the notification hook did.
 //
-// The send parks holding eventsMu.RLock, and before a close publishes its budget
+// The send parks holding eventStream.mu.RLock, and before a close publishes its budget
 // the only things it selects on are the caller's context (context.Background()
 // for every ordinary emit) and closeSignal (closed by close, off the same
 // budget). In the daemon the goroutine parked there can be the input loop, and
@@ -159,28 +144,22 @@ func TestBlockedAuthoritativeSendReleasedByTheSessionLifetime(t *testing.T) {
 	owner, shutdown := context.WithCancel(context.Background())
 	s := losslessTestSession("lifetime-release")
 	s.sessionCtx = owner
-	s.authoritativeConsumer = true
+	s.stream.authoritativeConsumer = true
 	emitN(s, testEventBuffer)
 	blocked := make(chan struct{})
 	var blockedOnce sync.Once
-	s.testOnlyBlockedSendEntered = func() { blockedOnce.Do(func() { close(blocked) }) }
+	s.stream.testOnlyBlockedSendEntered = func() { blockedOnce.Do(func() { close(blocked) }) }
 
 	emitterDone := make(chan struct{})
 	go func() {
 		defer close(emitterDone)
 		s.sendEvent(events.WarningData{Message: "blocked"}, nil)
 	}()
-	select {
-	case <-blocked:
-	// TRIPWIRE: this ceiling only fires if the emitter fails to reach the
-	// saturated channel; the callback is the deterministic synchronization.
-	case <-time.After(10 * time.Second):
-		t.Fatal("ordinary emitter did not reach the saturated channel")
-	}
+	testwait.Receive(t, "the ordinary emitter to reach the saturated channel", blocked)
 
-	s.closeCtxMu.RLock()
-	published := s.closeCtx
-	s.closeCtxMu.RUnlock()
+	s.shutdown.budgetMu.RLock()
+	published := s.shutdown.ctx
+	s.shutdown.budgetMu.RUnlock()
 	if published != nil {
 		t.Fatal("a close budget was already published; this test covers the window before one exists")
 	}
@@ -188,9 +167,6 @@ func TestBlockedAuthoritativeSendReleasedByTheSessionLifetime(t *testing.T) {
 	shutdown()
 	select {
 	case <-emitterDone:
-	// TRIPWIRE: this ceiling only fires if the parked send never observes the
-	// lifetime; emitterDone is the real completion signal and the release is a
-	// channel close away from it.
 	case <-time.After(10 * time.Second):
 		t.Fatal("a blocked authoritative send did not observe the session lifetime ending; " +
 			"shutdown's wait on the goroutine parked here can never finish")
@@ -207,18 +183,18 @@ func TestPublishedCloseBudgetOutranksTheSessionLifetimeForBlockedSends(t *testin
 	owner, shutdown := context.WithCancel(context.Background())
 	s := losslessTestSession("budget-outranks-lifetime")
 	s.sessionCtx = owner
-	s.authoritativeConsumer = true
+	s.stream.authoritativeConsumer = true
 	emitN(s, testEventBuffer)
 	blocked := make(chan struct{})
 	var blockedOnce sync.Once
-	s.testOnlyBlockedSendEntered = func() { blockedOnce.Do(func() { close(blocked) }) }
+	s.stream.testOnlyBlockedSendEntered = func() { blockedOnce.Do(func() { close(blocked) }) }
 
 	// A live budget: t.Context() runs out only when this test does, so the
 	// window round 1 opened for a wedged bridge is genuinely still open here.
-	s.closeCtxMu.Lock()
-	s.closeCtx = t.Context()
-	s.closeSignal = make(chan struct{})
-	s.closeCtxMu.Unlock()
+	s.shutdown.budgetMu.Lock()
+	s.shutdown.ctx = t.Context()
+	s.shutdown.signal = make(chan struct{})
+	s.shutdown.budgetMu.Unlock()
 
 	type sendResult struct{ delivered bool }
 	results := make(chan sendResult, 1)
@@ -228,8 +204,6 @@ func TestPublishedCloseBudgetOutranksTheSessionLifetimeForBlockedSends(t *testin
 	}()
 	select {
 	case <-blocked:
-	// TRIPWIRE: this ceiling only fires if the emitter fails to reach the
-	// saturated channel; the callback is the deterministic synchronization.
 	case <-time.After(10 * time.Second):
 		t.Fatal("ordinary emitter did not reach the saturated channel")
 	}
@@ -238,7 +212,7 @@ func TestPublishedCloseBudgetOutranksTheSessionLifetimeForBlockedSends(t *testin
 	// must still own the decision, so the event is delivered as soon as the
 	// consumer takes one.
 	shutdown()
-	<-s.events
+	<-s.Events()
 
 	select {
 	case got := <-results:
@@ -246,8 +220,6 @@ func TestPublishedCloseBudgetOutranksTheSessionLifetimeForBlockedSends(t *testin
 			t.Fatal("a live close budget lost a blocked authoritative event to the session lifetime; " +
 				"the bounded delivery window is gone")
 		}
-	// TRIPWIRE: this ceiling only fires if the send neither delivers nor
-	// returns; the drain above is the real completion signal.
 	case <-time.After(10 * time.Second):
 		t.Fatal("blocked authoritative send never returned after the consumer drained")
 	}
@@ -257,7 +229,7 @@ func TestPublishedCloseBudgetOutranksTheSessionLifetimeForBlockedSends(t *testin
 // A session built through NewSession has already emitted during construction,
 // so a fixed count would either leave room or park the filler itself.
 func fillEventBuffer(s *Session) {
-	for len(s.events) < cap(s.events) {
+	for len(s.Events()) < cap(s.Events()) {
 		s.sendEvent(events.WarningData{Message: "fill"}, nil)
 	}
 }
@@ -266,12 +238,12 @@ func fillEventBuffer(s *Session) {
 // no budget existed, so the "a published budget supersedes the lifetime" rule
 // cannot reach it: close publishes the budget and then cancels the session
 // context a few statements later (session_lifecycle.go, step 2), and that
-// cancellation would otherwise drop an event the fresh budget still had 30s to
-// deliver.
+// cancellation would otherwise drop an event the freshly published budget still
+// had time to deliver.
 //
 // This is not a daemon-shutdown path. Every session NewSession or restore builds
 // owns a cancellable context whether or not a LifetimeContext was supplied
-// (session_init.go), so it covers an ordinary Close: the clear that supersedes a
+// (session_init.go, session_restore.go), so it covers an ordinary Close: the clear that supersedes a
 // session with a send parked on its full buffer, a one-shot run's close, any
 // library close. The session here is therefore a real one, not the struct
 // literal the other tests in this file use -- that one has no session context at
@@ -284,11 +256,11 @@ func TestBudgetPublishedAfterAParkStillOwnsTheEvent(t *testing.T) {
 	shortenCloseCascadeBudget(t, 20*time.Millisecond)
 
 	s := newSession(t)
-	s.authoritativeConsumer = true
+	s.stream.authoritativeConsumer = true
 	fillEventBuffer(s)
 
 	parked := make(chan struct{}, 2)
-	s.testOnlyBlockedSendEntered = func() {
+	s.stream.testOnlyBlockedSendEntered = func() {
 		select {
 		case parked <- struct{}{}:
 		default:
@@ -301,39 +273,32 @@ func TestBudgetPublishedAfterAParkStillOwnsTheEvent(t *testing.T) {
 	}()
 	select {
 	case <-parked:
-	// TRIPWIRE: this ceiling only fires if the emitter fails to reach the
-	// saturated channel; the callback is the deterministic synchronization.
 	case <-time.After(10 * time.Second):
 		t.Fatal("ordinary emitter did not reach the saturated channel")
 	}
 
 	// Close's own order: publish the budget, then cancel the session context.
-	s.closeCtxMu.Lock()
-	s.closeCtx = t.Context()
-	s.closeCtxMu.Unlock()
+	s.shutdown.budgetMu.Lock()
+	s.shutdown.ctx = t.Context()
+	s.shutdown.budgetMu.Unlock()
 	s.cancelFunc()
 
 	// The parked send must come back to the freshly published budget rather
 	// than leave on the lifetime, which is observable as a second park.
 	select {
 	case <-parked:
-	// TRIPWIRE: the re-park is a channel read and a lock away from the
-	// cancellation above; 10s only fires if the send left on the lifetime
-	// instead, taking the event with it.
 	case <-time.After(10 * time.Second):
 		t.Fatal("a send parked before the close did not re-park on the budget the close published; " +
 			"the 30s delivery window is gone for every already-parked send")
 	}
 
-	<-s.events
+	<-s.Events()
 	select {
 	case delivered := <-results:
 		if !delivered {
 			t.Fatal("a send parked before the close lost its event to the session lifetime; " +
 				"the budget that close published still had its whole window left")
 		}
-	// TRIPWIRE: this ceiling only fires if the send neither delivers nor
-	// returns; the drain above is the real completion signal.
 	case <-time.After(10 * time.Second):
 		t.Fatal("blocked authoritative send never returned after the consumer drained")
 	}
@@ -379,17 +344,11 @@ func TestNotificationHookRunningAtShutdownIsInterrupted(t *testing.T) {
 	}()
 	select {
 	case <-closeDone:
-	// TRIPWIRE: this ceiling only fires if shutdown parks behind the running
-	// hook; closeDone is the real completion signal, and the close budget
-	// above it is 20ms.
 	case <-time.After(10 * time.Second):
 		t.Fatal("CloseForShutdown remained blocked behind a running notification hook")
 	}
 	select {
 	case <-hookDone:
-	// TRIPWIRE: the hook's own timeout is 30s and its command sleeps for all
-	// of it, so nothing but shutdown cancelling the hook can meet a 10s
-	// ceiling; it is a discriminator, not a bound tuned to the real duration.
 	case <-time.After(10 * time.Second):
 		t.Fatal("notification hook running when shutdown started was not interrupted")
 	}
@@ -415,9 +374,9 @@ func TestNotificationHookDeclinedOnceTheSessionLifetimeIsOver(t *testing.T) {
 	}))
 	shutdown()
 
-	s.closeCtxMu.RLock()
-	published := s.closeCtx
-	s.closeCtxMu.RUnlock()
+	s.shutdown.budgetMu.RLock()
+	published := s.shutdown.ctx
+	s.shutdown.budgetMu.RUnlock()
 	if published != nil {
 		t.Fatal("a close budget was already published; this test covers the window before one exists")
 	}
@@ -466,10 +425,6 @@ func TestNotificationHookUsesCloseContextAndSkipsExpiredClose(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	// TRIPWIRE: the close context is already canceled, so the runner declines
-	// the hook without launching `sleep 30`; this normally returns in well
-	// under a millisecond. 10s sits far below the hook's own 30s timeout, so
-	// it still fires if cancellation stops being honored.
 	awaitWithin(t, 10*time.Second, "canceled notification hook", func() {
 		s.runNotificationHook(ctx, "warning", "")
 	})
@@ -483,7 +438,7 @@ func TestNotificationHookUsesCloseContextAndSkipsExpiredClose(t *testing.T) {
 		Timeout: 30,
 	})
 	s.hookRunner = runner
-	s.closeCtx = ctx
+	s.shutdown.ctx = ctx
 	s.fireNotificationHook("expired warning", "")
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("expired close started notification hook; stat error = %v", err)
@@ -515,17 +470,11 @@ func TestAuthoritativeConsumerReceivesEveryEventPastTheBuffer(t *testing.T) {
 		}
 	})
 
-	// TRIPWIRE: the consumer only sleeps 1ms per event for the first eighth of
-	// the buffer, so the whole emit normally finishes in a fraction of a
-	// second. 30s only fires on a genuine hang.
 	awaitWithin(t, 30*time.Second, "emitting past the buffer with a slow consumer", func() {
 		emitN(s, total)
 	})
 
-	s.eventsMu.Lock()
-	s.eventsClosed = true
-	close(s.events)
-	s.eventsMu.Unlock()
+	s.stream.close()
 
 	testwait.Until(t, "the consumer to drain every event", func() bool {
 		mu.Lock()
@@ -560,9 +509,7 @@ func TestConsumeEventsLosslessRejectsANilOnDrained(t *testing.T) {
 		}
 		// The session must not be left marked by a rejected registration: a
 		// mark with no drain behind it wedges every emitter at 257.
-		s.eventsMu.RLock()
-		defer s.eventsMu.RUnlock()
-		if s.authoritativeConsumer {
+		if s.stream.hasConsumer() {
 			t.Fatal("a rejected registration still marked the session")
 		}
 	}()
@@ -579,9 +526,6 @@ func TestConsumeEventsLosslessRejectsASecondConsumer(t *testing.T) {
 	// goroutine that competes for the same channel. A bare recover would let a
 	// regression read as a pass.
 	recovered := make(chan any, 1)
-	// TRIPWIRE: a rejected second registration recovers synchronously with no
-	// I/O; this normally returns in well under a millisecond. 10s only fires
-	// if the rejection stops happening and the call blocks instead.
 	awaitWithin(t, 10*time.Second, "a second registration", func() {
 		defer func() { recovered <- recover() }()
 		s.ConsumeEventsLossless(func(events.SessionEvent) {}, func() {})
@@ -610,15 +554,9 @@ func TestConsumeEventsLosslessRejectsASecondConsumer(t *testing.T) {
 func TestConsumeEventsLosslessOnAClosedSessionReturns(t *testing.T) {
 	t.Parallel()
 	s := losslessTestSession("closed")
-	s.eventsMu.Lock()
-	s.eventsClosed = true
-	close(s.events)
-	s.eventsMu.Unlock()
+	s.stream.close()
 
 	drained := make(chan struct{})
-	// TRIPWIRE: registering on an already-closed session hits the early-return
-	// guard synchronously; this normally returns in well under a millisecond.
-	// 10s only fires if the guard stops short-circuiting and the call blocks.
 	awaitWithin(t, 10*time.Second, "registering on a closed session", func() {
 		s.ConsumeEventsLossless(func(events.SessionEvent) {}, func() { close(drained) })
 	})
@@ -629,15 +567,11 @@ func TestConsumeEventsLosslessOnAClosedSessionReturns(t *testing.T) {
 	// absent, and neither should be allowed to consume the package timeout.
 	select {
 	case <-drained:
-	// TRIPWIRE: onDrained fires synchronously with no I/O, so this normally
-	// closes in well under a millisecond; 10s only fires on a genuine hang.
 	case <-time.After(10 * time.Second):
 		t.Fatal("registering on a closed session never ran onDrained; a caller waiting on it waits forever")
 	}
 
-	s.eventsMu.RLock()
-	defer s.eventsMu.RUnlock()
-	if s.authoritativeConsumer {
+	if s.stream.hasConsumer() {
 		t.Fatal("a closed session was marked as having an authoritative consumer")
 	}
 }
@@ -662,18 +596,11 @@ func TestPreparedSubagentGetsNoAuthoritativeConsumer(t *testing.T) {
 	child := prepared.sub.sess
 	defer child.Close()
 
-	child.eventsMu.RLock()
-	marked := child.authoritativeConsumer
-	child.eventsMu.RUnlock()
+	marked := child.stream.hasConsumer()
 	if marked {
 		t.Fatal("a spawned child is marked as having an authoritative consumer; nothing reads its channel, so it would wedge")
 	}
 
-	// And it genuinely survives crossing its own buffer, which is the failure
-	// the mark would cause.
-	// TRIPWIRE: emitN sends on an in-process channel with nothing draining it;
-	// this normally completes in well under a millisecond. 10s only fires if a
-	// regression makes the send block forever instead of dropping.
 	awaitWithin(t, 10*time.Second, "a spawned child emitting past its buffer", func() {
 		emitN(child, testEventBuffer*2)
 	})
@@ -724,15 +651,13 @@ func TestPreparedSubagentForwardsEventsToRootObserver(t *testing.T) {
 	if !foundStart || !foundDelta {
 		t.Fatalf("observed child events: start=%v delta=%v; want both", foundStart, foundDelta)
 	}
-	child.eventsMu.RLock()
-	marked := child.authoritativeConsumer
-	child.eventsMu.RUnlock()
+	marked := child.stream.hasConsumer()
 	if marked {
 		t.Fatal("descendant event observation marked the child as having an authoritative consumer")
 	}
 	foundBufferedDelta := false
-	for len(child.events) > 0 {
-		if event := <-child.events; event.Kind == events.EventAssistantTextDelta {
+	for len(child.Events()) > 0 {
+		if event := <-child.Events(); event.Kind == events.EventAssistantTextDelta {
 			foundBufferedDelta = true
 		}
 	}
@@ -760,7 +685,7 @@ func TestSessionConstructionStaysWellInsideTheBuffer(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 
-	buffered := len(s.events)
+	buffered := len(s.Events())
 	if buffered == 0 {
 		t.Fatal("construction emitted nothing; this test would pass against a session that never starts")
 	}

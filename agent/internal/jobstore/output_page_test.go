@@ -8,9 +8,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestOutputPageSelectsLatestAndBackwardRanges(t *testing.T) {
@@ -279,6 +279,43 @@ func TestOutputPageDescriptorFencesRejectedSelectorGeneration(t *testing.T) {
 	}
 }
 
+// An append that lands after the first observation changes the file the
+// snapshot described, even though the descriptor is still the path's current
+// file. The trailing observation must refuse it.
+func TestOutputPageDescriptorFencesAppendBetweenObservations(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "job.log")
+	mustWriteSnapshotFixture(t, afero.NewOsFs(), path, []byte("BBBB"), 8, 4)
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	gate := newPageMetadataGate(t, path)
+	done := make(chan pageReadResult, 1)
+	go func() {
+		snapshot, err := readOutputPageSnapshotFromFileOnce(gate, path, f, nil, 4)
+		done <- pageReadResult{snapshot, err}
+	}()
+	awaitPageReadGate(t, gate.entered)
+	appendFile, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appendFile.WriteString("CCCC"); err != nil {
+		_ = appendFile.Close()
+		t.Fatal(err)
+	}
+	if err := appendFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	gate.unblock()
+	got := awaitPageReadResult(t, done)
+	if !errors.Is(got.err, errOutputChanged) || len(got.snapshot.Content) != 0 {
+		t.Fatalf("appended descriptor = %+v, error %v, want change without bytes", got.snapshot, got.err)
+	}
+}
+
 type pageReadResult struct {
 	snapshot OutputWindowSnapshot
 	err      error
@@ -334,22 +371,12 @@ func (fs *pageMetadataGateFS) Open(name string) (afero.File, error) {
 
 func awaitPageReadGate(t *testing.T, entered <-chan struct{}) {
 	t.Helper()
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("page read did not reach metadata gate")
-	}
+	testwait.Receive(t, "the page read to reach the metadata gate", entered)
 }
 
 func awaitPageReadResult(t *testing.T, done <-chan pageReadResult) pageReadResult {
 	t.Helper()
-	select {
-	case got := <-done:
-		return got
-	case <-time.After(3 * time.Second):
-		t.Fatal("page read did not finish")
-		return pageReadResult{}
-	}
+	return testwait.Receive(t, "the page read result", done)
 }
 
 func pageOffset(offset int64) *int64 { return new(offset) }

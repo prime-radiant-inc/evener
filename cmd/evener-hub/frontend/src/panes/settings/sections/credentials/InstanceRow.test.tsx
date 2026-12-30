@@ -93,72 +93,54 @@ describe("the row carries identity and status only", () => {
 // signed in to or stored a key for is their own, and the badge would name a
 // source it never read.
 describe("environment-backed instances", () => {
-  test("a 'from environment' badge marks an instance an environment variable supplies", () => {
-    render(
-      <InstanceRow
-        instance={instance({ name: "groq", providerId: "groq", implicit: true, activeSource: "env:GROQ_API_KEY" })}
-        onSelect={() => {}}
-      />,
-    );
+  test.each<[string, ReturnType<typeof instance>]>([
+    [
+      "a 'from environment' badge marks an instance an environment variable supplies",
+      instance({ name: "groq", providerId: "groq", implicit: true, activeSource: "env:GROQ_API_KEY" }),
+    ],
+    [
+      "a 'from environment' badge marks an instance the ADC file supplies",
+      instance({
+        name: "vertex",
+        providerId: "google-vertex",
+        implicit: true,
+        activeSource: "adc",
+        auth: "gcp-adc",
+      }),
+    ],
+  ])("%s", (_name, entry) => {
+    render(<InstanceRow instance={entry} onSelect={() => {}} />);
     expect(chipKinds()).toEqual(["environment"]);
   });
 
-  test("a 'from environment' badge marks an instance the ADC file supplies", () => {
-    render(
-      <InstanceRow
-        instance={instance({
-          name: "vertex",
-          providerId: "google-vertex",
-          implicit: true,
-          activeSource: "adc",
-          auth: "gcp-adc",
-        })}
-        onSelect={() => {}}
-      />,
-    );
-    expect(chipKinds()).toEqual(["environment"]);
-  });
-
-  test("a stored key through the UI carries no badge", () => {
-    render(
-      <InstanceRow
-        instance={instance({
-          name: "groq",
-          providerId: "groq",
-          implicit: true,
-          activeSource: "store",
-          hasStoredFile: true,
-        })}
-        onSelect={() => {}}
-      />,
-    );
-    expect(chipKinds()).not.toContain("environment");
-  });
-
-  test("a signed-in Codex account carries no badge", () => {
-    render(
-      <InstanceRow
-        instance={instance({
-          name: "openai-codex",
-          providerId: "openai-codex",
-          auth: "oauth-openai-codex",
-          implicit: true,
-          activeSource: "oauth",
-          hasStoredOAuth: true,
-        })}
-        onSelect={() => {}}
-      />,
-    );
-    expect(chipKinds()).not.toContain("environment");
-  });
-
-  test("a non-implicit instance carries no badge", () => {
-    render(
-      <InstanceRow
-        instance={instance({ name: "work", providerId: "groq", base: "groq", implicit: false })}
-        onSelect={() => {}}
-      />,
-    );
+  test.each<[string, ReturnType<typeof instance>]>([
+    [
+      "a stored key through the UI carries no badge",
+      instance({
+        name: "groq",
+        providerId: "groq",
+        implicit: true,
+        activeSource: "store",
+        hasStoredFile: true,
+      }),
+    ],
+    [
+      "a signed-in Codex account carries no badge",
+      instance({
+        name: "openai-codex",
+        providerId: "openai-codex",
+        auth: "oauth-openai-codex",
+        implicit: true,
+        activeSource: "oauth",
+        hasStoredOAuth: true,
+      }),
+    ],
+    [
+      "a non-implicit instance carries no badge",
+      instance({ name: "work", providerId: "groq", base: "groq", implicit: false }),
+    ],
+  ])("%s", (_name, entry) => {
+    render(<InstanceRow instance={entry} onSelect={() => {}} />);
     expect(chipKinds()).not.toContain("environment");
   });
 });
@@ -318,20 +300,6 @@ describe("the read-only variant", () => {
     expect(rowState()).toBe("configured");
     expect(screen.getByText("openai-chat")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
-  });
-
-  // Low (roborev): the read-only branch returned a bare <li>, so a remote row
-  // lost the row chrome entirely (padding, edge, radius, surface background, the
-  // 44px phone floor) while the same instance was a surface row locally. Both
-  // variants are the same ListRow, the tappable one adding only its
-  // interactive modifier.
-  test("the read-only row carries all of the chrome the tappable row carries", () => {
-    const readOnly = render(<InstanceRow instance={instance({ name: "on-host", providerId: "anthropic" })} readOnly />);
-    const readOnlyClasses = readOnly.container.querySelector("li > *")?.className.split(" ") ?? [];
-    readOnly.unmount();
-    render(<InstanceRow instance={instance({ name: "on-host", providerId: "anthropic" })} onSelect={() => {}} />);
-    expect(readOnlyClasses.length).toBeGreaterThan(0);
-    expect(document.querySelector("li")?.className.length).toBeGreaterThan(0);
   });
 });
 

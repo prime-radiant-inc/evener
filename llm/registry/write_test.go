@@ -174,6 +174,9 @@ func TestWriteConfigFileRegularFileUnchanged(t *testing.T) {
 	if err := os.WriteFile(path, []byte("schema = 2\ndefault = \"old\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := WriteConfigFile(path, symlinkWriterLayer()); err != nil {
 		t.Fatalf("WriteConfigFile: %v", err)

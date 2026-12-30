@@ -10,10 +10,6 @@ import (
 	"primeradiant.com/evener/envvars/userdirs"
 )
 
-var (
-	marshalRecordedFrame = json.Marshal
-)
-
 // FrameRecorder appends every AppWire WebSocket frame that crosses a transport
 // to a JSONL file, one frame per line. It exists solely to harvest real wire
 // traffic into fuzz seed corpora (evener-fuzz-harvest); it is opt-in via
@@ -54,7 +50,7 @@ func (r *FrameRecorder) record(dir string, data []byte) {
 	if r == nil || r.f == nil {
 		return
 	}
-	line, err := marshalRecordedFrame(recordedFrame{Dir: dir, Frame: string(data)})
+	line, err := json.Marshal(recordedFrame{Dir: dir, Frame: string(data)})
 	if err != nil {
 		return
 	}

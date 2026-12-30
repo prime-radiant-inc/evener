@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,132 +19,18 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
-
-func TestPaginateDirEntries(t *testing.T) {
-	t.Parallel()
-	entries := []execenv.DirEntry{
-		{Name: "a"}, {Name: "b"}, {Name: "c"}, {Name: "d"}, {Name: "e"},
-	}
-
-	// First page of 2 of 5: truncated, total reported so the agent knows more exists.
-	r := paginateDirEntries("/x", entries, 0, 2)
-	if r.Path != "/x" || r.Total != 5 || r.Returned != 2 || len(r.Entries) != 2 || !r.Truncated || r.Offset != 0 {
-		t.Fatalf("first page = %+v", r)
-	}
-	if r.Entries[0].Name != "a" || r.Entries[1].Name != "b" {
-		t.Fatalf("first page entries = %+v", r.Entries)
-	}
-
-	// Middle page via offset.
-	r = paginateDirEntries("/x", entries, 2, 2)
-	if r.Returned != 2 || r.Entries[0].Name != "c" || !r.Truncated {
-		t.Fatalf("offset page = %+v", r)
-	}
-
-	// Last page: exactly reaches the end, not truncated.
-	r = paginateDirEntries("/x", entries, 4, 2)
-	if r.Returned != 1 || r.Entries[0].Name != "e" || r.Truncated {
-		t.Fatalf("last page = %+v", r)
-	}
-
-	// Offset past the end: empty page, not truncated.
-	r = paginateDirEntries("/x", entries, 10, 2)
-	if r.Returned != 0 || r.Truncated {
-		t.Fatalf("past-end page = %+v", r)
-	}
-
-	// Unset limit (0, as strict-schema providers send) applies the default cap;
-	// a small dir is returned whole and untruncated.
-	r = paginateDirEntries("/x", entries, 0, 0)
-	if r.Returned != 5 || r.Truncated {
-		t.Fatalf("default-limit page = %+v", r)
-	}
-}
-
-func TestFormatDirListing(t *testing.T) {
-	t.Parallel()
-	entries := []execenv.DirEntry{
-		{Name: "alpha", Size: 10},
-		{Name: "sub", IsDir: true},
-		{Name: "link", IsSymlink: true, Size: 7},
-		{Name: "run", IsExec: true, Size: 99},
-		{Name: "zeta", Size: 2048},
-	}
-
-	// A whole small directory renders like ls -F: one entry per line, with a type
-	// sigil — '/' for directories, '@' for symlinks, '*' for executables — files
-	// show their size, and there is no JSON scaffolding.
-	out := formatDirListing(paginateDirEntries("/d", entries, 0, 0))
-	if strings.Contains(out, "{") || strings.Contains(out, `"name"`) || strings.Contains(out, "is_dir") {
-		t.Fatalf("listing must be plain text, not JSON:\n%s", out)
-	}
-	if !strings.Contains(out, "sub/") {
-		t.Fatalf("directory entry must end with a slash:\n%s", out)
-	}
-	if !strings.Contains(out, "link@\t7") {
-		t.Fatalf("symlink entry must carry an @ sigil:\n%s", out)
-	}
-	if !strings.Contains(out, "run*\t99") {
-		t.Fatalf("executable entry must carry a * sigil:\n%s", out)
-	}
-	if !strings.Contains(out, "alpha\t10") || !strings.Contains(out, "zeta\t2048") {
-		t.Fatalf("plain file entry must show name and size with no sigil:\n%s", out)
-	}
-	if !strings.Contains(out, "5 entries") {
-		t.Fatalf("a complete listing reports the total count:\n%s", out)
-	}
-
-	// A truncated page reports the count and how to fetch the next page.
-	many := make([]execenv.DirEntry, 50)
-	for i := range many {
-		many[i] = execenv.DirEntry{Name: fmt.Sprintf("f%02d", i)}
-	}
-	out = formatDirListing(paginateDirEntries("/d", many, 0, 10))
-	if !strings.Contains(out, "10 of 50 entries") || !strings.Contains(out, "offset=10") {
-		t.Fatalf("truncated listing must report count and next offset:\n%s", out)
-	}
-}
-
-func TestPaginateDirEntriesStaysUnderToolCap(t *testing.T) {
-	t.Parallel()
-	// list_dir's tool-output cap (registry defaultToolLimit) — the marshalled page
-	// must stay under it so the generic char truncator never guts the entries array.
-	const toolCap = 20_000
-
-	// A large directory of realistically-named entries whose full listing would
-	// blow past the cap many times over.
-	var entries []execenv.DirEntry
-	for range 5000 {
-		entries = append(entries, execenv.DirEntry{Name: "some-package-binary-name-" + strings.Repeat("x", 12), Size: 12345})
-	}
-
-	// Even with no caller limit (the strict-zero default), the page is bounded by a
-	// record budget: returned < total, truncated true, and at least one entry.
-	r := paginateDirEntries("/usr/bin", entries, 0, 0)
-	if r.Total != 5000 {
-		t.Fatalf("total = %d, want 5000", r.Total)
-	}
-	if !r.Truncated || r.Returned >= r.Total || r.Returned == 0 {
-		t.Fatalf("budget-bounded page = {returned:%d total:%d truncated:%v}, want a bounded non-empty prefix", r.Returned, r.Total, r.Truncated)
-	}
-	out := formatDirListing(r)
-	if len(out) > toolCap {
-		t.Fatalf("rendered page is %d chars, exceeds the %d tool cap — would be middle-truncated", len(out), toolCap)
-	}
-
-	// Paging from the returned offset advances through the directory.
-	next := paginateDirEntries("/usr/bin", entries, r.Returned, 0)
-	if next.Offset != r.Returned || next.Returned == 0 || next.Entries[0].Name == "" {
-		t.Fatalf("second page = {offset:%d returned:%d}, want continuation", next.Offset, next.Returned)
-	}
-}
 
 type bufferedShellEnv struct {
 	agenttest.FakeEnv
@@ -192,7 +79,6 @@ func TestGrepFilesExecToolPassesCancellationContext(t *testing.T) {
 	select {
 	case <-env.started:
 		cancel()
-	// TRIPWIRE: this generous bound must fail a Background-context mutation without leaking the blocked tool goroutine.
 	case <-time.After(2 * time.Second):
 		t.Fatal("grep_files did not reach ExecutionEnvironment.Grep")
 	}
@@ -202,7 +88,6 @@ func TestGrepFilesExecToolPassesCancellationContext(t *testing.T) {
 		if !result.IsError || !strings.Contains(result.FullOutput, context.Canceled.Error()) {
 			t.Fatalf("grep_files cancellation result = %+v, want context.Canceled error", result)
 		}
-	// TRIPWIRE: this generous bound must fail a Background-context mutation without hanging the test indefinitely.
 	case <-time.After(2 * time.Second):
 		t.Fatal("registered grep_files did not stop after context cancellation")
 	}
@@ -276,7 +161,7 @@ func TestShellDetachedBypassesJobManager(t *testing.T) {
 	if env.calls != 1 || env.command != "serve" || env.workingDir != workDir {
 		t.Fatalf("DetachCommand calls = %d command = %q cwd = %q, want 1, serve, %q", env.calls, env.command, env.workingDir, workDir)
 	}
-	if jobs := s.jobManager.list(listFilter{}); len(jobs) != 0 {
+	if jobs := s.jobManager.list(jobview.Filter{}); len(jobs) != 0 {
 		t.Fatalf("detached shell created jobs: %+v", jobs)
 	}
 	events, err := s.jobManager.store.LoadEvents()
@@ -346,9 +231,6 @@ func TestShellToolIntentLandsOnJobRecord(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 
-	// TRIPWIRE: starting a background shell job returns as soon as the job
-	// is recorded (see TestShellToolBackgroundReturnsJobID); this normally
-	// returns in well under a second, so 30s only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 
 	res := s.reg.ExecuteCall(ctx, s.env, llm.ToolCallData{
@@ -371,7 +253,7 @@ func TestShellToolIntentLandsOnJobRecord(t *testing.T) {
 		waitForShellDone(t, s.jobManager, out.JobID)
 	})
 
-	jobs := s.jobManager.list(listFilter{})
+	jobs := s.jobManager.list(jobview.Filter{})
 	if len(jobs) != 1 {
 		t.Fatalf("jobs = %d, want 1", len(jobs))
 	}
@@ -384,10 +266,6 @@ func TestShellToolBackgroundReturnsJobID(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 
-	// TRIPWIRE: starting a background shell job returns as soon as the job is
-	// recorded, without waiting for the "sleep 30" command itself; this
-	// normally returns in well under a second, so 30s only fires on a
-	// genuine hang.
 	ctx := tripwireCtx(t)
 
 	res := s.reg.ExecuteCall(ctx, s.env, llm.ToolCallData{
@@ -425,7 +303,7 @@ func TestShellToolBackgroundReturnsJobID(t *testing.T) {
 		waitForShellDone(t, s.jobManager, out.JobID)
 	})
 
-	jobs := s.jobManager.list(listFilter{})
+	jobs := s.jobManager.list(jobview.Filter{})
 	if len(jobs) != 1 || jobs[0].JobID != out.JobID || jobs[0].Status != jobstore.StatusRunning {
 		t.Fatalf("jobs = %+v, want one running shell job %q", jobs, out.JobID)
 	}
@@ -439,8 +317,6 @@ func TestShellToolBackgroundModelOutputRetainsJobIDUnderRegistryLimits(t *testin
 		},
 	})
 
-	// TRIPWIRE: background launch normally returns in well under a second;
-	// 30s only fires if the registered shell path genuinely hangs.
 	ctx := tripwireCtx(t)
 	res := s.reg.ExecuteCall(ctx, s.env, llm.ToolCallData{
 		ID:        "c1",
@@ -474,8 +350,8 @@ func TestShellBackgroundCompletionRetainsUnterminatedOutput(t *testing.T) {
 	}
 	t.Parallel()
 	s := newTestSession(t)
-	notifications := make(chan jobNotification, 1)
-	s.jobManager.enqueue = func(n jobNotification) { notifications <- n }
+	notifications := make(chan delivery.JobNotification, 1)
+	s.jobManager.enqueue = func(n delivery.JobNotification) { notifications <- n }
 
 	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
 		ID:        "c1",
@@ -495,12 +371,9 @@ func TestShellBackgroundCompletionRetainsUnterminatedOutput(t *testing.T) {
 		t.Fatal("background shell returned no job_id")
 	}
 
-	var notification jobNotification
+	var notification delivery.JobNotification
 	select {
 	case notification = <-notifications:
-	// TRIPWIRE: "printf done" is a near-instant background command; the
-	// completion notification normally arrives in well under a second, so
-	// 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("background shell completion notification did not arrive")
 	}
@@ -536,7 +409,7 @@ func TestShellBackgroundCompletionRetainsUnterminatedOutput(t *testing.T) {
 	if readRes.IsError {
 		t.Fatalf("read_transcript returned error: %s", readRes.Output)
 	}
-	var transcript readMarkdownEnvelope
+	var transcript transcriptview.MarkdownEnvelope
 	if err := json.Unmarshal(toolResultJSON(readRes), &transcript); err != nil {
 		t.Fatalf("unmarshal read_transcript: %v (output: %s)", err, readRes.Output)
 	}
@@ -674,10 +547,6 @@ func TestShellToolStreamingPathHonorsSessionTimeouts(t *testing.T) {
 
 			select {
 			case res = <-resCh:
-			// TRIPWIRE: the fake clock is advanced deterministically right
-			// before this select, so the foreground-timeout promotion
-			// normally returns in well under a second; 30s only fires on a
-			// genuine hang.
 			case <-time.After(30 * time.Second):
 				t.Fatal("shell tool did not return after foreground timeout")
 			}
@@ -749,23 +618,93 @@ func TestShellToolStreamingPathHonorsSessionTimeouts(t *testing.T) {
 	}
 }
 
+type closeOrderCleanupEnv struct {
+	*execenv.LocalExecutionEnvironment
+	mu                  sync.Mutex
+	startedCount        int
+	signaledCount       int
+	settledCount        int
+	cleanedCount        int
+	cleanedBeforeSettle bool
+	terminators         []func(int)
+}
+
+func newCloseOrderCleanupEnv(dir string) *closeOrderCleanupEnv {
+	return &closeOrderCleanupEnv{
+		LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(dir),
+	}
+}
+
+func (e *closeOrderCleanupEnv) StreamCommand(_ context.Context, _, _ string, _ map[string]string, _ io.Writer) (*execenv.StreamHandle, error) {
+	exitCh := make(chan int, 1)
+	var once sync.Once
+	finish := func(code int) { once.Do(func() { exitCh <- code }) }
+
+	e.mu.Lock()
+	e.startedCount++
+	e.terminators = append(e.terminators, finish)
+	e.mu.Unlock()
+
+	return &execenv.StreamHandle{
+		Wait: func() (int, error) {
+			code := <-exitCh
+			e.mu.Lock()
+			e.settledCount++
+			e.mu.Unlock()
+			return code, nil
+		},
+		Signal: func() {
+			e.mu.Lock()
+			e.signaledCount++
+			e.mu.Unlock()
+			finish(0)
+		},
+	}, nil
+}
+
+func (e *closeOrderCleanupEnv) Cleanup() {
+	e.mu.Lock()
+	e.cleanedCount++
+	if e.signaledCount < e.startedCount || e.settledCount < e.startedCount {
+		e.cleanedBeforeSettle = true
+	}
+	terminators := slices.Clone(e.terminators)
+	e.mu.Unlock()
+	for _, fn := range terminators {
+		fn(137)
+	}
+	e.LocalExecutionEnvironment.Cleanup()
+}
+
+func (e *closeOrderCleanupEnv) assertCleanedAfterJobsSettled(t *testing.T, wantJobs int) {
+	t.Helper()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.startedCount != wantJobs || e.signaledCount != wantJobs || e.settledCount != wantJobs {
+		t.Fatalf("close-order shell counts: started=%d signaled=%d settled=%d, want %d each",
+			e.startedCount, e.signaledCount, e.settledCount, wantJobs)
+	}
+	if e.cleanedCount == 0 {
+		t.Fatal("env.Cleanup was never called during session close")
+	}
+	if e.cleanedBeforeSettle {
+		t.Fatal("env.Cleanup ran before the job manager signaled and settled running background shells")
+	}
+}
+
 func TestSessionCloseMarksBackgroundShellCancelledBeforeEnvCleanup(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	s := newShellToolTestSession(t, SessionConfig{StateDir: stateDir})
+	env := newCloseOrderCleanupEnv(t.TempDir())
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	s, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), env, SessionConfig{StateDir: stateDir})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	s.jobManager.clock = agenttest.NewFakeClock()
+	t.Cleanup(func() { s.Close() })
 	sessionID := s.ID()
-
-	// Close marks the running shell cancelled, signals it, then joins its real
-	// durable completion before the environment cleanup can reap the process.
-	// Wait on that real completion with production's graceful-shutdown window
-	// rather than the shared 200ms test window: under full-suite load a killed
-	// shell's finalization can outlast the short window, and closeRuntimeState
-	// then abandons the job — leaving the record "running" instead of the
-	// cancellation this test exists to pin. The join returns as soon as the
-	// shell finalizes, so the wider window costs nothing on a normal run.
-	// TRIPWIRE: production's defaultCloseGrace (agent/jobs.go, 5s) only fires
-	// on a genuine finalization hang.
-	s.jobManager.closeGrace = 5 * time.Second
 
 	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
 		ID:        "c1",
@@ -786,6 +725,7 @@ func TestSessionCloseMarksBackgroundShellCancelledBeforeEnvCleanup(t *testing.T)
 	}
 
 	s.Close()
+	env.assertCleanedAfterJobsSettled(t, 1)
 
 	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl"))
 	if err != nil {
@@ -809,7 +749,7 @@ func TestParentCloseMarksSubagentBackgroundShellCancelledBeforeSharedEnvCleanup(
 	t.Parallel()
 	stateDir := t.TempDir()
 	workDir := t.TempDir()
-	env := execenv.NewLocalExecutionEnvironment(workDir)
+	env := newCloseOrderCleanupEnv(workDir)
 	c := llm.NewClient()
 	c.Register(&fakeAdapter{name: "openai"})
 
@@ -829,6 +769,7 @@ func TestParentCloseMarksSubagentBackgroundShellCancelledBeforeSharedEnvCleanup(
 	if err != nil {
 		t.Fatalf("NewSession child: %v", err)
 	}
+	child.jobManager.clock = agenttest.NewFakeClock()
 	childID := child.ID()
 	parent.subagents.track(&subagent{id: childID, sess: child})
 
@@ -851,6 +792,7 @@ func TestParentCloseMarksSubagentBackgroundShellCancelledBeforeSharedEnvCleanup(
 	}
 
 	parent.Close()
+	env.assertCleanedAfterJobsSettled(t, 1)
 
 	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(stateDir, childID), "jobs.jsonl"))
 	if err != nil {
@@ -929,9 +871,6 @@ func TestParentCloseRejectsSubagentShellStartedDuringClose(t *testing.T) {
 	}()
 	select {
 	case <-modelEntered:
-	// TRIPWIRE: the child's fakeAdapter step closes modelEntered as soon as
-	// it is invoked, with no real I/O; this normally fires in well under a
-	// second, so 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("child model call did not start")
 	}
@@ -956,9 +895,6 @@ func TestParentCloseRejectsSubagentShellStartedDuringClose(t *testing.T) {
 	}()
 	select {
 	case <-childClosed:
-	// TRIPWIRE: the child's events channel is closed as the last act of
-	// close(), an in-process operation with no real I/O; this normally
-	// completes in well under a second, so 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("child session did not close within timeout")
 	}
@@ -966,16 +902,11 @@ func TestParentCloseRejectsSubagentShellStartedDuringClose(t *testing.T) {
 
 	select {
 	case <-parentCloseDone:
-	// TRIPWIRE: parent.Close() here is an in-process operation over scripted
-	// state with no real I/O; 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("parent close did not finish")
 	}
 	select {
 	case <-childDone:
-	// TRIPWIRE: the child's ProcessInput call resumes once releaseModel is
-	// closed above and is otherwise scripted in-process work; 30s only fires
-	// on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("child turn did not finish")
 	}
@@ -1793,9 +1724,6 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		var promoRes tool.ExecResult
 		select {
 		case promoRes = <-promoResCh:
-		// TRIPWIRE: the fake clock fired foreground promotion right before this
-		// select, so ExecuteCall normally returns in milliseconds; 30s guards
-		// only against a genuine hang.
 		case <-time.After(30 * time.Second):
 			t.Fatal("streaming shell did not return after foreground timeout promotion")
 		}
@@ -1860,9 +1788,6 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		var gotExec execOut
 		select {
 		case gotExec = <-streamResCh:
-		// TRIPWIRE: the fake clock fired max_runtime_ms right before this select,
-		// so the signalled shell normally returns in milliseconds; 30s guards only
-		// against a genuine hang.
 		case <-time.After(30 * time.Second):
 			t.Fatal("streaming shell did not return after max_runtime_ms")
 		}
@@ -2531,7 +2456,7 @@ func TestShellToolConfinedCwdRefusalPreservesWorkViaCd(t *testing.T) {
 // than assuming the canonical name.
 func advertisedShellMode(t *testing.T, s *Session) map[string]any {
 	t.Helper()
-	name := providerToolName("shell", s.profile.ToolNameMap())
+	name := toolcatalog.ProviderName("shell", s.profile.ToolNameMap())
 	for _, def := range s.ToolDefinitions() {
 		if def.Name != name {
 			continue
@@ -2679,7 +2604,6 @@ func TestShellModeDetachedFollowsEnvironment(t *testing.T) {
 		}
 		select {
 		case <-receipts[0].done:
-		// TRIPWIRE: `exec true` reports completion in milliseconds; this bound only keeps a broken completion receipt from hanging the suite.
 		case <-time.After(10 * time.Second):
 			if p, err := os.FindProcess(receipts[0].pid); err == nil {
 				_ = p.Kill()
@@ -2733,21 +2657,21 @@ func TestShellTimeoutPolicyOneShotDefaults(t *testing.T) {
 
 	t.Run("policy helper", func(t *testing.T) {
 		t.Parallel()
-		interactive := &toolDeps{cmdTimeouts: func() (int, int) { return defaultShellBlockTimeoutMS, maxShellBlockTimeoutMS }}
-		oneShot := &toolDeps{turnEndsProcess: true, cmdTimeouts: func() (int, int) { return defaultShellBlockTimeoutMS, maxShellBlockTimeoutMS }}
-		oneShotCustomDef := &toolDeps{turnEndsProcess: true, cmdTimeouts: func() (int, int) { return 30_000, maxShellBlockTimeoutMS }}
+		interactive := &toolDeps{cmdTimeouts: func() (int, int) { return job.DefaultBlockTimeoutMS, job.MaxBlockTimeoutMS }}
+		oneShot := &toolDeps{turnEndsProcess: true, cmdTimeouts: func() (int, int) { return job.DefaultBlockTimeoutMS, job.MaxBlockTimeoutMS }}
+		oneShotCustomDef := &toolDeps{turnEndsProcess: true, cmdTimeouts: func() (int, int) { return 30_000, job.MaxBlockTimeoutMS }}
 
-		if got := applyShellTimeoutPolicy(interactive, shellArgs{Mode: shellModeForeground}); got.BlockTimeoutMS != defaultShellBlockTimeoutMS {
-			t.Fatalf("interactive foreground BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, defaultShellBlockTimeoutMS)
+		if got := applyShellTimeoutPolicy(interactive, shellArgs{Mode: shellModeForeground}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
+			t.Fatalf("interactive foreground BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
 		}
-		if got := applyShellTimeoutPolicy(oneShot, shellArgs{Mode: shellModeForeground}); got.BlockTimeoutMS != defaultShellBlockTimeoutMS {
-			t.Fatalf("one-shot foreground BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, defaultShellBlockTimeoutMS)
+		if got := applyShellTimeoutPolicy(oneShot, shellArgs{Mode: shellModeForeground}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
+			t.Fatalf("one-shot foreground BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
 		}
 		if got := applyShellTimeoutPolicy(oneShot, shellArgs{Mode: shellModeForeground, BlockTimeoutMS: 45_000}); got.BlockTimeoutMS != 45_000 {
 			t.Fatalf("one-shot explicit BlockTimeoutMS = %d, want 45000", got.BlockTimeoutMS)
 		}
-		if got := applyShellTimeoutPolicy(oneShot, shellArgs{Mode: shellModeBackground}); got.BlockTimeoutMS != defaultShellBlockTimeoutMS {
-			t.Fatalf("one-shot background BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, defaultShellBlockTimeoutMS)
+		if got := applyShellTimeoutPolicy(oneShot, shellArgs{Mode: shellModeBackground}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
+			t.Fatalf("one-shot background BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
 		}
 		if got := applyShellTimeoutPolicy(oneShotCustomDef, shellArgs{Mode: shellModeForeground}); got.BlockTimeoutMS != 30_000 {
 			t.Fatalf("one-shot custom default BlockTimeoutMS = %d, want 30000", got.BlockTimeoutMS)
@@ -2761,8 +2685,8 @@ func TestShellTimeoutPolicyOneShotDefaults(t *testing.T) {
 			turnEndsProcess bool
 			want            int
 		}{
-			{name: "interactive", turnEndsProcess: false, want: defaultShellBlockTimeoutMS},
-			{name: "one-shot", turnEndsProcess: true, want: defaultShellBlockTimeoutMS},
+			{name: "interactive", turnEndsProcess: false, want: job.DefaultBlockTimeoutMS},
+			{name: "one-shot", turnEndsProcess: true, want: job.DefaultBlockTimeoutMS},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()

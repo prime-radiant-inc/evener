@@ -1,7 +1,5 @@
 /* A block of media that is also its own open control. Every user-agent
- * button default is neutralized so the media reads as content; the class
- * name is distinct (not .root/.button) because layoutguard harnesses load
- * module stylesheets unscoped, side by side. */
+ * button default is neutralized so the media reads as content. */
 .zoomableMedia {
   display: block;
   box-sizing: border-box;

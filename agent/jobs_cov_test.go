@@ -2,11 +2,11 @@ package agent
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 )
 
 // TestNoteJobActivityTerminalJobGuard covers the terminal-job early-return in
@@ -50,9 +50,9 @@ func TestNoteJobActivityTerminalJobGuard(t *testing.T) {
 	}
 }
 
-// TestReadOutputHeadLiveAndStorePaths covers readOutputHead
+// TestReadOutputFromHeadLiveAndStorePaths covers readOutputFromHead
 // for both the live-running path and the store-only fallback path.
-func TestReadOutputHeadLiveAndStorePaths(t *testing.T) {
+func TestReadOutputFromHeadLiveAndStorePaths(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
@@ -60,9 +60,9 @@ func TestReadOutputHeadLiveAndStorePaths(t *testing.T) {
 		t.Fatalf("append: %v", err)
 	}
 	// Live running path.
-	content, total, truncated, err := jm.readOutputHead(rec.JobID, 5)
+	content, total, truncated, err := jm.readOutputFromHead(rec.JobID, 5)
 	if err != nil {
-		t.Fatalf("readOutputHead live: %v", err)
+		t.Fatalf("readOutputFromHead live: %v", err)
 	}
 	if content != "hello" {
 		t.Fatalf("content = %q, want 'hello'", content)
@@ -79,9 +79,9 @@ func TestReadOutputHeadLiveAndStorePaths(t *testing.T) {
 	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
-	content, total, truncated, err = jm.readOutputHead(rec.JobID, 100)
+	content, total, truncated, err = jm.readOutputFromHead(rec.JobID, 100)
 	if err != nil {
-		t.Fatalf("readOutputHead store: %v", err)
+		t.Fatalf("readOutputFromHead store: %v", err)
 	}
 	if content != "hello world\nsecond line\n" {
 		t.Fatalf("content = %q", content)
@@ -94,15 +94,15 @@ func TestReadOutputHeadLiveAndStorePaths(t *testing.T) {
 	}
 
 	// Not found.
-	_, _, _, err = jm.readOutputHead("job_missing", 100)
+	_, _, _, err = jm.readOutputFromHead("job_missing", 100)
 	if err == nil {
 		t.Fatal("missing job should error")
 	}
 }
 
-// TestReadOutputHeadStorePathStatsError covers the error path when the output
+// TestReadOutputFromHeadStorePathStatsError covers the error path when the output
 // file stats fail for a store-only job.
-func TestReadOutputHeadStorePathStatsError(t *testing.T) {
+func TestReadOutputFromHeadStorePathStatsError(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
@@ -118,44 +118,61 @@ func TestReadOutputHeadStorePathStatsError(t *testing.T) {
 	r := recs[rec.JobID]
 	outputPath := jm.outputPathForJob(r, rec.JobID)
 	_ = os.Remove(outputPath)
-	_, _, _, err := jm.readOutputHead(rec.JobID, 100)
+	_, _, _, err := jm.readOutputFromHead(rec.JobID, 100)
 	if err == nil {
 		t.Fatal("missing output file should error")
 	}
 }
 
-// TestOutputDroppedLiveAndStorePaths covers outputDropped
-// for both the live-running and store-only paths.
-func TestOutputDroppedLiveAndStorePaths(t *testing.T) {
+// TestReadOutputHeadTailReportsBytesDroppedByTheRetentionCap covers the dropped
+// byte count the terminal excerpt reports: the same pruned count reads back from
+// the live store and from the closed file, and an unpruned job reports none.
+func TestReadOutputHeadTailReportsBytesDroppedByTheRetentionCap(t *testing.T) {
 	t.Parallel()
+	const retentionCap = 64
 	jm := newTestJM(t)
-	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	// No output dropped yet on a live job.
-	dropped, err := jm.outputDropped(rec.JobID)
-	if err != nil {
-		t.Fatalf("outputDropped live: %v", err)
+	jm.createOutput = func(path string, _ int64) (*jobstore.OutputStore, error) {
+		return jobstore.CreateOutputNoSync(path, retentionCap)
 	}
-	if dropped != 0 {
-		t.Fatalf("dropped = %d, want 0", dropped)
+	pruned, err := jm.createShell(createShellOpts{Command: "pruned"})
+	if err != nil {
+		t.Fatalf("create pruned job: %v", err)
+	}
+	unpruned, err := jm.createShell(createShellOpts{Command: "unpruned"})
+	if err != nil {
+		t.Fatalf("create unpruned job: %v", err)
+	}
+	payload := strings.Repeat("discard-", 24) + "retained\n"
+	if _, err := jm.appendJobOutput(pruned.JobID, jm.running[pruned.JobID].output, []byte(payload)); err != nil {
+		t.Fatalf("append pruned payload: %v", err)
+	}
+	if _, err := jm.appendJobOutput(unpruned.JobID, jm.running[unpruned.JobID].output, []byte("short\n")); err != nil {
+		t.Fatalf("append unpruned payload: %v", err)
+	}
+	read := func(jobID string) jobview.OutputExcerpt {
+		t.Helper()
+		parts, err := jm.readOutputHeadTail(jobID, retentionCap, retentionCap, retentionCap)
+		if err != nil {
+			t.Fatalf("readOutputHeadTail(%s): %v", jobID, err)
+		}
+		return parts
 	}
 
-	// Store-only path after finalize.
+	live := read(pruned.JobID)
+	if live.RetainedStart <= 0 || live.RetainedStart >= int64(len(payload)) || live.TotalBytes != int64(len(payload)) {
+		t.Fatalf("live parts = %+v, want a positive dropped count inside %d total bytes", live, len(payload))
+	}
 	code := 0
-	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
-		t.Fatalf("finalize: %v", err)
+	for _, id := range []string{pruned.JobID, unpruned.JobID} {
+		if err := jm.finalize(id, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+			t.Fatalf("finalize %s: %v", id, err)
+		}
 	}
-	dropped, err = jm.outputDropped(rec.JobID)
-	if err != nil {
-		t.Fatalf("outputDropped store: %v", err)
+	if closed := read(pruned.JobID); closed.RetainedStart != live.RetainedStart || closed.TotalBytes != live.TotalBytes {
+		t.Fatalf("closed parts = %+v, want the live retainedStart %d and total %d", closed, live.RetainedStart, live.TotalBytes)
 	}
-	if dropped != 0 {
-		t.Fatalf("dropped = %d, want 0", dropped)
-	}
-
-	// Not found.
-	_, err = jm.outputDropped("job_missing")
-	if err == nil {
-		t.Fatal("missing job should error")
+	if closed := read(unpruned.JobID); closed.RetainedStart != 0 {
+		t.Fatalf("unpruned closed parts = %+v, want no dropped bytes", closed)
 	}
 }
 
@@ -215,92 +232,5 @@ func TestReadOutputWindowNotFound(t *testing.T) {
 	_, _, found, err := jm.readOutputPage("job_missing", nil, 100)
 	if err != nil || found {
 		t.Fatalf("missing job found=%v err=%v, want false nil", found, err)
-	}
-}
-
-// TestHeadOutput covers headOutput, the live output head
-// reader wrapper.
-func TestHeadOutput(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte("head content\n")); err != nil {
-		t.Fatalf("append: %v", err)
-	}
-	content, total, truncated, err := headOutput(jm.running[rec.JobID].output, 4)
-	if err != nil {
-		t.Fatalf("headOutput: %v", err)
-	}
-	if content != "head" {
-		t.Fatalf("content = %q, want 'head'", content)
-	}
-	if total != int64(len("head content\n")) {
-		t.Fatalf("total = %d", total)
-	}
-	if !truncated {
-		t.Fatal("should be truncated")
-	}
-}
-
-// TestValidateStructuredResultSchemaValidation covers validateStructuredResult
-// with a conforming value and a value missing a required field.
-func TestValidateStructuredResultSchemaValidation(t *testing.T) {
-	t.Parallel()
-	schema := map[string]any{
-		"type":       "object",
-		"properties": map[string]any{"required_field": map[string]any{"type": "string"}},
-		"required":   []string{"required_field"},
-	}
-	if err := validateStructuredResult(map[string]any{"required_field": "ok"}, schema); err != nil {
-		t.Fatalf("conforming value failed validation: %v", err)
-	}
-	if err := validateStructuredResult(map[string]any{"wrong": "value"}, schema); err == nil {
-		t.Fatal("non-conforming value should fail validation")
-	}
-}
-
-// TestAbandonRunningJob covers abandonRunningJob for a
-// single running job.
-func TestAbandonRunningJob(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte("some output\n")); err != nil {
-		t.Fatalf("append: %v", err)
-	}
-	jm.abandonRunningJob(rec.JobID)
-	// After abandon, the job should be out of jm.running.
-	jm.mu.Lock()
-	_, stillRunning := jm.running[rec.JobID]
-	jm.mu.Unlock()
-	if stillRunning {
-		t.Fatal("job should not be running after abandon")
-	}
-	// Abandoning a non-running job is a no-op.
-	jm.abandonRunningJob("job_nonexistent")
-}
-
-// TestReadClosedJobOutputChecksTheRecordTotal covers the record-total check: a
-// terminal record that disagrees is refused, a matching one reads, and a
-// running record skips the check.
-func TestReadClosedJobOutputChecksTheRecordTotal(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "test.log")
-	if err := os.WriteFile(logPath, []byte("hello world\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rec := &jobstore.JobRecord{Status: jobstore.StatusCompleted, OutputBytes: 999}
-	_, _, _, err := readClosedJobOutput(logPath, rec, 1024, false)
-	if err == nil || !strings.Contains(err.Error(), "does not match") {
-		t.Fatalf("mismatched OutputBytes: err = %v, want mismatch message", err)
-	}
-	rec.OutputBytes = int64(len("hello world\n"))
-	if _, total, _, err := readClosedJobOutput(logPath, rec, 1024, false); err != nil || total != rec.OutputBytes {
-		t.Fatalf("matching record: total %d, %v", total, err)
-	}
-	running := &jobstore.JobRecord{Status: jobstore.StatusRunning, OutputBytes: 999}
-	if _, _, _, err := readClosedJobOutput(logPath, running, 1024, false); err != nil {
-		t.Fatalf("non-terminal record should skip the total check: %v", err)
 	}
 }

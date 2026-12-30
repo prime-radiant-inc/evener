@@ -1,13 +1,14 @@
 package launchconfig
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/identifier"
 )
 
-func checkPathsFor(t *testing.T) {
+func TestPathsFor(t *testing.T) {
 	root := t.TempDir()
 	cwd := t.TempDir()
 	p, err := PathsFor(root, cwd)
@@ -77,7 +78,7 @@ func TestPathsFor_EmptyRootHasNoUserPaths(t *testing.T) {
 	}
 }
 
-func checkValidateRepoPath(t *testing.T) {
+func TestValidateRepoPath(t *testing.T) {
 	cases := []struct {
 		repo string
 		path string
@@ -100,11 +101,21 @@ func checkValidateRepoPath(t *testing.T) {
 	}
 }
 
-func checkValidateAbsolutePath(t *testing.T) {
+func TestValidateAbsolutePath(t *testing.T) {
 	if err := ValidateAbsolutePath("/abs/path"); err != nil {
 		t.Errorf("/abs/path: %v", err)
 	}
 	if err := ValidateAbsolutePath("rel/path"); err == nil {
 		t.Errorf("rel/path: want error")
+	}
+}
+
+func TestValidateRepoRelativePathResolutionError(t *testing.T) {
+	errSentinel := errors.New("rel failed")
+	err := validateRepoRelativePath("/repo", "child", func(string, string) (string, error) {
+		return "", errSentinel
+	})
+	if !errors.Is(err, errSentinel) {
+		t.Fatalf("validateRepoRelativePath error = %v, want the resolution failure", err)
 	}
 }

@@ -3,10 +3,12 @@ package agent
 import (
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/delivery"
 )
 
-func timerNotification(reason string, fires int, terminal bool) jobNotification {
-	n := watchNotification("", reason)
+func timerNotification(reason string, fires int, terminal bool) delivery.JobNotification {
+	n := delivery.WatchNotification("", reason)
 	n.WatchID, n.Fires, n.Note, n.IntervalSeconds, n.Terminal = "w1", fires, "PR #123: newer than id 456", 300, terminal
 	return n
 }
@@ -55,7 +57,7 @@ func TestFormatJobNotificationBlock_NoteIsBodyEscaped(t *testing.T) {
 
 func TestFormatJobNotificationBlock_NonTimerWatchUnchanged(t *testing.T) {
 	t.Parallel()
-	block := formatJobNotificationBlock(watchNotification("", "progress_tick"), notificationExcerpt{}, transcriptReaderAbsent)
+	block := formatJobNotificationBlock(delivery.WatchNotification("", "progress_tick"), notificationExcerpt{}, transcriptReaderAbsent)
 	if !strings.Contains(block, "Watch event triggered: progress_tick.") || strings.Contains(block, "watch_id=") {
 		t.Fatalf("non-timer watch block changed:\n%s", block)
 	}

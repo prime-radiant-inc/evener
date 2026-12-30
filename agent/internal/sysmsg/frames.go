@@ -6,14 +6,15 @@ import (
 	"primeradiant.com/evener/agent/internal/mdfence"
 )
 
-// answersMarker opens the reconciled reply to a pending ask_user question. A
+// AnswersMarker opens the reconciled reply to a pending ask_user question. A
 // line that starts with it is a frame from the person, never prose a model
 // wrote for itself.
-const answersMarker = "[answers]"
+const AnswersMarker = "[answers]"
 
 // HarnessFrameOpeners are the faux-XML frames only the harness opens at the
 // start of a line: a delegate's report or note, a finished job or a watch
-// fire, another session's message, runtime context, shared notes, and a skill's complete instructions.
+// fire, another session's message or a session's assigned task, runtime
+// context, shared notes, and a skill's complete instructions.
 // A model's own prose opening one of them reads to the next turn as runtime
 // direction rather than as the model's words.
 var HarnessFrameOpeners = []string{
@@ -22,7 +23,8 @@ var HarnessFrameOpeners = []string{
 	"<delegate-user-note",
 	"<system-notification",
 	"<watch-notification",
-	"<session-notification",
+	"<agent-peer-message",
+	"<agent-session-task",
 	"<system-reminder",
 	"<SYSTEM-REMINDER",
 	"<environment_context",
@@ -148,7 +150,7 @@ func escapeFrameAt(rest string, openers bool) (string, bool) {
 	if !ok {
 		return rest, false
 	}
-	if marker == answersMarker {
+	if marker == AnswersMarker {
 		return "&#91;" + rest[1:], true
 	}
 	return "&lt;" + rest[1:], true
@@ -157,8 +159,8 @@ func escapeFrameAt(rest string, openers bool) (string, bool) {
 // frameMarkerAt returns the harness-direction marker rest opens at a prose line
 // start: the answers marker, or with openers set a harness frame opener.
 func frameMarkerAt(rest string, openers bool) (string, bool) {
-	if after, ok := strings.CutPrefix(rest, answersMarker); ok && markerEnds(after) {
-		return answersMarker, true
+	if after, ok := strings.CutPrefix(rest, AnswersMarker); ok && markerEnds(after) {
+		return AnswersMarker, true
 	}
 	if !openers || rest[0] != '<' {
 		return "", false

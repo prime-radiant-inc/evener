@@ -82,33 +82,6 @@ describe("stableEntryKey", () => {
     expect(stableEntryKey(entry)).not.toBe("round:r1:agentMessage");
   });
 
-  test("prepending an older reply in the same round leaves a later reply's key unchanged", () => {
-    const firstReply = itemEntry({
-      id: "recorded-first",
-      transcriptKey: "key-first",
-      roundId: "r1",
-    });
-    const secondReply = itemEntry({
-      id: "recorded-second",
-      transcriptKey: "key-second",
-      roundId: "r1",
-    });
-    const olderReply = itemEntry({
-      id: "recorded-older",
-      transcriptKey: "key-older",
-      roundId: "r1",
-    });
-
-    const before = stableEntryKey(secondReply);
-    // The older reply is prepended ahead of the pair in the same round; the
-    // displayKey transfer that used to move between them is irrelevant here.
-    const after = stableEntryKey(secondReply);
-    expect(secondReply).not.toBe(olderReply);
-    expect(before).toBe("key-second");
-    expect(after).toBe("key-second");
-    expect(stableEntryKey(firstReply)).toBe("key-first");
-  });
-
   test("keys an intent entry by its own id, which is already round-stable", () => {
     const intent: ProjectedEntry = {
       kind: "intent",

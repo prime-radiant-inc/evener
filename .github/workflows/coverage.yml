@@ -1,0 +1,139 @@
+name: Coverage
+
+# A nightly report, outside every required check: nothing here can block a pull
+# request or the merge queue. Each measuring job uploads what it ran, and one
+# job gathers the results into a table in its run summary and a commit status
+# named "coverage". When every area is measured, the status is success; when any
+# area's coverage collection fails (producing n/a), the status is failure and
+# names the failed area count while keeping the healthy areas' numbers.
+
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: measure / ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: root
+            modules: .
+          - part: agent
+            modules: agent
+          - part: small
+            modules: llm auth envvars invariant identifier execsupport
+          - part: web
+            modules: web
+          - part: ios-kit
+            modules: ios-kit
+            runner: xcode-27
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
+    # Deadman, about three times the slowest part.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        if: matrix.part != 'ios-kit'
+
+      - name: Select the distribution toolchain
+        if: matrix.part == 'ios-kit'
+        run: sudo xcode-select --switch /Applications/Xcode_27.2.app
+
+      - name: Prepare enforcing sandbox for root tests
+        if: matrix.part == 'root'
+        uses: ./.github/actions/enforcing-sandbox
+
+      - name: Install the frontend
+        if: matrix.part == 'web'
+        run: make web-preflight
+
+      # The runner is this job's alone; see the same setting in ci.yml. The web
+      # part leaves two cores to vitest's own process, which collects coverage
+      # from the workers while tests with a time limit run.
+      - name: Measure
+        env:
+          LOAD_AWARE_LOAD1: ${{ matrix.part == 'web' && '2' || '0' }}
+          MODULES: ${{ matrix.modules }}
+        run: |
+          scripts/coverage/coverage-floor.sh --measure "$RUNNER_TEMP/coverage" --modules "$MODULES" ||
+            echo "::warning::this part's tests did not all pass, so its areas have no number"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coverage-${{ matrix.part }}
+          path: ${{ runner.temp }}/coverage
+          retention-days: 30
+
+  report:
+    needs: [measure]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage
+          merge-multiple: true
+
+      - name: Report
+        id: report
+        run: |
+          status=0
+          scripts/coverage/coverage-floor.sh --report "$RUNNER_TEMP/coverage" \
+            --status-line "$RUNNER_TEMP/status-line" \
+            --unmeasured-count "$RUNNER_TEMP/unmeasured-count" >"$RUNNER_TEMP/table" || status=$?
+          if [ -f "$RUNNER_TEMP/table" ]; then
+            { echo '```'; cat "$RUNNER_TEMP/table"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          fi
+          [ "$status" -eq 0 ] || echo "::warning::some areas have no number; the table says why"
+          echo "exit_code=$status" >>"$GITHUB_OUTPUT"
+
+      - name: Post the numbers as a commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MEASURE_RESULT: ${{ needs.measure.result }}
+          REPORT_EXIT: ${{ steps.report.outputs.exit_code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          numbers=""
+          [ -f "$RUNNER_TEMP/status-line" ] && numbers="$(cat "$RUNNER_TEMP/status-line")"
+          unmeasured=0
+          [ -f "$RUNNER_TEMP/unmeasured-count" ] && unmeasured="$(cat "$RUNNER_TEMP/unmeasured-count")"
+          if [ "${REPORT_EXIT:-1}" -eq 0 ] && [ "$MEASURE_RESULT" = "success" ] && [ -n "$numbers" ] && [ "$unmeasured" -eq 0 ]; then
+            state="success"
+            description="$numbers"
+          elif [ "$unmeasured" -gt 0 ]; then
+            state="failure"
+            noun="areas"
+            [ "$unmeasured" -eq 1 ] && noun="area"
+            description="$(printf '%.140s' "$unmeasured $noun unmeasured${numbers:+ ($numbers)}")"
+          else
+            state="failure"
+            description="$(printf '%.140s' "coverage check failed${numbers:+ ($numbers)}")"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" --silent \
+            -f state="$state" -f context=coverage -f target_url="$RUN_URL" \
+            -f description="$description"

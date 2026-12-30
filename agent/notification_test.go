@@ -15,36 +15,20 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 )
-
-// requestsContain reports whether any text content part across any recorded
-// request message contains every wanted substring.
-func requestsContain(reqs []llm.Request, wants ...string) bool {
-	for _, r := range reqs {
-		for _, m := range r.Messages {
-			text := m.Text()
-			all := true
-			for _, w := range wants {
-				if !strings.Contains(text, w) {
-					all = false
-					break
-				}
-			}
-			if all {
-				return true
-			}
-		}
-	}
-	return false
-}
 
 func enqueueCompletedJobNotification(t *testing.T, sess *Session, jobID string) {
 	t.Helper()
@@ -83,7 +67,7 @@ func enqueueCompletedJobNotification(t *testing.T, sess *Session, jobID string) 
 	}); err != nil {
 		t.Fatalf("append delegate notification pending: %v", err)
 	}
-	sess.enqueueJobNotification(jobNotification{JobID: jobID})
+	sess.enqueueJobNotification(delivery.JobNotification{JobID: jobID})
 }
 
 // TestNotificationTurn_DrivesModelRequestWithReminder proves that a notification
@@ -197,19 +181,13 @@ func TestNotificationTurnOwnsDurableReminderAndPendingClientSteering(t *testing.
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
 	}
-	select {
-	case <-steerAccepted:
-		// TRIPWIRE: scripted provider execution should accept steering promptly;
-		// this bound prevents a broken notification turn from hanging the suite.
-	case <-time.After(5 * time.Second):
-		t.Fatal("notification provider call did not accept client steering")
-	}
+	testwait.Receive(t, "the notification provider call to accept client steering", steerAccepted)
 	_, starts := recorder.snapshot()
 	if len(starts) != 1 || starts[0].TurnID == "" {
 		t.Fatalf("notification EventTurnStarted = %#v, want one nonempty owner", starts)
 	}
 	owner := starts[0].TurnID
-	data, err := readTranscriptFull(context.Background(), sess.TranscriptPath(), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), sess.TranscriptPath(), "")
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}
@@ -249,7 +227,7 @@ func TestNotificationTurnOwnsDaemonSteeringAfterCompletedUserTurn(t *testing.T) 
 	if len(starts) != 1 || starts[0].TurnID == "" {
 		t.Fatalf("notification EventTurnStarted = %#v, want one nonempty owner", starts)
 	}
-	data, err := readTranscriptFull(context.Background(), sess.TranscriptPath(), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), sess.TranscriptPath(), "")
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}
@@ -289,7 +267,7 @@ func TestNotificationTurnOwnsDirectRetrySteering(t *testing.T) {
 	}
 	saved := indexedNotificationSteering(t, sess.TranscriptPath(), filepath.Join(t.TempDir(), "saved-index"))
 
-	data, err := readTranscriptFull(context.Background(), sess.TranscriptPath(), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), sess.TranscriptPath(), "")
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}
@@ -470,8 +448,7 @@ func TestNotificationPendingAfterToolRunsBeforeAnotherNormalRound(t *testing.T) 
 		},
 	)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "start work", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -561,8 +538,7 @@ func TestNotificationTurnDeliversLaterCompletionBeforeTurnEnds(t *testing.T) {
 	registerNotificationTestTools(t, sess, jobB)
 	enqueueCompletedJobNotification(t, sess, jobA)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
 	}
@@ -605,8 +581,7 @@ func TestNotificationTurnWithoutLaterArrivalsRunsItsOwnBatchOnly(t *testing.T) {
 	registerNotificationTestTools(t, sess, "")
 	enqueueCompletedJobNotification(t, sess, jobA)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
 	}
@@ -633,9 +608,9 @@ func TestNotificationTurnWithoutLaterArrivalsRunsItsOwnBatchOnly(t *testing.T) {
 func TestAcceptNotificationInput_PersistsNotificationKind(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.events = make(chan events.SessionEvent, 4)
+	s.stream.queue = make(chan events.SessionEvent, 4)
 	appendPendingJobNotificationRecordWithProvenance(t, s.jobManager, s.ID(), "job_A", nil)
-	s.enqueueJobNotification(jobNotification{
+	s.enqueueJobNotification(delivery.JobNotification{
 		JobID:   "job_A",
 		JobType: string(jobstore.JobShell),
 		Status:  string(jobstore.StatusCompleted),
@@ -868,8 +843,7 @@ func TestNotification_InterleavesWithActiveGoal(t *testing.T) {
 
 	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "begin", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -1033,7 +1007,7 @@ func TestNotification_BreakerFiresUnderSustainedNotifications(t *testing.T) {
 
 	sess.getOrCreateGoalStore().Set("never-progress objective", time.Now())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second) // TRIPWIRE: scripted in-process adapter driving many sustained-notification rounds; no real I/O, only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	// The call may end in nil (breaker fired, idle) — the goal status is the
 	// authoritative assertion, not the call's error, so we don't fail on err here.
@@ -1106,8 +1080,7 @@ func TestNotification_GoalContinuesInlineWithoutKickFunc(t *testing.T) {
 		return base3(req)
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "begin", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -1158,7 +1131,7 @@ func TestNotificationNoOpDroppedDeferredGoalContinuationDoesNotSuppressSessionEn
 	}
 	sess.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, sess.ID())
-	sess.appendTurn(schema.TurnSteering, llm.User(formatJobNotificationBlock(jobNotification{JobID: "job_X"}, notificationExcerpt{}, transcriptReaderDirect)))
+	sess.appendTurn(schema.TurnSteering, llm.User(formatJobNotificationBlock(delivery.JobNotification{JobID: "job_X"}, notificationExcerpt{}, transcriptReaderDirect)))
 
 	origAppend := jm.appendEvent
 	jm.appendEvent = func(e jobstore.Event) error {
@@ -1171,12 +1144,11 @@ func TestNotificationNoOpDroppedDeferredGoalContinuationDoesNotSuppressSessionEn
 	}
 	base1 := adapter.stepAt(1)
 	adapter.setStepAt(1, func(req llm.Request) llm.Response {
-		sess.enqueueJobNotification(jobNotification{JobID: "job_X"})
+		sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_X"})
 		return base1(req)
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "begin", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -1253,8 +1225,7 @@ func TestNotification_GoalClearedDuringInterleaveStops(t *testing.T) {
 		return base4(req)
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "begin", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -1335,8 +1306,7 @@ func TestNotification_GoalRetargetedDuringInterleaveUsesNewObjective(t *testing.
 		return base5(req)
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "begin", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -1398,8 +1368,7 @@ func TestNotificationArrivingOnLastAllowedRoundStaysPending(t *testing.T) {
 	registerNotificationTestTools(t, sess, jobB)
 	enqueueCompletedJobNotification(t, sess, jobA)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	// The capped turn ends at its round limit; that error is expected.
 	_, _ = sess.ProcessInputKind(ctx, "", nil, EntryNotification)
 
@@ -1434,8 +1403,7 @@ func TestNotificationTurnStoppedDuringRoundEndCompactionLeavesLateArrivalPending
 	t.Parallel()
 	const jobA, jobB = "job_opens_stopped_turn", "job_arrives_before_stop"
 	const summarizerProvider = "notification-stop-summarizer"
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	turnCtx, stop := context.WithCancel(ctx)
 	defer stop()
 
@@ -1514,8 +1482,7 @@ func TestNotificationTurnDeliversCompletionDuringPauseTurnContinuation(t *testin
 	sess = newSession(t, withAdapter(adapter), withConfig(SessionConfig{}))
 	enqueueCompletedJobNotification(t, sess, jobA)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
 	}
@@ -1558,8 +1525,7 @@ func TestNotificationTurnLateArrivalSurvivesLocalAdmissionFailureOnFinalRound(t 
 	registerNotificationTestTools(t, sess, jobB)
 	enqueueCompletedJobNotification(t, sess, jobA)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	// The capped turn ends at its round limit; that error is expected.
 	_, _ = sess.ProcessInputKind(ctx, "", nil, EntryNotification)
 
@@ -1573,7 +1539,7 @@ func TestNotificationTurnLateArrivalSurvivesLocalAdmissionFailureOnFinalRound(t 
 		t.Fatal("job B is not owed to the next wake")
 	}
 	wakesBefore := wakes.Load()
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	if wakes.Load() == wakesBefore {
 		t.Fatal("nothing woke the session to deliver job B")
@@ -1612,8 +1578,7 @@ func TestNotificationTurnOpeningBatchSurvivesLocalAdmissionFailure(t *testing.T)
 	sess := newSession(t, withClient(client), withConfig(SessionConfig{MaxToolRoundsPerInput: 1}))
 	enqueueCompletedJobNotification(t, sess, jobA)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	// The capped turn ends at its round limit; that error is expected.
 	_, _ = sess.ProcessInputKind(ctx, "", nil, EntryNotification)
 
@@ -1661,8 +1626,7 @@ func TestJobNotificationAfterIdleSetModelCarriesEnvironmentDiff(t *testing.T) {
 	)
 	launchPrompt := sess.cachedSystemPrompt
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "start job", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -1715,21 +1679,20 @@ func TestNotificationTurnSettlesCallerWatchSendBeforeItsModelCall(t *testing.T) 
 	})
 	sess = newSession(t, withAdapter(adapter), withConfig(SessionConfig{}))
 	jm := sess.jobManager
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
 		Note:   ping,
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
 	onSessionEventKD(jm, events.EventCommunicate, nil)
-	pending := jm.pendingWatchSendDeliveries(nil)
+	pending := jm.pendingWatchSendDeliveries()
 	if len(pending) != 1 {
 		t.Fatalf("pending watch sends = %d, want the one frame", len(pending))
 	}
 	deliveryID = pending[0].state.DeliveryID
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if err := sess.drainPendingWatchSends(ctx); err != nil {
 		t.Fatalf("drain watch sends: %v", err)
 	}
@@ -1763,15 +1726,14 @@ func TestNotificationOwedThroughRepeatedAdmissionRefusalStopsWaking(t *testing.T
 	sess.SetNotifyFunc(func() { wakes.Add(1) })
 	enqueueCompletedJobNotification(t, sess, jobA)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	// Drive notification turns the way the paced retry would, for as long as it
 	// keeps waking the session, up to a ceiling the bound must stay well under.
 	turns := 0
 	for ; turns < 5; turns++ {
 		_, _ = sess.ProcessInputKind(ctx, "", nil, EntryNotification)
 		before := wakes.Load()
-		clk.Advance(jobNotificationRetryMaxDelay)
+		clk.Advance(backoff.MaxDelay)
 		clk.Drain()
 		if wakes.Load() == before {
 			turns++
@@ -1800,8 +1762,7 @@ func TestNotificationOwedThroughRepeatedAdmissionRefusalStopsWaking(t *testing.T
 func TestNotificationTurnStoppedBeforeItsRequestIsSentKeepsTheCompletionOwed(t *testing.T) {
 	t.Parallel()
 	const jobA = "job_stopped_before_send"
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	turnCtx, stop := context.WithCancel(ctx)
 	defer stop()
 

@@ -60,7 +60,7 @@ func TestSeatbeltManagedAliasSkipsLinkedTargetWalk(t *testing.T) {
 		policy.managedContentRootsResolved = nil
 		policy.managedContentRootsOnDisk = nil
 		for range 2 {
-			_, params := SeatbeltPolicy(policy, "/evener-session-tmp", identityCanon)
+			_, params := SeatbeltPolicy(policy, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 			walked := false
 			for _, param := range params {
 				if param.Path == target {

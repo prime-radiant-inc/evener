@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/fuzz/fault"
 	"primeradiant.com/evener/fuzz/oracle"
@@ -420,10 +421,10 @@ func FuzzJobtoolsFormat(f *testing.F) {
 			t.Fatalf("formatJobList produced invalid UTF-8")
 		}
 
-		watch := jobtools_buildWatchResult(r)
-		oracle.Deterministic(t, formatJobWatch, watch, func(a, b string) bool { return a == b })
-		if s := formatJobWatch(watch); !utf8.ValidString(s) {
-			t.Fatalf("formatJobWatch produced invalid UTF-8")
+		result := jobtools_buildWatchResult(r)
+		oracle.Deterministic(t, watch.FormatResult, result, func(a, b string) bool { return a == b })
+		if s := watch.FormatResult(result); !utf8.ValidString(s) {
+			t.Fatalf("watch.FormatResult produced invalid UTF-8")
 		}
 
 		stop := jobStopResult{
@@ -508,8 +509,8 @@ func jobtools_buildListResult(r *jobtools_reader) jobListResult {
 	return res
 }
 
-func jobtools_buildWatchResult(r *jobtools_reader) jobWatchToolResult {
-	out := jobWatchToolResult{
+func jobtools_buildWatchResult(r *jobtools_reader) watch.ToolResult {
+	out := watch.ToolResult{
 		WatchID:            r.str(),
 		Source:             r.str(),
 		Watching:           r.booln(),
@@ -525,10 +526,10 @@ func jobtools_buildWatchResult(r *jobtools_reader) jobWatchToolResult {
 		out.Events = append(out.Events, r.str())
 	}
 	if r.booln() {
-		out.EventFilter = &jobWatchToolEventFilter{ToolName: r.str(), Status: r.str()}
+		out.EventFilter = &watch.ToolEventFilter{ToolName: r.str(), Status: r.str()}
 	}
 	if r.booln() {
-		out.Send = &jobWatchToolSendArgs{To: r.str()}
+		out.Send = &watch.ToolSend{To: r.str()}
 	}
 	out.Every = r.intn(5)
 	return out

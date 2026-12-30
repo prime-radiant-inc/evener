@@ -39,7 +39,7 @@ func endpointTestRoot(t *testing.T) (string, string) {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(key, "EVENER_") && key != "EVENER_HOST_TEMP_BASES" && key != liveStackWarmEnv {
+		if strings.HasPrefix(key, "EVENER_") && key != "EVENER_HOST_TEMP_BASES" && key != "EVENER_OFFLINE" && key != liveStackWarmEnv {
 			t.Setenv(key, "")
 			_ = os.Unsetenv(key)
 		}
@@ -281,13 +281,9 @@ func TestEndpointRejectsReusedPort(t *testing.T) {
 	if report.State == "running" || report.Running != nil {
 		t.Fatalf("accepted old identity: %+v", report)
 	}
-	select {
-	case h := <-requests:
-		if h.Get("Authorization") != "" {
-			t.Fatal("sent token on probe")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("did not probe replacement")
+	h := testwait.Receive(t, "the replacement probe request", requests)
+	if h.Get("Authorization") != "" {
+		t.Fatal("sent token on probe")
 	}
 }
 func TestEndpointConfigChangedWhileRunning(t *testing.T) {

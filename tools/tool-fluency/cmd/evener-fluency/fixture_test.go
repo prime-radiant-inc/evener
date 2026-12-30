@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/agent/sandbox"
 )
 
 // TestMaterializeFixtureGitCommitsFilesAndLeavesUntrackedOut: a git fixture is
@@ -168,7 +170,7 @@ func TestRunProbeRemovesTheCLISessionsScratchTree(t *testing.T) {
 	}
 	t.Setenv("TMPDIR", tmp)
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
-	tree := filepath.Join(tmp, "evener-scratch-"+id)
+	tree := filepath.Join(sandbox.UserTempDir(tmp), "scratch", id)
 	bin := filepath.Join(t.TempDir(), "fake-evener")
 	// Like a real run: a root meta in --state-dir and a named scratch in TMPDIR.
 	mustWrite(t, bin, `#!/bin/sh
@@ -176,7 +178,7 @@ while [ $# -gt 0 ]; do
   if [ "$1" = "--state-dir" ]; then state="$2"; fi
   shift
 done
-mkdir -p "$state/sessions" "$TMPDIR/evener-scratch-`+id+`/`+id+`"
+mkdir -p "$state/sessions" "`+filepath.Join(tree, id)+`"
 printf '{"id":"`+id+`"}' > "$state/sessions/`+id+`.meta.json"
 `)
 	if err := os.Chmod(bin, 0o755); err != nil {

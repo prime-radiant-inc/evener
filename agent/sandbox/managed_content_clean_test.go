@@ -30,7 +30,7 @@ func TestBwrapCleanManagedRootSkipsWalkButUserSkillsStillWalk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := buildBwrapArgv(rp, t.TempDir(), cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 	if !hasSeq(args, "--ro-bind", cache, cache) {
 		t.Errorf("clean managed root must stay granted: %v", args)
 	}
@@ -62,7 +62,7 @@ func TestBwrapUnverifiedManagedRootKeepsWalk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := buildBwrapArgv(rp, t.TempDir(), cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 	if !hasSeq(args, "--ro-bind", cache, cache) || !hasSeq(args, "--tmpfs", cacheGit) {
 		t.Errorf("unverified managed root must keep its grant and walk: %v", args)
 	}
@@ -99,7 +99,7 @@ func TestSeatbeltCleanManagedRootSkipsLinkedTargetWalk(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+		text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 		if !strings.Contains(text, `regex #"`+gitBelowRootRegex(cache)+`"`) {
 			t.Errorf("Seatbelt must keep its path-free .git name rule for a clean managed root:\n%s", text)
 		}
@@ -124,7 +124,7 @@ func TestSeatbeltCleanManagedRootSkipsLinkedTargetWalk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, unverifiedParams := SeatbeltPolicy(unverified, "/evener-session-tmp", identityCanon)
+	_, unverifiedParams := SeatbeltPolicy(unverified, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 	foundCache := false
 	foundSkill := false
 	for _, p := range unverifiedParams {
@@ -141,26 +141,18 @@ func TestSeatbeltCleanManagedRootSkipsLinkedTargetWalk(t *testing.T) {
 }
 
 type managedProbeSystem struct {
+	stubProbeSystem
 	home string
-	env  map[string]string
 }
 
-func (s managedProbeSystem) goos() string                    { return "darwin" }
-func (s managedProbeSystem) getenv(name string) string       { return s.env[name] }
-func (s managedProbeSystem) environ() []string               { return nil }
-func (s managedProbeSystem) userHomeDir() (string, error)    { return s.home, nil }
-func (s managedProbeSystem) loginHomeDir() (string, error)   { return s.home, nil }
-func (s managedProbeSystem) lookPath(string) (string, error) { return "", errors.New("not found") }
+func (s managedProbeSystem) environ() []string             { return nil }
+func (s managedProbeSystem) userHomeDir() (string, error)  { return s.home, nil }
+func (s managedProbeSystem) loginHomeDir() (string, error) { return s.home, nil }
 func (s managedProbeSystem) nonDirectoryFile(path string) bool {
 	return path == "/usr/bin/sandbox-exec"
 }
-func (s managedProbeSystem) userConfigDir() (string, error) { return "", errors.New("no") }
 func (s managedProbeSystem) readFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
-}
-func (s managedProbeSystem) run(context.Context, string, ...string) error { return errors.New("no") }
-func (s managedProbeSystem) combinedOutput(context.Context, string, ...string) ([]byte, error) {
-	return nil, errors.New("no")
 }
 func (s managedProbeSystem) output(context.Context, string, ...string) ([]byte, error) {
 	return nil, errors.New("no")
@@ -197,7 +189,8 @@ func TestProbeResolveSeatbeltWithASymlinkedManagedRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(realConfig, "plugins", "store-format.json"), []byte(`{"version":1,"managed_content":"clean"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	facts := probeHost(managedProbeSystem{home: home, env: map[string]string{"XDG_CONFIG_HOME": configBase}})
+	stubProbe := stubProbeSystem{env: map[string]string{"XDG_CONFIG_HOME": configBase}}
+	facts := probeHost(managedProbeSystem{home: home, stubProbeSystem: stubProbe})
 	if !facts.EvenerManagedContentClean {
 		t.Fatal("probe did not read the clean store marker through the symlinked config root")
 	}
@@ -218,7 +211,7 @@ func TestProbeResolveSeatbeltWithASymlinkedManagedRoot(t *testing.T) {
 	if rp.ManagedWalkExempt(resolve(filepath.Join(configBase, "evener", "skills"))) {
 		t.Fatal("user-skills root was exempted")
 	}
-	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", resolve)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, resolve)
 	for _, p := range params {
 		if p.Path == resolve(cacheTarget) {
 			t.Errorf("symlinked managed root was still walked: %s", p.Path)

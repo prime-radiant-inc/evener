@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -22,7 +24,7 @@ import (
 // session_tool_round.go) is only reached from the branch that handles a round
 // WITH tool calls -- a bare-text round takes the len(calls)==0 branch
 // (session_lifecycle.go) and, once the bare-text retry budget
-// (maxBareTextRetries) is spent, the turn ends there without ever reaching
+// (turn.MaxBareTextRetries) is spent, the turn ends there without ever reaching
 // either drain site.
 //
 // What this test settles is whether that gap actually strands the steering
@@ -61,10 +63,10 @@ func TestSteeringArrivingMidTurnIsDeliveredByTheWakeAfterABareTextEnd(t *testing
 						ClientMutationID: "cm-steer-mid-turn",
 						Input:            []appwire.InputItem{{Type: "text", Text: "steer mid turn"}},
 					})
-					steerStableTurnID = sess.clientMutations.snapshot().PendingExecutions["cm-steer-mid-turn"].TurnID
+					steerStableTurnID = sess.clientMutations.Snapshot().PendingExecutions["cm-steer-mid-turn"].TurnID
 				})
 			}
-			if calls <= maxBareTextRetries+1 {
+			if calls <= turn.MaxBareTextRetries+1 {
 				// Bare text, no tool calls, for the whole of the first turn:
 				// it never calls the result tool and never has a tool round
 				// of its own, so neither in-turn steering drain site is ever
@@ -119,7 +121,7 @@ func TestSteeringArrivingMidTurnIsDeliveredByTheWakeAfterABareTextEnd(t *testing
 	// The premise: the turn's own delivery paths did not drain it, and it was
 	// genuinely a running, durably-claimed turn while the steer landed. If
 	// either fails, the test is not exercising the shape the kata describes.
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after the first turn ended, want it released (this assertion runs after the turn returns, so it only confirms cleanup -- see the mid-turn check inside the adapter for the live claim)", got)
 	}
 	if !sess.hasPendingSteering() {
@@ -151,7 +153,7 @@ func TestSteeringArrivingMidTurnIsDeliveredByTheWakeAfterABareTextEnd(t *testing
 		t.Fatalf("delivered steering count = %d, want 1", got)
 	}
 
-	data, err := readTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
 	if err != nil {
 		t.Fatalf("read persisted transcript: %v", err)
 	}

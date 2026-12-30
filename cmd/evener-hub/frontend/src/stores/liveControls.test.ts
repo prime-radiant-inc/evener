@@ -290,42 +290,46 @@ test("browserSendRecovery maps recoveryFence's four faces", () => {
 });
 
 // availabilityFor's answers, now read from the shared decision. These are the
-// rows the composer renders from: Send-resumes keeps Send with a parked send,
+// rows the composer renders from: Send-resumes queues behind a waiting message,
 // the folded face refuses a second send, blocked refuses both, and the
 // unfenced faces stay the table's plus the browser's shut-down substitution.
 test("foreign recovery never substitutes a Send for the owning harness capability", () => {
   const owner = { ...decisionTarget("idle", { send: false, queue: false }), harness: "pi" };
-  expect(sendQueueDecisionFor({ ...owner, resumeRequired: true }, false, true).action).toBe("none");
-  expect(sendQueueDecisionFor(owner, false, false).action).toBe("none");
+  expect(sendQueueDecisionFor({ ...owner, resumeRequired: true }, "none", true).action).toBe("none");
+  expect(sendQueueDecisionFor(owner, "none", false).action).toBe("none");
 });
 
 test("sendQueueDecisionFor applies the shared gate to the browser's faces", () => {
-  expect(sendQueueDecisionFor(decisionTarget("notLoaded"), true, true)).toEqual({
+  expect(sendQueueDecisionFor(decisionTarget("notLoaded"), "none", true)).toEqual({
     action: "send",
     reason: "recovery-send",
   });
-  expect(sendQueueDecisionFor(decisionTarget("notLoaded", { resumeOnlyFoldable: true }), false, true)).toEqual({
-    action: "send",
-    reason: "resume-folded",
-  });
-  expect(sendQueueDecisionFor(decisionTarget("notLoaded", { resumeOnlyFoldable: true }), true, true)).toEqual({
-    action: "none",
-    reason: "pending-send-in-flight",
-  });
-  expect(sendQueueDecisionFor(decisionTarget("notLoaded"), false, false, { stopInFlight: true })).toEqual({
-    action: "none",
-    reason: "recovery-fenced",
-  });
-  expect(sendQueueDecisionFor(decisionTarget("idle"), false, false)).toEqual({
-    action: "send",
-    reason: "plain-send",
-  });
-  expect(sendQueueDecisionFor(decisionTarget("idle"), true, false)).toEqual({ action: "queue", reason: "queue" });
-  expect(sendQueueDecisionFor(decisionTarget("active"), false, false)).toEqual({
+  expect(sendQueueDecisionFor(decisionTarget("notLoaded"), "sending", true)).toEqual({
     action: "queue",
     reason: "queue",
   });
-  expect(sendQueueDecisionFor(decisionTarget("ended"), false, false)).toEqual({
+  expect(sendQueueDecisionFor(decisionTarget("notLoaded", { resumeOnlyFoldable: true }), "none", true)).toEqual({
+    action: "send",
+    reason: "resume-folded",
+  });
+  expect(sendQueueDecisionFor(decisionTarget("notLoaded", { resumeOnlyFoldable: true }), "sending", true)).toEqual({
+    action: "none",
+    reason: "pending-send-in-flight",
+  });
+  expect(sendQueueDecisionFor(decisionTarget("notLoaded"), "none", false, { stopInFlight: true })).toEqual({
+    action: "none",
+    reason: "recovery-fenced",
+  });
+  expect(sendQueueDecisionFor(decisionTarget("idle"), "none", false)).toEqual({
+    action: "send",
+    reason: "plain-send",
+  });
+  expect(sendQueueDecisionFor(decisionTarget("idle"), "sending", false)).toEqual({ action: "queue", reason: "queue" });
+  expect(sendQueueDecisionFor(decisionTarget("active"), "none", false)).toEqual({
+    action: "queue",
+    reason: "queue",
+  });
+  expect(sendQueueDecisionFor(decisionTarget("ended"), "none", false)).toEqual({
     action: "send",
     reason: "shut-down-send",
   });
@@ -359,7 +363,7 @@ test("a browser send-queue decision is never resume", () => {
     for (const capabilities of capabilityPairs) {
       for (const resumeOnlyFoldable of [false, true]) {
         for (const restartObligated of [false, true]) {
-          for (const pendingSend of [false, true]) {
+          for (const pendingSend of ["none", "held", "sending"] as const) {
             for (const signals of signalSets) {
               const target = decisionTarget(status, { ...capabilities, resumeOnlyFoldable });
               expect(sendQueueDecisionFor(target, pendingSend, restartObligated, signals).action).not.toBe("resume");
@@ -378,16 +382,16 @@ test("a browser send-queue decision is never resume", () => {
 // branch would have answered { canSend: true, canQueue: false } for it; the
 // gate's first row refuses instead.
 test("sendQueueDecisionFor answers restart-required before the recovery face", () => {
-  expect(sendQueueDecisionFor(decisionTarget("restartRequired", { resumeOnlyFoldable: true }), false, false)).toEqual({
+  expect(sendQueueDecisionFor(decisionTarget("restartRequired", { resumeOnlyFoldable: true }), "none", false)).toEqual({
     action: "none",
     reason: "restart-required",
   });
   // The obligation's blocked face loses to the same first row.
-  expect(sendQueueDecisionFor(decisionTarget("restartRequired"), false, true)).toEqual({
+  expect(sendQueueDecisionFor(decisionTarget("restartRequired"), "none", true)).toEqual({
     action: "none",
     reason: "restart-required",
   });
-  expect(sendQueueDecisionFor(decisionTarget("restartRequired"), true, true)).toEqual({
+  expect(sendQueueDecisionFor(decisionTarget("restartRequired"), "sending", true)).toEqual({
     action: "none",
     reason: "restart-required",
   });

@@ -191,17 +191,7 @@ func dailyTranscript(t *testing.T, root, workspace string) (transcript.Header, [
 	t.Helper()
 	var header transcript.Header
 	var entries []transcript.Entry
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(path, ".transcript.jsonl") {
-			return nil
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
+	err := walkSessionFiles(root, schema.SessionTranscriptSuffix, func(_ string, b []byte) error {
 		lines := bytes.Split(bytes.TrimSpace(b), []byte("\n"))
 		h, err := transcript.DecodeHeader(lines[0])
 		if err != nil {

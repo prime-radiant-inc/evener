@@ -36,6 +36,7 @@ func TestProjectRollupGolden(t *testing.T) {
 		metas []schema.SessionMeta
 		live  []LiveEntry
 		want  rollup
+		check func(*testing.T, Tree)
 	}{
 		{
 			name:  "idle root with an active in-process child is working",
@@ -48,6 +49,12 @@ func TestProjectRollupGolden(t *testing.T) {
 			metas: []schema.SessionMeta{meta("root", "", false), meta("child", "root", true)},
 			live:  []LiveEntry{{PID: 1, SessionID: "root", Status: appwire.ThreadStatusIdle, RunningSubagentIDs: []string{"child"}}},
 			want:  rollup{"idle", 0, 0, false},
+			check: func(t *testing.T, tree Tree) {
+				sessions := allSessions(tree.Projects[0])
+				if len(sessions) != 1 || sessions[0].ID != "root" || sessions[0].State != "idle" || len(sessions[0].Children) != 0 {
+					t.Fatalf("sessions = %+v, want one idle parent with no children", sessions)
+				}
+			},
 		},
 		{
 			name:  "idle child with a running job keeps the project working",
@@ -87,6 +94,16 @@ func TestProjectRollupGolden(t *testing.T) {
 					RunningSubagentStates: map[string]string{"grandchild": appwire.ThreadStatusActive}},
 			},
 			want: rollup{"active", 1, 0, true},
+			check: func(t *testing.T, tree Tree) {
+				current := tree.Projects[0].Current
+				if len(current) != 1 {
+					t.Fatalf("current = %+v, want one current parent", current)
+				}
+				parent := current[0]
+				if parent.ID != "root" || parent.State != "idle" || len(parent.Children) != 0 {
+					t.Fatalf("parent = %+v, want root idle with no subagent rows", parent)
+				}
+			},
 		},
 		{
 			name: "a subagent of a nested fork original raises the continuation",
@@ -131,6 +148,113 @@ func TestProjectRollupGolden(t *testing.T) {
 			live:  []LiveEntry{{PID: 2, SessionID: "orphan", Status: appwire.ThreadStatusActive, RunningJobs: job}},
 			want:  rollup{"", 0, 0, false},
 		},
+		{
+			name: "an errored grandchild listed by the root does not raise the rollup",
+			metas: []schema.SessionMeta{
+				meta("coord", "", false), meta("delegate", "coord", true), meta("granddelegate", "delegate", true),
+			},
+			live: []LiveEntry{{PID: 1, SessionID: "coord", Status: appwire.ThreadStatusIdle,
+				RunningSubagentIDs: []string{"delegate", "granddelegate"},
+				RunningSubagentStates: map[string]string{
+					"delegate":      "idle",
+					"granddelegate": appwire.ThreadStatusSystemError,
+				}}},
+			want: rollup{"idle", 0, 0, false},
+		},
+		{
+			name: "an active grandchild listed by the root makes it working",
+			metas: []schema.SessionMeta{
+				meta("coord", "", false), meta("delegate", "coord", true), meta("granddelegate", "delegate", true),
+			},
+			live: []LiveEntry{{PID: 1, SessionID: "coord", Status: appwire.ThreadStatusIdle,
+				RunningSubagentIDs: []string{"delegate", "granddelegate"},
+				RunningSubagentStates: map[string]string{
+					"delegate":      "idle",
+					"granddelegate": appwire.ThreadStatusActive,
+				}}},
+			want: rollup{"active", 1, 0, true},
+		},
+		{
+			name: "an errored coordinator counts once beside an active child",
+			metas: []schema.SessionMeta{
+				meta("coord", "", false), meta("activechild", "coord", true),
+			},
+			live: []LiveEntry{
+				{PID: 1, SessionID: "coord", Status: appwire.ThreadStatusSystemError},
+				{PID: 2, SessionID: "activechild", Status: appwire.ThreadStatusActive},
+			},
+			want: rollup{"errored", 0, 1, true},
+		},
+		{
+			name:  "an unlisted child awaiting does not raise its root",
+			metas: []schema.SessionMeta{meta("coord", "", false), meta("askingchild", "coord", true)},
+			live: []LiveEntry{
+				{PID: 1, SessionID: "coord", Status: appwire.ThreadStatusIdle},
+				{PID: 2, SessionID: "askingchild", Status: appwire.ThreadStatusAwaiting},
+			},
+			want: rollup{"idle", 0, 0, false},
+		},
+		{
+			name: "a nested grandchild running a job keeps the root working",
+			metas: []schema.SessionMeta{
+				meta("coord", "", false), meta("quietdelegate", "coord", true), meta("busygranddelegate", "quietdelegate", true),
+			},
+			live: []LiveEntry{
+				{PID: 1, SessionID: "coord", Status: appwire.ThreadStatusIdle},
+				{PID: 2, SessionID: "quietdelegate", Status: appwire.ThreadStatusIdle},
+				{PID: 3, SessionID: "busygranddelegate", Status: appwire.ThreadStatusIdle, RunningJobs: job},
+			},
+			want: rollup{"active", 1, 0, true},
+		},
+		{
+			name: "carried subagent states count only the working child",
+			metas: []schema.SessionMeta{
+				meta("parent", "", false), meta("idlechild", "parent", true),
+				meta("busychild", "parent", true), meta("nostatechild", "parent", true),
+			},
+			live: []LiveEntry{{PID: 1, SessionID: "parent", Status: appwire.ThreadStatusIdle,
+				RunningSubagentIDs:    []string{"idlechild", "busychild", "nostatechild"},
+				RunningSubagentStates: map[string]string{"idlechild": "idle", "busychild": "active"}}},
+			want: rollup{"active", 1, 0, true},
+			check: func(t *testing.T, tree Tree) {
+				sessions := allSessions(tree.Projects[0])
+				if len(sessions) != 1 || sessions[0].ID != "parent" || len(sessions[0].Children) != 0 {
+					t.Fatalf("sessions = %+v, want one parent with no subagent children", sessions)
+				}
+			},
+		},
+		{
+			name: "all carried subagent states idle leave the project quiet",
+			metas: []schema.SessionMeta{
+				meta("parent", "", false), meta("idlechild", "parent", true),
+				meta("busychild", "parent", true), meta("nostatechild", "parent", true),
+			},
+			live: []LiveEntry{{PID: 1, SessionID: "parent", Status: appwire.ThreadStatusIdle,
+				RunningSubagentIDs:    []string{"idlechild", "busychild", "nostatechild"},
+				RunningSubagentStates: map[string]string{"idlechild": "idle", "busychild": "idle", "nostatechild": "idle"}}},
+			want: rollup{"idle", 0, 0, false},
+		},
+		{
+			name:  "a child's own live entry beats the parent's missing carried state",
+			metas: []schema.SessionMeta{meta("parent", "", false), meta("child", "parent", true)},
+			live: []LiveEntry{
+				{PID: 1, SessionID: "parent", Status: appwire.ThreadStatusIdle, RunningSubagentIDs: []string{"child"}},
+				{PID: 2, SessionID: "child", Status: appwire.ThreadStatusActive},
+			},
+			want: rollup{"active", 1, 0, true},
+		},
+		{
+			name:  "a parent that stopped listing its child stays idle",
+			metas: []schema.SessionMeta{meta("parent", "", false), meta("child", "parent", true)},
+			live:  []LiveEntry{{PID: 1, SessionID: "parent", Status: appwire.ThreadStatusIdle}},
+			want:  rollup{"idle", 0, 0, false},
+			check: func(t *testing.T, tree Tree) {
+				sessions := allSessions(tree.Projects[0])
+				if len(sessions) != 1 || sessions[0].ID != "parent" || sessions[0].State != "idle" || len(sessions[0].Children) != 0 {
+					t.Fatalf("sessions = %+v, want one idle parent with no children", sessions)
+				}
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -143,6 +267,9 @@ func TestProjectRollupGolden(t *testing.T) {
 			got := rollup{p.RollupState, p.RollupLive, p.RollupAttn, p.Expanded}
 			if got != tc.want {
 				t.Fatalf("rollup = %+v, want %+v", got, tc.want)
+			}
+			if tc.check != nil {
+				tc.check(t, tree)
 			}
 		})
 	}

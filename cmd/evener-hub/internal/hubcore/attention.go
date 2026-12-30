@@ -100,13 +100,17 @@ func waitingRest(state, level string, wakeArmed bool) bool {
 // skipping it here left the badge and the tier claiming a session the rail
 // no longer listed.
 func tierEligible(entry LiveEntry, roots *RootIndex, runningSubagents map[string]bool, decisions map[ArchiveKey]bool) bool {
+	// Nobody can answer a session on a host out of reach.
+	if entry.HostOffline {
+		return false
+	}
 	sessionID := entry.SessionID
 	if roots.IsSubagent(sessionID) || runningSubagents[sessionID] || roots.IsNested(sessionID) {
 		return false
 	}
 	// Archive suppression: only an explicit user archive decision clears
 	// attention — archive is a clearing verb (spec v5, round-4 A4/B7).
-	if d := decisionFor(decisions, sessionID); d != nil && *d {
+	if d := decisionFor(decisions, SessionDecisionID(decisions, sessionID, entry.WorkspaceRef)); d != nil && *d {
 		return false
 	}
 	// The owning source's project decision clears too: LiveSessionArchived

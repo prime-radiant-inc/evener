@@ -1,21 +1,14 @@
 # Agentic Test Scenarios
 
-These are end-to-end test cards written for an AI agent to execute. They are
-**not** Playwright/Selenium/expect scripts.
-The reader is expected to use general tools — a browser, a terminal,
-file readers, log inspectors — and adapt when the surface changes a
-little. The intent is high-level enough that a small UI shuffle
-shouldn't invalidate the test, but precise enough that two agents
-running the same scenario should arrive at the same verdict.
+Use these cards to test Evener end to end. Check the same outcomes
+even if a button moves. Start with the [scenario index](INDEX.md).
 
 ## What goes in a scenario
 
 Each `.md` file under `test/scenarios/` is one scenario. The shape is
 loosely:
 
-- **What this covers** — one or two lines linking the kata IDs / commits
-  the test exercises. If something else broke this, it should be
-  caught here.
+- **What this covers** — name the behavior and the regression to catch.
 - **Pre-state** — what needs to be true before the agent starts.
 - **Steps** — narrative actions described by intent, with concrete
   commands or tool calls. Reference real file paths, real UI labels.
@@ -67,35 +60,22 @@ anchors is retired; see git history for `scenario-cite-migrate.sh`.)
 
 ## How to run
 
-Most scenarios assume:
-- a `evener hub` you built and started yourself, on an isolated `$HOME`
-  and a free port. Never Jesse's real hub or his port `9180`. See
-  "Setup checklist" in `docs/developing-evener/agentic-testing.md` for the exact recipe —
-  a card that says nothing about the hub inherits that default.
-- the auth token at `$HOME/.evener/auth-token` (that isolated `$HOME`,
-  never Jesse's real one)
-- the `superpowers-chrome:browsing` skill available for browser steps
-- the Bash tool available for CLI steps
-- `~/go/bin/kata` for issue lookups
+Start at the repository root. Follow the [setup checklist](../../docs/developing-evener/agentic-testing.md#setup-checklist)
+for a disposable hub, a private home, and a free port. Read the
+hub token from `$HOME/.local/state/evener/auth-token` in that home.
+Keep it out of reports. Check the endpoint and boot ID before
+sending credentials.
 
-When a scenario needs different state (e.g. no daemon running, OAuth
-signed out), it says so in **Pre-state** and provides commands to
-reach that state.
-
-**See `docs/developing-evener/agentic-testing.md`** for practical patterns and recipes:
-hermetic workdirs, the AGENTS.md pacing trick for keeping a turn in
-`processing`, the synchronous-vs-async DOM assertion shape for
-optimistic-rendering scenarios, stderr-probe debugging when an assertion
-fails, the rebuild matrix across daemon / hub / web, and the
-over-specification trap (when a scenario describes a path that
-production gating prevents).
+Use [AppWire](../../docs/developing-evener/agentic-testing.md#driving-appwire-directly-the-browser-free-lever)
+for session control. Use a [test browser](../../docs/developing-evener/agentic-testing.md#driving-the-web-ui)
+for visible behavior. Record which actions you verified and which
+require a different environment or permission. Follow the fixture's
+[cleanup instructions](../../docs/developing-evener/agentic-testing.md#cleanup-recipe)
+after success or failure.
 
 ## Filing failures
 
-When a scenario fails, file a kata via `~/go/bin/kata create <title>
---label bug --body "scenario <id> failed: <observation>"`. Link the
-scenario file path in the body.
-
-## Scenario index
-
-See individual files. Names are loosely `<area>-<short-slug>.md`.
+Record the scenario path, build, preconditions, steps, expected
+result, and observation. Remove private data. Reproduce on the
+target revision and follow the [repository rules](../../AGENTS.md)
+for reporting a verified defect. Check for duplicates first.

@@ -1,32 +1,21 @@
 # Runbook: assistant-fabrication
 
-**Question:** did any assistant turn in this session emit a fabricated harness
-or user input envelope (`<delegate-notification>`, `<job-notification>`,
-`<system-notification>`, `<session-notification>`, `<SYSTEM-REMINDER>`,
-`<environment_context>`, or `[answers]`) or unparsed raw tool-call markup (`<｜DSML｜>`, `<invoke>`,
-`<parameter>`, `<tool_call>`) outside Markdown code spans?
-
-At deep context, end-of-turn rollover (such as missing `<｜User｜>` stop tokens
-on an upstream gateway) or an omitted tool-call opener can emit synthetic
-runtime/user frames or raw XML/DSML tool markup into `ContentText`, potentially
-poisoning downstream turns (memory writes, delegates, or repository actions) in
-that session. `TranscriptHealth` detects these recorded turns read-only without
-double-counting compaction replay copies.
+Did assistant text imitate user input, a runtime message, or a tool call?
 
 ## HEALTHY
 
-- Zero assistant turns carry fabricated harness/user envelopes or unparsed
-  tool-call markup outside fenced code blocks, inline code spans, 4-column
-  indented code, blockquotes, and list items. `doctor_evener` `transcript`
-  with `health: true` reports `assistant_fabrications` equal to `0`.
+`assistant_fabrications` is zero. Doctor checks non-machinery text
+in recorded `ASSISTANT` turns, skipping recognized code spans, code
+blocks, quotes, and list items.
 
 ## INSPECT
 
-Take the target session id from the runbook invocation rather than hardcoding one.
+Call `doctor_evener` with `command: "transcript"`, the target
+`selector`, and `health: true`. To reproduce the check in a shell,
+set `ref` to that selector and run
 
-```
-doctor_evener transcript, selector: <selector>, health: true
-# (human reproduction: evener doctor transcript <selector> --health --json)
+```sh
+evener doctor transcript "$ref" --health --json
 ```
 
 ## CLASSIFY
@@ -49,14 +38,20 @@ audit:
     value: 1
 ```
 
-- Inspect the flagged session's `ASSISTANT` turns with `doctor_evener`
-  `transcript` (`full_text: true` on the narrowed `range`) and cross-check
-  `doctor_evener` `mutations` to verify whether any subsequent memory write,
-  delegate spawn, or repository action relied on fabricated `[answers]` or
-  `<delegate-notification>` blocks rather than a real `USER_INPUT` or runtime
-  `STEERING` turn.
+- Inspect `assistant_fabrications_by_kind`. Read the suspect turns
+  with `transcript`, a narrow `range`, and `full_text: true`. Distinguish
+  an example from text that a later turn treated as an instruction.
+- Check for a corresponding `USER_INPUT` or `STEERING` turn. Use
+  `mutations` to look for relevant client receipts. Check subsequent
+  tool requests and results for effects such as a memory write or a
+  delegate launch. A receipt alone cannot establish those effects.
 
-`category: assistant_fabrication` identifies assistant-generated input-frame
-spoofing and unparsed tool-call markup leaks in recorded transcripts.
+## Recognize a match
 
-A healthy run emits zero findings.
+Doctor counts a turn once. `harness_envelope` takes precedence over
+`tool_markup`. Examples include a line starting with
+`<delegate-notification>`, a standalone `[CONTEXT SUMMARY]`, and
+`[answers]` followed by a numbered answer. Raw tool tags such as
+`<invoke>` match at the start of eligible lines. DSML tokens can
+match within a line. A match identifies text to investigate. It
+cannot establish who introduced it or whether a tool ran.

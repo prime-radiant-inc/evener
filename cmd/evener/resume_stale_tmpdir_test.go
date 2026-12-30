@@ -12,11 +12,11 @@ import (
 	"primeradiant.com/evener/agent/schema"
 )
 
-// A resume that outlives the temp container it was started in must still work:
-// the hub that restores it can carry a TMPDIR whose evener-sandbox-* directory
+// A resume that outlives the temp directory it was started in must still work:
+// the hub that restores it can carry a TMPDIR whose session temp directory
 // is gone, and every os.MkdirTemp("") under that process then fails. Reproduced
 // live as "evener serve: restore session: create artifact store: stat
-// /private/tmp/evener-sandbox-N/tmp: no such file or directory".
+// /private/tmp/evener-N/tmp/S: no such file or directory".
 func TestRunResumeSucceedsWhenInheritedTMPDIRIsGone(t *testing.T) {
 	// Every directory this test needs is created before TMPDIR goes dead: a
 	// later t.TempDir() would otherwise create beneath the dead value.

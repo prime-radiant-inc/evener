@@ -1,6 +1,6 @@
 # Native voice owner
 
-Opt-in iOS Talk and local openWakeWord detection, not release or acoustic qualification. The app subscriber owns the service independently of screens and JS foreground sockets. The default shipped phrase is **Hey Evener.**, using the custom classifier at threshold **0.99**. Pretrained Alexa remains an optional personal-use preview, not the shipped default.
+Opt-in iOS Talk and local openWakeWord detection, not release or acoustic qualification. No app in this repository builds this module: it is kept for standalone development, and a host app supplies the consent, manager selection and controls. The app subscriber owns the service independently of screens and JS foreground sockets. The default shipped phrase is **Hey Evener.**, using the custom classifier at threshold **0.99**. Pretrained Alexa remains an optional personal-use preview, not the shipped default.
 
 ## Boundaries
 
@@ -9,11 +9,10 @@ Opt-in iOS Talk and local openWakeWord detection, not release or acoustic qualif
 - `ios/SileroVAD.swift`: real recurrent Silero V5 inference, 512 new 16 kHz samples and 64 context samples per call. No amplitude-threshold substitute.
 - `core/WakeWordDetector.swift`: replaceable normalized mono 16 kHz input/result protocol, configured score/hop/holdoff and hysteresis. `ios/OpenWakeWordDetector.swift` implements the three ONNX models with PCM16 scaling, mel `/10 + 2`, 76×32 mel windows and 96-wide embeddings. It waits for real startup context instead of inventing random features.
 - `core/WakeWordStream.swift`: separate serial inference queue with a non-waiting two-block limit. Overflow resets and fences old context, never waits on the audio callback or blocks VAD/playback work. `VoiceAudioDevice` feeds the existing 16 kHz resampler branch only while armed and quiet. Wake shares `VoiceController.talk` admission through `wake`, with no extra hub endpoint or JS activation dependency.
-- `core/WakeTrialLedger.swift`: native UserDefaults attempt records, scores, detections, model/settings and scored sample counts. `src/voice/WakeTrialControls.tsx` projects these under **Test wake word**. Trials disable normal wake activation/Talk and retire incoming speech, keeping the trial local even during JS suspension. Start while armed and quiet, wait for Listening, then mark Intended, Background or False alarm. Intended means intended, including a missed wake. Restarted incomplete attempts are marked interrupted, not silently resumed.
+- `core/WakeTrialLedger.swift`: native UserDefaults attempt records, scores, detections, model/settings and scored sample counts. Trials disable normal wake activation/Talk and retire incoming speech, keeping the trial local even during JS suspension. Start while armed and quiet, wait for Listening, then mark Intended, Background or False alarm. Intended means intended, including a missed wake. Restarted incomplete attempts are marked interrupted, not silently resumed.
 - `ios/VoiceSocket.swift`: narrow in-memory grant, bounded ordered JSON transport, reconnect fencing and explicit revocation. Plaintext hostname addresses must all resolve to loopback/Tailscale ranges. Issuance pins one literal address for socket reconnect and recovery disarm. The configured/displayed hostname remains unchanged. TLS keeps ordinary hostname certificate validation. Redirects are refused.
 - `ios/VoiceAuthorization.swift`: one-shot foreground Arm/Disarm HTTP only. Broad auth exists transiently in the request, never the voice service, observable state or storage. The native boundary is necessary because React Native fetch's `redirect` option does not prove redirect rejection.
 - `ios/EvenerVoiceModule.swift`: Expo bridge/application subscriber. General SecureStore accessibility is unchanged. The installation label is not speaker identity.
-- `src/voice` in the native app: consent, explicit manager selection, configurable provider/model/voice, Arm/Disarm/Talk/Stop and custody/canonical reply display. Capability-absent hubs gain no controls or guessed RPCs.
 
 Playback accepts nonempty, sample-aligned PCM16LE packets up to the hub's 64 KiB
 decoded-byte limit. Packet size is separate from the outstanding playback budget
@@ -36,10 +35,10 @@ ready, fresh speech can be admitted without another user input.
 
 ## Model and dependency packaging
 
-Run from `mobile-native`:
+Run from the repository root:
 
 ```sh
-node modules/evener-voice/ensure-model.mjs
+node mobile-native/modules/evener-voice/ensure-model.mjs
 ```
 
 The model installer downloads pinned Silero when absent and copies the custom wake assets from the tracked `resources/wake-word/` export. It verifies SHA-256 before writing, refuses to replace a bad existing file and verifies every selected file. Installed root-level ONNX copies and the generated `resources/wake-models.json` are ignored in Git. The three trainer originals are tracked and each fits the repository's 1 MiB file limit.
@@ -67,12 +66,11 @@ the installer copies it into `resources/` under `file`, never moves the export.
 Use a new filename when changing bytes; mismatched existing files are refused.
 
 ```sh
-# Run after npm install; postinstall packages Hey Evener only while the module is in the build.
-node modules/evener-voice/ensure-model.mjs --wake-manifest /absolute/custom-wake.json
+node mobile-native/modules/evener-voice/ensure-model.mjs --wake-manifest /absolute/custom-wake.json
 # Optional personal-use Alexa preview:
-node modules/evener-voice/ensure-model.mjs --wake-manifest modules/evener-voice/wake-models.pretrained.json
+node mobile-native/modules/evener-voice/ensure-model.mjs --wake-manifest mobile-native/modules/evener-voice/wake-models.pretrained.json
 # Restore the shipped custom model:
-node modules/evener-voice/ensure-model.mjs
+node mobile-native/modules/evener-voice/ensure-model.mjs
 ```
 
 Rebuild the app with the normal pod/prebuild flow. `settings.embeddingFrames`
@@ -118,13 +116,11 @@ panel's live score comes from trials and quiet listening stays off the bridge.
 
 ## Checks
 
-From `mobile-native`:
+From the repository root:
 
 ```sh
-npm run check
-npm run check:scripts
-npm test -- App.test.tsx src/voice/voiceClient.test.ts src/voice/VoiceControls.test.tsx src/cameraPermission.test.ts
-npm run test:voice-core
+swift test --package-path mobile-native/modules/evener-voice
+node --test mobile-native/modules/evener-voice/ensure-model.test.mjs
 ```
 
 Swift Package tests run the portable controller/timeline. On macOS they also run the actual Foundation transport against a real loopback HTTP peer, including HTTP and WebSocket redirects and hostname pinning. The Python peer is an OS/network boundary, not a substitute voice controller. Removing HTTP redirect rejection makes the test observe a request at the forbidden destination.
@@ -148,9 +144,9 @@ On an Apple Silicon Mac, unpack the published ONNX 1.20.0 archives into a privat
 
 ```sh
 # Keep the five original preview regression cases available as test-only assets.
-node modules/evener-voice/ensure-model.mjs --wake-manifest modules/evener-voice/wake-models.pretrained.json
-node modules/evener-voice/ensure-model.mjs
-bash modules/evener-voice/check-apple.sh /absolute/extracted-runtime /absolute/new-output
+node mobile-native/modules/evener-voice/ensure-model.mjs --wake-manifest mobile-native/modules/evener-voice/wake-models.pretrained.json
+node mobile-native/modules/evener-voice/ensure-model.mjs
+bash mobile-native/modules/evener-voice/check-apple.sh /absolute/extracted-runtime /absolute/new-output
 ```
 
 Public archives:
@@ -162,20 +158,18 @@ The script compiles the actual Objective-C runtime and links the production voic
 
 The WAVs and provenance live in `runtime-tests/fixtures/`. The same test run writes
 `macos/wake-activation.json` and `macos/wake-trials.json`; the committed copies are
-replayed by JS activation, counter and UI tests, not generated detector scores.
+recorded evidence, not generated detector scores.
 Those receipts retain the original Alexa regression inputs. On 2026-11-06,
 m5max/ONNX 1.20.0 measured **one custom Hey Evener detection, peak 0.9999996**,
 and **zero** detections for spoken “Hey Jane”, peak **0.0004506111**, at 0.99.
 The five preview regressions also passed (Alexa peak 0.9999999, negative peak
 0.00028333068). The custom fixture is 58,234 bytes of held-out synthetic speech,
 not a physical microphone recording. Do not lower 0.99 to make this check pass.
-`make test-native` runs the JS/Metro/typecheck/script gate, **not Swift**; run
-`swift test --package-path modules/evener-voice` and `check-apple.sh` separately.
+`make test-web` runs the installer test. No make target runs the Swift checks;
+run `swift test` and `check-apple.sh` directly.
 
-The full-app check must build the Expo bridge and original share extension,
-verify the embedded model checksum, and verify normal Simulator signing. Follow
-the [iOS build procedure](../../../docs/design/mobile/ios-build-distribution.md);
-a successful standalone runtime link does not cover these boundaries.
+A host app that adopts this module must build the Expo bridge and verify the
+embedded model checksum; a successful standalone runtime link covers neither.
 
 ## Still unqualified
 

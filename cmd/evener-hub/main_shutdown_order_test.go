@@ -153,8 +153,9 @@ func TestRunMainShutsDownInDependencyOrder(t *testing.T) {
 
 // A signal ends serving first: the signal context cancels background work and
 // the HTTP server's own shutdown closes the listener before runMain unwinds.
-// Whatever the order up to that point, the lock is still released last, after
-// the endpoint record is retired and every shutdown step has finished.
+// The endpoint record is retired before that listener closes, because its port
+// is anyone's afterwards. Whatever the order up to that point, the lock is still
+// released last, after every shutdown step has finished.
 func TestRunMainReleasesTheLockLastAfterASignal(t *testing.T) {
 	probe, cfg, deps := newShutdownProbeDeps(t)
 	signalCtx, signal := context.WithCancel(t.Context())
@@ -176,6 +177,9 @@ func TestRunMainReleasesTheLockLastAfterASignal(t *testing.T) {
 	rel := probe.atRelease
 	if rel == nil || probe.released != 1 {
 		t.Fatalf("lock released %d times", probe.released)
+	}
+	if at := probe.atListenerClose; at == nil || !at.endpointRetired {
+		t.Errorf("the listener closed while the endpoint record was still published: %+v", at)
 	}
 	if !rel.listenerClosed || !rel.endpointRetired || !rel.backgroundDone || !rel.appRPCShutdownBegun || !rel.workerFinished {
 		t.Errorf("the lock was released with shutdown unfinished: %+v", rel)

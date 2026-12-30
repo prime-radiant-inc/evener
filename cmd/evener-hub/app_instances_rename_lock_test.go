@@ -4,10 +4,10 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	authopenai "primeradiant.com/evener/auth/openai"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // gatedAuthStoreLock is the rename's store lock with the acquisition held open
@@ -79,11 +79,7 @@ func TestInstances_EditRenameMovesTheOAuthRecordInsideTheStoreLock(t *testing.T)
 		renamed <- err
 	}()
 
-	select {
-	case <-lock.acquired:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the rename never reached the store lock")
-	}
+	testwait.Receive(t, "the rename reaching the store lock", lock.acquired)
 	// Parked inside the lock, before the record is touched: nothing has been
 	// copied to the new name yet.
 	if _, err := authopenai.LoadAuth(f.stateDir, "personal"); !errors.Is(err, authopenai.ErrAuthNotFound) {
@@ -91,13 +87,9 @@ func TestInstances_EditRenameMovesTheOAuthRecordInsideTheStoreLock(t *testing.T)
 	}
 
 	resume()
-	select {
-	case err := <-renamed:
-		if err != nil {
-			t.Fatalf("Edit(rename) = %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the rename never finished after the store lock was granted")
+	err := testwait.Receive(t, "the rename finishing after the store lock was granted", renamed)
+	if err != nil {
+		t.Fatalf("Edit(rename) = %v", err)
 	}
 
 	lock.mu.Lock()

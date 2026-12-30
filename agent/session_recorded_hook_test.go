@@ -66,7 +66,7 @@ func TestRecordedHookSeesEveryEntryAcrossAttentionRecovery(t *testing.T) {
 	first := len(transcriptEntries(t, s))
 	s.SetTranscriptRecordedFunc(log.record)
 	args, _ := json.Marshal(map[string]any{"file_path": "missing.txt"})
-	adapter.script(respond(agenttest.ToolCallResponse(llm.ToolCallData{ID: "read-1", Name: "read_file", Arguments: args, Type: "function"})))
+	adapter.Script(respond(agenttest.ToolCallResponse(llm.ToolCallData{ID: "read-1", Name: "read_file", Arguments: args, Type: "function"})))
 	if _, err := s.ProcessInput(context.Background(), "a tool round", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -157,8 +157,6 @@ func TestRecordedHookDescendantEntriesCarryTheChildSessionID(t *testing.T) {
 		if sessionID != child.ID() {
 			t.Fatalf("a completion arrived for session %q, want the child %q", sessionID, child.ID())
 		}
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the child's turn
-	// normally completes in well under a second. 30s only fires on a hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the child's completion never reached the descendant recorded func")
 	}

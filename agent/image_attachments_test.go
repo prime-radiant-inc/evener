@@ -52,7 +52,7 @@ func TestSession_DrainAsSteer_CarriesImagesIntoSteeringMessage(t *testing.T) {
 	// After drain, the steeringQueue must contain one entry that carries
 	// the same image bytes.
 	sess.mu.Lock()
-	queue := append([]steeringMessage{}, sess.steeringQueue...)
+	queue := sess.inbox.SteeringSnapshot()
 	sess.mu.Unlock()
 	if len(queue) != 1 {
 		t.Fatalf("steeringQueue: got %d entries, want 1", len(queue))
@@ -145,8 +145,6 @@ func TestSession_Enqueue_DrainCarriesImagesIntoUserTurn(t *testing.T) {
 		t.Fatalf("EnqueueWithImages: %v", err)
 	}
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the turn normally
-	// completes in well under a second. 30s only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "first input", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

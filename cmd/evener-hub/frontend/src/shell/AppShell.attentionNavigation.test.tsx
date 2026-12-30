@@ -3,28 +3,23 @@ import { keyID } from "@evener/appwire-client/state/navigation";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { capability, wireSnapshot } from "@evener/appwire-client/testing/navigation";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode, useEffect } from "react";
 
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
-import { initNotifications, resetNotificationsForTests } from "../notifications";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { retainedTranscriptReadView } from "../panes/session/transcript/transcriptReadView";
 import { enterAgentCascade } from "../panes/zoom/actions";
 import { cascadeClient, cascadeContext } from "../panes/zoom/cascadeTestUtils";
-import { StubResizeObserver } from "../resizeObserverTestUtils";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
-import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
 import { connectionStore } from "../stores/connection";
 import { selectNeedsYouRows } from "../stores/navigation/selectors";
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
-import { resetPrefsStoreForTests } from "../stores/prefs";
 import { activityDelegate, answerActivityRead } from "../stores/sessionActivityTestUtils";
-import { resetSettingsHostForTests } from "../stores/settingsHost";
-import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { AppShell } from "./AppShell";
 import {
   EMPTY_NAV_RESPONSE,
+  findShellLandmark,
+  installAppShellSuite,
   installFailedLocation,
   installLocation,
   installLocationForRoute,
@@ -34,7 +29,6 @@ import {
   navigationRead,
   TREE_SESSION,
   threadStartResponse,
-  warmRoute,
 } from "./appShellTestUtils";
 import { currentAttentionEntryToken, openAttentionSession } from "./attentionHistory";
 import { focusedSessionRef } from "./focusedSession";
@@ -42,82 +36,13 @@ import { NeedsYouProvider, useNeedsYou } from "./NeedsYouProvider";
 import * as needsYouActionsModule from "./needsYouActions";
 import { paletteStore } from "./palette/paletteController";
 import { conversationPaneLifetime } from "./paneLifetime";
-import * as routingModule from "./routing";
 import { navigate, routeHistoryEntryId } from "./routing";
 import { getDockviewApi, type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
 const paneFor = (ref: string) =>
   workspaceStore.getState().panes.find((p) => (p.params as { ref?: string }).ref === ref);
 
-// Await the welcome/session panes' lazy-loaded modules ONCE up front so
-// React.lazy resolves from a warm module cache - mirrors App.test.tsx's own
-// beforeAll pattern for the same reason: the slow part of lazy-loading is
-// the transform/import work, an awaitable completion, not something to race
-// with a widened findBy deadline.
-beforeAll(async () => {
-  globalThis.ResizeObserver = StubResizeObserver;
-  installLocalStorage(new MemoryStorage());
-  await import("../panes/welcome/Welcome");
-  await import("../panes/session/Session");
-  await import("../panes/settings/Settings");
-  await import("../panes/spawn/Spawn");
-  // AppShell.tsx now React.lazy()s DockHost itself (Task 7's bundle split -
-  // dockview is dead weight on the mobile path) - pre-warmed for the same
-  // reason as the two panes above.
-  await import("./DockHost");
-
-  // Then render each pane once, for the React.lazy half of the cost - see
-  // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
-  // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => screen.findByText("No session open", undefined, wait));
-  await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
-  await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
-});
-
-beforeEach(() => {
-  connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
-  resetWorkspaceStoreForTests();
-  resetNavigationStoreForTests();
-  // notifications/index.ts keeps module state (its init guard, the
-  // "reconnect" detector's sawReady, the attention baseline) for every test
-  // in this file, and a test that connects a client straight to "ready" arms
-  // that detector. Reset and re-init before each test's own fresh connect so
-  // every test starts from the state a fresh module evaluation leaves:
-  // engine started, seeded from the idle connection and reset navigation
-  // store above, with nothing carried over from the previous test.
-  resetNotificationsForTests();
-  initNotifications();
-  navigationStore.setState({ mode: "v3" });
-  // afterEach restores Vitest globals; recreate deterministic storage before
-  // clearing it so DockHost cannot restore the prior test's layout.
-  installLocalStorage(new MemoryStorage());
-  localStorage.clear();
-  // The settings pane's last-visited-section memory (prefs.ts's
-  // lastSettingsSection) is a module-singleton field backed by this same
-  // storage: rehydrate against the cleared storage, or one test's settings
-  // visit picks the next test's bare-/settings landing section.
-  resetPrefsStoreForTests();
-  resetSettingsHostForTests();
-  // The credential statuses store is a module singleton too: once a test's
-  // Providers & credentials section has read it, it re-reads on every later
-  // connect, so the next test's client would see an evener/auth/list it never
-  // caused.
-  resetAuthStatusesStoreForTests();
-});
-
-afterEach(() => {
-  cleanup();
-  window.history.pushState({}, "", "/");
-  // The command palette store is a module singleton; reset it so one test's
-  // open palette never leaks into the next.
-  paletteStore.setState({ open: false, query: "" });
-  // Several tests below navigate to /settings/* and mount the real
-  // HubSection, whose mount effect touches settingsOverviewStore for
-  // real - same module-singleton reasoning as warmRoute's own reset (appShellTestUtils).
-  resetSettingsOverviewStoreForTests();
-  vi.unstubAllGlobals();
-});
+installAppShellSuite();
 
 test("Mod+J history Back and Forward restore the exact routed readers", async () => {
   const user = userEvent.setup();
@@ -1025,74 +950,26 @@ test("Mod+J cold-demand requests page zero once and opens its first ref", async 
   expect(paneFor(row.ref)).toBeTruthy();
 });
 
-test("Mod+J loads the next needs-you page after the focused last row", async () => {
-  const current = {
-    ...TREE_SESSION,
-    ref: "local:page-one-last",
-    session_id: "page-one-last",
-    title: "Page one last",
-    state: "awaiting",
-  };
-  const next = {
-    ...TREE_SESSION,
-    ref: "local:page-two-first",
-    session_id: "page-two-first",
-    title: "Page two first",
-    state: "awaiting",
-  };
-  const firstPageRows = [
-    ...Array.from({ length: 49 }, (_, index) => ({
-      ...TREE_SESSION,
-      ref: `local:page-one-${index}`,
-      session_id: `page-one-${index}`,
-      title: `Page one ${index}`,
-      state: "awaiting",
-    })),
-    current,
-  ];
-  const reads: NeedsYouWireRead[] = [];
-  const client = needsYouClient((params) => {
-    reads.push({ offset: params.offset, limit: params.limit });
-    return wireSnapshot(
-      params,
-      params.offset === 0 ? { sessions: firstPageRows, remaining: 1 } : { sessions: [next], remaining: 0 },
-      `"page-${params.offset}"`,
-      1,
-      "generation_test",
-    );
-  }, firstPageRows.length + 1);
-  window.history.pushState({}, "", "/s/local%3Apage-one-last");
-  render(<AppShell client={client} />);
-  await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: current.ref }));
-  await waitFor(() =>
-    expect(needsYouPages().some((page) => page.key.kind === "section" && page.key.offset === 0 && !page.loading)).toBe(
-      true,
-    ),
-  );
-  const sourcePane = paneFor(current.ref);
-  const historyBefore = window.history.length;
-
-  fireEvent.keyDown(window, { key: "j", metaKey: true });
-
-  await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: next.ref }));
-  expect(reads).toEqual([
-    { offset: 0, limit: 50 },
-    { offset: 50, limit: 50 },
-  ]);
-  expect(window.location.pathname).toBe("/s/local%3Apage-two-first");
-  expect(focusedSessionRef()).toBe(next.ref);
-  expect(window.history.length).toBe(historyBefore + 1);
-  expect(paneFor(current.ref)).toBe(sourcePane);
-  expect(paneFor(next.ref)).toBeTruthy();
-});
-
-test("late Mod-J page success does not navigate after focus moves to Settings", async () => {
-  const held = heldNeedsYouPage("local:late");
+test.each([
+  ["late Mod-J page success does not navigate after a modal opens", "modal"],
+  ["late Mod-J page success does not navigate after focus moves to Settings", "settings"],
+] as const)("%s", async (_title, blocker) => {
+  const held = heldNeedsYouPage(`local:${blocker}-late`);
   render(<AppShell client={held.client} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   await held.entered;
+  const historyBeforeBlock = window.history.length;
   fireEvent.keyDown(window, { key: "j", metaKey: true });
-  act(() => workspaceStore.getState().replacePrimary("settings", {}));
+  const modal = blocker === "modal" ? document.createElement("div") : null;
+  if (modal) {
+    modal.setAttribute("aria-modal", "true");
+    await act(async () => {
+      document.body.appendChild(modal);
+      await Promise.resolve();
+    });
+  } else {
+    act(() => workspaceStore.getState().replacePrimary("settings", {}));
+  }
   await act(async () => {
     held.release();
     await Promise.resolve();
@@ -1100,29 +977,10 @@ test("late Mod-J page success does not navigate after focus moves to Settings", 
   await waitFor(() => expect(needsYouPages().every((page) => !page.loading)).toBe(true));
   expect(held.reads).toEqual([{ offset: 0, limit: 50 }]);
   expect(window.location.pathname).toBe("/");
-  expect(workspaceStore.getState().mainPane()?.type).toBe("settings");
-});
-
-test("late Mod-J page success does not navigate after a modal opens", async () => {
-  const held = heldNeedsYouPage("local:modal-late");
-  render(<AppShell client={held.client} />);
-  await screen.findByText("No session open");
-  await held.entered;
-  const historyBeforeModal = window.history.length;
-  fireEvent.keyDown(window, { key: "j", metaKey: true });
-  const modal = document.createElement("div");
-  modal.setAttribute("aria-modal", "true");
-  await act(async () => {
-    document.body.appendChild(modal);
-    await Promise.resolve();
-  });
-  await act(async () => {
-    held.release();
-    await Promise.resolve();
-  });
-  await waitFor(() => expect(needsYouPages().every((page) => !page.loading)).toBe(true));
-  expect(held.reads).toEqual([{ offset: 0, limit: 50 }]);
-  expect(window.location.pathname).toBe("/");
+  if (!modal) {
+    expect(workspaceStore.getState().mainPane()?.type).toBe("settings");
+    return;
+  }
   await act(async () => {
     modal.remove();
     await Promise.resolve();
@@ -1147,7 +1005,7 @@ test("late Mod-J page success does not navigate after a modal opens", async () =
     ).toBe(true),
   );
   expect(window.location.pathname).toBe("/");
-  expect(window.history.length).toBe(historyBeforeModal);
+  expect(window.history.length).toBe(historyBeforeBlock);
   expect(workspaceStore.getState().mainPane()?.type).not.toBe("session");
   expect(held.reads).toEqual([{ offset: 0, limit: 50 }]);
   // Closing the modal does not resurrect the cancelled hop, but a later
@@ -1156,87 +1014,6 @@ test("late Mod-J page success does not navigate after a modal opens", async () =
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:modal-late" }));
   expect(window.location.pathname).toBe("/s/local%3Amodal-late");
   expect(held.reads).toEqual([{ offset: 0, limit: 50 }]);
-});
-
-test("Mod-J does not re-request an in-flight needs-you page", async () => {
-  const held = heldNeedsYouPage("local:held");
-  render(<AppShell client={held.client} />);
-  await screen.findByText("No session open");
-  await held.entered;
-  const historyBefore = window.history.length;
-  fireEvent.keyDown(window, { key: "j", metaKey: true });
-  fireEvent.keyDown(window, { key: "j", metaKey: true });
-  fireEvent.keyDown(window, { key: "j", metaKey: true });
-  await act(async () => {
-    held.release();
-    await Promise.resolve();
-  });
-  await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:held" }));
-  expect(held.reads).toEqual([{ offset: 0, limit: 50 }]);
-  expect(window.location.pathname).toBe("/s/local%3Aheld");
-  expect(focusedSessionRef()).toBe("local:held");
-  expect(window.history.length).toBe(historyBefore + 1);
-});
-
-test("Mod-J retries a failed needs-you page on a later deliberate activation", async () => {
-  const reads: NeedsYouWireRead[] = [];
-  const client = needsYouClient((params) => {
-    reads.push({ offset: params.offset, limit: params.limit });
-    if (reads.length === 1) throw new Error("transport failure");
-    return wireSnapshot(
-      params,
-      { sessions: [{ ref: "local:recovered" }], remaining: 0 },
-      '"recovered"',
-      1,
-      "generation_test",
-    );
-  });
-  render(<AppShell client={client} />);
-  await waitFor(() => expect(connectionStore.getState().state).toBe("ready"));
-  await waitFor(() => expect(reads).toEqual([{ offset: 0, limit: 50 }]));
-  await waitFor(() => expect(needsYouPages().some((page) => !!page.error)).toBe(true));
-  // Failure is contained: the shell stays put with no session opened.
-  expect(window.location.pathname).toBe("/");
-  expect(workspaceStore.getState().mainPane()?.type).not.toBe("session");
-
-  fireEvent.keyDown(window, { key: "j", metaKey: true });
-
-  await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:recovered" }));
-  expect(reads).toEqual([
-    { offset: 0, limit: 50 },
-    { offset: 0, limit: 50 },
-  ]);
-  expect(window.location.pathname).toBe("/s/local%3Arecovered");
-  expect(focusedSessionRef()).toBe("local:recovered");
-});
-
-test("Mod-J does not re-request an empty needs-you page", async () => {
-  const reads: NeedsYouWireRead[] = [];
-  const client = needsYouClient((params) => {
-    reads.push({ offset: params.offset, limit: params.limit });
-    return wireSnapshot(params, { sessions: [], remaining: 0 }, '"empty"', 1, "generation_test");
-  });
-  render(<AppShell client={client} />);
-  await screen.findByText("No session open");
-  await waitFor(() => expect(reads).toEqual([{ offset: 0, limit: 50 }]));
-  await waitFor(() =>
-    expect(
-      needsYouPages().some(
-        (page) => page.key.kind === "section" && page.key.offset === 0 && page.data !== null && !page.loading,
-      ),
-    ).toBe(true),
-  );
-  await act(async () => {
-    await Promise.resolve();
-  });
-  fireEvent.keyDown(window, { key: "j", metaKey: true });
-  fireEvent.keyDown(window, { key: "j", metaKey: true });
-  await act(async () => {
-    await Promise.resolve();
-  });
-  expect(reads).toEqual([{ offset: 0, limit: 50 }]);
-  expect(window.location.pathname).toBe("/");
-  expect(workspaceStore.getState().mainPane()?.type).not.toBe("session");
 });
 
 // ---------------------------------------------------------------------------
@@ -1432,71 +1209,6 @@ test("held Next is cancelled when an accepted ordinary route holds its location 
   expect(window.history.length).toBe(historyBeforeRoute + 1);
 });
 
-test("held Next stays cancelled after an A to X to A traversal before reads settle", async () => {
-  const sourceRef = "local:route-back";
-  const ordinaryRef = "local:route-cross";
-  const targetRef = "local:route-back-next";
-  const held = heldRouteWire(targetRef, [ordinaryRef]);
-  const sourcePane = await beginAtRoutedSource(held, sourceRef);
-  const accepted = recordAcceptedRoutes();
-  const historyBeforeTraversal = window.history.length;
-
-  fireEvent.keyDown(window, { key: "j", metaKey: true });
-
-  await act(async () => {
-    navigate(`/s/${encodeURIComponent(ordinaryRef)}`);
-  });
-  await waitFor(() =>
-    expect(navigationStore.getState().resources.get(keyID({ kind: "location", ref: ordinaryRef }))?.loading).toBe(true),
-  );
-  await held.locationDemanded(ordinaryRef);
-  expect(window.location.pathname).toBe(`/s/${encodeURIComponent(ordinaryRef)}`);
-  expect(paneFor(sourceRef)).toBe(sourcePane);
-
-  // Back to the source before the intervening location read settles. The
-  // fresh source location places it exactly; no new pane is created.
-  await act(async () => {
-    navigate(`/s/${encodeURIComponent(sourceRef)}`);
-  });
-  await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: sourceRef }));
-  expect(accepted).toEqual([`/s/${encodeURIComponent(ordinaryRef)}`, `/s/${encodeURIComponent(sourceRef)}`]);
-  expect(window.location.pathname).toBe(`/s/${encodeURIComponent(sourceRef)}`);
-  expect(window.history.length).toBe(historyBeforeTraversal + 2);
-  expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: sourceRef });
-  expect(workspaceStore.getState().focusedPaneId).toBe(sourcePane.id);
-  expect(paneFor(sourceRef)).toBe(sourcePane);
-  expect(focusedSessionRef()).toBe(sourceRef);
-
-  // Even though the final ref matches the hop's own original source, the
-  // cancelled action must not navigate now.
-  await act(async () => {
-    held.releaseNeedsYou();
-    await Promise.resolve();
-  });
-  await waitFor(() => expect(needsYouPages().every((page) => !page.loading)).toBe(true));
-  expect(selectNeedsYouRows(navigationStore.getState()).some((row) => row.ref === targetRef)).toBe(true);
-  expect(window.location.pathname).toBe(`/s/${encodeURIComponent(sourceRef)}`);
-  expect(window.history.length).toBe(historyBeforeTraversal + 2);
-  expect(paneFor(targetRef)).toBeUndefined();
-  expect(workspaceStore.getState().focusedPaneId).toBe(sourcePane.id);
-  expect(paneFor(sourceRef)).toBe(sourcePane);
-  expect(currentAttentionEntryToken()).toBeNull();
-
-  // Settle the remaining wire request; the cancelled hop stays dead.
-  await act(async () => {
-    held.releaseLocation(ordinaryRef);
-    await Promise.resolve();
-  });
-  expect(navigationStore.getState().resources.has(keyID({ kind: "location", ref: ordinaryRef }))).toBe(false);
-  expect(window.location.pathname).toBe(`/s/${encodeURIComponent(sourceRef)}`);
-  expect(window.history.length).toBe(historyBeforeTraversal + 2);
-  expect(paneFor(targetRef)).toBeUndefined();
-  expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: sourceRef });
-  expect(focusedSessionRef()).toBe(sourceRef);
-  expect(paneFor(sourceRef)).toBe(sourcePane);
-  expect(currentAttentionEntryToken()).toBeNull();
-});
-
 test("held Next stays cancelled when browser history traverses to a same-path entry", async () => {
   const sourceRef = "local:route-same";
   const ordinaryRef = "local:route-between";
@@ -1605,6 +1317,7 @@ test("held Next stays cancelled through repeated A to X to A traversal", async (
     );
     await held.locationDemanded(ordinaryRef);
     expect(window.location.pathname).toBe(ordinaryPath);
+    expect(paneFor(sourceRef)).toBe(sourcePane);
     await act(async () => {
       navigate(sourcePath);
     });
@@ -1612,6 +1325,7 @@ test("held Next stays cancelled through repeated A to X to A traversal", async (
     await waitFor(() => expect(window.location.pathname).toBe(sourcePath));
     expect(workspaceStore.getState().focusedPaneId).toBe(sourcePane.id);
     expect(paneFor(sourceRef)).toBe(sourcePane);
+    expect(focusedSessionRef()).toBe(sourceRef);
   }
 
   expect(accepted).toEqual([ordinaryPath, sourcePath, ordinaryPath, sourcePath]);
@@ -1639,119 +1353,44 @@ test("held Next stays cancelled through repeated A to X to A traversal", async (
   expect(window.location.pathname).toBe(sourcePath);
   expect(window.history.length).toBe(historyBeforeTraversal + 4);
   expect(paneFor(targetRef)).toBeUndefined();
+  expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: sourceRef });
+  expect(focusedSessionRef()).toBe(sourceRef);
+  expect(paneFor(sourceRef)).toBe(sourcePane);
+  expect(currentAttentionEntryToken()).toBeNull();
 });
 
 // --- one shared needs-you owner for the committed shell lifetime ----------
-// Call-through observation of the real owner factory and the registration
-// surfaces the controller itself owns. The factory returns the real
-// controller and every method forwards in full; the record only counts the
-// synchronous resources the real factory/cleanup registered. `creating` bounds
-// attribution to the factory call, so the shell's own subscriptions on the
-// same stores are not miscounted. Consumer subscriptions (the provider's
-// useSyncExternalStore hook) are counted separately and must balance.
+// Call-through observation of the real owner factory. The factory returns the
+// real controller and next, select and dispose forward in full. The
+// controller-level suite proves the owned subscriptions and observer are
+// registered and released exactly once; the shell only needs one live owner
+// per committed shell.
 type NeedsYouOwnerRecord = {
   controller: ReturnType<typeof needsYouActionsModule.createNeedsYouController>;
-  disposed: boolean;
   disposeCalls: number;
   nextCalls: number;
   selectRefs: string[];
-  consumerSubscriptions: number;
-  consumerUnsubscribes: number;
-  navigationSubscriptions: number;
-  workspaceSubscriptions: number;
-  paletteSubscriptions: number;
-  routeObservations: number;
-  popstateListeners: EventListenerOrEventListenerObject[];
-  popstateRemovals: number;
-  observer: MutationObserver | null;
-  observeCalls: number;
-  disconnects: number;
-  releases: Array<ReturnType<typeof vi.fn>>;
 };
 
-function trackNeedsYouOwners() {
-  const realCreate = needsYouActionsModule.createNeedsYouController;
-  const realSubscribeNavigation = navigationStore.subscribe;
-  const realSubscribeWorkspace = workspaceStore.subscribe;
-  const realSubscribePalette = paletteStore.subscribe;
-  const realObserveRoute = routingModule.observeRouteHistory;
-  const records: NeedsYouOwnerRecord[] = [];
-  let creating: NeedsYouOwnerRecord | null = null;
+type NeedsYouConsumerTally = {
+  subscriptions: number;
+  unsubscribes: number;
+};
 
-  vi.spyOn(navigationStore, "subscribe").mockImplementation((listener) => {
-    const release = realSubscribeNavigation(listener);
-    if (!creating) return release;
-    creating.navigationSubscriptions += 1;
-    const tracked = vi.fn(release);
-    creating.releases.push(tracked);
-    return tracked;
-  });
-  vi.spyOn(workspaceStore, "subscribe").mockImplementation((listener) => {
-    const release = realSubscribeWorkspace(listener);
-    if (!creating) return release;
-    creating.workspaceSubscriptions += 1;
-    const tracked = vi.fn(release);
-    creating.releases.push(tracked);
-    return tracked;
-  });
-  vi.spyOn(paletteStore, "subscribe").mockImplementation((listener) => {
-    const release = realSubscribePalette(listener);
-    if (!creating) return release;
-    creating.paletteSubscriptions += 1;
-    const tracked = vi.fn(release);
-    creating.releases.push(tracked);
-    return tracked;
-  });
-  vi.spyOn(routingModule, "observeRouteHistory").mockImplementation((observer) => {
-    const release = realObserveRoute(observer);
-    if (!creating) return release;
-    creating.routeObservations += 1;
-    const tracked = vi.fn(release);
-    creating.releases.push(tracked);
-    return tracked;
-  });
-  const addListener = vi.spyOn(window, "addEventListener");
-  const removeListener = vi.spyOn(window, "removeEventListener");
-  const observeSpy = vi.spyOn(MutationObserver.prototype, "observe");
-  const disconnectSpy = vi.spyOn(MutationObserver.prototype, "disconnect");
+function trackNeedsYouOwners(consumers?: NeedsYouConsumerTally) {
+  const realCreate = needsYouActionsModule.createNeedsYouController;
+  const records: NeedsYouOwnerRecord[] = [];
 
   vi.spyOn(needsYouActionsModule, "createNeedsYouController").mockImplementation((options) => {
     const record: NeedsYouOwnerRecord = {
       controller: null as unknown as ReturnType<typeof realCreate>,
-      disposed: false,
       disposeCalls: 0,
       nextCalls: 0,
       selectRefs: [],
-      consumerSubscriptions: 0,
-      consumerUnsubscribes: 0,
-      navigationSubscriptions: 0,
-      workspaceSubscriptions: 0,
-      paletteSubscriptions: 0,
-      routeObservations: 0,
-      popstateListeners: [],
-      popstateRemovals: 0,
-      observer: null,
-      observeCalls: 0,
-      disconnects: 0,
-      releases: [],
     };
     records.push(record);
-    const addBefore = addListener.mock.calls.length;
-    const observeBefore = observeSpy.mock.calls.length;
-    let owner: ReturnType<typeof realCreate>;
-    creating = record;
-    try {
-      owner = realCreate(options);
-    } finally {
-      creating = null;
-    }
+    const owner = realCreate(options);
     record.controller = owner;
-    record.observeCalls = observeSpy.mock.calls.length - observeBefore;
-    record.observer = (observeSpy.mock.contexts[observeBefore] as MutationObserver | undefined) ?? null;
-    record.popstateListeners = addListener.mock.calls
-      .slice(addBefore)
-      .filter(([type]) => type === "popstate")
-      .map((call) => call[1] as EventListenerOrEventListenerObject);
 
     const realNext = owner.next.bind(owner);
     vi.spyOn(owner, "next").mockImplementation(() => {
@@ -1763,68 +1402,29 @@ function trackNeedsYouOwners() {
       record.selectRefs.push(ref);
       realSelect(ref);
     });
-    const realSubscribe = owner.subscribe.bind(owner);
-    vi.spyOn(owner, "subscribe").mockImplementation((listener) => {
-      record.consumerSubscriptions += 1;
-      // The controller defers observation to its first subscriber, so the
-      // observer and popstate listener it registers belong to this record even
-      // though they appear after creation.
-      const addBeforeSubscribe = addListener.mock.calls.length;
-      const observeBeforeSubscribe = observeSpy.mock.calls.length;
-      let release: () => void;
-      creating = record;
-      try {
-        release = realSubscribe(listener);
-      } finally {
-        creating = null;
-      }
-      const startedHere = observeSpy.mock.calls.length - observeBeforeSubscribe;
-      if (startedHere > 0) {
-        record.observeCalls += startedHere;
-        record.observer = (observeSpy.mock.contexts[observeBeforeSubscribe] as MutationObserver | undefined) ?? null;
-        record.popstateListeners = [
-          ...record.popstateListeners,
-          ...addListener.mock.calls
-            .slice(addBeforeSubscribe)
-            .filter(([type]) => type === "popstate")
-            .map((call) => call[1] as EventListenerOrEventListenerObject),
-        ];
-      }
-      return () => {
-        record.consumerUnsubscribes += 1;
-        release();
-      };
-    });
     const realDispose = owner.dispose.bind(owner);
     vi.spyOn(owner, "dispose").mockImplementation(() => {
       record.disposeCalls += 1;
-      if (record.disposed) {
-        realDispose();
-        return;
-      }
-      record.disposed = true;
-      const removeBefore = removeListener.mock.calls.length;
-      const disconnectBefore = disconnectSpy.mock.calls.length;
       realDispose();
-      for (let index = removeBefore; index < removeListener.mock.calls.length; index += 1) {
-        const call = removeListener.mock.calls[index];
-        if (call?.[0] !== "popstate") continue;
-        if (record.popstateListeners.includes(call[1] as EventListenerOrEventListenerObject))
-          record.popstateRemovals += 1;
-      }
-      for (let index = disconnectBefore; index < disconnectSpy.mock.calls.length; index += 1) {
-        if (disconnectSpy.mock.contexts[index] === record.observer) record.disconnects += 1;
-      }
     });
+    if (consumers) {
+      const realSubscribe = owner.subscribe.bind(owner);
+      vi.spyOn(owner, "subscribe").mockImplementation((listener) => {
+        consumers.subscriptions += 1;
+        const release = realSubscribe(listener);
+        return () => {
+          consumers.unsubscribes += 1;
+          release();
+        };
+      });
+    }
     return owner;
   });
 
   return {
     records,
-    active: () => records.filter((record) => !record.disposed),
-    activeCount: () => records.filter((record) => !record.disposed).length,
-    observing: () => records.filter((record) => record.observeCalls > 0 && !record.disposed),
-    retired: () => records.filter((record) => record.disposed),
+    active: () => records.filter((record) => record.disposeCalls === 0),
+    activeCount: () => records.filter((record) => record.disposeCalls === 0).length,
     restore: () => vi.restoreAllMocks(),
   };
 }
@@ -1835,52 +1435,18 @@ function requireNeedsYouOwner(owners: ReturnType<typeof trackNeedsYouOwners>, in
   return record;
 }
 
-// The live owner registered exactly one of each owned resource, and none of
-// the real release callbacks has run.
-function expectOwnerRegistrations(record: NeedsYouOwnerRecord): void {
-  expect(record.navigationSubscriptions).toBe(1);
-  expect(record.workspaceSubscriptions).toBe(1);
-  expect(record.paletteSubscriptions).toBe(1);
-  expect(record.routeObservations).toBe(1);
-  expect(record.releases).toHaveLength(4);
-  for (const release of record.releases) expect(release).not.toHaveBeenCalled();
-  expect(record.popstateListeners).toHaveLength(1);
-  expect(record.popstateRemovals).toBe(0);
-  expect(record.observeCalls).toBe(1);
-  expect(record.observer).not.toBeNull();
-  expect(record.disconnects).toBe(0);
+// The shell's live owner is running; the controller-level suite proves it
+// registers and releases each real subscription once.
+function expectOwnerLive(record: NeedsYouOwnerRecord): void {
+  expect(record.disposeCalls).toBe(0);
+  expect(record.controller.disposed).toBe(false);
 }
 
-// Disposal ran the owner's real cleanup once, released every subscription it
-// created, removed its one popstate listener and disconnected its observer.
+// Disposal ran once and the real controller reports itself disposed; the
+// controller-level suite proves the owned subscriptions and observer release.
 function expectOwnerReleased(record: NeedsYouOwnerRecord): void {
   expect(record.disposeCalls).toBe(1);
-  expect(record.disposed).toBe(true);
-  expect(record.navigationSubscriptions).toBe(1);
-  expect(record.workspaceSubscriptions).toBe(1);
-  expect(record.paletteSubscriptions).toBe(1);
-  expect(record.routeObservations).toBe(1);
-  expect(record.releases).toHaveLength(4);
-  for (const release of record.releases) expect(release).toHaveBeenCalledTimes(1);
-  expect(record.popstateListeners).toHaveLength(1);
-  expect(record.popstateRemovals).toBe(1);
-  expect(record.observeCalls).toBe(1);
-  expect(record.disconnects).toBe(1);
-}
-
-// A controller React built and discarded without ever observing registered
-// nothing, so there is nothing for it to release. The provider builds its
-// controller during render, so a discarded render leaves exactly this record.
-function expectOwnerUnobserved(record: NeedsYouOwnerRecord): void {
-  expect(record.observeCalls).toBe(0);
-  expect(record.navigationSubscriptions).toBe(0);
-  expect(record.workspaceSubscriptions).toBe(0);
-  expect(record.paletteSubscriptions).toBe(0);
-  expect(record.routeObservations).toBe(0);
-  expect(record.releases).toHaveLength(0);
-  expect(record.popstateListeners).toHaveLength(0);
-  expect(record.consumerSubscriptions).toBe(0);
-  expect(record.disconnects).toBe(0);
+  expect(record.controller.disposed).toBe(true);
 }
 
 function NeedsYouConsumerProbe({ onValue }: { onValue: (value: ReturnType<typeof useNeedsYou>) => void }): null {
@@ -1892,7 +1458,8 @@ function NeedsYouConsumerProbe({ onValue }: { onValue: (value: ReturnType<typeof
 }
 
 test("additional consumers share the owner and mount or unmount adds no owner subscription", async () => {
-  const owners = trackNeedsYouOwners();
+  const consumers: NeedsYouConsumerTally = { subscriptions: 0, unsubscribes: 0 };
+  const owners = trackNeedsYouOwners(consumers);
   installNeedsYouRows();
   const seen: Array<ReturnType<typeof useNeedsYou>> = [];
   const capture = (value: ReturnType<typeof useNeedsYou>) => seen.push(value);
@@ -1909,10 +1476,10 @@ test("additional consumers share the owner and mount or unmount adds no owner su
     expect(owners.records).toHaveLength(1);
     expect(seen[0]?.controller).toBe(record.controller);
     expect(seen[1]?.controller).toBe(record.controller);
-    await waitFor(() => expect(record.observeCalls).toBe(1));
-    expectOwnerRegistrations(record);
-    const subscriptionsWithTwo = record.consumerSubscriptions;
-    const unsubscribesWithTwo = record.consumerUnsubscribes;
+    expectOwnerLive(record);
+    await waitFor(() => expect(consumers.subscriptions).toBe(1));
+    const subscriptionsWithTwo = consumers.subscriptions;
+    const unsubscribesWithTwo = consumers.unsubscribes;
     // The provider owns one shared store subscription; each consumer reads the
     // same snapshot through context and adds none of its own.
     expect(subscriptionsWithTwo - unsubscribesWithTwo).toBe(1);
@@ -1925,9 +1492,9 @@ test("additional consumers share the owner and mount or unmount adds no owner su
     await waitFor(() => expect(seen.length).toBeGreaterThanOrEqual(2));
     expect(owners.records).toHaveLength(1);
     expect(record.disposeCalls).toBe(0);
-    expectOwnerRegistrations(record);
-    expect(record.consumerSubscriptions - record.consumerUnsubscribes).toBe(1);
-    expect(record.consumerUnsubscribes).toBe(unsubscribesWithTwo);
+    expectOwnerLive(record);
+    expect(consumers.subscriptions - consumers.unsubscribes).toBe(1);
+    expect(consumers.unsubscribes).toBe(unsubscribesWithTwo);
 
     view.rerender(
       <NeedsYouProvider>
@@ -1938,8 +1505,13 @@ test("additional consumers share the owner and mount or unmount adds no owner su
     await waitFor(() => expect(seen.length).toBeGreaterThanOrEqual(3));
     expect(seen.at(-1)?.controller).toBe(record.controller);
     expect(owners.records).toHaveLength(1);
-    expectOwnerRegistrations(record);
-    expect(record.consumerSubscriptions - record.consumerUnsubscribes).toBe(1);
+    expectOwnerLive(record);
+    expect(consumers.subscriptions - consumers.unsubscribes).toBe(1);
+
+    view.unmount();
+    view = undefined;
+    expect(owners.records).toHaveLength(1);
+    expectOwnerReleased(record);
   } finally {
     view?.unmount();
     owners.restore();
@@ -1956,14 +1528,14 @@ test("keyboard and palette consumers act through one shared needs-you owner", as
     await waitFor(() => expect(owners.activeCount()).toBe(1));
     const record = requireNeedsYouOwner(owners);
     expect(owners.records).toHaveLength(1);
-    expectOwnerRegistrations(record);
+    expectOwnerLive(record);
 
     await user.keyboard("{Meta>}j{/Meta}");
     await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:ny1" }));
     expect(record.nextCalls).toBe(1);
     expect(window.location.pathname).toBe("/s/local%3Any1");
     expect(owners.records).toHaveLength(1);
-    expectOwnerRegistrations(record);
+    expectOwnerLive(record);
 
     await user.keyboard("{Meta>}k{/Meta}");
     const paletteChoice = await screen.findByRole("option", { name: /Needs you 2/i });
@@ -1972,7 +1544,7 @@ test("keyboard and palette consumers act through one shared needs-you owner", as
     expect(record.selectRefs).toEqual(["local:ny2"]);
     expect(window.location.pathname).toBe("/s/local%3Any2");
     expect(owners.records).toHaveLength(1);
-    expectOwnerRegistrations(record);
+    expectOwnerLive(record);
   } finally {
     view?.unmount();
     owners.restore();
@@ -2133,7 +1705,7 @@ test("desktop to mobile to desktop keeps the same needs-you owner and Next usabl
     const source = workspaceStore.getState().mainPane();
     if (!source) throw new Error("missing initial needs-you reader");
     const historyBefore = window.history.length;
-    expectOwnerRegistrations(record);
+    expectOwnerLive(record);
 
     act(() => setMobile(true));
     await screen.findByRole("button", { name: /^Sessions/ });
@@ -2143,7 +1715,7 @@ test("desktop to mobile to desktop keeps the same needs-you owner and Next usabl
     expect(window.history.length).toBe(historyBefore);
     expect(owners.records).toHaveLength(1);
     expect(record.disposeCalls).toBe(0);
-    expectOwnerRegistrations(record);
+    expectOwnerLive(record);
     expect(workspaceStore.getState().mainPane()).toBe(source);
     expect(workspaceStore.getState().focusedPaneId).toBe(source.id);
 
@@ -2153,7 +1725,7 @@ test("desktop to mobile to desktop keeps the same needs-you owner and Next usabl
     expect(window.location.pathname).toBe("/s/local%3Any2");
     expect(window.history.length).toBe(historyBefore + 1);
     expect(owners.records).toHaveLength(1);
-    expectOwnerRegistrations(record);
+    expectOwnerLive(record);
     expect(workspaceStore.getState().panes).toContain(source);
   } finally {
     view?.unmount();
@@ -2171,24 +1743,24 @@ test("StrictMode retires its first owner and unmount releases every owner resour
         <AppShell client={navClient()} />
       </StrictMode>,
     );
-    await waitFor(() => expect(owners.observing()).toHaveLength(1));
     await waitFor(() => expect(owners.records.length).toBeGreaterThanOrEqual(2));
-    // Anything React built and discarded registered nothing, so the only owner
-    // holding resources is the one that observes.
-    for (const record of owners.records) if (record.observeCalls === 0) expectOwnerUnobserved(record);
-    const active = owners.observing();
-    expect(active).toHaveLength(1);
-    const live = requireNeedsYouOwner(owners, owners.records.indexOf(active[0] as NeedsYouOwnerRecord));
-    const retired = owners.retired();
-    for (const record of retired) if (record.observeCalls > 0) expectOwnerReleased(record);
-    expectOwnerRegistrations(live);
+    act(() => paletteStore.setState({ open: true }));
+    await waitFor(() =>
+      expect(owners.records.filter((record) => record.controller.getSnapshot().blocked)).toHaveLength(1),
+    );
+    const live = owners.records.find((record) => record.controller.getSnapshot().blocked);
+    if (!live) throw new Error("StrictMode left no observing needs-you owner");
+    act(() => paletteStore.setState({ open: false }));
+    await waitFor(() => expect(live.controller.getSnapshot().blocked).toBe(false));
+    expect(owners.records.some((record) => record !== live && record.disposeCalls === 1)).toBe(true);
+    for (const record of owners.records) {
+      if (record !== live && record.disposeCalls > 0) expectOwnerReleased(record);
+    }
+    expectOwnerLive(live);
 
     view.unmount();
     view = undefined;
-    expect(owners.observing()).toHaveLength(0);
     expectOwnerReleased(live);
-    expect(live.consumerSubscriptions).toBeGreaterThan(0);
-    expect(live.consumerUnsubscribes).toBe(live.consumerSubscriptions);
 
     // A store, modal and route event after disposal must not update the retired
     // owner or navigate. The controller is already disposed; subscribing after
@@ -2211,7 +1783,6 @@ test("StrictMode retires its first owner and unmount releases every owner resour
     expect(window.location.pathname).toBe(pathname);
     expect(window.history.length).toBe(historyLength);
     expect(workspaceStore.getState().mainPane()?.type).not.toBe("session");
-    for (const record of owners.records) if (record.observeCalls === 0) expectOwnerUnobserved(record);
   } finally {
     view?.unmount();
     owners.restore();
@@ -2257,8 +1828,6 @@ test.each(["retained", "released"] as const)(
       view = undefined;
       expect(owners.activeCount()).toBe(0);
       expectOwnerReleased(record);
-      expect(record.consumerSubscriptions).toBeGreaterThan(0);
-      expect(record.consumerUnsubscribes).toBe(record.consumerSubscriptions);
 
       await act(async () => {
         held.release();

@@ -144,3 +144,81 @@ func assertEvenerContentOutput(t *testing.T, out string) {
 		}
 	}
 }
+
+// contentCarveOut is one resolved content-root fixture: a home with Evener's
+// config directory and its plugin store and skills directory, the host facts
+// reporting the content roots, and the policy resolved over the worktree.
+type contentCarveOut struct {
+	home   string
+	config string
+	store  string
+	skills string
+	host   HostFacts
+	rp     ResolvedPolicy
+}
+
+// contentCarveOutDir is one directory the fixture creates before resolution,
+// with the mode the test's setup used.
+type contentCarveOutDir struct {
+	path string
+	mode os.FileMode
+}
+
+// contentCarveOutOptions are the differences between the content-root tests:
+// the home, Evener's config root (~/.config/evener under home when empty), the
+// directories to create with their modes, the content roots handed to the
+// resolver (the probe's three default roots when nil), the policy, a
+// replacement host that gets Home, EvenerConfigRoot (when relocated) and
+// EvenerContentRoots set, and prepare, which runs after the directories exist
+// and before resolution for links, files and skip checks that depend on that
+// tree.
+type contentCarveOutOptions struct {
+	home    string
+	config  string
+	dirs    []contentCarveOutDir
+	roots   []string
+	policy  SandboxPolicy
+	host    *HostFacts
+	prepare func(t *testing.T, f contentCarveOut)
+}
+
+// resolveContentCarveOut builds one content-root tree, creates its
+// directories, prepares test-specific entries, and resolves the policy with
+// the host facts a probe would report for the home.
+func resolveContentCarveOut(t *testing.T, opts contentCarveOutOptions) contentCarveOut {
+	t.Helper()
+	config := opts.config
+	if config == "" {
+		config = filepath.Join(opts.home, ".config", "evener")
+	}
+	f := contentCarveOut{
+		home:   opts.home,
+		config: config,
+		store:  filepath.Join(config, "plugins"),
+		skills: filepath.Join(config, "skills"),
+	}
+	for _, dir := range opts.dirs {
+		if err := os.MkdirAll(dir.path, dir.mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if opts.prepare != nil {
+		opts.prepare(t, f)
+	}
+	host := bwrapHost()
+	if opts.host != nil {
+		host = *opts.host
+	}
+	host.Home = opts.home
+	if config != filepath.Join(opts.home, ".config", "evener") {
+		host.EvenerConfigRoot = config
+	}
+	roots := opts.roots
+	if roots == nil {
+		roots = []string{filepath.Join(f.store, "cache"), filepath.Join(f.store, "bundled"), f.skills}
+	}
+	host.EvenerContentRoots = roots
+	f.host = host
+	f.rp = mustResolve(t, opts.policy, host, mainRepo(t))
+	return f
+}

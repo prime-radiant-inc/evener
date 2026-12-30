@@ -6,92 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/agent/internal/worktree"
 )
-
-// ---------------------------------------------------------------------------
-// shortSHA
-// ---------------------------------------------------------------------------
-
-func TestShortSHA(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		input, want string
-	}{
-		{"abcdef1234567890", "abcdef123456"},
-		{"abcdef", "abcdef"},
-		{"", ""},
-		{"abcdef123456", "abcdef123456"},  // exactly 12
-		{"abcdef1234567", "abcdef123456"}, // 13 chars
-	}
-	for _, tc := range tests {
-		if got := shortSHA(tc.input); got != tc.want {
-			t.Errorf("shortSHA(%q) = %q, want %q", tc.input, got, tc.want)
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------
-// gitCmdError
-// ---------------------------------------------------------------------------
-
-func TestGitCmdError(t *testing.T) {
-	t.Parallel()
-	t.Run("with stderr", func(t *testing.T) {
-		err := &gitCmdError{code: 1, args: []string{"status"}, stderr: "not a repo"}
-		if !strings.Contains(err.Error(), "git status") {
-			t.Fatalf("expected 'git status' in error: %q", err.Error())
-		}
-		if !strings.Contains(err.Error(), "exit 1") {
-			t.Fatalf("expected exit code in error: %q", err.Error())
-		}
-		if !strings.Contains(err.Error(), "not a repo") {
-			t.Fatalf("expected stderr in error: %q", err.Error())
-		}
-	})
-	t.Run("without stderr", func(t *testing.T) {
-		err := &gitCmdError{code: 128, args: []string{"checkout"}, stderr: ""}
-		if !strings.Contains(err.Error(), "exit 128") {
-			t.Fatalf("expected exit 128: %q", err.Error())
-		}
-		if strings.Contains(err.Error(), ":") {
-			// should not have the colon-separator when stderr is empty
-			if strings.Contains(err.Error(), ":  ") {
-				t.Fatalf("should not have trailing colon for empty stderr: %q", err.Error())
-			}
-		}
-	})
-	t.Run("ExitCode method", func(t *testing.T) {
-		err := &gitCmdError{code: 42, args: []string{"log"}, stderr: ""}
-		if err.ExitCode() != 42 {
-			t.Fatalf("ExitCode = %d, want 42", err.ExitCode())
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
-// metaDirForProject / metaDirForLane
-// ---------------------------------------------------------------------------
-
-func TestMetaDirForProject(t *testing.T) {
-	t.Parallel()
-	result := metaDirForProject("/project/dir")
-	if result != filepath.Join("/project/dir", ".meta") { //nolint:gocritic // test needs absolute path
-		t.Fatalf("metaDir = %q", result)
-	}
-}
-
-func TestMetaDirForLaneMore(t *testing.T) {
-	t.Parallel()
-	result := metaDirForLane("/project/dir/lane")
-	if result != filepath.Join("/project/dir", ".meta") { //nolint:gocritic // test needs absolute path
-		t.Fatalf("metaDir = %q", result)
-	}
-}
 
 // ---------------------------------------------------------------------------
 // worktreeState.resolutionError
@@ -118,92 +35,6 @@ func TestWorktreeStateResolutionErrorWithErr(t *testing.T) {
 	if !strings.Contains(err.Error(), "resolve failed") {
 		t.Fatalf("expected wrapped error: %q", err.Error())
 	}
-}
-
-// ---------------------------------------------------------------------------
-// canonicalOrClean
-// ---------------------------------------------------------------------------
-
-func TestCanonicalOrCleanNonExistent(t *testing.T) {
-	t.Parallel()
-	result := canonicalOrClean("/nonexistent/path")
-	if result != filepath.Clean("/nonexistent/path") {
-		t.Fatalf("expected cleaned path, got %q", result)
-	}
-}
-
-func TestCanonicalOrCleanExisting(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	result := canonicalOrClean(dir)
-	if result == "" {
-		t.Fatalf("expected non-empty result")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// relPathUnderManagedDir
-// ---------------------------------------------------------------------------
-
-func TestRelPathUnderManagedDir(t *testing.T) {
-	t.Parallel()
-	t.Run("under", func(t *testing.T) {
-		dir := t.TempDir()
-		sub := filepath.Join(dir, "subdir")
-		if err := os.MkdirAll(sub, 0755); err != nil {
-			t.Fatalf("mkdir: %v", err)
-		}
-		rel, ok := relPathUnderManagedDir(canonicalOrClean(sub), dir)
-		if !ok || rel != "subdir" {
-			t.Fatalf("rel=%q ok=%v", rel, ok)
-		}
-	})
-	t.Run("equal (not ok)", func(t *testing.T) {
-		dir := t.TempDir()
-		_, ok := relPathUnderManagedDir(dir, dir)
-		if ok {
-			t.Fatalf("expected ok=false for equal paths")
-		}
-	})
-	t.Run("not under", func(t *testing.T) {
-		dir1 := t.TempDir()
-		dir2 := t.TempDir()
-		_, ok := relPathUnderManagedDir(dir1, dir2)
-		if ok {
-			t.Fatalf("expected ok=false for unrelated paths")
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
-// isUnderManagedDir
-// ---------------------------------------------------------------------------
-
-func TestIsUnderManagedDir(t *testing.T) {
-	t.Parallel()
-	t.Run("under", func(t *testing.T) {
-		dir := t.TempDir()
-		sub := filepath.Join(dir, "sub")
-		if err := os.MkdirAll(sub, 0755); err != nil {
-			t.Fatalf("mkdir: %v", err)
-		}
-		if !isUnderManagedDir(canonicalOrClean(sub), dir) {
-			t.Fatalf("expected true for path under dir")
-		}
-	})
-	t.Run("not under", func(t *testing.T) {
-		dir1 := t.TempDir()
-		dir2 := t.TempDir()
-		if isUnderManagedDir(dir1, dir2) {
-			t.Fatalf("expected false for unrelated paths")
-		}
-	})
-	t.Run("equal", func(t *testing.T) {
-		dir := t.TempDir()
-		if isUnderManagedDir(dir, dir) {
-			t.Fatalf("expected false for equal paths")
-		}
-	})
 }
 
 // ---------------------------------------------------------------------------
@@ -250,138 +81,6 @@ func TestCtxCancelled(t *testing.T) {
 		cancel()
 		if !ctxCancelled(ctx) {
 			t.Fatalf("expected true for cancelled context")
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
-// prunePolicy
-// ---------------------------------------------------------------------------
-
-func TestPrunePolicy(t *testing.T) {
-	t.Parallel()
-	policy := prunePolicy()
-	if !policy.abortOnError {
-		t.Fatalf("expected abortOnError=true for prune")
-	}
-	if policy.disposableAt == nil {
-		t.Fatalf("expected non-nil disposableAt")
-	}
-	if policy.disposableBranch == nil {
-		t.Fatalf("expected non-nil disposableBranch")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// resolveBaseFromActiveRoot (with mock runner)
-// ---------------------------------------------------------------------------
-
-func TestResolveBaseFromActiveRootEmpty(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "abcdef1234567890\n", nil
-	}
-	sha, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if sha != "abcdef1234567890" {
-		t.Fatalf("sha = %q", sha)
-	}
-}
-
-func TestResolveBaseFromActiveRootWithRef(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "deadbeef\n", nil
-	}
-	sha, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "main")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if sha != "deadbeef" {
-		t.Fatalf("sha = %q", sha)
-	}
-}
-
-func TestResolveBaseFromActiveRootDashPrefix(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "", nil
-	}
-	_, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "--inject")
-	if err == nil || !strings.Contains(err.Error(), "must not start with") {
-		t.Fatalf("expected dash prefix error, got %v", err)
-	}
-}
-
-func TestResolveBaseFromActiveRootWhitespace(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "", nil
-	}
-	_, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "ref with space")
-	if err == nil || !strings.Contains(err.Error(), "must not contain whitespace") {
-		t.Fatalf("expected whitespace error, got %v", err)
-	}
-}
-
-func TestResolveBaseFromActiveRootUnresolvable(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "", errors.New("unknown ref")
-	}
-	_, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "badref")
-	if err == nil || !strings.Contains(err.Error(), "cannot be resolved to a commit") {
-		t.Fatalf("expected resolve error, got %v", err)
-	}
-}
-
-func TestResolveBaseFromActiveRootEmptySHA(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "  \n", nil
-	}
-	_, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "")
-	if err == nil || !strings.Contains(err.Error(), "cannot be resolved") {
-		t.Fatalf("expected error for empty SHA, got %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// checkoutLocationOf (with mock runner)
-// ---------------------------------------------------------------------------
-
-func TestCheckoutLocationOf(t *testing.T) {
-	t.Parallel()
-	t.Run("found", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "worktree /path/to/wt\nHEAD abcdef\nbranch refs/heads/mybranch\n", nil
-		}
-		path, ok := checkoutLocationOf(worktree.GitRunner(run), "mybranch")
-		if !ok {
-			t.Fatalf("expected ok=true")
-		}
-		if path != "/path/to/wt" {
-			t.Fatalf("path = %q", path)
-		}
-	})
-	t.Run("not found", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "worktree /path\nHEAD abc\n", nil
-		}
-		_, ok := checkoutLocationOf(worktree.GitRunner(run), "otherbranch")
-		if ok {
-			t.Fatalf("expected ok=false for non-checked-out branch")
-		}
-	})
-	t.Run("git error", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "", errors.New("git error")
-		}
-		_, ok := checkoutLocationOf(worktree.GitRunner(run), "mybranch")
-		if ok {
-			t.Fatalf("expected ok=false for git error")
 		}
 	})
 }
@@ -564,39 +263,6 @@ func TestWorktreeListSummaryDirtyUnknown(t *testing.T) {
 	}
 }
 
-// TestWorktreeListZeroAheadLaneNotMergedThroughList exercises the 0-commit
-// lane skip through the real list operation: a lane whose branch was created
-// at the base commit and never advanced must report 0 ahead and NOT carry the
-// merged label — isAncestor(base, main) is trivially true for such a lane but
-// is not evidence of a merge.
-func TestWorktreeListZeroAheadLaneNotMergedThroughList(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	r.addManagedWorktreeFixture(t, "fresh-lane") // branch at base, no commits
-
-	out, err := r.listOp(t)
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	entries := listEntries(t, out)
-	var found bool
-	for _, e := range entries {
-		if e["name"] != "fresh-lane" {
-			continue
-		}
-		found = true
-		if got := e["ahead_commits"]; got != 0 {
-			t.Errorf("fresh lane ahead_commits = %v, want 0", got)
-		}
-		if merged, ok := e["merged"].(bool); ok && merged {
-			t.Errorf("0-commit lane must not report merged: %+v", e)
-		}
-	}
-	if !found {
-		t.Fatalf("fresh-lane not listed: %+v", entries)
-	}
-}
-
 func TestWorktreeListSummaryWithUnmanaged(t *testing.T) {
 	t.Parallel()
 	entries := []WorktreeListEntry{
@@ -683,12 +349,12 @@ func TestWorktreeListEntryToMap(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// worktreePruneEntryToMap
+// worktreeSweepEntryToMap
 // ---------------------------------------------------------------------------
 
-func TestWorktreePruneEntryToMap(t *testing.T) {
+func TestWorktreeSweepEntryToMap(t *testing.T) {
 	t.Parallel()
-	e := WorktreePruneEntry{
+	e := WorktreeSweepEntry{
 		Name:            "wt1",
 		Path:            "/path",
 		WorktreeRemoved: true,
@@ -696,7 +362,7 @@ func TestWorktreePruneEntryToMap(t *testing.T) {
 		SidecarRemoved:  true,
 		Reason:          "collected",
 	}
-	m := worktreePruneEntryToMap(e)
+	m := worktreeSweepEntryToMap(e)
 	if m["name"] != "wt1" {
 		t.Fatalf("name = %v", m["name"])
 	}
@@ -715,49 +381,6 @@ func TestWorktreePruneEntryToMap(t *testing.T) {
 	if m["reason"] != "collected" {
 		t.Fatalf("reason = %v", m["reason"])
 	}
-}
-
-// ---------------------------------------------------------------------------
-// disposableReason (with mock runner)
-// ---------------------------------------------------------------------------
-
-func TestDisposableReasonUnchanged(t *testing.T) {
-	t.Parallel()
-	run := worktree.GitRunner(func(args ...string) (string, error) {
-		return "", nil
-	})
-	disposable, reason, err := disposableReason(run, "abc123", "abc123", "main")
-	if err != nil || !disposable || reason != "unchanged" {
-		t.Fatalf("disposable=%v reason=%q err=%v", disposable, reason, err)
-	}
-}
-
-func TestDisposableReasonGitError(t *testing.T) {
-	t.Parallel()
-	run := worktree.GitRunner(func(args ...string) (string, error) {
-		return "", errors.New("git failed")
-	})
-	_, _, err := disposableReason(run, "abc", "def", "main")
-	if err == nil {
-		t.Fatalf("expected error from git failure")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// lockStateFromPorcelain
-// ---------------------------------------------------------------------------
-
-func TestLockStateFromPorcelain(t *testing.T) {
-	t.Parallel()
-	t.Run("empty porcelain", func(t *testing.T) {
-		locked, reason := lockStateFromPorcelain(nil, "/path")
-		if locked {
-			t.Fatalf("expected false for empty porcelain")
-		}
-		if reason != "" {
-			t.Fatalf("expected empty reason, got %q", reason)
-		}
-	})
 }
 
 // ---------------------------------------------------------------------------
@@ -836,116 +459,4 @@ func TestWorktreeUnmanagedSummaryPagedCappedAtFive(t *testing.T) {
 	assertDigestSelects(t, result,
 		[]string{"/pg-01", "/pg-05"},
 		[]string{"/pg-06", "/pg-07"})
-}
-
-// TestWorktreeListPagedDigestCapsAtFive covers the paged digest's own cap
-// through the tool, where it is tighter than the unpaged digest's ten: a page
-// names five lanes and elides the rest, so a full page of fifteen stays
-// readable. Seven managed fixtures plus one stray make the first page hold all
-// seven lanes and still truncate, which is what puts the digest on its paged
-// branch; the cap then binds because that page holds more than five.
-func TestWorktreeListPagedDigestCapsAtFive(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	lanes := make([]string, 7)
-	for i := range lanes {
-		lanes[i] = fmt.Sprintf("cap-lane-%02d", i+1)
-		r.addManagedWorktreeFixture(t, lanes[i])
-	}
-	r.addUnmanagedWorktreeFixture(t, "cap-stray", "cap-stray")
-
-	out, err := r.listOpArgs(t, map[string]any{"limit": len(lanes), "offset": 0})
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	if got := out["truncated"]; got != true {
-		t.Fatalf("truncated = %v, want true so the digest takes its paged branch", got)
-	}
-	if got := listEntries(t, out); len(got) != len(lanes) {
-		t.Fatalf("page holds %d managed lanes, want %d", len(got), len(lanes))
-	}
-	msg, ok := out["message"].(string)
-	if !ok {
-		t.Fatalf("message is %T, want string", out["message"])
-	}
-	assertDigestSelects(t, msg, lanes[:5], lanes[5:])
-}
-
-// pageFixtureNames lists the fixtures a list page returned — managed entries by
-// name, unmanaged entries by their directory name — in the tool's own order.
-func pageFixtureNames(t *testing.T, out map[string]any) []string {
-	t.Helper()
-	entries := listEntries(t, out)
-	unmanaged := listUnmanaged(t, out)
-	names := make([]string, 0, len(entries)+len(unmanaged))
-	for _, e := range entries {
-		names = append(names, e["name"].(string))
-	}
-	for _, u := range unmanaged {
-		names = append(names, filepath.Base(u["path"].(string)))
-	}
-	return names
-}
-
-// TestWorktreeListPaginationBalancesTotalsAndPages drives list through the tool
-// surface over managed and unmanaged fixtures, and checks paging as data: the
-// totals across both sections, each page's own contents, and the next_offset
-// continuation. Managed and unmanaged fixtures share one parent directory under
-// the managed root, so git lists them together in path order and a single page
-// can mix the two sections. The exact per-page comparison is also the "nothing
-// from another page leaked in" check: a fixture from a page the request did not
-// ask for fails the comparison by name. The list message's wording is
-// deliberately not asserted — copy is not a test oracle.
-func TestWorktreeListPaginationBalancesTotalsAndPages(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-
-	const (
-		totalManaged   = 3
-		totalUnmanaged = 2
-		pageSize       = 2
-	)
-	for _, name := range []string{"page-lane-a", "page-lane-b", "page-lane-c"} {
-		r.addManagedWorktreeFixture(t, name)
-	}
-	for _, name := range []string{"stray-lane-a", "stray-lane-b"} {
-		r.addUnmanagedWorktreeFixture(t, name, name)
-	}
-
-	pages := []struct {
-		offset   int
-		want     []string
-		wantNext int
-		wantMore bool
-	}{
-		{offset: 0, want: []string{"page-lane-a", "page-lane-b"}, wantNext: 2, wantMore: true},
-		{offset: 2, want: []string{"page-lane-c", "stray-lane-a"}, wantNext: 4, wantMore: true},
-		{offset: 4, want: []string{"stray-lane-b"}, wantMore: false},
-	}
-
-	for _, tc := range pages {
-		out, err := r.listOpArgs(t, map[string]any{"limit": pageSize, "offset": tc.offset})
-		if err != nil {
-			t.Fatalf("list offset %d: %v", tc.offset, err)
-		}
-		if got := out["total_entries"]; got != totalManaged {
-			t.Errorf("offset %d total_entries = %v, want %d", tc.offset, got, totalManaged)
-		}
-		if got := out["total_unmanaged"]; got != totalUnmanaged {
-			t.Errorf("offset %d total_unmanaged = %v, want %d", tc.offset, got, totalUnmanaged)
-		}
-		if got := pageFixtureNames(t, out); !slices.Equal(got, tc.want) {
-			t.Errorf("offset %d page = %v, want %v", tc.offset, got, tc.want)
-		}
-		if got := out["truncated"]; got != tc.wantMore {
-			t.Errorf("offset %d truncated = %v, want %v", tc.offset, got, tc.wantMore)
-		}
-		next, hasNext := out["next_offset"]
-		if hasNext != tc.wantMore {
-			t.Errorf("offset %d next_offset present = %v, want %v (value %v)", tc.offset, hasNext, tc.wantMore, next)
-		}
-		if hasNext && next != tc.wantNext {
-			t.Errorf("offset %d next_offset = %v, want %d", tc.offset, next, tc.wantNext)
-		}
-	}
 }

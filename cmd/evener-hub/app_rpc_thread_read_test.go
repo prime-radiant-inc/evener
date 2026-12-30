@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appitempaging"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -138,11 +139,7 @@ func newMovingWindowOperations(t *testing.T, turns []appwire.Turn) (*sessionOper
 		id: "local", thread: appwire.Thread{ID: "moving", SessionID: "moving", Evener: appwire.EvenerThread{Ref: "local:moving"}},
 	}}
 	source := &movingWindowManagerSource{managerReadSource: base, turns: turns}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), HubID: "hub-test", Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{})
-	return &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}, source
+	return newTestSessionOperations(t, hubcore.WebConfig{HubID: "hub-test"}, source), source
 }
 
 func newCompatibilityWindowOperations(t *testing.T, read appwire.ThreadReadResponse, pages map[string]appwire.ThreadTurnsListResponse) (*sessionOperations, *compatibilityWindowManagerSource) {
@@ -152,11 +149,7 @@ func newCompatibilityWindowOperations(t *testing.T, read appwire.ThreadReadRespo
 		id: "local", thread: appwire.Thread{ID: read.Thread.ID, SessionID: read.Thread.SessionID, Evener: appwire.EvenerThread{Ref: ref}},
 	}}
 	source := &compatibilityWindowManagerSource{managerReadSource: base, t: t, read: read, pages: pages}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), HubID: "hub-test", Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{})
-	return &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}, source
+	return newTestSessionOperations(t, hubcore.WebConfig{HubID: "hub-test"}, source), source
 }
 
 func testResolveTurnWindow(turns []appwire.Turn, window appwire.ThreadTurnWindow) []appwire.Turn {
@@ -189,7 +182,8 @@ func TestHubRPCThreadReadRoutesToDaemon(t *testing.T) {
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		if params.Ref != "local:th_1" {
-			t.Fatalf("ref=%q", params.Ref)
+			t.Errorf("ref=%q", params.Ref)
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "th_1", SessionID: "sess_1", Evener: appwire.EvenerThread{Ref: "local:th_1"}}}, nil
 	})
@@ -222,25 +216,11 @@ func TestSessionOperationsExactWindowPreservesEmptyCheckpointTurn(t *testing.T) 
 			Snapshot: &appwire.SnapshotIdentity{Incarnation: "empty-checkpoint-incarnation", Length: 1},
 		}, nil
 	}, func(_ context.Context, _ appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-		t.Fatal("exact empty checkpoint window unexpectedly paged daemon history")
+		t.Error("exact empty checkpoint window unexpectedly paged daemon history")
 		return appwire.ThreadTurnsListResponse{}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
-				ThreadID: "windowed", SessionID: "windowed", WorkspaceRef: "local:windowed",
-			},
-			Capabilities: appwire.ThreadCapabilities{WindowRead: true}, CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "windowed", appwire.ThreadCapabilities{WindowRead: true})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 
 	response, err := operations.Invoke(t.Context(), appwire.ManagerView{Ref: "local:manager", Manager: true}, appwire.SessionOperationRequest{
 		Turns: &appwire.ThreadTurnsListParams{
@@ -268,7 +248,8 @@ func TestSessionOperationsCompatibilityWindowPreservesPagedEmptyTurn(t *testing.
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleThreadHistory(daemon.Router(), func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		if params.TurnWindow != nil {
-			t.Fatalf("older daemon received turn window: %+v", params.TurnWindow)
+			t.Errorf("older daemon received turn window: %+v", params.TurnWindow)
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{
 			Thread: appwire.Thread{
@@ -279,26 +260,13 @@ func TestSessionOperationsCompatibilityWindowPreservesPagedEmptyTurn(t *testing.
 		}, nil
 	}, func(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
 		if params.Cursor != "older" || params.TurnWindow != nil {
-			t.Fatalf("older daemon page params = %+v", params)
+			t.Errorf("older daemon page params = %+v", params)
+			return appwire.ThreadTurnsListResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadTurnsListResponse{Data: []appwire.Turn{empty}}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
-				ThreadID: "compat-empty", SessionID: "compat-empty", WorkspaceRef: "local:compat-empty",
-			},
-			CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "compat-empty", appwire.ThreadCapabilities{})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 
 	response, err := operations.Invoke(t.Context(), appwire.ManagerView{Ref: "local:manager", Manager: true}, appwire.SessionOperationRequest{
 		Turns: &appwire.ThreadTurnsListParams{
@@ -332,25 +300,11 @@ func TestManagerTurnsPublishesPerTurnElisionFollowUp(t *testing.T) {
 			Snapshot: &appwire.SnapshotIdentity{Incarnation: "window-default-incarnation", Length: int64(len(items))},
 		}, nil
 	}, func(_ context.Context, _ appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-		t.Fatal("exact default-limit window unexpectedly paged daemon history")
+		t.Error("exact default-limit window unexpectedly paged daemon history")
 		return appwire.ThreadTurnsListResponse{}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
-				ThreadID: "window-default", SessionID: "window-default", WorkspaceRef: "local:window-default",
-			},
-			Capabilities: appwire.ThreadCapabilities{WindowRead: true}, CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "window-default", appwire.ThreadCapabilities{WindowRead: true})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 
 	params := appwire.ThreadTurnsListParams{
 		Ref: "local:window-default", ItemLimit: 2,
@@ -493,7 +447,7 @@ func TestSessionOperationsFetchesServingDaemonItem(t *testing.T) {
 		fetch, err := appitempaging.BuildFetchResponse(item, identity, cursor)
 		return appwire.ThreadReadResponse{Thread: thread, Snapshot: snapshot, Fetch: &fetch}, err
 	}, func(_ context.Context, _ appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-		t.Fatal("exact turn window unexpectedly paged daemon history")
+		t.Error("exact turn window unexpectedly paged daemon history")
 		return appwire.ThreadTurnsListResponse{}, nil
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
@@ -507,11 +461,7 @@ func TestSessionOperationsFetchesServingDaemonItem(t *testing.T) {
 			Capabilities: appwire.ThreadCapabilities{WindowRead: true}, CapabilitiesKnown: true,
 		}}
 	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	caller := appwire.ManagerView{Ref: "local:manager", Manager: true}
 	windowParams := appwire.ThreadTurnsListParams{
 		Ref:        "local:windowed",
@@ -1042,22 +992,8 @@ func TestSessionOperationsUsesVisibleHubCompatibilityForOlderDaemon(t *testing.T
 			Overlay:  []appwire.OverlayItem{{Key: "stream:legacy:agentMessage", Kind: appwire.OverlayStream, TurnID: "turn_3", Item: liveItem}},
 		}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
-				ThreadID: "legacy-window", SessionID: "legacy-window", WorkspaceRef: "local:legacy-window",
-			},
-			CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "legacy-window", appwire.ThreadCapabilities{})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 
 	response, err := operations.Invoke(t.Context(), appwire.ManagerView{Ref: "local:manager", Manager: true}, appwire.SessionOperationRequest{
 		Turns: &appwire.ThreadTurnsListParams{
@@ -1401,22 +1337,8 @@ func TestSessionOperationsRejectsUnsupportedOlderDaemonWindows(t *testing.T) {
 		legacyReads++
 		return appwire.ThreadReadResponse{}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
-				ThreadID: "legacy-window", SessionID: "legacy-window", WorkspaceRef: "local:legacy-window",
-			},
-			CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "legacy-window", appwire.ThreadCapabilities{})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 
 	for name, window := range map[string]*appwire.ThreadTurnWindow{
 		"since": {Since: "turn_1", Limit: 2},
@@ -1475,19 +1397,8 @@ func TestSessionOperationsCompletesOlderDaemonLatestWindow(t *testing.T) {
 			Snapshot: &appwire.SnapshotIdentity{Incarnation: "legacy-partial-snapshot", Length: 2},
 		}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry:             rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local", ThreadID: "legacy-partial", SessionID: "legacy-partial", WorkspaceRef: "local:legacy-partial"},
-			CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "legacy-partial", appwire.ThreadCapabilities{})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 
 	request := appwire.ThreadTurnsListParams{
 		Ref: "local:legacy-partial", ItemLimit: 7,
@@ -1539,14 +1450,8 @@ func testOlderRemoteLatestWindow(t *testing.T, refusal appwire.WireError, refusa
 		return appwire.Turn{ID: id, Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFragment, Items: items}
 	}
 	turns := []appwire.Turn{legacyTurn(1), legacyTurn(2)}
-	remote, _ := newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
+	remote, _ := remoteWindowHub(t, "legacy-remote", appwire.ThreadCapabilities{}, func(method string, raw json.RawMessage) any {
 		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadList:
-			return appwire.ThreadListResponse{Data: []appwire.Thread{{
-				ID: "legacy-remote", Source: "local", Evener: appwire.EvenerThread{Ref: "local:legacy-remote"},
-			}}}
 		case appwire.MethodThreadTurnsList:
 			var params appwire.ThreadTurnsListParams
 			if err := json.Unmarshal(raw, &params); err != nil {
@@ -1577,11 +1482,7 @@ func testOlderRemoteLatestWindow(t *testing.T, refusal appwire.WireError, refusa
 		}
 	})
 	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	caller := appwire.ManagerView{Ref: "local:manager", Manager: true}
 
 	// A live session behind an older remote hub has no daemon that advertises
@@ -1673,7 +1574,8 @@ func TestSessionOperationsContinuesHubCompatibilityIntraTurnCapForward(t *testin
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "old-daemon", SourceID: "local"})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		if params.TurnWindow != nil {
-			t.Fatal("old daemon received window fields")
+			t.Error("old daemon received window fields")
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{
 			Thread: appwire.Thread{ID: "compat-cap", SessionID: "compat-cap", Evener: appwire.EvenerThread{Ref: params.Ref}, Turns: []appwire.Turn{{
@@ -1682,19 +1584,8 @@ func TestSessionOperationsContinuesHubCompatibilityIntraTurnCapForward(t *testin
 			Snapshot: &appwire.SnapshotIdentity{Incarnation: "compat-cap-history", Length: 3},
 		}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{
-			Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
-			ThreadID: "compat-cap", SessionID: "compat-cap", WorkspaceRef: "local:compat-cap",
-		}, CapabilitiesKnown: true}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "compat-cap", appwire.ThreadCapabilities{})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	params := appwire.ThreadTurnsListParams{
 		Ref: "local:compat-cap", ItemLimit: 1,
 		TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"messages"},
@@ -1758,9 +1649,7 @@ func TestSessionOperationsRetriesStalePositiveWindowProbeAsHubCompatibility(t *t
 	}
 	prober.windowRead.Store(false)
 	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), RunDir: runDir, Roster: roster, Past: hubcore.NewPastIndex("")}
-	sources := newHubSourceRegistry(cfg)
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations := newTestSessionOperations(t, cfg, newHubSourceRegistry(cfg).All()...)
 
 	response, err := operations.Invoke(t.Context(), appwire.ManagerView{Ref: "local:manager", Manager: true}, appwire.SessionOperationRequest{
 		Turns: &appwire.ThreadTurnsListParams{Ref: "local:stale-positive", TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}},
@@ -1803,9 +1692,7 @@ func TestSessionOperationsKeepsWindowFailureWhenFreshProbeStillAdvertisesSupport
 		t.Fatal(err)
 	}
 	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), RunDir: runDir, Roster: roster, Past: hubcore.NewPastIndex("")}
-	sources := newHubSourceRegistry(cfg)
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations := newTestSessionOperations(t, cfg, newHubSourceRegistry(cfg).All()...)
 
 	_, err := operations.Invoke(t.Context(), appwire.ManagerView{Ref: "local:manager", Manager: true}, appwire.SessionOperationRequest{
 		Turns: &appwire.ThreadTurnsListParams{Ref: "local:window-failure", TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}},
@@ -1837,10 +1724,12 @@ func TestSessionOperationsFetchesHubCompatibilityItemFromNewestLegacyPage(t *tes
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		requests.Add(1)
 		if params.FetchCursor != "" {
-			t.Fatalf("old daemon received fetch cursor")
+			t.Errorf("old daemon received fetch cursor")
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		if params.ItemLimit != appwire.TranscriptItemPageLimit {
-			t.Fatalf("compat fetch item limit = %d, want %d", params.ItemLimit, appwire.TranscriptItemPageLimit)
+			t.Errorf("compat fetch item limit = %d, want %d", params.ItemLimit, appwire.TranscriptItemPageLimit)
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{
 			Thread: appwire.Thread{ID: "compat-fetch", SessionID: "compat-fetch", Evener: appwire.EvenerThread{Ref: params.Ref}, Turns: []appwire.Turn{{
@@ -1849,19 +1738,8 @@ func TestSessionOperationsFetchesHubCompatibilityItemFromNewestLegacyPage(t *tes
 			Snapshot: &appwire.SnapshotIdentity{Incarnation: "compat-fetch-snapshot", Length: 8},
 		}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry:             rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local", ThreadID: "compat-fetch", SessionID: "compat-fetch", WorkspaceRef: "local:compat-fetch"},
-			CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "compat-fetch", appwire.ThreadCapabilities{})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 
 	windowResponse, err := operations.Invoke(t.Context(), appwire.ManagerView{Ref: "local:manager", Manager: true}, appwire.SessionOperationRequest{
 		Turns: &appwire.ThreadTurnsListParams{
@@ -1928,7 +1806,8 @@ func TestSessionOperationsRejectsHubCompatibilityCursorWithoutCanonicalBytes(t *
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		reads.Add(1)
 		if params.FetchCursor != "" {
-			t.Fatal("old daemon received fetch cursor")
+			t.Error("old daemon received fetch cursor")
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{
 			Thread: appwire.Thread{ID: "compat-page-back", SessionID: "compat-page-back", Evener: appwire.EvenerThread{Ref: params.Ref}, Turns: []appwire.Turn{{
@@ -1940,27 +1819,16 @@ func TestSessionOperationsRejectsHubCompatibilityCursorWithoutCanonicalBytes(t *
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadTurnsList, func(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
 		pages.Add(1)
 		if params.Before == nil || *params.Before != *newer[0].Position || params.Cursor != "" {
-			t.Fatalf("compat page params = %+v, want exclusive before %+v without cursor", params, *newer[0].Position)
+			t.Errorf("compat page params = %+v, want exclusive before %+v without cursor", params, *newer[0].Position)
+			return appwire.ThreadTurnsListResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadTurnsListResponse{
 			Data:     []appwire.Turn{{ID: "turn-target", Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFragment, Items: []appwire.ThreadItem{target}}},
 			Snapshot: &appwire.SnapshotIdentity{Incarnation: "compat-page-back-snapshot", Length: 48},
 		}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry:             rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local", ThreadID: "compat-page-back", SessionID: "compat-page-back", WorkspaceRef: "local:compat-page-back"},
-			Capabilities:      appwire.ThreadCapabilities{PageBefore: true},
-			CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "compat-page-back", appwire.ThreadCapabilities{PageBefore: true})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	window := appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}}
 	identity := appitempaging.CursorIdentity{
 		ThreadRef: "local:compat-page-back", Incarnation: window.ViewIncarnation("compat-page-back-snapshot", appwire.TranscriptItemPageLimit), ProjectionVersion: appitempaging.TranscriptItemProjectionVersion,
@@ -1988,7 +1856,8 @@ func TestSessionOperationsBoundsPreBeforeHubCompatibilityFetchToNewestPage(t *te
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		reads.Add(1)
 		if params.FetchCursor != "" {
-			t.Fatal("old daemon received fetch cursor")
+			t.Error("old daemon received fetch cursor")
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{
 			Thread: appwire.Thread{ID: "compat-pre-before", SessionID: "compat-pre-before", Evener: appwire.EvenerThread{Ref: params.Ref}, Turns: []appwire.Turn{{
@@ -2003,19 +1872,8 @@ func TestSessionOperationsBoundsPreBeforeHubCompatibilityFetchToNewestPage(t *te
 		pages.Add(1)
 		return appwire.ThreadTurnsListResponse{}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry:             rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local", ThreadID: "compat-pre-before", SessionID: "compat-pre-before", WorkspaceRef: "local:compat-pre-before"},
-			CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "compat-pre-before", appwire.ThreadCapabilities{})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	operations.canonicalItemStore().put("0123456789abcdef-1", []byte("retained"))
 	window := appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}}
 	identity := appitempaging.CursorIdentity{
@@ -2071,7 +1929,8 @@ func TestSessionOperationsBoundsUnreachableHubCompatibilityFetch(t *testing.T) {
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadTurnsList, func(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
 		pages.Add(1)
 		if params.Before == nil || params.Cursor != "" {
-			t.Fatalf("compat traversal params = %+v, want exclusive before without cursor", params)
+			t.Errorf("compat traversal params = %+v, want exclusive before without cursor", params)
+			return appwire.ThreadTurnsListResponse{}, errCallbackCheckFailed
 		}
 		eligible := make([]appwire.ThreadItem, 0, appwire.TranscriptItemPageLimit)
 		for _, item := range items {
@@ -2087,20 +1946,8 @@ func TestSessionOperationsBoundsUnreachableHubCompatibilityFetch(t *testing.T) {
 			Snapshot: &appwire.SnapshotIdentity{Incarnation: "compat-unreachable-snapshot", Length: int64(len(items))},
 		}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry:             rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local", ThreadID: "compat-unreachable", SessionID: "compat-unreachable", WorkspaceRef: "local:compat-unreachable"},
-			Capabilities:      appwire.ThreadCapabilities{PageBefore: true},
-			CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "compat-unreachable", appwire.ThreadCapabilities{PageBefore: true})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	operations.canonicalItemStore().put("0123456789abcdef-1", []byte("retained"))
 	window := appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}}
 	identity := appitempaging.CursorIdentity{
@@ -2152,20 +1999,8 @@ func TestSessionOperationsRejectsHubCompatibilityFetchAcrossHistoryIncarnation(t
 			Snapshot: &appwire.SnapshotIdentity{Incarnation: "compat-rewritten-after", Length: 2},
 		}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry:             rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local", ThreadID: "compat-rewritten", SessionID: "compat-rewritten", WorkspaceRef: "local:compat-rewritten"},
-			Capabilities:      appwire.ThreadCapabilities{PageBefore: true},
-			CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "compat-rewritten", appwire.ThreadCapabilities{PageBefore: true})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	window := appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}}
 	identity := appitempaging.CursorIdentity{
 		ThreadRef: "local:compat-rewritten", Incarnation: window.ViewIncarnation("compat-rewritten-before", appwire.TranscriptItemPageLimit), ProjectionVersion: appitempaging.TranscriptItemProjectionVersion,
@@ -2189,18 +2024,13 @@ func TestSessionOperationsFetchesTranslatedRemoteItem(t *testing.T) {
 		ID: "remote-tool-running", Type: "commandExecution", TurnID: "turn-remote", ToolName: "shell",
 		Output: strings.Repeat("remote-running", 20_000),
 	}
-	remote, calls := newScriptedRemoteHub(t, func(method string, params json.RawMessage) any {
+	remote, calls := remoteWindowHub(t, "remote", appwire.ThreadCapabilities{WindowRead: true}, func(method string, params json.RawMessage) any {
 		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadList:
-			return appwire.ThreadListResponse{Data: []appwire.Thread{{
-				ID: "remote", Source: "local", Evener: appwire.EvenerThread{Ref: "local:remote", Capabilities: appwire.ThreadCapabilities{WindowRead: true}},
-			}}}
 		case appwire.MethodThreadRead:
 			var read appwire.ThreadReadParams
 			if err := json.Unmarshal(params, &read); err != nil {
-				t.Fatal(err)
+				t.Error(err)
+				return appwire.InternalError(err.Error())
 			}
 			if read.FetchCursor != "" {
 				cursor, identity, err := appitempaging.DecodeFetchCursorForRef(read.FetchCursor, "local:remote")
@@ -2237,11 +2067,7 @@ func TestSessionOperationsFetchesTranslatedRemoteItem(t *testing.T) {
 		}
 	})
 	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	caller := appwire.ManagerView{Ref: "local:manager", Manager: true}
 
 	window, err := operations.Invoke(t.Context(), caller, appwire.SessionOperationRequest{Turns: &appwire.ThreadTurnsListParams{
@@ -2327,14 +2153,8 @@ func TestSessionOperationsRetainsRemoteFetchTokenBytes(t *testing.T) {
 
 	var fetchReads atomic.Int32
 	var forwarded appitempaging.FetchCursor
-	remote, _ := newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
+	remote, _ := remoteWindowHub(t, "remote", appwire.ThreadCapabilities{WindowRead: true}, func(method string, raw json.RawMessage) any {
 		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadList:
-			return appwire.ThreadListResponse{Data: []appwire.Thread{{
-				ID: "remote", Source: "local", Evener: appwire.EvenerThread{Ref: "local:remote", Capabilities: appwire.ThreadCapabilities{WindowRead: true}},
-			}}}
 		case appwire.MethodThreadRead:
 			var read appwire.ThreadReadParams
 			if err := json.Unmarshal(raw, &read); err != nil {
@@ -2381,11 +2201,7 @@ func TestSessionOperationsRetainsRemoteFetchTokenBytes(t *testing.T) {
 		}
 	})
 	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	caller := appwire.ManagerView{Ref: "local:manager", Manager: true}
 
 	window, err := operations.Invoke(t.Context(), caller, appwire.SessionOperationRequest{Turns: &appwire.ThreadTurnsListParams{
@@ -2488,18 +2304,13 @@ func TestSessionOperationsDefersRemoteFetchUnavailability(t *testing.T) {
 		{ID: "turn-old", Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFull, Items: []appwire.ThreadItem{oldItem}},
 		{ID: "turn-new", Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFull, Items: []appwire.ThreadItem{newItem}},
 	}
-	remote, _ := newScriptedRemoteHub(t, func(method string, params json.RawMessage) any {
+	remote, _ := remoteWindowHub(t, "remote", appwire.ThreadCapabilities{WindowRead: true}, func(method string, params json.RawMessage) any {
 		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadList:
-			return appwire.ThreadListResponse{Data: []appwire.Thread{{
-				ID: "remote", Source: "local", Evener: appwire.EvenerThread{Ref: "local:remote", Capabilities: appwire.ThreadCapabilities{WindowRead: true}},
-			}}}
 		case appwire.MethodThreadRead:
 			var read appwire.ThreadReadParams
 			if err := json.Unmarshal(params, &read); err != nil {
-				t.Fatal(err)
+				t.Error(err)
+				return appwire.InternalError(err.Error())
 			}
 			turns := allTurns[len(allTurns)-1:]
 			if read.TurnWindow != nil {
@@ -2522,11 +2333,7 @@ func TestSessionOperationsDefersRemoteFetchUnavailability(t *testing.T) {
 		}
 	})
 	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	caller := appwire.ManagerView{Ref: "local:manager", Manager: true}
 
 	window, err := operations.Invoke(t.Context(), caller, appwire.SessionOperationRequest{Turns: &appwire.ThreadTurnsListParams{
@@ -2562,14 +2369,8 @@ func TestSessionOperationsFetchReadServesRetainedRemoteBytes(t *testing.T) {
 		Text: strings.Repeat("retained", 2_000), Position: &position, Version: 3,
 	}
 	var fetchReads atomic.Int32
-	remote, _ := newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
+	remote, _ := remoteWindowHub(t, "remote", appwire.ThreadCapabilities{WindowRead: true}, func(method string, raw json.RawMessage) any {
 		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadList:
-			return appwire.ThreadListResponse{Data: []appwire.Thread{{
-				ID: "remote", Source: "local", Evener: appwire.EvenerThread{Ref: "local:remote", Capabilities: appwire.ThreadCapabilities{WindowRead: true}},
-			}}}
 		case appwire.MethodThreadRead:
 			var read appwire.ThreadReadParams
 			if err := json.Unmarshal(raw, &read); err != nil {
@@ -2611,11 +2412,7 @@ func TestSessionOperationsFetchReadServesRetainedRemoteBytes(t *testing.T) {
 		}
 	})
 	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	caller := appwire.ManagerView{Ref: "local:manager", Manager: true}
 
 	window, err := operations.Invoke(t.Context(), caller, appwire.SessionOperationRequest{Turns: &appwire.ThreadTurnsListParams{
@@ -2663,6 +2460,83 @@ func TestSessionOperationsFetchReadServesRetainedRemoteBytes(t *testing.T) {
 	}
 }
 
+func TestHubRPCRemoteMessageWindowsOnlyRequestTurns(t *testing.T) {
+	latest := &appwire.ThreadTurnWindow{Latest: 2}
+	before := &appwire.ThreadTurnWindow{Before: &appwire.ThreadTurnBoundary{TurnID: "next", Limit: 2}}
+	for _, tc := range []struct {
+		name            string
+		window          *appwire.ThreadTurnWindow
+		unavailableOnce bool
+		missingPosition bool
+	}{
+		{name: "latest", window: latest},
+		{name: "before", window: before},
+		{name: "transient failure", window: latest, unavailableOnce: true},
+		{name: "malformed item", window: before, missingPosition: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := appwire.ThreadItem{
+				Type: "agentMessage", ID: "reply", Text: "Done", TranscriptKey: "reply",
+				Position: &appwire.ThreadItemPosition{Entry: 8},
+			}
+			if tc.missingPosition {
+				item.Position = nil
+			}
+			page := appwire.ThreadTurnsListResponse{
+				Data:           []appwire.Turn{{ID: "turn", ItemsView: appwire.TurnItemsViewFragment, Items: []appwire.ThreadItem{item}}},
+				Window:         &appwire.ThreadWindowResult{ServedTurns: 1},
+				BootGeneration: "boot", Epoch: 3, Authoritative: true,
+				Snapshot: &appwire.SnapshotIdentity{Incarnation: "history", Length: 8},
+			}
+			reply := scriptedRemoteHubReplying(appwire.MethodThreadTurnsList, page)
+			var failed atomic.Bool
+			remote, calls := newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
+				if method == appwire.MethodThreadTurnsList && tc.unavailableOnce && !failed.Swap(true) {
+					return appwire.RetryableSessionUnavailable("route changing")
+				}
+				return reply(method, raw)
+			})
+			source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
+			rpc := dialHubRPCInitialized(t, newWebSourceTestServer(t, source))
+			params := appwire.ThreadTurnsListParams{
+				Ref: "host-b:remote", TurnWindow: tc.window, ItemTypes: []string{"messages"},
+				MessageBytes: 32768, WindowBudgetBytes: 65536,
+			}
+			start := len(calls())
+			got, err := rpc.ThreadTurnsList(t.Context(), params)
+			sent := calls()[start:]
+			forwarded := scriptedRemoteHubParams[appwire.ThreadTurnsListParams](t, sent, appwire.MethodThreadTurnsList)
+			wantCalls := 1
+			if tc.unavailableOnce {
+				wantCalls++
+			}
+			if len(sent) != wantCalls || len(forwarded) != wantCalls {
+				t.Fatalf("remote calls = %d (%d turns), want only %d turns calls (error %v)", len(sent), len(forwarded), wantCalls, err)
+			}
+			params.Ref = "local:remote"
+			for _, request := range forwarded {
+				if !reflect.DeepEqual(request, params) {
+					t.Fatalf("forwarded %+v, want %+v", request, params)
+				}
+			}
+			if tc.missingPosition {
+				requireWireError(t, err, appwire.CodeInvalidParams)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := page
+			want.Snapshot = &appwire.SnapshotIdentity{
+				Incarnation: params.ViewIncarnation("history", appwire.ThreadWindowItemLimitDefault), Length: 8,
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("message page %+v with snapshot %+v, want %+v with snapshot %+v", got, got.Snapshot, want, want.Snapshot)
+			}
+		})
+	}
+}
+
 func TestSessionOperationsContinuesCurrentRemoteHubWindow(t *testing.T) {
 	const turnCount = 80
 	turns := make([]appwire.Turn, 0, turnCount)
@@ -2677,18 +2551,21 @@ func TestSessionOperationsContinuesCurrentRemoteHubWindow(t *testing.T) {
 			}},
 		})
 	}
+	var retired atomic.Bool
 	remote, _ := newScriptedRemoteHub(t, func(method string, params json.RawMessage) any {
 		switch method {
 		case appwire.MethodInitialize:
 			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
 		case appwire.MethodThreadList:
+			t.Error("window request listed the remote roster")
 			return appwire.ThreadListResponse{Data: []appwire.Thread{{
 				ID: "remote", Source: "local", Evener: appwire.EvenerThread{Ref: "local:remote", Capabilities: appwire.ThreadCapabilities{WindowRead: true}},
 			}}}
 		case appwire.MethodThreadRead:
 			var read appwire.ThreadReadParams
 			if err := json.Unmarshal(params, &read); err != nil {
-				t.Fatal(err)
+				t.Error(err)
+				return appwire.InternalError(err.Error())
 			}
 			if read.FetchCursor != "" {
 				fetch, err := serveScriptedRemoteRetainedFetch(flattenTestItems(turns), read.FetchCursor)
@@ -2706,6 +2583,9 @@ func TestSessionOperationsContinuesCurrentRemoteHubWindow(t *testing.T) {
 			}
 			return packed
 		case appwire.MethodThreadTurnsList:
+			if retired.Load() {
+				return appwire.TranscriptItemCursorStale()
+			}
 			var list appwire.ThreadTurnsListParams
 			if err := json.Unmarshal(params, &list); err != nil {
 				return appwire.InternalError(err.Error())
@@ -2723,11 +2603,7 @@ func TestSessionOperationsContinuesCurrentRemoteHubWindow(t *testing.T) {
 		}
 	})
 	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	caller := appwire.ManagerView{Ref: "local:manager", Manager: true}
 	params := appwire.ThreadTurnsListParams{
 		Ref: "host-b:remote", TurnWindow: &appwire.ThreadTurnWindow{Latest: turnCount}, ItemTypes: []string{"agentMessage"},
@@ -2752,20 +2628,23 @@ func TestSessionOperationsContinuesCurrentRemoteHubWindow(t *testing.T) {
 		t.Fatalf("continued remote window = %+v, want turns older than %q", continued.Turns, oldestInitial)
 	}
 	requireRetainedCanonicalItems(t, operations, params.Ref, flattenTestItems(continued.Turns.Data))
+
+	// A stale cursor is a decision about this page, not a capability refusal.
+	retired.Store(true)
+	_, err = operations.Invoke(t.Context(), caller, appwire.SessionOperationRequest{Turns: &params})
+	wire := requireWireError(t, err, appwire.CodeInvalidParams)
+	if !wireErrorInfoIs(wire.Data, appwire.ErrorTranscriptItemCursorStale) {
+		t.Fatalf("retired remote window = %+v, want stale cursor", wire)
+	}
 }
 
 func TestSessionOperationsServesStoppedCurrentRemoteSavedWindowsWithoutDaemonCapability(t *testing.T) {
 	var requested []appwire.ThreadTurnWindow
-	remote, _ := newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
+	remote, _ := remoteWindowHub(t, "stopped-remote", appwire.ThreadCapabilities{}, func(method string, raw json.RawMessage) any {
 		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{
-				ProtocolVersion: appwire.ProtocolVersion, SourceID: "local",
-			}
-		case appwire.MethodThreadList:
-			return appwire.ThreadListResponse{Data: []appwire.Thread{{
-				ID: "stopped-remote", Source: "local", Evener: appwire.EvenerThread{Ref: "local:stopped-remote"},
-			}}}
+		case appwire.MethodThreadTurnsList:
+			// The unversioned list has no execution frontier.
+			return appwire.ThreadTurnsListResponse{Window: &appwire.ThreadWindowResult{AppliedBy: transcriptWindowAppliedBySavedIndex}}
 		case appwire.MethodThreadRead:
 			var params appwire.ThreadReadParams
 			if err := json.Unmarshal(raw, &params); err != nil {
@@ -2782,19 +2661,16 @@ func TestSessionOperationsServesStoppedCurrentRemoteSavedWindowsWithoutDaemonCap
 						ID: "message", TranscriptKey: "message", TurnID: "selected", Type: "agentMessage", Position: &position, Version: 1,
 					}},
 				}}},
-				Snapshot: &appwire.SnapshotIdentity{Incarnation: "saved-remote", Length: 3},
-				Window:   &appwire.ThreadWindowResult{AppliedBy: transcriptWindowAppliedBySavedIndex, ServedTurns: 1},
+				LatestExecutionTurnID: "execution-after-selection",
+				Snapshot:              &appwire.SnapshotIdentity{Incarnation: "saved-remote", Length: 3},
+				Window:                &appwire.ThreadWindowResult{AppliedBy: transcriptWindowAppliedBySavedIndex, ServedTurns: 1},
 			}
 		default:
 			return appwire.EmptyResponse{}
 		}
 	})
 	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	caller := appwire.ManagerView{Ref: "local:manager", Manager: true}
 	windows := []appwire.ThreadTurnWindow{
 		{Latest: 1},
@@ -2815,17 +2691,22 @@ func TestSessionOperationsServesStoppedCurrentRemoteSavedWindowsWithoutDaemonCap
 	if !reflect.DeepEqual(requested, windows) {
 		t.Fatalf("forwarded windows = %+v, want %+v", requested, windows)
 	}
+	// A Manager still needs the recorded execution frontier even when an
+	// older peer can only publish it through the thread read.
+	result, err := operations.Invoke(t.Context(), caller, appwire.SessionOperationRequest{Turns: &appwire.ThreadTurnsListParams{
+		Ref: "host-b:stopped-remote", TurnWindow: &windows[3], ItemTypes: []string{"messages"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Turns == nil || result.Turns.LatestExecutionTurnID != "execution-after-selection" {
+		t.Fatalf("missing execution frontier on remote message page: %+v", result.Turns)
+	}
 }
 
 func TestSessionOperationsPreservesStoppedRemoteSavedWindowError(t *testing.T) {
-	remote, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+	remote, _ := remoteWindowHub(t, "stopped-remote", appwire.ThreadCapabilities{}, func(method string, _ json.RawMessage) any {
 		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadList:
-			return appwire.ThreadListResponse{Data: []appwire.Thread{{
-				ID: "stopped-remote", Source: "local", Evener: appwire.EvenerThread{Ref: "local:stopped-remote"},
-			}}}
 		case appwire.MethodThreadRead:
 			return appwire.TranscriptTurnNotFound("missing", "oldest", "newest", 2)
 		default:
@@ -2833,11 +2714,7 @@ func TestSessionOperationsPreservesStoppedRemoteSavedWindowError(t *testing.T) {
 		}
 	})
 	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 
 	_, err := operations.Invoke(t.Context(), appwire.ManagerView{Ref: "local:manager", Manager: true}, appwire.SessionOperationRequest{Turns: &appwire.ThreadTurnsListParams{
 		Ref: "host-b:stopped-remote", TurnWindow: &appwire.ThreadTurnWindow{Turn: "missing"},
@@ -2954,14 +2831,8 @@ func TestSessionOperationsReportsRemoteItemLostBeforeFetch(t *testing.T) {
 		Output: strings.Repeat("remote-output", 100), Position: &position, Version: 2,
 	}
 	var reads atomic.Int32
-	remote, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+	remote, _ := remoteWindowHub(t, "remote", appwire.ThreadCapabilities{WindowRead: true}, func(method string, _ json.RawMessage) any {
 		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadList:
-			return appwire.ThreadListResponse{Data: []appwire.Thread{{
-				ID: "remote", Source: "local", Evener: appwire.EvenerThread{Ref: "local:remote", Capabilities: appwire.ThreadCapabilities{WindowRead: true}},
-			}}}
 		case appwire.MethodThreadRead:
 			thread := appwire.Thread{ID: "remote", Source: "local", Evener: appwire.EvenerThread{Ref: "local:remote", Capabilities: appwire.ThreadCapabilities{WindowRead: true}}}
 			if reads.Add(1) == 1 {
@@ -2973,11 +2844,7 @@ func TestSessionOperationsReportsRemoteItemLostBeforeFetch(t *testing.T) {
 		}
 	})
 	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	caller := appwire.ManagerView{Ref: "local:manager", Manager: true}
 
 	window, err := operations.Invoke(t.Context(), caller, appwire.SessionOperationRequest{Turns: &appwire.ThreadTurnsListParams{
@@ -3006,23 +2873,8 @@ func TestSessionOperationsTurnsPreservesWindowSelectorsOnInitialRead(t *testing.
 		readParams <- params
 		return appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "windowed", SessionID: "windowed", Evener: appwire.EvenerThread{Ref: params.Ref}}}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	endpoint := "ws" + strings.TrimPrefix(daemonHTTP.URL, "http")
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local",
-				ThreadID: "windowed", SessionID: "windowed", WorkspaceRef: "local:windowed",
-			},
-			Capabilities: appwire.ThreadCapabilities{WindowRead: true}, CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "windowed", appwire.ThreadCapabilities{WindowRead: true})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 
 	window := appwire.ThreadWindowParams{
 		TurnWindow:        &appwire.ThreadTurnWindow{Since: "turn_2", Limit: 4},
@@ -3038,7 +2890,7 @@ func TestSessionOperationsTurnsPreservesWindowSelectorsOnInitialRead(t *testing.
 		t.Fatalf("initial windowed turns read: %v", err)
 	}
 	got := <-readParams
-	if !got.IncludeTurns || got.Ref != "local:windowed" || got.ItemLimit != 7 {
+	if !got.IncludeTurns || got.Ref != "local:windowed" || got.ItemLimit != 7 || !got.Selection().Diagnostics() {
 		t.Fatalf("base read params = %+v", got)
 	}
 	if got.TurnWindow == nil || *got.TurnWindow != *window.TurnWindow ||
@@ -3052,6 +2904,9 @@ func TestSessionOperationsTurnsPreservesWindowSelectorsOnInitialRead(t *testing.
 func TestSessionOperationsTurnsPacksWindowByExactType(t *testing.T) {
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		if params.Selection().Diagnostics() || params.Subscribe {
+			t.Error("message window requested diagnostics or a subscription")
+		}
 		turnID := "turn_1"
 		items := []appwire.ThreadItem{
 			{Type: "agentMessage", ID: "message", TurnID: turnID, TranscriptKey: "message", Position: &appwire.ThreadItemPosition{Entry: 1}, Text: strings.Repeat("answer", 2_000), Version: 1},
@@ -3062,23 +2917,8 @@ func TestSessionOperationsTurnsPacksWindowByExactType(t *testing.T) {
 			Turns: []appwire.Turn{{ID: turnID, Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFull, Items: items}},
 		}}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	endpoint := "ws" + strings.TrimPrefix(daemonHTTP.URL, "http")
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local",
-				ThreadID: "windowed", SessionID: "windowed", WorkspaceRef: "local:windowed",
-			},
-			Capabilities: appwire.ThreadCapabilities{WindowRead: true}, CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "windowed", appwire.ThreadCapabilities{WindowRead: true})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 
 	page, err := operations.turns(t.Context(), appwire.ThreadTurnsListParams{
 		Ref:        "local:windowed",
@@ -3112,6 +2952,9 @@ func TestSessionOperationsTurnsPacksWindowByExactType(t *testing.T) {
 func TestSessionOperationsTurnsContinuesInsideWindowedTurn(t *testing.T) {
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		if params.Selection().Diagnostics() {
+			t.Error("message page requested daemon diagnostics")
+		}
 		items := make([]appwire.ThreadItem, 25)
 		for i := range items {
 			position := appwire.ThreadItemPosition{Entry: uint64(i)}
@@ -3125,23 +2968,8 @@ func TestSessionOperationsTurnsContinuesInsideWindowedTurn(t *testing.T) {
 			Turns: []appwire.Turn{{ID: "turn_1", Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFull, Items: items}},
 		}}, nil
 	})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
-	defer daemonHTTP.Close()
-	endpoint := "ws" + strings.TrimPrefix(daemonHTTP.URL, "http")
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local",
-				ThreadID: "windowed", SessionID: "windowed", WorkspaceRef: "local:windowed",
-			},
-			Capabilities: appwire.ThreadCapabilities{WindowRead: true}, CapabilitiesKnown: true,
-		}}
-	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	source := daemonWindowSource(t, daemon, "windowed", appwire.ThreadCapabilities{WindowRead: true})
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 
 	params := appwire.ThreadTurnsListParams{
 		Ref: "local:windowed", ItemLimit: 10,
@@ -3215,12 +3043,8 @@ func TestSessionOperationsReadPreservesHumanAndManagerSubscriptionModes(t *testi
 		{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local", ThreadID: "manager", SessionID: "manager", WorkspaceRef: "local:manager"}},
 	}
 	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry { return entries }, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{})
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	relays := newHubRelay(server, cfg, sources)
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: relays, server: server}
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
+	server := operations.server
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, operations.Read)
 	// This test-local route exercises the same internal snapshot-only path used
 	// by Manager operations without adding a production hook.
@@ -3278,12 +3102,8 @@ func TestManagerSnapshotReadDoesNotAskDaemonForSubscription(t *testing.T) {
 		{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local", ThreadID: "manager", SessionID: "manager", WorkspaceRef: "local:manager"}},
 	}
 	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry { return entries }, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{})
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	relays := newHubRelay(server, cfg, sources)
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: relays, server: server}
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
+	server := operations.server
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, operations.Read)
 	// This test-local route exercises the same internal snapshot-only path used
 	// by Manager operations without adding a production hook.
@@ -3365,14 +3185,11 @@ func TestManagerRemoteSnapshotReadLeavesTargetDaemonUnsubscribed(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemonB.ServeWebSocket))
 	defer daemonHTTP.Close()
 	endpoint := "ws" + strings.TrimPrefix(daemonHTTP.URL, "http")
-	sourcesB := appsource.NewRegistry()
-	sourcesB.Add(appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	sourceB := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local", ThreadID: "manager", SessionID: "manager", WorkspaceRef: "local:manager"}}}
-	}, http.DefaultClient))
-	cfgB := testWebConfig(t, hubcore.WebConfig{})
-	serverB := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	relaysB := newHubRelay(serverB, cfgB, sourcesB)
-	operationsB := &sessionOperations{cfg: cfgB, sources: sourcesB, relays: relaysB, server: serverB}
+	}, http.DefaultClient)
+	operationsB := newTestSessionOperations(t, hubcore.WebConfig{}, sourceB)
+	serverB := operationsB.server
 	appserver.HandleTyped(serverB.Router(), appwire.MethodThreadRead, operationsB.Read)
 	// The target hub's edge stamps the bridge marker on the connection, as
 	// serveAppWireRPC does for `evener hub attach --stdio`.
@@ -3383,14 +3200,10 @@ func TestManagerRemoteSnapshotReadLeavesTargetDaemonUnsubscribed(t *testing.T) {
 
 	// The controller hub: a remote source over the bridge connection, and the
 	// same session operations an unwatched Manager status read takes.
-	sourcesA := appsource.NewRegistry()
-	sourcesA.Add(appsource.NewRemoteHubSource("host-b", nil, func(ctx context.Context, host string) (*appwire.Client, error) {
+	sourceA := appsource.NewRemoteHubSource("host-b", nil, func(ctx context.Context, host string) (*appwire.Client, error) {
 		return dialHubRPCInitialized(t, hubB), nil
-	}))
-	cfgA := testWebConfig(t, hubcore.WebConfig{})
-	serverA := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	relaysA := newHubRelay(serverA, cfgA, sourcesA)
-	operationsA := &sessionOperations{cfg: cfgA, sources: sourcesA, relays: relaysA, server: serverA}
+	})
+	operationsA := newTestSessionOperations(t, hubcore.WebConfig{}, sourceA)
 	if _, err := operationsA.read(t.Context(), appwire.ThreadReadParams{Ref: "host-b:manager"}, false); err != nil {
 		t.Fatalf("unwatched remote Manager read: %v", err)
 	}
@@ -3431,13 +3244,10 @@ func TestHubRPCThreadReadLiveOnlyRejectsRemoteDaemonlessHistory(t *testing.T) {
 	t.Cleanup(hubB.Close)
 	remote := dialHubRPCInitialized(t, hubB)
 
-	sourcesA := appsource.NewRegistry()
-	sourcesA.Add(appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) {
+	sourceA := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) {
 		return remote, nil
-	}))
-	cfgA := testWebConfig(t, hubcore.WebConfig{})
-	serverA := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operationsA := &sessionOperations{cfg: cfgA, sources: sourcesA, relays: newHubRelay(serverA, cfgA, sourcesA), server: serverA}
+	})
+	operationsA := newTestSessionOperations(t, hubcore.WebConfig{}, sourceA)
 	params := appwire.ThreadReadParams{Ref: "host-b:" + sessionID, IncludeTurns: true, ItemLimit: appwire.TranscriptItemPageLimit}
 
 	saved, err := operationsA.read(t.Context(), params, false)
@@ -3502,10 +3312,9 @@ func TestHubRPCThreadReadBridgeSnapshotPrepareFailureIsRetryable(t *testing.T) {
 	remote := dialHubRPCInitialized(t, hubB)
 
 	var reads atomic.Int32
-	sourcesA := appsource.NewRegistry()
-	sourcesA.Add(appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) {
+	sourceA := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) {
 		return remote, nil
-	}))
+	})
 	cfgA := testWebConfig(t, hubcore.WebConfig{
 		RelayHooks: hubcore.RelayLifecycleHooks{ReadThreadFailure: func(ctx context.Context, _ appwire.ThreadReadParams) error {
 			if reads.Add(1) == 1 {
@@ -3515,8 +3324,7 @@ func TestHubRPCThreadReadBridgeSnapshotPrepareFailureIsRetryable(t *testing.T) {
 			return ctx.Err()
 		}},
 	})
-	serverA := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operationsA := &sessionOperations{cfg: cfgA, sources: sourcesA, relays: newHubRelay(serverA, cfgA, sourcesA), server: serverA}
+	operationsA := newTestSessionOperations(t, cfgA, sourceA)
 	_, err := operationsA.read(t.Context(), appwire.ThreadReadParams{
 		Ref: "host-b:" + sessionID, IncludeTurns: true,
 		ItemLimit: appwire.TranscriptItemPageLimit, LiveOnly: true,
@@ -3562,13 +3370,10 @@ func TestHubRPCThreadReadLiveOnlyRemoteSubscriptionSanitizesParams(t *testing.T)
 	t.Cleanup(hubB.Close)
 	remote := dialHubRPCInitialized(t, hubB)
 
-	sourcesA := appsource.NewRegistry()
-	sourcesA.Add(appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) {
+	sourceA := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) {
 		return remote, nil
-	}))
-	cfgA := testWebConfig(t, hubcore.WebConfig{})
-	serverA := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operationsA := &sessionOperations{cfg: cfgA, sources: sourcesA, relays: newHubRelay(serverA, cfgA, sourcesA), server: serverA}
+	})
+	operationsA := newTestSessionOperations(t, hubcore.WebConfig{}, sourceA)
 	_, err := operationsA.read(t.Context(), appwire.ThreadReadParams{
 		Ref: "host-b:" + sessionID, IncludeTurns: true,
 		ItemLimit: appwire.TranscriptItemPageLimit, LiveOnly: true,
@@ -3759,11 +3564,7 @@ func TestHubRPCSubscribedAtomicFailuresDoNotFallBackToPastAndCanRetry(t *testing
 	// The hub commits the handoff after the response enters the connection's
 	// send queue, so the client can observe the response before Commit runs.
 	// Wait for the commit signal instead of assuming that ordering.
-	select {
-	case <-handoff.committed:
-	case <-time.After(time.Second):
-		t.Fatal("successful retry did not commit its live handoff")
-	}
+	testwait.Receive(t, "the live handoff commit", handoff.committed)
 	if got := lease.readCallCount(); got != 3 {
 		t.Fatalf("canonical actor read calls = %d, want read failure, missing handoff, and successful retry", got)
 	}
@@ -4463,14 +4264,8 @@ func TestSessionOperationsRetiresRemoteCursorWhenControllerRetainsAgain(t *testi
 			Text: text, Position: &position, Version: 9,
 		}
 	}
-	remote, _ := newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
+	remote, _ := remoteWindowHub(t, "remote", appwire.ThreadCapabilities{WindowRead: true}, func(method string, raw json.RawMessage) any {
 		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadList:
-			return appwire.ThreadListResponse{Data: []appwire.Thread{{
-				ID: "remote", Source: "local", Evener: appwire.EvenerThread{Ref: "local:remote", Capabilities: appwire.ThreadCapabilities{WindowRead: true}},
-			}}}
 		case appwire.MethodThreadRead:
 			var read appwire.ThreadReadParams
 			if err := json.Unmarshal(raw, &read); err != nil {
@@ -4506,11 +4301,7 @@ func TestSessionOperationsRetiresRemoteCursorWhenControllerRetainsAgain(t *testi
 		}
 	})
 	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
 	caller := appwire.ManagerView{Ref: "local:manager", Manager: true}
 	readWindow := func() *appwire.ThreadHistoryTurnsListResponse {
 		t.Helper()

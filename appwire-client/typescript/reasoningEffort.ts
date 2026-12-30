@@ -22,14 +22,11 @@ export function effortLabel(level: string, levels: string[]): string {
   return level;
 }
 
-// The label of an open picker's unset ("") option: "(default)", naming the
-// tier it resolves to when one is known, so following the default stays
-// distinct from pinning that tier explicitly. An unset "none" takes the label
-// the pinned choice carries ("none (off)", or "none (provider default)" when
-// the ladder omits it), because both options mean the same choice to a reader.
+// Following the default must stay distinct from pinning the same value.
+// For none, keep the model's explanation of whether it can turn reasoning off.
 export function effortDefaultLabel(defaultLevel: string | undefined, levels: string[]): string {
   if (!defaultLevel) return effortLabel("", levels);
-  if (defaultLevel === "none") return effortLabel("none", levels);
+  if (defaultLevel === "none") return `Inherit: ${effortLabel("none", levels)}`;
   return `${defaultLevel} (default)`;
 }
 

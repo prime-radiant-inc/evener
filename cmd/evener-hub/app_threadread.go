@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -171,9 +172,13 @@ func unavailableThreadReadResponseOwned(
 		captured, err := withDeletionTargetOwnership(ctx, cfg, params.Ref, params.ThreadID, "", func() (bool, error) {
 			delivery := ""
 			// Use one retained candidate for delivery identity and disk projection.
-			entry, hasPast = savedEntryForRead(ctx, cfg, params)
+			entry, hasPast = threadReadEntry(ctx, cfg, params)
 			if hasPast && entry.Row().ID != "" {
-				delivery = "local:" + entry.Row().ID
+				// The identity the request named, not the session that answers
+				// for it: a relay delivers the conversation's live frames under
+				// the former (threadRelayTarget).
+				named, _ := localPastThreadID(params)
+				delivery = localAppRef(named)
 			} else if cfg.Roster != nil {
 				if _, ok := cfg.Roster.RestartRequiredRootRef(normalizedAdmissionRef(params)); ok {
 					delivery = normalizedAdmissionRef(params)
@@ -208,7 +213,7 @@ func unavailableThreadReadResponseOwned(
 			return appwire.ThreadReadResponse{}, false, nil
 		}
 	} else {
-		entry, hasPast = savedEntryForRead(ctx, cfg, params)
+		entry, hasPast = threadReadEntry(ctx, cfg, params)
 	}
 	if hasPast {
 		response, ok, err := pastEntryItemReadResponseOwned(ctx, cfg, params, entry, configureWindow)
@@ -304,7 +309,7 @@ func savedHistoryStampFor(ctx context.Context, cfg hubcore.WebConfig, params app
 			// in particular this pays for no roster snapshot or ancestry walk.
 			return nil
 		}
-		if rosterEstablishesAbsence(ctx, cfg, params) {
+		if threadReadAbsence(ctx, cfg, params) {
 			return daemonlessReadError(err)
 		}
 		return unknownOwnerReadError(err)
@@ -323,6 +328,16 @@ func savedHistoryStampFor(ctx context.Context, cfg hubcore.WebConfig, params app
 // same question: a daemon skipped by the local route lookup because it is
 // incompatible still owns its children, and only persisted ancestry can say so.
 func rosterEstablishesAbsence(ctx context.Context, cfg hubcore.WebConfig, params appwire.ThreadReadParams) bool {
+	return establishesAbsence(ctx, cfg, params, func(ctx context.Context, cfg hubcore.WebConfig, view rosterView, ref, threadID string) (hubcore.LiveEntry, bool, error) {
+		return lookupDaemonOwnerIn(ctx, cfg, view, ref, threadID, false)
+	})
+}
+
+// daemonOwnerLookup answers which live daemon owns a thread from one roster
+// publication.
+type daemonOwnerLookup func(ctx context.Context, cfg hubcore.WebConfig, view rosterView, ref, threadID string) (hubcore.LiveEntry, bool, error)
+
+func establishesAbsence(ctx context.Context, cfg hubcore.WebConfig, params appwire.ThreadReadParams, ownerOf daemonOwnerLookup) bool {
 	if cfg.Roster == nil {
 		return false
 	}
@@ -341,6 +356,18 @@ func rosterEstablishesAbsence(ctx context.Context, cfg hubcore.WebConfig, params
 	if snapshot.OwnershipError != nil || len(snapshot.Unconfirmed) != 0 {
 		return false
 	}
+	// A conversation that was cleared has two identities a daemon can serve it
+	// under: the one its ref names and the session that answers for it now.
+	if !snapshotOwnsNo(ctx, cfg, snapshot, threadID, ownerOf) {
+		return false
+	}
+	current := savedSessionID(cfg, params.Ref, threadID)
+	return current == threadID || snapshotOwnsNo(ctx, cfg, snapshot, current, ownerOf)
+}
+
+// snapshotOwnsNo reports whether a complete roster publication establishes that
+// no daemon owns the session threadID names.
+func snapshotOwnsNo(ctx context.Context, cfg hubcore.WebConfig, snapshot hubcore.OwnershipSnapshot, threadID string, ownerOf daemonOwnerLookup) bool {
 	// Every confirmed process, not the per-session listing: two daemons can
 	// overlap on one session, and the entry the listing drops may be the one
 	// whose workspace ref or reported children name this thread. Absence is a
@@ -366,7 +393,7 @@ func rosterEstablishesAbsence(ctx context.Context, cfg hubcore.WebConfig, params
 	// ancestry and its second result only says whether that owner is
 	// incompatible, so both cases leave ownership established, not absent. An
 	// unverifiable chain or incomplete scan comes back as an error.
-	if owner, _, err := lookupDaemonOwnerIn(ctx, cfg, rosterViewOf(snapshot.RosterSnapshot), localAppRef(threadID), threadID, false); err != nil || owner.SessionID != "" {
+	if owner, _, err := ownerOf(ctx, cfg, rosterViewOf(snapshot.RosterSnapshot), localAppRef(threadID), threadID); err != nil || owner.SessionID != "" {
 		return false
 	}
 	return true
@@ -391,7 +418,7 @@ func pastThreadTurnsListOwned(
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, true, err
 	}
-	entry, ok := savedEntryForRead(ctx, cfg, readParams)
+	entry, ok := threadReadEntry(ctx, cfg, readParams)
 	if !ok {
 		return appwire.ThreadTurnsListResponse{}, false, nil
 	}
@@ -471,6 +498,9 @@ func pastThreadItemReadResponseOwned(
 	defer appserver.MarkSlowRead(ctx, "hub", appwire.Ref{})
 	entry, ok := pastEntryForRead(cfg, params)
 	if !ok {
+		entry, ok = derivedEntryForRead(ctx, cfg, params)
+	}
+	if !ok {
 		return appwire.ThreadReadResponse{}, false, nil
 	}
 	return pastEntryItemReadResponseOwned(ctx, cfg, params, entry, configureWindow)
@@ -487,7 +517,8 @@ func pastEntryItemReadResponseOwned(
 	if err := params.ValidateAnswerContinuation(); err != nil {
 		return appwire.ThreadReadResponse{}, true, err
 	}
-	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
+	wantDiagnostics := params.Selection().Diagnostics()
+	fullDiagnostics := wantDiagnostics && params.ItemsView != appwire.ItemsViewOutline
 	// One read, one revision: the projection, skill catalog, page totals, and
 	// derived stamps all consume the meta decoded here. The metadata file is a
 	// detail read, though: the roster offers this session from its resident row
@@ -496,7 +527,10 @@ func pastEntryItemReadResponseOwned(
 	// and only the fields and totals the metadata carried are omitted.
 	meta, metaErr := entry.MetaFor()
 	degraded := metaErr != nil
-	includeTotals := !degraded
+	// A derived entry does not know where a delegate's own history begins after
+	// context copied from its parent, so it cannot tell whose usage and failures
+	// a total would count.
+	includeTotals := !degraded && !entry.Derived()
 	divergenceTurn := 0
 	if !degraded {
 		divergenceTurn = meta.DivergenceTurn
@@ -519,7 +553,13 @@ func pastEntryItemReadResponseOwned(
 		if err != nil {
 			return appwire.ThreadReadResponse{}, true, err
 		}
-		thread = attachPastThreadSkills(meta, projected, fullDiagnostics)
+		thread = projected
+		if wantDiagnostics {
+			thread = attachPastThreadSkills(meta, thread, fullDiagnostics)
+		}
+	}
+	if !isMetadataRead(ctx) {
+		thread = stampUnfinishedInput(ctx, cfg, entry, thread)
 	}
 	if query := params.AnswerContinuation; query != nil {
 		verdict := appwire.AnswerContinuationVerdict{AncestorTurnID: query.AncestorTurnID, CandidateTurnID: query.CandidateTurnID}
@@ -746,7 +786,7 @@ func (o *sessionOperations) fetchHistoryItems(ctx context.Context, params appwir
 		// A dead local route with the roster establishing absence is an
 		// archived session: its saved index answers the same positions under
 		// its own incarnation.
-		if isDeadSessionError(err) && rosterEstablishesAbsence(ctx, o.cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}) {
+		if isDeadSessionError(err) && threadReadAbsence(ctx, o.cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}) {
 			saved, found, savedErr := fetchSavedHistoryItems(ctx, o.cfg, params)
 			if savedErr != nil {
 				return appwire.ThreadHistoryItemsFetchResponse{}, savedErr
@@ -793,7 +833,7 @@ func enrichFetchedHistoryItems(
 // fetchSavedHistoryItems answers items/fetch from the saved index. Positions
 // from another incarnation are stale, never a partial answer.
 func fetchSavedHistoryItems(ctx context.Context, cfg hubcore.WebConfig, params appwire.ThreadHistoryItemsFetchParams) (appwire.ThreadHistoryItemsFetchResponse, bool, error) {
-	entry, ok := savedEntryForRead(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
+	entry, ok := threadReadEntry(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
 	if !ok {
 		return appwire.ThreadHistoryItemsFetchResponse{}, false, nil
 	}
@@ -1053,14 +1093,10 @@ func pastEntryTurnWindowItems(ctx context.Context, entry hubcore.PastEntry, sele
 			}
 			return err
 		}
-		latest, err := index.Latest(1)
-		if err != nil {
-			return err
-		}
 		page = pastItemPage{
 			Candidates:            resolved.Candidates,
 			TurnIDs:               resolved.TurnIDs,
-			LatestExecutionTurnID: latest.LatestExecutionTurnID,
+			LatestExecutionTurnID: resolved.LatestExecutionTurnID,
 			Identity:              pastCursorIdentity(entry, resolved.Incarnation, requestRef),
 			Exhausted:             true,
 			Snapshot:              appwire.SnapshotIdentity{Incarnation: resolved.Incarnation, Length: resolved.Length},
@@ -1239,7 +1275,32 @@ func pastEntryForRead(cfg hubcore.WebConfig, params appwire.ThreadReadParams) (h
 	if !ok {
 		return hubcore.PastEntry{}, false
 	}
-	return cfg.Past.FindForRead(threadID)
+	return cfg.Past.FindForRead(savedSessionID(cfg, params.Ref, threadID))
+}
+
+// savedSessionID is the session whose saved record answers for a local ref. The
+// conversation a ref opened moves to a new session at every Clear, and the ref's
+// own thread ID keeps naming the session that was cleared: a thread ID that only
+// repeats it asks for the conversation, one that differs names a session.
+func savedSessionID(cfg hubcore.WebConfig, ref, threadID string) string {
+	if ref != localAppRef(threadID) {
+		return threadID
+	}
+	return cmp.Or(clearedInto(cfg, threadID), threadID)
+}
+
+// namedSessionParams addresses a saved lookup to the session params.ThreadID
+// names, for a caller that asks about something that session itself recorded: a
+// message it accepted, a run it executed. The local ref beside it would follow
+// the conversation to a replacement whose journal knows neither.
+func namedSessionParams(params appwire.ThreadReadParams) appwire.ThreadReadParams {
+	if strings.TrimSpace(params.ThreadID) == "" {
+		return params
+	}
+	if _, local := localPastThreadID(params); local {
+		params.Ref = ""
+	}
+	return params
 }
 
 // localPastThreadID names the session whose persisted journal answers a saved
@@ -1338,7 +1399,7 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	// fallback for a live source that returned none; the metadata merged below
 	// does not use pastThreadForRead's full-transcript usage or failure scans.
 	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
-	needsSavedDiagnostics := live.Evener.Diagnostics == nil || liveDiagnosticsArePartial(live)
+	needsSavedDiagnostics := params.Selection().Diagnostics() && (live.Evener.Diagnostics == nil || liveDiagnosticsArePartial(live))
 	meta, err := entry.MetaFor()
 	if err != nil {
 		// The live window is the whole answer; saved metadata only enriches it.
@@ -1726,7 +1787,7 @@ func stampHubThreadKind(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Th
 	if err != nil || ref.SourceID != appwire.LocalSourceID {
 		return thread
 	}
-	entry, ok := cfg.Past.FindForRead(ref.ThreadID)
+	entry, ok := cfg.Past.FindForRead(cfg.Past.CurrentSession(ref.ThreadID))
 	if !ok {
 		return thread
 	}
@@ -1868,15 +1929,14 @@ func hubPagesBeforeFrom(f *hubThreadFacts, ref string) bool {
 // answer onto a notification and broadcasts it to every subscriber
 // (app_relay.go's publishTarget), while sessionConnectionRecoveryError refuses
 // a mutation per connection: a connection established before a recovery
-// completed keeps being refused until it reconnects, even once the recovery has
-// cleared and this projection says the session is forkable again. Projecting
-// per connection would mean per-connection state on a shared broadcast, which
-// is a larger design question than this fence. The refusal that connection meets
-// is sessionConnectionRecoveryError's stale branch — "session recovery requires
-// Resume on a fresh connection before submitting another action", which
-// sessionActionRecoveryError reaches before any session-level fence — and it is
-// retryable and names the action that clears it: the window closes on
-// reconnect.
+// completed keeps being refused for that session until it reads that session
+// again or reconnects, even once the recovery has cleared and this projection
+// says the session is forkable again. Projecting per connection would mean per-connection state on
+// a shared broadcast, which is a larger design question than this fence. The
+// refusal that connection meets is sessionConnectionRecoveryError's stale
+// branch, which sessionActionRecoveryError reaches before any session-level
+// fence. It is retryable, and its window closes by itself: the hub tells every
+// client that has the session open to read it again (resyncResumedThread).
 //
 // And it never opens a process. The fork RPC verifies the daemon behind a
 // rendezvous claim before resolving through it (forkClaimIsLiveOwner) and
@@ -2084,11 +2144,21 @@ func pastThreadTitleFromMeta(row hubcore.PastRow, meta schema.SessionMeta) (titl
 	return title, name
 }
 
+// pastRowRef is the ref a saved row's session is served under. A replacement
+// that a later thread/clear replaced no longer answers for the conversation it
+// took over; what is left of it is its own history under its own ref.
+func pastRowRef(cfg hubcore.WebConfig, row hubcore.PastRow) string {
+	if cfg.Past != nil && cfg.Past.CurrentSession(row.ID) != row.ID {
+		return localAppRef(row.ID)
+	}
+	return row.Ref().String()
+}
+
 // pastRowThreadIdentity derives a saved row's local ref, parent ref and kind.
 // The list projection and the full saved-row construction must answer these
 // identically, so both derive them here.
 func pastRowThreadIdentity(row hubcore.PastRow) (ref, parentRef, kind string) {
-	ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ID}.String()
+	ref = row.Ref().String()
 	if row.ParentSessionID != "" {
 		parentRef = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ParentSessionID}.String()
 	}
@@ -2193,7 +2263,7 @@ func pastRowThreadStatus(ctx context.Context, cfg hubcore.WebConfig, row hubcore
 		}
 		status = subState
 	}
-	_, required, err := restartRequiredDaemon(ctx, cfg, localAppRef(row.ID), row.ID)
+	_, required, err := threadReadOwner(ctx, cfg, localAppRef(row.ID), row.ID)
 	if err != nil {
 		return status, isDaemonDiscoveryError(err), err
 	}
@@ -2216,6 +2286,7 @@ func pastEntryThreadSkeleton(ctx context.Context, cfg hubcore.WebConfig, entry h
 	row := entry.Row()
 	status, discoveryFailure, statusErr := pastRowThreadStatus(ctx, cfg, row)
 	thread := pastRowThreadBase(row)
+	thread.Evener.Ref = pastRowRef(cfg, row)
 	thread.Status = appwire.ThreadStatus{Type: status}
 	// A past session has no live daemon, so it names its thread id; a live
 	// parent-managed delegate names its owner's serving instance instead.
@@ -2290,6 +2361,29 @@ func stampPastHumanNote(entry hubcore.PastEntry, thread appwire.Thread) appwire.
 	return thread
 }
 
+// stampUnfinishedInput stamps the input a stopped session accepted and never
+// recorded, which only its journal still holds, so a client shows it as waiting
+// instead of losing it. A running daemon is the only authority over its own
+// queue: the journal is read first and the roster asked second, so a daemon
+// that started in between leaves the stamp off rather than have its input
+// reported from the file it is changing. That answer, and the one for a journal
+// that cannot be read, says that it does not know what waits; the read still
+// serves the history.
+func stampUnfinishedInput(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
+	sessionID := entry.Row().ID
+	queue, pending, err := agent.ReadPersistedClientMutationProjection(ctx, entry.StateDir, sessionID)
+	if err == nil && queue.Depth == 0 && len(pending) == 0 {
+		return thread
+	}
+	if err != nil || (cfg.Roster != nil && !threadReadAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: localAppRef(sessionID)})) {
+		thread.Evener.WaitingInputUnknown = true
+		return thread
+	}
+	thread.Evener.Queue = queue
+	thread.Evener.PendingMutations = pending
+	return thread
+}
+
 // stampSavedHarnessFailure stamps the thread's saved harness failure and its
 // rendered text. An unreadable file leaves the thread without the diagnostic:
 // the read still serves the history and offers Resume.
@@ -2335,6 +2429,7 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// fabricated ladder, no invented capability, no guessed default.
 	reasoningEffort, reasoningEffortLevels, supportsReasoning, defaultReasoningEffort := pastEntryReasoningFacts(cfg, entry, meta)
 	thread := pastRowThreadBase(row)
+	thread.Evener.Ref = pastRowRef(cfg, row)
 	thread.Status = appwire.ThreadStatus{Type: status}
 	// A standalone past session names its thread id; a parent-managed delegate
 	// still listed by a live owner names that owner's serving instance. Frontends
@@ -2396,6 +2491,12 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	thread = stampSavedScratchDir(ctx, cfg, entry, thread, scratchDirFromMeta(meta))
 	thread.Evener.VisionModel = meta.VisionModel
 	thread.Evener.Access = appwire.SessionAccess(meta.Config.Sandbox, meta.Config.SandboxNet)
+	if entry.Derived() {
+		// Every action refuses a delegate without its metadata file, and no
+		// surviving record holds its sandbox.
+		requireArchiveResume(&thread, true)
+		thread.Evener.Access = nil
+	}
 	return thread, nil
 }
 
@@ -2568,9 +2669,9 @@ var pastTranscriptCache = apptranscript.NewTurnCache()
 // and the session's failed-tool-call count, by scanning the session's own span
 // of its FULL transcript ONCE.
 //
-// The usage gap is the common case, not an edge: agent/fork.go's writeForkChild
-// builds the child SessionMeta field by field and stamps no CumulativeUsage at
-// all, so every fork child arrives with the field unset, and evener.usage and
+// In agent/internal/conversation/branch/fork.go, writeChildWithConfig builds
+// the child SessionMeta without CumulativeUsage. Every fork child therefore
+// arrives with the field unset, and evener.usage and
 // evener.cost both empty. The client can then only sum the turns it happens to
 // hold, which it must honestly label "tokens (loaded turns)". The transcript
 // records per-turn usage regardless, so summing it recovers the full-session
@@ -2674,9 +2775,9 @@ func pastTranscriptPath(entry hubcore.PastEntry) string {
 func computePastEntryTurns(cfg hubcore.WebConfig, entry hubcore.PastEntry) ([]appwire.Turn, error) {
 	transcriptPath := pastTranscriptPath(entry)
 	reg := apptranscript.NewToolCallRegistry()
-	turns, err := pastTranscriptCache.ItemTurnsFromFile(transcriptPath, transcript.DefaultMaxLineBytes, func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
+	turns, err := pastTranscriptCache.ItemTurnsFromFile(transcriptPath, transcript.DefaultMaxLineBytes, apptranscript.SettlingUnpaired(reg, func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
 		return appItemsFromReplayTurn(turnID, entryIndex, turn, reg)
-	})
+	}))
 	if err != nil {
 		return nil, err
 	}

@@ -10,7 +10,9 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
@@ -59,7 +61,7 @@ func runInterruptedConversationStart(t *testing.T, incorporated bool, recovery s
 	if err != nil {
 		t.Fatal(err)
 	}
-	accepted := s.clientMutations.snapshot()
+	accepted := s.clientMutations.Snapshot()
 	if accepted.PendingExecutions[start.ClientMutationID].ExecutionState != "accepted" {
 		t.Fatal("start was not durably accepted before stop")
 	}
@@ -78,7 +80,7 @@ func runInterruptedConversationStart(t *testing.T, incorporated bool, recovery s
 		entered := make(chan struct{})
 		done := make(chan error, 1)
 		s.client.Register(&conversationRetryAdapter{fakeAdapter: &fakeAdapter{name: "openai"}, complete: func(req llm.Request) (llm.Response, error) {
-			if !conversationRequestContains(req, stoppedText) {
+			if !agenttest.RequestContainsUserMarker(req, stoppedText) {
 				t.Error("interrupted provider request never received the accepted input")
 			}
 			close(entered)
@@ -116,7 +118,7 @@ func runInterruptedConversationStart(t *testing.T, incorporated bool, recovery s
 		s.contextMgr.PreserveRecentTurns = 0
 		forcePressureAbove(t, s, 0.92)
 		var timings events.RoundTimings
-		if _, _, _, _, _, _, err := s.prepareModelRequestWithError(ctx, 5, &timings); err != nil {
+		if _, err := s.prepareModelRequestWithError(ctx, 5, &timings); err != nil {
 			t.Fatal(err)
 		}
 		foundSummary := false
@@ -163,7 +165,7 @@ func runInterruptedConversationStart(t *testing.T, incorporated bool, recovery s
 	requests := 0
 	s.client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
 		requests++
-		if !conversationRequestContains(req, freshText) || (!incorporated && conversationRequestContains(req, stoppedText)) {
+		if !agenttest.RequestContainsUserMarker(req, freshText) || (!incorporated && agenttest.RequestContainsUserMarker(req, stoppedText)) {
 			t.Error("fresh request lost its new input or replayed the never-incorporated stopped input")
 		}
 		return response(req)
@@ -190,9 +192,9 @@ func runInterruptedConversationStart(t *testing.T, incorporated bool, recovery s
 
 func checkInterruptedConversationStart(t *testing.T, s *Session, start appwire.TurnStartParams, inputID string, incorporated bool) {
 	t.Helper()
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	record := snapshot.Journal[start.ClientMutationID]
-	if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "interrupted" || len(record.Payload) != 0 {
+	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "interrupted" || len(record.Payload) != 0 {
 		t.Fatalf("stopped start did not terminalize interrupted: %+v", record)
 	}
 	if len(snapshot.PendingExecutions) != 0 || snapshot.ActiveTurnID != "" || snapshot.InterruptFence != nil {
@@ -202,7 +204,7 @@ func checkInterruptedConversationStart(t *testing.T, s *Session, start appwire.T
 		t.Fatalf("stopped start replayed: ran=%t err=%v", ran, err)
 	}
 	canonical := 0
-	for _, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 		if entry.Turn.OriginalOrdinal == nil && slices.Contains(entry.Turn.ConversationInputIDs, inputID) {
 			canonical++
 			if entry.Turn.Kind != schema.TurnUserInput || entry.Turn.ClientMutationID != start.ClientMutationID {
@@ -230,7 +232,7 @@ func checkInterruptedConversationStart(t *testing.T, s *Session, start appwire.T
 func interruptedConversationOutput(t *testing.T, s *Session) *appwire.ConversationOutputProvenance {
 	t.Helper()
 	var output *appwire.ConversationOutputProvenance
-	for index, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+	for index, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 		if item, ok := apptranscript.CommunicateItem(entry.Turn.TurnID, index, entry.Turn); ok {
 			output = item.ConversationProvenance
 		}

@@ -22,11 +22,6 @@ const (
 	absentJobID    = "job_02wMz5TxvEMoJEDTDGOTi9"
 )
 
-var (
-	jobStartedAt = time.Date(2026, 7, 31, 18, 0, 0, 0, time.UTC)
-	jobEndedAt   = time.Date(2026, 7, 31, 18, 2, 0, 0, time.UTC)
-)
-
 // jobsFixtureEvents records the two job shapes a diagnostician meets: a shell
 // job that completed, a shell job the run timeout stopped with no output at all
 // (the 2026-07-31 diagnosis shape) whose terminal notification never landed.
@@ -140,9 +135,8 @@ func TestJobs_JobIDFilter(t *testing.T) {
 	}
 }
 
-// A session that never ran a job has no jobs.jsonl at all. That is a clean
-// answer ("none"), never an error — the same way watches reads the same file.
-func TestJobs_MissingJobsFileIsCleanAnswer(t *testing.T) {
+func TestRenderJobs_MissingJobsFileShowsSessionIdentity(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	bucket := stateHomeBucket(base, hash1)
 	writeSession(t, bucket, sidA)
@@ -157,8 +151,22 @@ func TestJobs_MissingJobsFileIsCleanAnswer(t *testing.T) {
 	if len(r.Jobs) != 0 {
 		t.Errorf("Jobs = %d, want 0", len(r.Jobs))
 	}
-	if out := RenderJobs(r); !strings.Contains(out, "no jobs recorded") {
-		t.Errorf("render should say no jobs recorded; got:\n%s", out)
+	out := RenderJobs(r)
+	if !strings.Contains(out, "no jobs recorded") {
+		t.Errorf("render should say no jobs were recorded; got:\n%s", out)
+	}
+	if !strings.Contains(out, r.JobsPath) {
+		t.Errorf("render should name the jobs path; got:\n%s", out)
+	}
+	if withoutPath := strings.ReplaceAll(out, r.JobsPath, ""); !strings.Contains(withoutPath, sidA) {
+		t.Errorf("render should name the session independently of the jobs path; got:\n%s", out)
+	}
+	filtered, err := Jobs(t.Context(), base, sidA, JobOpts{JobID: absentJobID})
+	if err != nil {
+		t.Fatalf("Jobs with an unmatched job filter: %v", err)
+	}
+	if out == RenderJobs(filtered) {
+		t.Errorf("a missing jobs file must not render like an unmatched job filter:\n%s", out)
 	}
 }
 
@@ -237,25 +245,26 @@ func TestJobs_RenderTellsTheTerminalStory(t *testing.T) {
 	}
 }
 
-func TestEmptyJobsMessage(t *testing.T) {
-	cases := map[string]string{
+func TestRenderJobs_EmptyReportReflectsJobFilter(t *testing.T) {
+	t.Parallel()
+	for filtered, want := range map[string]string{
 		"":                   "no jobs recorded",
 		"job:" + absentJobID: "job " + absentJobID + " not found in this session",
-	}
-	for filtered, want := range cases {
+	} {
 		if got := emptyJobsMessage(filtered); got != want {
 			t.Errorf("emptyJobsMessage(%q) = %q, want %q", filtered, got, want)
 		}
 	}
-}
-
-// A --job filter that matches nothing must not read as "this session ran no
-// jobs" — it ran jobs, just not that one.
-func TestJobs_UnknownJobIDMessageIsUnambiguous(t *testing.T) {
 	base, sid := jobsFixture(t)
 	r, err := Jobs(t.Context(), base, sid, JobOpts{JobID: absentJobID})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(r.Jobs) != 0 {
+		t.Fatalf("Jobs = %d, want 0 for an unmatched job filter", len(r.Jobs))
+	}
+	if r.Filtered != "job:"+absentJobID {
+		t.Errorf("Filtered = %q, want job:%s", r.Filtered, absentJobID)
 	}
 	out := RenderJobs(r)
 	if strings.Contains(out, "no jobs recorded") {
@@ -263,6 +272,17 @@ func TestJobs_UnknownJobIDMessageIsUnambiguous(t *testing.T) {
 	}
 	if !strings.Contains(out, "job "+absentJobID+" not found in this session") {
 		t.Errorf("expected the not-found message:\n%s", out)
+	}
+	header, _, _ := strings.Cut(out, "\n")
+	if !strings.Contains(strings.ReplaceAll(header, r.JobsPath, ""), "session "+sid) {
+		t.Errorf("filtered empty render should name the session in its header independently of the jobs path; got:\n%s", out)
+	}
+	unfiltered, err := Jobs(t.Context(), base, sid, JobOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out == RenderJobs(unfiltered) {
+		t.Errorf("an unmatched --job filter must not render like a session with no jobs:\n%s", out)
 	}
 }
 
@@ -475,16 +495,7 @@ func TestJobs_JobJournalTornTailDiagnostic(t *testing.T) {
 	writeJobsEvents(t, filepath.Join(bucket, "sessions", sidA, "jobs.jsonl"), []jobstore.Event{
 		{Kind: jobstore.EventJobStarted, JobID: completedJobID, Type: jobstore.JobShell},
 	})
-	f, err := os.OpenFile(filepath.Join(bucket, "sessions", sidA, "jobs.jsonl"), os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(`{"kind":"job_finished","seq":2,`); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	appendRawLine(t, filepath.Join(bucket, "sessions", sidA, "jobs.jsonl"), `{"kind":"job_finished","seq":2,`)
 
 	r, err := Jobs(t.Context(), base, sidA, JobOpts{})
 	if err != nil {
@@ -561,16 +572,7 @@ func TestJobs_DelegateDiagnosticsTornTail(t *testing.T) {
 			AgentType: "worker", Task: "torn tail test", ToolNameCeiling: []string{"communicate"},
 		}}},
 	})
-	f, err := os.OpenFile(delPath, os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(`{"kind":"delegate_created","delegate_id":"dlg_torn`); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	appendRawLine(t, delPath, `{"kind":"delegate_created","delegate_id":"dlg_torn`)
 
 	r, err := Jobs(t.Context(), base, sidA, JobOpts{})
 	if err != nil {

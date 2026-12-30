@@ -4,14 +4,16 @@ import (
 	"encoding/json"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/sysmsg"
+
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
 )
 
 const (
-	clientMutationMethodSessionMessage = "evener/session/message"
-
 	// maxUnreadPeerMessages bounds the messages waiting for one session to
 	// read, so a busy or stopped session's next turn stays readable.
 	maxUnreadPeerMessages = 20
@@ -28,14 +30,6 @@ type PeerMessage struct {
 	FromProject string
 	Text        string
 	Provenance  *provenance.Causal
-}
-
-// peerMessagePayload is what a retry must repeat exactly. The sender's name and
-// project are left out: they may change between a send and its retry.
-type peerMessagePayload struct {
-	FromRef    string             `json:"from_ref"`
-	Text       string             `json:"text"`
-	Provenance *provenance.Causal `json:"provenance,omitempty"`
 }
 
 // peerReceiverState is what the live session knows that its journal does not.
@@ -76,8 +70,8 @@ func (s *HeadlessClientMutationStore) AcceptPeerMessage(m PeerMessage, askPendin
 	return acceptPeerMessage(s.store, m, peerReceiverState{askPending: askPending})
 }
 
-func acceptPeerMessage(store *clientMutationStore, m PeerMessage, receiver peerReceiverState) (appwire.SessionMessageDelivery, error) {
-	request, err := newClientMutationRequest(clientMutationMethodSessionMessage, m.ID, peerMessagePayload{
+func acceptPeerMessage(store *mutationstore.Store, m PeerMessage, receiver peerReceiverState) (appwire.SessionMessageDelivery, error) {
+	request, err := mutationstore.NewRequest(mutationstore.MethodSessionMessage, m.ID, mutationstore.PeerMessagePayload{
 		FromRef: m.FromRef, Text: m.Text, Provenance: m.Provenance,
 	})
 	if err != nil {
@@ -85,7 +79,7 @@ func acceptPeerMessage(store *clientMutationStore, m PeerMessage, receiver peerR
 	}
 	// The whole acceptance is one write. A refusal or a crash leaves no
 	// unfinished record behind, which would block the session's retirement.
-	lookup, err := store.executeAtomic(request, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
+	lookup, err := store.ExecuteAtomic(request, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
 		if snapshot.InterruptFence != nil {
 			return appwire.Conflict("the session is being stopped").NotAccepted(m.ID)
 		}
@@ -108,17 +102,17 @@ func acceptPeerMessage(store *clientMutationStore, m PeerMessage, receiver peerR
 		if err != nil {
 			return err
 		}
-		reserveClientMutationTurnID(snapshot, record)
+		admission.ReserveTurnID(snapshot, record)
 		record.SteeringKind = events.SteeringKindSessionMessage
-		addPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: peerMessageFrame(m)}})
-		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
+		admission.AddPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: peerMessageFrame(m)}})
+		mutationstore.ApplyRecord(record, result, mutationstore.AcceptedProjection(record.Method))
 		return nil
 	}, nil)
 	if err != nil {
 		return "", NormalizeClientMutationError(m.ID, err)
 	}
 	var delivery appwire.SessionMessageDelivery
-	if err := replayClientMutationResult(lookup.Record, &delivery); err != nil {
+	if err := mutationstore.ReplayResult(lookup.Record, &delivery); err != nil {
 		return "", NormalizeClientMutationError(m.ID, err)
 	}
 	return delivery, nil
@@ -131,17 +125,17 @@ func (s *Session) RefuseClearWithUnreadPeerMessage() error {
 	if err := s.ensureClientMutationStore(); err != nil {
 		return err
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if unreadPeerMessages(&snapshot) > 0 {
 		return appwire.Conflict("a message from another session is waiting to be read; continue the session first")
 	}
 	return nil
 }
 
-func unreadPeerMessages(snapshot *clientMutationSnapshot) int {
+func unreadPeerMessages(snapshot *mutationstore.Snapshot) int {
 	unread := 0
 	for _, pending := range snapshot.PendingExecutions {
-		if pending.Method == clientMutationMethodSessionMessage {
+		if pending.Method == mutationstore.MethodSessionMessage {
 			unread++
 		}
 	}
@@ -150,11 +144,11 @@ func unreadPeerMessages(snapshot *clientMutationSnapshot) int {
 
 // peerMessageProvenance returns the lineage a journaled peer message arrived
 // with, or nil for any other record.
-func peerMessageProvenance(record clientMutationRecord) *provenance.Causal {
-	if record.Method != clientMutationMethodSessionMessage {
+func peerMessageProvenance(record mutationstore.Record) *provenance.Causal {
+	if record.Method != mutationstore.MethodSessionMessage {
 		return nil
 	}
-	var payload peerMessagePayload
+	var payload mutationstore.PeerMessagePayload
 	if err := json.Unmarshal(record.Payload, &payload); err != nil {
 		return nil
 	}
@@ -162,10 +156,10 @@ func peerMessageProvenance(record clientMutationRecord) *provenance.Causal {
 }
 
 func peerMessageFrame(m PeerMessage) string {
-	attrs := []string{notificationAttr("from", m.FromRef), notificationAttr("name", m.FromName)}
+	attrs := []string{sysmsg.NotificationAttr("from", m.FromRef), sysmsg.NotificationAttr("name", m.FromName)}
 	if m.FromProject != "" {
-		attrs = append(attrs, notificationAttr("project", m.FromProject))
+		attrs = append(attrs, sysmsg.NotificationAttr("project", m.FromProject))
 	}
-	attrs = append(attrs, notificationAttr("message_id", m.ID), notificationAttr("authority", peerMessageAuthority))
-	return "<session-notification " + strings.Join(attrs, " ") + ">\n" + escapeNotificationBody(m.Text) + "\n</session-notification>"
+	attrs = append(attrs, sysmsg.NotificationAttr("message_id", m.ID), sysmsg.NotificationAttr("authority", peerMessageAuthority))
+	return "<agent-peer-message " + strings.Join(attrs, " ") + ">\n" + sysmsg.EscapeNotificationBody(m.Text) + "\n</agent-peer-message>"
 }

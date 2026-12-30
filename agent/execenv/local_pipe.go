@@ -19,6 +19,9 @@ var _ PipeArgvExecutor = (*LocalExecutionEnvironment)(nil)
 // child runs in its own process group so Kill terminates the entire tree with
 // SIGKILL.
 func (e *LocalExecutionEnvironment) SpawnPipeArgv(ctx context.Context, name string, args []string, env []string) (*PipeHandle, error) {
+	if e.sandboxReRootErr != nil {
+		return nil, e.sandboxReRootErr
+	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err

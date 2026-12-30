@@ -1,33 +1,35 @@
 package sandbox
 
 import (
+	"context"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func TestNewWrapperRejectsNonEnforcingBackend(t *testing.T) {
-	if _, err := NewWrapper(ResolvedPolicy{Backend: BackendNone}, "/usr/bin/bwrap", "/tmp/s"); err == nil {
+	if _, err := NewWrapper(ResolvedPolicy{Backend: BackendNone}, "/usr/bin/bwrap", SessionDirs{Scratch: "/tmp/s"}); err == nil {
 		t.Error("expected NewWrapper to refuse the non-enforcing BackendNone")
 	}
 }
 
 func TestNewWrapperAcceptsSeatbeltBackend(t *testing.T) {
-	if _, err := NewWrapper(ResolvedPolicy{Backend: BackendSeatbelt}, "/usr/bin/sandbox-exec", "/tmp/s"); err != nil {
+	if _, err := NewWrapper(ResolvedPolicy{Backend: BackendSeatbelt}, "/usr/bin/sandbox-exec", SessionDirs{Scratch: "/tmp/s"}); err != nil {
 		t.Errorf("NewWrapper must accept the seatbelt backend: %v", err)
 	}
 }
 
 func TestNewWrapperRejectsRelativeBinaryPath(t *testing.T) {
 	for _, b := range []Backend{BackendBwrap, BackendSeatbelt} {
-		if _, err := NewWrapper(ResolvedPolicy{Backend: b}, "bwrap", "/tmp/s"); err == nil {
+		if _, err := NewWrapper(ResolvedPolicy{Backend: b}, "bwrap", SessionDirs{Scratch: "/tmp/s"}); err == nil {
 			t.Fatalf("backend %v: expected NewWrapper to refuse a cwd-relative binary path (PATH-injection defense)", b)
 		}
-		if _, err := NewWrapper(ResolvedPolicy{Backend: b}, "./bin/sandbox-exec", "/tmp/s"); err == nil {
+		if _, err := NewWrapper(ResolvedPolicy{Backend: b}, "./bin/sandbox-exec", SessionDirs{Scratch: "/tmp/s"}); err == nil {
 			t.Fatalf("backend %v: expected NewWrapper to refuse a cwd-relative binary path (PATH-injection defense)", b)
 		}
 	}
@@ -35,7 +37,7 @@ func TestNewWrapperRejectsRelativeBinaryPath(t *testing.T) {
 
 func TestWrapPrependsBwrapAndSeparatesCommand(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	w, err := NewWrapper(rp, "/usr/bin/bwrap", "/tmp/evener-session")
+	w, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: "/tmp/evener-session"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -78,7 +80,7 @@ func TestWrapNilIsIdentity(t *testing.T) {
 // as-is. (The Seatbelt cmd.Dir path is exercised on darwin by TestConfineSetsSeatbeltDir.)
 func TestConfineWrapsBwrapAndLeavesDir(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	w, err := NewWrapper(rp, "/usr/bin/bwrap", "/tmp/evener-session")
+	w, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: "/tmp/evener-session"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -122,7 +124,7 @@ func TestConfineNilIsIdentity(t *testing.T) {
 // flags and the worktree bind survive either path).
 func TestConfineTrustedInfraKeepsNetworkUnderNetOff(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, false)
-	w, err := NewWrapper(rp, "/usr/bin/bwrap", "/tmp/evener-session")
+	w, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: "/tmp/evener-session"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -169,6 +171,13 @@ func TestConfineTrustedInfraNilIsIdentity(t *testing.T) {
 // it.
 func childEnvRecords(t *testing.T, cmd *exec.Cmd) []string {
 	t.Helper()
+	if i := slices.Index(cmd.Args, "--args"); i >= 0 && i+1 < len(cmd.Args) {
+		fd, err := strconv.Atoi(cmd.Args[i+1])
+		if err != nil || fd < childEnvFdBase || fd-childEnvFdBase >= len(cmd.ExtraFiles) {
+			t.Fatalf("bwrap's --args %q names no fd the launcher inherits (%d extra files)", cmd.Args[i+1], len(cmd.ExtraFiles))
+		}
+		return fdRecords(t, cmd.ExtraFiles[fd-childEnvFdBase])
+	}
 	if len(cmd.ExtraFiles) != 1 {
 		t.Fatalf("confined command must carry exactly one private child-env fd, got %d", len(cmd.ExtraFiles))
 	}
@@ -266,7 +275,7 @@ func assertNoArgvValue(t *testing.T, args []string, want string) {
 // stays the original command.
 func TestConfineAppliesEnvBehindBwrap(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	w, err := NewWrapper(rp, "/usr/bin/bwrap", "/tmp/evener-session")
+	w, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: "/tmp/evener-session"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -289,9 +298,10 @@ func TestConfineAppliesEnvBehindBwrap(t *testing.T) {
 	// issue #7009: the value must not be on the launcher command line, where
 	// host process-list diagnostics sample it.
 	assertNoArgvValue(t, cmd.Args, hidden)
-	// The launcher is told where the private channel is.
-	if !hasSeq(cmd.Args[:sep], "--args", "3") {
-		t.Errorf("bwrap must be pointed at the private child-env fd with --args 3: %v", cmd.Args)
+	// The launcher is told where the private channel is (bwrapChildEnv reads
+	// the fd it names).
+	if !slices.Contains(cmd.Args[:sep], "--args") {
+		t.Errorf("bwrap must be pointed at the private child-env fd with --args: %v", cmd.Args)
 	}
 	got, _ := bwrapChildEnv(t, cmd)
 	for name, want := range map[string]string{"LD_PRELOAD": "/tmp/evil.so", "MY_SERVER_FLAG": "1"} {
@@ -302,7 +312,7 @@ func TestConfineAppliesEnvBehindBwrap(t *testing.T) {
 	// The trusted-infra entry point carries the same child env and the network
 	// carve-out, so a net=off policy still delivers config to the server.
 	rpOff, cwdOff, _ := resolveFixture(t, ModeWorkspaceWrite, false)
-	wOff, err := NewWrapper(rpOff, "/usr/bin/bwrap", "/tmp/evener-session")
+	wOff, err := NewWrapper(rpOff, "/usr/bin/bwrap", SessionDirs{Scratch: "/tmp/evener-session"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -327,7 +337,7 @@ func TestConfineAppliesEnvBehindBwrap(t *testing.T) {
 // channel, so the argv and fds stay untouched.
 func TestConfineUnsetsLauncherNamesTheChildLacks(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	w, err := NewWrapper(rp, "/usr/bin/bwrap", "/tmp/evener-session")
+	w, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: "/tmp/evener-session"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -356,7 +366,8 @@ func TestConfineUnsetsLauncherNamesTheChildLacks(t *testing.T) {
 	if err := w.Confine(same, cwd); err != nil {
 		t.Fatalf("Confine: %v", err)
 	}
-	if sep := slices.Index(same.Args, "--"); sep < 0 || !slices.Equal(same.Args[sep+1:], want) || slices.Contains(same.Args, "--args") || same.ExtraFiles != nil {
+	t.Cleanup(func() { _ = Admit(context.Background(), same) })
+	if sep := slices.Index(same.Args, "--"); sep < 0 || !slices.Equal(same.Args[sep+1:], want) || slices.Contains(same.Args, "--args") {
 		t.Errorf("a child environment equal to the launcher's must leave the child argv unchanged: %v", same.Args)
 	}
 }
@@ -489,7 +500,7 @@ func TestChildEnvScriptAppliesTheFdWithoutEvaluatingValues(t *testing.T) {
 // its value.
 func TestChildEnvRejectsEmbeddedNUL(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	w, err := NewWrapper(rp, "/usr/bin/bwrap", "/tmp/evener-session")
+	w, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: "/tmp/evener-session"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -537,12 +548,12 @@ func TestConfineWiresSeatbeltReader(t *testing.T) {
 	rp.Backend = BackendSeatbelt
 	sessionTmp := t.TempDir()
 	realWrap := wrapSeatbelt
-	wrapSeatbelt = func(argv []string, stubPolicy ResolvedPolicy, stubTmp, _ string) ([]string, error) {
-		text, params := SeatbeltPolicy(stubPolicy, stubTmp, nil)
+	wrapSeatbelt = func(argv []string, stubPolicy ResolvedPolicy, stubDirs SessionDirs, _ string) ([]string, error) {
+		text, params := SeatbeltPolicy(stubPolicy, stubDirs, nil)
 		return seatbeltArgs("/usr/bin/sandbox-exec", text, params, argv), nil
 	}
 	t.Cleanup(func() { wrapSeatbelt = realWrap })
-	w, err := NewWrapper(rp, "/usr/bin/sandbox-exec", sessionTmp)
+	w, err := NewWrapper(rp, "/usr/bin/sandbox-exec", SessionDirs{Scratch: sessionTmp})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -607,7 +618,7 @@ func TestChildEnvFdRoundTripsThroughRealBwrap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	w, err := NewWrapper(rp, facts.BwrapPath, t.TempDir())
+	w, err := NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -617,18 +628,22 @@ func TestChildEnvFdRoundTripsThroughRealBwrap(t *testing.T) {
 	if err := w.Confine(cmd, cwd); err != nil {
 		t.Fatalf("Confine: %v", err)
 	}
-	t.Cleanup(func() {
-		for _, f := range cmd.ExtraFiles {
-			_ = f.Close()
-		}
-	})
+	t.Cleanup(func() { _ = Admit(context.Background(), cmd) })
 	assertNoArgvValue(t, cmd.Args, secret)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("confined command: %v: %s", err, out)
+	var out strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start confined command: %v", err)
 	}
-	if string(out) != secret {
-		t.Errorf("confined child saw MCP_SERVER_TOKEN=%q, want %q", out, secret)
+	if err := Admit(context.Background(), cmd); err != nil {
+		_ = cmd.Wait()
+		t.Fatalf("admit confined command: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("confined command: %v: %s", err, out.String())
+	}
+	if out.String() != secret {
+		t.Errorf("confined child saw MCP_SERVER_TOKEN=%q, want %q", out.String(), secret)
 	}
 }
 
@@ -644,7 +659,7 @@ func TestServableCacheRootProbesARootThatAppearsLate(t *testing.T) {
 		t.Fatal(err)
 	}
 	rp := ResolvedPolicy{
-		CacheStrategy: CacheOverlay, CacheRoots: []string{link},
+		CacheStrategy: CacheOverlay, CacheRoots: []string{link}, cacheRootsAt: map[string]string{link: drive},
 		resolveHost: HostFacts{OS: "linux", Home: dir, OverlayLowerOK: func(string) bool { return false }},
 	}
 	if servableCacheRoot(rp, link) {
@@ -673,7 +688,7 @@ func TestNewWrapperDropsACacheRootHoldingTheSessionScratch(t *testing.T) {
 		t.Fatal(err)
 	}
 	rp := ResolvedPolicy{Backend: BackendBwrap, CacheStrategy: CacheOverlay, CacheRoots: []string{cache}}
-	w, err := NewWrapper(rp, "/usr/bin/bwrap", scratch)
+	w, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: scratch})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -682,12 +697,30 @@ func TestNewWrapperDropsACacheRootHoldingTheSessionScratch(t *testing.T) {
 	}
 }
 
+// The same holds for the session temp directory, whose files a later command
+// must find where an earlier one left them.
+func TestNewWrapperDropsACacheRootHoldingTheSessionTmp(t *testing.T) {
+	cache := t.TempDir()
+	tmp := filepath.Join(cache, "evener", "tmp")
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rp := ResolvedPolicy{Backend: BackendBwrap, CacheStrategy: CacheOverlay, CacheRoots: []string{cache}}
+	w, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: t.TempDir(), Tmp: tmp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(w.Policy().CacheRoots, cache) {
+		t.Errorf("a cache root holding the session temp directory must not be overlaid: %v", w.Policy().CacheRoots)
+	}
+}
+
 // Each spawn applies the sharing rule again: a write root whose link has been
 // retargeted into a cache since resolution keeps that cache from being
 // overlaid at the next spawn, and the cache is served again once it points
 // elsewhere.
 func TestServableCacheRootJudgesSharingAtEachSpawn(t *testing.T) {
-	cache, elsewhere := t.TempDir(), t.TempDir()
+	cache, elsewhere := clean(t.TempDir()), clean(t.TempDir())
 	link := filepath.Join(t.TempDir(), "library")
 	if err := os.Symlink(elsewhere, link); err != nil {
 		t.Fatal(err)

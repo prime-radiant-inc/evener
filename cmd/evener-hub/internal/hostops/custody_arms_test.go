@@ -262,12 +262,7 @@ func TestStoreLoadNormalizesRemovalMarkers(t *testing.T) {
 // second custody keeps the lineage's original id instead of refusing the reuse.
 func TestQuarantineSecondEpochKeepsALineageFenceUnderItsID(t *testing.T) {
 	t.Parallel()
-	path := StorePath(t.TempDir())
-	writeRawStore(t, path, 0o600, quarantinedStoreJSON)
-	first, err := Open(path, RetentionPolicy{})
-	if err != nil {
-		t.Fatalf("first Open: %v", err)
-	}
+	first, path := openQuarantinedFixture(t)
 	if signal := first.Quarantine(); signal == nil || signal.QuarantineEpoch != 1 {
 		t.Fatalf("the first quarantine's signal = %+v, want epoch 1", signal)
 	}
@@ -280,13 +275,7 @@ func TestQuarantineSecondEpochKeepsALineageFenceUnderItsID(t *testing.T) {
 	if err := os.WriteFile(path, []byte(second), 0o600); err != nil {
 		t.Fatalf("plant the second corrupt store: %v", err)
 	}
-	if err := forgetStore(path); err != nil {
-		t.Fatalf("forgetStore: %v", err)
-	}
-	reopened, err := Open(path, RetentionPolicy{})
-	if err != nil {
-		t.Fatalf("second Open over the prior custody's fence: %v", err)
-	}
+	reopened := reopenFresh(t, path)
 	signal := reopened.Quarantine()
 	if signal == nil || signal.QuarantineEpoch != 2 {
 		t.Fatalf("the second quarantine's signal = %+v, want epoch 2", signal)
@@ -299,11 +288,7 @@ func TestQuarantineSecondEpochKeepsALineageFenceUnderItsID(t *testing.T) {
 // refused, so an id-only resolve can never alias an unrelated record.
 func TestQuarantineSecondEpochRefusesAnAliasedFenceID(t *testing.T) {
 	t.Parallel()
-	path := StorePath(t.TempDir())
-	writeRawStore(t, path, 0o600, quarantinedStoreJSON)
-	if _, err := Open(path, RetentionPolicy{}); err != nil {
-		t.Fatalf("first Open: %v", err)
-	}
+	_, path := openQuarantinedFixture(t)
 
 	// The second corrupt file carries the same record id under a different
 	// host: the earlier custody's id now names another record identity.

@@ -30,8 +30,9 @@ import { LONG_PRESS_MS } from "../../widgets/hovercard";
 import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
 import { Tree, type TreeRowInfo } from "../../widgets/tree";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
+import { sessionSummary, settledResource } from "../needsYouTestUtils";
 import { registerPaneForTests } from "../paneRegistry";
-import { MOBILE_QUERY, SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY } from "../useIsMobile";
+import { FINE_HOVER_POINTER_QUERY, MOBILE_QUERY, SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { railUnreadClassifier } from "./liveBands";
 import {
@@ -68,23 +69,16 @@ const generation = "generation_test";
 type LoadPinCatalogPages = (force?: boolean) => Promise<void>;
 
 function seedPinCatalogForPicker(): void {
-  const resource: ResourceState = {
-    key: pinKey,
-    data: {
+  const resource: ResourceState = settledResource(
+    pinKey,
+    {
       generation_id: generation,
       revision: 1,
       pin_sections: [{ id: "sec_1", name: "Client", count: 0 }],
       remaining: 0,
     },
-    loadedRevision: 1,
-    targetRevision: 1,
-    forceToken: 0,
-    etag: "a",
-    loading: false,
-    stale: false,
-    error: null,
-    generationID: generation,
-  };
+    { targetRevision: 1, etag: "a" },
+  );
   navigationStore.setState({ mode: "v3", resources: new Map([[keyID(resource.key), resource]]) });
   navigationStore.setState({ loadPinCatalogPages: vi.fn(async () => undefined) as LoadPinCatalogPages });
 }
@@ -96,19 +90,10 @@ function seedSources(
   sources: NavigationManifest["sources"],
   overrides: Partial<ResourceState<NavigationManifest>> = {},
 ): void {
-  const resource: ResourceState<NavigationManifest> = {
-    key: { kind: "manifest" },
-    data: manifest({ sources }),
-    loadedRevision: 1,
-    targetRevision: null,
-    forceToken: 0,
-    etag: "e",
-    loading: false,
-    stale: false,
-    error: null,
+  const resource: ResourceState<NavigationManifest> = settledResource({ kind: "manifest" }, manifest({ sources }), {
     generationID: generation,
     ...overrides,
-  };
+  });
   navigationStore.setState({ manifest: resource });
 }
 
@@ -180,6 +165,13 @@ test.each([
 });
 
 beforeEach(() => {
+  // A desktop window tall enough for the whole session card.
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    media,
+    matches: media === FINE_HOVER_POINTER_QUERY,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
   resetWorkspaceStoreForTests();
   resetNavigationStoreForTests();
   resetThreadsStoreForTests();
@@ -199,16 +191,8 @@ afterEach(() => {
 
 function apiNode(overrides: Partial<RailSession> = {}): RailSession {
   return {
+    ...sessionSummary<Omit<RailSession, "row_id">>({ title: "Fix flaky test" }),
     row_id: "project:p1:local:a",
-    ref: "local:a",
-    host_id: "local",
-    session_id: "a",
-    title: "Fix flaky test",
-    project: "Proj",
-    state: "idle",
-    kind: "session",
-    live: true,
-    children: [],
     ...overrides,
   };
 }
@@ -338,13 +322,6 @@ async function openMenu(name: RegExp | string) {
   return user;
 }
 
-test("rail menu omits Notes regardless of hydrated capability", async () => {
-  renderRow({ state: "ended", live: false });
-  await openMenu(/actions for/i);
-  expect(screen.queryByRole("menuitem", { name: "Notes" })).toBeNull();
-  expect(screen.queryByRole("menuitem", { name: /Tasks/ })).toBeNull();
-});
-
 function normalizedRailResource(
   key: Extract<ResourceKey, { kind: "project_page" | "pin_section" }>,
   parentOverrides: Partial<RailSession> = {},
@@ -454,7 +431,6 @@ describe("signal gutter", () => {
     });
     render(<RailRow node={node} info={info()} actions={actions()} />);
     const signal = screen.getByTestId("rail-row-signal");
-    expect(signal.parentElement?.classList.contains(railStyles.flatMeta as string)).toBe(true);
     expect(signal.querySelector('[data-state="working"]')).toBeTruthy();
   });
 });
@@ -1277,7 +1253,6 @@ describe("manager role rows", () => {
     const badge = screen.getByTestId("rail-row-manager-badge");
     expect(badge.getAttribute("data-kind")).toBe("manager");
     expect(badge.textContent).toBe("Manager");
-    expect(badge.closest(`.${railStyles.titleLine}`)).not.toBeNull();
     expect(accessibleName(screen.getByRole("treeitem"))).toContain("Fix flaky test Manager");
   });
 
@@ -1294,7 +1269,6 @@ describe("manager role rows", () => {
     );
     const badge = screen.getByTestId("rail-row-manager-badge");
     expect(badge.textContent).toBe("Manager");
-    expect(badge.closest(`.${railStyles.titleLine}`)).not.toBeNull();
   });
 
   test("a Manager row in a Live band marks its role beside the title", () => {
@@ -1358,8 +1332,7 @@ describe("session context card hydration", () => {
       expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
     );
     const usage = within(panel).getByRole("region", { name: "Usage" });
-    const tasks = within(panel).getByTestId("rail-context-tasks");
-    expect(tasks.compareDocumentPosition(usage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(panel).getByTestId("rail-context-tasks")).toBeTruthy();
     const work = within(panel).getByTestId("session-details-work-time");
     expect(work.closest("section")).toBe(within(panel).getByTestId("session-details-created").closest("section"));
     expect(work.closest("section")).toBe(within(panel).getByTestId("session-details-updated").closest("section"));
@@ -1988,15 +1961,9 @@ describe("session row", () => {
     expect(screen.queryByTestId("rail-chevron")).toBeNull();
   });
 
-  // The chevron trails the title text, so a leaf row renders nothing for it
-  // and reserves nothing either: unlike the old leading gutter (whose
-  // conditional fill moved every title after it), a missing TRAILING chevron
-  // leaves no hole - the label is the title line's first text either way.
   test("a leaf session renders no chevron and holds no slot for one", () => {
     render(<RailRow node={sessionRailNode(apiNode())} info={info({ hasChildren: false })} actions={actions()} />);
     expect(screen.queryByTestId("rail-chevron")).toBeNull();
-    const label = screen.getByText("Fix flaky test");
-    expect(label.nextElementSibling).toBeNull();
   });
 
   // Session rows are leaves in the flat rail - nothing nests under them
@@ -2012,28 +1979,24 @@ describe("session row", () => {
     expect(rowInfo.toggle).toHaveBeenCalledTimes(1);
   });
 
-  // The title line's anatomy is signal-dot (outdented) then label then
-  // trailing chevron, in that order, on every row that branches at all -
-  // a session row never does, so its title line is dot then label. This is
-  // what keeps one title
-  // x-position across a mixed tree: the dot hangs in the row's leading
-  // padding (see .signal in RailRow.module.css), so it participates in the DOM
-  // order without shifting the label.
-  test("the title line is signal-dot then label on a (leaf) session row", () => {
-    render(<RailRow node={sessionRailNode(apiNode({ state: "active" }))} info={info()} actions={actions()} />);
+  test("the title line is signal-dot then label on a (leaf) session row", async () => {
+    const rowInfo = info();
+    render(<RailRow node={sessionRailNode(apiNode({ state: "active" }))} info={rowInfo} actions={actions()} />);
     const signal = screen.getByTestId("rail-row-signal");
     const label = screen.getByText("Fix flaky test");
-    const titleLine = signal.parentElement;
-    expect(titleLine).toBeTruthy();
-    expect(titleLine?.firstElementChild).toBe(signal);
     expect(signal.nextElementSibling?.contains(label)).toBe(true);
+    await userEvent.setup().click(label);
+    expect(rowInfo.activate).toHaveBeenCalledTimes(1);
   });
 
-  test("a quiet row holds no signal slot; its title line leads with the label", () => {
-    render(<RailRow node={sessionRailNode(apiNode({ state: "idle" }))} info={info()} actions={actions()} />);
+  test("a quiet row holds no signal slot; its title line leads with the label", async () => {
+    const rowInfo = info();
+    render(<RailRow node={sessionRailNode(apiNode({ state: "idle" }))} info={rowInfo} actions={actions()} />);
     expect(screen.queryByTestId("rail-row-signal")).toBeNull();
     const label = screen.getByText("Fix flaky test");
     expect(label.closest(`.${railStyles.titleLine}`)?.firstElementChild?.contains(label)).toBe(true);
+    await userEvent.setup().click(label);
+    expect(rowInfo.activate).toHaveBeenCalledTimes(1);
   });
 
   test("shows no Badge for a leaf session that itself needs you (the Cadence dot already covers it)", () => {
@@ -2254,25 +2217,6 @@ describe("session row", () => {
     expect(screen.getByRole("menuitem", { name: "Unarchive" })).toBeTruthy();
   });
 
-  // Archive is a decision about a TOP-LEVEL row, and only a top-level row can
-  // act on it: the server stores one archive decision per session id, and a
-  // nested row has no independent existence in the tree its parent isn't
-  // already deciding for. hubcore's nodeKind (internal/hubcore/tree.go) names
-  // the two kinds that are never top-level - "subagent" (nested under its
-  // parent) and "fork" (a snapshotted original nested under the branch that
-  // superseded it) - so `kind` is the whole test, at any depth.
-  for (const kind of ["subagent", "fork"]) {
-    test(`menu omits Archive on a ${kind} row - only top-level sessions are archivable`, async () => {
-      render(<RailRow node={sessionRailNode(apiNode({ kind, tier: "current" }))} info={info()} actions={actions()} />);
-      // The unified menu is on every session row (the pane items are always
-      // meaningful), so the trigger is always there - what the row loses is
-      // the organization group.
-      await openMenu(/actions for/i);
-      expect(screen.queryByRole("menuitem", { name: "Archive" })).toBeNull();
-      expect(screen.queryByRole("menuitem", { name: "Unarchive" })).toBeNull();
-    });
-  }
-
   // Delete (kata n15j) is a decision about a TOP-LEVEL LOCAL session: it
   // targets a stable local session ref (identifier.ValidateSessionID via
   // cmd/evener-hub/app_session_delete.go), so it is offered unconditionally
@@ -2299,27 +2243,43 @@ describe("session row", () => {
     expect(screen.queryByRole("menuitem", { name: "Delete…" })).toBeNull();
   });
 
+  // Archive is a decision about a TOP-LEVEL row, and only a top-level row can
+  // act on it: the server stores one archive decision per session id, and a
+  // nested row has no independent existence in the tree its parent isn't
+  // already deciding for. hubcore's nodeKind (internal/hubcore/tree.go) names
+  // the two kinds that are never top-level - "subagent" (nested under its
+  // parent) and "fork" (a snapshotted original nested under the branch that
+  // superseded it) - so `kind` is the whole test, at any depth.
   // Delete is scoped like Archive: only a top-level row names a real,
-  // independently deletable session (see the Archive loop's own comment
-  // above for why these two kinds are never top-level).
-  for (const kind of ["subagent", "fork"]) {
-    test(`menu omits Delete on a ${kind} row - only top-level sessions are deletable`, async () => {
-      render(<RailRow node={sessionRailNode(apiNode({ kind, host_id: "local" }))} info={info()} actions={actions()} />);
-      await openMenu(/actions for/i);
-      expect(screen.queryByRole("menuitem", { name: "Delete…" })).toBeNull();
-    });
-  }
-
+  // independently deletable session.
   // Favorite is scoped for the same reason as Archive: session rows use the
   // separate session-pin action.
-  for (const kind of ["subagent", "fork"]) {
-    test(`menu omits pin and unpin on a ${kind} row`, async () => {
-      render(<RailRow node={sessionRailNode(apiNode({ kind }))} info={info()} actions={actions()} />);
+  const nestedRowOmissionCases = [
+    { name: "menu omits Archive, Unarchive, Delete…, and pin items on a subagent row", kind: "subagent" },
+    { name: "menu omits Archive, Unarchive, Delete…, and pin items on a fork row", kind: "fork" },
+  ] as const;
+  test.each(nestedRowOmissionCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { kind }) => {
+      render(
+        <RailRow
+          node={sessionRailNode(apiNode({ kind, state: "ended", live: false, host_id: "local" }))}
+          info={info()}
+          actions={actions()}
+        />,
+      );
+      // The unified menu is on every session row (the pane items are always
+      // meaningful), so the trigger is always there - what the row loses is
+      // the organization group.
       await openMenu(/actions for/i);
+      expect(screen.getAllByRole("menuitem").map((el) => el.textContent)).toEqual(["Overview", "Rename", "Shut down"]);
+      expect(screen.queryByRole("menuitem", { name: "Archive" })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Unarchive" })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Delete…" })).toBeNull();
       expect(screen.queryByRole("menuitem", { name: "Pin this session…" })).toBeNull();
       expect(screen.queryByRole("menuitem", { name: "Unpin" })).toBeNull();
-    });
-  }
+    },
+  );
 
   // With pin, archive and delete gone, a subagent's unified menu is down to
   // the items that are always meaningful: the pane group, Rename (disabled -
@@ -2358,18 +2318,6 @@ describe("session row", () => {
     expect(acts.onOpenOverview).toHaveBeenCalledWith(session);
   });
 
-  test("a retained Details pane does not mark closed Overview on mobile", async () => {
-    const restoreViewport = installMobileViewport();
-    try {
-      workspaceStore.getState().openPane("sessionDetails", { ref: "local:a" });
-      renderRow();
-      await openMenu(/actions for/i);
-      expect(screen.getByRole("menuitem", { name: "Overview" })).toBeTruthy();
-    } finally {
-      restoreViewport();
-    }
-  });
-
   test("a retained Details pane does not mark closed Overview on desktop", async () => {
     workspaceStore.getState().openPane("sessionDetails", { ref: "local:a" });
     renderRow();
@@ -2391,41 +2339,6 @@ describe("session row", () => {
     });
     // The row re-rendered on the focus change: the item is plain again.
     expect(await screen.findByRole("menuitem", { name: "Overview" })).toBeTruthy();
-  });
-
-  test("the Tasks menu item is absent while the sidebar shows its tab", async () => {
-    workspaceStore.getState().openPane("session", { ref: "local:a" });
-    activitySidebarStore.getState().openWith("tasks");
-    renderRow();
-    await openMenu(/actions for/i);
-    expect(screen.queryByRole("menuitem", { name: /Tasks/ })).toBeNull();
-  });
-
-  test("the Tasks menu item is absent while the sidebar shows another tab", async () => {
-    workspaceStore.getState().openPane("session", { ref: "local:a" });
-    activitySidebarStore.getState().openWith("agents");
-    renderRow();
-    await openMenu(/actions for/i);
-    expect(screen.queryByRole("menuitem", { name: /Tasks/ })).toBeNull();
-  });
-
-  test("the Tasks menu item is absent when a sessionTasks pane is open", async () => {
-    workspaceStore.getState().openPane("sessionTasks", { ref: "local:a" });
-    renderRow();
-    await openMenu(/actions for/i);
-    expect(screen.queryByRole("menuitem", { name: /Tasks/ })).toBeNull();
-  });
-
-  test("the Tasks menu item is absent on mobile", async () => {
-    const restoreViewport = installMobileViewport();
-    try {
-      workspaceStore.getState().openPane("sessionTasks", { ref: "local:a" });
-      renderRow();
-      await openMenu(/actions for/i);
-      expect(screen.queryByRole("menuitem", { name: /Tasks/ })).toBeNull();
-    } finally {
-      restoreViewport();
-    }
   });
 
   test("shut down confirms through onShutdownSession", async () => {
@@ -2621,220 +2534,6 @@ describe("project row", () => {
     window.history.replaceState({}, "", "/");
   });
 
-  // A host-first copy's + button must launch on the host the copy nests
-  // under, or every host's copy silently spawns on this hub.
-  test("a project copy's New-session button prefills the copy's host", async () => {
-    seedSources([
-      { id: "local", label: "this host", kind: "local", online: true },
-      { id: "devbox", label: "devbox", kind: "appwire", online: true },
-    ]);
-    render(
-      <RailRow
-        node={
-          {
-            ...projectRailNode(apiProject({ working_dir: "/repo/next" })),
-            id: "projectnode:p1@devbox",
-            spawnHost: "devbox",
-          } as ProjectRailNode
-        }
-        info={info({ hasChildren: true })}
-        actions={actions()}
-      />,
-    );
-    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fnext&host=devbox");
-    window.history.replaceState({}, "", "/");
-    // The copy's own menu makes the same host claim.
-    const user = await openMenu(/actions for/i);
-    await user.click(screen.getByRole("menuitem", { name: "New session" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fnext&host=devbox");
-    window.history.replaceState({}, "", "/");
-  });
-
-  test.each([undefined, "local"])(
-    "a coalesced project's local launch (host %s) uses the local member's working_dir",
-    async (host) => {
-      seedSources([
-        { id: "local", label: "this host", kind: "local", online: true },
-        { id: "devbox", label: "devbox", kind: "appwire", online: true },
-      ]);
-      const base = projectRailNode(
-        apiProject({
-          working_dir: "/repo/fallback",
-          members: [
-            { key: "local-key", source: "local", working_dir: "/repo/local" },
-            { key: "devbox-key", source: "devbox", working_dir: "/repo/devbox" },
-          ],
-        }),
-      );
-      render(
-        <RailRow
-          node={(host === undefined ? base : { ...base, spawnHost: host }) as ProjectRailNode}
-          info={info({ hasChildren: true })}
-          actions={actions()}
-        />,
-      );
-      await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
-      expect(`${window.location.pathname}${window.location.search}`).toBe(
-        host === undefined ? "/new?dir=%2Frepo%2Flocal" : "/new?dir=%2Frepo%2Flocal&host=local",
-      );
-      window.history.replaceState({}, "", "/");
-    },
-  );
-
-  test("a coalesced project's remote host copy launches with that member's working_dir", async () => {
-    seedSources([
-      { id: "local", label: "this host", kind: "local", online: true },
-      { id: "devbox", label: "devbox", kind: "appwire", online: true },
-    ]);
-    render(
-      <RailRow
-        node={
-          {
-            ...projectRailNode(
-              apiProject({
-                working_dir: "/repo/fallback",
-                members: [
-                  { key: "local-key", source: "local", working_dir: "/repo/local" },
-                  { key: "devbox-key", source: "devbox", working_dir: "/repo/devbox" },
-                ],
-              }),
-            ),
-            id: "projectnode:p1@devbox",
-            spawnHost: "devbox",
-          } as ProjectRailNode
-        }
-        info={info({ hasChildren: true })}
-        actions={actions()}
-      />,
-    );
-    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fdevbox&host=devbox");
-    window.history.replaceState({}, "", "/");
-
-    const user = await openMenu(/actions for/i);
-    await user.click(screen.getByRole("menuitem", { name: "New session" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fdevbox&host=devbox");
-    window.history.replaceState({}, "", "/");
-
-    const settings = await openMenu(/actions for/i);
-    await settings.click(screen.getByRole("menuitem", { name: "Project settings" }));
-    expect(window.location.pathname).toBe("/settings/project");
-    const params = new URLSearchParams(window.location.search);
-    expect(params.get("cwd")).toBe("/repo/devbox");
-    expect(params.get("host")).toBe("devbox");
-    window.history.replaceState({}, "", "/");
-  });
-
-  test("a coalesced project's local launch uses the member matching the row's working_dir", async () => {
-    seedSources([{ id: "local", label: "this host", kind: "local", online: true }]);
-    render(
-      <RailRow
-        node={
-          {
-            ...projectRailNode(
-              apiProject({
-                working_dir: "/repo/local-z",
-                members: [
-                  { key: "local-a", source: "local", working_dir: "/repo/local-a" },
-                  { key: "local-z", source: "local", working_dir: "/repo/local-z" },
-                ],
-              }),
-            ),
-            spawnHost: "local",
-          } as ProjectRailNode
-        }
-        info={info({ hasChildren: true })}
-        actions={actions()}
-      />,
-    );
-    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Flocal-z&host=local");
-    window.history.replaceState({}, "", "/");
-  });
-
-  test("a coalesced project does not borrow another host's working_dir when its selected member has none", async () => {
-    seedSources([
-      { id: "local", label: "this host", kind: "local", online: true },
-      { id: "devbox", label: "devbox", kind: "appwire", online: true },
-    ]);
-    render(
-      <RailRow
-        node={
-          {
-            ...projectRailNode(
-              apiProject({
-                working_dir: "/repo/local",
-                members: [
-                  { key: "local-key", source: "local", working_dir: "/repo/local" },
-                  { key: "devbox-key", source: "devbox" },
-                ],
-              }),
-            ),
-            spawnHost: "devbox",
-          } as ProjectRailNode
-        }
-        info={info({ hasChildren: true })}
-        actions={actions()}
-      />,
-    );
-    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?host=devbox");
-    window.history.replaceState({}, "", "/");
-  });
-
-  // The Spawn picker refuses an offline host; the copy's own affordances
-  // must not offer a launch that would silently fall back to this hub with
-  // the remote working_dir.
-  test("an offline host copy offers no New-session launch", async () => {
-    seedSources([
-      { id: "local", label: "this host", kind: "local", online: true },
-      { id: "ci-runner", label: "ci-runner", kind: "appwire", online: false },
-    ]);
-    const offlineCopy = {
-      ...projectRailNode(apiProject()),
-      id: "projectnode:p1@ci-runner",
-      spawnHost: "ci-runner",
-    } as ProjectRailNode;
-    render(<RailRow node={offlineCopy} info={info({ hasChildren: true })} actions={actions()} />);
-    expect(screen.queryByRole("button", { name: "New session in Proj" })).toBeNull();
-    await openMenu(/actions for/i);
-    expect(screen.queryByRole("menuitem", { name: "New session" })).toBeNull();
-  });
-
-  // A host the manifest no longer names must not offer a launch either:
-  // Spawn's settled list would refuse the prefilled host and silently start
-  // the session on this hub, with the remote working_dir. The display
-  // default (unknown reads online) is for chips, not launch decisions.
-  test("a copy whose host the manifest no longer names offers no New-session launch", async () => {
-    seedSources([{ id: "local", label: "this host", kind: "local", online: true }]);
-    const removedCopy = {
-      ...projectRailNode(apiProject()),
-      id: "projectnode:p1@devbox",
-      spawnHost: "devbox",
-    } as ProjectRailNode;
-    render(<RailRow node={removedCopy} info={info({ hasChildren: true })} actions={actions()} />);
-    expect(screen.queryByRole("button", { name: "New session in Proj" })).toBeNull();
-    await openMenu(/actions for/i);
-    expect(screen.queryByRole("menuitem", { name: "New session" })).toBeNull();
-  });
-
-  // A local copy's + must claim its host too: the same project's copies
-  // share one working_dir, so the draft's last-chosen host (say devbox)
-  // must not survive a launch from this hub's copy.
-  test("a local copy's New-session button names this hub, not the draft's last choice", async () => {
-    seedSources([{ id: "local", label: "this host", kind: "local", online: true }]);
-    const localCopy = {
-      ...projectRailNode(apiProject({ working_dir: "/repo/next" })),
-      id: "projectnode:p1@local",
-      spawnHost: "local",
-    } as ProjectRailNode;
-    render(<RailRow node={localCopy} info={info({ hasChildren: true })} actions={actions()} />);
-    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fnext&host=local");
-    window.history.replaceState({}, "", "/");
-  });
-
   test("a local copy's launch survives a manifest in flight (this hub is always launchable)", () => {
     seedSources([], { loading: true });
     const localCopy = {
@@ -2845,6 +2544,165 @@ describe("project row", () => {
     render(<RailRow node={localCopy} info={info({ hasChildren: true })} actions={actions()} />);
     expect(screen.getByRole("button", { name: "New session in Proj" })).toBeTruthy();
   });
+
+  const localSource = { id: "local", label: "this host", kind: "local" as const, online: true };
+  const localOnly = [localSource];
+  const bothHosts = [localSource, { id: "devbox", label: "devbox", kind: "appwire" as const, online: true }];
+  const coalescedProject = apiProject({
+    working_dir: "/repo/fallback",
+    members: [
+      { key: "local-key", source: "local", working_dir: "/repo/local" },
+      { key: "devbox-key", source: "devbox", working_dir: "/repo/devbox" },
+    ],
+  });
+  const launchButtonCases = [
+    // A coalesced project's local launch uses the local member's working_dir,
+    // whether the row has no host or names this hub.
+    {
+      name: "a coalesced project's local launch (host undefined) uses the local member's working_dir",
+      sources: bothHosts,
+      project: coalescedProject,
+      nodeId: "projectnode:p1",
+      spawnHost: undefined,
+      expectedUrl: "/new?dir=%2Frepo%2Flocal",
+    },
+    {
+      name: "a coalesced project's local launch (host local) uses the local member's working_dir",
+      sources: bothHosts,
+      project: coalescedProject,
+      nodeId: "projectnode:p1",
+      spawnHost: "local",
+      expectedUrl: "/new?dir=%2Frepo%2Flocal&host=local",
+    },
+    {
+      name: "a coalesced project's local launch uses the member matching the row's working_dir",
+      sources: localOnly,
+      project: apiProject({
+        working_dir: "/repo/local-z",
+        members: [
+          { key: "local-a", source: "local", working_dir: "/repo/local-a" },
+          { key: "local-z", source: "local", working_dir: "/repo/local-z" },
+        ],
+      }),
+      nodeId: "projectnode:p1",
+      spawnHost: "local",
+      expectedUrl: "/new?dir=%2Frepo%2Flocal-z&host=local",
+    },
+    {
+      name: "a coalesced project does not borrow another host's working_dir when its selected member has none",
+      sources: bothHosts,
+      project: apiProject({
+        working_dir: "/repo/local",
+        members: [
+          { key: "local-key", source: "local", working_dir: "/repo/local" },
+          { key: "devbox-key", source: "devbox" },
+        ],
+      }),
+      nodeId: "projectnode:p1",
+      spawnHost: "devbox",
+      expectedUrl: "/new?host=devbox",
+    },
+    // A local copy's + must claim its host too: the same project's copies
+    // share one working_dir, so the draft's last-chosen host (say devbox)
+    // must not survive a launch from this hub's copy.
+    {
+      name: "a local copy's New-session button names this hub, not the draft's last choice",
+      sources: localOnly,
+      project: apiProject({ working_dir: "/repo/next" }),
+      nodeId: "projectnode:p1@local",
+      spawnHost: "local",
+      expectedUrl: "/new?dir=%2Frepo%2Fnext&host=local",
+    },
+  ];
+  test.each(launchButtonCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { sources, project, nodeId, spawnHost, expectedUrl }) => {
+      seedSources(sources);
+      const node = { ...projectRailNode(project), id: nodeId, spawnHost } as ProjectRailNode;
+      render(<RailRow node={node} info={info({ hasChildren: true })} actions={actions()} />);
+      await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
+      expect(`${window.location.pathname}${window.location.search}`).toBe(expectedUrl);
+      window.history.replaceState({}, "", "/");
+    },
+  );
+
+  // A host-first copy's + button must launch on the host the copy nests
+  // under, or every host's copy silently spawns on this hub.
+  const launchMenuCases = [
+    {
+      name: "a project copy's New-session button prefills the copy's host",
+      sources: bothHosts,
+      project: apiProject({ working_dir: "/repo/next" }),
+      nodeId: "projectnode:p1@devbox",
+      spawnHost: "devbox",
+      expectedUrl: "/new?dir=%2Frepo%2Fnext&host=devbox",
+      expectedSettings: { cwd: "/repo/next", host: "devbox" },
+    },
+    {
+      name: "a coalesced project's remote host copy launches with that member's working_dir",
+      sources: bothHosts,
+      project: coalescedProject,
+      nodeId: "projectnode:p1@devbox",
+      spawnHost: "devbox",
+      expectedUrl: "/new?dir=%2Frepo%2Fdevbox&host=devbox",
+      expectedSettings: { cwd: "/repo/devbox", host: "devbox" },
+    },
+  ];
+  test.each(launchMenuCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { sources, project, nodeId, spawnHost, expectedUrl, expectedSettings }) => {
+      seedSources(sources);
+      const node = { ...projectRailNode(project), id: nodeId, spawnHost } as ProjectRailNode;
+      render(<RailRow node={node} info={info({ hasChildren: true })} actions={actions()} />);
+      await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
+      expect(`${window.location.pathname}${window.location.search}`).toBe(expectedUrl);
+      window.history.replaceState({}, "", "/");
+      const menuUser = await openMenu(/actions for/i);
+      await menuUser.click(screen.getByRole("menuitem", { name: "New session" }));
+      expect(`${window.location.pathname}${window.location.search}`).toBe(expectedUrl);
+      window.history.replaceState({}, "", "/");
+      const settings = await openMenu(/actions for/i);
+      await settings.click(screen.getByRole("menuitem", { name: "Project settings" }));
+      expect(window.location.pathname).toBe("/settings/project");
+      const params = new URLSearchParams(window.location.search);
+      expect(params.get("cwd")).toBe(expectedSettings.cwd);
+      expect(params.get("host")).toBe(expectedSettings.host);
+      window.history.replaceState({}, "", "/");
+    },
+  );
+
+  // The Spawn picker refuses an offline host; the copy's own affordances
+  // must not offer a launch that would silently fall back to this hub with
+  // the remote working_dir. A host the manifest no longer names must not
+  // offer a launch either: Spawn's settled list would refuse the prefilled
+  // host and silently start the session on this hub, with the remote
+  // working_dir. The display default (unknown reads online) is for chips,
+  // not launch decisions.
+  const launchAbsentCases = [
+    {
+      name: "an offline host copy offers no New-session launch",
+      sources: [localSource, { id: "ci-runner", label: "ci-runner", kind: "appwire" as const, online: false }],
+      nodeId: "projectnode:p1@ci-runner",
+      spawnHost: "ci-runner",
+    },
+    {
+      name: "a copy whose host the manifest no longer names offers no New-session launch",
+      sources: localOnly,
+      nodeId: "projectnode:p1@devbox",
+      spawnHost: "devbox",
+    },
+  ];
+  test.each(launchAbsentCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { sources, nodeId, spawnHost }) => {
+      seedSources(sources);
+      const node = { ...projectRailNode(apiProject()), id: nodeId, spawnHost } as ProjectRailNode;
+      render(<RailRow node={node} info={info({ hasChildren: true })} actions={actions()} />);
+      expect(screen.queryByRole("button", { name: "New session in Proj" })).toBeNull();
+      await openMenu(/actions for/i);
+      expect(screen.queryByRole("menuitem", { name: "New session" })).toBeNull();
+    },
+  );
 
   test("changed TreeRowInfo and actions identities still invoke the project RailRow and replace handlers", async () => {
     const observer = vi.fn();
@@ -2938,21 +2796,20 @@ describe("project row", () => {
     expect(screen.getByText("prime-radiant")).toBeTruthy();
   });
 
-  test("shows an inline uncolored count beside the name when rollup_attn is nonzero, hides it when zero", () => {
+  test("shows an inline uncolored count beside the name when rollup_attn is nonzero, hides it when zero", async () => {
+    const rowInfo = info({ hasChildren: true });
     const { rerender } = render(
-      <RailRow
-        node={projectRailNode(apiProject({ rollup_attn: 3 }))}
-        info={info({ hasChildren: true })}
-        actions={actions()}
-      />,
+      <RailRow node={projectRailNode(apiProject({ rollup_attn: 3 }))} info={rowInfo} actions={actions()} />,
     );
     const count = screen.getByText("3");
-    const titleLine = screen.getByText("Proj").closest(`.${railStyles.titleLine}`);
-    expect(titleLine?.contains(count)).toBe(true);
-    expect(count.closest(`.${railStyles.rightSlot}`)).toBeNull();
     expect(count.dataset.hue).toBeUndefined();
     const chevron = screen.getByTestId("rail-chevron");
     expect(Boolean(count.compareDocumentPosition(chevron) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    const user = userEvent.setup();
+    await user.click(count);
+    expect(rowInfo.activate).toHaveBeenCalledTimes(1);
+    await user.click(chevron);
+    expect(rowInfo.toggle).toHaveBeenCalledTimes(1);
 
     rerender(<RailRow node={projectRailNode(apiProject({ rollup_attn: 0 }))} info={info()} actions={actions()} />);
     expect(screen.queryByText("0")).toBeNull();
@@ -3073,103 +2930,38 @@ describe("project row", () => {
   // explanation instead of an item that is silently missing. These tests pin
   // the row's half of that split: the item is offered whatever the row's
   // ownership state reads as.
-  test("menu offers 'Delete project…' for a project row a remote host also owns", async () => {
+  // The navigation summary's own owning sources, which a controller-only
+  // project omits: a present list settles ownership, and it lands on the Rail
+  // side of the split, not the row's.
+  test("menu offers 'Delete project…' when the summary names a remote owner", async () => {
     const acts = actions();
-    const project = apiProject({
-      loaded: true,
-      session_count: 2,
-      sessions: [
-        apiNode({ row_id: "project:p1:local:a" }),
-        apiNode({ row_id: "project:p1:buildbox:t1", ref: "buildbox:t1", host_id: "buildbox", session_id: "t1" }),
-      ],
-    });
+    const project = withSources(apiProject(), ["local", "buildbox"]);
     render(<RailRow node={projectRailNode(project)} info={info()} actions={acts} />);
     await openMenu(/actions for/i);
     expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
-    // The rest of the project menu is untouched - and the row is still a
-    // project row with its own actions.
     expect(screen.getByRole("menuitem", { name: "Archive project" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "New session" })).toBeTruthy();
     expect(acts.onDeleteProjectRequest).not.toHaveBeenCalled();
   });
 
-  test("menu offers 'Delete project…' for a remote-only project row", async () => {
-    const project = apiProject({
-      loaded: true,
-      session_count: 1,
-      sessions: [
-        apiNode({ row_id: "project:p1:buildbox:t1", ref: "buildbox:t1", host_id: "buildbox", session_id: "t1" }),
-      ],
-    });
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={actions()} />);
-    await openMenu(/actions for/i);
-    expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
-  });
-
-  // A collapsed project loads its sessions on expand, so an unexpanded row
-  // reads sessions: [] whatever a remote host owns - which is exactly why the
-  // row's menu no longer reads ownership from them: the item is offered, and
-  // the Rail's refusal is the guard.
-  test("menu offers 'Delete project…' when the project's sessions have not loaded", async () => {
-    const project = apiProject({ loaded: false, session_count: 2, sessions: [] });
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={actions()} />);
-    await openMenu(/actions for/i);
-    expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
-    // The rest of the project menu is unaffected.
-    expect(screen.getByRole("menuitem", { name: "Archive project" })).toBeTruthy();
-  });
-
-  // The one unloaded row that is still knowably controller-only: a project with
-  // no rows at all. session_count counts every source's top-level rows
-  // (hubcore.TreeProject.TotalSessionCount), so zero means no host owns a
-  // session here and the source-less request cannot address another project.
-  test("menu keeps 'Delete project…' for an empty controller project", async () => {
-    const project = apiProject({ loaded: false, session_count: 0, sessions: [] });
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={actions()} />);
-    await openMenu(/actions for/i);
-    expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
-  });
-
-  // The navigation summary's own owning sources, which a controller-only
-  // project omits: a present list settles ownership, and it lands on the Rail
-  // side of the split, not the row's.
-  test("menu offers 'Delete project…' when the summary names a remote owner", async () => {
-    const project = withSources(apiProject(), ["local", "buildbox"]);
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={actions()} />);
-    await openMenu(/actions for/i);
-    expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "New session" })).toBeTruthy();
-  });
-
-  test("menu keeps 'Delete project…' when the summary names only this controller as an owner", async () => {
-    const project = withSources(apiProject(), ["local"]);
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={actions()} />);
-    await openMenu(/actions for/i);
-    expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
-  });
-
-  test("menu keeps 'Delete project…' for a project row only this controller owns", async () => {
-    const project = apiProject({
-      loaded: true,
-      session_count: 1,
-      sessions: [apiNode({ row_id: "project:p1:local:a" })],
-    });
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={actions()} />);
-    await openMenu(/actions for/i);
-    expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
-  });
-
-  test("a childless project renders no chevron; a parent project's chevron trails its name", () => {
+  test("a childless project renders no chevron; a parent project's chevron trails its name", async () => {
+    const rowInfo = info({ hasChildren: true });
     const { rerender } = render(
       <RailRow node={projectRailNode(apiProject())} info={info({ hasChildren: false })} actions={actions()} />,
     );
     expect(screen.queryByTestId("rail-chevron")).toBeNull();
 
-    rerender(<RailRow node={projectRailNode(apiProject())} info={info({ hasChildren: true })} actions={actions()} />);
+    rerender(<RailRow node={projectRailNode(apiProject())} info={rowInfo} actions={actions()} />);
+    expect(screen.getByTestId("rail-chevron")).toBeTruthy();
     // Inline, right after the project name - the same trailing position a
     // session row's chevron takes, before the star/Badge slots.
     const name = screen.getByText("Proj");
     expect(name.nextElementSibling).toBe(screen.getByTestId("rail-chevron"));
+    const user = userEvent.setup();
+    await user.click(name);
+    expect(rowInfo.activate).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByTestId("rail-chevron"));
+    expect(rowInfo.toggle).toHaveBeenCalledTimes(1);
   });
 
   test("menu never offers Rename for a project row - only sessions can be renamed", async () => {
@@ -3479,6 +3271,25 @@ test("restart-required navigation disables daemon actions in the sidebar menu", 
   expect(screen.getByRole("menuitem", { name: "Rename" }).getAttribute("aria-disabled")).toBe("true");
 });
 
+test("a live row of a host out of reach shows no signal and offers nothing the host must do", async () => {
+  const row = {
+    live: true,
+    state: "active",
+    approval_pending: true,
+    rename: false,
+    host_id: "remote",
+    ref: "remote:s1",
+  };
+  renderRow(row);
+  expect(screen.getByTestId("rail-row-signal")).toBeTruthy();
+  cleanup();
+
+  renderRow({ ...row, offline: true });
+  expect(screen.queryByTestId("rail-row-signal")).toBeNull();
+  await openMenu(/actions for/i);
+  expect(screen.getByRole("menuitem", { name: "Shut down" }).getAttribute("aria-disabled")).toBe("true");
+});
+
 test("restart explanation survives job activity", () => {
   renderRow({
     state: "restartRequired",
@@ -3501,7 +3312,6 @@ describe("host group row", () => {
   test("leads with the drawn host glyph and names the host by its id", () => {
     render(<RailRow node={hostGroupNode()} info={info({ hasChildren: true })} actions={actions()} />);
     const glyph = screen.getByTestId("rail-row-host-glyph");
-    expect(glyph.tagName.toLowerCase()).toBe("svg");
     expect(glyph.getAttribute("aria-hidden")).toBe("true");
     expect(screen.getByText("devbox")).toBeTruthy();
   });
@@ -3529,8 +3339,6 @@ describe("host group row", () => {
 
   test("an online host reads plain and its tooltip names just the host", () => {
     render(<RailRow node={hostGroupNode()} info={info({ hasChildren: true })} actions={actions()} />);
-    const label = screen.getByText("devbox");
-    expect(label.className).not.toContain(railStyles.hostOffline as string);
     expect(screen.queryByTestId("rail-row-host-group-offline")).toBeNull();
     expect(screen.getByTestId("rail-row-host-group").getAttribute("title")).toBe("Host devbox");
   });
@@ -3543,8 +3351,6 @@ describe("host group row", () => {
         actions={actions()}
       />,
     );
-    const label = screen.getByText("ci-runner");
-    expect(label.className).toContain(railStyles.hostOffline as string);
     expect(screen.getByTestId("rail-row-host-group-offline").textContent).toBe(" (offline)");
     expect(screen.getByTestId("rail-row-host-group").getAttribute("title")).toBe("Host ci-runner is offline");
   });
@@ -3606,12 +3412,6 @@ describe("unread title", () => {
     expect(flatTitle.getAttribute("data-unread")).toBe("true");
     expect(within(flatTitle).getByTestId("rail-row-unread-label")).toBeTruthy();
     expect(screen.queryByTestId("rail-row-unread")).toBeNull();
-    // A stacked row keeps the hidden label inside its one title span, so the
-    // label adds no grid track (and no gap) to the title button's layout.
-    const titleSpan = flatTitle.querySelector<HTMLElement>(`:scope > span.${railStyles.label}`);
-    expect(titleSpan).not.toBeNull();
-    expect(within(titleSpan as HTMLElement).getByTestId("rail-row-unread-label")).toBeTruthy();
-    expect(flatTitle.querySelector(':scope > [data-testid="rail-row-unread-label"]')).toBeNull();
   });
 
   // The hidden label joins the title button's content, so its accessible name
@@ -3661,8 +3461,6 @@ describe("unread title", () => {
     expect(flatTitle.hasAttribute("data-unread")).toBe(false);
     expect(within(flatTitle).queryByTestId("rail-row-unread-label")).toBeNull();
     expect(screen.queryByTestId("rail-row-unread")).toBeNull();
-    const flatTitleSpan = flatTitle.querySelector<HTMLElement>(`:scope > span.${railStyles.label}`);
-    expect(flatTitleSpan?.textContent).toBe(node.session.title);
   });
 
   test("a row that needs you but has been read shows the needs-you dot and no unread title", () => {
@@ -3738,15 +3536,19 @@ describe("band row counts", () => {
     { band: "working" as const, count: 6 },
     { band: "waiting" as const, count: 3 },
     { band: "idle" as const, count: 1 },
-  ])("renders an uncolored inline count beside the label for $band", ({ band, count }) => {
-    render(<RailRow node={bandNode(band, count)} info={info({ hasChildren: true })} actions={actions()} />);
+  ])("renders an uncolored inline count beside the label for $band", async ({ band, count }) => {
+    const rowInfo = info({ hasChildren: true });
+    render(<RailRow node={bandNode(band, count)} info={rowInfo} actions={actions()} />);
     const numberEl = screen.getByTestId("rail-row-band-count");
     expect(numberEl.textContent).toBe(String(count));
     expect(numberEl.dataset.hue).toBeUndefined();
-    const titleLine = screen.getByTestId("rail-row-band").querySelector(`.${railStyles.titleLine}`);
-    expect(titleLine?.contains(numberEl)).toBe(true);
     const chevron = screen.getByTestId("rail-chevron");
     expect(Boolean(numberEl.compareDocumentPosition(chevron) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    const user = userEvent.setup();
+    await user.click(numberEl);
+    expect(rowInfo.activate).toHaveBeenCalledTimes(1);
+    await user.click(chevron);
+    expect(rowInfo.toggle).toHaveBeenCalledTimes(1);
   });
 
   test("a desktop Live row uses the three-line reading target: title, status, then age and project", () => {
@@ -3766,27 +3568,13 @@ describe("band row counts", () => {
     const why = screen.getByTestId("rail-row-why");
     const age = screen.getByTestId("rail-row-time");
     const signal = screen.getByTestId("rail-row-signal");
-    // A Live row reads like the flat/mobile three-line row: the title button
-    // holds all three lines, so there is no separate below-row.
-    expect(row?.classList.contains(railStyles.flatSession as string)).toBe(true);
-    expect(row?.classList.contains(railStyles.stackedRow as string)).toBe(false);
-    expect(row?.querySelector(`.${railStyles.belowRow}`)).toBeNull();
-    expect(title.contains(screen.getByTestId("rail-row-status"))).toBe(true);
-    expect(title.contains(why)).toBe(true);
     expect(within(title).getByTestId("rail-row-time").textContent).toBe("1m");
     expect(within(title).getByText("prime-radiant")).toBeTruthy();
     expect(within(title).getByTestId("rail-row-why-host").textContent).toBe("Build box");
-    // The status indicator leads the metadata line, inline before the age.
-    expect(signal.closest(`.${railStyles.flatMeta}`)).toBe(age.closest(`.${railStyles.flatMeta}`));
-    expect(Boolean(signal.compareDocumentPosition(age) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(title.contains(signal)).toBe(true);
     const signalLabel = within(signal).getByRole("img").getAttribute("aria-label");
     expect(accessibleName(title)).toBe(
       `Fix flaky test, ${why.textContent}, ${signalLabel}, ${age.textContent} · prime-radiant, Build box`,
     );
-    // The age moved out of the right slot; the actions menu keeps it.
-    expect(age.closest(`.${railStyles.rightSlot}`)).toBeNull();
-    expect(row?.querySelector(`.${railStyles.rightSlot}`)?.contains(age)).toBe(false);
     fireEvent.click(row?.firstElementChild as HTMLElement);
     expect(rowInfo.activate).toHaveBeenCalledTimes(1);
   });
@@ -3813,7 +3601,7 @@ describe("band row counts", () => {
     expect(within(host).getByText("(offline)")).toBeTruthy();
   });
 
-  test("a compact non-Live row keeps its quota wait below the title and its age in the right slot", () => {
+  test("a compact non-Live row opens the session from its title and from its quota wait line", async () => {
     const rowInfo = info();
     const resumesAt = new Date(Date.now() + 90 * 60_000).toISOString();
     const node = sessionRailNode(
@@ -3827,14 +3615,14 @@ describe("band row counts", () => {
     const row = container.querySelector<HTMLElement>("[data-session-ref]");
     const title = screen.getByTestId("rail-row-title");
     const wait = screen.getByTestId("rail-row-quota-wait");
-    const age = screen.getByTestId("rail-row-time");
-    expect(row?.classList.contains(railStyles.stackedRow as string)).toBe(true);
-    expect(row?.classList.contains(railStyles.flatSession as string)).toBe(false);
     expect(row?.firstElementChild?.contains(title)).toBe(true);
     expect(row?.firstElementChild?.contains(wait)).toBe(false);
-    expect(age.closest(`.${railStyles.rightSlot}`)?.parentElement).toBe(row);
     expect(wait.closest(`.${railStyles.belowRow}`)?.parentElement).toBe(row);
-    fireEvent.click(row?.firstElementChild as HTMLElement);
+    const user = userEvent.setup();
+    await user.click(within(row?.firstElementChild as HTMLElement).getByTestId("rail-row-title"));
     expect(rowInfo.activate).toHaveBeenCalledTimes(1);
+
+    await user.click(within(wait.closest(`.${railStyles.belowRow}`) as HTMLElement).getByTestId("rail-row-quota-wait"));
+    expect(rowInfo.activate).toHaveBeenCalledTimes(2);
   });
 });

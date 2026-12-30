@@ -42,7 +42,7 @@ func TestWorkspaceChangeResetKeepsTheClassificationWithoutTheSessionLock(t *test
 
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second): // TRIPWIRE: a lock-order hang, not a slow path; the work is one field write
+	case <-time.After(10 * time.Second):
 		t.Fatal("resetRosterExclusionForWorkspaceChange did not return while s.mu was held: it takes the session lock, or reads the environment, which does")
 	}
 

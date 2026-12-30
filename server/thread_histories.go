@@ -24,12 +24,10 @@ type threadHistories struct {
 	// root is the served root thread, the owner of every descendant history
 	// ensureDescendant admits; detachExcept sets it.
 	root string
-	// lastEpoch is the epoch each detached thread's history ended at: a
-	// history recreated for the thread starts there, so a thread's epochs
-	// never go backwards within this boot generation (one per process; a
-	// thread/clear replaces the served root, whose new session is another
-	// thread). It holds one number per thread the process ever served.
-	lastEpoch map[string]uint64
+	// last is, for each detached thread, where the history detached last left
+	// it: the thread's next history continues there. It holds one entry per
+	// thread the process ever served.
+	last map[string]*retiredHistory
 	// unclosed counts the histories created here whose close has not
 	// finished, detached ones included: a replace or release closes what it
 	// detached on its own goroutine, and close waits for those as well
@@ -45,9 +43,9 @@ type threadHistories struct {
 // given capacity and a notice budget of the given byte limit.
 func newThreadHistories(cacheCapacity, budgetBytes int) *threadHistories {
 	return &threadHistories{
-		cache:     transcriptindex.NewCache(cacheCapacity),
-		budget:    appoverlay.NewBudget(budgetBytes),
-		lastEpoch: map[string]uint64{},
+		cache:  transcriptindex.NewCache(cacheCapacity),
+		budget: appoverlay.NewBudget(budgetBytes),
+		last:   map[string]*retiredHistory{},
 	}
 }
 
@@ -80,14 +78,16 @@ func (r *threadHistories) ensure(
 	return r.ensureLocked(threadID, ref, path, recordedLength, epoch, bootGeneration, publish, resync, cost)
 }
 
-// ensureDescendant is ensure for a descendant of the tree rooted at owner,
-// with nothing recorded before its hook: it returns nil, creating nothing,
-// when owner is no longer the served root. The check and the creation share
-// the registry lock with detachExcept, so a hook of a replaced tree that read
-// its root's identity before the replacement cannot slip a history in after
-// it.
-func (r *threadHistories) ensureDescendant(
-	owner, threadID, ref, path, bootGeneration string,
+// ensureOwned is ensure from a transcript hook of the tree rooted at owner: it
+// returns nil, creating nothing, when owner is no longer the served root. The
+// check and the creation share the registry lock with detachExcept, so a hook of
+// a replaced tree that read its root's identity before the replacement cannot
+// slip a history in after it.
+func (r *threadHistories) ensureOwned(
+	owner, threadID, ref, path string,
+	recordedLength int64,
+	epoch uint64,
+	bootGeneration string,
 	publish func(appwire.HistoryUpdatedParams) error,
 	resync func(epoch uint64),
 	cost func(model string) *registry.Cost,
@@ -97,7 +97,7 @@ func (r *threadHistories) ensureDescendant(
 	if owner != r.root {
 		return nil
 	}
-	return r.ensureLocked(threadID, ref, path, 0, 0, bootGeneration, publish, resync, cost)
+	return r.ensureLocked(threadID, ref, path, recordedLength, epoch, bootGeneration, publish, resync, cost)
 }
 
 // ensureLocked is ensure's body. Callers hold r.mu.
@@ -134,7 +134,6 @@ func (r *threadHistories) ensureLocked(
 	if r.closing {
 		return nil
 	}
-	epoch = max(epoch, r.lastEpoch[threadID])
 	h := newThreadHistory(threadHistoryConfig{
 		publication:    publication,
 		threadID:       threadID,
@@ -148,6 +147,7 @@ func (r *threadHistories) ensureLocked(
 		recordedLength: recordedLength,
 		epoch:          epoch,
 		bootGeneration: bootGeneration,
+		previous:       r.last[threadID],
 		onClosed:       r.unclosed.Done,
 	})
 	// Counted once it exists (construction panics on a missing boot
@@ -196,15 +196,16 @@ func (r *threadHistories) detach(threadID string) *threadHistory {
 }
 
 // detachLocked removes threadID's history and retires it: it takes no more
-// entries and recovers no more (its epoch is final), and a history recreated
-// for the thread starts at that epoch. Callers hold r.mu.
+// entries and recovers no more, and a history recreated for the thread
+// continues from it (retiredHistory). Callers hold r.mu and close what they
+// detached.
 func (r *threadHistories) detachLocked(threadID string) *threadHistory {
 	loaded, ok := r.threads.LoadAndDelete(threadID)
 	if !ok {
 		return nil
 	}
 	h := loaded.(*threadHistory)
-	r.lastEpoch[threadID] = max(r.lastEpoch[threadID], h.retire())
+	r.last[threadID] = h.retire()
 	r.publications.CompareAndDelete(threadID, h.historyPublication)
 	return h
 }

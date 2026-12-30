@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/fstest"
 
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
@@ -39,22 +41,184 @@ func darwinSeatbeltHost() HostFacts {
 }
 func darwinBareHost() HostFacts { return HostFacts{OS: "darwin", Home: "/Users/tester"} }
 
+// writableMainRepo returns a repository of the test's own.
+func writableMainRepo(t *testing.T) string {
+	t.Helper()
+	root := clean(t.TempDir())
+	newRepository(t, root)
+	return root
+}
+
+// sharedRepo is one empty repository for every test that only resolves against
+// a main checkout: starting git for each of them is most of what this package
+// costs. Its tree is read-only, so a test that needs to change a repository
+// fails here and must ask writableMainRepo for its own.
+var sharedRepo struct {
+	once sync.Once
+	base string
+	root string
+}
+
+// mainRepo returns sharedRepo, making it on first use.
 func mainRepo(t *testing.T) string {
 	t.Helper()
 	requireGit(t)
-	root := clean(t.TempDir())
-	gittest.Run(t, root, "init", "-q")
-	return root
+	sharedRepo.once.Do(func() {
+		base, err := os.MkdirTemp("", "sandbox-shared-repo-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sharedRepo.base = base
+		root := filepath.Join(clean(base), "repo")
+		if err := os.Mkdir(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gittest.Run(t, root, "init", "-q")
+		if err := setTreeWritable(base, false); err != nil {
+			t.Fatal(err)
+		}
+		sharedRepo.root = root
+	})
+	if sharedRepo.root == "" {
+		t.Fatal("the shared repository could not be made")
+	}
+	return sharedRepo.root
+}
+
+// setTreeWritable grants or removes the owner's write permission on everything
+// below root.
+func setTreeWritable(root string, writable bool) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		mode := info.Mode().Perm() &^ 0o222
+		if writable {
+			mode |= 0o200
+		}
+		return os.Chmod(path, mode)
+	})
+}
+
+// PrepareSandboxTestMain sets the package state TestMain owns before m.Run.
+func PrepareSandboxTestMain() {
+	// No test looks for scratch in the machine's real user cache dir.
+	olderScratchUserCacheDir = func() (string, error) { return "", os.ErrNotExist }
+}
+
+// CleanupSandboxTestMain removes the shared repository after m.Run.
+func CleanupSandboxTestMain() error {
+	if sharedRepo.base == "" {
+		return nil
+	}
+	err := setTreeWritable(sharedRepo.base, true)
+	return errors.Join(err, os.RemoveAll(sharedRepo.base))
+}
+
+// gitLayouts holds the trees git wrote for the layouts tests start from, by name.
+// Git makes each one once and the tests get copies, since running it for every
+// test would be a large part of what this package costs.
+var gitLayouts sync.Map
+
+// gitLayout returns the named layout, calling write for it when no test has yet.
+func gitLayout(name string, write func() fstest.MapFS) fstest.MapFS {
+	if made, ok := gitLayouts.Load(name); ok {
+		return made.(fstest.MapFS)
+	}
+	made, _ := gitLayouts.LoadOrStore(name, write())
+	return made.(fstest.MapFS)
+}
+
+// readTree returns the files and folders below root that keep accepts, without
+// git's sample hooks.
+func readTree(t *testing.T, root string, keep func(name string) bool) fstest.MapFS {
+	t.Helper()
+	tree, files := os.DirFS(root), fstest.MapFS{}
+	if err := fs.WalkDir(tree, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || strings.HasSuffix(name, ".sample") || !keep(name) {
+			return err
+		}
+		file := &fstest.MapFile{Mode: d.Type() | 0o755}
+		if !d.IsDir() {
+			file.Mode = 0o644
+			file.Data, err = fs.ReadFile(tree, name)
+		}
+		files[name] = file
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// withoutLogs keeps all of a git dir but its logs, which git makes when it needs
+// them.
+func withoutLogs(name string) bool { return name != "logs" && !strings.HasPrefix(name, "logs/") }
+
+// newRepository makes dir a repository with one empty commit.
+func newRepository(t *testing.T, dir string) {
+	t.Helper()
+	newGitDir(t, filepath.Join(dir, ".git"))
+}
+
+// newGitDir makes the git dir of such a repository at gitDir.
+func newGitDir(t *testing.T, gitDir string) {
+	t.Helper()
+	requireGit(t)
+	files := gitLayout("repository", func() fstest.MapFS {
+		made := t.TempDir()
+		gittest.Run(t, made, "init", "-q")
+		gittest.Run(t, made, "commit", "-q", "--allow-empty", "-m", "init")
+		return readTree(t, filepath.Join(made, ".git"), withoutLogs)
+	})
+	if err := os.CopyFS(gitDir, files); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newWorktree adds a linked worktree at lane to the repository newRepository made
+// at main, on a new branch of the same name, as git worktree add does. A repository
+// with other commits or tracked files needs git itself.
+func newWorktree(t *testing.T, main, lane string) {
+	t.Helper()
+	const template = "template-worktree"
+	added := gitLayout("worktree", func() fstest.MapFS {
+		made := filepath.Join(t.TempDir(), "made")
+		newRepository(t, made)
+		gittest.Run(t, made, "worktree", "add", "-q", filepath.Join(filepath.Dir(made), template))
+		return readTree(t, filepath.Join(made, ".git"), func(name string) bool { return strings.Contains(name, template) })
+	})
+	if err := os.MkdirAll(lane, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitDir, lane := clean(filepath.Join(main, ".git")), clean(lane)
+	name := filepath.Base(lane)
+	files := fstest.MapFS{}
+	for path, file := range added {
+		files[strings.ReplaceAll(path, template, name)] = file
+	}
+	entry := "worktrees/" + name
+	files[entry+"/HEAD"] = &fstest.MapFile{Mode: 0o644, Data: []byte("ref: refs/heads/" + name + "\n")}
+	files[entry+"/gitdir"] = &fstest.MapFile{Mode: 0o644, Data: []byte(filepath.Join(lane, ".git") + "\n")}
+	if err := errors.Join(
+		os.CopyFS(gitDir, files),
+		os.WriteFile(filepath.Join(lane, ".git"), []byte("gitdir: "+filepath.Join(gitDir, entry)+"\n"), 0o644),
+	); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func linkedWorktreeRepo(t *testing.T) string {
 	t.Helper()
 	requireGit(t)
 	main := clean(t.TempDir())
-	gittest.Run(t, main, "init", "-q")
-	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	newRepository(t, main)
 	wt := filepath.Join(filepath.Dir(main), "wt")
-	gittest.Run(t, main, "worktree", "add", "-q", wt)
+	newWorktree(t, main, wt)
 	return clean(wt)
 }
 
@@ -181,8 +345,9 @@ func TestResolveReadWriteScopesPerMode(t *testing.T) {
 	if ro.FileTool.Read != ReadAnywhere || len(ro.FileTool.WriteRoots) != 0 {
 		t.Errorf("read-only file tool: read=%v writeRoots=%v, want anywhere/none", ro.FileTool.Read, ro.FileTool.WriteRoots)
 	}
-	if !ro.SessionTmp {
-		t.Error("read-only must still provision a session tmp for scratch")
+	dirs := SessionDirs{Scratch: "/session-scratch", Tmp: "/session-tmp"}
+	if env := ApplyEnvFloor(nil, ro, dirs, main); !slices.Contains(env, "TMPDIR="+dirs.Tmp) {
+		t.Errorf("a read-only spawn must get the session's temp directory as TMPDIR, got %v", env)
 	}
 
 	ww := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, bwrapHost(), main)
@@ -244,24 +409,38 @@ func TestResolveNonBwrapLinuxRefusesAllModes(t *testing.T) {
 	t.Parallel()
 	linked := linkedWorktreeRepo(t)
 	main := mainRepo(t)
+	plain := clean(t.TempDir())
 
 	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
 		for _, net := range []bool{true, false} {
 			mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(net)}, bareLinuxHost(), linked, "")
 			mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(net)}, bareLinuxHost(), main, "")
 		}
+		mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, bareLinuxHost(), plain, "")
 	}
 }
 
-// TestResolveNeitherAndWindowsRefuseAllSandboxed: with no backend, every
-// sandboxed mode refuses (off already covered).
-func TestResolveNeitherAndWindowsRefuseAllSandboxed(t *testing.T) {
+// TestResolveWindowsRefusesAllSandboxed: with no backend, every sandboxed mode
+// refuses (off already covered).
+func TestResolveWindowsRefusesAllSandboxed(t *testing.T) {
 	t.Parallel()
 	dir := clean(t.TempDir())
-	for _, host := range []HostFacts{bareLinuxHost(), windowsHost()} {
-		for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
-			mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, dir, "")
-		}
+	host := HostFacts{OS: "windows", Home: testHome}
+	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+		mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, dir, "")
+	}
+}
+
+// TestResolveRefusesSandboxedModesOnAnOSWithoutBackend: an OS that has neither
+// bwrap nor Seatbelt has no way to enforce any sandboxed mode, so the resolver
+// refuses each of them. The host's home is absolute so the refusal comes from
+// the backend choice and not from the credential-denylist anchor.
+func TestResolveRefusesSandboxedModesOnAnOSWithoutBackend(t *testing.T) {
+	t.Parallel()
+	dir := clean(t.TempDir())
+	host := HostFacts{OS: "freebsd", Home: testHome}
+	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+		mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, dir, "")
 	}
 }
 
@@ -378,7 +557,7 @@ func TestResolveNetworkDefaultsOnWhenUnset(t *testing.T) {
 // not silently leave a potential writable-root include unprotected.
 func TestResolveRefusesUnresolvableConfigInclude(t *testing.T) {
 	t.Parallel()
-	root := mainRepo(t)
+	root := writableMainRepo(t)
 	// A glob include path relative to .git → resolves under the worktree, cannot
 	// be enumerated. Resolve must fail closed with a *RefusalError.
 	appendFile(t, filepath.Join(root, ".git", "config"), "\n[include]\n\tpath = ../*.cfg\n")
@@ -391,7 +570,7 @@ func TestResolveRefusesUnresolvableConfigInclude(t *testing.T) {
 // the persistence vector.
 func TestResolveConfigIncludeOutsideWorktreeResolves(t *testing.T) {
 	t.Parallel()
-	root := mainRepo(t)
+	root := writableMainRepo(t)
 	appendFile(t, filepath.Join(root, ".git", "config"), "\n[include]\n\tpath = /etc/nonexistent-gitconfig\n")
 	rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, bwrapHost(), root)
 	if slices.Contains(rp.Git.ProtectedPaths, "/etc/nonexistent-gitconfig") {
@@ -441,7 +620,7 @@ func TestCacheRootsFollowTheHostGoSettings(t *testing.T) {
 		{"explicit caches", HostFacts{Home: home, GoModCache: "/custom/modcache", GoCache: "/custom/gocache"}, []string{"/custom/modcache", "/custom/gocache"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			roots := cacheRootsFor(ModeWorkspaceWrite, tc.host, "/work/project")
+			roots := cacheRootsForSession(ModeWorkspaceWrite, tc.host, "/work/project", "/work/project", &pathReads{})
 			for _, want := range tc.want {
 				if !slices.Contains(roots, want) {
 					t.Errorf("cache roots %v must include %q", roots, want)
@@ -449,7 +628,7 @@ func TestCacheRootsFollowTheHostGoSettings(t *testing.T) {
 			}
 		})
 	}
-	if roots := cacheRootsFor(ModeWorkspaceWrite, HostFacts{Home: home, GoModCache: "relative"}, "/work/project"); slices.Contains(roots, "relative") {
+	if roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: home, GoModCache: "relative"}, "/work/project", "/work/project", &pathReads{}); slices.Contains(roots, "relative") {
 		t.Errorf("a relative GOMODCACHE must not become a cache root: %v", roots)
 	}
 }
@@ -457,7 +636,7 @@ func TestCacheRootsFollowTheHostGoSettings(t *testing.T) {
 // Go's default GOCACHE is under $XDG_CACHE_HOME when that is set, so the
 // overlay serves $XDG_CACHE_HOME in place of ~/.cache.
 func TestCacheRootsFollowXDGCacheHome(t *testing.T) {
-	roots := cacheRootsFor(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester", XDGCacheHome: "/xdg/cache"}, "/work/project")
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester", XDGCacheHome: "/xdg/cache"}, "/work/project", "/work/project", &pathReads{})
 	// ~/.cache stays served too, for tools that write it whatever XDG says.
 	if !slices.Contains(roots, "/xdg/cache") || !slices.Contains(roots, "/fixture-home/tester/.cache") {
 		t.Errorf("cache roots %v must serve XDG_CACHE_HOME alongside ~/.cache", roots)
@@ -473,39 +652,35 @@ func TestCacheRootsFollowXDGCacheHome(t *testing.T) {
 // own cwd, contributes nothing — the go command's rule for its cache settings.
 func TestCacheRootsFollowNpmAndCargoSettings(t *testing.T) {
 	home := "/fixture-home/tester"
-	roots := cacheRootsFor(ModeWorkspaceWrite, HostFacts{Home: home, CargoHome: "/custom/cargo", NpmConfigCache: "/custom/npm"}, "/work/project")
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: home, CargoHome: "/custom/cargo", NpmConfigCache: "/custom/npm"}, "/work/project", "/work/project", &pathReads{})
 	for _, want := range []string{"/custom/cargo", "/custom/npm", filepath.Join(home, ".cargo"), filepath.Join(home, ".npm")} {
 		if !slices.Contains(roots, want) {
 			t.Errorf("cache roots %v must include %q", roots, want)
 		}
 	}
 	// Control: unset values leave the $HOME defaults as the only npm/cargo roots.
-	plain := cacheRootsFor(ModeWorkspaceWrite, HostFacts{Home: home}, "/work/project")
+	plain := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: home}, "/work/project", "/work/project", &pathReads{})
 	for _, want := range []string{filepath.Join(home, ".cargo"), filepath.Join(home, ".npm")} {
 		if !slices.Contains(plain, want) {
 			t.Errorf("cache roots %v must include the $HOME default %q", plain, want)
 		}
 	}
-	rel := cacheRootsFor(ModeWorkspaceWrite, HostFacts{Home: home, CargoHome: "relative/cargo", NpmConfigCache: "relative/npm"}, "/work/project")
+	rel := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: home, CargoHome: "relative/cargo", NpmConfigCache: "relative/npm"}, "/work/project", "/work/project", &pathReads{})
 	if !slices.Equal(rel, plain) {
 		t.Errorf("a relative npm_config_cache or CARGO_HOME must add no cache root: %v, want %v", rel, plain)
 	}
 }
 
 // npm also resolves its cache from .npmrc files. The probe reads the user and
-// global ones; the project file lives in the worktree, so cacheRootsFor reads
-// it here (#4542).
+// global ones; the project file lives in the worktree, so cacheRootsForSession
+// reads it here (#4542).
 func TestCacheRootsFollowTheProjectNpmrc(t *testing.T) {
 	worktree := t.TempDir()
-	cacheDir, err := os.MkdirTemp("/var/tmp", "evener-npm-cache-")
-	if err != nil {
-		t.Skipf("needs a writable directory outside /tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(cacheDir) })
+	cacheDir := overlayFixtureDir(t)
 	if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache="+cacheDir+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	roots := cacheRootsFor(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree)
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree, worktree, &pathReads{})
 	if !slices.Contains(roots, cacheDir) {
 		t.Errorf("cache roots %v must serve the project .npmrc cache", roots)
 	}
@@ -514,7 +689,7 @@ func TestCacheRootsFollowTheProjectNpmrc(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache="+missing+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	roots = cacheRootsFor(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree)
+	roots = cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree, worktree, &pathReads{})
 	if slices.Contains(roots, missing) {
 		t.Errorf("a project .npmrc cache that does not exist must not be served: %v", roots)
 	}
@@ -525,51 +700,16 @@ func TestCacheRootsFollowTheProjectNpmrc(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache=./.npm\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	plain := cacheRootsFor(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree)
+	plain := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree, worktree, &pathReads{})
 	if slices.Contains(plain, "./.npm") || slices.Contains(plain, filepath.Join(worktree, ".npm")) {
 		t.Errorf("a relative project npmrc cache must add no root: %v", plain)
-	}
-}
-
-// npm uses the .npmrc of the nearest package root, not the repository root. A
-// session in an independent nested package must read that package's config
-// (#4542 review).
-func TestCacheRootsFollowANestedPackageNpmrc(t *testing.T) {
-	worktree := t.TempDir()
-	rootCache := filepath.Join(overlayFixtureDir(t), "root-npm")
-	packageCache := filepath.Join(overlayFixtureDir(t), "package-npm")
-	for _, dir := range []string{rootCache, packageCache} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache="+rootCache+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	packageDir := filepath.Join(worktree, "packages", "foo")
-	if err := os.MkdirAll(packageDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(packageDir, "package.json"), []byte("{}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(packageDir, ".npmrc"), []byte("cache="+packageCache+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree, packageDir)
-	if !slices.Contains(roots, packageCache) {
-		t.Errorf("cache roots %v must serve the nested package npmrc cache", roots)
-	}
-	if slices.Contains(roots, rootCache) {
-		t.Errorf("cache roots %v must not serve the repository-root npmrc cache for a nested package", roots)
 	}
 }
 
 // The same nested-package choice through the real Resolve path, where the Git
 // worktree is the repository root but the session started in the package.
 func TestResolveFollowsANestedPackageNpmrc(t *testing.T) {
-	repo := mainRepo(t)
+	repo := writableMainRepo(t)
 	rootCache := filepath.Join(overlayFixtureDir(t), "root-npm")
 	packageCache := filepath.Join(overlayFixtureDir(t), "package-npm")
 	for _, dir := range []string{rootCache, packageCache} {
@@ -603,11 +743,11 @@ func TestResolveFollowsANestedPackageNpmrc(t *testing.T) {
 // npm's precedence decides which one is in effect but every candidate cache
 // directory must be writable where npm may write it.
 func TestCacheRootsFollowProbedNpmrcCaches(t *testing.T) {
-	roots := cacheRootsFor(ModeWorkspaceWrite, HostFacts{
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{
 		Home:           "/fixture-home/tester",
 		NpmConfigCache: "/from/env/npm",
 		NpmrcCaches:    []string{"/from/user/npm", "/from/global/npm"},
-	}, "/work/project")
+	}, "/work/project", "/work/project", &pathReads{})
 	for _, want := range []string{"/from/env/npm", "/from/user/npm", "/from/global/npm"} {
 		if !slices.Contains(roots, want) {
 			t.Errorf("cache roots %v must include %q", roots, want)
@@ -624,7 +764,7 @@ func TestResolvedCacheRootsExcludeMaskedPaths(t *testing.T) {
 	if err := os.MkdirAll(maskedCache, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	worktree := mainRepo(t)
+	worktree := writableMainRepo(t)
 	if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache="+maskedCache+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -656,7 +796,7 @@ func TestCacheRootsNeverCoverTheWorktree(t *testing.T) {
 		{Home: "/fixture-home/tester", GoModCache: worktree + "/.cache/mod"},
 		{Home: "/fixture-home/tester", GoPath: worktree + "/gopath"},
 	} {
-		for _, r := range cacheRootsFor(ModeWorkspaceWrite, host, worktree) {
+		for _, r := range cacheRootsForSession(ModeWorkspaceWrite, host, worktree, worktree, &pathReads{}) {
 			if identifier.PathUnder(worktree, r) || identifier.PathUnder(r, worktree) || r == host.Home {
 				t.Errorf("cache root %q covers the worktree %q or home (host %+v)", r, worktree, host)
 			}
@@ -666,12 +806,401 @@ func TestCacheRootsNeverCoverTheWorktree(t *testing.T) {
 
 // --- session infrastructure (hook + MCP-server) roots ----------------------
 
-// TestInfraReadRootsReachTheSpawnedLayerOnly pins the shape of the 2026-08-06
-// ruling's grant: the session's hook/MCP paths join the SPAWNED read surface
-// (which is what execs a hook script), and nothing else. They never reach the
-// file-tool layer — the model must not gain a browse grant over the plugin cache
-// just because a hook lives there — and never a write root in any mode.
-func TestInfraReadRootsReachTheSpawnedLayerOnly(t *testing.T) {
+// --- spawned-only read grants -----------------------------------------------
+
+// readGrantSource is one grant source's fixtures: the hosts and policies with
+// and without the grant, the roots the grant adds, the spawned read surface the
+// non-granting modes keep, and the shared-tree and denylist cases.
+type readGrantSource struct {
+	bareHost            HostFacts
+	grantHost           HostFacts
+	barePolicy          func(Mode) SandboxPolicy
+	grantPolicy         func(Mode) SandboxPolicy
+	roots               []string
+	unrestrictedSpawned []string
+	sharedTreeHost      HostFacts
+	sharedTreePolicy    SandboxPolicy
+	sharedTreeRefused   []string
+	sharedTreeGranted   []string
+	denied              []readGrantDeniedCase
+}
+
+// readGrantDeniedCase is one denylist-precedence fixture: a grant configured to
+// name paths the denylist (or default credential mask) covers.
+type readGrantDeniedCase struct {
+	host   HostFacts
+	policy func(Mode) SandboxPolicy
+	modes  []Mode
+	denied []string
+}
+
+// TestSpawnedOnlyReadGrants pins the resolver half of the 2026-08-06 and
+// 2026-08-07 rulings for the developer-tool and global-git-config grants: each
+// row resolves its policy without and with the grant and checks the read-only
+// surface, restricted-mode read roots, shared-tree refusal and denylist
+// precedence.
+func TestSpawnedOnlyReadGrants(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		layouts []func(*testing.T) string
+		setup   func(t *testing.T, cwd string) readGrantSource
+	}{
+		{
+			// The resolver half of the 2026-08-06 ruling: a restricted session's SPAWNED
+			// processes may read the developer toolchain (macOS ships git as an xcrun shim
+			// that execs the real binary out of it), while the model's file tools stay
+			// confined to the worktree.
+			//
+			// This row pins the READ-ONLY half of the ruling: adding developer roots must
+			// leave both layers' write roots byte-identical.
+			//
+			// The other modes' spawned layer already reads anywhere-minus-the-denylist, so
+			// this grant must add nothing there (a stray root list would turn ReadAnywhere
+			// into a roots-only surface for a backend that consults ReadRoots). The list is
+			// not empty by mode alone: the session's InfraReadRoots (#6208) ride in
+			// Spawned.ReadRoots in these modes too, but this policy configures none, so it
+			// must still resolve empty.
+			//
+			// This row proves the grant reuses the RootGuard: a developer directory that
+			// names the home directory, an ancestor of it, the worktree, a temp root, or a
+			// one-component path is refused outright. Such a value would hand a spawned
+			// process a whole multi-tenant tree, and the denylist could not catch it —
+			// filterMasked drops roots at or BENEATH a masked path, and these sit ABOVE
+			// them.
+			//
+			// The value is host-derived but not host-fixed: `xcode-select -p` honours
+			// $DEVELOPER_DIR, so it is treated as untrusted input like any other configured
+			// root.
+			//
+			// Resolve's filterMasked must drop a developer root that is at or beneath a
+			// user-added secret directory.
+			name:    "developer tools grant stays on the spawned layer",
+			layouts: []func(*testing.T) string{mainRepo},
+			setup: func(t *testing.T, cwd string) readGrantSource {
+				xcode, clt := developerToolDirs(t)
+				home := filepath.Dir(cwd) // make the worktree sit under the resolved home
+				sharedHost := darwinHostWithDeveloperTools(
+					"/",
+					"/Applications",
+					home,
+					filepath.Dir(home),
+					cwd,
+					os.TempDir(),
+					"relative/not/absolute",
+				)
+				sharedHost.Home = home
+				secretDir := t.TempDir()
+				inSecret := filepath.Join(secretDir, "Xcode.app")
+				if err := os.MkdirAll(inSecret, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return readGrantSource{
+					bareHost:   darwinSeatbeltHost(),
+					grantHost:  darwinHostWithDeveloperTools(xcode, clt),
+					barePolicy: func(mode Mode) SandboxPolicy { return SandboxPolicy{Mode: mode} },
+					grantPolicy: func(mode Mode) SandboxPolicy {
+						return SandboxPolicy{Mode: mode}
+					},
+					roots:               []string{xcode, clt},
+					unrestrictedSpawned: nil,
+					sharedTreeHost:      sharedHost,
+					sharedTreePolicy:    SandboxPolicy{Mode: ModeRestricted},
+					sharedTreeRefused:   []string{"/", "/Applications", home, filepath.Dir(home), os.TempDir(), "relative/not/absolute"},
+					sharedTreeGranted:   []string{cwd},
+					denied: []readGrantDeniedCase{{
+						host: darwinHostWithDeveloperTools(inSecret),
+						policy: func(mode Mode) SandboxPolicy {
+							return SandboxPolicy{
+								Mode:        mode,
+								DenylistAdd: []string{secretDir},
+							}
+						},
+						modes:  []Mode{ModeRestricted},
+						denied: []string{inSecret},
+					}},
+				}
+			},
+		},
+		{
+			// The resolver half of the 2026-08-07 ruling: a restricted session's SPAWNED
+			// processes may read the user's global git config (git fatals on a
+			// present-but-unreadable one), while the model's file tools stay confined to
+			// the worktree — the model gains no browse grant over anything in the home
+			// directory.
+			//
+			// This row pins the resolver half of the GIT_CONFIG_GLOBAL/GIT_CONFIG_SYSTEM
+			// fix: both overrides reach the spawned layer (git must read the file the
+			// environment names) and neither reaches the file tools, which stay confined
+			// to the worktree.
+			//
+			// This row pins the READ-ONLY half of the ruling: the grant must leave both
+			// layers' write roots and the protected git surfaces byte-identical. The
+			// anti-hook-planting argument in docs/internals/sandbox-internals.md
+			// rests on config being unWRITABLE, not on it being unreadable.
+			//
+			// The other modes' spawned layer already reads anywhere-minus-the-denylist, so
+			// this grant must add nothing there (a stray root list would turn ReadAnywhere
+			// into a roots-only surface for a backend that consults ReadRoots). The list is
+			// not empty by mode alone: the session's InfraReadRoots (#6208) ride in
+			// Spawned.ReadRoots in these modes too, but this policy configures none, so it
+			// must still resolve empty.
+			//
+			// This row proves the grant reuses the RootGuard: a configured config path
+			// that names the home directory, an ancestor of it, or a one-component path
+			// is refused outright rather than granted. Such a value would hand a spawned
+			// process a whole multi-tenant tree, and the denylist could not catch it —
+			// filterMasked drops roots at or BENEATH a masked path, and these sit ABOVE
+			// them.
+			//
+			// This row pins the precedence that keeps the grant safe: a global config file
+			// the denylist covers never survives as a read root. The live counterpart
+			// (TestSeatbeltLiveGitCredentialsStayMasked) proves the same thing against the
+			// real kernel for ~/.git-credentials, the file a readable `credential.helper`
+			// line points at.
+			//
+			// This case pins that the env-named system file is subject to the same
+			// denylist precedence as the global files: a denylisted entry never survives
+			// as a spawned read root.
+			name:    "global git configuration grant stays on the spawned layer",
+			layouts: []func(*testing.T) string{mainRepo},
+			setup: func(t *testing.T, cwd string) readGrantSource {
+				home, dotfile, xdgFile := gitGlobalConfigFiles(t)
+				systemConfig := filepath.Join(home, "gitconfig-system")
+				if err := os.WriteFile(systemConfig, []byte("[user]\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				bareHost := darwinSeatbeltHost()
+				bareHost.Home = home
+				grantHost := darwinHostWithGitGlobalConfig(xdgFile, dotfile)
+				grantHost.Home = home
+				grantHost.GitSystemConfigPaths = []string{systemConfig}
+				sharedHost := darwinHostWithGitGlobalConfig(home, filepath.Dir(home), "/etc", dotfile)
+				sharedHost.Home = home
+				deniedGlobalHost := darwinHostWithGitGlobalConfig(dotfile)
+				deniedGlobalHost.Home = home
+				deniedSystemHost := darwinHostWithGitGlobalConfig(dotfile)
+				deniedSystemHost.Home = home
+				deniedSystemHost.GitSystemConfigPaths = []string{systemConfig}
+				return readGrantSource{
+					bareHost:   bareHost,
+					grantHost:  grantHost,
+					barePolicy: func(mode Mode) SandboxPolicy { return SandboxPolicy{Mode: mode} },
+					grantPolicy: func(mode Mode) SandboxPolicy {
+						return SandboxPolicy{Mode: mode}
+					},
+					roots:               []string{xdgFile, dotfile, systemConfig},
+					unrestrictedSpawned: nil,
+					sharedTreeHost:      sharedHost,
+					sharedTreePolicy:    SandboxPolicy{Mode: ModeRestricted},
+					sharedTreeRefused:   []string{home, filepath.Dir(home)},
+					sharedTreeGranted:   []string{dotfile},
+					denied: []readGrantDeniedCase{
+						{
+							host: deniedGlobalHost,
+							policy: func(mode Mode) SandboxPolicy {
+								return SandboxPolicy{Mode: mode, DenylistAdd: []string{dotfile}}
+							},
+							modes:  []Mode{ModeRestricted},
+							denied: []string{dotfile},
+						},
+						{
+							host: deniedSystemHost,
+							policy: func(mode Mode) SandboxPolicy {
+								return SandboxPolicy{Mode: mode, DenylistAdd: []string{systemConfig}}
+							},
+							modes:  []Mode{ModeRestricted},
+							denied: []string{systemConfig},
+						},
+					},
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, layout := range tc.layouts {
+				cwd := layout(t)
+				src := tc.setup(t, cwd)
+
+				for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite} {
+					without := mustResolve(t, src.barePolicy(mode), src.bareHost, cwd)
+					with := mustResolve(t, src.grantPolicy(mode), src.grantHost, cwd)
+					assertReadGrantChangesNoSurface(t, mode, without, with)
+					assertReadGrantOnlyOnSpawned(t, mode.String(), with, src.roots)
+					if !slices.Equal(with.Spawned.ReadRoots, src.unrestrictedSpawned) {
+						t.Errorf("%v spawned read roots must be %v (ReadAnywhere), got %v", mode, src.unrestrictedSpawned, with.Spawned.ReadRoots)
+					}
+				}
+
+				without := mustResolve(t, src.barePolicy(ModeRestricted), src.bareHost, cwd)
+				with := mustResolve(t, src.grantPolicy(ModeRestricted), src.grantHost, cwd)
+				assertReadGrantChangesNoSurface(t, ModeRestricted, without, with)
+				assertReadGrantOnlyOnSpawned(t, ModeRestricted.String(), with, src.roots)
+				for _, root := range src.roots {
+					if !slices.Contains(with.Spawned.ReadRoots, root) {
+						t.Errorf("restricted spawned read roots must include grant root %q, got %v", root, with.Spawned.ReadRoots)
+					}
+				}
+
+				shared := mustResolve(t, src.sharedTreePolicy, src.sharedTreeHost, cwd)
+				for _, refused := range src.sharedTreeRefused {
+					if slices.Contains(shared.Spawned.ReadRoots, refused) {
+						t.Errorf("the guard must refuse shared tree %q, got read roots %v", refused, shared.Spawned.ReadRoots)
+					}
+				}
+				for _, granted := range src.sharedTreeGranted {
+					if !slices.Contains(shared.Spawned.ReadRoots, granted) {
+						t.Errorf("the legitimate root %q must still be granted: %v", granted, shared.Spawned.ReadRoots)
+					}
+				}
+				// The worktree is granted on its own merits (it is the session's lane), never
+				// as a developer root — so its presence here is not a guard failure. What must
+				// not happen is any root ABOVE it appearing.
+				for _, root := range shared.Spawned.ReadRoots {
+					if root != cwd && identifier.PathUnder(cwd, root) {
+						t.Errorf("a granted root %q is an ancestor of the worktree %q", root, cwd)
+					}
+				}
+
+				for _, dc := range src.denied {
+					for _, mode := range dc.modes {
+						denied := mustResolve(t, dc.policy(mode), dc.host, cwd)
+						for _, root := range dc.denied {
+							if slices.Contains(denied.Spawned.ReadRoots, root) {
+								t.Errorf("%v: masked grant root %q must be dropped, got roots %v", mode, root, denied.Spawned.ReadRoots)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestDeveloperToolRootsLoseToTheDenylist pins denylist precedence over the new
+// grant, in both halves: the non-removable pseudo-filesystem floor and a
+// user-added secret directory. Resolve's filterMasked must drop a developer root
+// that is at or beneath either.
+func TestDeveloperToolRootsLoseToTheDenylist(t *testing.T) {
+	t.Parallel()
+	cwd := mainRepo(t)
+	secretDir := t.TempDir()
+	inSecret := filepath.Join(secretDir, "Xcode.app")
+	if err := os.MkdirAll(inSecret, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// "/proc" is on the non-removable floor; DenylistRemove must not free it.
+	host := darwinHostWithDeveloperTools("/proc", "/proc/self", inSecret)
+	policy := SandboxPolicy{
+		Mode:           ModeRestricted,
+		DenylistAdd:    []string{secretDir},
+		DenylistRemove: []string{"/proc"},
+	}
+	rp, err := Resolve(policy, host, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if !slices.Contains(rp.MaskedPaths, "/proc") {
+		t.Fatalf("the pseudo-filesystem floor must be non-removable; masked = %v", rp.MaskedPaths)
+	}
+	for _, denied := range []string{"/proc", "/proc/self", inSecret} {
+		if slices.Contains(rp.Spawned.ReadRoots, denied) {
+			t.Errorf("masked developer root %q must be dropped, got roots %v", denied, rp.Spawned.ReadRoots)
+		}
+	}
+}
+
+// assertReadGrantChangesNoSurface checks that adding a read grant leaves both
+// layers' write roots, the protected git surfaces, the file-tool read surface
+// and the denylist byte-identical.
+func assertReadGrantChangesNoSurface(t *testing.T, mode Mode, without, with ResolvedPolicy) {
+	t.Helper()
+	if !slices.Equal(without.Spawned.WriteRoots, with.Spawned.WriteRoots) {
+		t.Errorf("%v: the grant changed the spawned write surface:\n without: %v\n with:    %v", mode, without.Spawned.WriteRoots, with.Spawned.WriteRoots)
+	}
+	if !slices.Equal(without.FileTool.WriteRoots, with.FileTool.WriteRoots) {
+		t.Errorf("%v: the grant changed the file-tool write surface:\n without: %v\n with:    %v", mode, without.FileTool.WriteRoots, with.FileTool.WriteRoots)
+	}
+	if !slices.Equal(without.FileTool.ReadRoots, with.FileTool.ReadRoots) {
+		t.Errorf("%v: the grant changed the file-tool read surface:\n without: %v\n with:    %v", mode, without.FileTool.ReadRoots, with.FileTool.ReadRoots)
+	}
+	if !slices.Equal(without.Git.ProtectedPaths, with.Git.ProtectedPaths) {
+		t.Errorf("%v: the grant changed the protected git surfaces:\n without: %v\n with:    %v", mode, without.Git.ProtectedPaths, with.Git.ProtectedPaths)
+	}
+	if !slices.Equal(without.MaskedPaths, with.MaskedPaths) {
+		t.Errorf("%v: the grant changed the denylist:\n without: %v\n with:    %v", mode, without.MaskedPaths, with.MaskedPaths)
+	}
+}
+
+// assertReadGrantOnlyOnSpawned checks that no grant root reached the file-tool
+// layer and none became a write root.
+func assertReadGrantOnlyOnSpawned(t *testing.T, label string, rp ResolvedPolicy, roots []string) {
+	t.Helper()
+	for _, root := range roots {
+		if slices.Contains(rp.FileTool.ReadRoots, root) {
+			t.Errorf("%s: grant root %q must NOT reach the file-tool layer: %v", label, root, rp.FileTool.ReadRoots)
+		}
+		for _, w := range slices.Concat(rp.FileTool.WriteRoots, rp.Spawned.WriteRoots) {
+			if w == root {
+				t.Errorf("%s: grant root %q must never become a write root: %v / %v", label, root, rp.FileTool.WriteRoots, rp.Spawned.WriteRoots)
+			}
+		}
+	}
+}
+
+// TestGlobalGitConfigGrantStaysFileExact pins that the global git config grant
+// is the config FILES, never the directories holding them — a home read (or a
+// whole ~/.config read) is exactly what the ruling did not authorize.
+func TestGlobalGitConfigGrantStaysFileExact(t *testing.T) {
+	t.Parallel()
+	home, dotfile, xdgFile := gitGlobalConfigFiles(t)
+	cwd := mainRepo(t)
+	host := darwinHostWithGitGlobalConfig(xdgFile, dotfile)
+	host.Home = home
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	for _, dir := range []string{home, filepath.Join(home, ".config"), filepath.Dir(xdgFile)} {
+		if slices.Contains(rp.Spawned.ReadRoots, dir) {
+			t.Errorf("the grant must stay file-exact, but directory %q became a read root: %v", dir, rp.Spawned.ReadRoots)
+		}
+	}
+}
+
+// TestResolveWithoutOptionalReadGrantsStillStarts: resolving a restricted policy
+// against a host with no optional read-grant paths set succeeds and still
+// carries the default system read roots.
+func TestResolveWithoutOptionalReadGrantsStillStarts(t *testing.T) {
+	t.Parallel()
+	cwd := mainRepo(t)
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, darwinSeatbeltHost(), cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	for _, want := range defaultSystemReadRoots {
+		if !slices.Contains(rp.Spawned.ReadRoots, want) {
+			t.Fatalf("system read root %q missing: %v", want, rp.Spawned.ReadRoots)
+		}
+	}
+}
+
+// TestInfraReadRootsJoinTheSpawnedReadLayerOnly pins the shape of the
+// 2026-08-06 ruling's grant: the session's hook/MCP paths join the SPAWNED read
+// surface (which is what execs a hook script), and nothing else. They never
+// reach the file-tool layer — the model must not gain a browse grant over the
+// plugin cache just because a hook lives there — and never a write root in any
+// mode.
+//
+// This test is the write-surface proof for the ruling: adding the session's
+// hook/MCP paths changes NOTHING about what a session may write, in any mode or
+// layout.
+//
+// This test pins the floor: a hook or MCP server configured to live at (or
+// under) a denylisted path does not get that path back. The credential denylist
+// is authoritative over the infrastructure grant, not the other way round.
+func TestInfraReadRootsJoinTheSpawnedReadLayerOnly(t *testing.T) {
 	root := mainRepo(t)
 	infra := clean(t.TempDir())
 	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
@@ -695,13 +1224,8 @@ func TestInfraReadRootsReachTheSpawnedLayerOnly(t *testing.T) {
 			}
 		})
 	}
-}
 
-// TestInfraReadRootsLeaveTheWriteSurfaceByteIdentical is the write-surface proof
-// for the ruling: adding the session's hook/MCP paths changes NOTHING about what
-// a session may write, in any mode or layout.
-func TestInfraReadRootsLeaveTheWriteSurfaceByteIdentical(t *testing.T) {
-	infra := clean(t.TempDir())
+	infra = clean(t.TempDir())
 	for _, layout := range []func(*testing.T) string{mainRepo, linkedWorktreeRepo} {
 		root := layout(t)
 		for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
@@ -718,14 +1242,8 @@ func TestInfraReadRootsLeaveTheWriteSurfaceByteIdentical(t *testing.T) {
 			}
 		}
 	}
-}
 
-// TestInfraReadRootsNeverUnmaskADenylistedPath pins the floor: a hook or MCP
-// server configured to live at (or under) a denylisted path does not get that
-// path back. The credential denylist is authoritative over the infrastructure
-// grant, not the other way round.
-func TestInfraReadRootsNeverUnmaskADenylistedPath(t *testing.T) {
-	root := mainRepo(t)
+	root = mainRepo(t)
 	host := bwrapHost()
 	for _, masked := range []string{
 		filepath.Join(host.Home, ".ssh"),           // a default credential dir
@@ -750,8 +1268,11 @@ func TestInfraReadRootsMustBeAbsolute(t *testing.T) {
 	root := mainRepo(t)
 	pol := SandboxPolicy{Mode: ModeRestricted, Network: new(true), InfraReadRoots: []string{"relative/hooks"}}
 	ref := mustRefuse(t, pol, bwrapHost(), root, "")
-	if !strings.Contains(ref.Reason, "relative/hooks") {
-		t.Errorf("refusal must name the offending root, got: %s", ref.Reason)
+	if ref.Kind != RefusalDefinitive || ref.Mode != ModeRestricted || !ref.Net {
+		t.Errorf("refusal kind=%v mode=%v net=%v, want definitive restricted refusal with net on", ref.Kind, ref.Mode, ref.Net)
+	}
+	if want := `extra sandbox root "relative/hooks" must be an absolute path`; ref.Reason != want {
+		t.Errorf("refusal reason = %q, want %q", ref.Reason, want)
 	}
 }
 
@@ -812,8 +1333,11 @@ func TestResolveWriteBlockedOffNeedsAnAbsoluteHome(t *testing.T) {
 	dir := clean(t.TempDir())
 	homeless := HostFacts{OS: "linux", Home: ""}
 	ref := mustRefuse(t, SandboxPolicy{Mode: ModeOff, WriteBlocked: true}, homeless, dir, "")
-	if !strings.Contains(ref.Reason, "credential denylist") {
-		t.Errorf("refusal must name the unmask it prevents, got: %s", ref.Reason)
+	if ref.Kind != RefusalDefinitive || ref.Mode != ModeOff || !ref.Net {
+		t.Errorf("refusal kind=%v mode=%v net=%v, want definitive off refusal with net on", ref.Kind, ref.Mode, ref.Net)
+	}
+	if want := `cannot anchor the credential denylist: the session's home directory is not an absolute path; sandboxing without a resolvable home would silently unmask credential directories`; ref.Reason != want {
+		t.Errorf("refusal reason = %q, want %q", ref.Reason, want)
 	}
 	if rp := mustResolve(t, SandboxPolicy{Mode: ModeOff}, homeless, dir); rp.FileToolConfined() {
 		t.Error("plain off must still resolve on a host with no home; it confines nothing")
@@ -829,8 +1353,11 @@ func TestResolveWriteBlockedOffRefusesWhereFileToolsCannotEnforce(t *testing.T) 
 	t.Parallel()
 	dir := clean(t.TempDir())
 	ref := mustRefuse(t, SandboxPolicy{Mode: ModeOff, WriteBlocked: true}, windowsHost(), dir, "")
-	if !strings.Contains(ref.Reason, "file tools") || !strings.Contains(ref.Reason, windowsHost().OS) {
-		t.Errorf("refusal must say the file tools cannot enforce on this host, got: %s", ref.Reason)
+	if ref.Kind != RefusalDefinitive || ref.Mode != ModeOff || !ref.Net {
+		t.Errorf("refusal kind=%v mode=%v net=%v, want definitive off refusal with net on", ref.Kind, ref.Mode, ref.Net)
+	}
+	if want := `a write-blocked sandbox is enforced by the in-process file tools, which have no race-safe primitives on windows; only an unconfined --sandbox off is available there`; ref.Reason != want {
+		t.Errorf("refusal reason = %q, want %q", ref.Reason, want)
 	}
 	// Plain off still resolves everywhere, including Windows: it is today's
 	// behavior with no containment and no enforcement to be missing.
@@ -905,7 +1432,7 @@ func TestCacheRootsNeverCoverTheWorktreeThroughASymlink(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(worktree, "mod"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	roots := cacheRootsFor(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester", GoModCache: filepath.Join(link, "mod")}, worktree)
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester", GoModCache: filepath.Join(link, "mod")}, worktree, worktree, &pathReads{})
 	if slices.Contains(roots, filepath.Join(link, "mod")) {
 		t.Errorf("a cache root resolving inside the worktree must be dropped: %v", roots)
 	}
@@ -921,7 +1448,7 @@ func TestCacheRootsNeverCoverTheWorktreeThroughAMissingPathsSymlinkedParent(t *t
 		t.Fatal(err)
 	}
 	missing := filepath.Join(link, "not", "yet", "modcache")
-	roots := cacheRootsFor(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester", GoModCache: missing}, worktree)
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester", GoModCache: missing}, worktree, worktree, &pathReads{})
 	if slices.Contains(roots, missing) {
 		t.Errorf("a missing cache root whose parent resolves inside the worktree must be dropped: %v", roots)
 	}
@@ -947,7 +1474,7 @@ func TestCacheRootsUnavailableAtResolutionAreServedOnceAvailable(t *testing.T) {
 	if slices.Contains(live, file) || slices.Contains(live, link) {
 		t.Errorf("a file or dangling-symlink cache root must not be overlaid: %v", live)
 	}
-	out := ApplyEnvFloor([]string{"HOME=" + host.Home, "GOENV=off", "GOCACHE=" + file, "GOMODCACHE=" + link}, rp, "/tmp/s", rp.SessionDir)
+	out := ApplyEnvFloor([]string{"HOME=" + host.Home, "GOENV=off", "GOCACHE=" + file, "GOMODCACHE=" + link}, rp, SessionDirs{Scratch: "/session-scratch", Tmp: "/tmp/s"}, rp.SessionDir)
 	for _, name := range []string{"GOCACHE", "GOMODCACHE"} {
 		if v, _ := envValue(out, name); !strings.HasPrefix(v, "/tmp/s/") {
 			t.Errorf("a %s naming an unavailable root must move into the session scratch, got %q", name, v)
@@ -958,6 +1485,9 @@ func TestCacheRootsUnavailableAtResolutionAreServedOnceAvailable(t *testing.T) {
 	}
 	if !slices.Contains(liveCacheRoots(rp), link) {
 		t.Errorf("a cache root whose drive is now mounted must be overlaid: %v (policy %v)", liveCacheRoots(rp), rp.CacheRoots)
+	}
+	if args := buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/s"}, rp.SessionDir); !hasSeq(args, "--overlay-src", drive, "--tmp-overlay", link) {
+		t.Errorf("want the overlay of %s from the mounted drive %s: %v", link, drive, args)
 	}
 }
 
@@ -987,11 +1517,7 @@ func TestCacheRootsNeverLieInsideAPersistentWriteRoot(t *testing.T) {
 // the private mount, not at the storage the link names. Such a root is never
 // overlaid.
 func TestCacheRootsLeaveOutALinkSpelledInsideAPrivateMount(t *testing.T) {
-	store, err := os.MkdirTemp("/var/tmp", "evener-cache-store-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(store) })
+	store := overlayFixtureDir(t)
 	linkDir, err := os.MkdirTemp("/tmp", "evener-cache-link-")
 	if err != nil {
 		t.Fatal(err)
@@ -1001,7 +1527,7 @@ func TestCacheRootsLeaveOutALinkSpelledInsideAPrivateMount(t *testing.T) {
 	if err := os.Symlink(store, link); err != nil {
 		t.Fatal(err)
 	}
-	roots := cacheRootsFor(ModeWorkspaceWrite, HostFacts{OS: "linux", Home: "/fixture-home/tester", XDGCacheHome: link}, "/work/project")
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{OS: "linux", Home: "/fixture-home/tester", XDGCacheHome: link}, "/work/project", "/work/project", &pathReads{})
 	if slices.Contains(roots, link) {
 		t.Errorf("a cache root reached through a link under /tmp must not be overlaid: %v", roots)
 	}
@@ -1011,11 +1537,7 @@ func TestCacheRootsLeaveOutALinkSpelledInsideAPrivateMount(t *testing.T) {
 // /tmp (/var/tmp/front -> /tmp/router -> store) would also be overlaid at a
 // path bwrap's private /tmp hides, so it is left out too.
 func TestCacheRootsLeaveOutALinkChainThroughAPrivateMount(t *testing.T) {
-	store, err := os.MkdirTemp("/var/tmp", "evener-cache-store-")
-	if err != nil {
-		t.Skipf("no writable /var/tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(store) })
+	store := overlayFixtureDir(t)
 	routerDir, err := os.MkdirTemp("/tmp", "evener-cache-router-")
 	if err != nil {
 		t.Fatal(err)
@@ -1034,7 +1556,7 @@ func TestCacheRootsLeaveOutALinkChainThroughAPrivateMount(t *testing.T) {
 		t.Fatal(err)
 	}
 	xdg := filepath.Join(front, "cache")
-	roots := cacheRootsFor(ModeWorkspaceWrite, HostFacts{OS: "linux", Home: "/fixture-home/tester", XDGCacheHome: xdg}, "/work/project")
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{OS: "linux", Home: "/fixture-home/tester", XDGCacheHome: xdg}, "/work/project", "/work/project", &pathReads{})
 	if slices.Contains(roots, xdg) {
 		t.Errorf("a cache root whose resolution passes through a link in /tmp must not be overlaid: %v", roots)
 	}
@@ -1044,11 +1566,7 @@ func TestCacheRootsLeaveOutALinkChainThroughAPrivateMount(t *testing.T) {
 // the kernel follows it: /var/tmp/d/front -> hop/../../r with hop -> /tmp/x/in
 // resolves inside /tmp even though the target reads as /var/tmp/r lexically.
 func TestLinksThroughPrivateMountFollowsDotDotPhysically(t *testing.T) {
-	d, err := os.MkdirTemp("/var/tmp", "evener-dotdot-")
-	if err != nil {
-		t.Skipf("no writable /var/tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	d := overlayFixtureDir(t)
 	x, err := os.MkdirTemp("/tmp", "evener-dotdot-x-")
 	if err != nil {
 		t.Fatal(err)

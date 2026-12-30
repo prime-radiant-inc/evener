@@ -414,8 +414,7 @@ default case (no `evener_path`) always resolves to the installer's own
    tree at that commit). Only the own-executable default is exempt — those bytes
    ARE the controller's build — declared to sshconn as `Options.OwnExecutable`
    and pinned by `TestDirtyControllerDeploysItsOwnExecutable`,
-   `TestDirtyControllerRefusesANamedBuildBinary`,
-   `TestDirtyControllerRefusesABuildSource` and
+   `TestDirtyControllerDeployRefusals` and
    `TestCleanControllerDeploysANamedBuildBinary` (a clean controller still
    deploys a named artifact). The residual the exemption accepts — the
    executable file replaced under a running hub — is documented at the
@@ -501,21 +500,20 @@ coverage.
    the build the decision produces). **Superseded 2026-09-22:** this row pinned
    `TestDevControllerWithoutADeployPathRefuses` until the refusal was withdrawn
    (criterion 5); the identity wording it noted as unclaimed stays unclaimed.
-6. **Pinned** — `TestDirtyControllerRefusalsNameTheRemedy` (both refusals and
-   each remedy clause), with `TestRound13DirtyControllerDeployRefusalIsTerminal`
+6. **Pinned** — `TestDirtyControllerDeployRefusals` (both refusals and
+   each remedy clause), with `TestDirtyControllerDeployRefusals`
    pinning the push refusal's type and terminality.
    **Amended 2026-09-27:** the refusals are every source that is not this
    controller's own executable (`-build-source`, or any `BuildBinary` without
    `Options.OwnExecutable`); `TestDirtyControllerDeploysItsOwnExecutable` and
    `TestDirtyControllerOwnExecutableDeployConvergesThroughTheOperation` pin the
    own-executable path that now proceeds, and
-   `TestDirtyControllerRefusesANamedBuildBinary` pins the named artifact's
+   `TestDirtyControllerDeployRefusals` pins the named artifact's
    refusal.
 7. **Pinned** — `TestRound8InstallerVersionMismatchIsTerminal` (a moved tag is
    refused terminally, not retried) and
    `TestInstallerMovedTagRefusalNamesThePushPath` (that refusal names the
-   remedy); `TestInstallerRefusalsNameSuppliedDeployHelp` and
-   `TestInstallerRefusalsKeepTheLibraryRemedy` pin the remedy seam;
+   remedy); `TestInstallerRefusalRemedies` pins the remedy seam;
    `TestEnsureInstallerFallbackDeploysPinnedRelease` and
    `TestInstallerFallbackRecordsDefaultRunTarget` pin the release/snapshot
    admission; `TestSnapshotPinGitSHASourcesFromBuildChannel`,

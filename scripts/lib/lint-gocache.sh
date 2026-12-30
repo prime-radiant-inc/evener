@@ -7,9 +7,9 @@
 # reading. Symlinks are resolved so a GOCACHE symlinked onto another volume
 # keeps its sibling there. When the sibling is not writable or creatable (a
 # sandbox overlay serves only the GOCACHE root, leaving its parent read-only),
-# fall back to a writable lint cache under ${TMPDIR:-/tmp}, which is the
-# session scratch in the sandbox and is reclaimed with the other session
-# caches. The path is printed only; Go creates it on first use.
+# fall back to a writable lint cache under ${TMPDIR:-/tmp}, which in the sandbox
+# is the session's temp directory, removed at session end. The path is printed
+# only; Go creates it on first use.
 set -euo pipefail
 
 cache="$(go env GOCACHE)"

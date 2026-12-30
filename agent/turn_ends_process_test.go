@@ -84,7 +84,7 @@ func TestAskResponderAttachedIsLiveOnly(t *testing.T) {
 	if configFromSnapshot(snap.Clone()).AskResponderAttached {
 		t.Error("AskResponderAttached survived the snapshot; a resume would think a responder is attached")
 	}
-	if !(SessionConfig{NonInteractive: true}).noOneToAsk() {
+	if !(&SessionConfig{NonInteractive: true}).noOneToAsk() {
 		t.Error("a non-interactive session with no responder reports someone to ask")
 	}
 }

@@ -277,6 +277,7 @@ func probeConversation(entry rendezvous.Entry, appClient *appwire.Client, deadli
 	lifecycle, lifecycleFresh := probeDaemonLifecycle(ctx, appClient)
 	result := ProbeResultFromThread(root)
 	result.RunningSubagentIDs = runningSubagentIDs
+	result.SubagentsListed = true
 	result.RunningSubagentStates = runningSubagentStates
 	result.ChildWatches = childWatches
 	result.ChildQuotaWaits = childQuotaWaits

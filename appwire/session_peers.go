@@ -5,6 +5,9 @@ package appwire
 type SessionPeersRequest struct {
 	Search string `json:"search,omitempty"`
 	Cursor string `json:"cursor,omitempty"`
+	// Source is set between hubs: what the asking hub calls the answering one.
+	// Rows carry refs under it, so search and page limits see the final text.
+	Source string `json:"source,omitempty"`
 }
 
 // SessionPeer is what one session may know about another: who it is, where it
@@ -30,4 +33,6 @@ type SessionPeerTasks struct {
 type SessionPeersResponse struct {
 	Peers      []SessionPeer `json:"peers"`
 	NextCursor string        `json:"nextCursor,omitempty"`
+	// Unreachable names the connected hosts whose sessions are missing.
+	Unreachable []string `json:"unreachable,omitempty"`
 }

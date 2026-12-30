@@ -21,9 +21,9 @@ import (
 )
 
 func TestDelegateReadOnly_HistoricalSendRendersWithoutLiveAlias(t *testing.T) {
-	got := toolInputSummary("job_send_message", json.RawMessage(`{"target":"job_historical_activation","message":"what happened?"}`))
-	if got != "job_historical_activation `what happened?`" {
-		t.Fatalf("historical send summary = %q", got)
+	line := renderedToolCardLine(t, "job_send_message", `{"target":"job_historical_activation","message":"what happened?"}`)
+	if !strings.Contains(line, "job_historical_activation `what happened?`") {
+		t.Fatalf("historical send card = %q", line)
 	}
 }
 
@@ -88,7 +88,7 @@ func TestDelegateReadOnly_ActivityPreservesTimingUsageQuietWorktreeAndDiagnostic
 		"latestActivityAt":       endedAt.Format(time.RFC3339Nano),
 		"durationMs":             float64(8000),
 		"structuredResultValid":  false,
-		"structuredResultReason": structuredResultReasonSchemaValidationFailed,
+		"structuredResultReason": "schema_validation_failed",
 		"delegationAllowance":    float64(3),
 		"parentWatchGranted":     true,
 	} {
@@ -257,9 +257,6 @@ func TestDelegateReadOnly_MissingFilesRemainMissing(t *testing.T) {
 	sessionDir := jobsDir(stateDir, sessionID)
 	if _, err := LoadSessionJobActivityTree(context.Background(), stateDir, sessionID, appwire.JobsListParams{}); err != nil {
 		t.Fatalf("LoadSessionJobActivityTree missing state: %v", err)
-	}
-	if _, err := LoadSessionHistoricalJobRecords(stateDir, sessionID); err != nil {
-		t.Fatalf("LoadSessionHistoricalJobRecords missing state: %v", err)
 	}
 	if _, err := os.Stat(sessionDir); !os.IsNotExist(err) {
 		t.Fatalf("read-only cold projection created %s: %v", sessionDir, err)

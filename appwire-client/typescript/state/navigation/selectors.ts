@@ -8,7 +8,12 @@
 // passes whichever instance's state it holds, and a selector that memoizes
 // for one host's render loop stays in that host.
 import { compactDuration, durationParts, parseTimestampMs } from "../../displayFormat";
-import type { NavigationProjectSummary, NavigationSessionSummary, Source } from "../../types.gen";
+import type {
+  NavigationPinSectionCatalog,
+  NavigationProjectSummary,
+  NavigationSessionSummary,
+  Source,
+} from "../../types.gen";
 import type { NavigationStoreState } from "./store";
 import {
   canonicalResourceKey,
@@ -254,6 +259,28 @@ export function selectPinSectionSummaries(state: NavigationStoreState): Navigati
     seen.add(descriptor.id);
     return [{ id: descriptor.id, name: descriptor.name, member_count: descriptor.count }];
   });
+}
+/** Every pin section the hub lists, or null while the loaded catalog cannot say:
+ * a page is missing, failed or awaiting a newer read, or the pages come from
+ * different revisions, between which a section can move from one to another. */
+export function selectListedPinSectionIDs(state: NavigationStoreState): ReadonlySet<string> | null {
+  const pages = [...state.resources.values()].filter((resource) => resource.key.kind === "pin_catalog");
+  const listed = new Set<string>();
+  let first: ResourceState | undefined;
+  let offset = 0;
+  while (true) {
+    const page = pages.find(
+      ({ key, stale, data }) => key.kind === "pin_catalog" && key.offset === offset && !stale && data !== null,
+    );
+    if (!page) return null;
+    first ??= page;
+    if (page.generationID !== first.generationID || page.loadedRevision !== first.loadedRevision) return null;
+    const data = page.data as NavigationPinSectionCatalog;
+    for (const section of data.pin_sections) listed.add(section.id);
+    if (data.remaining === 0) return listed;
+    if (data.pin_sections.length === 0) return null;
+    offset = nextNavigationOffset(offset, data.pin_sections.length);
+  }
 }
 export function selectPinSections(state: NavigationStoreState): LoadedPinSection[] {
   return selectPinSectionSummaries(state).map((section) => ({

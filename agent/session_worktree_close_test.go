@@ -64,31 +64,6 @@ func TestCloseStopJoin_HopelessStopLeavesHalfBudget(t *testing.T) {
 	}
 }
 
-// TestSetLaneClosePassBudgetRestoresOutOfOrder pins the scope contract for the
-// process-wide test override. No t.Parallel: this is deliberately testing the
-// same process-global policy that close readers sample in the background.
-func TestSetLaneClosePassBudgetRestoresOutOfOrder(t *testing.T) {
-	base := laneClosePassBudget()
-	outerRestore := SetLaneClosePassBudget(200 * time.Millisecond)
-	innerRestore := SetLaneClosePassBudget(100 * time.Millisecond)
-	defer func() {
-		innerRestore()
-		outerRestore()
-	}()
-
-	if got := laneClosePassBudget(); got != 100*time.Millisecond {
-		t.Fatalf("nested close budget = %s, want 100ms", got)
-	}
-	outerRestore()
-	if got := laneClosePassBudget(); got != 100*time.Millisecond {
-		t.Fatalf("budget after out-of-order outer restore = %s, want 100ms", got)
-	}
-	innerRestore()
-	if got := laneClosePassBudget(); got != base {
-		t.Fatalf("budget after final restore = %s, want baseline %s", got, base)
-	}
-}
-
 func TestEnsureCloseBudgetCapturesBudget(t *testing.T) {
 	initialRestore := SetLaneClosePassBudget(200 * time.Millisecond)
 	cascade, cancel := ensureCloseBudget(context.Background())
@@ -357,7 +332,7 @@ func TestDisposeKeptLane_UnreadableStateReportedUnknown(t *testing.T) {
 		}
 		// rev-list --count is not part of the disposal predicate, so failing it
 		// from the first call reaches the note-rendering read directly.
-		scriptedGitRunner(r.s, failGitArgsFrom(1, revListArgv(lanePath, baseSHA)...))
+		withScriptedGitRunner(t, r.s, failGitArgsFrom(1, revListArgv(lanePath, baseSHA)...))
 
 		r.s.disposeDelegateLanesAtClose(context.Background())
 
@@ -372,7 +347,7 @@ func TestDisposeKeptLane_UnreadableStateReportedUnknown(t *testing.T) {
 
 	// The dirty read at the note is a REPEAT read: the disposal predicate
 	// already ran `status` twice for this lane (worktree.Unchanged's and
-	// laneAutoCollectible's own CleanTree). Failing every `status` would make
+	// the automatic collection check's CleanTree). Failing every `status` would make
 	// the predicate bail first down the "state unverifiable" branch, so this
 	// fails from the third match onward — the shape a spent close budget has,
 	// where the predicate completed and the render-time read no longer can.
@@ -383,7 +358,7 @@ func TestDisposeKeptLane_UnreadableStateReportedUnknown(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(lanePath, "dirty.txt"), []byte("wip\n"), 0o644); err != nil {
 			t.Fatalf("write: %v", err)
 		}
-		scriptedGitRunner(r.s, failGitArgsFrom(3, statusArgv(lanePath)...))
+		withScriptedGitRunner(t, r.s, failGitArgsFrom(3, statusArgv(lanePath)...))
 
 		r.s.disposeDelegateLanesAtClose(context.Background())
 
@@ -658,10 +633,10 @@ func TestDisposeKeptLane_TouchesSidecarBeforeUnlock(t *testing.T) {
 	}
 }
 
-// laneDisposalRunner builds the git control runner and observed lock state for
-// a seeded lane, mirroring disposeOneDelegateLane's setup, so a test can drive
+// laneDisposalRunner builds the git control runner, its env and the observed lock
+// state for a seeded lane, mirroring disposeOneDelegateLane's setup, so a test can drive
 // disposeUnchangedLaneMechanics directly with either downgrade policy.
-func (r *wtRepo) laneDisposalRunner(t *testing.T, lane isolationLane) (worktree.GitRunner, worktree.LockState) {
+func (r *wtRepo) laneDisposalRunner(t *testing.T, lane isolationLane) (worktree.GitRunner, *execenv.LocalExecutionEnvironment, worktree.LockState) {
 	t.Helper()
 	local, ok := r.s.currentEnv().(*execenv.LocalExecutionEnvironment)
 	if !ok {
@@ -673,16 +648,14 @@ func (r *wtRepo) laneDisposalRunner(t *testing.T, lane isolationLane) (worktree.
 	if mainRoot == "" {
 		t.Fatal("could not resolve main repo root for lane")
 	}
-	run := r.s.newWorktreeGitRunner(context.Background(), local.WithWorkingDirectory(mainRoot))
-	locked, reason, err := lockStateOf(run, lanePath)
+	control := local.WithWorkingDirectory(mainRoot)
+	run := r.s.newWorktreeGitRunner(context.Background(), control)
+	entry, err := worktree.ReadEntry(run, lanePath)
 	if err != nil {
-		t.Fatalf("lockStateOf: %v", err)
+		t.Fatalf("lock inspection: %v", err)
 	}
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, r.s.id, lane.delegateID)
-	}
-	return run, st
+	st := entry.LockState(r.s.id, lane.delegateID)
+	return run, control, st
 }
 
 // TestDisposeUnchangedLaneMechanics_RelockPolicy: a late dirty write races the
@@ -694,14 +667,14 @@ func TestDisposeUnchangedLaneMechanics_RelockPolicy(t *testing.T) {
 	delegateID, lanePath, _ := r.seedIsolationLane(t)
 	lane := isolationLane{delegateID: delegateID, path: lanePath, branch: delegateID}
 	metaDir := r.metaDir(t, r.canonicalMain(t))
-	run, st := r.laneDisposalRunner(t, lane)
+	run, control, st := r.laneDisposalRunner(t, lane)
 	r.s.worktreeDisposeBeforeRemove = func(p string) {
 		_ = os.WriteFile(filepath.Join(p, "raced.txt"), []byte("late\n"), 0o644)
 	}
 
-	outcome, note := r.s.disposeUnchangedLaneMechanics(run, st, lane, metaDir, downgradeRelockKeep, false)
+	outcome, note := r.s.disposeUnchangedLaneMechanics(run, control, st, lane, metaDir, downgradeRelockKeep, false)
 
-	if outcome != laneKeptDirty {
+	if outcome != laneKept {
 		t.Fatal("relock policy: lane not kept after refused remove")
 	}
 	if !strings.Contains(note, "re-locked") {
@@ -731,14 +704,14 @@ func TestDisposeUnchangedLaneMechanics_UnlockPolicy(t *testing.T) {
 	delegateID, lanePath, _ := r.seedIsolationLane(t)
 	lane := isolationLane{delegateID: delegateID, path: lanePath, branch: delegateID}
 	metaDir := r.metaDir(t, r.canonicalMain(t))
-	run, st := r.laneDisposalRunner(t, lane)
+	run, control, st := r.laneDisposalRunner(t, lane)
 	r.s.worktreeDisposeBeforeRemove = func(p string) {
 		_ = os.WriteFile(filepath.Join(p, "raced.txt"), []byte("late\n"), 0o644)
 	}
 
-	outcome, note := r.s.disposeUnchangedLaneMechanics(run, st, lane, metaDir, downgradeUnlockKeep, false)
+	outcome, note := r.s.disposeUnchangedLaneMechanics(run, control, st, lane, metaDir, downgradeUnlockKeep, false)
 
-	if outcome != laneKeptDirty {
+	if outcome != laneKept {
 		t.Fatal("unlock policy: lane not kept after refused remove")
 	}
 	if !strings.Contains(note, "kept unlocked") {
@@ -830,7 +803,7 @@ func TestDisposeOneDelegateLane_MissingSidecarLeavesLane(t *testing.T) {
 }
 
 // TestDisposeOneDelegateLane_LockStateUnverifiableLeavesLane: when the git
-// call lockStateOf needs (`worktree list --porcelain`) itself fails, the lane
+// call lock inspection needs (`worktree list --porcelain`) itself fails, the lane
 // is left entirely alone rather than guessed at.
 func TestDisposeOneDelegateLane_LockStateUnverifiableLeavesLane(t *testing.T) {
 	t.Parallel()
@@ -850,9 +823,8 @@ func TestDisposeOneDelegateLane_LockStateUnverifiableLeavesLane(t *testing.T) {
 }
 
 // TestDisposeOneDelegateLane_UnresolvableMainRootLeavesLane: a lane whose own
-// ".git" pointer no longer resolves to a main repo root (corrupted content,
-// with git unavailable for the binary fallback) is left alone rather than
-// guessed at.
+// ".git" pointer is corrupted, with git unavailable to say anything about it, is
+// left alone rather than guessed at.
 func TestDisposeOneDelegateLane_UnresolvableMainRootLeavesLane(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
@@ -882,7 +854,7 @@ func TestDisposeOneDelegateLane_UnchangedCheckFailsKeepsAndUnlocks(t *testing.T)
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	delegateID, lanePath, _ := r.seedIsolationLane(t)
-	gitFailOnArgsRepoShim(t, r.mainRoot, "-C", lanePath, "status", "--porcelain=v1", "--untracked-files=all")
+	withScriptedGitRunner(t, r.s, failGitArgsFrom(1, statusArgv(lanePath)...))
 
 	r.s.disposeDelegateLanesAtClose(context.Background())
 
@@ -1008,7 +980,7 @@ func TestDisposeOneDelegateLane_BranchDeleteFailureWarnsButLaneStillGone(t *test
 	r := newWorktreeRepo(t)
 	delegateID, lanePath, _ := r.seedIsolationLane(t)
 	metaDir := r.metaDir(t, r.canonicalMain(t))
-	gitFailOnArgsRepoShim(t, r.mainRoot, "branch", "-D", delegateID)
+	withScriptedGitRunner(t, r.s, failGitArgsFrom(1, "branch", "-D", delegateID))
 
 	r.s.disposeDelegateLanesAtClose(context.Background())
 
@@ -1130,26 +1102,22 @@ func TestUnlockOwnManagedWorktreeAtClose_BoundedByCloseBudget(t *testing.T) {
 	commands := 0
 	unbounded := false
 	longest := time.Duration(0)
-	t.Cleanup(func() { r.s.cfg.testOnly.worktreeGitRunner = nil })
-	r.s.cfg.testOnly.worktreeGitRunner = func(runCtx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		run := gitRunner(runCtx, env)
-		return func(args ...string) (string, error) {
-			commands++
-			deadline, ok := runCtx.Deadline()
-			switch {
-			case !ok:
-				unbounded = true
-			default:
-				if left := time.Until(deadline); left > longest {
-					longest = left
-				}
+	withWorktreeGitRunner(t, r.s, func(runCtx context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		commands++
+		deadline, ok := runCtx.Deadline()
+		switch {
+		case !ok:
+			unbounded = true
+		default:
+			if left := time.Until(deadline); left > longest {
+				longest = left
 			}
-			if len(args) > 1 && args[0] == "worktree" && args[1] == "unlock" {
-				return "", errors.New("git wedged")
-			}
-			return run(args...)
 		}
-	}
+		if len(args) > 1 && args[0] == "worktree" && args[1] == "unlock" {
+			return "", errors.New("git wedged"), true
+		}
+		return "", nil, false
+	})
 
 	start := time.Now()
 	r.s.unlockOwnManagedWorktreeAtClose(context.Background())
@@ -1171,10 +1139,6 @@ func TestUnlockOwnManagedWorktreeAtClose_BoundedByCloseBudget(t *testing.T) {
 	if !anyContainsAll(msgs, path, "unlocking own worktree", "failed") {
 		t.Errorf("no warning naming the lane the pass could not release: %v", msgs)
 	}
-	// TRIPWIRE: the wedged unlock fails immediately, so the pass finishes in
-	// milliseconds. This bound derives from the release budget rather than a
-	// wall-clock literal and sits orders of magnitude above that, so it trips only
-	// if the pass starts waiting a budget out instead of honouring its deadline.
 	if bound := laneCloseReleaseBudget(context.Background()) / 4; elapsed > bound {
 		t.Errorf("pass took %s, want well under %s", elapsed, bound)
 	}
@@ -1215,46 +1179,42 @@ func TestUnlockOwnManagedWorktreeAtClose_ReleaseBudgetIsNotTheCascades(t *testin
 	var cascadeLeft atomic.Int64
 	var releaseBounded atomic.Bool
 	cascadeCtx := make(chan context.Context, 1)
-	t.Cleanup(func() { r.s.cfg.testOnly.worktreeGitRunner = nil })
-	r.s.cfg.testOnly.worktreeGitRunner = func(runCtx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		run := gitRunner(runCtx, env)
-		return func(args ...string) (string, error) {
-			if len(args) > 1 && args[0] == "worktree" && args[1] == "list" {
-				switch listings.Add(1) {
-				case 1:
-					deadline, ok := runCtx.Deadline()
-					if !ok {
-						t.Error("the residue sweep ran without the cascade deadline; this test can no longer burn the cascade budget")
-						break
-					}
-					cascadeCtx <- runCtx
-					burn := time.NewTimer(time.Until(deadline) * 3 / 4)
-					defer burn.Stop()
-					select {
-					case <-burn.C:
-					case <-runCtx.Done():
-					}
-				case 2:
-					// Compare the two ABSOLUTE deadlines, never the time left on
-					// each: an inherited context carries the cascade's own deadline
-					// instant, and two time.Until calls a few hundred nanoseconds
-					// apart on that one instant differ just enough to read as "later".
-					deadline, bounded := runCtx.Deadline()
-					releaseBounded.Store(bounded)
-					if bounded {
-						releaseDeadline.Store(deadline.UnixNano())
-					}
-					if cascade := <-cascadeCtx; cascade != nil {
-						if deadline, ok := cascade.Deadline(); ok {
-							cascadeDeadline.Store(deadline.UnixNano())
-							cascadeLeft.Store(int64(time.Until(deadline)))
-						}
+	withWorktreeGitRunner(t, r.s, func(runCtx context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		if len(args) > 1 && args[0] == "worktree" && args[1] == "list" {
+			switch listings.Add(1) {
+			case 1:
+				deadline, ok := runCtx.Deadline()
+				if !ok {
+					t.Error("the residue sweep ran without the cascade deadline; this test can no longer burn the cascade budget")
+					break
+				}
+				cascadeCtx <- runCtx
+				burn := time.NewTimer(time.Until(deadline) * 3 / 4)
+				defer burn.Stop()
+				select {
+				case <-burn.C:
+				case <-runCtx.Done():
+				}
+			case 2:
+				// Compare the two ABSOLUTE deadlines, never the time left on
+				// each: an inherited context carries the cascade's own deadline
+				// instant, and two time.Until calls a few hundred nanoseconds
+				// apart on that one instant differ just enough to read as "later".
+				deadline, bounded := runCtx.Deadline()
+				releaseBounded.Store(bounded)
+				if bounded {
+					releaseDeadline.Store(deadline.UnixNano())
+				}
+				if cascade := <-cascadeCtx; cascade != nil {
+					if deadline, ok := cascade.Deadline(); ok {
+						cascadeDeadline.Store(deadline.UnixNano())
+						cascadeLeft.Store(int64(time.Until(deadline)))
 					}
 				}
 			}
-			return run(args...)
 		}
-	}
+		return "", nil, false
+	})
 
 	r.s.Close()
 
@@ -1393,11 +1353,12 @@ func TestUnlockOwnManagedWorktreeAtClose_ListingFailsWarns(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	path := res["path"].(string)
-	restore := hideGitInRepo(t, r.mainRoot)
+	withScriptedGitRunner(t, r.s, func(args []string) (string, error, bool) {
+		return "", errors.New("git unavailable"), true
+	})
 
 	r.s.unlockOwnManagedWorktreeAtClose(context.Background())
 
-	restore()
 	if _, locked, _ := r.laneLocked(t, path); !locked {
 		t.Error("own worktree wrongly unlocked when the registry read failed")
 	}
@@ -1418,15 +1379,12 @@ func TestUnlockOwnManagedWorktreeAtClose_UnlockFailsWarns(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	path := res["path"].(string)
-	r.s.cfg.testOnly.worktreeGitRunner = func(runCtx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		run := gitRunner(runCtx, env)
-		return func(args ...string) (string, error) {
-			if len(args) > 1 && args[0] == "worktree" && args[1] == "unlock" {
-				return "", errors.New("unlock refused")
-			}
-			return run(args...)
+	withWorktreeGitRunner(t, r.s, func(_ context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		if len(args) > 1 && args[0] == "worktree" && args[1] == "unlock" {
+			return "", errors.New("unlock refused"), true
 		}
-	}
+		return "", nil, false
+	})
 
 	r.s.unlockOwnManagedWorktreeAtClose(context.Background())
 
@@ -1460,25 +1418,17 @@ func TestCloseBudget_ExhaustedMidPass_LanesLeftSafe(t *testing.T) {
 	idA, pathA, _ := r.seedIsolationLane(t)
 	idB, pathB, _ := r.seedIsolationLane(t)
 
-	// TRIPWIRE: this deadline stands in for an effectively-unlimited close
-	// budget; the fake git runner below calls cancel() explicitly on the
-	// first "worktree list" query, so this hour-long value is never actually
-	// awaited and only bounds the test if that manual cancellation itself
-	// regresses and never fires.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
 	cancelled := false
-	r.s.cfg.testOnly.worktreeGitRunner = func(runCtx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		run := gitRunner(runCtx, env)
-		return func(args ...string) (string, error) {
-			if !cancelled && len(args) == 3 && args[0] == "worktree" && args[1] == "list" && args[2] == "--porcelain" {
-				cancelled = true
-				cancel()
-				return "", runCtx.Err()
-			}
-			return run(args...)
+	withWorktreeGitRunner(t, r.s, func(runCtx context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		if !cancelled && len(args) == 3 && args[0] == "worktree" && args[1] == "list" && args[2] == "--porcelain" {
+			cancelled = true
+			cancel()
+			return "", runCtx.Err(), true
 		}
-	}
+		return "", nil, false
+	})
 	r.s.disposeDelegateLanesAtClose(ctx)
 
 	for id, path := range map[string]string{idA: pathA, idB: pathB} {
@@ -1565,5 +1515,16 @@ func TestCloseBudget_Unexpired_NoTailWarning(t *testing.T) {
 	}
 	if anyContainsAll(warningMessages(r.s), "close budget exhausted") {
 		t.Errorf("tail warning emitted under an unexpired budget: %v", warningMessages(r.s))
+	}
+}
+
+// TestShippedLaneClosePassBudgetIsFifteenMinutes pins the shipped close pass
+// budget, which a test that needs a shorter one sets for itself
+// (shortenCloseCascadeBudget).
+//
+// Serial: it reads the process-wide budget.
+func TestShippedLaneClosePassBudgetIsFifteenMinutes(t *testing.T) {
+	if got, want := laneClosePassBudget(), 15*time.Minute; got != want {
+		t.Errorf("shipped close pass budget = %s, want %s", got, want)
 	}
 }

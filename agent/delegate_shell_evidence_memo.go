@@ -3,6 +3,8 @@ package agent
 import (
 	"os"
 	"sync"
+
+	"primeradiant.com/evener/agent/internal/filecheck"
 )
 
 // shellEvidenceMemo keeps the runtime-loss evidence last read from each shell
@@ -34,7 +36,7 @@ func (m *shellEvidenceMemo) read(path string) (shellRuntimeLossEvidence, error) 
 		m.mu.Lock()
 		entry, known := m.entries[path]
 		m.mu.Unlock()
-		if known && sameJournalContent(entry.journal, journal) {
+		if known && filecheck.SameJournalContent(entry.journal, journal) {
 			return entry.evidence, nil
 		}
 	}
@@ -50,8 +52,4 @@ func (m *shellEvidenceMemo) read(path string) (shellRuntimeLossEvidence, error) 
 	}
 	m.entries[path] = shellEvidenceEntry{journal: journal, evidence: evidence}
 	return evidence, nil
-}
-
-func sameJournalContent(a, b os.FileInfo) bool {
-	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }

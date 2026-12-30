@@ -9,15 +9,12 @@
 # `go test` unit coverage: together they show what ALL tests + real e2e reach.
 #
 # WHAT IT RUNS: a no-network, no-credential battery covering every evener
-# subcommand's help/dispatch/error path (the bulk of the cmd/* surface). With
-# EVENER_E2E_LIVE=1 it also runs the live scenario scripts in test/ (which need
-# real provider credentials) under the same GOCOVERDIR.
+# subcommand's help/dispatch/error path (the bulk of the cmd/* surface).
 #
 # USAGE:
 #   scripts/coverage/e2e-cover.sh                 # CLI battery, print cmd/* coverage
 #   scripts/coverage/e2e-cover.sh --merge-unit    # also run unit tests, print COMBINED %
 #   scripts/coverage/e2e-cover.sh --html OUT.html # write an HTML coverage report
-#   EVENER_E2E_LIVE=1 scripts/coverage/e2e-cover.sh # additionally run live provider scripts
 #
 # OUTPUT: a merged textfmt profile (path printed) + a per-package cmd/* summary.
 # The profile is combinable with the unit profile (union) via --merge-unit.
@@ -28,7 +25,11 @@ set -uo pipefail
 # beginning with `-` from being read as an option.
 repo_root="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" \
 	|| { echo "e2e-cover.sh: cannot resolve the repo root" >&2; exit 1; }
-cd "$repo_root"
+cd "$repo_root" || {
+	echo "e2e-cover.sh: cannot enter $repo_root" >&2
+	exit 1
+}
+. "$repo_root/scripts/lib/gate-surface-lib.sh"
 
 merge_unit=false
 html_out=""
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		--merge-unit) merge_unit=true; shift ;;
 		--html) html_out="$2"; shift 2 ;;
-		-h|--help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		-h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
 		*) echo "unknown flag: $1" >&2; exit 2 ;;
 	esac
 done
@@ -120,15 +121,6 @@ if command -v curl >/dev/null 2>&1; then
 	wait "$hub_pid" 2>/dev/null || true
 fi
 
-if [ "${EVENER_E2E_LIVE:-0}" = "1" ]; then
-	echo "==> EVENER_E2E_LIVE=1: running live provider scripts under GOCOVERDIR"
-	export GOCOVERDIR="$covdir" EVENER_BIN="$evener"
-	for s in test/*.sh; do
-		[ -f "$s" ] || continue
-		echo "    $s"; bash "$s" >/dev/null 2>&1 || true
-	done
-fi
-
 e2e_prof="$workdir/e2e.prof"
 go tool covdata textfmt -i="$covdir" -o="$e2e_prof" || { echo "covdata textfmt failed" >&2; exit 1; }
 echo
@@ -139,27 +131,25 @@ if $merge_unit; then
 	echo
 	echo "==> running unit tests for the merge (whole repo -coverpkg)"
 	unit_prof="$workdir/unit.prof"
-	go test -count=1 -coverpkg=./... -coverprofile="$unit_prof" ./... >/dev/null 2>&1 || true
+	# The gate's own selection, and no combined number from a run that did not
+	# finish: a failed or timed-out package leaves the profile short, and the
+	# percentage would read as a drop in coverage.
+	if ! go test -count=1 -timeout 30m -coverpkg=./... -coverprofile="$unit_prof" -run "$GATE_TEST_RUN" \
+		-skip "$(gate_shard_skip "$GATE_FUZZ_TEST_SKIP" "$GATE_HUB_INTEGRATION_RUN")" ./... >"$workdir/unit.log" 2>&1; then
+		echo "e2e-cover: unit tests failed, so there is no combined number (log: $workdir/unit.log)" >&2
+		exit 1
+	fi
 	# union the two textfmt profiles: a block is covered if EITHER run hit it.
 	# `covstmt --union` does exactly that — it dedupes blocks by position across
 	# the named profiles and unions hits, the accounting coverage-floor.sh uses —
-	# so this number cannot drift from the ratchet's. It reads the profiles
+	# so this number cannot drift from that report's. It reads the profiles
 	# directly instead of concatenating them, so a profile whose final line lacks
 	# a newline cannot fuse with the next profile's header and drop a block.
-	# Missing inputs are skipped, as the Python did.
-	union_inputs=()
-	for prof in "$unit_prof" "$e2e_prof"; do
-		[ -f "$prof" ] && union_inputs+=("$prof")
-	done
-	if [ "${#union_inputs[@]}" -eq 0 ]; then
-		echo "e2e-cover: no profiles to union for the combined count" >&2
-		exit 1
-	fi
 	# Capture the count and check its status before parsing: a failed `go run`
 	# or covstmt must fail this report loudly, not leave `read` with empty
 	# fields that print as a malformed, successful-looking coverage line.
-	if ! cov_line="$(go run ./cmd/evener-dev/bin dev covstmt --union "${union_inputs[@]}")"; then
-		echo "e2e-cover: covstmt --union failed on ${union_inputs[*]}" >&2
+	if ! cov_line="$(go run ./cmd/evener-dev/bin dev covstmt --union "$unit_prof" "$e2e_prof")"; then
+		echo "e2e-cover: covstmt --union failed on $unit_prof $e2e_prof" >&2
 		exit 1
 	fi
 	read -r cov tot <<<"$cov_line"

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -15,14 +17,6 @@ import (
 // session_tools_notes.go. The event shapes match the tool emissions exactly
 // (notesUpdatedData/urlsUpdatedData), so the projector sees one stream no
 // matter which channel mutated the store.
-
-// Outer mutation methods for the daemon notes verbs. They name the
-// retry-safe journal records below, mirroring the turn-verb method constants
-// beside executeAtomic.
-const (
-	clientMutationMethodNotesHumanSet = "notes/human/set"
-	clientMutationMethodUrlsRemove    = "urls/remove"
-)
 
 // SetHumanNote atomically accepts the canonical whiteboard and its notification.
 // The raw request is journaled so retries cannot change their payload.
@@ -34,36 +28,36 @@ func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHuma
 	if err := s.ensureClientMutationStore(); err != nil {
 		return appwire.NotesHumanSetResponse{}, NormalizeClientMutationError(clientMutationID, err)
 	}
-	request, err := newClientMutationRequest(clientMutationMethodNotesHumanSet, clientMutationID, struct{ Note string }{Note: note})
+	request, err := mutationstore.NewRequest(mutationstore.MethodNotesHumanSet, clientMutationID, struct{ Note string }{Note: note})
 	if err != nil {
 		return appwire.NotesHumanSetResponse{}, NormalizeClientMutationError(clientMutationID, err)
 	}
 	s.notesUpdateMu.Lock()
 	defer s.notesUpdateMu.Unlock()
 	changed := false
-	lookup, err := s.clientMutations.executeAtomic(request, nil, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
+	lookup, err := s.clientMutations.ExecuteAtomic(request, nil, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
 		stored, changedNow := humanNoteValue(snapshot, note)
 		changed = changedNow
 		if changed && snapshot.InterruptFence != nil {
-			rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
+			mutationstore.Reject(record, appwire.Conflict("turn interrupt is pending"))
 			return nil
 		}
 		projection := applyHumanNoteCommit(snapshot, record, stored, changed)
-		response := appwire.NotesHumanSetResponse{Note: stored, Receipt: mutationReceipt(s.ID(), *record, appwire.MutationDispositionApplied, projection)}
+		response := appwire.NotesHumanSetResponse{Note: stored, Receipt: mutationstore.Receipt(s.ID(), *record, appwire.MutationDispositionApplied, projection)}
 		result, err := json.Marshal(response)
 		if err != nil {
 			return err
 		}
-		applyClientMutationRecord(record, result, projection)
+		mutationstore.ApplyRecord(record, result, projection)
 		return nil
 	})
 	// A post-rename error can still be a committed effect. Project and wake
 	// that acceptance before reporting uncertainty, so live reads do not wait
 	// for a client retry to discover durable state.
 	if err != nil && changed {
-		lookup.Record = s.clientMutations.committed().Journal[clientMutationID]
+		lookup.Record = s.clientMutations.Committed().Journal[clientMutationID]
 	}
-	if lookup.Record.OperationState == clientMutationOperationApplied || lookup.Record.OperationState == clientMutationOperationTerminal {
+	if lookup.Record.OperationState == mutationstore.OperationApplied || lookup.Record.OperationState == mutationstore.OperationTerminal {
 		// The commit landed (a post-rename error still reports it through the
 		// store), so the canonical note is now readable. Publish before the
 		// emission so the emitted snapshot and every reader agree on it.
@@ -88,25 +82,25 @@ func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHuma
 // served the original call, and one that predates the write-path strip can
 // carry controls; the response is rendered by clients, so the value handed
 // out is stripped while the journal keeps its historical record. Stripping
-// is deliberately not normalizeWhiteboard: the journaled value was already
+// is deliberately not notes.NormalizeWhiteboard: the journaled value was already
 // normalized by the binary that served the call, and an older binary's rule
 // differs (its clamp could leave a trailing space, and it joined lines), so
 // re-normalizing could hand back a different value than the original call
 // returned.
-func replayNotesHumanSetResponse(sessionID, clientMutationID string, lookup clientMutationLookup) (appwire.NotesHumanSetResponse, error) {
-	if lookup.Record.OperationState == clientMutationOperationRejected {
-		return appwire.NotesHumanSetResponse{}, clientMutationRejectionError(lookup.Record)
+func replayNotesHumanSetResponse(sessionID, clientMutationID string, lookup mutationstore.Lookup) (appwire.NotesHumanSetResponse, error) {
+	if lookup.Record.OperationState == mutationstore.OperationRejected {
+		return appwire.NotesHumanSetResponse{}, mutationstore.RejectionError(lookup.Record)
 	}
 	var response appwire.NotesHumanSetResponse
-	if err := replayClientMutationResult(lookup.Record, &response); err != nil {
+	if err := mutationstore.ReplayResult(lookup.Record, &response); err != nil {
 		return response, NormalizeClientMutationError(clientMutationID, err)
 	}
-	response.Note = stripTextControls(response.Note)
+	response.Note = runetrim.StripTextControls(response.Note)
 	disposition := appwire.MutationDispositionApplied
-	if lookup.Disposition == clientMutationDispositionReplayed {
+	if lookup.Disposition == mutationstore.DispositionReplayed {
 		disposition = appwire.MutationDispositionReplayed
 	}
-	response.Receipt = mutationReceipt(sessionID, lookup.Record, disposition, lookup.Record.ProjectionState)
+	response.Receipt = mutationstore.Receipt(sessionID, lookup.Record, disposition, lookup.Record.ProjectionState)
 	return response, nil
 }
 
@@ -155,7 +149,7 @@ func (s *Session) RemoveSessionURL(outerID, id string) (bool, error) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		return false, err
 	}
-	request, err := newClientMutationRequest(clientMutationMethodUrlsRemove, outerID, struct {
+	request, err := mutationstore.NewRequest(mutationstore.MethodUrlsRemove, outerID, struct {
 		ID string
 	}{ID: id})
 	if err != nil {
@@ -167,9 +161,9 @@ func (s *Session) RemoveSessionURL(outerID, id string) (bool, error) {
 	unknown := appwire.InvalidParams(fmt.Sprintf("no URL entry with id %q", id))
 	s.notesUpdateMu.Lock()
 	urls := s.snapshotSessionURLsLocked()
-	lookup, err := s.clientMutations.reservePrepared(request, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
+	lookup, err := s.clientMutations.ReservePrepared(request, func(_ *mutationstore.Snapshot, record *mutationstore.Record) error {
 		if !slices.ContainsFunc(urls, func(entry schema.SessionURL) bool { return entry.ID == id }) {
-			rejectClientMutation(record, unknown)
+			mutationstore.Reject(record, unknown)
 		}
 		return nil
 	})
@@ -179,15 +173,15 @@ func (s *Session) RemoveSessionURL(outerID, id string) (bool, error) {
 		return false, err
 	}
 	switch {
-	case lookup.Record.OperationState == clientMutationOperationRejected:
-		return false, clientMutationRejectionError(lookup.Record)
-	case lookup.Disposition == clientMutationDispositionReplayed:
+	case lookup.Record.OperationState == mutationstore.OperationRejected:
+		return false, mutationstore.RejectionError(lookup.Record)
+	case lookup.Disposition == mutationstore.DispositionReplayed:
 		var recorded appwire.UrlsRemoveResponse
-		if err := replayClientMutationResult(lookup.Record, &recorded); err != nil {
+		if err := mutationstore.ReplayResult(lookup.Record, &recorded); err != nil {
 			return false, NormalizeClientMutationError(outerID, err)
 		}
 		return true, nil
-	case lookup.Disposition == clientMutationDispositionJoined:
+	case lookup.Disposition == mutationstore.DispositionJoined:
 		<-lookup.OwnerDone
 		return s.RemoveSessionURL(outerID, id)
 	}
@@ -223,8 +217,8 @@ func (s *Session) RemoveSessionURL(outerID, id string) (bool, error) {
 			s.emit(urlsUpdatedData(s.snapshotSessionURLsLocked()))
 			return s.applyUrlsRemoveResult(lookup.Lease, outerID)
 		}
-		if err := s.clientMutations.update(lookup.Lease, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
-			rejectClientMutation(record, unknown)
+		if err := s.clientMutations.Update(lookup.Lease, func(_ *mutationstore.Snapshot, record *mutationstore.Record) error {
+			mutationstore.Reject(record, unknown)
 			return nil
 		}); err != nil {
 			return false, NormalizeClientMutationError(outerID, err)
@@ -258,7 +252,7 @@ func (s *Session) RemoveSessionURL(outerID, id string) (bool, error) {
 func (s *Session) snapshotSessionURLsLocked() []schema.SessionURL {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]schema.SessionURL(nil), s.sessionURLs...)
+	return s.notes.StagedURLs()
 }
 
 // restoreSessionURLsLocked replaces the session URL list. Callers hold
@@ -266,7 +260,7 @@ func (s *Session) snapshotSessionURLsLocked() []schema.SessionURL {
 func (s *Session) restoreSessionURLsLocked(urls []schema.SessionURL) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessionURLs = append([]schema.SessionURL(nil), urls...)
+	s.notes.RestoreURLs(urls)
 }
 
 // mutateAgentNoteSerialized stores the agent note, persists it, and emits
@@ -285,7 +279,7 @@ func (s *Session) mutateAgentNoteSerialized(note string) (stored string, changed
 	stored, changed = s.stageAgentNote(note)
 	if err = s.persistNotesMetaLocked(); err != nil {
 		s.mu.Lock()
-		s.agentNote = prevAgent
+		s.notes.RestoreAgentNote(prevAgent)
 		s.mu.Unlock()
 		s.metaSaveMu.Unlock()
 		return stored, changed, "", "", err
@@ -367,14 +361,14 @@ func (s *Session) mutateSessionURLRemoveSerialized(id string) (removed bool, url
 
 // applyUrlsRemoveResult commits an empty success beside its outer reservation.
 // The response carries no state; the record's presence is the replay marker.
-func (s *Session) applyUrlsRemoveResult(lease *clientMutationLease, outerID string) (bool, error) {
+func (s *Session) applyUrlsRemoveResult(lease *mutationstore.Lease, outerID string) (bool, error) {
 	result, err := json.Marshal(appwire.UrlsRemoveResponse{})
 	if err != nil {
 		lease.Release()
 		return true, NormalizeClientMutationError(outerID, err)
 	}
-	if err := s.clientMutations.update(lease, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
-		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
+	if err := s.clientMutations.Update(lease, func(_ *mutationstore.Snapshot, record *mutationstore.Record) error {
+		mutationstore.ApplyRecord(record, result, mutationstore.AcceptedProjection(record.Method))
 		return nil
 	}); err != nil {
 		return true, NormalizeClientMutationError(outerID, err)
@@ -402,13 +396,5 @@ func (s *Session) HumanNoteForTest() string {
 func (s *Session) SessionURLsForTest() []schema.SessionURL {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]schema.SessionURL(nil), s.sessionURLs...)
+	return s.notes.StagedURLs()
 }
-
-// The literal framing shared-notes blocks are rendered with. Kept as constants
-// so the escaping helper can re-frame a raw block exactly as the renderer wrote
-// it, without parsing attacker-influenced text.
-const (
-	notesBlockOpen  = "<shared-notes>\n"
-	notesBlockClose = "</shared-notes>"
-)

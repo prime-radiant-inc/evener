@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -98,14 +97,14 @@ func worktreeUnmanagedItem(e WorktreeListEntry) string {
 // operation that converts one and stating exactly how far evener's hands-off
 // treatment goes meanwhile — the two facts a reader needs to act. The digest
 // promises only what remove step 5 delivers: an unmanaged worktree is never
-// pruned, and never removed unless the caller passes force.
+// swept, and never removed unless the caller passes force.
 func worktreeUnmanagedSummary(unmanaged []WorktreeListEntry) string {
 	if len(unmanaged) == 0 {
 		return ""
 	}
 	joined := cappedJoin(unmanaged, maxSummaryItemsUnpaged, worktreeUnmanagedItem)
 	return fmt.Sprintf(
-		" %d unmanaged worktree(s) under the managed root, which evener never prunes and never removes without force — use manage_worktree adopt with the path to take one over: %s.",
+		" %d unmanaged worktree(s) under the managed root, which evener never sweeps and never removes without force — use manage_worktree adopt with the path to take one over: %s.",
 		len(unmanaged), joined)
 }
 
@@ -120,7 +119,7 @@ func worktreeUnmanagedSummaryPaged(unmanaged []WorktreeListEntry, totalUnmanaged
 	}
 	joined := cappedJoin(unmanaged, maxSummaryItemsPaged, worktreeUnmanagedItem)
 	return fmt.Sprintf(
-		" %d of %d unmanaged worktree(s) under the managed root, which evener never prunes and never removes without force — use manage_worktree adopt with the path to take one over: %s.",
+		" %d of %d unmanaged worktree(s) under the managed root, which evener never sweeps and never removes without force — use manage_worktree adopt with the path to take one over: %s.",
 		len(unmanaged), totalUnmanaged, joined)
 }
 
@@ -216,9 +215,9 @@ func worktreeListEntryToMap(e WorktreeListEntry) map[string]any {
 	}
 }
 
-// worktreePruneEntryToMap renders a WorktreePruneEntry into the tool result
-// shape (spec §5 prune's report shape).
-func worktreePruneEntryToMap(e WorktreePruneEntry) map[string]any {
+// worktreeSweepEntryToMap renders a WorktreeSweepEntry into the tool result
+// shape (spec §5 sweep's report shape).
+func worktreeSweepEntryToMap(e WorktreeSweepEntry) map[string]any {
 	return map[string]any{
 		"name":             e.Name,
 		"path":             e.Path,
@@ -229,12 +228,12 @@ func worktreePruneEntryToMap(e WorktreePruneEntry) map[string]any {
 	}
 }
 
-// worktreePruneEntryMaps renders a prune report list into its tool result
+// worktreeSweepEntryMaps renders a sweep report list into its tool result
 // shape.
-func worktreePruneEntryMaps(es []WorktreePruneEntry) []map[string]any {
+func worktreeSweepEntryMaps(es []WorktreeSweepEntry) []map[string]any {
 	out := make([]map[string]any, len(es))
 	for i, e := range es {
-		out[i] = worktreePruneEntryToMap(e)
+		out[i] = worktreeSweepEntryToMap(e)
 	}
 	return out
 }
@@ -255,7 +254,7 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 	if err != nil {
 		return WorktreeListResult{}, err
 	}
-	run, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
+	run, _, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
 	if err != nil {
 		return WorktreeListResult{}, err
 	}
@@ -268,19 +267,14 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 	}
 
 	// Step 2: filter to evener-managed worktrees, canonicalized comparison.
-	projectDir := filepath.Join(st.worktreeRoot, st.project.ID)
-	metaDir := metaDirForProject(projectDir)
-	managedPorcelain := managedPorcelainEntries(worktree.ParsePorcelain(out), projectDir)
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	managedPorcelain := owned.Entries(worktree.ParsePorcelain(out))
 
 	totalManaged := 0
 	totalUnmanaged := 0
-	hasMetaList := make([]bool, len(managedPorcelain))
-	sidecars := make([]worktree.Sidecar, len(managedPorcelain))
 
-	for i, e := range managedPorcelain {
-		if sc, scErr := worktree.ReadSidecar(metaDir, e.Name); scErr == nil {
-			hasMetaList[i] = true
-			sidecars[i] = sc
+	for _, e := range managedPorcelain {
+		if e.Record != nil {
 			totalManaged++
 		} else {
 			totalUnmanaged++
@@ -299,7 +293,7 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 		offset = pagination[1]
 	}
 
-	var page []managedEntry
+	var page []worktree.ManagedEntry
 	truncated := false
 	nextOffset := 0
 
@@ -320,8 +314,7 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 	// Step 3: build one structured entry per worktree on the sliced page.
 	entries := make([]WorktreeListEntry, 0, len(page))
 	unmanaged := make([]WorktreeListEntry, 0)
-	for pageIdx, e := range page {
-		origIdx := offset + pageIdx
+	for _, e := range page {
 		entry := WorktreeListEntry{
 			Name:           e.Name,
 			Path:           e.Path,
@@ -333,8 +326,7 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 			PrunableReason: e.PrunableReason,
 		}
 
-		if hasMetaList[origIdx] {
-			sc := sidecars[origIdx]
+		if sc := e.Record; sc != nil {
 			entry.HasMetadata = true
 			entry.CreatorSession = sc.CreatorSession
 			entry.DelegateID = sc.DelegateID
@@ -362,32 +354,24 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 				entry.AheadUnknown = true
 			}
 			if entry.HasMetadata && entry.BaseSHA != "" {
-				aheadOut, aErr := run("-C", e.Path, "rev-list", "--count", entry.BaseSHA+"..HEAD")
-				n, convErr := strconv.Atoi(strings.TrimSpace(aheadOut))
-				switch {
-				case aErr != nil, convErr != nil:
-					entry.AheadUnknown = true
-				default:
+				// A checked-out lane branch is HEAD; naming it would only judge
+				// the same commit twice.
+				laneBranch := e.Record.BranchOrName()
+				if entry.Branch == laneBranch {
+					laneBranch = ""
+				}
+				if n, _, ok := worktree.AheadCount(run, e.Path, entry.BaseSHA, laneBranch); ok {
 					entry.AheadCommits = n
+				} else {
+					entry.AheadUnknown = true
 				}
 				// A failed merge read leaves Merged false, which reads as
 				// "unmerged" — the direction that keeps the lane rather than
 				// inviting its removal, so it needs no unknown marker.
-				if tipOut, tErr := run("-C", e.Path, "rev-parse", "HEAD"); tErr == nil {
-					tip := strings.TrimSpace(tipOut)
-					// A 0-commit lane (tip == baseSHA) is "unchanged", not
-					// "merged": isAncestor(base, main) is trivially true since
-					// the branch was cut from main, but that is not evidence of
-					// a merge — it is the absence of any work to merge. Skip
-					// the Merged check so the lane reads as "0 ahead" rather
-					// than the misleading "merged".
-					if tip != entry.BaseSHA {
-						if mr, mErr := worktree.Merged(run, tip, entry.MergeTarget, entry.BaseSHA); mErr == nil {
-							entry.Merged = mr.Merged
-							entry.MergedArm = mr.Arm
-							entry.MergeTargetUnknown = mr.TargetUnknown
-						}
-					}
+				if merged, err := laneMerged(run, e.Path, laneBranch, entry.BaseSHA, entry.MergeTarget); err == nil {
+					entry.Merged = merged.Merged
+					entry.MergedArm = merged.Arm
+					entry.MergeTargetUnknown = merged.TargetUnknown
 				}
 			}
 		}
@@ -407,4 +391,37 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 		Truncated:      truncated,
 		NextOffset:     nextOffset,
 	}, nil
+}
+
+// laneMerged reports whether the commits a lane holds past its base, at HEAD and
+// on branch when one is named, are all merged into mergeTarget. An unmerged tip
+// decides the result. A tip at the base holds nothing to merge: the base is
+// trivially an ancestor of the target, which is no evidence of a merge, so a
+// lane with no commits reads as not merged.
+func laneMerged(run worktree.GitRunner, lanePath, branch, baseSHA, mergeTarget string) (worktree.MergedResult, error) {
+	head, err := run("-C", lanePath, "rev-parse", "HEAD")
+	if err != nil {
+		return worktree.MergedResult{}, err
+	}
+	tips := []string{strings.TrimSpace(head)}
+	if branch != "" {
+		tip, exists, err := worktree.BranchTip(run, branch)
+		if err != nil {
+			return worktree.MergedResult{}, err
+		}
+		if exists {
+			tips = append(tips, tip)
+		}
+	}
+	var result worktree.MergedResult
+	for _, tip := range tips {
+		if tip == baseSHA {
+			continue
+		}
+		result, err = worktree.Merged(run, tip, mergeTarget, baseSHA)
+		if err != nil || !result.Merged {
+			return result, err
+		}
+	}
+	return result, nil
 }

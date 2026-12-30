@@ -33,7 +33,6 @@ private func kindName(_ row: TranscriptRow) -> String {
     case .failure: "failure"
     case .attachments: "attachments"
     case .run(let run): "run:\(run.steps.count)"
-    case .time: "time"
     case .metrics: "metrics"
     }
 }
@@ -649,7 +648,7 @@ private func kindName(_ row: TranscriptRow) -> String {
     @Test func theRecordedSubagentCallsReplayWithTheDelegateAsItsOwnRow() throws {
         let wire = try ToolWire.load(path: "agent/testdata/subagentwire/calls.json")
         let rows = TranscriptRows.timeline(turns: [makeTurn(wire.folded, id: "turn_1")])
-        let session = TranscriptRows.session(rows, turns: [], calendar: Calendar(identifier: .gregorian))
+        let session = TranscriptRows.session(rows)
         #expect(session.count == 2)
         let delegate = activity(session.first)
         #expect(delegate?.toolName == "delegate")
@@ -666,7 +665,7 @@ private func kindName(_ row: TranscriptRow) -> String {
         let rows = TranscriptRows.timeline(
             turns: [makeTurn(wire.folded.filter { $0.turnId == "turn_1" }, id: "turn_1")], openAskCalls: [],
             cwd: wire.cwd)
-        let session = TranscriptRows.session(rows, turns: [], calendar: Calendar(identifier: .gregorian))
+        let session = TranscriptRows.session(rows)
         let steps = session.flatMap { row -> [TranscriptRow] in
             if case .run(let run) = row.content { return run.steps }
             return []

@@ -18,7 +18,7 @@ func FuzzWatchPendingStateProgram(f *testing.F) {
 			Message: fmt.Sprintf("pending-%d", variant),
 		})
 
-		pending := fixture.sourceJM.pendingWatchSendDeliveries(nil)
+		pending := fixture.sourceJM.pendingWatchSendDeliveries()
 		if len(pending) != 1 {
 			t.Fatalf("stable pending deliveries = %d, want 1", len(pending))
 		}

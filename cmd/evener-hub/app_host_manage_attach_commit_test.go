@@ -14,7 +14,8 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
+	"primeradiant.com/evener/internal/testperm"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // TestHostManageAddKeepsConcurrentAttachStateRecordedMidCommit pins the
@@ -70,11 +71,7 @@ func TestHostManageAddKeepsConcurrentAttachStateRecordedMidCommit(t *testing.T) 
 		row, err := m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{Name: "side", Address: "s.example"}})
 		addDone <- addResult{row: row, err: err}
 	}()
-	select {
-	case <-park:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the add never entered its mutation critical section")
-	}
+	testwait.Receive(t, "the add entering its mutation critical section", park)
 
 	// The parked add holds the mutation mutex: a failed TryLock proves the
 	// section the assertions below depend on.

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	acp "github.com/coder/acp-go-sdk"
 
@@ -68,7 +69,14 @@ func (piFullAdapter) prepareLaunch(ctx context.Context, cmd *exec.Cmd, profile a
 		shellquote.Literal(piBin),
 		shellquote.Literal(evenerMCPToolPrefix+"*"),
 	)
-	if err := fsatomic.Write(shimPath, []byte(shim), 0o700); err != nil {
+	// pi-acp executes the shim, which fails while any process has it open for
+	// writing. A child forked during the write would inherit that descriptor,
+	// so no fork overlaps it. Every launch rewrites the shim, so it needs no
+	// sync, which would hold up the daemon's other forks.
+	syscall.ForkLock.RLock()
+	err = fsatomic.WriteWithoutSync(shimPath, []byte(shim), 0o700)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		return acpFullLaunchSpec{}, fmt.Errorf("write pi launch shim: %w", err)
 	}
 	setEnvValue(&cmd.Env, "PI_ACP_PI_BIN", shimPath)

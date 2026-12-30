@@ -7,7 +7,8 @@ import { toolRendererFor } from "./toolRenderers";
 // read-only tool that forgets to opt in silently stops folding (roborev on
 // PR #947 caught find_session_transcripts) and a mutating tool that opts
 // into "quiet" would hide its effect inside a run. Pin every registered
-// tool's value here; a new tool has to take a position.
+// tool's value here, or in its own test file as the memory, notes and
+// compact_context tools do; a new tool has to take a position.
 const QUIET = [
   "read_file",
   "grep",
@@ -45,6 +46,9 @@ const NEVER = [
   "delegate_send",
   "job_send_message",
   "job_anything_else",
+  "job_watch",
+  "run_code",
+  "display_html",
 ];
 
 test.each(QUIET)("%s is a read-only step: fold quiet", (name) => {

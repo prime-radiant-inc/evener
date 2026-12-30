@@ -44,26 +44,41 @@ func TestAuthStorageSaveWritesExpectedPath(t *testing.T) {
 	}
 }
 
-func TestDefaultStateDirIsUserScoped(t *testing.T) {
-	xdgStateHome := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", xdgStateHome)
-
-	got, err := DefaultStateDir()
-	want := filepath.Join(xdgStateHome, "evener")
-	if err != nil || got != want {
-		t.Fatalf("DefaultStateDir() = %q, %v, want %q", got, err, want)
+func TestDefaultStateDirResolvesStateHome(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(processStateHome, childStateHome string) (string, error)
+		want func(processStateHome, childStateHome string) string
+	}{
+		{
+			name: "user scoped XDG state home",
+			call: func(string, string) (string, error) { return DefaultStateDir() },
+			want: func(processStateHome, _ string) string {
+				return filepath.Join(processStateHome, "evener")
+			},
+		},
+		{
+			name: "child state home wins over process state home",
+			call: func(_, childStateHome string) (string, error) {
+				return DefaultStateDirWithStateHome(childStateHome)
+			},
+			want: func(_, childStateHome string) string {
+				return filepath.Join(childStateHome, "evener")
+			},
+		},
 	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			processStateHome := filepath.Join(t.TempDir(), "process")
+			childStateHome := filepath.Join(t.TempDir(), "child")
+			t.Setenv("XDG_STATE_HOME", processStateHome)
 
-func TestDefaultStateDirWithStateHomeUsesChildEnvStateHome(t *testing.T) {
-	processStateHome := filepath.Join(t.TempDir(), "process")
-	childStateHome := filepath.Join(t.TempDir(), "child")
-	t.Setenv("XDG_STATE_HOME", processStateHome)
-
-	got, err := DefaultStateDirWithStateHome(childStateHome)
-	want := filepath.Join(childStateHome, "evener")
-	if err != nil || got != want {
-		t.Fatalf("DefaultStateDirWithStateHome() = %q, %v, want %q", got, err, want)
+			got, err := tt.call(processStateHome, childStateHome)
+			want := tt.want(processStateHome, childStateHome)
+			if err != nil || got != want {
+				t.Fatalf("state dir = %q, %v, want %q", got, err, want)
+			}
+		})
 	}
 }
 
@@ -124,25 +139,20 @@ func TestAuthStorageDeleteRemovesRecord(t *testing.T) {
 	}
 }
 
-func TestAuthStorageLoadReturnsCorruptionErrorForMalformedJSON(t *testing.T) {
-	stateDir := t.TempDir()
-	authPath := AuthFilePath(stateDir, "openai")
-	if err := os.MkdirAll(filepath.Dir(authPath), 0o755); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	if err := os.WriteFile(authPath, []byte("{not-json"), 0o600); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
-
-	_, err := LoadAuth(stateDir, "openai")
-	if !errors.Is(err, ErrAuthCorrupt) {
-		t.Fatalf("LoadAuth() error = %v, want ErrAuthCorrupt", err)
-	}
-}
-
-func TestAuthStorageLoadRejectsUnsupportedVersion(t *testing.T) {
-	stateDir := t.TempDir()
-	writeAuthFixture(t, stateDir, `{
+func TestLoadAuthValidatesStoredRecord(t *testing.T) {
+	tests := []struct {
+		name     string
+		contents string
+		wantErr  error
+	}{
+		{
+			name:     "malformed JSON",
+			contents: "{not-json",
+			wantErr:  ErrAuthCorrupt,
+		},
+		{
+			name: "unsupported version",
+			contents: `{
   "version": 99,
   "provider": "openai",
   "source": "oauth",
@@ -152,19 +162,12 @@ func TestAuthStorageLoadRejectsUnsupportedVersion(t *testing.T) {
   "access_token": "access-token",
   "refresh_token": "refresh-token",
   "expiry": "2026-05-08T00:00:00Z"
-}`)
-
-	_, err := LoadAuth(stateDir, "openai")
-	if !errors.Is(err, ErrAuthCorrupt) {
-		t.Fatalf("LoadAuth() error = %v, want ErrAuthCorrupt", err)
-	}
-}
-
-func TestAuthStorageLoadAcceptsAnyProvider(t *testing.T) {
-	// Provider field is not validated: the filename already scopes the record
-	// to the right instance, so any value (including a non-openai name) is OK.
-	stateDir := t.TempDir()
-	writeAuthFixture(t, stateDir, `{
+}`,
+			wantErr: ErrAuthCorrupt,
+		},
+		{
+			name: "any provider accepted",
+			contents: `{
   "version": 1,
   "provider": "anthropic",
   "source": "oauth",
@@ -174,17 +177,11 @@ func TestAuthStorageLoadAcceptsAnyProvider(t *testing.T) {
   "access_token": "access-token",
   "refresh_token": "refresh-token",
   "expiry": "2026-05-08T00:00:00Z"
-}`)
-
-	_, err := LoadAuth(stateDir, "openai")
-	if err != nil {
-		t.Fatalf("LoadAuth() error = %v, want nil (any provider accepted)", err)
-	}
-}
-
-func TestAuthStorageLoadRejectsMissingAccessToken(t *testing.T) {
-	stateDir := t.TempDir()
-	writeAuthFixture(t, stateDir, `{
+}`,
+		},
+		{
+			name: "missing access token",
+			contents: `{
   "version": 1,
   "provider": "openai",
   "source": "oauth",
@@ -193,11 +190,26 @@ func TestAuthStorageLoadRejectsMissingAccessToken(t *testing.T) {
   "scope": "openid profile email offline_access",
   "refresh_token": "refresh-token",
   "expiry": "2026-05-08T00:00:00Z"
-}`)
+}`,
+			wantErr: ErrAuthCorrupt,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			writeAuthFixture(t, stateDir, tt.contents)
 
-	_, err := LoadAuth(stateDir, "openai")
-	if !errors.Is(err, ErrAuthCorrupt) {
-		t.Fatalf("LoadAuth() error = %v, want ErrAuthCorrupt", err)
+			_, err := LoadAuth(stateDir, "openai")
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("LoadAuth() error = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadAuth() error = %v, want nil", err)
+			}
+		})
 	}
 }
 
@@ -233,21 +245,36 @@ func writeAuthFixture(t *testing.T, stateDir, contents string) {
 	}
 }
 
-func TestAuthFilePathDefaultInstance(t *testing.T) {
-	stateDir := t.TempDir()
-	got := AuthFilePath(stateDir, "openai")
-	want := filepath.Join(stateDir, "auth", "openai.json")
-	if got != want {
-		t.Fatalf("AuthFilePath(dir, %q) = %q, want %q", "openai", got, want)
+func TestAuthFilePathNamesInstanceRecord(t *testing.T) {
+	tests := []struct {
+		name     string
+		instance string
+		want     func(stateDir string) string
+	}{
+		{
+			name:     "default instance",
+			instance: "openai",
+			want: func(stateDir string) string {
+				return filepath.Join(stateDir, "auth", "openai.json")
+			},
+		},
+		{
+			name:     "custom instance",
+			instance: "work",
+			want: func(stateDir string) string {
+				return filepath.Join(stateDir, "auth", "work.json")
+			},
+		},
 	}
-}
-
-func TestAuthFilePathCustomInstance(t *testing.T) {
-	stateDir := t.TempDir()
-	got := AuthFilePath(stateDir, "work")
-	want := filepath.Join(stateDir, "auth", "work.json")
-	if got != want {
-		t.Fatalf("AuthFilePath(dir, %q) = %q, want %q", "work", got, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			got := AuthFilePath(stateDir, tt.instance)
+			want := tt.want(stateDir)
+			if got != want {
+				t.Fatalf("AuthFilePath(dir, %q) = %q, want %q", tt.instance, got, want)
+			}
+		})
 	}
 }
 
@@ -289,19 +316,22 @@ func TestAuthStorageInstanceIsolation(t *testing.T) {
 	}
 }
 
-func TestAuthRecordValidateAcceptsNonOpenAIProvider(t *testing.T) {
-	record := sampleAuthRecord()
-	record.Provider = "work"
-	if err := record.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v, want nil for non-openai provider", err)
+func TestAuthRecordValidateAcceptsProviderValues(t *testing.T) {
+	tests := []struct {
+		name     string
+		provider string
+	}{
+		{name: "non-openai provider", provider: "work"},
+		{name: "empty provider", provider: ""},
 	}
-}
-
-func TestAuthRecordValidateAcceptsEmptyProvider(t *testing.T) {
-	record := sampleAuthRecord()
-	record.Provider = ""
-	if err := record.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v, want nil for empty provider", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			record := sampleAuthRecord()
+			record.Provider = tt.provider
+			if err := record.Validate(); err != nil {
+				t.Fatalf("Validate() error = %v, want nil", err)
+			}
+		})
 	}
 }
 

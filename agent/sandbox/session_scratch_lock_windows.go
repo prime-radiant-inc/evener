@@ -71,3 +71,7 @@ func (lease *windowsScratchLease) Release() error {
 	}
 	return errors.Join(unlockErr, closeErr)
 }
+
+// StillNamedBy is always true here: only session temp directories delete their
+// lock files, and Windows has none (SessionTmpSupported).
+func (lease *windowsScratchLease) StillNamedBy(string) bool { return true }

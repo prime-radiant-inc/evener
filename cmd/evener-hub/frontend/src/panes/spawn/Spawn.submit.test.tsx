@@ -4,13 +4,15 @@ import type {
   ThreadStartParams,
   ThreadStartResponse,
 } from "@evener/appwire-client";
-import { RequestTimeoutError, WireError } from "@evener/appwire-client";
+import { ClientNotReadyError, RequestTimeoutError, WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { toastKinds, toastReasons } from "../../widgets/toast/toastTestUtils";
 import { selectEditorText } from "../session/testing/editor";
+import { installImageDecode } from "../session/testing/imageEncoding";
+import { SPAWN_DEFAULTS_PREFIX } from "./spawnDefaults";
 import { selectSpawnDirectory } from "./spawnDrafts";
 import {
   accessRowTrigger,
@@ -132,7 +134,7 @@ test("choosing an ACP harness keeps a staged image removable and starts with tex
       data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
     })),
   );
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await act(async () => pastePngInto(promptField(), "notes.png"));
@@ -178,7 +180,7 @@ test("a text-only ACP harness refuses new pasted and dropped files while a stage
       data: [{ id: "evener", kind: "evener", label: "Evener", fileInput: true }, acp],
     })),
   );
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
 
@@ -239,7 +241,7 @@ test("a remembered access restriction holds Start on an ACP harness until cleare
       data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
     })),
   );
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   // The draft remembers a confinement chosen under the native harness.
@@ -296,7 +298,7 @@ test("clearing the Access choice releases an Advanced-override confinement", asy
       ],
     }));
   });
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));
@@ -353,7 +355,7 @@ test("the held ACP row clears an Advanced-only restriction with an explicit acti
       ],
     }));
   });
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));
@@ -406,7 +408,7 @@ test("a whitespace-only sandbox override holds nothing on an ACP harness", async
       ],
     }));
   });
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));
@@ -519,7 +521,7 @@ test("a file dropped while directory preflight is pending stays in the draft and
 });
 
 test("failed creation retains images and advanced/plugin settings through remount", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/draft-a");
   const fake = readyClient((f) => {
@@ -563,12 +565,15 @@ test("failed creation retains images and advanced/plugin settings through remoun
   expect((screen.getByLabelText("Max rounds") as HTMLInputElement).value).toBe("7");
   await openDesktopPluginSelection(user);
   expect(screen.getByRole("switch", { name: "beta" }).getAttribute("aria-checked")).toBe("false");
-  // In-memory retention must not serialize the image or prompt into defaults.
-  const stored = Array.from({ length: localStorage.length }, (_, index) =>
-    localStorage.getItem(localStorage.key(index) ?? ""),
-  );
-  expect(stored.join("\n")).not.toContain("retained-sentinel");
-  expect(stored.join("\n")).not.toContain(btoa(String.fromCharCode(9, 9, 9)));
+  // Keeping the draft must not serialize its image into localStorage, nor its
+  // prompt into the defaults of later sessions.
+  const stored = Array.from({ length: localStorage.length }, (_, index) => {
+    const key = localStorage.key(index) ?? "";
+    return { key, value: localStorage.getItem(key) };
+  });
+  const defaults = stored.filter(({ key }) => key.startsWith(SPAWN_DEFAULTS_PREFIX));
+  expect(JSON.stringify(defaults)).not.toContain("retained-sentinel");
+  expect(JSON.stringify(stored)).not.toContain(btoa(String.fromCharCode(9, 9, 9)));
   fake.on("thread/start", () => startResponse("local:abc123"));
   await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
   await user.click(screen.getByTestId("spawn-submit"));
@@ -580,7 +585,7 @@ test("failed creation retains images and advanced/plugin settings through remoun
 });
 
 test("a pasted image's marker renders as a pill while a typed literal stays prose", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   const fake = readyClient();
   renderSpawn(fake);
@@ -595,7 +600,7 @@ test("a pasted image's marker renders as a pill while a typed literal stays pros
 });
 
 test("successful submitted snapshot clears only its images and preserves newer edits after remount", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/draft-a");
   const started = deferred<ThreadStartResponse>();
@@ -671,7 +676,7 @@ test("late successful start preserves a shared attachment reusing a submitted ma
 test.each([false, true])(
   "submitted launch markers preserve retained command and skill identities (remount: %s)",
   async (remount) => {
-    installCanvasStubs();
+    installImageDecode({ mode: "settle" });
     const user = setupUser();
     const cwd = "/tmp/retained-launch-selections";
     window.history.pushState({}, "", `/new?dir=${cwd}`);
@@ -754,7 +759,7 @@ test.each([
 ])(
   "pending image encode $outcome stays with the shared composer across navigation (remount: $remount)",
   async ({ outcome, remount }) => {
-    installCanvasStubs();
+    installImageDecode({ mode: "settle" });
     const images: { onload: (() => void) | null; onerror: (() => void) | null }[] = [];
     vi.stubGlobal(
       "Image",
@@ -822,8 +827,8 @@ test.each([
   },
 );
 
-test("resets the prompt and attachments after a successful spawn, but keeps sticky defaults (floor §1.14 L186)", async () => {
-  installCanvasStubs();
+test("resets the prompt and attachments after a successful spawn, but keeps sticky defaults", async () => {
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   const fake = readyClient();
   renderSpawn(fake);
@@ -844,13 +849,13 @@ test("resets the prompt and attachments after a successful spawn, but keeps stic
 
   expect(prompt.textContent).toBe("");
   expect(screen.queryByRole("button", { name: /remove/i })).toBeNull();
-  // Sticky default (floor §1.9) survives a successful spawn - only the
+  // Sticky default survives a successful spawn - only the
   // transient prompt/attachment state resets.
   expectWorkingDir("/tmp/project");
 });
 
 test("a failed spawn leaves the prompt and attachment staged (failure paths keep everything)", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   const fake = readyClient((f) => {
     f.on("thread/start", () => {
@@ -873,16 +878,15 @@ test("a failed spawn leaves the prompt and attachment staged (failure paths keep
   await screen.findByText(/start failed/i);
   expect(prompt.textContent).toBe("do the thing[image 1]");
   expect(screen.getByRole("button", { name: /remove/i })).toBeTruthy();
-  // handleSpawn's catch already resets busy on a thrown startThread (same
-  // class of bug, verified already-fixed here - the button must stay usable
-  // so the user can retry without reloading).
+  // The failure path resets busy on a thrown startThread, so the button stays
+  // usable and the user can retry without reloading.
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
 });
 
-// T3: the first-run worst moment - the hub is fine but no agent daemon could
-// be reached for cwd (thread/start rejects with the hubLaunch WireError
-// family, appwire.HubLaunchError's own discriminator). The raw launch-check
-// text is replaced with copy a person can act on, distinct from a genuinely
+// The first-run worst moment - the hub is fine but no agent daemon could be
+// reached for cwd (thread/start rejects with the hubLaunch WireError family,
+// appwire.HubLaunchError's own discriminator). The raw launch-check text is
+// replaced with copy a person can act on, distinct from a genuinely
 // unreachable hub.
 test("a spawn that fails because no agent daemon could be reached shows actionable copy, not the raw launch-check text", async () => {
   const user = setupUser();
@@ -903,9 +907,9 @@ test("a spawn that fails because no agent daemon could be reached shows actionab
   expect(screen.queryByText(/launch-check timed out/i)).toBeNull();
 });
 
-// The other failure family (T3): the hub connection itself is down. This
-// must keep the existing hub-unreachable sentence, not the daemon-missing
-// copy above - the two are not interchangeable advice.
+// The other failure family: the hub connection itself is down. This must keep
+// the hub-unreachable sentence, not the daemon-missing copy above - the two
+// are not interchangeable advice.
 test("a spawn that fails because the hub connection is down keeps the hub-unreachable message", async () => {
   const user = setupUser();
   const fake = readyClient((f) => {
@@ -923,7 +927,7 @@ test("a spawn that fails because the hub connection is down keeps the hub-unreac
   expect(screen.queryByText(/AppwireClient/i)).toBeNull();
 });
 
-test("re-enables the Spawn button after a successful start (post-success state hygiene, same class as §1.14)", async () => {
+test("re-enables the Spawn button after a successful start (post-success state hygiene)", async () => {
   const user = setupUser();
   const fake = readyClient();
   renderSpawn(fake);
@@ -1018,95 +1022,20 @@ test("a remote /model value without a provider leaves Start usable", async () =>
   await user.click(screen.getByTestId("spawn-submit"));
 
   await waitFor(() => expect(toastKinds()).toContain("error"));
+  await waitFor(() => expect(screen.getByText(/\/model: unknown value "foo"/)).toBeTruthy());
   expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
   expectStartUsable();
 });
 
-// --- staged attachments are tiles, not text chips (kata kbg7) --------------
+// --- staged attachments are tiles, not text chips --------------------------
 //
 // Spawn stages images through the composer's own useAttachments pipeline, and
 // renders them the composer's way too: the shared AttachmentTile, one element
-// shape from paste to send (kata 39xe). It used to diverge at render - a text
-// Chip with " (processing…)" appended - so one act read as two different
-// things depending on which surface started it, and Spawn was the only place
-// in the app that narrated a pending attachment in words while the composer's
-// own pending tile stays deliberately static (widgets/skeleton's
-// honest-liveness rule). Jesse's call, 2026-07-31: unify on the tile.
+// shape from paste to send. The composer's own pending tile stays deliberately
+// static (widgets/skeleton's honest-liveness rule).
 
-// Mirrors Composer.test.tsx's installStalledDecodeStub - the decode never
-// settles either way, which is what pins a test to the pending state. The
-// marker text lands synchronously with the paste, so waiting on it under a
-// settling decode can return either side of the transition.
-function installStalledDecodeStub(): void {
-  HTMLCanvasElement.prototype.getContext = (() => ({
-    drawImage() {},
-    fillRect() {},
-  })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
-  HTMLCanvasElement.prototype.toBlob = () => {}; // never invokes its callback
-  class NeverLoadsImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    src = ""; // a plain field: assigning it never schedules onload/onerror
-  }
-  // @ts-expect-error stubbing the global Image constructor for this test file only
-  globalThis.Image = NeverLoadsImage;
-  URL.createObjectURL = () => "blob:fake";
-  URL.revokeObjectURL = () => {};
-}
-
-// Mirrors Composer.test.tsx's installGatedDecodeStub - settles on demand
-// rather than on a microtask (installCanvasStubs) or never
-// (installStalledDecodeStub). release() resolves only once the whole encode
-// chain has actually delivered its bytes, so the pending -> settled
-// transition can be awaited as a real completion instead of polled for.
-function installGatedDecodeStub(): { release: () => Promise<void> } {
-  HTMLCanvasElement.prototype.getContext = (() => ({
-    drawImage() {},
-    fillRect() {},
-  })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
-  let markDelivered!: () => void;
-  const delivered = new Promise<void>((resolve) => {
-    markDelivered = resolve;
-  });
-  HTMLCanvasElement.prototype.toBlob = (callback: BlobCallback, type?: string): void => {
-    const blob = new Blob([new Uint8Array([9, 9, 9])], { type: type ?? "image/png" });
-    const readBytes = blob.arrayBuffer.bind(blob);
-    blob.arrayBuffer = async () => {
-      const buffer = await readBytes();
-      markDelivered();
-      return buffer;
-    };
-    callback(blob);
-  };
-  const waiting: (() => void)[] = [];
-  class GatedImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    width = 4;
-    height = 4;
-    private _src = "";
-    set src(value: string) {
-      this._src = value;
-      waiting.push(() => this.onload?.());
-    }
-    get src(): string {
-      return this._src;
-    }
-  }
-  // @ts-expect-error stubbing the global Image constructor for this test file only
-  globalThis.Image = GatedImage;
-  URL.createObjectURL = () => "blob:fake";
-  URL.revokeObjectURL = () => {};
-  return {
-    release: () => {
-      for (const fire of waiting.splice(0)) fire();
-      return delivered;
-    },
-  };
-}
-
-test("a settled attachment renders as a thumbnail tile, not a text chip (kata kbg7)", async () => {
-  installCanvasStubs();
+test("a settled attachment renders as a thumbnail tile, not a text chip", async () => {
+  installImageDecode({ mode: "settle" });
   renderSpawn(readyClient());
   await settled();
 
@@ -1120,12 +1049,16 @@ test("a settled attachment renders as a thumbnail tile, not a text chip (kata kb
   // file it shows - the composer's tile exactly.
   const openButton = await screen.findByRole("button", { name: "View shot.png" });
   expect((openButton.querySelector("img") as HTMLImageElement).src).toMatch(/^blob:/);
-  // The filename is the tile's accessible name now, not chip text on the page.
+  // The filename is the tile's accessible name, not chip text on the page.
   expect(screen.queryByText("shot.png")).toBeNull();
 });
 
-test("a pending attachment is the same tile, and says nothing about its progress (kata kbg7)", async () => {
-  installStalledDecodeStub();
+test("a pending attachment is the same tile, and says nothing about its progress", async () => {
+  // The decode never settles either way, which is what pins this test to the
+  // pending state. The marker text lands synchronously with the paste, so
+  // waiting on it under a settling decode can return either side of the
+  // transition.
+  installImageDecode({ mode: "stall" });
   renderSpawn(readyClient());
   await settled();
 
@@ -1145,18 +1078,19 @@ test("a pending attachment is the same tile, and says nothing about its progress
   expect(screen.queryByText(/processing/i)).toBeNull();
 });
 
-// Kata 39xe's invariant, at the Spawn seam. Pending and settled are the SAME
+// The tile invariant, at the Spawn seam. Pending and settled are the SAME
 // element tree at the same list position, so React updates the remove button
 // instead of unmounting it, and a user holding tab-focus on it when the decode
-// lands keeps that focus. Spawn never had 39xe's defect - its chip was one
-// element type in both states - but it renders the tile now, so the invariant
-// has to hold HERE too or the unification would have imported the bug it was
-// fixing. This asserts the mechanism (the identical node is still focused),
-// not a side effect: an implementation that remounted an identically-labelled
-// button would satisfy "a focused remove button exists" while still dropping
-// the user's focus.
-test("focus on a staged attachment's remove button survives its decode settling (kata 39xe)", async () => {
-  const gate = installGatedDecodeStub();
+// lands keeps that focus. This asserts the mechanism (the identical node is
+// still focused), not a side effect: an implementation that remounted an
+// identically-labelled button would satisfy "a focused remove button exists"
+// while still dropping the user's focus.
+test("focus on a staged attachment's remove button survives its decode settling", async () => {
+  // The decode settles on demand rather than on a microtask (settle) or never
+  // (stall). release() resolves only once the whole encode chain has actually
+  // delivered its bytes, so the pending -> settled transition can be awaited
+  // as a real completion instead of polled for.
+  const gate = installImageDecode({ mode: "gated" });
   renderSpawn(readyClient());
   await settled();
 
@@ -1182,20 +1116,15 @@ test("focus on a staged attachment's remove button survives its decode settling 
   expect(document.activeElement).toBe(removeButton);
 });
 
-// kata 61v2: three fast clicks on Spawn spawned three separate live daemons
-// running the same prompt. `disabled={busy}` alone is not a re-entrancy guard
-// - `busy` is React state, and its read inside handleSpawn's closure only
-// reflects whatever was committed as of the LAST render. Three clicks fired
-// in the same tick (fireEvent is synchronous, unlike userEvent.click, which
-// awaits between pointer events and lets React flush a render in between)
-// all read the SAME stale `busy === false` before the first click's
-// setBusy(true) ever commits, so all three pass `if (busy) return` and all
-// three call thread/start. Live-verified over raw CDP: three real
-// dispatchEvent("click") calls with zero delay produced three daemons and
-// three sessions running the identical prompt (a real button.click() call on
-// an actually-disabled DOM button is a browser-level no-op, so a genuinely
-// laggy render is what turns an ordinary double-click into this).
-test("kata 61v2: three clicks in the same tick still spawn only one session", async () => {
+// Three clicks in the same tick must spawn only one session. `disabled={busy}`
+// alone is not a re-entrancy guard - `busy` is React state, and its read inside
+// handleSpawn's closure only reflects whatever was committed as of the LAST
+// render. Three clicks fired in the same tick (fireEvent is synchronous,
+// unlike userEvent.click, which awaits between pointer events and lets React
+// flush a render in between) all reach handleSpawn before the first click's
+// setBusy(true) commits; the synchronous busyRef guard set on the first click
+// makes the others return, so only one thread/start fires.
+test("Three clicks in the same tick still spawn only one session", async () => {
   const user = setupUser();
   const fake = readyClient();
   renderSpawn(fake);
@@ -1215,7 +1144,7 @@ test("kata 61v2: three clicks in the same tick still spawn only one session", as
   expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1);
 });
 
-test("kata 61v2 corollary: a successful spawn releases the guard for the next one", async () => {
+test("A successful spawn releases the guard for the next one", async () => {
   const user = setupUser();
   const fake = readyClient();
   renderSpawn(fake);
@@ -1235,9 +1164,9 @@ test("kata 61v2 corollary: a successful spawn releases the guard for the next on
   await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(2));
 });
 
-// FIX 2a: the busy "Spawning…" state gets the Loader widget (widgets/loader)
-// instead of static text - a genuinely indeterminate, user-initiated wait is
-// exactly what Loader exists for.
+// The busy "Spawning…" state gets the Loader widget (widgets/loader) instead
+// of static text - a genuinely indeterminate, user-initiated wait is exactly
+// what Loader exists for.
 test("shows a Loader, not static text, while the spawn request is in flight", async () => {
   const user = setupUser();
   let release!: () => void;
@@ -1266,11 +1195,11 @@ test("shows a Loader, not static text, while the spawn request is in flight", as
 // A preserved effort the fallback ladder cannot name is a lie on screen. The
 // stale-effort effect deliberately skips when the catalog has no ladder for the
 // model (knownEffortLevels === null): the fallback is a guess, and clobbering a
-// sticky default on a guess would lose the user's setting. But the OPTIONS came
-// from that guess too, so an effort like xhigh survived in state with no
-// <option> to render it -- the select fell back to its first entry and showed
-// "(default)" while thread/start still received xhigh. What is shown and what
-// is sent must be the same value.
+// sticky default on a guess would lose the user's setting. The options come
+// from that guess too, so a preserved effort like xhigh must appear in the
+// select even when the fallback ladder omits it, and thread/start receives the
+// value the select displays. What is shown and what is sent must be the same
+// value.
 test("an effort the fallback ladder cannot name is still offered, not silently sent as (default)", async () => {
   const user = setupUser();
   scriptModelList([
@@ -1384,7 +1313,7 @@ function capableClient(configure?: (fake: FakeClient) => void) {
 }
 
 test("reuses clientMutationId across transient failures, rotates on edit, and clears on success", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   let attempts = 0;
   const fake = capableClient((f) => {
@@ -1426,7 +1355,7 @@ test("reuses clientMutationId across transient failures, rotates on edit, and cl
 });
 
 test("mints a fresh clientMutationId when non-prompt launch fields change after a transient failure", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   const fake = capableClient((f) => {
     f.on("evener/launch/schema", () => ({
@@ -1540,6 +1469,60 @@ test("clears pendingStart on notAccepted and blocked failures, and omits clientM
   expect("clientMutationId" in legacyParams).toBe(false);
 });
 
+// A hub that cannot reach the host refuses a start without knowing what an
+// earlier, unanswered press of it did there.
+const HOST_UNREACHABLE = new WireError("host unreachable", -32014, {
+  evenerErrorInfo: "sessionUnavailable",
+  mutationOutcome: "notAccepted",
+  retryDisposition: "none",
+});
+
+async function startIdsAcross(failures: readonly Error[]): Promise<(string | undefined)[]> {
+  const user = setupUser();
+  let attempts = 0;
+  const fake = capableClient((f) => {
+    f.on("thread/start", () => {
+      const failure = failures[attempts];
+      attempts += 1;
+      if (failure) throw failure;
+      return startResponse("local:started");
+    });
+  });
+  window.history.pushState({}, "", "/new?dir=/tmp/unreachable-host");
+  renderSpawn(fake);
+  await settled();
+  await fillPrompt(user, "run it once");
+  for (let press = 1; press <= failures.length + 1; press += 1) {
+    await waitFor(expectStartUsable);
+    await user.click(screen.getByTestId("spawn-submit"));
+    await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(press));
+  }
+  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Astarted"));
+  return fake.calls
+    .filter((c) => c.method === "thread/start")
+    .map((c) => (c.params as ThreadStartParams).clientMutationId);
+}
+
+test("an unreachable host's refusal keeps the key of a start whose answer was lost", async () => {
+  const ids = await startIdsAcross([
+    new Error("AppwireClient: socket closed (code 1006)"),
+    HOST_UNREACHABLE,
+    new ClientNotReadyError("not ready"),
+    HOST_UNREACHABLE,
+  ]);
+  expect(ids[0]).toBeTruthy();
+  expect(new Set(ids).size).toBe(1);
+});
+
+test.each([
+  ["the first press", [HOST_UNREACHABLE]],
+  ["a press after one that never left", [new ClientNotReadyError("not ready"), HOST_UNREACHABLE]],
+])("an unreachable host's refusal of %s is final", async (_label, failures) => {
+  const ids = await startIdsAcross(failures);
+  expect(ids.at(-1)).toBeTruthy();
+  expect(ids.at(-1)).not.toBe(ids.at(-2));
+});
+
 test("keys capable remote hosts across retries while keeping older and unsettled remote hosts keyless", async () => {
   const user = setupUser();
   seedSources([
@@ -1615,7 +1598,7 @@ test.each([
 ])(
   "preserves prompt, attachment, and clientMutationId across %s and clears them on replay",
   async (_label, err, expectedReason) => {
-    installCanvasStubs();
+    installImageDecode({ mode: "settle" });
     const user = setupUser();
     let startAttempts = 0;
     const fake = capableClient((f) => {
@@ -1745,7 +1728,7 @@ test("an ACP harness with advertised selectors starts with the chosen model and 
       data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
     })),
   );
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));
@@ -1788,7 +1771,7 @@ test("an ACP harness uses the regular model and effort widgets in the composer c
       data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
     })),
   );
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   const nativeSlot = screen.getByTestId("spawn-model-slot");
@@ -1833,7 +1816,7 @@ test("a harness without cached options is probed on selection and leaves untouch
       ],
     }));
   });
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));
@@ -1876,7 +1859,7 @@ test("option discovery completing after an uncertain start keeps the retry clien
       return secondStart.promise;
     });
   });
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));
@@ -1929,7 +1912,7 @@ test("chosen ACP model and effort survive a pane unmount and remount", async () 
       data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
     })),
   );
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const first = renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));

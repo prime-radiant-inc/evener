@@ -6,7 +6,9 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/mdfence"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -84,7 +86,7 @@ func (s *SessionLogStrategy) sessionLogCheckpointWithMeta(history []schema.Turn,
 	// Extract original prompt from old history (same logic as checkpoint()).
 	originalPrompt := extractOriginalPrompt(history[:cutoff])
 	if len(originalPrompt) > 500 {
-		originalPrompt = originalPrompt[:500] + "..."
+		originalPrompt = runetrim.Cut(originalPrompt, 500) + "..."
 	}
 
 	var b strings.Builder
@@ -129,11 +131,11 @@ func (s *SessionLogStrategy) sessionLogCheckpointWithMeta(history []schema.Turn,
 	return result, history[:cutoff:cutoff]
 }
 
-// extractOriginalPrompt finds the original user prompt from history, handling
+// extractOriginalPrompt finds the original human prompt from history, handling
 // previous checkpoints and summaries.
 func extractOriginalPrompt(history []schema.Turn) string {
 	for _, t := range history {
-		if t.Kind != schema.TurnUserInput {
+		if t.Kind != schema.TurnUserInput || conversation.IsAgentAuthoredInput(t) {
 			continue
 		}
 		text := t.Message.Text()

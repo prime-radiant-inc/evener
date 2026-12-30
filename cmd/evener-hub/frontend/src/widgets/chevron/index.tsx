@@ -33,7 +33,11 @@
 // current state) pass `direction` and get a different glyph of the family - no
 // transform to collide with.
 
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, type LucideIcon } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import ChevronDown from "lucide-react/icons/chevron-down";
+import ChevronLeft from "lucide-react/icons/chevron-left";
+import ChevronRight from "lucide-react/icons/chevron-right";
+import ChevronUp from "lucide-react/icons/chevron-up";
 import { ICON_STROKE } from "../internal/iconStroke";
 import { requireClass } from "../internal/requireClass";
 import styles from "./chevron.module.css";

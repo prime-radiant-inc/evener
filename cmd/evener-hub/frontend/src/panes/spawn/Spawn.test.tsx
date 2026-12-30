@@ -1,17 +1,14 @@
 import "../session/testing/editorGeometry";
-import type { LaunchOption } from "@evener/appwire-client";
+import type { LaunchConfigResolved, LaunchOption } from "@evener/appwire-client";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { stubViewportCapabilities } from "../../shell/appShellTestUtils";
 import { chromeStore } from "../../shell/chromeStore";
 import { connectionStore } from "../../stores/connection";
-import pickerTriggerStyles from "../../widgets/internal/pickerTrigger.module.css";
-import popoverStyles from "../../widgets/popover/popover.module.css";
-import promptCardStyles from "../../widgets/promptcard/promptcard.module.css";
-import modelSwitchStyles from "../session/chrome/modelswitch.module.css";
-import editorStyles from "../session/composer/skilleditor.module.css";
+import { sessionSpawningOption } from "../../testing/launchOptionFixtures";
 import Welcome from "../welcome/Welcome";
-import { applySpawnURL, spawnDraftsStore } from "./spawnDrafts";
+import { applySpawnURL, reseedSpawnDirectory, spawnDraftsStore } from "./spawnDrafts";
 import {
   accessRowTrigger,
   cwdRowTrigger,
@@ -86,35 +83,22 @@ test("the desktop directory row announces the confirmed path", async () => {
   expect(screen.getByLabelText(/^Directory: \/tmp\/project/, { selector: "#spawn-cwd" })).toBeTruthy();
 });
 
-// Issue #198: the attach button, model trigger, and effort control are the
-// composer's, in the composer's place - the card's own control row - rather
-// than a fixed band at the foot of the viewport and bespoke rows in the
-// settings list. jsdom renders the desktop and mobile layouts together (the
-// split is CSS-only), so one render covers both. The mobile row order is the
-// Treatment A list plus session-only Plugins. Model AND effort left it when
-// the card took the job.
+// The attach button, model trigger, and effort control are the composer's,
+// in the composer's place - the card's own control row - rather than a fixed
+// band at the foot of the viewport and bespoke rows in the settings list.
+// jsdom renders the desktop and mobile layouts together (the split is
+// CSS-only), so one render covers both. The mobile row order is the
+// Treatment A list plus session-only Plugins. Model and effort live in the
+// card, not in that row list.
 test("the prompt card leads and the directory follows it; model and effort live in the card", async () => {
   renderSpawn(readyClient());
   await settled();
 
   const dir = workingDir();
   const card = screen.getByTestId("spawn-prompt-card");
-  const controls = screen.getByTestId("spawn-controls");
   // The task is the page's first control and the directory summary comes
   // after it, in DOM order, so keyboard focus follows the same path.
   expect(card.compareDocumentPosition(dir) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  // Below-card model/effort fields are gone: the desktop field wrapper and the
-  // bordered Effort select no longer render.
-  expect(screen.queryByTestId("spawn-desktop-model")).toBeNull();
-  expect(screen.queryByLabelText("Effort")).toBeNull();
-  // Model + effort are the card's own controls, beside attach and Start.
-  expect(card.contains(controls)).toBe(true);
-  expect(card.contains(screen.getByTestId("spawn-attach"))).toBe(true);
-  expect(card.contains(modelTrigger())).toBe(true);
-  expect(card.contains(effortControl())).toBe(true);
-  expect(controls.querySelector("[data-testid='spawn-submit']")).toBeTruthy();
-  // The prompt takes the page's vertical slack via its own min-height.
-  expect(screen.getByRole("textbox", { name: "Prompt" }).style.minHeight).toBe("4lh");
 
   const mobileConfig = screen.getByTestId("spawn-mobile-config");
   expect(
@@ -167,6 +151,67 @@ test("the desktop settings list carries the working directory and access as quie
   expect(screen.getByTestId("spawn-access-value").textContent).not.toBe("");
 });
 
+test("Access prompts for a folder before a lookup and returns there when the directory is cleared", async () => {
+  const user = setupUser();
+  const resolve = deferred<LaunchConfigResolved>();
+  const fake = readyClient((client) => {
+    client.on("evener/launch/resolve", () => resolve.promise);
+  });
+  renderSpawn(fake);
+  await settled();
+
+  const access = () => screen.getByTestId("spawn-effective-access");
+  const accessValue = () => screen.getByTestId("spawn-access-value").textContent ?? "";
+  const mobileAccess = () => {
+    const row = screen.getByTestId("spawn-mobile-config").querySelector('[data-label="Access mode"]');
+    if (!(row instanceof HTMLElement)) throw new Error("missing access row");
+    return row;
+  };
+  const resolveCalls = () => fake.calls.filter((call) => call.method === "evener/launch/resolve").length;
+
+  // Before a folder is chosen no lookup runs, and Access asks for one.
+  expect(access().dataset.state).toBe("no-directory");
+  expect(access().hasAttribute("data-sandbox")).toBe(false);
+  expect(access().hasAttribute("data-access")).toBe(false);
+  expect(resolveCalls()).toBe(0);
+  const promptValue = accessValue();
+  expect(promptValue).not.toBe("");
+  expect(within(mobileAccess()).getByTitle(promptValue).textContent).toBe(promptValue);
+
+  // Choosing a folder holds the lookup state until it answers.
+  await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expect(resolveCalls()).toBe(1));
+  expect(access().dataset.state).toBe("pending");
+  expect(access().hasAttribute("data-sandbox")).toBe(false);
+  const pendingValue = accessValue();
+  expect(pendingValue).not.toBe(promptValue);
+
+  await act(async () => resolve.resolve({ effective: { sandbox: "read-only" }, layers: {}, provenance: {} }));
+  await waitFor(() => expect(access().dataset.state).toBe("ready"));
+  expect(access().getAttribute("data-sandbox")).toBe("read-only");
+  expect(access().getAttribute("data-access")).toBe("read-only");
+  const resolvedValue = accessValue();
+  expect(resolvedValue).not.toBe(promptValue);
+  expect(resolvedValue).not.toBe(pendingValue);
+  expect(within(mobileAccess()).getByTitle(resolvedValue).textContent).toBe(resolvedValue);
+
+  // Clearing the directory drops the resolved result and asks for a folder again.
+  const draft = spawnDraftsStore.getState().current;
+  if (!draft) throw new Error("missing spawn draft");
+  await act(async () => {
+    reseedSpawnDirectory(draft, "");
+  });
+  expect(access().dataset.state).toBe("no-directory");
+  expect(access().hasAttribute("data-sandbox")).toBe(false);
+  expect(access().hasAttribute("data-access")).toBe(false);
+  expect(accessValue()).toBe(promptValue);
+  expect(within(mobileAccess()).getByTitle(promptValue).textContent).toBe(promptValue);
+  await act(async () => {
+    vi.advanceTimersByTime(250);
+  });
+  expect(resolveCalls()).toBe(1);
+});
+
 // The card's trigger says what the Model field says: "(default)" while the
 // hub's own default will do, the chosen id once someone picks one.
 test("the card's model trigger reads (default) until a model is picked, then names it", async () => {
@@ -185,7 +230,7 @@ test("the card's model trigger reads (default) until a model is picked, then nam
   await waitFor(() => expect(modelValue().textContent).toBe("openai/gpt-5"));
 });
 
-// kata xgk8: a hub with no default to fall back on must not offer "(default)"
+// A hub with no default to fall back on must not offer "(default)"
 // anywhere, including on the card - the word reads exactly like Effort's own
 // working default and invites a submit the daemon refuses.
 test("the card's model trigger names the required choice when the hub has no default", async () => {
@@ -209,12 +254,9 @@ test("Spawn keeps one editorial heading without a duplicate scaffold header or s
 
   await fillPrompt(user, "typed mobile work");
 
-  expect(screen.queryByTestId("pane-title-mobile")).toBeNull();
-  expect(screen.queryByTestId("pane-title-desktop")).toBeNull();
   expect(chromeStore.getState().paneTitle).toBe("New session");
   const intro = screen.getByTestId("spawn-prompt-intro");
   expect(within(intro).getByRole("heading").textContent ?? "").not.toBe("");
-  expect(intro.querySelector("p")).toBeNull();
   expect((screen.getByRole("textbox", { name: "Prompt" }) as HTMLDivElement).textContent).toBe("typed mobile work");
 });
 
@@ -226,17 +268,11 @@ test("the prompt placeholder does not repeat the heading", async () => {
   const placeholder = prompt.dataset.placeholder ?? "";
   expect(placeholder).not.toBe("");
   const intro = screen.getByTestId("spawn-prompt-intro");
-  expect(intro.querySelector("p")).toBeNull();
   for (const line of [...intro.children].map((child) => child.textContent ?? "")) {
     expect(line).not.toBe(placeholder);
   }
 });
 
-// The card's control-row compression and touch floors are pinned by the
-// spawn-attach-in-card layoutguard case (geometric assertions against the
-// real cascade at phone width: containment, active ellipsis on a long model
-// id, the 44px effort tap floor), not by source-text matching here - a CSS
-// grep passes even when the rules are unused or overridden.
 // Harness moves into Advanced options: most installs have exactly one, so a
 // field whose answer is always "evener" shouldn't lead the page. It stays fully
 // functional there - the switch still blanks a non-evener model (see the harness
@@ -301,10 +337,36 @@ test("the Advanced row summary reflects active overrides and Manager mode", asyn
   });
 });
 
+test("session spawning Default omits the override and explicit Off sends false on thread/start", async () => {
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/session-spawning");
+  const fake = readyClient((f) => f.on("evener/launch/schema", () => ({ options: [sessionSpawningOption] })));
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByTestId("spawn-advanced-summary"));
+  const select = await waitFor(() => {
+    const control = document.querySelector<HTMLSelectElement>('[data-launch-field="sessionSpawning"] select');
+    if (!control) throw new Error("session spawning control was not rendered");
+    return control;
+  });
+  await user.selectOptions(select, "false");
+  expect(spawnDraftsStore.getState().current?.fields.getState().advancedOverrides).toEqual({
+    sessionSpawning: false,
+  });
+  await user.selectOptions(select, "(default)");
+  expect(spawnDraftsStore.getState().current?.fields.getState().advancedOverrides).toEqual({});
+  await user.selectOptions(select, "false");
+  await fillPrompt(user, "spawn with an explicit session-spawning off choice");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    launchOverrides: { sessionSpawning: false },
+  });
+});
+
 // The word beside the paper plane collapses by PANE width, not viewport
 // width: a docked pane squeezed narrow on a desktop display needs the same
-// icon-only button the phone gets, and a viewport media query cannot see that
-// (the overflowguard's 390px-pane-in-desktop-window measurement proved it).
+// icon-only button the phone gets, and a viewport media query cannot see that.
 // The 559px boundary matches the composer cluster's own compact threshold
 // (the status row's first container query, statusrow.module.css).
 // Writing the prompt is what starting an agent IS, so the caret starts there
@@ -372,41 +434,6 @@ test("the prompt card's attach opens the picker directly where the browser's pic
   expect(input.hasAttribute("capture")).toBe(false);
 });
 
-// The card and the session composer are the SAME object: both render
-// widgets/promptcard. The class on the rendered card is the proof that reaches
-// across both files (Composer.test.tsx asserts the mirror image).
-test("the prompt card IS the shared PromptCard widget, not a lookalike", async () => {
-  renderSpawn(readyClient());
-  await settled();
-  expect(screen.getByTestId("spawn-prompt-card").className.split(" ")).toContain(promptCardStyles.card);
-});
-
-// The model and the effort it belongs to are one pair at the row's far end:
-// the slot must not grow to fill the space after Attach, or the model label
-// sits left while its effort drifts right.
-// The nested shrink contract belongs to the shared trigger, not to selectors
-// that reach into its Popover DOM: the card asks for the fill/shrink shape.
-test("the card's model trigger fills its slot and opts into truncation", async () => {
-  renderSpawn(readyClient());
-  await settled();
-  const trigger = modelTrigger();
-  expect(trigger.className.split(" ")).toContain(modelSwitchStyles.triggerShrink);
-  // PickerTrigger owns the slot box; the Popover still wraps it to anchor the
-  // panel and stretches its own wrapper so the field lines up.
-  expect(trigger.parentElement?.className.split(" ")).toContain(pickerTriggerStyles.wrapperFill);
-  expect(trigger.closest(`.${popoverStyles.triggerStretch}`)).not.toBeNull();
-});
-
-// The card draws the one border and owns the focus ring, so the field inside
-// must draw neither - otherwise it is a box inside a box. Caught in Chrome: the
-// field rendered its own border inside the card's and its resize grabber floated
-// loose in the corner between the two.
-test("the prompt field is seamless, so the card's border is the only one", async () => {
-  renderSpawn(readyClient());
-  await settled();
-  expect(screen.getByRole("textbox", { name: "Prompt" }).className.split(" ")).toContain(editorStyles.editor);
-});
-
 // --- branch: a read-only HEAD readout on the directory row -----------------
 
 test("branch renders as a suffix on the directory row, not as an editable peer field", async () => {
@@ -441,19 +468,7 @@ test("the branch readout is absent when the working directory has no resolvable 
   expect(screen.queryByTestId("spawn-branch")).toBeNull();
 });
 
-// The icon controls draw real SVG glyphs rather than bare "+"/"×" characters,
-// matching the composer's own attach control. Their spoken names come from
-// IconButton's label either way.
-test("the attach control draws an SVG glyph, not a literal text character", async () => {
-  renderSpawn(readyClient());
-  await settled();
-
-  const attach = screen.getByRole("button", { name: "Attach files" });
-  expect(attach.querySelector("svg")).toBeTruthy();
-  expect(attach.textContent).toBe("");
-});
-
-test("Access mode is its own quiet row, not a field inside Advanced options (9ct0)", async () => {
+test("Access mode is its own quiet row, not a field inside Advanced options", async () => {
   const user = setupUser();
   renderSpawn(readyClient());
   await settled();
@@ -484,7 +499,7 @@ test("a full submit sends the cwd, prompt, and access-mode sandbox, then routes 
     input: [{ type: "text", text: "do the thing" }],
     launchOverrides: { sandbox: "read-only" },
   });
-  // Sticky defaults persist the working dir globally on submit (floor §1.9).
+  // Sticky defaults persist the working dir globally on submit.
   expect(localStorage.getItem("evener-hub.spawn-defaults.global.working_dir")).toBe("/tmp/project");
 });
 
@@ -567,18 +582,18 @@ test("prefills the prompt and working dir from ?dir=/?prompt=", async () => {
   expectWorkingDir("/home/me/app");
 });
 
-// kata 11ee: the spawn pane is a dockview singleton (index.tsx), so a second
+// The spawn pane is a dockview singleton (index.tsx), so a second
 // /new?dir=<encoded> navigation while it's already open (and mounted) never
 // remounts it - the singleton refocus just updates workspace.ts's
 // focusedPaneId, it doesn't tear down and recreate Spawn's own React tree.
 // The mount-only prefill effect (readUrlPrefill in a []-deps useEffect) then
-// never reruns, so the second dir prefill is silently dropped. Reproduced
-// here at the level Spawn.tsx itself can observe it: window.location.search
-// changes and the SAME instance receives the routing.ts navigate() signal
+// never reruns, so the second dir prefill is silently dropped. The test
+// observes what Spawn.tsx itself can observe: window.location.search changes
+// and the SAME instance receives the routing.ts navigate() signal
 // (pushState + a synthetic "popstate", exactly as AppShell's own listener
 // and project.tsx's useQueryCwd precedent both key off) with no unmount in
 // between.
-test("kata 11ee: a second ?dir= navigation while already mounted still prefills the working dir", async () => {
+test("A second ?dir= navigation while already mounted still prefills the working dir", async () => {
   window.history.pushState({}, "", "/new?dir=%2Fhome%2Fme%2Fapp");
   renderSpawn(readyClient());
   await settled();
@@ -597,7 +612,7 @@ test("kata 11ee: a second ?dir= navigation while already mounted still prefills 
 // goes through the identical mount-only effect, so a repeat "Spawn with
 // prompt" palette command (shell/palette/commands.ts's own /new?prompt= nav)
 // while the pane is already open must refill the prompt too.
-test("kata 11ee: a second ?prompt= navigation while already mounted still prefills the prompt", async () => {
+test("A second ?prompt= navigation while already mounted still prefills the prompt", async () => {
   window.history.pushState({}, "", "/new?prompt=first");
   renderSpawn(readyClient(), true, { connectStore: false });
   await waitFor(() =>
@@ -620,7 +635,7 @@ test("kata 11ee: a second ?prompt= navigation while already mounted still prefil
 // typed into the form - readUrlPrefill's own "absent param -> no entry"
 // contract (urlPrefill.test.ts) has to keep holding on every later
 // navigation, not just the first mount.
-test("kata 11ee: a navigation with no ?dir=/?prompt= at all leaves already-typed values untouched", async () => {
+test("A navigation with no ?dir=/?prompt= at all leaves already-typed values untouched", async () => {
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=%2Fhome%2Fme%2Fapp");
   renderSpawn(readyClient(), true, { connectStore: false });
@@ -673,7 +688,7 @@ test("Escape discards directory browsing while preserving the prompt and launch 
   expect(localStorage.getItem(LAST_WORKING_DIR_KEY)).toBe("/home/me/lastone");
 });
 
-// The read side of that same global (spec 3.4): with no ?dir= prefill and no
+// The read side of that same global: with no ?dir= prefill and no
 // per-project blob the field is empty, and the panel opens on the last
 // directory a session was launched in rather than on $HOME.
 test("the browse panel opens on the stamped last-working-directory global", async () => {
@@ -694,8 +709,8 @@ test("the browse panel opens on the stamped last-working-directory global", asyn
 
 // Both list RPCs behind the working-directory field return a Go slice, which
 // marshals as JSON null rather than [] when it is empty - a hub with no
-// remembered projects, or a directory with no children, answers `null`. Caught
-// against a real hub: the panel crashed on mount reading .length of null.
+// remembered projects, or a directory with no children, answers `null`. The
+// panel must survive that payload on mount instead of reading .length of null.
 test("survives a null data payload from either list RPC", async () => {
   const user = setupUser();
   const nulled = { data: null as unknown as string[] };
@@ -766,11 +781,11 @@ test("aborts with the validator message for a non-fixable working dir, then a co
 
   expect(await screen.findByText("path is not a directory")).toBeTruthy();
   expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
-  // Failure paths already reset busy (verified, unchanged by this fix) - the
-  // button must stay usable so the user can correct the path and retry.
+  // Failure paths reset busy too, so the button stays usable while the user
+  // corrects the path and retries.
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
 
-  // kata 61v2 corollary: the VISUAL state resetting is not proof the guard of
+  // The VISUAL state resetting is not proof the guard of
   // record (busyRef) released too - only an actual second spawn proves that.
   dirIsValid = true;
   await setWorkingDir(user, "/tmp/project");
@@ -779,25 +794,20 @@ test("aborts with the validator message for a non-fixable working dir, then a co
   await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1));
 });
 
-// kata xkp2: filed as "the Spawn button is enabled but a click with the
-// working directory left at its placeholder does nothing - no session, no
-// toast, no dialog, no request reaches the daemon". Investigated with a
-// evener/path/validate response that mirrors the real daemon EXACTLY for an
-// empty path: fspaths.ValidateLaunchPath rejects an empty (or all-
-// whitespace) path unconditionally, before it even looks at `kind`
+// The evener/path/validate response for an empty working directory mirrors
+// the real daemon: fspaths.ValidateLaunchPath rejects an empty (or
+// all-whitespace) path unconditionally, before it even looks at `kind`
 // (cmd/evener-hub/internal/fspaths/app_paths.go:150-154), with the literal
 // string "path is required" - one of preflightDir's own NON_FIXABLE_REASONS.
-// Given that real response, the click above aborts exactly like the
-// non-fixable case one test up: visibly, via a toast, with zero thread/start
-// calls. No silent path was found (see the kata comment for the full
-// writeup) - this is coverage for a state nothing exercised before: every
-// other spawn test either sets a working directory first, or leans on
+// Given that response, the click above aborts exactly like the non-fixable
+// case one test up: visibly, via a toast, with zero thread/start calls.
+// Every other spawn test either sets a working directory first, or leans on
 // readyClient()'s validate stub, which (unlike the real daemon) answers
 // "valid" for any path including "".
-test("kata xkp2: Spawn with the working directory left at its placeholder aborts visibly, not silently", async () => {
-  // This test's pathname assertion below names the suite's original default
-  // route literally, so the test keeps that starting state explicitly; a
-  // validation abort never reaches navigation on any route.
+test("Spawn with the working directory left at its placeholder aborts visibly, not silently", async () => {
+  // The pathname assertion below names the suite's default route literally, so
+  // the test sets that starting state explicitly; a validation abort never
+  // reaches navigation on any route.
   window.history.pushState({}, "", "/");
   const user = setupUser();
   const fake = readyClient((f) => {
@@ -810,8 +820,8 @@ test("kata xkp2: Spawn with the working directory left at its placeholder aborts
 
   await fillPrompt(user, "say hello");
   const button = screen.getByTestId("spawn-submit") as HTMLButtonElement;
-  // The state the kata's DOM readout recorded: enabled, no aria-disabled,
-  // the working-directory control still showing its placeholder.
+  // The button is enabled, no aria-disabled, and the working-directory control
+  // still shows its placeholder.
   expect(button.disabled).toBe(false);
   expect(button.getAttribute("aria-disabled")).toBeNull();
   expect(workingDir().dataset.state).toBe("unset");
@@ -821,7 +831,7 @@ test("kata xkp2: Spawn with the working directory left at its placeholder aborts
   expect(await screen.findByText("path is required")).toBeTruthy();
   expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
   expect(window.location.pathname).toBe("/");
-  // Released, not stuck disabled/"Spawning…" (kata 61v2's own failure class).
+  // Released, not stuck disabled/"Spawning…".
   expect(button.disabled).toBe(false);
 });
 

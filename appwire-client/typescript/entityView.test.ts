@@ -109,6 +109,13 @@ function liveView(delegates: EvenerDelegateInfo[], tree?: ActivityTree): Map<str
   return buildEntityView({ sessionRef: "local:s", tree, delegates, turns: [], stale: false, ended: false });
 }
 
+type EntityViewSources = Parameters<typeof buildEntityView>[0];
+
+// viewOf builds the view of session local:s by default, with the given input overrides.
+function viewOf(overrides: Partial<EntityViewSources> = {}): ReturnType<typeof buildEntityView> {
+  return buildEntityView({ sessionRef: "local:s", turns: [], stale: false, ended: false, ...overrides });
+}
+
 function item(overrides: Partial<ItemModel> = {}): ItemModel {
   return {
     id: "watch-item",
@@ -134,13 +141,7 @@ function delegateSource(entity: DelegateEntityView): "tree" | "live" {
 }
 
 test("job uses the row transcriptRef and parentRef", () => {
-  const view = buildEntityView({
-    sessionRef: "local:s",
-    tree: treeWithJob("job_x"),
-    turns: [],
-    stale: false,
-    ended: false,
-  });
+  const view = viewOf({ tree: treeWithJob("job_x") });
   const entity = findEntityView(view, "job", "job_x", "local:s");
 
   expect(entity).toMatchObject({ kind: "job", logicalId: "job_x" });
@@ -153,26 +154,14 @@ test("a job without a transcriptRef uses its verified row id and parentRef", () 
   if (entry?.kind !== "shell") throw new Error("expected shell fixture");
   entry.job.transcriptRef = undefined;
 
-  const entity = buildEntityView({
-    sessionRef: "local:s",
-    tree,
-    turns: [],
-    stale: false,
-    ended: false,
-  }).get('job:["local:s","job_fallback"]');
+  const entity = viewOf({ tree }).get('job:["local:s","job_fallback"]');
 
   expect(entityOpenTarget(entity!)).toEqual({ ref: "job:job_fallback", parentRef: "local:s" });
 });
 
 test("live-only delegate cards and navigates from delegates[]", () => {
   const stable = liveDelegate("dlg_x", 3, "local:child");
-  const view = buildEntityView({
-    sessionRef: "local:s",
-    delegates: [stable],
-    turns: [],
-    stale: false,
-    ended: false,
-  });
+  const view = viewOf({ delegates: [stable] });
   const entity = findEntityView(view, "delegate", "dlg_x", "local:s");
 
   expect(entity).toMatchObject({ kind: "delegate", logicalId: "dlg_x", stable });
@@ -212,14 +201,7 @@ test("a nested delegate whose parent is not listed belongs to the viewed session
   // A subagent's thread lists its subtree; its top rows name its own delegate,
   // which its list does not hold, as their parent.
   const top = { ...liveDelegate("dlg_b", 2, "local:child-b"), parentDelegateId: "dlg_self" };
-  const view = buildEntityView({
-    sessionRef: "local:s",
-    sessionDelegateId: "dlg_self",
-    delegates: [top],
-    turns: [],
-    stale: false,
-    ended: false,
-  });
+  const view = viewOf({ sessionDelegateId: "dlg_self", delegates: [top] });
 
   expect(findEntityView(view, "delegate", "dlg_b", "local:s")).toMatchObject({ ownerRef: "local:s" });
   expect(findEntityView(liveView([top]), "delegate", "dlg_b", "local:s")).toBeUndefined();
@@ -293,14 +275,7 @@ test("a running nested diagnostics row keeps its activity parent when its settle
   // When no activity context or root session has loaded the settled parent or
   // nested child yet, leave the nested row unresolved rather than attaching it
   // to the workspace root.
-  const unloadedRootView = buildEntityView({
-    sessionRef: "local:s",
-    tree: treeWithEntries([]),
-    delegates: [newerLive],
-    turns: [],
-    stale: false,
-    ended: false,
-  });
+  const unloadedRootView = viewOf({ tree: treeWithEntries([]), delegates: [newerLive] });
   expect(findEntityView(unloadedRootView, "delegate", "dlg_b", "local:s")).toBeUndefined();
 
   // When activity context identifies a viewed subagent, its own direct children
@@ -313,14 +288,11 @@ test("a running nested diagnostics row keeps its activity parent when its settle
     ...liveDelegate("dlg_deeper", 2, "local:child-deeper"),
     parentDelegateId: "dlg_settled_child",
   };
-  const subagentView = buildEntityView({
+  const subagentView = viewOf({
     sessionRef: "local:subagent",
     sessionDelegateId: "dlg_self",
     tree: treeWithEntries([]),
     delegates: [directUnderSubagent, deeperUnderSubagent],
-    turns: [],
-    stale: false,
-    ended: false,
   });
   expect(findEntityView(subagentView, "delegate", "dlg_direct", "local:subagent")).toMatchObject({
     ownerRef: "local:subagent",
@@ -331,14 +303,7 @@ test("a running nested diagnostics row keeps its activity parent when its settle
 test("live update and retained row reconcile by qualified identity with one action target", () => {
   const retained = treeWithDelegate("same", 3);
   const live = { ...liveDelegate("same", 4, "local:tree-same"), runGeneration: 2 };
-  const view = buildEntityView({
-    sessionRef: "local:s",
-    tree: retained,
-    delegates: [live],
-    turns: [],
-    stale: false,
-    ended: false,
-  });
+  const view = viewOf({ tree: retained, delegates: [live] });
   expect(view.size).toBe(1);
   const entity = view.get('delegate:["local:tree-same","same"]');
   expect(entity).toMatchObject({ kind: "delegate", logicalId: "same", stable: live });
@@ -348,15 +313,11 @@ test("live update and retained row reconcile by qualified identity with one acti
 test("transcript lookup selects raw IDs only within their authoritative owner", () => {
   const first = { ...job("same"), ownerRef: "host-a:s" },
     second = { ...job("same"), ownerRef: "host-b:s" };
-  const view = buildEntityView({
-    sessionRef: "local:s",
+  const view = viewOf({
     tree: treeWithEntries([
       { kind: "shell", job: first },
       { kind: "shell", job: second },
     ]),
-    turns: [],
-    stale: false,
-    ended: false,
   });
   expect(view.size).toBe(2);
   expect(findEntityView(view, "job", "same", "host-a:s")?.ownerRef).toBe("host-a:s");
@@ -373,7 +334,7 @@ test("closed failed job folds retain equal logical IDs and authoritative output 
     { kind: "shell", job: { ...job("same"), ownerRef: "host-b:s", status: "completed", outcome: "success" } },
   ]);
   expect(buildActivityRows(tree, new Set())).toEqual([expect.objectContaining({ kind: "fold", inactiveCount: 2 })]);
-  const view = buildEntityView({ sessionRef: "local:s", tree, turns: [], stale: false, ended: false });
+  const view = viewOf({ tree });
   expect(view.size).toBe(2);
   expect(findEntityView(view, "job", "same", "host-a:s")).toMatchObject({
     row: { defaultDetailOpen: false, job: { status: "command_exited_nonzero", outcome: "failure" } },
@@ -391,15 +352,11 @@ test.each([
   ["equal revisions", 7, 7, "live"],
   ["tree revision absent", undefined, 7, "live"],
 ] as const)("delegate selection uses the %s branch", (_case, treeRevision, liveRevision, expected) => {
-  const entity = buildEntityView({
-    sessionRef: "local:s",
+  const entity = viewOf({
     tree: treeWithDelegate("dlg_shared", treeRevision),
     delegates: [
       { ...liveDelegate("dlg_shared", liveRevision, "local:tree-dlg_shared"), terminal: true, status: "completed" },
     ],
-    turns: [],
-    stale: false,
-    ended: false,
   }).get('delegate:["local:tree-dlg_shared","dlg_shared"]');
 
   if (entity?.kind !== "delegate") throw new Error("expected delegate entity");
@@ -411,13 +368,7 @@ test.each([
 });
 
 test("tree delegate remains selected when there is no live record", () => {
-  const entity = buildEntityView({
-    sessionRef: "local:s",
-    tree: treeWithDelegate("dlg_tree", 4),
-    turns: [],
-    stale: false,
-    ended: false,
-  }).get('delegate:["local:tree-dlg_tree","dlg_tree"]');
+  const entity = viewOf({ tree: treeWithDelegate("dlg_tree", 4) }).get('delegate:["local:tree-dlg_tree","dlg_tree"]');
 
   if (entity?.kind !== "delegate") throw new Error("expected delegate entity");
   expect(delegateSource(entity)).toBe("tree");
@@ -425,14 +376,12 @@ test("tree delegate remains selected when there is no live record", () => {
 });
 
 test("stale and ended propagate to every activity entity", () => {
-  const view = buildEntityView({
-    sessionRef: "local:s",
+  const view = viewOf({
     tree: treeWithEntries([
       { kind: "shell", job: job("job_x") },
       { kind: "delegate", delegate: delegate("dlg_x", 2) },
     ]),
     delegates: [liveDelegate("dlg_live", 1)],
-    turns: [],
     stale: true,
     ended: true,
   });
@@ -455,12 +404,7 @@ test("watch items flatten turns and filter only job_watch calls", () => {
 });
 
 test("watch entities are last-known and have no open target", () => {
-  const entity = buildEntityView({
-    sessionRef: "local:s",
-    turns: [turn([item()])],
-    stale: false,
-    ended: false,
-  }).get('watch:["local:s","watch_x"]');
+  const entity = viewOf({ turns: [turn([item()])] }).get('watch:["local:s","watch_x"]');
 
   expect(entity).toMatchObject({ kind: "watch", logicalId: "watch_x", lastKnown: true, stale: true, ended: false });
   expect(entityOpenTarget(entity!)).toBeUndefined();
@@ -548,13 +492,9 @@ test.each([3, 4])("keeps immutable delegate names through status overlay revisio
   const row = { ...delegate("same", 3), name: "Compact observer", reportPreview: "Previous run report" };
   const stable = { ...liveDelegate("same", revision, row.childRef), runGeneration: 2 };
   const entity = findEntityView(
-    buildEntityView({
-      sessionRef: "local:s",
+    viewOf({
       tree: treeWithEntries([{ kind: "delegate", delegate: row }]),
       delegates: [stable],
-      turns: [],
-      stale: false,
-      ended: false,
     }),
     "delegate",
     "same",
@@ -574,13 +514,9 @@ test.each(["owner", "delegate", "child"])("does not graft a compact name across 
     identity === "child" ? "local:different" : row.childRef,
   );
   if (identity === "owner") row.ownerRef = "local:another";
-  const entity = buildEntityView({
-    sessionRef: "local:s",
+  const entity = viewOf({
     tree: treeWithEntries([{ kind: "delegate", delegate: row }]),
     delegates: [stable],
-    turns: [],
-    stale: false,
-    ended: false,
   }).get(activityNodeID({ kind: "delegate", delegateId: stable.delegateId, childRef: stable.transcriptRef }));
   if (entity?.kind !== "delegate") throw new Error("expected delegate entity");
   expect(entity.name).toBeUndefined();
@@ -610,13 +546,9 @@ test.each([
       terminal: stableTerminal,
     };
     const entity = findEntityView(
-      buildEntityView({
-        sessionRef: "local:s",
+      viewOf({
         tree: treeWithEntries([{ kind: "delegate", delegate: row }]),
         delegates: [stable],
-        turns: [],
-        stale: false,
-        ended: false,
       }),
       "delegate",
       row.delegateId,

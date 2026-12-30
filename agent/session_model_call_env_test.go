@@ -3,6 +3,8 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -13,7 +15,7 @@ func TestExpandHistoryEmitsEnvironmentTurnAsUserMessage(t *testing.T) {
 		schema.NewTurn(schema.TurnEnvironment, llm.User("<environment_context>\ncwd: \"/w\"\n</environment_context>")),
 		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
 	}
-	got := expandHistory(turns, replayScope{})
+	got := replay.Expand(turns, replay.Scope{})
 	if len(got) != 2 {
 		t.Fatalf("expanded %d messages, want 2: %+v", len(got), got)
 	}

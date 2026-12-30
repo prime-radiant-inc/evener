@@ -2,10 +2,9 @@
 // armed wording, the row title, and the gloss that joins them.
 //
 // Deliberately free of React and of CSS imports. The session panel's row model
-// (panes/session/chrome/activityRows.ts) is a pure module that mobile-native
-// typechecks as part of its own build, so importing these from the rail's React
-// component file dragged every widget stylesheet into that graph - a dependency
-// the mobile check rejects, correctly. Keep this file importable from anywhere.
+// (panes/session/chrome/activityRows.ts) is a pure module, and importing these
+// from the rail's React component file would drag every widget stylesheet into
+// its graph. Keep this file importable from anywhere.
 import type { EvenerWatchCadence, SessionWatch, SessionWatchState } from "./types.gen";
 
 // A watch's cadence in the rail's compact shorthand: seconds in, "10m" out.

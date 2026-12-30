@@ -15,7 +15,7 @@ import (
 	"primeradiant.com/evener/internal/testfs"
 )
 
-func checkCompletePaths_EmptyHomeUsesRoot(t *testing.T) {
+func TestCompletePaths_EmptyHomeUsesRoot(t *testing.T) {
 	t.Setenv("HOME", "")
 	var gotDir string
 	resp, err := completePaths(appwire.PathsCompleteParams{}, func(dir string) ([]os.DirEntry, error) {
@@ -85,7 +85,7 @@ func baseDirPrefix(filter string) string {
 	return basePath("") + string(filepath.Separator) + filter
 }
 
-func checkCompletePaths_DirsOnlyExcludesFilesUnsuffixed(t *testing.T) {
+func TestCompletePaths_DirsOnlyExcludesFilesUnsuffixed(t *testing.T) {
 	resp, err := completePaths(appwire.PathsCompleteParams{Prefix: baseDirPrefix("")}, fakeReadDir(
 		fakeDirEntry{name: "sub", dir: true},
 		fakeDirEntry{name: "file.txt"},
@@ -101,7 +101,7 @@ func checkCompletePaths_DirsOnlyExcludesFilesUnsuffixed(t *testing.T) {
 	}
 }
 
-func checkCompletePaths_IncludeFilesReturnsBoth(t *testing.T) {
+func TestCompletePaths_IncludeFilesReturnsBoth(t *testing.T) {
 	resp, err := completePaths(appwire.PathsCompleteParams{Prefix: baseDirPrefix(""), IncludeFiles: true}, fakeReadDir(
 		fakeDirEntry{name: "sub", dir: true},
 		fakeDirEntry{name: "file.txt"},
@@ -114,7 +114,7 @@ func checkCompletePaths_IncludeFilesReturnsBoth(t *testing.T) {
 	}
 }
 
-func checkCompletePaths_IncludeFilesMarksDirsWithSeparator(t *testing.T) {
+func TestCompletePaths_IncludeFilesMarksDirsWithSeparator(t *testing.T) {
 	resp, err := completePaths(appwire.PathsCompleteParams{Prefix: baseDirPrefix(""), IncludeFiles: true}, fakeReadDir(
 		fakeDirEntry{name: "sub", dir: true},
 		fakeDirEntry{name: "afile.txt"},
@@ -129,7 +129,7 @@ func checkCompletePaths_IncludeFilesMarksDirsWithSeparator(t *testing.T) {
 	}
 }
 
-func checkCompletePaths_IncludeFilesHidesDotfilesUntilDotTyped(t *testing.T) {
+func TestCompletePaths_IncludeFilesHidesDotfilesUntilDotTyped(t *testing.T) {
 	readDir := fakeReadDir(
 		fakeDirEntry{name: ".env"},
 		fakeDirEntry{name: "extra"},
@@ -155,12 +155,12 @@ func checkCompletePaths_IncludeFilesHidesDotfilesUntilDotTyped(t *testing.T) {
 	}
 }
 
-// checkCompletePaths_LoneTrailingDotRevealsDottedEntries pins the meaning of a
+// TestCompletePaths_LoneTrailingDotRevealsDottedEntries pins the meaning of a
 // prefix whose last component is a single dot: the user asking to see the
 // dotted names. filepath.Clean treats that dot as a no-op path element, which
 // would turn "/base/." into the filter "base" over /base's PARENT and answer
 // "nothing here" for a directory full of dotfiles.
-func checkCompletePaths_LoneTrailingDotRevealsDottedEntries(t *testing.T) {
+func TestCompletePaths_LoneTrailingDotRevealsDottedEntries(t *testing.T) {
 	entries := fakeReadDir(
 		fakeDirEntry{name: ".hidden", dir: true},
 		fakeDirEntry{name: "...odd", dir: true},
@@ -183,10 +183,10 @@ func checkCompletePaths_LoneTrailingDotRevealsDottedEntries(t *testing.T) {
 	}
 }
 
-// checkCompletePaths_ParentTraversalKeepsDotfilesHidden guards the neighbour of
+// TestCompletePaths_ParentTraversalKeepsDotfilesHidden guards the neighbour of
 // the lone-dot case: ".." is still a real path element, so it climbs a level
 // and leaves the filter dotless - which keeps the dotted names hidden.
-func checkCompletePaths_ParentTraversalKeepsDotfilesHidden(t *testing.T) {
+func TestCompletePaths_ParentTraversalKeepsDotfilesHidden(t *testing.T) {
 	var gotDir string
 	resp, err := completePaths(appwire.PathsCompleteParams{Prefix: baseDirPrefix("sub") + string(filepath.Separator) + ".."}, func(dir string) ([]os.DirEntry, error) {
 		gotDir = dir
@@ -204,7 +204,7 @@ func checkCompletePaths_ParentTraversalKeepsDotfilesHidden(t *testing.T) {
 	}
 }
 
-func checkCompletePaths_IncludeFilesLimitCapsCombinedResult(t *testing.T) {
+func TestCompletePaths_IncludeFilesLimitCapsCombinedResult(t *testing.T) {
 	// The files sort ahead of the directories, so a cap that only counted
 	// directories would let all four through.
 	resp, err := completePaths(appwire.PathsCompleteParams{Prefix: baseDirPrefix(""), IncludeFiles: true, Limit: 3}, fakeReadDir(
@@ -222,7 +222,7 @@ func checkCompletePaths_IncludeFilesLimitCapsCombinedResult(t *testing.T) {
 	}
 }
 
-func checkCompletePaths_IncludeFilesSuffixesSymlinkedDirs(t *testing.T) {
+func TestCompletePaths_IncludeFilesSuffixesSymlinkedDirs(t *testing.T) {
 	// os.ReadDir does not follow symlinks, so a link to a directory reports
 	// IsDir false; only a stat of the target says it is descendable.
 	resp, err := completePaths(appwire.PathsCompleteParams{Prefix: baseDirPrefix(""), IncludeFiles: true}, fakeReadDir(
@@ -237,7 +237,7 @@ func checkCompletePaths_IncludeFilesSuffixesSymlinkedDirs(t *testing.T) {
 	}
 }
 
-func checkCompletePaths_IncludeFilesUnstattableEntryStaysUnsuffixed(t *testing.T) {
+func TestCompletePaths_IncludeFilesUnstattableEntryStaysUnsuffixed(t *testing.T) {
 	// A broken symlink, a permissions failure, or a race with a deletion: a
 	// path we cannot stat is one we cannot promise is descendable, so it is
 	// listed without the separator rather than dropped.
@@ -255,7 +255,7 @@ func checkCompletePaths_IncludeFilesUnstattableEntryStaysUnsuffixed(t *testing.T
 	}
 }
 
-func checkCompletePaths_StatsEachEntryAtMostOnce(t *testing.T) {
+func TestCompletePaths_StatsEachEntryAtMostOnce(t *testing.T) {
 	// A directory entry needs no stat at all (ReadDir already said so), and a
 	// non-directory entry needs exactly one - the same resolution decides both
 	// whether to list it and whether to mark it descendable. Entries the name
@@ -280,7 +280,7 @@ func checkCompletePaths_StatsEachEntryAtMostOnce(t *testing.T) {
 	}
 }
 
-func checkCompletePaths_DirsOnlyListsSymlinkedDir(t *testing.T) {
+func TestCompletePaths_DirsOnlyListsSymlinkedDir(t *testing.T) {
 	// ReadDir reports a symlink to a directory with IsDir false; only the stat
 	// resolves it. A dirs-only field must still offer it (it is browsable),
 	// unsuffixed like every other dirs-only entry, while a symlink to a file
@@ -299,7 +299,7 @@ func checkCompletePaths_DirsOnlyListsSymlinkedDir(t *testing.T) {
 	}
 }
 
-func checkCompletePaths_DirsOnlyDropsUnstattableEntry(t *testing.T) {
+func TestCompletePaths_DirsOnlyDropsUnstattableEntry(t *testing.T) {
 	// A broken symlink, a permissions failure, or a race with a deletion: a
 	// path we cannot stat is not one we can promise is a directory, so a
 	// dirs-only field leaves it out.
@@ -316,7 +316,7 @@ func checkCompletePaths_DirsOnlyDropsUnstattableEntry(t *testing.T) {
 	}
 }
 
-func checkCanonicalizeDir_StatErrorAfterResolution(t *testing.T) {
+func TestCanonicalizeDir_StatErrorAfterResolution(t *testing.T) {
 	want := errors.New("stat failed")
 	_, err := canonicalizeDir(t.TempDir(), pathOps{
 		evalSymlinks: filepath.EvalSymlinks,
@@ -329,25 +329,25 @@ func checkCanonicalizeDir_StatErrorAfterResolution(t *testing.T) {
 	}
 }
 
-func checkCanonicalizeDir_RejectsRelative(t *testing.T) {
+func TestCanonicalizeDir_RejectsRelative(t *testing.T) {
 	if _, err := CanonicalizeDir("foo/bar"); err == nil {
 		t.Fatal("expected error for relative path")
 	}
 }
 
-func checkCanonicalizeDir_RejectsEmpty(t *testing.T) {
+func TestCanonicalizeDir_RejectsEmpty(t *testing.T) {
 	if _, err := CanonicalizeDir(""); err == nil {
 		t.Fatal("expected error for empty path")
 	}
 }
 
-func checkCanonicalizeDir_RejectsNonexistent(t *testing.T) {
+func TestCanonicalizeDir_RejectsNonexistent(t *testing.T) {
 	if _, err := CanonicalizeDir("/nonexistent/path/that/should/not/exist"); err == nil {
 		t.Fatal("expected error for nonexistent path")
 	}
 }
 
-func checkCanonicalizeDir_RejectsFile(t *testing.T) {
+func TestCanonicalizeDir_RejectsFile(t *testing.T) {
 	tmp := t.TempDir()
 	f := filepath.Join(tmp, "file")
 	if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
@@ -358,7 +358,7 @@ func checkCanonicalizeDir_RejectsFile(t *testing.T) {
 	}
 }
 
-func checkCanonicalizeDir_ResolvesSymlink(t *testing.T) {
+func TestCanonicalizeDir_ResolvesSymlink(t *testing.T) {
 	tmp := t.TempDir()
 	realDir := filepath.Join(tmp, "real")
 	if err := os.Mkdir(realDir, 0o755); err != nil {
@@ -378,7 +378,7 @@ func checkCanonicalizeDir_ResolvesSymlink(t *testing.T) {
 	}
 }
 
-func checkCanonicalizeDir_NormalizesTraversal(t *testing.T) {
+func TestCanonicalizeDir_NormalizesTraversal(t *testing.T) {
 	tmp := t.TempDir()
 	sub := filepath.Join(tmp, "sub")
 	if err := os.Mkdir(sub, 0o755); err != nil {
@@ -395,7 +395,7 @@ func checkCanonicalizeDir_NormalizesTraversal(t *testing.T) {
 	}
 }
 
-func checkSanitizeDirPrefix_PreservesTrailingSlash(t *testing.T) {
+func TestSanitizeDirPrefix_PreservesTrailingSlash(t *testing.T) {
 	got, err := SanitizeDirPrefix("/Users/jesse/")
 	if err != nil {
 		t.Fatal(err)
@@ -405,11 +405,11 @@ func checkSanitizeDirPrefix_PreservesTrailingSlash(t *testing.T) {
 	}
 }
 
-// checkSanitizeDirPrefix_PreservesLoneTrailingDot pins the second piece of
+// TestSanitizeDirPrefix_PreservesLoneTrailingDot pins the second piece of
 // non-Clean output the autocomplete depends on: a last component of a single
 // "." is the filter that reveals the dotted names, and filepath.Clean drops it
 // as a no-op path element.
-func checkSanitizeDirPrefix_PreservesLoneTrailingDot(t *testing.T) {
+func TestSanitizeDirPrefix_PreservesLoneTrailingDot(t *testing.T) {
 	cases := map[string]string{
 		"/Users/jesse/.":     "/Users/jesse/.",
 		"/Users/jesse/sub/.": "/Users/jesse/sub/.",
@@ -439,13 +439,13 @@ func checkSanitizeDirPrefix_PreservesLoneTrailingDot(t *testing.T) {
 	}
 }
 
-func checkSanitizeDirPrefix_RejectsTraversal(t *testing.T) {
+func TestSanitizeDirPrefix_RejectsTraversal(t *testing.T) {
 	if _, err := SanitizeDirPrefix("../etc/passwd"); err == nil {
 		t.Fatal("expected error for traversal")
 	}
 }
 
-func checkSanitizeDirPrefix_NormalizesInternalTraversal(t *testing.T) {
+func TestSanitizeDirPrefix_NormalizesInternalTraversal(t *testing.T) {
 	got, err := SanitizeDirPrefix("/Users/jesse/foo/../bar")
 	if err != nil {
 		t.Fatal(err)
@@ -455,7 +455,7 @@ func checkSanitizeDirPrefix_NormalizesInternalTraversal(t *testing.T) {
 	}
 }
 
-func checkSanitizeDirPrefix_Empty(t *testing.T) {
+func TestSanitizeDirPrefix_Empty(t *testing.T) {
 	got, err := SanitizeDirPrefix("")
 	if err != nil {
 		t.Fatal(err)
@@ -465,7 +465,7 @@ func checkSanitizeDirPrefix_Empty(t *testing.T) {
 	}
 }
 
-func checkResolveInRoot_AllowsFileInsideRoot(t *testing.T) {
+func TestResolveInRoot_AllowsFileInsideRoot(t *testing.T) {
 	root := t.TempDir()
 	f := filepath.Join(root, "ok.txt")
 	if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
@@ -481,7 +481,7 @@ func checkResolveInRoot_AllowsFileInsideRoot(t *testing.T) {
 	}
 }
 
-func checkResolveInRoot_AllowsNestedFile(t *testing.T) {
+func TestResolveInRoot_AllowsNestedFile(t *testing.T) {
 	root := t.TempDir()
 	sub := filepath.Join(root, "a", "b")
 	if err := os.MkdirAll(sub, 0o755); err != nil {
@@ -559,7 +559,7 @@ func TestResolveInRoot_CurrentTrustedAliasDoesNotAuthorizeOtherRoots(t *testing.
 // /var/folders/.... Canonicalizing the existing parent before the lexical
 // check accepts that spelling, while a symlinked spelling of a different
 // directory stays outside the root.
-func checkResolveInRoot_AllowsSymlinkedSpellingOfCanonicalRoot(t *testing.T) {
+func TestResolveInRoot_AllowsSymlinkedSpellingOfCanonicalRoot(t *testing.T) {
 	base := testfs.CanonicalTempDir(t)
 	root := filepath.Join(base, "scratch")
 	if err := os.Mkdir(root, 0o700); err != nil {
@@ -607,7 +607,7 @@ func symlinkOrSkip(t *testing.T, target, link string) {
 	}
 }
 
-func checkResolveInRoot_RejectsDotDotTraversal(t *testing.T) {
+func TestResolveInRoot_RejectsDotDotTraversal(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(filepath.Dir(root), "secret.txt")
 	if err := os.WriteFile(outside, []byte("secret"), 0o644); err != nil {
@@ -618,14 +618,14 @@ func checkResolveInRoot_RejectsDotDotTraversal(t *testing.T) {
 	}
 }
 
-func checkResolveInRoot_RejectsAbsoluteOutside(t *testing.T) {
+func TestResolveInRoot_RejectsAbsoluteOutside(t *testing.T) {
 	root := t.TempDir()
 	if _, err := ResolveInRoot(root, "/etc/passwd"); !errors.Is(err, ErrPathEscapesRoot) {
 		t.Fatalf("expected ErrPathEscapesRoot, got %v", err)
 	}
 }
 
-func checkResolveInRoot_RejectsSymlinkEscape(t *testing.T) {
+func TestResolveInRoot_RejectsSymlinkEscape(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(filepath.Dir(root), "outside.txt")
 	if err := os.WriteFile(outside, []byte("x"), 0o644); err != nil {
@@ -640,7 +640,7 @@ func checkResolveInRoot_RejectsSymlinkEscape(t *testing.T) {
 	}
 }
 
-func checkResolveInRoot_MissingFileNotEscape(t *testing.T) {
+func TestResolveInRoot_MissingFileNotEscape(t *testing.T) {
 	root := t.TempDir()
 	// A path inside the root that doesn't exist returns a non-escape error so
 	// the caller renders 404, not 403.
@@ -653,7 +653,7 @@ func checkResolveInRoot_MissingFileNotEscape(t *testing.T) {
 	}
 }
 
-func checkResolveInRoot_RejectsEmpty(t *testing.T) {
+func TestResolveInRoot_RejectsEmpty(t *testing.T) {
 	root := t.TempDir()
 	if _, err := ResolveInRoot(root, ""); err == nil {
 		t.Fatal("expected error for empty path")
@@ -663,7 +663,7 @@ func checkResolveInRoot_RejectsEmpty(t *testing.T) {
 	}
 }
 
-func checkResolveInRoot_RejectsMissingRoot(t *testing.T) {
+func TestResolveInRoot_RejectsMissingRoot(t *testing.T) {
 	if _, err := ResolveInRoot(filepath.Join(t.TempDir(), "missing"), "file"); err == nil {
 		t.Fatal("expected error for missing root")
 	}

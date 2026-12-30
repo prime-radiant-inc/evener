@@ -270,8 +270,6 @@ func TestConsumeModelStream_Observation_ContentWindowExcludesPrefixGap(t *testin
 	var got outcome
 	select {
 	case got = <-done:
-	// TRIPWIRE: in-process ChanStream with only a couple hundred ms of
-	// scripted sleeps between sends; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("consumeModelStream did not finish")
 	}
@@ -286,5 +284,45 @@ func TestConsumeModelStream_Observation_ContentWindowExcludesPrefixGap(t *testin
 		t.Fatalf("ContentWindow = %v, want < padDelay (%v): a wall-clock-since-attempt-start "+
 			"implementation would include the pre-first-content padding and fail this bound",
 			got.obs.ContentWindow, padDelay)
+	}
+}
+
+// nilResponseAccumulator is a stream accumulator that never assembles a
+// response, so a stream that finishes leaves nothing to return.
+type nilResponseAccumulator struct{}
+
+func (*nilResponseAccumulator) Process(llm.StreamEvent)        {}
+func (*nilResponseAccumulator) Response() *llm.Response        { return nil }
+func (*nilResponseAccumulator) PartialResponse() *llm.Response { return nil }
+
+// Not parallel: this test swaps the package-level newSessionStreamAccumulator,
+// which every concurrent consumeModelStream reads.
+//
+// A closed session refuses steering. A stream that ends empty under a cancelled
+// context reports the cancellation, and a stream that finishes without an
+// assembled response is an error rather than an empty success.
+func TestConsumeModelStream_ClosedSessionCancelledStreamAndMissingResponse(t *testing.T) {
+	closed := &Session{state: SessionClosed}
+	if closed.trySteerWithProvenanceAndNotify("steer", nil, "") {
+		t.Fatal("closed session accepted steering")
+	}
+
+	open := &Session{}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	truncated := llm.NewChanStream(nil)
+	truncated.CloseSend()
+	if _, _, err := open.consumeModelStream(cancelled, llm.Request{}, truncated); !errors.Is(err, context.Canceled) {
+		t.Fatalf("truncated cancelled stream error = %v, want context.Canceled", err)
+	}
+
+	previous := newSessionStreamAccumulator
+	newSessionStreamAccumulator = func() sessionStreamAccumulator { return &nilResponseAccumulator{} }
+	t.Cleanup(func() { newSessionStreamAccumulator = previous })
+	finished := llm.NewChanStream(nil)
+	finished.Send(llm.StreamEvent{Type: llm.StreamEventFinish})
+	finished.CloseSend()
+	if _, _, err := open.consumeModelStream(context.Background(), llm.Request{}, finished); err == nil {
+		t.Fatal("a stream that finished without a response succeeded")
 	}
 }

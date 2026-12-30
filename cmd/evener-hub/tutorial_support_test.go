@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -19,6 +20,31 @@ import (
 // tutorialProviderConfig keeps provider discovery inside the owned HTTP boundary.
 func tutorialProviderConfig(baseURL string) string {
 	return fmt.Sprintf("default = \"fake\"\n[providers.fake]\nbase = \"openai-compatible\"\nbase_url = %q\napi_key = \"fakellm-not-a-secret\"\n[providers.ollama]\nbase_url = %q\n[providers.ollama.models.\"*\"]\ndisabled = true\n", baseURL, baseURL)
+}
+
+// walkSessionFiles visits every file under root whose name ends in suffix. It
+// never descends into transcript-index generations: they are derived sidecars,
+// removed and replaced while the daemon is live.
+func walkSessionFiles(root, suffix string, visit func(path string, data []byte) error) error {
+	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if strings.Contains(d.Name(), schema.SessionTranscriptSuffix+".index") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), suffix) {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return visit(path, data)
+	})
 }
 
 func writeTutorialCommandRecords(path string, records []commandRecord) error {
@@ -105,14 +131,13 @@ func TestTutorialChildScratchOwnership(t *testing.T) {
 	}
 	source := filepath.Join(t.TempDir(), "probe.go")
 	const program = `package main
-import ("encoding/json"; "os"; "path/filepath"; "time"; "primeradiant.com/evener/agent/sandbox")
+import ("encoding/json"; "os"; "time"; "primeradiant.com/evener/agent/sandbox")
 func must(err error) { if err != nil { panic(err) } }
 func stale() string {
- tmp, err := sandbox.NewSessionTmp(); must(err)
+ tmp, err := sandbox.NewSessionTmp("stale", nil); must(err)
  must(tmp.Retain())
- container := filepath.Dir(tmp.Dir)
- old := time.Now().Add(-48*time.Hour); must(os.Chtimes(container,old,old))
- return container
+ old := time.Now().Add(-48*time.Hour); must(os.Chtimes(tmp.Dir,old,old))
+ return tmp.Dir
 }
 func main() {
  base := os.Getenv("EVENER_HOST_TEMP_BASES")
@@ -120,9 +145,9 @@ func main() {
  must(os.Setenv("EVENER_HOST_TEMP_BASES",os.Args[1]))
  decoy := stale()
  must(os.Setenv("EVENER_HOST_TEMP_BASES",base))
- must(sandbox.SweepCrashedSessionScratch(""))
+ must(sandbox.SweepCrashedSessionScratch())
  _, removed := os.Stat(abandoned); _, survived := os.Stat(decoy)
- tmp, err := sandbox.NewSessionTmp(); must(err); defer tmp.Remove()
+ tmp, err := sandbox.NewSessionTmp("live", nil); must(err); defer tmp.Remove()
  must(json.NewEncoder(os.Stdout).Encode(map[string]any{"allocated":tmp.Dir,"reclaimed":os.IsNotExist(removed),"decoy":survived==nil}))
 }`
 	if err := os.WriteFile(source, []byte(program), 0600); err != nil {

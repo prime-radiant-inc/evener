@@ -105,14 +105,14 @@ type GitHeadResponse struct {
 }
 
 // MobilePairingParams supplies the authenticated web application's explicit
-// origin. The hub validates it before embedding its auth token in a pairing
+// origin. The hub validates it before embedding a device secret in a pairing
 // URL, unless configured PublicURL takes precedence.
 type MobilePairingParams struct {
 	Origin string `json:"origin"`
 }
 
-// MobilePairingResponse carries the reusable /auth bootstrap URL scanned by
-// the phone.
+// MobilePairingResponse carries the /auth bootstrap URL scanned by the phone.
+// Every response holds a different secret, for one device.
 type MobilePairingResponse struct {
 	AuthURL string `json:"authUrl"`
 }
@@ -262,6 +262,10 @@ const (
 	AuthTestStatusEndpointFailure      = "endpoint_failure"
 	AuthTestStatusConfigurationFailure = "configuration_failure"
 	AuthTestStatusUnsupported          = "unsupported"
+	// AuthTestStatusNoUsableModels means the credentials worked but no model
+	// from the authoritative account roster was usable after local filtering.
+	// AuthTestStatusUnsupported means the provider has no live check at all.
+	AuthTestStatusNoUsableModels = "no_usable_models"
 )
 
 type AuthTestParams struct {
@@ -414,6 +418,9 @@ type ModelDescriptor struct {
 	InputCostPerMillion   *float64 `json:"inputCostPerMillion,omitempty"`
 	OutputCostPerMillion  *float64 `json:"outputCostPerMillion,omitempty"`
 	ReasoningEffortLevels []string `json:"reasoningEffortLevels,omitempty"`
+	// DefaultReasoningEffort names the tier used without a configured effort,
+	// when the model states it or the provider adapter actually uses it.
+	DefaultReasoningEffort string `json:"defaultReasoningEffort,omitempty"`
 	// Warnings carries the registry's resolved-row notes (e.g. a global-only
 	// model under a regional Vertex location) so the model picker can flag a
 	// row the resolver itself warns about.
@@ -524,6 +531,29 @@ type ThreadStatusChangedParams struct {
 	// A LIVE (post-cut) Stop keeps ordinary delivery order whatever its
 	// vintage — the absent id never outlives the turn it would have named.
 	EndedTurnID string `json:"endedTurnId,omitempty"`
+	// Meters carries the thread's context, token, cost and work figures as a
+	// read returns them now, so a client that is already open shows the same
+	// ones. A turn's figures settle at its end, which is a status change; when
+	// they move with no turn running, the daemon repeats the resting status to
+	// carry them.
+	//
+	// ABSENT MEANS "NO UPDATE": an older daemon and a descendant's frame omit
+	// it. Present, it is complete, and a figure it omits is one a read omits.
+	Meters *ThreadMeters `json:"meters,omitempty"`
+}
+
+// ThreadMeters is the figures of a thread that its turns move. Each field is
+// the EvenerThread field of the same name.
+type ThreadMeters struct {
+	ContextPressure     float64      `json:"contextPressure,omitempty"`
+	ContextUsed         int          `json:"contextUsed,omitempty"`
+	ContextWindow       int          `json:"contextWindow,omitempty"`
+	ContextAssumed      bool         `json:"contextAssumed,omitempty"`
+	CompactionThreshold int          `json:"compactionThreshold,omitempty"`
+	Usage               *EvenerUsage `json:"usage,omitempty"`
+	Cost                string       `json:"cost,omitempty"`
+	WorkMillis          int64        `json:"workMillis,omitempty"`
+	ActiveTurnStartedAt int64        `json:"activeTurnStartedAt,omitempty"`
 }
 
 // ThreadModelRetryParams is the params shape for the evener/thread/modelRetry
@@ -606,11 +636,11 @@ type ThreadResyncParams struct {
 }
 
 // WarningParams is the params shape for the warning notification: a
-// non-fatal diagnostic, also used for cancelled turns and relay-attach
-// failures. Message/Source/Title/Hint are the human-facing diagnostic;
-// Warning carries the raw producer-side event payload and Cause the
-// structured error cause (present only on the cancelled-turn path), neither
-// of which has a UI consumer today.
+// non-fatal diagnostic, also used for cancelled turns.
+// Message/Source/Title/Hint are the human-facing diagnostic; Warning carries
+// the raw producer-side event payload and Cause the structured error cause
+// (present only on the cancelled-turn path), neither of which has a UI
+// consumer today.
 //
 // A genuine turn failure sends no warning at all — only a failed
 // turn/completed carrying the same diagnostic on its TurnError — so clients

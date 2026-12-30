@@ -10,12 +10,16 @@
 //     <mark> without dangerouslySetInnerHTML - React escapes for us, so the
 //     legacy's escapeHtml has no successor here.
 
+//   - messageMatchRows / messageSnippets: the "Found in messages" section,
+//     the sessions the hub matched by message text that have no live or
+//     past row, one row per session in the hub's order.
 import {
   type AppwireClientLike,
   findIndexIn,
   findNeedle,
   type ItemModel,
   type SearchResponse,
+  type SearchResult,
   type ThreadModel,
   type TranscriptDisplayConfigV1,
 } from "@evener/appwire-client";
@@ -79,14 +83,24 @@ function itemSearchTexts(item: ItemModel, projected: ReadonlyMap<string, readonl
   return texts;
 }
 
+// A search query as its words, for a scan of one session's loaded text.
+// Quotes are the hub's phrase syntax for a search across sessions; a session
+// scan has no phrases, so it reads a quoted query as its words, here and in
+// the session's Find the words are handed to. A quote is a word boundary, as
+// the hub reads it: a quote and the whitespace beside it become one space, so
+// text glued to a quote stays its own word and the rest reads as typed.
+export function withoutQuotes(query: string): string {
+  return query.replace(/\s*"\s*/g, " ").trim();
+}
+
 export function findInSessionMatches(
   model: ThreadModel,
   query: string,
   config: TranscriptDisplayConfigV1,
 ): InSessionMatch[] {
   // The shared find needle: case and the shape of whitespace never decide a
-  // match, here or in the session's Find.
-  const q = findNeedle(query);
+  // match, here or in the session's Find, and neither do quote characters.
+  const q = findNeedle(withoutQuotes(query));
   if (!q) return [];
   const projected = projectedSearchTexts(model, config);
   const out: InSessionMatch[] = [];
@@ -123,7 +137,7 @@ export function buildSnippet(text: string, hit: number, len: number): HighlightP
 
 export function highlightParts(text: string, query: string): HighlightPart[] {
   if (!query) return [{ text, mark: false }];
-  const needle = findNeedle(query);
+  const needle = findNeedle(withoutQuotes(query));
   const i = findIndexIn(text, needle);
   if (i < 0) return [{ text, mark: false }];
   return [
@@ -131,4 +145,27 @@ export function highlightParts(text: string, query: string): HighlightPart[] {
     { text: text.slice(i, i + needle.length), mark: true },
     { text: text.slice(i + needle.length), mark: false },
   ];
+}
+
+// The hub's message matches that have no live or past row, in the hub's order.
+// A session already listed as live or past keeps that one row, so a message
+// match never adds a second row for it.
+export function messageMatchRows(resp: SearchResponse | null | undefined, listed: ReadonlySet<string>): SearchResult[] {
+  return (resp?.inSessions ?? []).filter((result) => !listed.has(result.ref));
+}
+
+// The newest hit's snippet for each session the hub matched by message text,
+// keyed by session ref. The hub returns a session's hits newest first; a
+// session without hits has no snippet.
+export function messageSnippets(resp: SearchResponse | null | undefined): Map<string, HighlightPart[]> {
+  const snippets = new Map<string, HighlightPart[]>();
+  for (const result of resp?.inSessions ?? []) {
+    const newest = result.hits?.[0];
+    if (!newest) continue;
+    snippets.set(
+      result.ref,
+      newest.snippet.map((part) => ({ text: part.text, mark: part.match === true })),
+    );
+  }
+  return snippets;
 }

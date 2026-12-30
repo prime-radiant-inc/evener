@@ -109,12 +109,17 @@ type logicalTurnAccumulator struct {
 	// the index still classifies the turn by its opener (build.go's
 	// turnKindOf).
 	stampedKind map[string]schema.TurnSpanKind
-	// stampedCompletionAt holds, per stamped turn id, the entry indexes of the
-	// execution's completion records in file order. A completion ends the
-	// execution for the calls that were awaiting it (build.go's
-	// interruptAwaitedCalls), but a call announced after a later reopen is not
-	// its concern.
-	stampedCompletionAt map[string][]int
+	// stampedRunEndAt holds, per stamped turn id, the entry indexes in file
+	// order of the records that end a run of the execution: its completions,
+	// and its reopens, which follow a run whose completion a crash may have
+	// cut off. The end of a run interrupts every call the turn announced
+	// before it and left unanswered (build.go's interruptAwaitedCalls).
+	stampedRunEndAt map[string][]int
+	// opened holds the stamped turn ids whose first entry was read.
+	opened map[string]bool
+	// waitEndedAt is the entry index of the latest entry that ended the wait
+	// for the results of the calls before it (EndsWaitForResults).
+	waitEndedAt int
 }
 
 // stampedState is one stamped turn's folded completion state: the status the
@@ -268,6 +273,26 @@ func (a *logicalTurnAccumulator) appendEntry(entry schema.Turn, entryIndex int, 
 	}
 }
 
+// settleEarlier moves the leading items that name the turn of a group before
+// turnID's (see SettlingUnpaired) to the end of that turn's latest group, and
+// returns the rest.
+func (a *logicalTurnAccumulator) settleEarlier(items []appwire.ThreadItem, turnID string) []appwire.ThreadItem {
+	for len(items) > 0 && items[0].TurnID != turnID {
+		at := len(a.turns) - 1
+		for at >= 0 && a.turns[at].turnID != items[0].TurnID {
+			at--
+		}
+		if at < 0 {
+			break
+		}
+		group := &a.turns[at]
+		group.items = append(group.items, items[0])
+		group.itemEntries = append(group.itemEntries, group.entryIndexes[len(group.entryIndexes)-1])
+		items = items[1:]
+	}
+	return items
+}
+
 // appendProjectedEntry projects one entry through the EntryProjector under
 // its logical-turn id (the group's turn id, matching the bounded read's
 // group.turnID and the live projector's activeTurnID) and buffers the
@@ -296,6 +321,16 @@ func appendProjectedEntry(acc *logicalTurnAccumulator, project EntryProjector, t
 			acc.stampedKind[turn.TurnID] = turn.TurnKind
 		}
 	}
+	identity := turn.Format == schema.TurnFormatIdentity
+	if (!identity || !acc.opened[turn.TurnID]) && EndsWaitForResults(&turn) {
+		acc.waitEndedAt = entryIndex
+	}
+	if identity {
+		if acc.opened == nil {
+			acc.opened = map[string]bool{}
+		}
+		acc.opened[turn.TurnID] = true
+	}
 	if turn.Kind.TranscriptOnly() {
 		// Written for the history projection phase 3 introduces. Today's
 		// projection passes over it as an item: it joins no group and closes
@@ -304,7 +339,7 @@ func appendProjectedEntry(acc *logicalTurnAccumulator, project EntryProjector, t
 		// and a NOTICE there — so project it and attach what it shows to the
 		// turn it names. A completion or reopen names its turn's status.
 		if project != nil && turn.TurnID != "" {
-			items := project(turn, turn.TurnID, entryIndex)
+			items := acc.settleEarlier(project(turn, turn.TurnID, entryIndex), turn.TurnID)
 			for i := len(acc.turns) - 1; i >= 0; i-- {
 				if acc.turns[i].turnID != turn.TurnID {
 					continue
@@ -318,11 +353,11 @@ func appendProjectedEntry(acc *logicalTurnAccumulator, project EntryProjector, t
 				break
 			}
 		}
-		if turn.Kind == schema.TurnCompletion && turn.Format == schema.TurnFormatIdentity && turn.TurnID != "" {
-			if acc.stampedCompletionAt == nil {
-				acc.stampedCompletionAt = map[string][]int{}
+		if (turn.Kind == schema.TurnCompletion || turn.Kind == schema.TurnReopen) && turn.Format == schema.TurnFormatIdentity && turn.TurnID != "" {
+			if acc.stampedRunEndAt == nil {
+				acc.stampedRunEndAt = map[string][]int{}
 			}
-			acc.stampedCompletionAt[turn.TurnID] = append(acc.stampedCompletionAt[turn.TurnID], entryIndex)
+			acc.stampedRunEndAt[turn.TurnID] = append(acc.stampedRunEndAt[turn.TurnID], entryIndex)
 		}
 		acc.foldStampedStatus(&turn)
 		return
@@ -336,9 +371,73 @@ func appendProjectedEntry(acc *logicalTurnAccumulator, project EntryProjector, t
 	turnID, _ := probe.Place(&turn, entryIndex)
 	var items []appwire.ThreadItem
 	if project != nil {
-		items = project(turn, turnID, entryIndex)
+		items = acc.settleEarlier(project(turn, turnID, entryIndex), turnID)
 	}
 	acc.appendEntry(turn, entryIndex, items)
+}
+
+// settleLegacyCalls settles the calls of the legacy groups across them, as the
+// index does (build.go's legacyCalls). A result of a later group than its call
+// moves to the latest call of its id that still misses one, which it completes.
+// A call left without a result was interrupted once the session moved on; until
+// then a daemon that writes such entries may still be running it.
+func (a *logicalTurnAccumulator) settleLegacyCalls() {
+	// legacyCall is a call without a result so far: the group, the item in it
+	// and the entry that announced it last.
+	type legacyCall struct {
+		id                 string
+		group, item, entry int
+	}
+	var unanswered []legacyCall
+	shown := map[string]bool{} // the call ids with an item in the group
+	for g := range a.turns {
+		group := &a.turns[g]
+		if group.stamped {
+			continue
+		}
+		clear(shown)
+		items, itemEntries := group.items[:0], group.itemEntries[:0]
+		for j, item := range group.items {
+			entry := group.itemEntries[j]
+			if MergesByCallID(item) {
+				isResult := group.holdsResults(entry)
+				at := -1
+				for k, call := range unanswered {
+					if call.id == item.CallID && (call.group == g || isResult && !shown[item.CallID]) {
+						at = k
+					}
+				}
+				if at >= 0 {
+					call := unanswered[at]
+					unanswered = slices.Delete(unanswered, at, at+1)
+					if call.group != g {
+						// mergeGroupedItems folds it into its call's item.
+						earlier := &a.turns[call.group]
+						earlier.items, earlier.itemEntries = append(earlier.items, item), append(earlier.itemEntries, entry)
+						continue
+					}
+				}
+				shown[item.CallID] = true
+				if !isResult {
+					unanswered = append(unanswered, legacyCall{id: item.CallID, group: g, item: len(items), entry: entry})
+				}
+			}
+			items, itemEntries = append(items, item), append(itemEntries, entry)
+		}
+		group.items, group.itemEntries = items, itemEntries
+	}
+	for _, call := range unanswered {
+		if call.entry < a.waitEndedAt {
+			a.turns[call.group].items[call.item].Status = appwire.TurnStatusInterrupted
+		}
+	}
+}
+
+// holdsResults reports whether the group's entry at entryIndex records tool
+// results.
+func (g *groupedTurn) holdsResults(entryIndex int) bool {
+	at, ok := slices.BinarySearch(g.entryIndexes, entryIndex)
+	return ok && (g.entries[at].Kind == schema.TurnTool || g.entries[at].Kind == schema.TurnToolResults)
 }
 
 // groupedAppTurnProjection flushes the accumulator into AppWire turns under
@@ -363,6 +462,7 @@ func groupedAppTurnProjection(acc *logicalTurnAccumulator, header transcript.Hea
 		prelude = p
 		entryOrdinal = 1
 	}
+	acc.settleLegacyCalls()
 	// runsByTurn are, per stamped turn id, the groups the file recorded under
 	// it, in file order. A RUN is a window onto the turn, not a turn: a
 	// standalone delivery can land between two runs of one execution, and both
@@ -583,12 +683,10 @@ func executionItems(acc *logicalTurnAccumulator, turnID string, runs []int, grou
 	// and TOOL entries, never for an announcement), not from the item's status,
 	// so this asks the same question.
 	entryKind := map[int]schema.TurnKind{}
-	entryByIndex := map[int]schema.Turn{}
 	for _, run := range runs {
 		for k, entryIndex := range groups[run].entryIndexes {
 			if k < len(groups[run].entries) {
 				entryKind[entryIndex] = groups[run].entries[k].Kind
-				entryByIndex[entryIndex] = groups[run].entries[k]
 			}
 		}
 	}
@@ -620,17 +718,6 @@ func executionItems(acc *logicalTurnAccumulator, turnID string, runs []int, grou
 
 	out := make(map[int][]appwire.ThreadItem, len(runs))
 	announcements := map[string][]announcement{}
-	// firstCallRow is the first row a call id opened in entry: the index
-	// addresses a call by its first content part, so a duplicated id means
-	// that row.
-	firstCallRow := func(callID string, entry int) (announcement, bool) {
-		for _, call := range announcements[callID] {
-			if call.entry == entry {
-				return call, true
-			}
-		}
-		return announcement{}, false
-	}
 	// settled marks the result items that merged into an announcement, by their
 	// position in the run's own item list, so they are dropped at the end
 	// without shifting any index that was already recorded.
@@ -638,6 +725,8 @@ func executionItems(acc *logicalTurnAccumulator, turnID string, runs []int, grou
 	// answered marks the announcement rows a result merged into, so the
 	// completion that ends the execution leaves them alone.
 	answered := map[[2]int]bool{}
+	// cutOff marks the announcement rows whose run ended before any result.
+	cutOff := map[[2]int]bool{}
 	for _, run := range runs {
 		out[run] = make([]appwire.ThreadItem, 0, len(groups[run].items))
 		for j, item := range groups[run].items {
@@ -700,39 +789,31 @@ func executionItems(acc *logicalTurnAccumulator, turnID string, runs []int, grou
 			item.ID, item.RoundID = opener.ID, round
 			merged := MergeThreadItems(opener, item)
 			merged.TurnID = opener.TurnID
+			row := [2]int{target.run, target.at}
+			// A result recorded once the call's run had ended says why the
+			// call has no outcome of its own. It does not change how it ended.
+			if !answered[row] && slices.ContainsFunc(acc.stampedRunEndAt[turnID], func(endAt int) bool { return target.entry < endAt && endAt < entry }) {
+				cutOff[row] = true
+			}
+			if cutOff[row] {
+				merged.Status = appwire.TurnStatusInterrupted
+			}
 			out[target.run][target.at] = merged
 			settled[[2]int{run, j}] = true
-			answered[[2]int{target.run, target.at}] = true
+			answered[row] = true
 		}
 	}
-	// A completion ends the execution for its awaiting calls: the index makes
-	// the completion a contributor of every call of the latest announcing
-	// entry that no result answered, and window.go projects that contributor
-	// as interrupted (build.go's interruptAwaitedCalls). Calls announced after
-	// a reopen belong to a later completion, so each record is applied at its
-	// own place in the file.
-	for _, completionAt := range acc.stampedCompletionAt[turnID] {
-		awaiting := -1
-		for _, entryIndex := range announcing {
-			if entryIndex > completionAt {
-				break
+	// A completion and a reopen each end a run for the calls it left
+	// unanswered, whichever entry announced them (build.go's
+	// interruptAwaitedCalls). A call announced after the last of them still
+	// runs.
+	if ends := acc.stampedRunEndAt[turnID]; len(ends) > 0 {
+		for _, calls := range announcements {
+			for _, call := range calls {
+				if call.entry < ends[len(ends)-1] && !answered[[2]int{call.run, call.at}] {
+					out[call.run][call.at].Status = appwire.TurnStatusInterrupted
+				}
 			}
-			awaiting = entryIndex
-		}
-		if awaiting < 0 {
-			continue
-		}
-		seen := map[string]bool{}
-		for _, part := range entryByIndex[awaiting].Message.Content {
-			if part.Kind != llm.ContentToolCall || part.ToolCall == nil || seen[part.ToolCall.ID] {
-				continue
-			}
-			seen[part.ToolCall.ID] = true
-			call, ok := firstCallRow(part.ToolCall.ID, awaiting)
-			if !ok || answered[[2]int{call.run, call.at}] {
-				continue
-			}
-			out[call.run][call.at].Status = appwire.TurnStatusInterrupted
 		}
 	}
 	for _, run := range runs {

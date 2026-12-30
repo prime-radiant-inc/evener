@@ -2,6 +2,8 @@ package execenv
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -59,5 +61,43 @@ func TestScanLineWindowCapsTheRenderedWindow(t *testing.T) {
 	}
 	if !strings.HasPrefix(got, "1\t\n") || !strings.Contains(got, "2000\t\n") {
 		t.Fatalf("ordinary empty-line window missing expected rows: %.200q", got)
+	}
+}
+
+// The output budget stops a window before the row that would cross it, wherever
+// that row comes from.
+func TestReadWindowStopsBeforeTheRowThatCrossesTheByteBudget(t *testing.T) {
+	t.Parallel()
+	const fitting = 46
+	wholeBelow := int(readWindowWholeBelow) // a larger file is scanned rather than read whole
+	rows := strings.Repeat(strings.Repeat("r", 1000)+"\n", fitting)
+	for _, tc := range []struct {
+		name          string
+		body          string
+		offset, limit int
+		wantStart     int
+	}{
+		{"a line longer than one read chunk", rows + strings.Repeat("x", 300<<10) + "\nlast\n", 1, 100, 1},
+		{"an unterminated last line", strings.Repeat("h\n", wholeBelow/2) + rows + strings.Repeat("y", 1901), wholeBelow/2 + 1, 100, wholeBelow/2 + 1},
+		{"a tail window", "head\n" + strings.Repeat(strings.Repeat("r", 1000)+"\n", 80), -80, 80, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := NewLocalExecutionEnvironment(t.TempDir())
+			path := filepath.Join(env.WorkingDirectory(), "big.txt")
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, meta, err := env.ReadFileRichCtx(t.Context(), path, &tc.offset, &tc.limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !meta.Truncated || meta.TruncatedBy != "chars" || len(out) > DefaultReadMaxBytes {
+				t.Fatalf("read %d bytes, meta %+v, want a window cut by the %d-byte budget", len(out), meta, DefaultReadMaxBytes)
+			}
+			if want := strings.Count(strings.TrimSuffix(tc.body, "\n"), "\n") + 1; meta.StartLine != tc.wantStart || meta.EndLine < tc.wantStart+fitting-1 || meta.EndLine >= want {
+				t.Fatalf("meta = %+v, want whole rows from line %d that stop short of the %d-line file", meta, tc.wantStart, want)
+			}
+		})
 	}
 }

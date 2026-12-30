@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -45,10 +46,10 @@ func newCallerSendWatchSession(t *testing.T, watchEvent string) *Session {
 	// self-generated kind) so driveWithWatchdog drives onSessionEvent ->
 	// recordWatchSendsAndKick -> token -> drain. This direct install mirrors exactly
 	// what configureWatch builds and installs for this shape.
-	installWatchBelowValidation(t, sess.jobManager, watchArgs{
+	installWatchBelowValidation(t, sess.jobManager, watch.Request{
 		Target: "caller",
 		Events: []string{watchEvent},
-		Send:   &watchSendArgs{To: "caller"},
+		Send:   &watch.Send{To: "caller"},
 	})
 	return sess
 }
@@ -98,8 +99,6 @@ func driveWithWatchdog(t *testing.T, sess *Session) {
 	}()
 	select {
 	case <-done:
-	// TRIPWIRE: a healthy turn completes well under a second; 30s only fires
-	// on a genuine hang (the watch-send deadlock this helper guards against).
 	case <-time.After(30 * time.Second):
 		buf := make([]byte, 1<<20)
 		t.Fatalf("session wedged (watch-send deadlock):\n%s", buf[:runtime.Stack(buf, true)])

@@ -152,7 +152,7 @@ public final class MutationOutboxStore {
     /// behind it on the same target waits, as everything behind an unbound
     /// one does.
     public func nextDispatchable(_ targetRef: String) -> MutationRecord? {
-        let head = outbox(for: targetRef).first { $0.state == .submitting || $0.state == .blockedUnknown }
+        let head = outbox(for: targetRef).first(where: \.holdsItsPlace)
         guard let head, head.state == .submitting, head.provisional != true else { return nil }
         return head
     }
@@ -219,7 +219,7 @@ public final class MutationOutboxStore {
                         row.payload = MutationPayload(verb, to: target, input: placeholder.input)
                         row.payload.clientMutationId = row.clientMutationId
                     }
-                    row.resumeForSend = verb == .resumeAndSend ? true : nil
+                    row.resumeForSend = verb.resumes ? true : nil
                     row.bind(to: target)
                     snapshot.outbox[index] = row
                 case .refuse(let refusal):
@@ -233,12 +233,14 @@ public final class MutationOutboxStore {
         }
     }
 
-    /// Moves the target's provisional messages, never sent, to recovery
-    /// with `kind` and the hub's `reason`: no read will ever bind them.
-    func refuseProvisional(_ targetRef: String, kind: MutationRecoveryKind, reason: String? = nil) throws {
+    /// Moves what the target's outbox still means to send or settle to
+    /// recovery with `kind` and the hub's `reason`: no read will ever open the
+    /// target for it. What went out with no answer may have been delivered. A
+    /// message a Stop held stays, since it already waits for the person.
+    func refuseUnsettled(_ targetRef: String, kind: MutationRecoveryKind, reason: String? = nil) throws {
         try commit { snapshot in
             let refused = snapshot.outbox.filter {
-                $0.targetRef == targetRef && $0.provisional == true && $0.state == .submitting
+                $0.targetRef == targetRef && ($0.state == .submitting || $0.state == .blockedUnknown)
             }
             guard !refused.isEmpty else { return }
             let ids = Set(refused.map(\.clientMutationId))
@@ -248,6 +250,7 @@ public final class MutationOutboxStore {
                 row.provisional = nil
                 row.recoveryKind = kind
                 row.recoveryReason = reason
+                row.deliveryUncertain = row.attempted
                 return row
             }
         }
@@ -284,10 +287,12 @@ public final class MutationOutboxStore {
     /// Writes `intent` as a new outbox row under `clientMutationId` when
     /// given, else a fresh id. Reusing the id of a refused message whose
     /// delivery is uncertain lets the hub's journal replay the resend instead
-    /// of applying it twice; the id must be held by no record.
+    /// of applying it twice; the id must be held by no record. Such a resend
+    /// keeps the time the message was written at, `createdAt`.
     @discardableResult
     public func enqueue(
-        _ intent: MutationIntent, barrier: MutationStopBarrier?, clientMutationId: String?, submittedDraft: UUID? = nil
+        _ intent: MutationIntent, barrier: MutationStopBarrier?, clientMutationId: String?, submittedDraft: UUID? = nil,
+        createdAt: Date? = nil
     ) throws -> MutationRecord {
         guard !intent.targetRef.trimmingCharacters(in: .whitespaces).isEmpty else { throw StoreError.targetRequired }
         return try commit { snapshot in
@@ -295,7 +300,8 @@ public final class MutationOutboxStore {
             let cancelled = barrier.map { epoch > $0.stopEpoch } ?? false
             if let submittedDraft { snapshot.targets[intent.targetRef, default: TargetCounters()].submittedDraft = submittedDraft }
             return try insert(
-                intent, state: cancelled ? .canceled : .submitting, id: clientMutationId ?? makeID(), into: &snapshot
+                intent, state: cancelled ? .canceled : .submitting, id: clientMutationId ?? makeID(), createdAt: createdAt,
+                into: &snapshot
             )
         }
     }
@@ -335,7 +341,7 @@ public final class MutationOutboxStore {
     }
 
     private func insert(
-        _ intent: MutationIntent, state: MutationState, id: String, into snapshot: inout Snapshot
+        _ intent: MutationIntent, state: MutationState, id: String, createdAt: Date? = nil, into snapshot: inout Snapshot
     ) throws -> MutationRecord {
         snapshot.targets[intent.targetRef, default: TargetCounters()].lastSequence += 1
         let counters = snapshot.targets[intent.targetRef] ?? TargetCounters()
@@ -348,7 +354,7 @@ public final class MutationOutboxStore {
             intent: intent,
             clientMutationId: id,
             intentSequence: counters.lastSequence,
-            createdAt: now(),
+            createdAt: createdAt ?? now(),
             state: state,
             stopEpoch: counters.stopEpoch
         )
@@ -430,14 +436,69 @@ public final class MutationOutboxStore {
 
     // MARK: Settlement
 
+    /// Moves the target's parked Clears to recovery, where the person sends or
+    /// discards each (`MutationRecord.isUnansweredClear`): no daemon can answer
+    /// until something behind them starts one. `shown` is the conversation the
+    /// read named; when it is another than a Clear's, the messages behind that
+    /// Clear belong to it.
+    func setAsideUnansweredClears(_ targetRef: String, shown: MutationTarget) throws {
+        for row in outbox(for: targetRef) where row.payload.isClear && row.state == .blockedUnknown {
+            // A saved view names no instance, so there the thread id alone has
+            // to show that the conversation was replaced.
+            if shown.threadId != row.threadId || (shown.instanceId != nil && shown.instanceId != row.instanceId) {
+                try commit { Self.moveMessages(behind: row, to: shown, in: &$0) }
+            }
+            try transferToRecovery(row.clientMutationId, kind: .rejected, deliveryUncertain: true)
+        }
+    }
+
+    /// Gives the messages that follow `clear` the conversation that replaced
+    /// the one it cleared: they carry the old one, which refuses them. Only a
+    /// message that never went out moves.
+    private static func moveMessages(behind clear: MutationRecord, to replacement: MutationTarget, in snapshot: inout Snapshot) {
+        for index in snapshot.outbox.indices
+        where snapshot.outbox[index].follows(clear) && !snapshot.outbox[index].attempted {
+            snapshot.outbox[index].bind(to: replacement)
+        }
+    }
+
+    /// Whether `message` follows a Clear of its conversation that went out and
+    /// has not settled: another instance that the session runs under now is
+    /// then the one the person wrote it for.
+    func followsUnsettledClear(_ message: MutationRecord) -> Bool {
+        snapshot.outbox.contains { $0.attempted && message.follows($0) }
+            || snapshot.recovery.contains { $0.isUnansweredClear && message.follows($0) }
+    }
+
+    /// Retires the target's Stops that went out, got no answer and that
+    /// `settles` names, as their receipts would. `holdsWork` tells it whether a
+    /// record behind the Stop is still to be done. One behind it that went out
+    /// before is there because the person released it after the Stop. What the
+    /// Stops held stays held.
+    func settleUnansweredStops(
+        _ targetRef: String, where settles: (_ stop: MutationRecord, _ holdsWork: Bool) -> Bool
+    ) throws {
+        try commit { snapshot in
+            let lastWaiting = snapshot.outbox
+                .filter { $0.targetRef == targetRef && !$0.payload.isStop && $0.holdsItsPlace }
+                .map(\.intentSequence).max()
+            snapshot.outbox.removeAll { row in
+                guard row.targetRef == targetRef, row.payload.isStop, row.attempted else { return false }
+                return settles(row, lastWaiting.map { row.intentSequence < $0 } ?? false)
+            }
+        }
+    }
+
     /// Records a receipt. A pending receipt for an input-bearing message or a
     /// note keeps an accepted copy until a read shows it; anything else is
-    /// retired from every store that holds it.
+    /// retired from every store that holds it. `replacement` is the
+    /// conversation that a Clear's receipt names.
     @discardableResult
     public func settleReceipt(
         _ clientMutationId: String,
         projectionState: MutationProjectionState,
-        queueEntryIds: [String] = []
+        queueEntryIds: [String] = [],
+        replacement: MutationTarget? = nil
     ) throws -> Bool {
         try commit { snapshot in
             let fromOutbox = snapshot.outbox.first { $0.clientMutationId == clientMutationId }
@@ -446,9 +507,8 @@ public final class MutationOutboxStore {
             guard var source = fromOutbox ?? fromRecovery ?? fromAccepted else { return false }
             Self.discardSupersededNoteRecovery(by: source, in: &snapshot)
             if case .clear = source.payload {
-                snapshot.outbox.removeAll {
-                    $0.targetRef == source.targetRef && $0.state == .canceled && $0.intentSequence < source.intentSequence
-                }
+                Self.returnHeldMessages(before: source, in: &snapshot)
+                if let replacement { Self.moveMessages(behind: source, to: replacement, in: &snapshot) }
             }
             if source.retainsAcceptedCopy(projectionState: projectionState) {
                 if !queueEntryIds.isEmpty { source.queueEntryIds = queueEntryIds }
@@ -469,6 +529,25 @@ public final class MutationOutboxStore {
             snapshot.outbox.removeAll { $0.clientMutationId == clientMutationId }
             snapshot.recovery.removeAll { $0.clientMutationId == clientMutationId }
             return true
+        }
+    }
+
+    /// Moves the messages a Stop held before `clear` to recovery: the
+    /// conversation they were written for is gone, so only the person can say
+    /// where they belong. A held control of that conversation ends with it.
+    private static func returnHeldMessages(before clear: MutationRecord, in snapshot: inout Snapshot) {
+        let held = snapshot.outbox.filter {
+            $0.targetRef == clear.targetRef && $0.state == .canceled && $0.intentSequence < clear.intentSequence
+        }
+        let ids = Set(held.map(\.clientMutationId))
+        snapshot.outbox.removeAll { ids.contains($0.clientMutationId) }
+        snapshot.recovery += held.filter(\.canRestoreDraft).map { row in
+            var row = row
+            row.provisional = nil
+            row.recoveryKind = .rejected
+            row.deliveryUncertain = row.attempted
+            row.settleRefusal = row.attempted ? nil : .instanceChanged
+            return row
         }
     }
 
@@ -539,6 +618,26 @@ public final class MutationOutboxStore {
         }
     }
 
+    /// Puts the target's requests of unknown outcome back in their place in
+    /// the line, for a session no daemon runs. One a later Stop followed is
+    /// held instead: that Stop is over, so nothing would end the turn the
+    /// request starts. A Stop stays parked: there is no turn to end, and it
+    /// must not start a daemon. Whether any goes out again.
+    func reopenUnanswered(_ targetRef: String) throws -> Bool {
+        try commit { snapshot in
+            let stopEpoch = snapshot.targets[targetRef]?.stopEpoch ?? 0
+            var reopened = false
+            for index in snapshot.outbox.indices {
+                let row = snapshot.outbox[index]
+                guard row.targetRef == targetRef, row.state == .blockedUnknown, !row.payload.isStop else { continue }
+                let held = stopEpoch > row.stopEpochAtEnqueue
+                snapshot.outbox[index].state = held ? .canceled : .submitting
+                if !held { reopened = true }
+            }
+            return reopened
+        }
+    }
+
     /// Retires accepted turn-verb copies a complete, authoritative read no
     /// longer lists. The daemon stops listing a start or queue once its turn
     /// is incorporated, so absence is proof. Only copies accepted no later
@@ -563,6 +662,24 @@ public final class MutationOutboxStore {
         }
     }
 
+    /// Retires the accepted turn-verb copies an instance took that `current`
+    /// replaced behind its ref. That session is over, so no read of the
+    /// conversation names them again. Returns the retired ids in sequence order.
+    @discardableResult
+    func retireReplacedInstanceAccepted(by current: MutationTarget) throws -> [String] {
+        try commit { snapshot in
+            let replaced = snapshot.accepted.filter { record in
+                guard record.targetRef == current.ref, record.payload.isPendingTurn,
+                    let instance = record.instanceId ?? record.threadId
+                else { return false }
+                return instance != current.instanceId && instance != current.threadId
+            }
+            let ids = Set(replaced.map(\.clientMutationId))
+            snapshot.accepted.removeAll { ids.contains($0.clientMutationId) }
+            return replaced.sorted { $0.intentSequence < $1.intentSequence }.map(\.clientMutationId)
+        }
+    }
+
     // MARK: The person's own decisions
 
     /// Discards a recovery row on its target.
@@ -575,18 +692,53 @@ public final class MutationOutboxStore {
         }
     }
 
-    /// Discards the person's own message that a Stop held or whose delivery
-    /// could not be confirmed. A submitting row is still owed to the hub and
-    /// is never discarded.
+    /// Discards the person's own message that has not gone out, that a Stop
+    /// held, or whose delivery could not be confirmed. A row that is out and
+    /// may still be answered is never discarded.
     @discardableResult
     public func discardUndelivered(_ clientMutationId: String, targetRef: String) throws -> Bool {
         try commit { snapshot in
             let before = snapshot.outbox.count
             snapshot.outbox.removeAll {
-                $0.clientMutationId == clientMutationId && $0.targetRef == targetRef
-                    && ($0.state == .blockedUnknown || $0.state == .canceled)
+                $0.clientMutationId == clientMutationId && $0.targetRef == targetRef && $0.isDiscardable
             }
             return snapshot.outbox.count != before
+        }
+    }
+
+    /// The person's own message still waiting to be sent, settled or shown.
+    public func waitingInput(_ clientMutationId: String, targetRef: String) -> MutationRecord? {
+        (snapshot.outbox + snapshot.accepted).first {
+            $0.clientMutationId == clientMutationId && $0.targetRef == targetRef
+                && $0.state != .canceled && $0.displayInput != nil
+        }
+    }
+
+    /// Drops what `waitingInput` finds, whatever its delivery.
+    func withdraw(_ clientMutationId: String, targetRef: String) throws -> Bool {
+        guard waitingInput(clientMutationId, targetRef: targetRef) != nil else { return false }
+        return try commit { snapshot in
+            snapshot.outbox.removeAll { $0.clientMutationId == clientMutationId }
+            snapshot.accepted.removeAll { $0.clientMutationId == clientMutationId }
+            return true
+        }
+    }
+
+    /// "Send now" on a Clear that got no answer: puts it at the back of its
+    /// target's line under its own id, so the session's journal replays it if
+    /// the first request landed.
+    @discardableResult
+    func releaseUnansweredClear(_ clientMutationId: String, targetRef: String) throws -> Bool {
+        try commit { snapshot in
+            guard let index = snapshot.recovery.firstIndex(where: {
+                $0.clientMutationId == clientMutationId && $0.targetRef == targetRef && $0.isUnansweredClear
+            }) else { return false }
+            let row = snapshot.recovery.remove(at: index)
+            _ = try insert(
+                MutationIntent(
+                    targetRef: targetRef, threadId: row.threadId, instanceId: row.instanceId, payload: row.payload),
+                state: .submitting, id: clientMutationId, into: &snapshot)
+            return true
         }
     }
 

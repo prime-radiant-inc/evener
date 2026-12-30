@@ -44,7 +44,7 @@ const (
 func newEmitContentionFixture(turns int) *Session {
 	s, _ := newContextStatusLargeFixture(turns)
 	s.id = "bench-emit-contention"
-	s.events = make(chan events.SessionEvent, 256)
+	s.stream.queue = make(chan events.SessionEvent, 256)
 	return s
 }
 

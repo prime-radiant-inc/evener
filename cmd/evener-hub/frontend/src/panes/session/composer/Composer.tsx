@@ -22,7 +22,6 @@ import {
   decideSteerRoute,
   type FileMentionTarget,
   hasForeignHarness,
-  markerText,
   mergeDraftText,
   mergeSlashCommands,
   NO_ACTIVE_TURN,
@@ -120,6 +119,7 @@ import { maskSkillAtoms, type SkillEditorValue } from "./skillDocument";
 import type { ComposerSourceState } from "./sourceState";
 import { recordStoplessComposer } from "./stoplessComposer";
 import { pushRecoveryRefusal, unbackedAttachmentRangesIn } from "./submitProtocol";
+import { UnbackedAttachmentNotice } from "./UnbackedAttachmentNotice";
 import { type ComposerSubmission, useBuiltinSubmission } from "./useBuiltinSubmission";
 import { resolveCompletionTokens, useFileCompletion } from "./useFileCompletion";
 import { useInlineStopReady } from "./useInlineStopReady";
@@ -349,16 +349,19 @@ function ComposerWithSubmission({
   // Send's own disabled state all describe the same draft.
   const unbackedReferences = unbackedAttachmentRangesIn(text, adoptedImageRanges, adoptedImageMarkers);
   const hasUnbackedReference = unbackedReferences.length > 0;
-  const restoredRecoveryRef = useRef(activeRecoveryId);
+  const renderedDraftRef = useRef({ activeRecoveryId, text });
   useLayoutEffect(() => {
-    if (restoredRecoveryRef.current === activeRecoveryId) return;
-    const activating = restoredRecoveryRef.current === null;
-    restoredRecoveryRef.current = activeRecoveryId;
-    // Automatic restoration starts without an owner. Replacing an existing
-    // owner after peer consumption preserves the editor, including selection.
-    // Explicit recovery Edit restores its caret in the queue-row restore seam.
-    if (activating && activeRecoveryId !== null) scheduleCursorRestore(source.getSnapshot().text.length);
-  }, [activeRecoveryId, scheduleCursorRestore, source]);
+    const before = renderedDraftRef.current;
+    renderedDraftRef.current = { activeRecoveryId, text };
+    // Automatic restoration and explicit Edit start without an owner.
+    // Replacing an existing owner after peer consumption preserves the editor,
+    // including selection.
+    if (before.activeRecoveryId !== null || activeRecoveryId === null) return;
+    // A message returned below the words a person is writing leaves them there.
+    const addedBelow = before.text !== "" && text !== before.text && text.startsWith(before.text);
+    if (addedBelow && editorRef.current?.hasFocus()) return;
+    scheduleCursorRestore(text.length);
+  }, [activeRecoveryId, text, scheduleCursorRestore]);
   const selectionMeta = useMemo(() => ({ commandNames, mentions }), [commandNames, mentions]);
   const {
     textRef,
@@ -825,11 +828,10 @@ function ComposerWithSubmission({
   // the request's own monotonic id, not its text, so quoting the identical
   // line twice in a row is still two separate insertions rather than a
   // no-op the second time (quoteInsert.ts's own QuoteInsertRequest doc
-  // comment). mergeDraftText is the SAME merge restoreTextToComposer uses
-  // for the queued-row edit's restore path, now parameterized on the
-  // request's own placement (mergeDraftText's own doc comment) - a quote
-  // never clobbers whatever the user already typed, and a palette-inserted
-  // slash command lands where it can actually parse (the draft's start)
+  // comment). mergeDraftText takes the request's own placement (its doc
+  // comment) - a quote never clobbers whatever the user already typed, and a
+  // palette-inserted slash command lands where it can actually parse (the
+  // draft's start)
   // instead of stranded after it. The cursor lands at the end of the merged
   // text for an append (unchanged), but right after the inserted text alone
   // for a prefix - the user's own existing draft sits AFTER the cursor in
@@ -848,12 +850,10 @@ function ComposerWithSubmission({
   }, [quoteInsertRequest, ref, textEditor.write, textRef]);
 
   // The transcript's pending rows (the live-edge trailing region, a sibling
-  // of this component) hand a queued row's text - or a refused-recovery
-  // record's editing - back through the queueRowInsert seam: the same
-  // one-shot monotonic-id shape the quote-insert effect above uses, because
-  // the pending stack cannot reach this component's restore/recovery lease
-  // any other way, and a restore must never clobber a draft the user is
-  // typing (restoreTextToComposer's merge rule).
+  // of this component) hand a saved message back through the queueRowInsert
+  // seam: the same one-shot monotonic-id shape the quote-insert effect above
+  // uses, because the pending stack cannot reach this component's recovery
+  // lease any other way.
   const queueRowRestoreRequest = useQueueRowRestoreRequest(ref, paneId);
   const consumedQueueRowRestoreIdRef = useRef<number | null>(null);
   // The per-instance owner token for the seam's publications: it lets a
@@ -948,16 +948,6 @@ function ComposerWithSubmission({
           consumeQueueRowRestore(ref);
         }
       })();
-    } else {
-      actions.queueRowActions.onRestoreToComposer(
-        request.text,
-        undefined,
-        request.skillNames,
-        request.commandNames,
-        request.mentions,
-      );
-      editorRef.current?.focus();
-      consumeQueueRowRestore(ref);
     }
   }, [queueRowRestoreRequest, ref, actions.queueRowActions, source, toasts, attachments.refusalReason]);
 
@@ -1615,23 +1605,12 @@ function ComposerWithSubmission({
                 here would change a draft the person cannot see or reach. One
                 condition, not a second parallel check that could drift. */}
             {!askPending && hasUnbackedReference && (
-              <InlineNotice
-                tone="danger"
-                live="off"
+              <UnbackedAttachmentNotice
                 data-testid="composer-unbacked-image"
-                action={
-                  <Button size="sm" type="button" onClick={handleRemoveUnbackedMarkers}>
-                    Remove the reference
-                  </Button>
-                }
-              >
-                {`The attachment reference ${unbackedReferences
-                  .map((range) => markerText(range.marker, range.kind))
-                  .join(", ")} referred to here is not attached in this composer. `}
-                {acceptsAttachments
-                  ? "Attach the replacement beside it first, then use Remove the reference once the preview appears, before sending."
-                  : "Remove the reference to send your text."}
-              </InlineNotice>
+                references={unbackedReferences}
+                acceptsAttachments={acceptsAttachments}
+                onRemove={handleRemoveUnbackedMarkers}
+              />
             )}
             {!askPending && !acceptsAttachments && hasAttachments && (
               <InlineNotice tone="neutral" live="off">

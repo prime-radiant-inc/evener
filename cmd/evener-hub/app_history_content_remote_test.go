@@ -101,9 +101,7 @@ func checkHistoryContentRemoteRetention(t *testing.T, length int64, spacing uint
 	srv.Config.Handler = web.Handler()
 	srv.Start()
 	t.Cleanup(srv.Close)
-	client := dialHubRPC(t, srv)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, srv)
 	no := false
 	selection := appwire.ThreadContentParams{IncludeThinking: &no}
 	params := appwire.ThreadReadParams{ThreadContentParams: selection, Ref: "h1:t1", IncludeTurns: true, ItemLimit: 2}

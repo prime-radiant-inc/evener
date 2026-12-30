@@ -12,8 +12,6 @@ import (
 	"primeradiant.com/evener/internal/selfupdate"
 )
 
-var selfUpdateUpgrade = selfupdate.Upgrade
-
 // errTooManyUpgradeTargets identifies an upgrade given more than one target.
 var errTooManyUpgradeTargets = errors.New("expected at most one upgrade target")
 
@@ -43,7 +41,7 @@ func runUpgrade(args []string, stdout, stderr io.Writer) error {
 		requested = fs.Arg(0)
 	}
 
-	result, err := selfUpdateUpgrade(context.Background(), selfupdate.Options{
+	result, err := selfupdate.Upgrade(context.Background(), selfupdate.Options{
 		Requested:      requested,
 		CurrentChannel: buildinfo.UpgradeChannel(),
 		Prefix:         *prefix,

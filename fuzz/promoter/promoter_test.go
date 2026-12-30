@@ -3,6 +3,7 @@ package promoter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -283,5 +284,332 @@ func TestRenderGoTest_RejectsMalformedBody(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected error for malformed replay body, got nil")
+	}
+}
+
+// dirEntries lists the names in dir, treating a directory that was never
+// created as empty.
+func dirEntries(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestOpenBucketStore_StartsEmpty(t *testing.T) {
+	cases := []struct {
+		name    string
+		content *string // nil means no file on disk
+	}{
+		{"missing file", nil},
+		{"empty file", new("")},
+		{"null document", new("null")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state", "buckets.json")
+			if tc.content != nil {
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(*tc.content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store, err := OpenBucketStore(path)
+			if err != nil {
+				t.Fatalf("OpenBucketStore: %v", err)
+			}
+			if store.Len() != 0 {
+				t.Fatalf("store len = %d, want 0", store.Len())
+			}
+			// A null document must leave a store that accepts new buckets.
+			if err := store.Add(Signature{Oracle: Invariant, Key: "k"}, "k_test.go"); err != nil {
+				t.Fatalf("Add on a fresh store: %v", err)
+			}
+		})
+	}
+}
+
+func TestOpenBucketStore_ReadFailureIsReported(t *testing.T) {
+	errRead := errors.New("injected read failure")
+	ops := osBucketStoreOps
+	ops.readFile = func(string) ([]byte, error) { return nil, errRead }
+
+	store, err := openBucketStoreWithOps(filepath.Join(t.TempDir(), "buckets.json"), ops)
+	if !errors.Is(err, errRead) {
+		t.Fatalf("err = %v, want the read failure", err)
+	}
+	if store != nil {
+		t.Fatal("a store was returned alongside the read failure")
+	}
+}
+
+func TestOpenBucketStore_UnparsableFileIsReportedAndKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "buckets.json")
+	if err := os.WriteFile(path, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := OpenBucketStore(path)
+	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+		t.Fatalf("err = %v, want a JSON syntax error", err)
+	}
+	if store != nil {
+		t.Fatal("a store was returned alongside the parse failure")
+	}
+	if got, readErr := os.ReadFile(path); readErr != nil || string(got) != "{" {
+		t.Fatalf("unparsable file was altered: %q, %v", got, readErr)
+	}
+}
+
+// failingTempFile wraps a real temp file so a failed Add has something on disk
+// that it must clean up.
+type failingTempFile struct {
+	atomicFile
+	writeErr error
+	closeErr error
+}
+
+func (f *failingTempFile) Write(p []byte) (int, error) {
+	if f.writeErr != nil {
+		return 0, f.writeErr
+	}
+	return f.atomicFile.Write(p)
+}
+
+func (f *failingTempFile) Close() error {
+	err := f.atomicFile.Close()
+	if f.closeErr != nil {
+		return f.closeErr
+	}
+	return err
+}
+
+// TestBucketStoreAdd_FailureLeavesNothingOnDisk proves each step of the atomic
+// write reports its error and leaves neither a committed store nor a stray
+// temp file.
+func TestBucketStoreAdd_FailureLeavesNothingOnDisk(t *testing.T) {
+	errInjected := errors.New("injected failure")
+	cases := []struct {
+		name  string
+		fault func(ops *bucketStoreOps)
+	}{
+		{"create directory", func(ops *bucketStoreOps) {
+			ops.mkdirAll = func(string, os.FileMode) error { return errInjected }
+		}},
+		{"create temp file", func(ops *bucketStoreOps) {
+			ops.createTemp = func(string, string) (atomicFile, error) { return nil, errInjected }
+		}},
+		{"write temp file", func(ops *bucketStoreOps) {
+			ops.createTemp = func(dir, pattern string) (atomicFile, error) {
+				f, err := os.CreateTemp(dir, pattern)
+				return &failingTempFile{atomicFile: f, writeErr: errInjected}, err
+			}
+		}},
+		{"close temp file", func(ops *bucketStoreOps) {
+			ops.createTemp = func(dir, pattern string) (atomicFile, error) {
+				f, err := os.CreateTemp(dir, pattern)
+				return &failingTempFile{atomicFile: f, closeErr: errInjected}, err
+			}
+		}},
+		{"rename into place", func(ops *bucketStoreOps) {
+			ops.rename = func(string, string) error { return errInjected }
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			ops := osBucketStoreOps
+			tc.fault(&ops)
+			store, err := openBucketStoreWithOps(filepath.Join(dir, "buckets.json"), ops)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			err = store.Add(Signature{Oracle: Invariant, Key: "k"}, "k_test.go")
+			if !errors.Is(err, errInjected) {
+				t.Fatalf("Add err = %v, want the injected failure", err)
+			}
+			if left := dirEntries(t, dir); len(left) != 0 {
+				t.Fatalf("failed Add left files behind: %v", left)
+			}
+		})
+	}
+}
+
+func TestRenderGoTest_RejectsMissingPackageOrHash(t *testing.T) {
+	base := GoTest{Package: "regressions", Surface: "9/a", Oracle: Panic, Hash: "abc", ReplayBody: "\t_ = t"}
+	if _, err := RenderGoTest(base); err != nil {
+		t.Fatalf("valid input rejected: %v", err)
+	}
+	noPackage := base
+	noPackage.Package = ""
+	noHash := base
+	noHash.Hash = ""
+	for name, g := range map[string]GoTest{"empty package": noPackage, "empty hash": noHash} {
+		t.Run(name, func(t *testing.T) {
+			if src, err := RenderGoTest(g); err == nil {
+				t.Fatalf("accepted, rendered:\n%s", src)
+			}
+		})
+	}
+}
+
+func TestSanitizeIdent(t *testing.T) {
+	for in, want := range map[string]string{
+		"":         "x",
+		"9/a":      "x9_a",
+		"a-b.c":    "a_b_c",
+		"Plain9":   "Plain9",
+		"http-5xx": "http_5xx",
+	} {
+		if got := sanitizeIdent(in); got != want {
+			t.Errorf("sanitizeIdent(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestWriteGoTest_FailureWritesNothing proves a render, directory or write
+// failure is reported and leaves no regression test behind.
+func TestWriteGoTest_FailureWritesNothing(t *testing.T) {
+	errInjected := errors.New("injected failure")
+	good := GoTest{Package: "regressions", Surface: "9/a", Oracle: Panic, Hash: "abc", ReplayBody: "\t_ = t"}
+	cases := []struct {
+		name string
+		g    GoTest
+		ops  goTestOps
+		// injected is true when the failure comes from ops rather than rendering.
+		injected bool
+	}{
+		{"render", GoTest{Hash: "abc"}, goTestOps{mkdirAll: os.MkdirAll, writeFile: os.WriteFile}, false},
+		{"create directory", good, goTestOps{
+			mkdirAll:  func(string, os.FileMode) error { return errInjected },
+			writeFile: os.WriteFile,
+		}, true},
+		{"write file", good, goTestOps{
+			mkdirAll:  os.MkdirAll,
+			writeFile: func(string, []byte, os.FileMode) error { return errInjected },
+		}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "out")
+			path, err := writeGoTestWithOps(dir, tc.g, tc.ops)
+			if err == nil {
+				t.Fatalf("succeeded, wrote %q", path)
+			}
+			if tc.injected && !errors.Is(err, errInjected) {
+				t.Fatalf("err = %v, want the injected failure", err)
+			}
+			if path != "" {
+				t.Fatalf("path = %q on failure, want empty", path)
+			}
+			if left := dirEntries(t, dir); len(left) != 0 {
+				t.Fatalf("failed write left files behind: %v", left)
+			}
+		})
+	}
+}
+
+// TestWriteGoTest_RenderFailureCreatesNoDirectory proves the public entry
+// point surfaces a render failure before it touches the filesystem.
+func TestWriteGoTest_RenderFailureCreatesNoDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "out")
+	if _, err := WriteGoTest(dir, GoTest{Hash: "abc"}); err == nil {
+		t.Fatal("render failure not propagated")
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("output dir exists after a render failure: %v", err)
+	}
+}
+
+func TestOutcomeString(t *testing.T) {
+	for o, want := range map[Outcome]string{
+		Promoted:     "promoted",
+		AlreadyKnown: "already-known",
+		Quarantined:  "quarantined",
+		Outcome(0):   "outcome(0)",
+	} {
+		if got := o.String(); got != want {
+			t.Errorf("Outcome(%d).String() = %q, want %q", int(o), got, want)
+		}
+	}
+}
+
+func TestNew_DefaultsKToFive(t *testing.T) {
+	for _, k := range []int{0, -3} {
+		if got := New(nil, nil, nil, k).K; got != 5 {
+			t.Errorf("New(k=%d).K = %d, want 5", k, got)
+		}
+	}
+	if got := New(nil, nil, nil, 3).K; got != 3 {
+		t.Errorf("New(k=3).K = %d, want 3", got)
+	}
+}
+
+// emitFailAdapter is a testAdapter whose Emit fails.
+type emitFailAdapter struct {
+	*testAdapter
+	err error
+}
+
+func (a emitFailAdapter) Emit(Failure) (string, error) { return "", a.err }
+
+// quarantineFail is a Quarantiner whose log write fails.
+type quarantineFail struct{ err error }
+
+func (q quarantineFail) Quarantine(Failure, int) error { return q.err }
+
+// TestPromote_StageFailuresAreReportedAndRecordNothing proves an emit, record
+// or quarantine failure reaches the caller and no bucket reaches disk.
+func TestPromote_StageFailuresAreReportedAndRecordNothing(t *testing.T) {
+	errInjected := errors.New("injected failure")
+	reproduces := func(int) (bool, bool) { return true, true }
+	cases := []struct {
+		name    string
+		replay  replayFn
+		arrange func(p *Promoter, a *testAdapter, store *BucketStore)
+		want    Outcome
+	}{
+		{"emit", reproduces, func(p *Promoter, a *testAdapter, _ *BucketStore) {
+			p.adapter = emitFailAdapter{testAdapter: a, err: errInjected}
+		}, 0},
+		{"record", reproduces, func(_ *Promoter, _ *testAdapter, store *BucketStore) {
+			store.ops.mkdirAll = func(string, os.FileMode) error { return errInjected }
+		}, 0},
+		{"quarantine", func(int) (bool, bool) { return false, false }, func(p *Promoter, _ *testAdapter, _ *BucketStore) {
+			p.log = quarantineFail{err: errInjected}
+		}, Quarantined},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, adapter, _, store := newHarness(t, tc.replay, 2)
+			tc.arrange(p, adapter, store)
+
+			out, err := p.Promote(context.Background(), deterministicFailure())
+			if !errors.Is(err, errInjected) {
+				t.Fatalf("err = %v, want the injected failure", err)
+			}
+			if out != tc.want {
+				t.Fatalf("outcome = %v, want %v", out, tc.want)
+			}
+			reopened, err := OpenBucketStore(store.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reopened.Len() != 0 {
+				t.Fatalf("a bucket reached disk despite the failure: len = %d", reopened.Len())
+			}
+		})
 	}
 }

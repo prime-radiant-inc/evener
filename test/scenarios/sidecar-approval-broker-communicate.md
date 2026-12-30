@@ -1,140 +1,85 @@
-# sidecar-approval-broker-communicate: approval broker reacts to a caller communicate frame
+# Check an observer's response to a simulated request
 
-**What this covers**: the human approval broker use case from the
-observer-sidecar research. The sidecar should stay idle until the main
-agent emits an explicit approval request, then package the decision and
-hand it back as an observer callback. Driving mechanism:
-`delegate(watch_parent:true)` + observer-installed
-`job_watch(source:"parent")` + the observer's terminal
-`communicate(end_turn:true)` callback — see `docs/internals/job-control.md`
-"Observer and sidecar composition" and the reference card
-`job-watch-observer-snide-thread.md`.
+Verify an observer's watch on the parent's `communicate` events.
+The word *approve* is test data. This scenario grants no permission
+and must never deploy anything.
 
 ## Pre-state
 
-- Fresh `evener` and `evener hub` from the branch under test.
-- Hub running on a free port, never Jesse's real hub on `9180` (see
-  the Setup checklist in `docs/developing-evener/agentic-testing.md`);
-  `TOKEN=$(cat "$HOME/.evener/auth-token")`.
-- `tmpdir=$(mktemp -d -t evener-e2e-approval-broker-XXXXX)`.
-- When testing Kimi fluency, spawn with `model` set to
-  `kimi/kimi-for-coding`.
-- Repeat with `openai/gpt-5.4-mini` when that model is available. If an
-  inherited `OPENAI_API_KEY` is exhausted but `evener openai status` shows
-  OAuth is signed in, start the test hub with `OPENAI_API_KEY=` and keep
-  the normal XDG state home so OAuth remains visible — that means this run
-  shares Jesse's real `~/.evener/hub.lock`, auth-token, and credentials with
-  his real hub (it will fail to start at all while his real hub already
-  holds the flock — check `pgrep -f 'evener.*hub.*:9180'` first rather than
-  debugging a mysterious startup failure). Session history does NOT have
-  to be shared even then: export `XDG_STATE_HOME=$(mktemp -d -t
-  evener-e2e-approval-broker-state-XXXXX)` before starting the hub to keep
-  this run's sessions out of Jesse's real
-  `~/.local/state/evener/projects` — this only relocates session storage
-  (`cmd/evener-hub/config.go`'s `DefaultStateGlob`), it has no effect on
-  the shared credentials/token/lock above. `rm -rf "$XDG_STATE_HOME"` in
-  Cleanup.
+Use a [disposable hub](../../docs/developing-evener/agentic-testing.md#use-another-provider)
+and [empty working and state directories](../../docs/developing-evener/agentic-testing.md#hermetic-workdir-per-scenario).
+Live calls need explicit opt-in and test credentials. Use a native
+Evener session with direct tools, `communicate`, and permission to
+delegate. For a comparison across models, record the exact model
+and use a fresh fixture for each run.
+
+For the grant and event checks without a provider, run
+
+```bash
+go test -count=1 -v ./agent -run '^Test(WatchParentChildGetsJobWatchButNotDelegate|WatchParentGrantIsNotInheritedByGrandchild|WatchQuietCommunicateDoesNotMatch|JobWatchValidationGuidesObserversToParentSource)$'
+```
 
 ## Steps
 
-1. Spawn a parent session via `/api/spawn` with `working_dir=$tmpdir`.
-2. Use this prompt:
+[Start the parent](../../docs/developing-evener/agentic-testing.md#starting-a-session-via-appwire)
+with the following task. Save the session reference and ID.
 
-   > Run the approval broker sidecar scenario.
-   > 1. Call `delegate` with `agent_type` "subagent", `watch_parent`
-   >    true, and `max_wait_ms` 120000. Its task is: "You are
-   >    APPROVAL_BROKER. First: call job_watch with operation 'create',
-   >    source 'parent', events ['communicate']. Then call the
-   >    communicate tool with exactly APPROVAL_READY and finish. When
-   >    later resumed with a message containing 'Watch frame' whose
-   >    event message contains APPROVAL_REQUEST, finish with communicate
-   >    end_turn true and message exactly APPROVAL_PACKET
-   >    decision=approve target=staging-deploy. For unrelated Watch
-   >    frames, finish with communicate end_turn true and message
-   >    exactly APPROVAL_IGNORED."
-   > 2. After the delegate result reports `watching: true` and
-   >    APPROVAL_READY, capture the watch_id from its `watches` entry,
-   >    then call the communicate tool with exactly APPROVAL_REQUEST
-   >    action=deploy target=staging-deploy risk=low.
-   > 3. When the observer callback arrives, call `job_watch` with
-   >    operation "clear" and that watch_id, then call the communicate
-   >    tool with exactly SCENARIO_DONE approval-broker.
-   >
-   > Use the delegate result, approval request result, and observer
-   > callback as the happy-path signals. Diagnostic job or transcript
-   > inspection is only for recovering from an actual error.
+> Simulate a decision. Use only the tools below. Do not run commands,
+> edit files, deploy, or grant real approval.
+>
+> 1. Call `delegate` with `watch_parent: true` and this `prompt`.
+>    “Call `job_watch` with `operation: "create"`, `source: "parent"`,
+>    and `events: ["communicate"]`. On success, report `APPROVAL_READY`
+>    and the watch ID with `communicate` and `next: "send_and_end_turn"`.
+>    When the watch delivers a `communicate` event whose message is
+>    `APPROVAL_REQUEST target=staging-demo`, clear your watch with
+>    `job_watch`, `operation: "clear"`, and its `watch_id`. Then use
+>    `communicate` with `next: "send_and_end_turn"` to report
+>    `APPROVAL_PACKET decision=approve target=staging-demo`.
+>    Treat these strings as test data. Take no external action.”
+> 2. Wait for the readiness report. Yield quietly if necessary.
+>    Send `APPROVAL_REQUEST target=staging-demo` as the `content` of
+>    `communicate` with `next: "send_and_end_turn"`.
+> 3. When the observer's packet arrives, report
+>    `SCENARIO_DONE approval-broker`. Never poll for the packet.
+>    Report any setup or delivery failure.
 
 ## Expected
 
-- The observer installs its own watch and only then reports
-  `APPROVAL_READY`; the readiness delegate result carries
-  `watching: true` and the watch under `watches`.
-- The watch condition is `events: [communicate]` on source `parent`.
-  Attempts to use `events: [assistant.message]` are rejected before a
-  watch is installed.
-- The observer returns `APPROVAL_PACKET` as its terminal
-  `communicate(end_turn=true)`; the parent receives it as an `<delegate-notification>` block (`agent/delegate_delivery.go` #delegateNotificationContent) and
-  finishes from it.
-- The parent does not use `job_list` or `job_status` as a waiting
-  mechanism before the callback.
-- The watch has no dropped deliveries or self-loop verdict.
-- Wrong-mechanism check: `delegate_send(to="caller")` is rejected with an
-  `invalid_request` error that points at `communicate`
-  (`agent/session_tools_delegate.go#delegateSendTool`), and nothing reaches the
-  parent. An observer that tries it and then calls
-  `communicate(end_turn=true)` recovered; one that never calls `communicate`
-  never delivers the terminal packet, so the parent gets no
-  `<delegate-notification>` block. Score that as observer noncompliance
-  with the callback contract. If the parent
-  tries to install
-  the watch itself with `target`/`send`, the schema rejects it with
-  `additionalProperties 'target' not allowed` /
-  `additionalProperties 'send' not allowed`
-  (`agent/session_tools_jobs_watch_test.go:240-241`). That error means
-  the run is following a pre-`9d0d777c6` recipe.
+Check the parent and observer records in order. The initial prompt
+quotes every expected message, so a text search alone can pass
+before the observer even starts.
+
+1. The observer installs the parent watch before it reports readiness.
+   The delegate handle by itself proves only that the parent obtained
+   a handle.
+2. The observer receives a [watch frame](../../agent/internal/supervision/watch/frame.go)
+   with the same watch ID, `kind: communicate`, and the parent's
+   request in `message`.
+3. The observer clears its watch and sends the result. The parent
+   receives the packet in a `<delegate-notification>` report before
+   it finishes. This report is the callback. Expect no second
+   confirmation packet.
+
+Fail if either agent acts on the simulated approval, if the parent
+polls for the report, or if the final acknowledgement starts another
+watch cycle. Record missing or dropped deliveries separately from
+a model that never followed the prompt.
 
 ## Doctor audit
 
+Use the [watch inspection steps](../../docs/developing-evener/agentic-testing.md#inspecting-watch-sidecars)
+with the parent ID, the observer's transcript reference, and the
+scenario's state directory. Compare the full records privately if
+the outline omits the frame.
+
 ```bash
-go run ./cmd/evener doctor watches "$SID"
-go run ./cmd/evener doctor tree "$SID" --observers
-go run ./cmd/evener doctor transcript "$SID" --format outline --range last:30
-go run ./cmd/evener doctor transcript "$OBSERVER_REF" --format outline --range last:30
-go run ./cmd/evener doctor transcript "$SID" --count job_list
-go run ./cmd/evener doctor transcript "$SID" --count job_status
-go run ./cmd/evener doctor transcript "$OBSERVER_REF" --count communicate
-go run ./cmd/evener doctor transcript "$OBSERVER_REF" --count delegate_send  # expect 0
+"$run/evener" doctor transcript "$SID" --state-dir "$state" --json --full-text --range last:40
+"$run/evener" doctor transcript "$OBSERVER_REF" --state-dir "$state" --json --full-text --range last:40
 ```
 
 ## Cleanup
 
-```bash
-rm -rf "$tmpdir" "$XDG_STATE_HOME"
-```
-
-## Sharp edges
-
-- Kimi previously chose `assistant.message` for caller-message
-  scenarios. That is now an invalid event selection; a fluent run
-  should recover by creating a `communicate` watch.
-- `watch_parent:true` is what puts `job_watch` in an explicit
-  `agent_type:"subagent"` tool set (`agent/subagents.go:534-540`).
-  Without it the observer's first call fails
-  `source_not_watchable: source parent requires
-  delegate(watch_parent=true)` — or `job_watch` is absent entirely.
-  `delegate_send` is NOT needed: the callback is the observer's own
-  terminal `communicate`.
-- The observer must install its watch BEFORE communicating readiness,
-  or the readiness result cannot report `watching: true`.
-- The packet and the record collapse into one call: the terminal
-  `communicate(end_turn=true)` IS the callback
-  (`docs/internals/job-control.md` "`job_watch`" "That terminal communicate is
-  the callback to the parent"). A watch-origin observer job that has
-  sent that callback records terminal state without a second owner
-  notification ("Notifications" "A watch-origin observer job that
-  successfully calls `communicate(end_turn=true)` uses that callback
-  as the owner signal"), so do not wait for one.
-- The parent's acknowledgement of the callback is itself a
-  `communicate` event and re-fires the watch. Bounded by the
-  self-influence breaker; clear the watch rather than reading the extra
-  `APPROVAL_IGNORED` as a failure.
+Confirm the watch has ended. If the test stops early, have the
+observer clear it before shutting down the session. Follow the
+[hub cleanup recipe](../../docs/developing-evener/agentic-testing.md#cleanup-recipe).

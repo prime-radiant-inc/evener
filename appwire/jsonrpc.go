@@ -11,8 +11,6 @@ import (
 	"primeradiant.com/evener/invariant"
 )
 
-var unmarshalMessageFrame = json.Unmarshal
-
 type MessageKind int
 
 const (
@@ -152,7 +150,7 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 	switch {
 	case len(probe.Error) > 0:
 		var resp ErrorResponse
-		if err := unmarshalMessageFrame(data, &resp); err != nil {
+		if err := json.Unmarshal(data, &resp); err != nil {
 			return err
 		}
 		m.Error = &resp
@@ -170,13 +168,13 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		m.Response = &resp
 	case probe.Method != "" && hasID:
 		var req Request
-		if err := unmarshalMessageFrame(data, &req); err != nil {
+		if err := json.Unmarshal(data, &req); err != nil {
 			return err
 		}
 		m.Request = &req
 	case probe.Method != "":
 		var notif Notification
-		if err := unmarshalMessageFrame(data, &notif); err != nil {
+		if err := json.Unmarshal(data, &notif); err != nil {
 			return err
 		}
 		m.Notification = &notif

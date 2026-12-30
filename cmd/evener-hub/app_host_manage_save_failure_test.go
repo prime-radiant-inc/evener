@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"syscall"
 	"testing"
@@ -45,11 +43,7 @@ func flakyHubTOMLDirSync(t *testing.T, fail func(call int) bool) {
 // compensate: the file is restored to the pre-add contents, disk and the live
 // set agree, and the caller can retry.
 func TestHostManageAddSaveFailureAfterRenameCommitsNothing(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	sources := appsource.NewRegistry()
 	m := newHubHostManager(sources, nil, hubcore.WebConfig{}, configPath, nil, nil)
 
@@ -87,11 +81,7 @@ func TestHostManageAddSaveFailureAfterRenameCommitsNothing(t *testing.T) {
 // the API reported as failed. The refusal must compensate: the file regains
 // the live contents, disk and the live set agree, and the caller can retry.
 func TestHostManageRemoveSaveFailureAfterRenameKeepsTheHost(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	sources := appsource.NewRegistry()
 	m := newHubHostManager(sources, nil, hubcore.WebConfig{}, configPath, nil, nil)
 	if _, err := m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{Name: "keep", Address: "k.example"}}); err != nil {
@@ -143,11 +133,7 @@ func TestHostManageRemoveSaveFailureAfterRenameKeepsTheHost(t *testing.T) {
 // its durability step failed" — the file holds what the rollback wanted — not
 // as a rollback failure that never happened.
 func TestHostManageHubTOMLRollbackLandsWhenItsOwnSyncFails(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	sources := appsource.NewRegistry()
 	m := newHubHostManager(sources, nil, hubcore.WebConfig{}, configPath, nil, nil)
 	if _, err := m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{Name: "keep", Address: "k.example"}}); err != nil {

@@ -26,21 +26,6 @@ import (
 // instead, so the fuzz can never dial an issuer.
 var errSandboxAuthOffline = errors.New("sandbox: auth network disabled")
 
-// installDenyTransportTB swaps http.DefaultTransport for a recording deny-dialer
-// for the lifetime of tb and restores it on cleanup. It is the network tripwire
-// for the *testing.F fuzz targets (the self-test uses installDenyTransport with
-// a *testing.T). The hub's source registry and the auth controller both dial
-// through http.DefaultClient (nil Transport → http.DefaultTransport), so any
-// stray dial lands here and is both blocked and counted.
-func installDenyTransportTB(tb testing.TB) *denyTransport {
-	tb.Helper()
-	deny := &denyTransport{}
-	orig := http.DefaultTransport
-	http.DefaultTransport = deny
-	tb.Cleanup(func() { http.DefaultTransport = orig })
-	return deny
-}
-
 // installSandboxAuthSeam points a freshly built hub auth controller at contained
 // temp dirs and replaces its four OAuth network seams with offline stubs, so the
 // device/login methods (and the instances controller, which shares this auth
@@ -86,16 +71,26 @@ func installSandboxAuthSeam(tb testing.TB) (canaryPath string) {
 	return canaryPath
 }
 
-// stubSelfUpgrade replaces the evener/upgrade seam with an offline stub for the
-// lifetime of f and restores the real one on cleanup. It returns a benign
-// "nothing installed" result (no network, no error) so the upgrade handler runs
-// its real success-mapping path rather than manufacturing an upstream error.
-func stubSelfUpgrade(f *testing.F) {
-	f.Helper()
+// stubSelfUpdate replaces the seams that check for, install and restart into a
+// new hub binary with offline stubs for the lifetime of tb. A local build may
+// install an update, so a sweep over every method needs them never to replace
+// the test process. The upgrade stub returns a benign "nothing installed" result
+// so the handler runs its real success-mapping path rather than manufacturing an
+// upstream error.
+func stubSelfUpdate(tb testing.TB) {
+	tb.Helper()
+	upgrade, check, restart, restartOnly := runHubSelfUpgrade, runHubUpdateCheck, scheduleHubRestart, scheduleHubRestartOnly
+	tb.Cleanup(func() {
+		runHubSelfUpgrade, runHubUpdateCheck, scheduleHubRestart, scheduleHubRestartOnly = upgrade, check, restart, restartOnly
+	})
 	runHubSelfUpgrade = func(context.Context, selfupdate.Options) (selfupdate.Result, error) {
 		return selfupdate.Result{}, nil
 	}
-	f.Cleanup(func() { runHubSelfUpgrade = selfupdate.Upgrade })
+	runHubUpdateCheck = func(context.Context, selfupdate.CheckOptions) (selfupdate.CheckResult, error) {
+		return selfupdate.CheckResult{}, nil
+	}
+	scheduleHubRestart = func(context.Context, restartPin, string, []string) {}
+	scheduleHubRestartOnly = func(context.Context, restartPin, string, []string) {}
 }
 
 // buildParamsRegistry reflects every catalog method's Params type into a
@@ -190,24 +185,9 @@ func pinSandboxCWD(raw []byte, cwd string) []byte {
 // and method-routing lines; the relay machinery is exercised by the live hub, not
 // this target.
 func FuzzAppWireDispatch(f *testing.F) {
-	stubSelfUpgrade(f)
-	// evener/update/check is in the fuzzed method catalog and performs
-	// real GitHub I/O when built with release/snapshot ldflags; stub it
-	// offline like the upgrade seam so the harness's zero-network oracle
-	// holds for every build configuration.
-	previousUpdateCheck := runHubUpdateCheck
-	runHubUpdateCheck = func(context.Context, selfupdate.CheckOptions) (selfupdate.CheckResult, error) {
-		return selfupdate.CheckResult{}, nil
-	}
-	f.Cleanup(func() { runHubUpdateCheck = previousUpdateCheck })
-	// The self-update apply path execs the process in place; stub it to a
-	// no-op so the fuzz harness can never replace itself, including when the
-	// binary under test is a local build that may now install an update.
-	previousScheduleHubRestart := scheduleHubRestart
-	scheduleHubRestart = func(context.Context, restartPin, string, []string) {}
-	f.Cleanup(func() { scheduleHubRestart = previousScheduleHubRestart })
+	stubSelfUpdate(f)
 	canary := installSandboxAuthSeam(f)
-	deny := installDenyTransportTB(f)
+	deny := installDenyTransport(f)
 
 	s := newSandbox(f)
 	router := s.Web.appRPC.Router()

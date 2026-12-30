@@ -32,24 +32,23 @@ and should not be presented as reproduced production incidents.
 
 | Case | Priority | User-visible consequence | Owning subsystems |
 | --- | --- | --- | --- |
-| [C01](#c01-browser-first-connection) | High | First browser connection failure needs Retry | S02, S05 |
-| [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped for open forms; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
+| [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped, also after a reload; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
 | [C03](#c03-transcript-repair-rereads) | Medium | A retained transcript can stay failed after its backing condition heals | S02, S03, S10 |
-| [C05](#c05-native-outbox-convergence) | High | A queued message can remain parked after one proof-read failure | S03, S05, S11 |
-| [C06](#c06-rejected-image-message-recovery) | Medium | Rejected image messages cannot be restored intact for correction | S03, S11 |
+| [C05](#c05-queued-input-after-a-history-failure) | Medium | One failed history read moves queued messages to the refused list | S03, S10, S11 |
 | [C07](#c07-model-discovery-and-default-launch) | Medium | Model discovery delays default launch and stays failed in an open form | S02, S03, S16 |
 | [C08](#c08-remote-provider-setup-at-launch) | Medium | Remote setup sends the user away from an otherwise usable setup path | S02, S07, S15 |
 | [C10](#c10-quiet-task-panels) | Medium | A quiet Tasks panel remains failed until Try again | S02, S03, S05, S12 |
 | [C12](#c12-remote-credential-transfer-outcomes) | Medium | Reconnecting hides a completed credential-transfer report; uncertain transfers require manual investigation | S02, S05, S07, S15 |
 | [C13](#c13-storage-unavailable-send-fallback-ordering-and-stop-fence) | High (deferred) | A storage wedge lets a web or phone send reorder, escape a Stop, or duplicate | S02, S11 |
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
-| [R01](#r01-transcript-durability-stop) | High | A healed storage problem leaves the chat permanently stopped | S08, S09, S10 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
 | [R04](#r04-idle-child-blocks-parent-restore) | High | One idle child's IO problem prevents its healthy parent from restoring | S08, S12, S13 |
 | [R05](#r05-goal-blocking-after-transient-failure) | Medium | A temporary execution failure leaves an authorized goal blocked | S09, S15 |
 | [R07](#r07-restored-goals-without-a-wake) | Medium | An active restored goal can remain idle until another turn arrives | S08, S09 |
 | [R08](#r08-compaction-with-a-pending-question) | Low (deferred) | A pending question prevents explicit compaction | S09, S10 |
+| [R09](#r09-a-crashed-session-the-hub-gave-up-on) | Medium | Messages read as waiting although nothing will run them | S03, S08, S11 |
+| [R10](#r10-sessions-stopped-without-a-crash-or-a-message) | Medium | Work stops with the machine and does not go on when it is back | S08, S09 |
 | [H01](#h01-credential-store-failure-scope) | High | A credential-file problem prevents the entire hub from starting | S01, S06, S15 |
 | [H02](#h02-live-daemons-after-api-key-repair) | High | Saving a corrected API key leaves running sessions using the old key | S08, S15 |
 | [H03](#h03-host-journal-failure-scope) | High | Incomplete host-journal quarantine prevents unrelated local work | S06, S07 |
@@ -61,6 +60,7 @@ and should not be presented as reproduced production incidents.
 | [H11](#h11-remote-bootstrap-diagnostics) | Low | First-start output is discarded when it would explain a failed connection | S07, S20, S21 |
 | [H12](#h12-dormant-host-notices) | Low | An unused disconnected host becomes a recovery notice | S03, S06, S07 |
 | [H13](#h13-wind-down-for-an-incompatible-session-daemon) | Medium | A fenced session's active work can only be moved by an immediate kill | S08 |
+| [H17](#h17-confirmed-list-changes-and-a-power-cut) | Low | A pin, archive or favorite the hub confirmed can be gone after a power cut | S02, S03, S06 |
 | [T01](#t01-tool-call-parking) | High | Repeated failure parks an operation even after the dependency heals | S14 |
 | [T02](#t02-mcp-initial-discovery-recovery) | High (resolved) | An initially unavailable MCP server contributes no tools until the session redials it at a round boundary | S18, S19 |
 | [T04](#t04-read-only-directory-symlinks) | Medium (deferred) | A derived read-only delegate cannot browse an allowed target through a symlink | S12, S14 |
@@ -69,37 +69,6 @@ and should not be presented as reproduced production incidents.
 | [D01](#d01-diagnostic-repair-authority) | Medium (deferred) | Bundled repair instructions prohibit product fixes and require byte-identical voting | S21 |
 
 ## Clients and everyday work
-
-### C01 Browser first connection
-
-**Current behavior.** A transport failure before the first successful browser
-handshake closes the client. Established connections retry automatically, but
-this startup path waits for Retry to create a new client. Native already owns a
-foreground lifecycle that creates subsequent attempts.
-
-**Evidence.** Shared `performHandshake` and `handleSocketLoss` in
-[client.ts](../../appwire-client/typescript/client.ts#L536) distinguish first
-connection from established reconnect. Browser
-[handleRetry](../../cmd/evener-hub/frontend/src/shell/ConnectionBanner.tsx#L159)
-constructs the replacement; native
-[hubConnection](../../mobile-native/src/hubConnection.ts#L195) retries itself.
-`ConnectionBanner.test.tsx` tests the manual replacement path.
-
-**Decision.** The browser automatically recovers a failed first connection.
-Retain one startup retry owner with paced, capped backoff and no attempt or
-elapsed-time limit for recoverable failures. Preserve the route and draft while
-the hub is unavailable; online or focus events can advance recovery without
-creating competing clients. Replacement or explicit cancellation ends the old
-owner's attempts. Show quiet connection progress rather than requiring Retry to
-restart recovery. An actual authentication or protocol requirement must remain
-accurate and actionable; a transport failure alone does not require user
-intervention. Implementation remains pending.
-
-**Acceptance.** Open the browser while the hub is unavailable, then restore the
-hub without touching the page, including after a prolonged outage. Exactly one
-client becomes usable and the user's work remains intact. Repeated focus events
-and late results from a replaced client cannot create duplicate connections or
-overwrite the active client's state. Successful connection retires recovery.
 
 ### C02 Uncertain session creation
 
@@ -111,30 +80,47 @@ overwrite the active client's state. Successful connection retires recovery.
 results, finishes `spawned` partial errors without re-spawning, rolls back
 `preExecSpawnError` refusals as `notAccepted`, and marks post-exec spawn
 failures or pre-spawn crashes `uncertain` (`retryDisposition: "blocked"`).
-Browser (`pendingStart` in memory) and mobile-native (`CreationDraft.clientMutationId`
-in `creation_drafts`) reuse the key across transport drops and transient errors
+Browser (`pendingStart` in the [saved form](message-recovery.md#the-new-session-form)) and the iPhone app (saved with its launch
+draft) reuse the key across transport drops and transient errors
 while the draft stays unchanged, clear or refresh it on edits or host switches,
 clear it on `notAccepted` and `blocked`, and leave older hubs and older or offline
 remote hosts keyless using `features.threadStartIdempotency` and
 `hubapi.Source.threadStartIdempotency` (keyed remote forwarding refuses
-unsupported or offline remote hosts as `notAccepted`).
+unsupported or offline remote hosts as `notAccepted`). A `sessionUnavailable`
+refusal speaks only for the press it answers: after an earlier press under the
+same key whose outcome is unknown, the browser and the iPhone app keep
+the key and the start stays unconfirmed, so the next Start reuses the key.
+
+Keyed `thread/fork` uses the same store, announced by
+`features.threadForkIdempotency`. The hub records the new session's id before it
+writes the session, and a session's saved metadata is the last file a fork
+writes, so after a restart the same request finds the finished fork, or clears a
+half-written one and makes it again under the same id. A deleted fork answers
+`targetDeleted`. A remote fork's key is forwarded only to a hub that announces the
+feature; an older one receives the request without it. The browser and the iPhone
+app keep an unanswered fork's key in memory, reuse it while the request is
+unchanged and drop it on an answer, `notAccepted` or `targetDeleted`. An aside copies the
+parent as it stands, so its key also goes once another message has reached the
+parent; agent output and a reread of the parent keep it. On a hub without the
+feature a repeated fork makes another session.
 
 **Evidence.** [ThreadStartParams and ValidateOptionalClientMutationID](../../appwire/types_turn.go),
 [CreationStore](../../cmd/evener-hub/internal/hubcore/creation_store.go),
 [hubThreadStart](../../cmd/evener-hub/app_threadlifecycle.go),
 [RemoteHubSource.StartThread](../../cmd/evener-hub/internal/appsource/remote_hub_mutations.go),
 [apiTreeSources](../../cmd/evener-hub/web_api_tree.go),
-browser [Spawn.tsx](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx), and
-native [newSession.ts](../../mobile-native/src/newSession.ts). Covered by
+browser [Spawn.tsx](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx) and
+[spawnDrafts.ts](../../cmd/evener-hub/frontend/src/panes/spawn/spawnDrafts.ts), and
+iPhone [LaunchStore](../../ios/Packages/EvenerKit/Sources/EvenerCore/Launch/LaunchStore.swift). Covered by
 deterministic unit and integration tests (`creation_store_test.go`,
-`app_threadstart_idempotency_test.go`, `Spawn.submit.test.tsx`,
-`creationDraftRepository.test.ts`, and `newSession.test.ts`).
+`app_threadstart_idempotency_test.go`, `Spawn.submit.test.tsx`, `Spawn.savedForm.test.tsx`,
+and `LaunchStoreTests.swift`).
 
-**Resolved — retry-safe manual recovery.** Retrying Start on the unchanged open
-browser Spawn pane or native New session form against a capable hub and target
-host recovers the exact created session and Turn 1 without creating duplicates,
-and native persists the key in `creation_drafts` across app restarts until the
-draft is edited or cleared.
+**Resolved — retry-safe manual recovery.** Retrying Start on the unchanged
+browser or iPhone New session form against a capable hub and target host
+recovers the exact created session and Turn 1 without creating duplicates. Both
+keep the key with the saved form, across a reload of the page or a restart of
+the app, until the form is edited or cleared.
 
 **Deferred.** Background auto-retry after closing the new-session form, a
 multi-draft pending-launches queue or UI, `evener/thread/start/cancel`
@@ -151,13 +137,12 @@ the initial turn.
 **Current behavior.** Browser hydration retries ordinary failures, but suppresses
 its retry for a structured history failure when a base transcript already exists.
 A quiet session can remain incomplete until a later event, reopen or reconnect.
-Native open-session rehydration also retains open status on failure, outside its
-initial-read retry loop. The server can repair a projection on a later read.
+The iPhone app retries ordinary failures with backoff, but a structured history
+failure sets no timer there either. The server can repair a projection on a later read.
 
 **Evidence.** Browser
 [refreshTrackedThread](../../cmd/evener-hub/frontend/src/stores/threads.ts),
-native [rehydrate](../../mobile-native/src/conversation/state/conversation.ts) and
-[entry read actor](../../mobile-native/src/session/nativeConversationSessions.ts#L417), and server
+iPhone [`readFailed`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadStore.swift), and server
 [recoverForRead](../../server/thread_history.go#L355) expose the ownership gap.
 Shared `reducer.history.test.ts` specifies that a later success clears history failure.
 
@@ -171,7 +156,9 @@ rebuild a failed projection, so deduplicate concurrent recovery and pace
 expensive rebuilds as well as network retries. Restore missing content and clear
 the error on success. Classify persistent source damage separately; preserving
 its diagnostic need not prohibit a later appropriate health check or justify
-discarding the recorded history. Implementation remains pending.
+discarding the recorded history. The Swift iPhone client implements this for an
+open conversation's [latest read](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadStore.swift);
+implementation remains pending elsewhere.
 
 **Acceptance.** Fail an already-open transcript read, repair its backing
 condition, and leave the session idle. Content recovers without reopening or
@@ -179,94 +166,48 @@ losing the reader's position. A healthy idle chat emits no recovery reads or
 rebuilds; after a failure recovers, advancing the retry clock produces no further
 recovery requests.
 
-### C05 Native outbox convergence
+### C05 Queued input after a history failure
 
-**Current behavior.** Before sending queued input, native reads authoritative
-state. A failed read can return `blocked`, bypass the retry-on-throw path, and
-leave the target parked until another record, connection, revisit or Check.
-Already-unknown outcomes also lack an automatic proof-read owner. Storage-startup
-backoff and ordinary offline flushing already work; this is a narrower gap.
+**Current behavior.** The iPhone app settles queued and unconfirmed input by
+reading the session, and retries ordinary read failures with backoff and no
+attempt limit. A structured history failure is treated as final instead: unsent
+messages waiting for that read, and accepted ones not yet confirmed, move to the
+refused list, where the person must restore or discard them. The server can
+repair such a failure on a later read ([C03](#c03-transcript-repair-rereads)).
 
-**Evidence.** [settleTarget](../../mobile-native/src/nativeMutationRuntime.ts#L392)
-converts read failure to `blocked`;
-[outboxFlush](../../mobile-native/src/outbox/outboxFlush.ts#L165) waits for another
-event, and its [waiting filter](../../mobile-native/src/outbox/outboxFlush.ts#L288)
-excludes `blockedUnknown`. `outboxFlush.test.ts` tests these returned-blocked and
-unknown-state paths separately from storage retry.
+**Evidence.** `terminalReadRecovery` and `recoverTerminalReadFailure` in
+[MutationRuntime](../../ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationRuntime.swift);
+`MutationRuntimeTests.swift` pins the move to the refused list.
 
 **Decision.** Keep reconciling queued and unconfirmed input automatically until
 it is delivered, confirmed already applied, explicitly stopped, or genuinely
-rejected and needs correction. Own recovery for unresolved targets while the
-app can communicate with the hub, including sessions behind other screens.
-Backoff bounds the request rate without an attempt limit; a failed proof read
-must not abandon the original send intent. Reconcile before dispatch and retain
-the original mutation identity: settle an already-applied operation without
-resending, and retry the original operation when authoritative state establishes
-that it was not accepted. Preserve stop epochs, stale-client rejection and
-explicit Stop or cancel holds. Unknown outcomes require reconciliation, not
-blind replay. Empty or fully settled outboxes need no added recovery polling.
-One browser-side bound is implemented: a failed send-resumes resume drive is
-retried automatically with capped backoff while the restart obligation stands.
-Native convergence itself remains pending.
+rejected and needs correction. A failed proof read must not abandon the original
+send intent. Reconcile before dispatch and retain the original mutation identity;
+unknown outcomes require reconciliation, not blind replay. Implementation remains
+pending for history failures.
 
-**Acceptance.** Queue input, leave for Board, reconnect, fail the first proof
-read through a prolonged outage, then let reads succeed without another event.
-The original operation sends or settles exactly once, with its text and
-attachments intact. An already-applied operation settles without resending;
-Stop-held input stays held. A stale connection cannot release newer holds or
-dispatch input, and no recovery reads continue after the outbox settles.
-
-### C06 Rejected image message recovery
-
-**Current behavior.** Native can restore rejected text-only input to the draft,
-but image-bearing rejection offers Discard instead. The recovery record survives,
-yet correcting and resending requires rebuilding the composition manually.
-
-**Evidence.** [MutationRecoveryPanel](../../mobile-native/src/MutationRecoveryPanel.tsx#L105)
-limits restore to attachment-free text;
-[ghost actions](../../mobile-native/src/session/ghosts.ts#L185) explicitly make
-image rejection discard-only. `MutationRecoveryPanel.test.tsx` pins the behavior.
-Other native draft flows already preserve media; browser attachment parity is
-not established by this case.
-
-**Decision.** Make a genuinely rejected message recoverable as a complete
-editable draft: preserve its text, images, attachment order and references to
-images in the text. Preserve any newer draft independently. Keep the original
-recovery record until the restored draft is durably saved, so interruption
-during restoration cannot lose the composition. If an image is genuinely
-unavailable, retain everything else and identify the missing attachment so the
-user can replace or remove it. Do not silently omit it. Transient failures and
-uncertain delivery follow C05's automatic reconciliation; this editing path is
-for a confirmed rejection that requires correction. Implementation remains
-pending.
-
-**Acceptance.** Reject input containing text and two images, correct the cause,
-and restore it. The exact composition survives restart and can be sent once.
-Interrupt restoration before the durable draft save: the original remains
-recoverable. Restore while a newer draft exists: both compositions survive.
-Make one image unavailable: the rest remains editable and the missing image is
-represented until the user replaces or removes it.
+**Acceptance.** Queue input, fail the proof read with a history failure, then let
+reads succeed. The original operation sends or settles exactly once, with its
+text and attachments intact and without the person acting on it.
 
 ### C07 Model discovery and default launch
 
-**Current behavior.** Native includes model loading in the form's busy gate even
-for Hub default, and an open picker has no continuing retry after discovery
-fails. A previously selected model also cannot start after a listing failure;
-the form tells the user to choose Hub default. Refresh clears the displayed
-catalog before its replacement arrives. Hub startup warms only the
-empty-working-directory cache entry, while web and native project pickers
+**Current behavior.** The iPhone app holds Start while models load, even for Hub
+default, and an open picker has no timed retry after discovery fails. A
+previously selected model also cannot start after a listing failure, though Hub
+default can. A read on a new connection clears the displayed catalog before its
+replacement arrives. Hub startup warms only the
+empty-working-directory cache entry, while web and iPhone project pickers
 request their project directory. Those first reads can still wait for discovery;
 later stale entries already refresh in background.
 
-**Evidence.** Native [form busy state](../../mobile-native/src/newSession/NewSessionForm.tsx#L74),
-[loadModels/submit](../../mobile-native/src/newSession.ts#L321), and
-[ModelPicker](../../mobile-native/src/newSession/ModelPicker.tsx#L23); hub
+**Evidence.** iPhone [loadModels, refreshModels and start block](../../ios/Packages/EvenerKit/Sources/EvenerCore/Launch/LaunchStore.swift)
+and [ModelPicker](../../ios/Packages/EvenerUI/Sources/EvenerUI/NewSession/LaunchPickers.swift); hub
 [fetchLaunchModels](../../cmd/evener-hub/app_models.go#L136) and
 [warmLaunchModels](../../cmd/evener-hub/app_models.go#L316).
 `app_models_test.go` separately tests directory-scoped caching and startup warmup;
-that does not establish a warm first project picker. The native form's
-[chosen-model test](../../mobile-native/src/newSession/NewSessionForm.test.tsx#L545)
-pins the requirement to change to Hub default after a listing failure.
+that does not establish a warm first project picker. `LaunchStoreTests.swift`
+pins that a chosen model the host could not list holds Start.
 
 **Decision.** Let a valid default or already-chosen model launch proceed without
 requiring a successful catalog lookup first; the hub still resolves and
@@ -322,16 +263,15 @@ prevents it, and a form without a pending Start remains ready for submission.
 
 ### C10 Quiet task panels
 
-**Current behavior.** Web and native task surfaces retain rows on snapshot
-failure but wait for a task notification, reconnect, reopen or Try again. An idle
-session supplies no such event. Browser can also toast the same error shown
-inline.
+**Current behavior.** The web task panel retains rows on snapshot
+failure but waits for a task notification, reconnect, reopen or Try again. An idle
+session supplies no such event. It can also toast the same error shown
+inline. The iPhone app retries by itself while its panel is open.
 
 **Evidence.** Shared [taskPanelState](../../appwire-client/typescript/taskPanelState.ts#L256)
 owns snapshots and notifications without a failed-read timer; browser
-[TasksPanel](../../cmd/evener-hub/frontend/src/panes/session/chrome/TasksPanel.tsx#L388)
-and native [TasksSheet](../../mobile-native/src/TasksSheet.tsx#L75) provide manual
-retry. `TasksPanel.test.tsx` explicitly tests the quiet-session Try again path.
+[TasksPanel](../../cmd/evener-hub/frontend/src/panes/session/chrome/TasksPanel.tsx#L388) provides manual
+retry; the iPhone's [TasksStore](../../ios/Packages/EvenerKit/Sources/EvenerCore/Activity/TasksStore.swift) owns its own retry. `TasksPanel.test.tsx` explicitly tests the quiet-session Try again path.
 
 **Decision.** Recover a failed task-list read automatically for as long as the
 panel remains open. Pace retries with backoff and no attempt limit. Retain the
@@ -439,15 +379,10 @@ lands and its reply is lost the composer reports a failure and keeps the draft,
 and the person's re-send is a new intent with a new id, so the daemon can apply
 the send twice.
 
-The phone follows the same rule over its SQLite outbox. A composer send whose
-durable write fails because SQLite reports the storage itself failing (a full
-disk, an I/O error, a database that cannot be opened or written) is dispatched
-as a plain request on the target's ready connection, and a failed request
-rejects so the draft stays. It makes one attempt; the web retries once. The send is remembered as this phone's for coordinator messages, and a direct drain settles the queued messages it consumed once a write succeeds. The consumed ids are also retained durably (#4674) - re-attempted from the drain's receipt through every authoritative read, reloaded and settled at start, so a restart reconciles the consumed rows instead of leaving them pending - but quitting before storage accepts any write since the drain still loses them, because their only durable seat is the storage that is failing. A direct send has no row, and the composer's pending projection and send routing read durable records for provenance, so the composer shows no pending ghost for it and treats it as another client's: the turn appears when the daemon applies it, and a second message sent before then can go out as a start the daemon refuses (the draft stays). The web's fallback has the same gap. Constraint violations, a missing table, syntax errors and the outbox's own
-validation stay ordinary send failures, as do Stop and promote. The phone has
-no in-memory ordering guard, so the per-ref ordering gap applies without
-a refusal, and its dispatch gate does not apply to the fallback. With no
-ready connection the storage error is the send's failure.
+The composer's pending projection and send routing read durable records for
+provenance, so a direct send shows no pending ghost and is treated as another
+client's. The iPhone app has no direct-send fallback: when its outbox write
+fails, nothing goes out and the draft stays.
 
 **Evidence.** [enqueueMutationIntent](../../cmd/evener-hub/frontend/src/stores/threads.ts)
 and its [direct-fallback branch and ordering guard](../../cmd/evener-hub/frontend/src/stores/threads.ts);
@@ -459,12 +394,9 @@ classification](../../cmd/evener-hub/frontend/src/stores/threads.ts)
 splits the storage-caused failure from a genuine one, and
 [currentDispatchClient](../../cmd/evener-hub/frontend/src/stores/threads.ts)
 fences a storage-blocked ref everywhere except the send fallback's own re-earn.
-[NativeMutationRuntime.submit](../../mobile-native/src/nativeMutationRuntime.ts)
-and `isSqliteStorageFailure` in
-[sqliteSync](../../mobile-native/src/sqliteSync.ts) are the phone's side;
-`nativeMutationRuntime.test.ts` pins the direct send through a read-only
-database and a real full disk, the rejection that keeps the draft, and the
-bug and Stop cases that stay failures. `threads.test.ts` pins the direct dispatch through a wedge and a full origin, the retry ladder, the refusal to
+The iPhone's refusal is in
+[MutationRuntime.submit](../../ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationRuntime.swift).
+`threads.test.ts` pins the direct dispatch through a wedge and a full origin, the retry ladder, the refusal to
 jump an undelivered or concurrent durable send, the storage-blocked
 classification, the wedged-reconcile journey (a send still delivers when the
 same wedge failed the reconcile), the still-pending variant, and the refusal a
@@ -543,39 +475,6 @@ scenario here.
 
 ## Runtime and continuing intent
 
-### R01 Transcript durability stop
-
-**Current behavior.** Certain authoritative transcript failures stop a served
-session. Even recorded-but-unsynced output gets only five short durability
-retries before `failClosed` latches for that Session's lifetime. Later input
-checks that latch first, so healing the filesystem does not restore the chat;
-the diagnostic instructs a restart.
-
-**Evidence.** [failClosed and retryDurabilityUntilSettledOrExhausted](../../agent/session_fail_closed.go#L54)
-set the cause without a reset;
-[refuseOnUnhealthyTranscript](../../agent/session_transcript_refusal.go#L98) checks it
-before current writer health. Existing
-`TestRetainedCompletionFailsAServedSessionClosedAfterExhaustingRetries` and
-`TestRetainedCompletionSettlesAfterRetryingTheBarrier` distinguish
-exhaustion from successful short recovery.
-
-**Decision.** Treat recoverable persistence failure as an interruption of the
-affected chat, with owned recovery and backoff rather than a permanent refusal.
-Keep available history readable and preserve drafts and pending input. Revalidate
-or replace the affected runtime under the same chat identity as needed. Once
-persistence works and the interrupted state is reconciled, automatically resume
-the already-authorized task, including after a prolonged outage. Honor existing
-budgets, explicit Stop and newer instructions. Distinguish absent records,
-retained unsynced records and ambiguous completion; inspect actual results
-instead of blindly replaying uncertain tool effects. Preserve damaged evidence
-when a remaining uncertainty needs resolution. Implementation remains pending.
-
-**Acceptance.** Hold fsync failure beyond the retry window, then heal storage.
-The same chat resumes authorized work without a restart or another user message;
-retained output appears once and uncertain completed actions are not duplicated.
-Explicit Stop, exhausted budgets and superseding instructions remain effective.
-Genuinely damaged authoritative history remains preserved for resolution.
-
 ### R02 Finished turn ownership
 
 **Current behavior.** If persisting a finished turn's release fails through eight
@@ -585,7 +484,7 @@ normal admission does not. Restart or an interrupt-style clear can recover it.
 
 **Evidence.** [release and scheduled retry](../../agent/session_active_turn.go#L242),
 the [retry budget](../../agent/session.go#L1056), and load-time
-[forgetRunningTurnNoOneOwns](../../agent/session_client_mutation_persist.go#L100).
+[forgetRunningTurnNoOneOwns](../../agent/internal/mutationstore/persist.go).
 Existing `TestReleaseRunningTurnIDRecoversFromARefusedWrite`,
 `TestReleaseRunningTurnIDGivesUpLoudlyWhenTheStoreNeverRecovers` and
 `TestReleaseRunningTurnIDResetsRetryBudgetOnExhaustion` specify those recovery
@@ -620,7 +519,9 @@ the caller's ref and instance and the target's ref, instance and generation.
 Resync re-reads authoritative state; replacement or exhausted recovery ends the
 watch with re-registration guidance. Runtime restart also ends a continuing watch
 with an explicit re-registration notice, even after prior event delivery. This
-does not restore ordinary watches or repeating timers.
+does not restore ordinary watches or repeating timers. The ordinary release of a
+resting delegate's runtime does not end a timer the delegate armed for itself, so
+for such a timer the restart of the daemon is what remains of this case.
 
 **Evidence.** [newJobManagerWithStoreOpen](../../agent/jobs.go) and
 [clearUnrestoredActiveWatches](../../agent/jobs.go) clear all active records;
@@ -669,7 +570,7 @@ an idle retained delegate can abort restoration of its otherwise healthy parent.
 The child's resumable data is preserved, but unrelated parent work becomes
 unavailable until the child storage problem is fixed.
 
-**Evidence.** Parent [initialization](../../agent/session_init.go#L1202) calls
+**Evidence.** Parent [restoration](../../agent/session_restore.go) calls
 [delegate restoration](../../agent/delegate_restore_idle.go), whose
 [resource error handling](../../agent/delegate_bootstrap.go) propagates the
 operational error. `delegate_resource_bootstrap_test.go` tests parent failure
@@ -701,7 +602,7 @@ attempts can therefore end authorized continuation. Later ordinary messages do
 not reactivate the goal; a new goal action is required.
 
 **Evidence.** [Model-call retry exhaustion](../../agent/session_model_call.go#L820)
-feeds [goal failure handling](../../agent/session_goal.go#L408); continuation
+feeds [goal failure handling](../../agent/session_goal.go#L696); continuation
 requires active status. User interrupt and root shutdown already have distinct
 handling and should retain their meaning.
 
@@ -741,7 +642,7 @@ it; absent those, it can remain idle until another turn arrives. Active goals
 already pin against ordinary idle retirement, so this concerns runtime
 replacement/crash restoration rather than every idle transition.
 
-**Evidence.** [Goal restoration](../../agent/session_init.go#L1271),
+**Evidence.** [Goal restoration](../../agent/session_restore.go),
 [continuation callback wiring](../../agent/session_goal.go#L18), and daemon
 [wiring](../../cmd/evener/serve_bridge.go#L174) load and wire without a restore wake.
 Existing goal/ask tests distinguish persisted state from pending-question holds.
@@ -768,7 +669,7 @@ reconciles uncertain results before repeating interrupted work.
 the user to reply or clear it first. The user cannot reduce older context while
 preserving an unanswered question.
 
-**Evidence.** [Compact](../../agent/session_compaction.go#L30) checks pending asks
+**Evidence.** [Compact](../../agent/session_compaction.go#L50) checks pending asks
 before compaction, and the [explicit command
 callback](../../cmd/evener/serve_wiring.go#L59) uses that entry point. Automatic
 [context management](../../agent/internal/contextmgr/context_strategy.go#L68)
@@ -783,6 +684,51 @@ pending question and the refusal obstructs useful work.
 **Acceptance if revisited.** Compact a large session while a question is pending,
 answer it afterward, and continue once with the same question identity and
 preserved required context.
+
+### R09 A crashed session the hub gave up on
+
+**Current behavior.** A session whose daemons keep dying before they finish a
+message gets seven of them, and one whose start fails for a reason that cannot
+pass gets no other try. The session then stays stopped until a person sends a
+message or resumes it. Nobody is told: the hub writes one log line, and the
+messages' rows still read as waiting for the next turn, as they do while the hub
+is still trying.
+
+**Evidence.** `restartUntilServed` in
+[crash_restart.go](../../cmd/evener-hub/crash_restart.go) logs and returns. The
+[saved read](message-recovery.md#input-a-stopped-session-still-holds) reports the
+journal's input, not whether anything will run it.
+
+**Discuss.** Whether and where the person learns that the hub stopped trying,
+and whether the rows and the session's status tell that apart from a restart
+that is still to come.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
+### R10 Sessions stopped without a crash or a message
+
+**Current behavior.** The hub starts a session again by itself only when its
+daemon crashed with unstarted accepted messages to run. An ordinary restart of
+the machine ends the daemons with `SIGTERM`, which is not a crash, so their
+sessions stay stopped even with messages waiting. A session that crashed
+mid-turn or with nothing but an active goal stays stopped as well unless opted
+in. `resume_killed_sessions_on_boot` covers mid-turn crashes and boot-time
+resumes, and is off by default.
+
+**Evidence.** `inputToRun` in
+[crash_restart.go](../../cmd/evener-hub/crash_restart.go) counts journaled input
+alone, and a daemon that shuts down removes the rendezvous file that a crash
+leaves. The [boot resume](../../cmd/evener-hub/boot_resume.go) runs only with the
+setting. [R07](#r07-restored-goals-without-a-wake) covers what a goal does once
+its session runs again.
+
+**Discuss.** Whether waiting messages, a cut-off turn or an active goal bring a
+session back after an ordinary restart of the machine, and what becomes of the
+setting then.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
 
 ## Hub, hosts and provider setup
 
@@ -841,7 +787,7 @@ path; this case concerns API-key snapshots.
 **Evidence.** [LoadRegistry](../../cmdutil/registry.go#L64),
 [Store.Get](../../internal/credentials/store.go#L86),
 [daemon client construction](../../cmd/evener/serve.go#L615),
-[session client retention](../../agent/session_init.go#L1116), and
+[session client retention](../../agent/session_init.go), and
 [hub credential save](../../cmd/evener-hub/app_auth.go#L613) have different
 lifetimes. A new runtime reloads configuration; a running one lacks that repair
 propagation path.
@@ -899,8 +845,8 @@ asked to connect must click again.
 **Evidence.** [Manager.Ensure](../../cmd/evener-hub/internal/sshconn/ensure.go#L25)
 starts supervision after attachment; [host attach](../../cmd/evener-hub/app_host_attach.go#L108)
 returns the initial failure. Browser
-[connect](../../cmd/evener-hub/frontend/src/stores/hosts.ts#L627) and native
-[hostsController](../../mobile-native/src/hosts/hostsController.ts#L136) add no
+[connect](../../cmd/evener-hub/frontend/src/stores/hosts.ts#L627) and the iPhone's
+[host editor](../../ios/Packages/EvenerUI/Sources/EvenerUI/Settings/HostInventory.swift) add no
 continuing first-attempt retry owner.
 
 **Decision.** An explicit Connect establishes continuing intent until it succeeds
@@ -1048,8 +994,6 @@ request without a redundant download when the installed artifact still matches.
 Only confirmation of the requested running version completes the update. An
 artifact replaced by another update is reconciled before execution; cancellation
 or a newer request prevents stale restart attempts.
-The native app observes the same outcome only after reconnecting, through the
-Hub home's update footer.
 
 ### H11 Remote bootstrap diagnostics
 
@@ -1082,18 +1026,12 @@ repeated attempts from accumulating unbounded logs.
 
 **Current behavior.** The notice backend emits `hostOffline` for every offline
 nonlocal source, including one with zero affected sessions and no pending Connect
-intent. Native independently derives the same condition: an unused offline host
-gets an attention row on Board, and a newly appearing offline notice can produce
-a temporary banner elsewhere. Initial baseline and held-alert rules suppress
-some banners. This is additional attention, not a blocking connection wall.
+intent. No client in this repository reads the notices, so nobody sees one today;
+a client that adopts `evener/notices/list` inherits the unwanted attention. The
+iPhone app shows an unused offline host only as disconnected in Hosts.
 
-**Evidence.** Backend [hostNotices](../../cmd/evener-hub/app_notices.go#L123) and
-native [notice derivation](../../mobile-native/src/board/notices.ts#L35) do not
-require affected work. [BoardNotices](../../mobile-native/src/board/BoardNotices.tsx#L59)
-renders attention; [alert events](../../mobile-native/src/alerts/alertEvents.ts#L63)
-and [alert policy](../../mobile-native/src/alerts/alertCenter.ts#L345) determine
-temporary presentation. Device/visual prominence remains unqualified. This
-native path does not establish browser banner behavior.
+**Evidence.** Backend [hostNotices](../../cmd/evener-hub/app_notices.go#L123) does not require affected
+work.
 
 **Decision.** Keep unused offline hosts quietly listed in Hosts, with their
 availability discoverable there. Host-offline notices require affected work or a
@@ -1143,6 +1081,33 @@ fallback; the question is whether the mid-flight work can be spared.
 **When discussed.** Decide the wind-down semantics (graceful signal, bounded
 grace, self-retirement) and record the accepted behavior with its acceptance
 scenario here.
+
+### H17 Confirmed list changes and a power cut
+
+**Current behavior.** The hub answers a pin, a pin section, an archive, a
+favorite or a read mark as done once the change is in the write-ahead log of
+`index.db`, without waiting for the disk. When the hub or a session dies, nothing
+is lost. When the machine loses its power, or the operating system crashes, the
+changes since the last checkpoint can be gone although the person saw them
+confirmed. Archives, favorites, pins and read marks are stored nowhere else, so
+nothing brings them back. Session titles and messages are kept in other files
+and are not affected.
+
+**Evidence.** [`sqliteDSN`](../../cmd/evener-hub/internal/hubcore/sqlite_dsn.go)
+opens the database with `synchronous=NORMAL` and gives the reason: these are
+navigation state, and a commit is not to wait for the disk. The voice journal in
+the same package opens its database with `FULL`. The log reaches the disk with
+a checkpoint, which comes after a number of written pages and not after a time,
+so on a quiet hub the loss can go back much further than a second. One insert
+measured on a cloud machine took 0.01 ms with `NORMAL` and 0.19 ms with `FULL`
+(median of 200; 1 ms at the 95th percentile). Other disks can be much slower.
+
+**Discuss.** Whether a person's own decisions (archive, favorite, pin, pin
+section) are to be on disk before the hub confirms them, while read marks, which
+the hub writes far more often, keep the cheaper commit.
+
+**When discussed.** Record which of these stores may lose a confirmed change in a
+power cut, and how much of the last time that can be.
 
 ## Agent capabilities and terminal workflow
 
@@ -1200,9 +1165,9 @@ continue working throughout.
 and [RegisterTools](../../agent/internal/mcp/manager.go#L391) leave a
 first-connect failure unregistered; [RetryFailed](../../agent/internal/mcp/manager.go#L560)
 redials it and reports the recovery.
-[retryFailedMCP](../../agent/session_init.go#L2719) applies the tool policy and
+[retryFailedMCP](../../agent/session_mcp.go) applies the tool policy and
 rebuilds the caches, and the round loop calls it before each round's request.
-`TestIntgMCP_NewManager_SiblingSurvivesFailure` is a useful isolation control;
+`TestNewManager_SiblingSurvivesFailure` is a useful isolation control;
 the recovery itself is covered by the session-level tests against the stdio
 fixture server's failing first start.
 
@@ -1240,7 +1205,7 @@ directory symlink traversal even when the resolved target is inside its allowed
 tree. Browsing can map that refusal to not-exist and omit usable content. The
 agent may fail to discover ordinary linked project data.
 
-**Evidence.** [Derived delegate scope](../../agent/sandbox_delegate.go#L230),
+**Evidence.** [Derived delegate scope](../../agent/internal/supervision/delegatebox/role.go#L77),
 [secure path traversal](../../agent/execenv/securepath_fdops_unix.go#L107), and
 [browse error translation](../../agent/execenv/securepath_browse_fdops_unix.go#L80).
 This is separate from the existing useful fallback when an automatic derived
@@ -1438,12 +1403,12 @@ for the files a config names exists in the tree.
 
 These are useful patterns and preservation checks, rather than new fix requests.
 
-- Browser and native older-history demand uses
+- Browser older-history demand uses
   [`HistoryPaging`](../../appwire-client/typescript/historyPaging.ts), through
-  browser [`useTranscript`](../../cmd/evener-hub/frontend/src/panes/session/transcript/useTranscript.ts)
-  and native [`useOlderHistory`](../../mobile-native/src/session/useOlderHistory.ts).
+  browser [`useTranscript`](../../cmd/evener-hub/frontend/src/panes/session/transcript/useTranscript.ts);
+  the iPhone app has its own [`HistoryPaging`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/HistoryPaging.swift).
   Transient failures and unresolved reads retain demand with capped backoff and
-  no attempt limit. Hidden browser panes and inactive native screens retain
+  no attempt limit. Hidden browser panes and inactive iPhone conversations retain
   demand; active, connected readers resume it. Loaded content and reading
   position remain with the existing stores and scroll owners. Find stays
   incomplete until a match or confirmed history end; proven permanent failures
@@ -1452,29 +1417,25 @@ These are useful patterns and preservation checks, rather than new fix requests.
   it reads older pages only when the user steps older past the loaded matches,
   reads back to its current match when a refresh or resync drops that page, and
   is withdrawn alone by closing Find or changing the words. Fulfilled reads without cursor progress remain quiet and
-  paced rather than reporting a fetch failure. Native session memory also retains pending demand
-  across route disposal without holding a closed store or service. Mounted native views keep independent demand; a detached pending owner is
-  adopted once when the reader commits, preserving its requested page and Find
-  match boundary. Committed native adoption retires superseded detached intent;
-  mounted readers remain independent. Browser revisit retains demand; Jump to live cancels the
+  paced rather than reporting a fetch failure. Browser revisit retains demand; Jump to live cancels the
   returned pane and its removed predecessors while another open pane retains
   its own.
 - Browser [`loadOlderTurns`](../../cmd/evener-hub/frontend/src/stores/threads.ts)
   refreshes tracked history when `isStaleCursorError` identifies a stale cursor.
-  Native first connection and initial transcript reads have separate retry owners.
+  iPhone first connection and initial transcript reads have separate retry owners.
   A fallback button by itself does not establish a manual-only experience.
 - Browser [IndexedDB recovery](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts#L717)
   bounds opening and transaction stalls, retires stale handles and rejects late
-  owners. Browser unknown mutations also trigger discovery/reconciliation. Native
-  storage-startup backoff and ordinary offline flush exist. Preserve these while
-  addressing C05; uncertain commit outcome still needs reconciliation.
+  owners. Browser unknown mutations also trigger discovery/reconciliation. The iPhone
+  app's scan rechecks them while connected. Uncertain commit
+  outcome still needs reconciliation.
 - Server [history reads](../../server/history_read.go#L85) can rebuild a failed
   display projection. [Transcript indexing](../../internal/transcriptindex/index.go#L797)
   quarantines one unreadable display entry and continues. Authoritative transcript
   corruption has different requirements from a broken projection.
-- [Task-tool loading](../../agent/session_tools_task.go#L340) retries after a
+- [Task-tool loading](../../agent/session_tools_task.go#L181) retries after a
   transient load failure without replacing malformed source with an empty plan.
-- [History repair](../../agent/history_repair.go#L127) records interrupted tool
+- [History repair](../../agent/internal/conversation/repair.go#L112) records interrupted tool
   execution honestly; [lost-job reconciliation](../../agent/jobs.go) ends
   lost owned runtime with retained output and delivery. Neither blindly restarts
   commands with unknown effects. Explicit Force stop has deliberate resume rules.
@@ -1486,7 +1447,7 @@ These are useful patterns and preservation checks, rather than new fix requests.
 - MCP connection recovery carries the structured `mcp_reconnected` code.
   [Shared warning classification](../../appwire-client/typescript/warnings.ts)
   keeps direct warnings and overlay notices quiet at Full and hides them at
-  normal detail. The [connection notice](../../agent/session_init.go) describes
+  normal detail. The [connection notice](../../agent/session_mcp.go) describes
   only restored connectivity; failed retries, interruptions and required
   sign-in remain independently visible. The [MCP architecture](../internals/architecture.md)
   describes the producer and presentation contract.
@@ -1512,12 +1473,12 @@ every branch. A gap is not evidence that the subsystem is correct or broken.
 | --- | --- | --- |
 | S01 Launch and S06 hub | Executable/module wiring, startup state, RPC routing, auth/config loads, host notices and update responses | Whole-hub fault injection and observing unaffected user journeys |
 | S02 Browser | Startup/reconnect, creation, transcript paging/projection, mutation recovery, tasks, job log, warnings, launch/setup; settings/navigation sampled through owners | Browser outage journeys, actual IndexedDB lifecycle, keyboard/accessibility, responsive layout and difficult content |
-| S03 Native | Connection lifecycle, durable draft/outbox, read/page/Find, rejection actions, model gate, task sheets, warning projection; Board/Projects recovery controls | iOS/Android lifecycle and storage on devices, media retention, touch/accessibility, long-content scroll and complete settings parity |
+| S03 iPhone app | Connection retry, launch drafts and model gate, outbox settling, refused-message restore, transcript and task-list rereads, host Connect | iOS lifecycle and storage on devices, media retention, touch/accessibility, long-content scroll and complete settings parity |
 | S05 AppWire/shared clients | Request/notification ownership, connection states, mutation authority, history/task reducers, shared warning projection and creation schema | Cross-client end-to-end lost-response, stale-generation and reconnect qualification |
 | S07 Hosts | Attach/supervision, deployment compatibility, scoped config, teardown journals, quarantine and bootstrap | Real SSH interruptions, OS/architecture combinations and exact client notice severity |
 | S08 Daemons and S09 sessions/goals | Restore/admission, persistence failure, turn release, goal failure/progress/wake, pending asks and compaction | Crash/restart schedules, concurrent fault/stress testing and chosen goal recovery semantics |
 | S10 History | Authoritative transcript versus derived projection, rebuild/quarantine, reader demand and job-log access | Very large histories, rebuild cost, scroll stability and complete read-model corruption matrix |
-| S11 Input queues | Accepted/unknown/failed input, durable native/browser recovery | Cross-process/device durability, accepted-but-unacknowledged outcomes and stop barriers under races |
+| S11 Input queues | Accepted/unknown/failed input, durable iPhone/browser recovery | Cross-process/device durability, accepted-but-unacknowledged outcomes and stop barriers under races |
 | S12 Jobs/delegates/watches | Constructor recovery, watch journal/config/delivery, child restore, terminal attention and task snapshots | Missed-tick/cursor policies, long-running monitors and delegate-generation races |
 | S13 Workspace/scratch | Scratch kept at each end and removed on archive, shared-scratch ownership and idle-child interaction; host workspace cleanup seams | Full mount/platform topology and every concurrent workspace allocation/cleanup path |
 | S14 Tools/sandbox | Dispatch breaker, argument repair, file/shell scope, read-only symlink handling and escalation lifetime | Native sandbox backend matrix, race-resistant traversal and real multi-repository workflows |

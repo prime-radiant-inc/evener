@@ -36,16 +36,23 @@ func isJournaledRejection(_ error: any Error) -> Bool {
 /// writes each outcome back before the next send.
 @MainActor
 final class MutationDispatcher {
-    private let cleared: (String) -> Void
+    /// Called when a Clear settled, with the conversation that its receipt
+    /// names.
+    private let cleared: (_ clear: MutationRecord, _ replacement: MutationTarget?) -> Void
     private let store: MutationOutboxStore
     /// The transport a target may dispatch on now, or nil while it is closed.
     private let transport: (_ targetRef: String) -> (any MutationTransport)?
     /// Called when an outcome nobody can vouch for parks a record: the target
     /// stays closed until an authoritative read settles it.
     private let onBlocked: (_ targetRef: String) -> Void
+    /// Called when the hub refused a record for good and no attempt of it can
+    /// have landed.
+    private let onRefused: (_ record: MutationRecord) -> Void
 
     private var running: [String: Task<Void, Never>] = [:]
     private var requestedRuns: [String: Int] = [:]
+    /// The records whose request is out and may still be answered.
+    private(set) var attempting: Set<String> = []
 
     /// The hub caps one status request at 64 ids.
     static let statusBatchSize = 64
@@ -53,13 +60,15 @@ final class MutationDispatcher {
     init(
         store: MutationOutboxStore,
         transport: @escaping (_ targetRef: String) -> (any MutationTransport)?,
-        cleared: @escaping (String) -> Void,
-        onBlocked: @escaping (_ targetRef: String) -> Void
+        cleared: @escaping (_ clear: MutationRecord, _ replacement: MutationTarget?) -> Void,
+        onBlocked: @escaping (_ targetRef: String) -> Void,
+        onRefused: @escaping (_ record: MutationRecord) -> Void
     ) {
         self.store = store
         self.cleared = cleared
         self.transport = transport
         self.onBlocked = onBlocked
+        self.onRefused = onRefused
     }
 
     /// Dispatches each target's waiting rows; returns when every target's
@@ -110,7 +119,10 @@ final class MutationDispatcher {
             guard let marked = try? store.markAttempted(record.clientMutationId) else { return false }
             guard marked else { continue }
             guard self.transport(targetRef) === transport else { return true }
-            if await attempt(record, on: transport) == .stop { return false }
+            attempting.insert(record.clientMutationId)
+            let outcome = await attempt(record, on: transport)
+            attempting.remove(record.clientMutationId)
+            if outcome == .stop { return false }
         }
     }
 
@@ -136,12 +148,16 @@ final class MutationDispatcher {
                 let consumed = validConsumedClientMutationIds(receipt.consumedClientMutationIds)
                 if !consumed.isEmpty { try reconcileIdentities(consumed) }
             }
+            let replacement = record.payload.isClear && !receipt.threadId.isEmpty
+                ? MutationTarget(ref: record.targetRef, threadId: receipt.threadId, instanceId: receipt.instanceId.nonEmpty)
+                : nil
             try store.settleReceipt(
                 record.clientMutationId,
                 projectionState: receipt.projectionState,
-                queueEntryIds: receipt.queueEntryIds
+                queueEntryIds: receipt.queueEntryIds,
+                replacement: replacement
             )
-            if case .clear = record.payload { cleared(record.targetRef) }
+            if record.payload.isClear { cleared(record, replacement) }
         } catch {
             return .stop
         }
@@ -149,16 +165,24 @@ final class MutationDispatcher {
     }
 
     private func applyFailure(_ error: any Error, to record: MutationRecord) -> AttemptOutcome {
-        switch MutationFailureDisposition.classify(error, wireId: record.wireId) {
+        switch MutationFailureDisposition.classify(
+            error, wireId: record.wireId, isClear: record.payload.isClear, isStop: record.payload.isStop
+        ) {
+        case .nothingLeft:
+            do { try store.settleApplied(record.clientMutationId) } catch { return .stop }
+            return .advance
         case .keepAndStop:
             return .stop
         case .recover(let kind, let reason):
             let uncertain = kind == .rejected && !isJournaledRejection(error)
-            guard (try? store.transferToRecovery(
+            guard let moved = try? store.transferToRecovery(
                 record.clientMutationId, kind: kind, reason: reason, deliveryUncertain: uncertain
-            )) != nil else {
+            ) else {
                 return .stop
             }
+            // A refusal settles its own attempt, so it is final when that was
+            // the only one, even where the session journaled nothing.
+            if kind == .rejected, !uncertain || moved.unresolvedAttempts == 1 { onRefused(moved) }
             return .advance
         case .transientRefusal:
             _ = try? store.unmarkAttempted(record.clientMutationId)

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/execenv"
 	agentsandbox "primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -167,7 +168,7 @@ func TestDocFile_ScratchRootDoesNotWidenContainment(t *testing.T) {
 	if err := os.WriteFile(stranger, []byte("STRANGER SECRET"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{secret, stranger, filepath.Join(base, "evener-scratch-"+session, "sibling.txt")} {
+	for _, path := range []string{secret, stranger, filepath.Join(filepath.Dir(scratchTreePath(base, session, session)), "sibling.txt")} {
 		rec := docRawRequest(t, web, session, path)
 		if rec.Code == http.StatusOK {
 			t.Fatalf("path %q outside the session's scratch must be refused, got 200", path)
@@ -267,56 +268,106 @@ func TestDocFile_PrefersTheRecordedScratchBaseOverHubDefaults(t *testing.T) {
 	}
 }
 
-// A session that resumed on a host whose temp dir lies inside its workspace
-// has its scratch in the user cache dir, and its meta records that allocated
-// base. The doc route serves the recorded base's tree even though a retained
-// older tree sits in the hub's own temp dir, which the default order would
-// search before the cache dir.
-func TestDocFile_ServesTheAllocatedCacheBaseOverARetainedTempTree(t *testing.T) {
-	// Not parallel: t.Setenv redirects TMPDIR and XDG_CACHE_HOME, which name
-	// this process's own scratch bases, for the duration of the test.
-	cacheBase := testfs.CanonicalTempDir(t)
-	t.Setenv("XDG_CACHE_HOME", cacheBase)
-	tempBase := testfs.CanonicalTempDir(t)
-	t.Setenv("TMPDIR", tempBase)
-	root := t.TempDir()
+// An upload stays served after its session starts again, also when a temp base
+// ahead of the one that holds it has become usable since.
+func TestDocFile_ServesAnUploadFromBeforeAResume(t *testing.T) {
+	// Not parallel: t.Setenv redirects TMPDIR, the first temp base.
+	first, second := testfs.CanonicalTempDir(t), testfs.CanonicalTempDir(t)
+	for _, base := range []string{first, second} {
+		if err := os.Chmod(base, 0o777|os.ModeSticky); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TMPDIR", first)
+	t.Cleanup(agentsandbox.SetWorldTempBasesForTesting([]string{first, second}))
+	blocker := agentsandbox.UserTempDir(first)
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root, cwd := t.TempDir(), t.TempDir()
 	proj := filepath.Join(root, "projects", "project-docs-0000000000")
 	sessionID := "02wMz5Txv1C3Hut0M8GCeB"
 	if err := os.MkdirAll(filepath.Join(proj, "sessions"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := schema.SaveSessionMeta(proj, schema.SessionMeta{
-		ID: sessionID, UpdatedAt: time.Now(), OriginalPrompt: "resumed session",
-		EnvInfo:        schema.EnvironmentInfo{WorkingDir: t.TempDir()},
-		ScratchTempDir: cacheBase,
-	}); err != nil {
+	// life runs the session once as far as its scratch and its record of it go.
+	life := func(use func(scratch string)) {
+		t.Helper()
+		env := execenv.NewLocalExecutionEnvironment(cwd)
+		env.SetScratchIdentity(sessionID, sessionID)
+		scratch, _, err := env.EnsureSessionScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		use(scratch)
+		if err := schema.SaveSessionMeta(proj, schema.SessionMeta{
+			ID: sessionID, UpdatedAt: time.Now(), OriginalPrompt: "resumed session",
+			EnvInfo:        schema.EnvironmentInfo{WorkingDir: cwd},
+			ScratchTempDir: env.SessionScratchBase(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.EndSessionScratch(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	content := []byte("uploaded before the resume")
+	var upload string
+	life(func(scratch string) {
+		upload = filepath.Join(scratch, "uploads", "note.md")
+		if err := os.MkdirAll(filepath.Dir(upload), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(upload, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := os.Remove(blocker); err != nil {
 		t.Fatal(err)
 	}
-	stale := agentsandbox.SessionScratchDirPath(tempBase, sessionID, sessionID)
-	if err := os.MkdirAll(stale, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(stale) })
-	if err := os.WriteFile(filepath.Join(stale, "shot.png"), []byte("STALE TREE"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	current := agentsandbox.SessionScratchDirPath(cacheBase, sessionID, sessionID)
-	if err := os.MkdirAll(current, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	content := []byte("current tree")
-	target := filepath.Join(current, "shot.png")
-	if err := os.WriteFile(target, content, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	life(func(string) {})
+
 	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	web := NewWebServer(hubcore.WebConfig{HubAddr: "127.0.0.1:9180", Past: idx})
-	rec := docRawRequest(t, web, sessionID, target)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("the allocated base's file should be served, got %d body=%q", rec.Code, rec.Body.String())
+	rec := docRawRequest(t, web, sessionID, upload)
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), content) {
+		t.Errorf("the upload is not served after the resume: %d %q", rec.Code, rec.Body.String())
 	}
-	if !bytes.Equal(rec.Body.Bytes(), content) {
-		t.Fatalf("body=%q, want the allocated base's %q — the retained tree in the hub's temp dir won", rec.Body.Bytes(), content)
+}
+
+// An upload in an older scratch tree is served at the path its link names, whether
+// the session has ended or an older daemon still runs it. The running session keeps
+// its tree when it is archived.
+func TestDocFile_ServesAnUploadFromAnOlderScratchTree(t *testing.T) {
+	web, _, sessionID, current := docScratchTestServer(t)
+	if err := os.Remove(current); err != nil {
+		t.Fatal(err)
+	}
+	older := filepath.Join(agentsandbox.SessionScratchBaseOf(current), "evener-scratch-"+sessionID, sessionID)
+	upload := filepath.Join(older, "uploads", "note.md")
+	if err := os.MkdirAll(filepath.Dir(upload), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("uploaded to an older tree")
+	if err := os.WriteFile(upload, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDir, now := t.TempDir(), time.Now()
+	writeRendezvous(t, runDir, startAliasRecoveryDaemon(t, sessionID, sessionID).entry)
+	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
+	roster.Refresh()
+	archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db")))
+	if err := archive.Set("", "session", sessionID, true, now); err != nil {
+		t.Fatal(err)
+	}
+	reconcileArchivedScratch(t.Context(), web.cfg.Past, archive, roster, now)
+	live := NewWebServer(hubcore.WebConfig{HubAddr: "127.0.0.1:9180", Past: web.cfg.Past, Roster: roster})
+	for state, web := range map[string]*WebServer{"ended": web, "running": live} {
+		rec := docRawRequest(t, web, sessionID, upload)
+		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), content) {
+			t.Errorf("%s: the upload is not served: %d %q", state, rec.Code, rec.Body.String())
+		}
 	}
 }
 
@@ -343,7 +394,10 @@ func TestDocFile_RefusesAPlantedScratchTree(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	tree := filepath.Join(base, "evener-scratch-"+sessionID)
+	tree := filepath.Dir(scratchTreePath(base, sessionID, sessionID))
+	if err := os.MkdirAll(filepath.Dir(tree), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	attacker := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(attacker, sessionID), 0o700); err != nil {
 		t.Fatal(err)
@@ -369,7 +423,7 @@ func TestDocFile_RefusesAPlantedScratchTree(t *testing.T) {
 func TestDocFile_AbsentScratchDirIsNotServed(t *testing.T) {
 	t.Parallel()
 	web, cwd, session := docServeTestServer(t)
-	missing := filepath.Join(t.TempDir(), "evener-scratch-"+session, session, "shot.png")
+	missing := filepath.Join(scratchTreePath(t.TempDir(), session, session), "shot.png")
 	if err := os.MkdirAll(filepath.Dir(missing), 0o700); err != nil {
 		t.Fatal(err)
 	}

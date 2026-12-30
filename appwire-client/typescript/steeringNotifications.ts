@@ -217,7 +217,7 @@ function analyzeJobNotification(
 }
 
 // A notification-text fragment in source order: either a raw
-// <job|delegate|session-notification> block (still unparsed - the caller classifies
+// <job-notification>, <delegate-notification> or <agent-peer-message> block (still unparsed - the caller classifies
 // it) or a trimmed span of text between/around blocks. Splitting into
 // ordered fragments - instead of collecting every block and handing back one
 // merged leftover string - is what lets a caller keep interstitial text
@@ -234,7 +234,7 @@ interface NotificationBlockFragment {
 // would span the first opening tag to the last closing tag and aggregate
 // distinct notifications into one.
 function splitNotificationBlocks(text: string): NotificationBlockFragment[] {
-  const pattern = /<(job|delegate|session)-notification\s+[^>]*>[\s\S]*?<\/\1-notification>/g;
+  const pattern = /<((?:job|delegate)-notification|agent-peer-message)\s+[^>]*>[\s\S]*?<\/\1>/g;
   const fragments: NotificationBlockFragment[] = [];
   let cursor = 0;
   for (const match of text.matchAll(pattern)) {
@@ -1145,7 +1145,7 @@ export type SteeringFragment =
 // cannot false-positive the way a prose pattern like /completed all tasks/ can.
 // This is why the card's trigger stayed content-driven while the kind moved to
 // the wire, and why a pre-Kind transcript still renders its cards.
-const NOTIFICATION_MARKUP = /<\/?(?:job|delegate|session)-notification\b/;
+const NOTIFICATION_MARKUP = /<\/?(?:(?:job|delegate)-notification|agent-peer-message)\b/;
 
 // steeringNotificationFragments is how a transcript decides a steer delivers
 // notifications: its ordered fragments when the text carries notification
@@ -1178,14 +1178,14 @@ export function hasFailedNotification(fragments: readonly SteeringFragment[] | n
 
 function parseNotificationBlock(block: string): ParsedNotification | null {
   if (block.startsWith("<delegate-notification")) return parseDelegateNotification(block);
-  if (block.startsWith("<session-notification")) return parseSessionNotification(block);
+  if (block.startsWith("<agent-peer-message")) return parseSessionNotification(block);
   return parseJobNotification(block);
 }
 
 // A message from another session on the hub (agent/session_peer_message.go's
 // peerMessageFrame): the body is that session's text, the attributes name it.
 function parseSessionNotification(block: string): ParsedNotification | null {
-  const match = block.match(/^<session-notification\s+([^>]*)>([\s\S]*)<\/session-notification>$/);
+  const match = block.match(/^<agent-peer-message\s+([^>]*)>([\s\S]*)<\/agent-peer-message>$/);
   if (!match) return null;
   const attrs = parseQuotedAttrs(match[1] ?? "");
   const name = decodeNotificationAttributeEntities(attrs.name ?? "").trim();

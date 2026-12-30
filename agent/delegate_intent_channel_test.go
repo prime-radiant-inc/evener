@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -438,14 +439,9 @@ func TestRestoredWindowFrameCarriesStandingFoldedIntent(t *testing.T) {
 	// zero value a restored delegateLiveState carries.
 	restart := reopenIntentController(t, journalPath)
 	restart.mu.Lock()
-	restart.live[lease.delegateID] = &delegateLiveState{
-		binding: &delegateRuntimeBinding{
-			lease:    lease,
-			cancel:   func() {},
-			ready:    true,
-			evidence: &delegateGenerationEvidence{requirement: delegateCompletionReportRequired},
-		},
-	}
+	binding := readyDelegateBinding(lease, nil)
+	binding.evidence = children.NewEvidence[delegateFinish](delegatestore.TriggerInitial)
+	restart.live[lease.delegateID] = &delegateLiveState{binding: binding}
 	restart.mu.Unlock()
 	if got := durableIntentState(t, restart, lease.delegateID).LatestIntent; got != "Reading the board's row tests." {
 		t.Fatalf("the restart folded the intent as %q, want the journaled line", got)
@@ -560,7 +556,7 @@ func reopenIntentController(t *testing.T, journalPath string) *delegateTreeContr
 	return restart
 }
 
-// TestRunBoundariesRetireTheIntentLine pins the two generation boundaries: run
+// TestRunBoundariesRetireTheIntentLine pins the two generation Boundaries: run
 // settlement clears the fold, the live line and the settled frame together,
 // and a new generation starts with an empty line even if a stale one somehow
 // survived the release — the per-generation discipline.

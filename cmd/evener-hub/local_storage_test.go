@@ -280,6 +280,8 @@ func TestLocalStoragePreservingMigration(t *testing.T) {
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, selected) {
 		t.Fatalf("startup rewrote config: %v", err)
 	}
+	// A running hub creates and removes files under its state root.
+	stop()
 	destination := storageFixtureSnapshot(t, local)
 	for _, name := range []string{"auth-token", "deletions/state.json", "transcript-display/state.json"} {
 		if !reflect.DeepEqual(destination[name], before[name]) {
@@ -312,7 +314,8 @@ func storageFixtureSnapshot(t *testing.T, root string) map[string]storageFixture
 			return err
 		}
 		value := storageFixtureEntry{Mode: info.Mode()}
-		if !entry.IsDir() {
+		// A running hub's socket has no content to read.
+		if !entry.IsDir() && name != "hub.sock" {
 			value.Data, err = os.ReadFile(path)
 			if err != nil {
 				return err

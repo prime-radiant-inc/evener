@@ -1,25 +1,23 @@
 package agent
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"iter"
 	"log/slog"
-	"maps"
-	"os"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/foldcache"
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -29,7 +27,7 @@ import (
 type delegateAttentionWriterOpener func(string, string) (*transcript.Writer, []transcript.Entry, error)
 
 func delegateTranscriptPathFromRef(stateDir, ref string) (string, string, error) {
-	projectID, sessionID, err := decodeRef(ref)
+	projectID, sessionID, err := transcriptsearch.DecodeRef(ref)
 	if err != nil {
 		return "", "", err
 	}
@@ -37,405 +35,6 @@ func delegateTranscriptPathFromRef(stateDir, ref string) (string, string, error)
 		return "", "", fmt.Errorf("delegate transcript ref %q leaves controller state directory", ref)
 	}
 	return transcriptPath(stateDir, sessionID), sessionID, nil
-}
-
-// readPendingDelegateAttention lists the attention a receiver's transcript still
-// owes, and none for a transcript that does not exist. An unchanged transcript
-// is served from delegateAttentionFoldCache.
-func readPendingDelegateAttention(path, expectedSessionID string) ([]string, error) {
-	fold, err := readExistingDelegateAttentionFold(path, expectedSessionID)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return fold.pendingIDs(), nil
-}
-
-func readDelegateAttentionFold(path, expectedSessionID string) (delegateAttentionFold, error) {
-	fold, _, err := readDelegateAttentionFoldConsuming(path, expectedSessionID)
-	return fold, err
-}
-
-// readDelegateAttentionFoldConsuming is readDelegateAttentionFold reporting the
-// byte offset through the last complete line the reader consumed. That count
-// is the foldcache Extend contract's consumed-through offset: it excludes the
-// unterminated trailing line ReadLine drains and discards, and it counts only
-// bytes the reader actually saw, so an append or a repair truncation moving
-// EOF mid-read is reflected exactly. A missing transcript reports the empty
-// fold at offset 0, the same missing-as-empty semantics as
-// readDelegateAttentionFold.
-func readDelegateAttentionFoldConsuming(path, expectedSessionID string) (delegateAttentionFold, int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return newDelegateAttentionFold(), 0, nil
-		}
-		return delegateAttentionFold{}, 0, fmt.Errorf("open delegate attention transcript: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	return extendDelegateAttentionFoldFrom(f, 0, newDelegateAttentionFold(), expectedSessionID, nil)
-}
-
-// extendDelegateAttentionFoldFrom folds the complete lines r yields onto
-// prior, where r is positioned at byte offset from of the transcript. From
-// byte zero it reads and checks the header first; from anywhere else the
-// header was checked by the read that produced prior. It reports the offset
-// through the last complete line, the contract readDelegateAttentionFoldConsuming
-// documents. keep, when set, is shown the header line and every line the fold
-// acts on.
-func extendDelegateAttentionFoldFrom(r io.Reader, from int64, prior delegateAttentionFold, expectedSessionID string, keep func(line []byte)) (delegateAttentionFold, int64, error) {
-	reader := bufio.NewReaderSize(r, 64*1024)
-	headerRead := from > 0
-	consumed := from
-	fold := prior
-	extended := false
-	for {
-		line, complete, read, readErr := transcript.ReadLine(reader, transcript.DefaultMaxLineBytes)
-		if readErr != nil {
-			return delegateAttentionFold{}, 0, readErr
-		}
-		if !complete {
-			// The drained unterminated tail is not consumed: a torn line that
-			// completes later grows the file, and the next read refolds.
-			break
-		}
-		consumed += read
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 {
-			continue
-		}
-		if !headerRead {
-			header, err := transcript.DecodeHeader(line)
-			if err != nil {
-				return delegateAttentionFold{}, 0, err
-			}
-			if header.SessionID != expectedSessionID {
-				return delegateAttentionFold{}, 0, fmt.Errorf("delegate attention transcript session %q, want %q", header.SessionID, expectedSessionID)
-			}
-			headerRead = true
-			if keep != nil {
-				keep(line)
-			}
-			continue
-		}
-		entry, err := transcript.DecodeEntry(line)
-		if err != nil {
-			return delegateAttentionFold{}, 0, err
-		}
-		// Folded as it is read, so the read holds one entry at a time however
-		// long the transcript is.
-		if !extended {
-			fold, extended = prior.clone(), true
-		}
-		if err := fold.apply(entry.Turn); err != nil {
-			return delegateAttentionFold{}, 0, err
-		}
-		if keep != nil && bearsAttention(entry.Turn) {
-			keep(line)
-		}
-	}
-	if !headerRead {
-		return delegateAttentionFold{}, 0, errors.New("delegate attention transcript has no header")
-	}
-	return fold, consumed, nil
-}
-
-// readExistingDelegateAttentionFoldCompute is the compute step behind the
-// read-path fold memo (see readExistingDelegateAttentionFold): the fold plus
-// the bytes it consumed, the foldcache Extend contract's toOffset. A package
-// var, like scanDelegateJournal and scanJobJournal in jobs_activity_past.go, so
-// tests can count fold computations without instrumenting the filesystem.
-var readExistingDelegateAttentionFoldCompute = readCheckpointedAttentionFold
-
-// delegateAttentionFoldCacheEntries bounds the read-path fold memo by number of
-// distinct transcripts retained. One memo entry holds one delegateAttentionFold
-// — the attention turns, resolutions, and delivery commits of one child, not
-// its whole transcript — so entries are small and bounded by that child's
-// attention traffic, and a hub reading a fleet of delegate-heavy sessions keeps
-// at most this many folds resident. Sizing follows the same distinct-journal
-// budgeting style as historicalDelegateFoldCacheEntries: a generous count for
-// a cheaply-sized payload.
-const delegateAttentionFoldCacheEntries = 512
-
-// delegateAttentionFoldMemo is one cached fold's payload. The session id rides
-// in the payload because foldcache keys by path alone: a transcript path reused
-// across sessions must never serve another session's fold, so
-// readExistingDelegateAttentionFold checks it after a hit.
-type delegateAttentionFoldMemo struct {
-	sessionID string
-	fold      delegateAttentionFold
-}
-
-// delegateAttentionFoldCache memoizes read-path attention folds by transcript
-// path, with foldcache's staleness rules standing in for the hand-rolled
-// size-and-mtime gate this used to be: an append-only transcript that changed
-// recomputes, an unchanged one serves the memo. Without it, every status sweep
-// re-read and re-decoded every eligible delegate child's full transcript —
-// O(total delegate bytes) per thread/read (a 251-child session measured
-// 175.6MB re-read per click). The cached fold is shared and MUST be treated as
-// read-only by callers, the same contract TurnCache documents for its
-// memoized slices.
-var delegateAttentionFoldCache = foldcache.New[delegateAttentionFoldMemo](delegateAttentionFoldCacheEntries)
-
-// extendDelegateAttentionFold is the Extend delegateAttentionFoldCache reads a
-// transcript through. fromOffset and prior go unused: a changed transcript is
-// read from its checkpoint, when it has one, and the cache pays for itself by
-// skipping the read entirely while a transcript is unchanged, the hot case in
-// the per-click status sweeps. The
-// ctx an Extend call runs with is detached from every caller by
-// foldcache.Get, so there is no cancellation to check mid-read.
-func extendDelegateAttentionFold(expectedSessionID string) foldcache.Extend[delegateAttentionFoldMemo] {
-	return func(_ context.Context, path string, _ int64, _ delegateAttentionFoldMemo) (delegateAttentionFoldMemo, int64, bool, error) {
-		// toOffset is the byte count the reader itself consumed, through the
-		// last complete line — never a size stat'd against the file from the
-		// outside. A stat can only bound the fold from beyond the reader: an
-		// append racing the read moves EOF forward underneath it and a repair
-		// truncation moves it back, and no stat before or after can say which
-		// bytes the fold actually saw. The consumed count is exact by
-		// construction (see readDelegateAttentionFoldConsuming): it excludes
-		// the drained unterminated tail and includes only bytes read, so the
-		// recorded offset can never claim content the fold did not fold. The
-		// append race would otherwise serve a turn-less fold as an
-		// unchanged-transcript hit indefinitely
-		// (TestReadExistingDelegateAttentionFoldRacingAppendStaysVisible),
-		// and the repair race would probe past the truncated file and fail
-		// the read
-		// (TestReadExistingDelegateAttentionFoldRepairRacingTheFoldSucceeds).
-		fold, consumed, err := readExistingDelegateAttentionFoldCompute(path, expectedSessionID)
-		if err != nil {
-			return delegateAttentionFoldMemo{}, 0, false, err
-		}
-		// readDelegateAttentionFold is missing-as-empty for historical
-		// callers; this boundary is strict, including a removal racing the
-		// fold, so a transcript that vanished between the size stat above and
-		// the fold's open errors here instead of serving (and caching) an
-		// empty fold. The bypass in delegate_tree_attention.go carries the
-		// same check for the sessions it serves directly.
-		if _, err := os.Stat(path); err != nil {
-			return delegateAttentionFoldMemo{}, 0, false, fmt.Errorf("stat delegate attention transcript after read: %w", err)
-		}
-		return delegateAttentionFoldMemo{sessionID: expectedSessionID, fold: fold}, consumed, false, nil
-	}
-}
-
-type delegateAttentionFold struct {
-	order             []string
-	content           map[string]llm.Message
-	turns             map[string]schema.Turn
-	resolutions       map[string]delegateAttentionResolution
-	resumeGenerations map[string]uint64
-	deliveryCommits   map[string]string
-}
-
-func foldDelegateAttention(entries []transcript.Entry) (delegateAttentionFold, error) {
-	return extendDelegateAttention(newDelegateAttentionFold(), slices.All(entries))
-}
-
-// extendDelegateAttention continues the fold prior with entries. The fold is a
-// strict left fold: each entry is checked and applied against the state the
-// entries before it built, and nothing an entry does reaches back to change an
-// earlier decision, so folding a transcript's prefix and then extending with
-// the rest decides exactly what one fold over the whole transcript decides.
-// prior is never modified; a caller may still hold it.
-func extendDelegateAttention(prior delegateAttentionFold, entries iter.Seq2[int, transcript.Entry]) (delegateAttentionFold, error) {
-	fold := prior.clone()
-	for _, entry := range entries {
-		if err := fold.apply(entry.Turn); err != nil {
-			return delegateAttentionFold{}, err
-		}
-	}
-	return fold, nil
-}
-
-// apply folds the transcript's next turn. A fold that returned an error is
-// partly applied and must be discarded.
-func (f *delegateAttentionFold) apply(turn schema.Turn) error {
-	if err := foldDelegateDeliveryCommits(f, turn); err != nil {
-		return err
-	}
-	if turn.AttentionID != "" {
-		if turn.Kind != schema.TurnSteering || turn.AttentionResolution != nil {
-			return fmt.Errorf("attention %q is not a steering turn", turn.AttentionID)
-		}
-		if previous, exists := f.content[turn.AttentionID]; exists {
-			if !reflect.DeepEqual(previous, turn.Message) {
-				return fmt.Errorf("attention %q has conflicting content", turn.AttentionID)
-			}
-		} else {
-			f.content[turn.AttentionID] = turn.Message
-			f.turns[turn.AttentionID] = turn
-			f.order = append(f.order, turn.AttentionID)
-		}
-	}
-	resolution := turn.AttentionResolution
-	if resolution == nil {
-		if turn.Kind == schema.TurnAttentionResolution {
-			return errors.New("attention resolution turn has no resolution")
-		}
-		return nil
-	}
-	if turn.Kind != schema.TurnAttentionResolution || turn.AttentionID != "" || resolution.AttentionID == "" {
-		return errors.New("invalid attention resolution turn")
-	}
-	disposition := delegateAttentionResolution(resolution.Disposition)
-	if disposition != delegateAttentionConsumed && disposition != delegateAttentionDiscarded {
-		return fmt.Errorf("attention %q has invalid resolution %q", resolution.AttentionID, resolution.Disposition)
-	}
-	if disposition == delegateAttentionDiscarded && resolution.ResumeGeneration != 0 {
-		return fmt.Errorf("discarded attention %q has resume generation %d", resolution.AttentionID, resolution.ResumeGeneration)
-	}
-	if _, exists := f.content[resolution.AttentionID]; !exists {
-		return fmt.Errorf("attention %q resolved before it was appended", resolution.AttentionID)
-	}
-	if previous, exists := f.resolutions[resolution.AttentionID]; exists {
-		if previous != disposition || f.resumeGenerations[resolution.AttentionID] != resolution.ResumeGeneration {
-			return fmt.Errorf("attention %q has conflicting resolutions", resolution.AttentionID)
-		}
-		return nil
-	}
-	if previousID, conflict := delegateAttentionResumeClaimConflict(*f, resolution.AttentionID, resolution.ResumeGeneration); conflict {
-		return fmt.Errorf("resume generation %d claims attention %q and %q", resolution.ResumeGeneration, previousID, resolution.AttentionID)
-	}
-	f.resolutions[resolution.AttentionID] = disposition
-	f.resumeGenerations[resolution.AttentionID] = resolution.ResumeGeneration
-	return nil
-}
-
-// delegateAttentionResumeClaimConflict scans the fold's resume claims for a
-// live claim on the same generation by an id other than attentionID. One
-// generation presents one report, so two ids cannot both claim it. A claim
-// is live until its own reopen row exists: the failed start re-delivered
-// the same report under the fresh identity, so the claim it left binds
-// nothing and any pending row may take the generation over — the same
-// liveness the restore read applies to owed starts, so the two cannot
-// disagree about which claims still bind. Map order cannot change the
-// verdict: the scan visits every claim and conflicts on the first live one.
-func delegateAttentionResumeClaimConflict(fold delegateAttentionFold, attentionID string, generation uint64) (string, bool) {
-	if generation == 0 {
-		return "", false
-	}
-	for previousID, claimed := range fold.resumeGenerations {
-		if claimed != generation || previousID == attentionID {
-			continue
-		}
-		if _, superseded := fold.content[delegateAttentionReopenID(previousID, claimed)]; superseded {
-			continue
-		}
-		return previousID, true
-	}
-	return "", false
-}
-
-func foldDelegateDeliveryCommits(fold *delegateAttentionFold, turn schema.Turn) error {
-	if len(turn.DelegateDeliveryCommits) == 0 {
-		return nil
-	}
-	if turn.Kind != schema.TurnToolResults {
-		return errors.New("delegate delivery commits require a tool-results turn")
-	}
-	resultIDs := make(map[string]struct{})
-	for _, part := range turn.Message.Content {
-		if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID != "" {
-			resultIDs[part.ToolResult.ToolCallID] = struct{}{}
-		}
-	}
-	// A tool call may commit several deliveries, all in its own turn (a
-	// delegate_send wait carries earlier results ahead of its own, #3906); a
-	// call an earlier turn committed takes no more.
-	earlierCalls := make(map[string]struct{}, len(fold.deliveryCommits))
-	for _, toolCallID := range fold.deliveryCommits {
-		earlierCalls[toolCallID] = struct{}{}
-	}
-	for _, commit := range turn.DelegateDeliveryCommits {
-		if commit.ToolCallID == "" || commit.DeliveryID == "" {
-			return errors.New("delegate delivery commit identity is incomplete")
-		}
-		if _, exists := resultIDs[commit.ToolCallID]; !exists {
-			return fmt.Errorf("delegate delivery %q references absent tool call %q", commit.DeliveryID, commit.ToolCallID)
-		}
-		previous, exists := fold.deliveryCommits[commit.DeliveryID]
-		if exists && previous != commit.ToolCallID {
-			return fmt.Errorf("delegate delivery %q has conflicting tool calls", commit.DeliveryID)
-		}
-		if _, committed := earlierCalls[commit.ToolCallID]; committed && !exists {
-			return fmt.Errorf("delegate tool call %q has conflicting deliveries", commit.ToolCallID)
-		}
-		fold.deliveryCommits[commit.DeliveryID] = commit.ToolCallID
-	}
-	return nil
-}
-
-func newDelegateAttentionFold() delegateAttentionFold {
-	return delegateAttentionFold{
-		content:           make(map[string]llm.Message),
-		turns:             make(map[string]schema.Turn),
-		resolutions:       make(map[string]delegateAttentionResolution),
-		resumeGenerations: make(map[string]uint64),
-		deliveryCommits:   make(map[string]string),
-	}
-}
-
-func (f delegateAttentionFold) clone() delegateAttentionFold {
-	return delegateAttentionFold{
-		order:             slices.Clone(f.order),
-		content:           maps.Clone(f.content),
-		turns:             maps.Clone(f.turns),
-		resolutions:       maps.Clone(f.resolutions),
-		resumeGenerations: maps.Clone(f.resumeGenerations),
-		deliveryCommits:   maps.Clone(f.deliveryCommits),
-	}
-}
-
-func (f delegateAttentionFold) pendingIDs() []string {
-	pending := make([]string, 0, len(f.order))
-	for _, attentionID := range f.order {
-		if _, resolved := f.resolutions[attentionID]; !resolved {
-			pending = append(pending, attentionID)
-		}
-	}
-	return pending
-}
-
-// pendingTurns returns the durable model-visible turn behind every pending
-// attention item, and behind the resolved item keep names, in arrival order.
-func (f delegateAttentionFold) pendingTurns(keep string) []schema.Turn {
-	var turns []schema.Turn
-	for _, attentionID := range f.order {
-		_, resolved := f.resolutions[attentionID]
-		if resolved && attentionID != keep {
-			continue
-		}
-		if turn, ok := f.turns[attentionID]; ok {
-			turns = append(turns, turn)
-		}
-	}
-	return turns
-}
-
-// turnsForArriving returns the durable model-visible turn behind each of ids in
-// transcript arrival order, so an earlier update precedes a later delivery even
-// though the delivery's id sorts first. An identity the transcript never
-// carried is skipped.
-func (f delegateAttentionFold) turnsForArriving(ids []string) []schema.Turn {
-	if len(ids) == 0 {
-		return nil
-	}
-	allowed := make(map[string]struct{}, len(ids))
-	for _, attentionID := range ids {
-		allowed[attentionID] = struct{}{}
-	}
-	turns := make([]schema.Turn, 0, len(ids))
-	for _, attentionID := range f.order {
-		if _, ok := allowed[attentionID]; !ok {
-			continue
-		}
-		if turn, ok := f.turns[attentionID]; ok {
-			turns = append(turns, turn)
-		}
-	}
-	return turns
 }
 
 func appendColdDelegateNotificationDurablyWithOpen(path, expectedSessionID, attentionID, content string, now time.Time, open delegateAttentionWriterOpener) (appended bool, err error) {
@@ -457,17 +56,17 @@ func appendColdDelegateAttentionMessageDurablyWithOpen(path, expectedSessionID, 
 		return false, err
 	}
 	defer func() { err = errors.Join(err, writer.Close()) }()
-	fold, err := foldDelegateAttention(entries)
+	fold, err := attentionfold.FromEntries(entries)
 	if err != nil {
 		return false, err
 	}
-	if _, exists := fold.content[attentionID]; exists {
+	if _, exists := fold.Content[attentionID]; exists {
 		// The notice already in the transcript wins over the regenerated
 		// body: an upgraded release can reword the notice replay rebuilds
 		// under this same stable attention ID, and restore must fill the gap
 		// a lost delivery event left rather than refuse to boot. Genuine
 		// same-transcript corruption — two turns under one ID — still fails
-		// in foldDelegateAttention above.
+		// in attentionfold.FromEntries above.
 		if err := writer.EstablishDurability(); err != nil {
 			return false, err
 		}
@@ -485,22 +84,22 @@ func appendColdDelegateAttentionMessageDurablyWithOpen(path, expectedSessionID, 
 	if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorSynced, Place: transcript.PlaceDelivery}); err != nil {
 		return false, fmt.Errorf("attention %q was not durably appended: %w", attentionID, err)
 	}
-	verified, err := readDelegateAttentionFold(path, expectedSessionID)
+	verified, err := attentionfold.Read(path, expectedSessionID)
 	if err != nil {
 		return false, err
 	}
-	persisted, exists := verified.content[attentionID]
+	persisted, exists := verified.Content[attentionID]
 	if !exists || !reflect.DeepEqual(persisted, message) {
 		return false, fmt.Errorf("attention %q was not durably appended", attentionID)
 	}
 	return true, nil
 }
 
-func delegateAttentionResolutionTurn(attentionID string, disposition delegateAttentionResolution) schema.Turn {
+func delegateAttentionResolutionTurn(attentionID string, disposition attentionfold.Resolution) schema.Turn {
 	return delegateAttentionResolutionTurnForGeneration(attentionID, disposition, 0)
 }
 
-func delegateAttentionResolutionTurnForGeneration(attentionID string, disposition delegateAttentionResolution, resumeGeneration uint64) schema.Turn {
+func delegateAttentionResolutionTurnForGeneration(attentionID string, disposition attentionfold.Resolution, resumeGeneration uint64) schema.Turn {
 	turn := schema.NewTurn(schema.TurnAttentionResolution, llm.System("Attention resolved."))
 	turn.AttentionResolution = &schema.AttentionResolutionInfo{
 		AttentionID:      attentionID,
@@ -516,25 +115,25 @@ func delegateAttentionResolutionTurnForGeneration(attentionID string, dispositio
 // resume generation otherwise. Every other disposition passes through. It runs
 // on the same fold the caller validates and appends against, so the mode never
 // leaves a check/append gap.
-func discardUnlessResolvedResolution(fold delegateAttentionFold, ids []string, disposition delegateAttentionResolution, resumeGeneration uint64) (delegateAttentionResolution, uint64, error) {
+func discardUnlessResolvedResolution(fold attentionfold.Fold, ids []string, disposition attentionfold.Resolution, resumeGeneration uint64) (attentionfold.Resolution, uint64, error) {
 	if disposition != delegateAttentionDiscardUnlessResolved {
 		return disposition, resumeGeneration, nil
 	}
 	if err := validateDiscardUnlessResolvedShape(disposition, ids, resumeGeneration); err != nil {
 		return "", 0, err
 	}
-	if recorded, resolved := fold.resolutions[ids[0]]; resolved {
-		return recorded, fold.resumeGenerations[ids[0]], nil
+	if recorded, resolved := fold.Resolutions[ids[0]]; resolved {
+		return recorded, fold.ResumeGenerations[ids[0]], nil
 	}
-	return delegateAttentionDiscarded, 0, nil
+	return attentionfold.Discarded, 0, nil
 }
 
 var errDiscardUnlessResolvedShape = errors.New("discard-unless-resolved resolution requires one attention ID and no resume generation")
 
 // validateDiscardUnlessResolvedShape keeps the resolver mode's "one attention
 // ID, no resume generation" rule in one place. A non-mode disposition passes
-// through to validateDelegateAttentionResolutions.
-func validateDiscardUnlessResolvedShape(disposition delegateAttentionResolution, ids []string, resumeGeneration uint64) error {
+// through to attentionfold.Fold.ValidateResolutions.
+func validateDiscardUnlessResolvedShape(disposition attentionfold.Resolution, ids []string, resumeGeneration uint64) error {
 	if disposition == delegateAttentionDiscardUnlessResolved && (len(ids) != 1 || resumeGeneration != 0) {
 		return errDiscardUnlessResolvedShape
 	}
@@ -590,7 +189,7 @@ func (s *Session) appendDelegateAttentionMessageDurably(attentionID string, mess
 	}
 
 	s.mu.Lock()
-	ready := s.transcriptReady
+	ready := s.recorder.Ready()
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir
@@ -604,17 +203,17 @@ func (s *Session) appendDelegateAttentionMessageDurably(attentionID string, mess
 		return false, err
 	}
 	deliveryID := strings.TrimPrefix(attentionID, "delegate:")
-	if deliveryID != attentionID && fold.deliveryCommits[deliveryID] != "" {
+	if deliveryID != attentionID && fold.DeliveryCommits[deliveryID] != "" {
 		_, durableFold, err := s.reopenAttentionTranscriptDurably(writer, path, sessionID)
 		if err != nil {
 			return false, err
 		}
-		if durableFold.deliveryCommits[deliveryID] == "" {
+		if durableFold.DeliveryCommits[deliveryID] == "" {
 			return false, fmt.Errorf("delegate delivery %q changed during durability recovery", deliveryID)
 		}
 		return false, nil
 	}
-	if previous, exists := fold.content[attentionID]; exists {
+	if previous, exists := fold.Content[attentionID]; exists {
 		if !reflect.DeepEqual(previous, message) {
 			return false, fmt.Errorf("attention %q has conflicting content", attentionID)
 		}
@@ -622,10 +221,10 @@ func (s *Session) appendDelegateAttentionMessageDurably(attentionID string, mess
 		if err != nil {
 			return false, err
 		}
-		if previous := durableFold.content[attentionID]; !reflect.DeepEqual(previous, message) {
+		if previous := durableFold.Content[attentionID]; !reflect.DeepEqual(previous, message) {
 			return false, fmt.Errorf("attention %q changed during durability recovery", attentionID)
 		}
-		if err := s.retainDelegateAttentionTurn(durableFold.turns[attentionID]); err != nil {
+		if err := s.retainDelegateAttentionTurn(durableFold.Turns[attentionID]); err != nil {
 			return false, err
 		}
 		// The message is durable but the journal row may not be: the append that
@@ -655,12 +254,12 @@ func (s *Session) appendDelegateAttentionMessageDurably(attentionID string, mess
 	if err != nil {
 		return false, err
 	}
-	persisted, exists := verified.content[attentionID]
+	persisted, exists := verified.Content[attentionID]
 	if !exists || !reflect.DeepEqual(persisted, message) {
 		s.removeUnverifiedDelegateAttentionTurn(turn)
 		return false, fmt.Errorf("attention %q was not durably appended", attentionID)
 	}
-	if err := s.retainDelegateAttentionTurn(verified.turns[attentionID]); err != nil {
+	if err := s.retainDelegateAttentionTurn(verified.Turns[attentionID]); err != nil {
 		return false, err
 	}
 	if err := queueChildRow(); err != nil {
@@ -848,59 +447,6 @@ func (s *Session) pendingDelegateAttentionIDs() ([]string, error) {
 	return s.pendingDelegateAttentionIDsLocked()
 }
 
-// delegateAttentionReopenID is the fresh identity a failed presentation start
-// re-delivers its consumed report under: keyed by the failed start's generation
-// so a replay of the same failure is idempotent and a later failure keys a
-// fresh row. The validator recognizes the format so a reopened row can take
-// over the resume claim its source left on the generation that never ran.
-func delegateAttentionReopenID(sourceID string, generation uint64) string {
-	return sourceID + delegateAttentionReopenSuffix(generation)
-}
-
-// delegateAttentionReopenMarker prefixes the generation in every reopen
-// segment: the one definition of the segment's constant part, shared by the
-// builder and the id stripper so the two cannot drift apart.
-const delegateAttentionReopenMarker = "/reopened/"
-
-// delegateAttentionReopenSuffix is the wire format of one reopen segment,
-// keyed by the failed start's generation.
-func delegateAttentionReopenSuffix(generation uint64) string {
-	return fmt.Sprintf("%s%d", delegateAttentionReopenMarker, generation)
-}
-
-// stripDelegateAttentionReopenSegments reduces id to the identity its reopen
-// chain was minted from: reopen segments are only ever appended, so trimming
-// every trailing marker+generation segment leaves the original row's id. An
-// id that does not end in a well-formed segment is returned unchanged.
-func stripDelegateAttentionReopenSegments(id string) string {
-	for {
-		source, _, ok := cutDelegateAttentionReopenSegment(id)
-		if !ok {
-			return id
-		}
-		id = source
-	}
-}
-
-// cutDelegateAttentionReopenSegment trims one trailing reopen segment off id,
-// reporting the source identity the segment was minted from and the failed
-// start's generation it keyed. An id that does not end in a well-formed
-// segment reports itself whole with ok false — the one definition of the
-// segment's shape, shared by the id stripper, which loops cuts down to the
-// base, and the cold restore's derived hold, which keys the immediate
-// source's resume claim.
-func cutDelegateAttentionReopenSegment(id string) (source string, generation uint64, ok bool) {
-	base, segment, found := strings.CutLast(id, delegateAttentionReopenMarker)
-	if !found {
-		return id, 0, false
-	}
-	generation, err := strconv.ParseUint(segment, 10, 64)
-	if err != nil {
-		return id, 0, false
-	}
-	return base, generation, true
-}
-
 // pendingDelegateAttentionIDsLocked lists the attention rows still owed by this
 // session. The root keeps its transcript rail; a child delegate reads the
 // unheld rows of its durable queue, which is the single authority for what it
@@ -910,13 +456,13 @@ func (s *Session) pendingDelegateAttentionIDsLocked() ([]string, error) {
 		return nil, nil
 	}
 	if s.owningDelegateID != "" && s.delegateController != nil {
-		return s.dropAwaitingAttentionResolutionLocked(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID)), nil
+		return s.attentionCov.DropAwaitingResolution(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID)), nil
 	}
 	fold, err := s.delegateAttentionFoldLocked()
 	if err != nil {
 		return nil, err
 	}
-	return fold.pendingIDs(), nil
+	return fold.PendingIDs(), nil
 }
 
 // residentAttentionTurnIDsLocked lists the attention identities whose steering
@@ -945,7 +491,7 @@ func (s *Session) automaticDelegateAttentionIDs() ([]string, error) {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	ids := s.dropAwaitingAttentionResolutionLocked(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
+	ids := s.attentionCov.DropAwaitingResolution(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -964,21 +510,15 @@ func (s *Session) automaticDelegateAttentionIDs() ([]string, error) {
 // last compaction marker, so a row recorded before that marker has no turn in
 // history even though the store still lists it pending; the drive would claim
 // the row and attach a request with no report. ids is the caller's selectable
-// list, in arrival order, so held rows stay out; a row already in
-// attentionCoveredIDs was presented by a settled request of this turn, and
+// list, in arrival order, so held rows stay out; a row already in the covered
+// set was presented by a settled request of this turn, and
 // restoring it would re-inject a report the model already read. A resident turn
 // keeps the position it already has, but still anchors a restored row that
 // arrived before it, or a later row would read as current. The caller holds
 // attentionMu.
-func (s *Session) retainPendingAttentionTurnsLocked(fold delegateAttentionFold, ids []string) error {
+func (s *Session) retainPendingAttentionTurnsLocked(fold attentionfold.Fold, ids []string) error {
 	resident := s.residentAttentionTurnIDsLocked()
-	uncovered := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if _, covered := s.attentionCoveredIDs[id]; !covered {
-			uncovered = append(uncovered, id)
-		}
-	}
-	return s.restoreAttentionTurns(fold.turnsForArriving(uncovered), resident)
+	return s.restoreAttentionTurns(fold.TurnsForArriving(s.attentionCov.Uncovered(ids)), resident)
 }
 
 // restorePendingDelegateAttentionTurns puts back the turns of the delegate's
@@ -1061,17 +601,17 @@ func (s *Session) delegateAutomaticAttentionHistorySnapshotWithCoverage() (proje
 
 // delegateAttentionFoldLocked folds the session's own transcript; the zero fold
 // stands in until a transcript is attached. The caller holds attentionMu.
-func (s *Session) delegateAttentionFoldLocked() (delegateAttentionFold, error) {
+func (s *Session) delegateAttentionFoldLocked() (attentionfold.Fold, error) {
 	if s == nil {
-		return delegateAttentionFold{}, nil
+		return attentionfold.Fold{}, nil
 	}
 	s.mu.Lock()
-	ready := s.transcriptReady
+	ready := s.recorder.Ready()
 	sessionID := s.id
 	stateDir := s.stateDir
 	s.mu.Unlock()
 	if !ready || sessionID == "" || stateDir == "" {
-		return delegateAttentionFold{}, nil
+		return attentionfold.Fold{}, nil
 	}
 	return s.readDelegateAttentionFold(transcriptPath(stateDir, sessionID), sessionID)
 }
@@ -1085,16 +625,16 @@ func (s *Session) pendingAttentionTurnsLocked() ([]schema.Turn, error) {
 		return nil, err
 	}
 	if s.owningDelegateID == "" || s.delegateController == nil {
-		return fold.pendingTurns(s.attentionAcceptedID), nil
+		return fold.PendingTurns(s.attentionCov.AcceptedTrigger()), nil
 	}
 	// A presented row whose resolution is still awaiting retry stays out: the
 	// model already read it, and re-injecting it would replay a message the
 	// next request must not present again.
-	ids := s.dropAwaitingAttentionResolutionLocked(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
-	if s.attentionAcceptedID != "" {
-		ids = appendUniqueStrings(ids, s.attentionAcceptedID)
+	ids := s.attentionCov.DropAwaitingResolution(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
+	if trigger := s.attentionCov.AcceptedTrigger(); trigger != "" {
+		ids = appendUniqueStrings(ids, trigger)
 	}
-	return fold.turnsForArriving(ids), nil
+	return fold.TurnsForArriving(ids), nil
 }
 
 // attentionTurns returns the turns of history that carry an attention identity.
@@ -1106,19 +646,6 @@ func attentionTurns(history []schema.Turn) []schema.Turn {
 		}
 	}
 	return turns
-}
-
-// insertAttentionTurn puts turn before the first held turn of a later-arriving
-// item (later, in arrival order), or at the end when none is held, and returns
-// the position it took.
-func insertAttentionTurn(history []schema.Turn, turn schema.Turn, later []schema.Turn) ([]schema.Turn, int) {
-	at := slices.IndexFunc(history, func(held schema.Turn) bool {
-		return slices.ContainsFunc(later, func(next schema.Turn) bool { return next.AttentionID == held.AttentionID })
-	})
-	if at < 0 {
-		at = len(history)
-	}
-	return slices.Insert(history, at, turn), at
 }
 
 // holdAcceptedTrigger latches an accepted generation's trigger so a fold keeps
@@ -1137,11 +664,7 @@ func (s *Session) holdAcceptedTrigger(attentionID string) {
 		cause = s.delegateController.attentionCauses.union([]string{attentionID})
 	}
 	s.attentionMu.Lock()
-	if cause == nil && s.attentionAcceptedID == attentionID {
-		cause = s.attentionAcceptedCause
-	}
-	s.attentionAcceptedID = attentionID
-	s.attentionAcceptedCause = cause
+	s.attentionCov.HoldAccepted(attentionID, cause)
 	s.attentionMu.Unlock()
 }
 
@@ -1162,8 +685,7 @@ func (s *Session) clearAcceptedDelegateTrigger() {
 		return
 	}
 	s.attentionMu.Lock()
-	s.attentionAcceptedID = ""
-	s.attentionAcceptedCause = nil
+	s.attentionCov.ClearAccepted()
 	s.attentionMu.Unlock()
 }
 
@@ -1245,7 +767,7 @@ func (s *Session) pendingRootDelegateAttention() bool {
 		return false
 	}
 	s.attentionMu.Lock()
-	deferred := s.rootAttentionPaused && !s.rootAttentionWake && !s.rootAttentionRetry.active
+	deferred := s.rootAttentionPaused && !s.rootAttentionWake && !s.rootAttentionRetry.Active()
 	pending := len(s.rootAttentionWakeIDs) != 0 && !deferred
 	s.attentionMu.Unlock()
 	return pending && !s.rootAttentionRailParked()
@@ -1265,7 +787,7 @@ func (s *Session) beginRootDelegateAttentionTurn() []string {
 		return nil
 	}
 	s.rootAttentionWake = false
-	s.rootAttentionRetry.disarmIfArmed()
+	s.rootAttentionRetry.DisarmIfArmed()
 	s.attentionMu.Unlock()
 	slices.Sort(ids)
 	return ids
@@ -1277,7 +799,7 @@ func (s *Session) beginRootDelegateAttentionTurn() []string {
 // NeedsAttention and the queue can never diverge:
 //
 //   - A successful turn forgets every row its settled requests presented; a
-//     presented trigger stays in attentionCoveredIDs until the turn exits.
+//     presented trigger stays covered until the turn exits.
 //   - A presented-then-aborted generation (mid-round stop, hook stop,
 //     tool-round exhaustion, provider failure) forgets what its settled
 //     requests presented: the model read the report, so a successor must not
@@ -1299,9 +821,8 @@ func (s *Session) finishAttentionTurn(ids []string, turnErr error) error {
 	if turnErr == nil {
 		// The trigger's latch is spent by a successful turn even when a delta
 		// request settled it; a presented trigger already rides
-		// attentionCoveredIDs.
-		s.attentionAcceptedID = ""
-		s.attentionAcceptedCause = nil
+		// the covered set.
+		s.attentionCov.ClearAccepted()
 	}
 	s.attentionMu.Unlock()
 	covered := s.unionCoveredAttention(ids)
@@ -1311,7 +832,7 @@ func (s *Session) finishAttentionTurn(ids []string, turnErr error) error {
 	// The queue is the durable authority for this turn, and the row must leave
 	// while the generation still runs or the root keeps counting it as owed
 	// work. A failed append is a warning, not a turn failure: the row stays
-	// pending, and the ids join attentionAwaitingResolution so no later drive
+	// pending, and the ids join the awaiting-resolution set so no later drive
 	// presents attention the model already read. A paced retry
 	// (flushAwaitingDelegateAttentionResolutions) resolves them once the
 	// journal recovers.
@@ -1336,12 +857,7 @@ func (s *Session) noteAttentionAwaitingResolution(ids []string) {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	if s.attentionAwaitingResolution == nil {
-		s.attentionAwaitingResolution = make(map[string]struct{}, len(ids))
-	}
-	for _, id := range ids {
-		s.attentionAwaitingResolution[id] = struct{}{}
-	}
+	s.attentionCov.NoteAwaitingResolution(ids)
 }
 
 // clearAttentionAwaitingResolution ends the retry episode for ids whose
@@ -1352,25 +868,7 @@ func (s *Session) clearAttentionAwaitingResolution(ids []string) {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	for _, id := range ids {
-		delete(s.attentionAwaitingResolution, id)
-	}
-}
-
-// dropAwaitingAttentionResolutionLocked removes the presented-but-unresolved
-// ids from a selectable list. Callers hold attentionMu; unheld rows that were
-// never presented stay in the list, so a plain retry still presents them.
-func (s *Session) dropAwaitingAttentionResolutionLocked(ids []string) []string {
-	if len(s.attentionAwaitingResolution) == 0 {
-		return ids
-	}
-	kept := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if _, awaiting := s.attentionAwaitingResolution[id]; !awaiting {
-			kept = append(kept, id)
-		}
-	}
-	return kept
+	s.attentionCov.ClearAwaitingResolution(ids)
 }
 
 // flushAwaitingDelegateAttentionResolutions retries the journal resolution of
@@ -1384,13 +882,10 @@ func (s *Session) flushAwaitingDelegateAttentionResolutions() error {
 		return nil
 	}
 	s.attentionMu.Lock()
-	if len(s.attentionAwaitingResolution) == 0 {
+	awaiting := s.attentionCov.AwaitingResolutionIDs()
+	if len(awaiting) == 0 {
 		s.attentionMu.Unlock()
 		return nil
-	}
-	awaiting := make([]string, 0, len(s.attentionAwaitingResolution))
-	for id := range s.attentionAwaitingResolution {
-		awaiting = append(awaiting, id)
 	}
 	s.attentionMu.Unlock()
 	slices.Sort(awaiting)
@@ -1419,13 +914,12 @@ func (s *Session) settleUnpresentedDelegateTrigger(quietAt uint64, holdAttention
 		return
 	}
 	s.attentionMu.Lock()
-	trigger := s.attentionAcceptedID
+	trigger := s.attentionCov.AcceptedTrigger()
 	if trigger != "" && holdAttentionID != "" && !finishBatchLanded {
 		s.attentionMu.Unlock()
 		return
 	}
-	s.attentionAcceptedID = ""
-	s.attentionAcceptedCause = nil
+	s.attentionCov.ClearAccepted()
 	s.attentionMu.Unlock()
 	if trigger == "" || quietAt == 0 || holdAttentionID != "" {
 		return
@@ -1444,7 +938,7 @@ func (s *Session) acceptedDelegateAttentionTriggerID() string {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	return s.attentionAcceptedID
+	return s.attentionCov.AcceptedTrigger()
 }
 
 // finishRootDelegateAttentionTurn consumes the exact selected IDs only after a
@@ -1474,7 +968,7 @@ func (s *Session) finishRootDelegateAttentionTurn(ids []string, turnErr error) e
 	}
 	var resolutionErr error
 	if turnErr == nil {
-		err := s.resolveAttentionDurably(ids, delegateAttentionConsumed)
+		err := s.resolveAttentionDurably(ids, attentionfold.Consumed)
 		if err == nil {
 			resolvedIDs = ids
 			s.attentionMu.Lock()
@@ -1499,8 +993,8 @@ func (s *Session) finishRootDelegateAttentionTurn(ids []string, turnErr error) e
 	// wake — a user message, a fresh delegate event, re-engagement after a
 	// Stop.
 	//
-	// A cancelled or user-aborted turn keeps the retry (roundWasCancelled,
-	// the package's "the context went away, not the provider" predicate).
+	// A cancelled or user-aborted turn keeps the retry (model.RoundWasCancelled,
+	// the model package's "the context went away, not the provider" predicate).
 	// The rail's wake is not a re-request of the same call, it is the
 	// delivery-liveness chain the retirement machinery pins: a cancelled
 	// attention turn still owes its delivery. A user's Stop needs no help
@@ -1512,7 +1006,7 @@ func (s *Session) finishRootDelegateAttentionTurn(ids []string, turnErr error) e
 	// Transient failures keep the retry, which is their delivery
 	// guarantee, and a resolution failure with no turn error is a storage
 	// flap, retryable by nature.
-	permanent := turnErr != nil && !roundWasCancelled(turnErr) && llm.Classify(turnErr) == llm.ErrorClassPermanent
+	permanent := turnErr != nil && !model.RoundWasCancelled(turnErr) && llm.Classify(turnErr) == llm.ErrorClassPermanent
 	s.attentionMu.Lock()
 	// Clear the flag even while a wake is pending. This turn may have honored
 	// that wake and then declined — its resolution failed — and the drain
@@ -1641,64 +1135,10 @@ func (s *Session) stagePresentedAttentionCoverage(ctx context.Context, presented
 	if !s.coversPresentedAttention(ctx) {
 		return
 	}
-	deltaInline := deltaInlineDeliveryIDs(deltaTurns)
+	deltaInline := delivery.DeltaInlineDeliveryIDs(deltaTurns)
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	var staged map[string]struct{}
-	var inline map[string]struct{}
-	var inlineInDelta map[string]struct{}
-	for _, turn := range presentedTurns {
-		if turn.AttentionID != "" {
-			if staged == nil {
-				staged = make(map[string]struct{})
-			}
-			staged[turn.AttentionID] = struct{}{}
-		}
-		// A delegate result a reply carried inline spends its delivery here
-		// rather than in an attention turn: its commit on this turn is the
-		// only record that the round presented it.
-		for _, commit := range turn.DelegateDeliveryCommits {
-			if commit.DeliveryID == "" {
-				continue
-			}
-			if inline == nil {
-				inline = make(map[string]struct{})
-			}
-			attentionID := delegateAttentionID(commit.DeliveryID)
-			inline[attentionID] = struct{}{}
-			if _, carried := deltaInline[commit.DeliveryID]; carried {
-				if inlineInDelta == nil {
-					inlineInDelta = make(map[string]struct{})
-				}
-				inlineInDelta[attentionID] = struct{}{}
-			}
-		}
-	}
-	s.attentionStagedIDs = staged
-	s.attentionStagedInlineDeliveries = inline
-	s.attentionStagedDeltaInlineDeliveries = inlineInDelta
-}
-
-// deltaInlineDeliveryIDs returns the delivery ids of the tool-results turns in
-// deltaTurns, the turns a responses-continuation delta carries. nil deltaTurns
-// reports no delta at all, so nothing is scoped in.
-func deltaInlineDeliveryIDs(deltaTurns []schema.Turn) map[string]struct{} {
-	if len(deltaTurns) == 0 {
-		return nil
-	}
-	var ids map[string]struct{}
-	for _, turn := range deltaTurns {
-		for _, commit := range turn.DelegateDeliveryCommits {
-			if commit.DeliveryID == "" {
-				continue
-			}
-			if ids == nil {
-				ids = make(map[string]struct{})
-			}
-			ids[commit.DeliveryID] = struct{}{}
-		}
-	}
-	return ids
+	s.attentionCov.Stage(presentedTurns, deltaInline)
 }
 
 // promoteStagedAttentionCoverage credits the staged set of a round whose
@@ -1715,13 +1155,6 @@ func deltaInlineDeliveryIDs(deltaTurns []schema.Turn) map[string]struct{} {
 // call fell back to a full-history request settled as that request, which
 // carried every staged turn.
 func (s *Session) promoteStagedAttentionCoverage(settled llm.Request) {
-	s.attentionMu.Lock()
-	staged := s.attentionStagedIDs
-	inline := s.attentionStagedInlineDeliveries
-	inlineInDelta := s.attentionStagedDeltaInlineDeliveries
-	s.attentionStagedIDs = nil
-	s.attentionStagedInlineDeliveries = nil
-	s.attentionStagedDeltaInlineDeliveries = nil
 	if settled.HistoryMode == llm.HistoryModeResponsesDelta {
 		// What a delta presents that a steering turn cannot carry: the inline
 		// deliveries whose tool-results turn rode it. Only the ones the delta
@@ -1729,126 +1162,48 @@ func (s *Session) promoteStagedAttentionCoverage(settled llm.Request) {
 		// continuation anchor was not presented by this call, so adopting its
 		// cause would credit something the model never saw and forget the cause
 		// for good.
+		s.attentionMu.Lock()
+		inlineInDelta := s.attentionCov.TakeDeltaInline()
 		s.attentionMu.Unlock()
-		if len(inlineInDelta) != 0 {
-			s.adoptInlineAttentionCauses(inlineInDelta)
+		if len(inlineInDelta) == 0 {
+			return
 		}
+		s.attentionMu.Lock()
+		credit := s.attentionCov.AdoptInline(inlineInDelta)
+		s.attentionMu.Unlock()
+		s.publishAttentionCredit(credit)
 		return
 	}
-	if len(staged) == 0 && len(inline) == 0 {
-		s.attentionMu.Unlock()
-		return
-	}
-	var acceptedCause *provenance.Causal
-	presentedID := ""
-	if _, presented := staged[s.attentionAcceptedID]; presented && s.attentionAcceptedID != "" {
-		// A settled full-history request carried the accepted trigger to the
-		// model. The row stays durably queued until the turn's exit rule
-		// consumes it (finishAttentionTurn, or the finalize tail on an abort).
-		// It stays in the covered set so a mid-turn compaction treats it as
-		// already presented instead of restoring its still-queued row as fresh
-		// steering; that set is what the exit rule consumes.
-		presentedID = s.attentionAcceptedID
-		s.attentionAcceptedID = ""
-		acceptedCause, s.attentionAcceptedCause = s.attentionAcceptedCause, nil
-	}
-	covered := s.attentionCoveredIDs
-	if covered == nil {
-		covered = make(map[string]struct{}, len(staged))
-	}
-	merged := s.attentionCausesMergedIDs
-	if merged == nil {
-		merged = make(map[string]struct{}, len(staged))
-	}
-	// The presented trigger's cause joined the turn through acceptedCause above;
-	// marking it merged keeps the staged sweep below from adopting it twice.
-	if presentedID != "" {
-		merged[presentedID] = struct{}{}
-	}
-	// Each item's cause joins the turn at the first settled request that
-	// presents it; a later request of the same turn re-presenting the item
-	// merges nothing.
-	var fresh []string
-	for id := range staged {
-		if _, done := merged[id]; done {
-			continue
-		}
-		merged[id] = struct{}{}
-		fresh = append(fresh, id)
-	}
-	// An inline result is consumed by the turn that presented it, so its cause
-	// joins the turn and then leaves the registry: nothing else will resolve it,
-	// and a cause no attention can still arrive for would outlive its item.
-	inlineFresh, spent := joinInlineDeliveries(merged, inline)
-	fresh = append(fresh, inlineFresh...)
-	maps.Copy(covered, staged)
-	s.attentionCoveredIDs = covered
-	s.attentionCausesMergedIDs = merged
+	s.attentionMu.Lock()
+	credit := s.attentionCov.Promote()
 	s.attentionMu.Unlock()
+	s.publishAttentionCredit(credit)
+}
+
+// publishAttentionCredit joins the presented items' causes to the running
+// turn's lineage once the caller has released attentionMu: the provenance
+// union takes mu, and the controller's cause registry is its own.
+func (s *Session) publishAttentionCredit(credit delivery.AttentionCredit) {
 	// The model has now seen these items, so what the turn does next descends
 	// from what caused them. This is where every attention item's cause joins
 	// a turn once: a trigger the accept already resolved, an item presented
 	// at turn start, and one that arrived mid-turn or inline alike.
-	s.unionActiveProvenance(acceptedCause)
-	if s.delegateController != nil && len(fresh) > 0 {
-		s.unionActiveProvenance(s.delegateController.attentionCauses.union(fresh))
-		s.delegateController.attentionCauses.forget(spent...)
+	s.unionActiveProvenance(credit.AcceptedCause)
+	if s.delegateController != nil && len(credit.Fresh) > 0 {
+		s.unionActiveProvenance(s.delegateController.attentionCauses.union(credit.Fresh))
+		s.delegateController.attentionCauses.forget(credit.Spent...)
 	}
-}
-
-// joinInlineDeliveries marks each inline delivery in merged as joining this
-// turn, skipping any an earlier settled request of the turn already merged, and
-// returns the ones that joined plus the same ids as spent: an inline result is
-// consumed by the turn that presented it, so nothing else will resolve it. The
-// caller holds attentionMu.
-func joinInlineDeliveries(merged, inline map[string]struct{}) (fresh, spent []string) {
-	for id := range inline {
-		if _, done := merged[id]; done {
-			continue
-		}
-		merged[id] = struct{}{}
-		fresh = append(fresh, id)
-		spent = append(spent, id)
-	}
-	return fresh, spent
-}
-
-// adoptInlineAttentionCauses joins the causes of inline deliveries a settled
-// delta presented, and forgets each: the reply that carried the result spent
-// it, so no attention turn will ever resolve it. Steering items are untouched —
-// the delta did not carry them, so their coverage stays owed. The caller holds
-// no lock.
-func (s *Session) adoptInlineAttentionCauses(inline map[string]struct{}) {
-	s.attentionMu.Lock()
-	merged := s.attentionCausesMergedIDs
-	if merged == nil {
-		merged = make(map[string]struct{}, len(inline))
-	}
-	fresh, spent := joinInlineDeliveries(merged, inline)
-	s.attentionCausesMergedIDs = merged
-	s.attentionMu.Unlock()
-	if s.delegateController == nil || len(fresh) == 0 {
-		return
-	}
-	s.unionActiveProvenance(s.delegateController.attentionCauses.union(fresh))
-	s.delegateController.attentionCauses.forget(spent...)
-}
-
-type foldedCoveredAttentionTurn struct {
-	turn    schema.Turn
-	earlier []string
-	later   []schema.Turn
 }
 
 func (s *Session) beginAttentionCoverageRounds() {
 	s.attentionMu.Lock()
-	s.attentionCoverageActive = true
+	s.attentionCov.BeginRounds()
 	s.attentionMu.Unlock()
 }
 
 func (s *Session) endAttentionCoverageRounds() {
 	s.attentionMu.Lock()
-	s.attentionCoverageActive = false
+	s.attentionCov.EndRounds()
 	s.attentionMu.Unlock()
 }
 
@@ -1858,11 +1213,7 @@ func (s *Session) hasPresentedAttentionInActiveTurn(attentionID string) bool {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	if !s.attentionCoverageActive {
-		return false
-	}
-	_, covered := s.attentionCoveredIDs[attentionID]
-	return covered
+	return s.attentionCov.HasPresented(attentionID)
 }
 
 // resetAttentionCoverage clears the per-turn coverage at turn start. It runs
@@ -1870,54 +1221,8 @@ func (s *Session) hasPresentedAttentionInActiveTurn(attentionID string) bool {
 // turn's coverage.
 func (s *Session) resetAttentionCoverage() {
 	s.attentionMu.Lock()
-	s.attentionCoveredIDs = nil
-	s.attentionStagedIDs = nil
-	s.attentionStagedInlineDeliveries = nil
-	s.attentionStagedDeltaInlineDeliveries = nil
-	s.attentionCausesMergedIDs = nil
-	s.attentionFoldedCovered = nil
+	s.attentionCov.Reset()
 	s.attentionMu.Unlock()
-}
-
-// restoreUncoveredAttentionLocked restores to published the attention turns it
-// does not already hold, skipping any turn already presented in a settled round
-// of the active turn (attentionCoveredIDs while attentionCoverageActive). Full
-// arrival-ordered attention[i+1:] anchors every insertion so an older uncovered
-// turn still lands ahead of a newer covered turn that survived in published.
-// Suppressed covered turns absent from published are recorded in
-// attentionFoldedCovered for restoration if they remain unconsumed when the
-// turn exits. Caller holds attentionMu and s.mu.
-func (s *Session) restoreUncoveredAttentionLocked(published, attention []schema.Turn) (_ []schema.Turn, restoredAt []int) {
-	for i, turn := range attention {
-		alreadyHeld := slices.ContainsFunc(published, func(held schema.Turn) bool {
-			return held.AttentionID == turn.AttentionID
-		})
-		if s.attentionCoverageActive {
-			if _, covered := s.attentionCoveredIDs[turn.AttentionID]; covered {
-				if !alreadyHeld && !slices.ContainsFunc(s.attentionFoldedCovered, func(existing foldedCoveredAttentionTurn) bool {
-					return existing.turn.AttentionID == turn.AttentionID
-				}) {
-					earlier := make([]string, 0, i)
-					for _, prev := range attention[:i] {
-						earlier = append(earlier, prev.AttentionID)
-					}
-					s.attentionFoldedCovered = append(s.attentionFoldedCovered, foldedCoveredAttentionTurn{
-						turn:    turn,
-						earlier: earlier,
-						later:   slices.Clone(attention[i+1:]),
-					})
-				}
-				continue
-			}
-		}
-		if alreadyHeld {
-			continue
-		}
-		var at int
-		published, at = insertAttentionTurn(published, turn, attention[i+1:])
-		restoredAt = append(restoredAt, at)
-	}
-	return published, restoredAt
 }
 
 // settleFoldedCoveredAttention clears mid-turn folded covered attention turns
@@ -1929,22 +1234,8 @@ func (s *Session) restoreUncoveredAttentionLocked(published, attention []schema.
 func (s *Session) settleFoldedCoveredAttention(resolvedIDs *[]string) {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	if len(s.attentionFoldedCovered) == 0 {
-		return
-	}
-	folded := s.attentionFoldedCovered
-	s.attentionFoldedCovered = nil
-	resolved := make(map[string]struct{}, len(*resolvedIDs))
-	for _, id := range *resolvedIDs {
-		resolved[id] = struct{}{}
-	}
-	unresolved := make(map[string]foldedCoveredAttentionTurn)
-	for _, item := range folded {
-		if _, ok := resolved[item.turn.AttentionID]; !ok {
-			unresolved[item.turn.AttentionID] = item
-		}
-	}
-	if len(unresolved) == 0 {
+	settlement := s.attentionCov.SettleFolded(*resolvedIDs)
+	if settlement.Empty() {
 		return
 	}
 	pendingTurns, err := s.pendingAttentionTurnsLocked()
@@ -1952,34 +1243,13 @@ func (s *Session) settleFoldedCoveredAttention(resolvedIDs *[]string) {
 		s.mu.Lock()
 		resident := attentionTurns(s.history)
 		s.mu.Unlock()
-		earlierIDs := make(map[string]struct{})
-		for i, item := range folded {
-			for _, id := range item.earlier {
-				earlierIDs[id] = struct{}{}
-			}
-			if _, ok := unresolved[item.turn.AttentionID]; !ok {
-				earlierIDs[item.turn.AttentionID] = struct{}{}
-				continue
-			}
-			later := slices.Clone(item.later)
-			for _, next := range folded[i+1:] {
-				later = append(later, next.turn)
-			}
-			for _, resTurn := range resident {
-				if resTurn.AttentionID == item.turn.AttentionID {
-					continue
-				}
-				if _, wasEarlier := earlierIDs[resTurn.AttentionID]; !wasEarlier {
-					later = append(later, resTurn)
-				}
-			}
-			_ = s.retainDelegateAttentionTurn(item.turn, later...)
-			earlierIDs[item.turn.AttentionID] = struct{}{}
+		for _, restore := range settlement.RestoresBehind(resident) {
+			_ = s.retainDelegateAttentionTurn(restore.Turn, restore.Later...)
 		}
 		return
 	}
 	for i, durable := range pendingTurns {
-		if _, needRestore := unresolved[durable.AttentionID]; !needRestore {
+		if !settlement.Owed(durable.AttentionID) {
 			continue
 		}
 		_ = s.retainDelegateAttentionTurn(durable, pendingTurns[i+1:]...)
@@ -2001,20 +1271,14 @@ func (s *Session) settleFoldedCoveredAttention(resolvedIDs *[]string) {
 func (s *Session) unionCoveredAttention(ids []string) []string {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	if len(s.attentionCoveredIDs) == 0 {
+	if !s.attentionCov.HasCoverage() {
 		return ids
 	}
 	pending, err := s.pendingDelegateAttentionIDsLocked()
 	if err != nil {
 		return ids
 	}
-	out := slices.Clone(ids)
-	for _, id := range pending {
-		if _, ok := s.attentionCoveredIDs[id]; ok {
-			out = appendUniqueStrings(out, id)
-		}
-	}
-	return out
+	return appendUniqueStrings(slices.Clone(ids), s.attentionCov.CoveredAmong(pending)...)
 }
 
 // beginAttentionCallback retains local ownership even when the process
@@ -2037,10 +1301,10 @@ func (s *Session) beginAttentionCallback() (func(), error) {
 }
 
 func (s *Session) scheduleRootAttentionRetryLocked() {
-	if s.rootAttentionRetry.active || s.rootAttentionWake || len(s.rootAttentionWakeIDs) == 0 {
+	if s.rootAttentionRetry.Active() || s.rootAttentionWake || len(s.rootAttentionWakeIDs) == 0 {
 		return
 	}
-	delay, generation := s.rootAttentionRetry.arm()
+	delay, generation := s.rootAttentionRetry.Arm()
 	s.sclock().AfterFunc(delay, func() {
 		// The rail parks with the durable holds, so read them before any
 		// lock: a firing under a standing hold disarms without a wake, and
@@ -2057,8 +1321,7 @@ func (s *Session) scheduleRootAttentionRetryLocked() {
 			// resetRootAttentionRetryLocked or a newer schedule, and re-arming
 			// it would resurrect a stale wake the owner already settled.
 			s.attentionMu.Lock()
-			if !s.rootAttentionRetry.superseded(generation) {
-				s.rootAttentionRetry.active = false
+			if s.rootAttentionRetry.Fire(generation) {
 				s.scheduleRootAttentionRetryLocked()
 			}
 			s.attentionMu.Unlock()
@@ -2066,7 +1329,7 @@ func (s *Session) scheduleRootAttentionRetryLocked() {
 		}
 		defer release()
 		s.attentionMu.Lock()
-		if !s.rootAttentionRetry.fire(generation) {
+		if !s.rootAttentionRetry.Fire(generation) {
 			s.attentionMu.Unlock()
 			return
 		}
@@ -2079,7 +1342,7 @@ func (s *Session) scheduleRootAttentionRetryLocked() {
 		if shouldWake {
 			s.rootAttentionWake = true
 		}
-		s.rootAttentionRetry.settle(pending, delay, jobNotificationRetryMaxDelay)
+		s.rootAttentionRetry.Settle(pending, delay, backoff.MaxDelay)
 		s.attentionMu.Unlock()
 		// The seam fires for a callback that passed every early return above --
 		// live generation, rail not parked -- whether or not it then notifies. It
@@ -2096,7 +1359,7 @@ func (s *Session) scheduleRootAttentionRetryLocked() {
 }
 
 func (s *Session) resetRootAttentionRetryLocked() {
-	s.rootAttentionRetry.reset()
+	s.rootAttentionRetry.Reset()
 }
 
 // parkRootDelegateAttention silences the root attention rail when a Stop is
@@ -2106,9 +1369,9 @@ func (s *Session) resetRootAttentionRetryLocked() {
 // paced retry cancelled; until the user re-engages, nothing on this rail may
 // wake the session. Pending IDs are never dropped — they stay cached for
 // unparkRootDelegateAttention to re-arm.
-// The stable-delegate drive rail is deliberately outside this park: its
-// wakes stand down at the notification admission gate, so they cost a no-op
-// cycle, never a turn.
+// The stable-delegate drive rail stands outside this park: a single wake of it
+// stands down at the notification admission gate, and its paced retry does not
+// wake while the hold stands.
 func (s *Session) parkRootDelegateAttention() {
 	s.attentionMu.Lock()
 	s.rootAttentionWake = false
@@ -2121,7 +1384,7 @@ func (s *Session) parkRootDelegateAttention() {
 // promote). The re-engagement's commit cleared the holds the park lives in;
 // what remains is the rail's side of the release: deferred, not dropped,
 // pending IDs re-arm the wake so a notification turn delivers them after the
-// user's own.
+// user's own, and news held back from a delegate gets the wake it was refused.
 func (s *Session) unparkRootDelegateAttention() {
 	s.attentionMu.Lock()
 	shouldWake := len(s.rootAttentionWakeIDs) != 0 && !s.rootAttentionWake
@@ -2129,7 +1392,7 @@ func (s *Session) unparkRootDelegateAttention() {
 		s.rootAttentionWake = true
 	}
 	s.attentionMu.Unlock()
-	if shouldWake {
+	if shouldWake || s.delegateAttentionWakeOwed() {
 		s.notify()
 	}
 }
@@ -2152,17 +1415,17 @@ func (s *Session) rootAttentionRailParked() bool {
 	if s == nil || s.clientMutations == nil {
 		return false
 	}
-	return s.clientMutations.queueHeld() || s.clientMutations.steeringHeld()
+	return s.clientMutations.Committed().QueueHeld || s.clientMutations.Committed().SteeringHeld
 }
 
 func (s *Session) scheduleDelegateAttentionArmRetryLocked() {
-	if s.delegateAttentionArmRetry.active || len(s.delegateAttentionArmIDs) == 0 {
+	if s.delegateAttentionArmRetry.Active() || len(s.delegateAttentionArmIDs) == 0 {
 		return
 	}
-	delay, generation := s.delegateAttentionArmRetry.arm()
+	delay, generation := s.delegateAttentionArmRetry.Arm()
 	s.sclock().AfterFunc(delay, func() {
 		s.attentionMu.Lock()
-		if !s.delegateAttentionArmRetry.fire(generation) {
+		if !s.delegateAttentionArmRetry.Fire(generation) {
 			s.attentionMu.Unlock()
 			return
 		}
@@ -2186,7 +1449,7 @@ func (s *Session) scheduleDelegateAttentionArmRetryLocked() {
 		if len(s.delegateAttentionArmIDs) == 0 {
 			s.resetDelegateAttentionArmRetryLocked()
 		} else {
-			s.delegateAttentionArmRetry.settle(true, delay, jobNotificationRetryMaxDelay)
+			s.delegateAttentionArmRetry.Settle(true, delay, backoff.MaxDelay)
 			s.scheduleDelegateAttentionArmRetryLocked()
 		}
 		s.attentionMu.Unlock()
@@ -2194,7 +1457,7 @@ func (s *Session) scheduleDelegateAttentionArmRetryLocked() {
 }
 
 func (s *Session) resetDelegateAttentionArmRetryLocked() {
-	s.delegateAttentionArmRetry.reset()
+	s.delegateAttentionArmRetry.Reset()
 }
 
 func (s *Session) scheduleDelegateAttentionRetry() {
@@ -2202,23 +1465,25 @@ func (s *Session) scheduleDelegateAttentionRetry() {
 		return
 	}
 	s.attentionMu.Lock()
-	if s.stableAttentionRetry.active {
+	if s.stableAttentionRetry.Active() {
 		s.attentionMu.Unlock()
 		return
 	}
-	delay, generation := s.stableAttentionRetry.arm()
-	s.stableAttentionRetry.delay = delay
+	delay, generation := s.stableAttentionRetry.Arm()
 	s.attentionMu.Unlock()
 	s.sclock().AfterFunc(delay, func() {
 		s.attentionMu.Lock()
-		if !s.stableAttentionRetry.fire(generation) {
+		if !s.stableAttentionRetry.Fire(generation) {
 			s.attentionMu.Unlock()
 			return
 		}
 		s.attentionMu.Unlock()
 
+		// A wake no turn may take is still an input: the session reports it to
+		// every client and saves it. Under a Stop's hold the retry only keeps
+		// its pace, and the first one after the release wakes.
 		runnable := s.delegateController != nil && s.delegateController.hasRunnableDelegateAttention()
-		if runnable {
+		if runnable && !s.rootAttentionRailParked() {
 			s.notify()
 		}
 		pending := s.delegateController != nil && s.delegateController.hasPendingDelegateAttention()
@@ -2229,7 +1494,7 @@ func (s *Session) scheduleDelegateAttentionRetry() {
 		// initial delay forever. The backoff doubles the current delay, not
 		// the one this retry was armed with, so a reset that landed while it
 		// was armed holds.
-		s.stableAttentionRetry.settle(pending || runnable, s.stableAttentionRetry.delay, jobNotificationRetryMaxDelay)
+		s.stableAttentionRetry.Settle(pending || runnable, s.stableAttentionRetry.Delay(), backoff.MaxDelay)
 		s.attentionMu.Unlock()
 		if pending {
 			s.scheduleDelegateAttentionRetry()
@@ -2242,7 +1507,7 @@ func (s *Session) resetDelegateAttentionRetry() {
 		return
 	}
 	s.attentionMu.Lock()
-	s.stableAttentionRetry.reset()
+	s.stableAttentionRetry.Reset()
 	s.attentionMu.Unlock()
 }
 
@@ -2253,7 +1518,7 @@ func (s *Session) resetDelegateAttentionRetry() {
 // delay.
 func (s *Session) resetDelegateAttentionRetryDelay() {
 	s.attentionMu.Lock()
-	s.stableAttentionRetry.delay = jobNotificationRetryInitialDelay
+	s.stableAttentionRetry.ResetDelay()
 	s.attentionMu.Unlock()
 }
 
@@ -2283,24 +1548,25 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 	// transient provider failure re-opens the paced retry over a queue the
 	// user parked.
 	holdsStand := s.clientMutations != nil &&
-		(s.clientMutations.queueHeld() || s.clientMutations.steeringHeld())
+		(s.clientMutations.Committed().QueueHeld || s.clientMutations.Committed().SteeringHeld)
 	s.attentionMu.Lock()
 	s.mu.Lock()
-	ready := s.transcriptReady
+	ready := s.recorder.Ready()
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir
+	divergence := s.fork.divergence
 	s.mu.Unlock()
 	if !ready || writer == nil || sessionID == "" || stateDir == "" {
 		s.attentionMu.Unlock()
 		return nil
 	}
-	var fold delegateAttentionFold
+	var fold attentionfold.Fold
 	var err error
 	if entries != nil {
 		fold, err = s.foldDelegateAttentionEntries(entries)
 		if entriesEnd := entries.End(); err == nil && entriesEnd > 0 && writer.RecordedLength() == entriesEnd {
-			s.attentionFoldCursor = newDelegateAttentionFoldCursor(transcriptPath(stateDir, sessionID), sessionID, entriesEnd, fold)
+			s.attentionFoldCursor = attentionfold.NewCursor(transcriptPath(stateDir, sessionID), sessionID, entriesEnd, fold)
 		}
 	} else {
 		fold, err = s.readDelegateAttentionFold(transcriptPath(stateDir, sessionID), sessionID)
@@ -2309,7 +1575,11 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 		s.attentionMu.Unlock()
 		return err
 	}
-	ids := fold.pendingIDs()
+	// Attention recorded before the divergence is owed by the session this one
+	// was copied from, which owns the delegates and jobs behind it. Here it is
+	// only history: the next turn reads and consumes it, and it starts none.
+	inherited := inheritedAttentionIDs(entries, divergence)
+	ids := slices.DeleteFunc(fold.PendingIDs(), func(id string) bool { return inherited[id] })
 	// A pending attention's model-visible turn can be missing from the
 	// resumed history: attention turns carry no fold-publication rewrite
 	// (they are deliberately excluded from the pair log — their durability
@@ -2321,7 +1591,7 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 	// and idempotent — a still-resident turn is replaced in place (no
 	// duplicate on a boundary-free restart), a missing one is re-appended,
 	// and resolved attentions are never pending, so nothing resurrects.
-	pendingTurns := fold.pendingTurns("")
+	pendingTurns := fold.PendingTurns("")
 	if err := s.restoreAttentionTurns(pendingTurns, nil); err != nil {
 		s.attentionMu.Unlock()
 		return err
@@ -2341,14 +1611,26 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 	return nil
 }
 
+// inheritedAttentionIDs is the attention recorded in the prefix a fork or aside
+// copied from its source. divergenceTurn is schema.SessionMeta.DivergenceTurn.
+func inheritedAttentionIDs(entries *transcript.Entries, divergenceTurn int) map[string]bool {
+	ids := make(map[string]bool)
+	for i := range conversation.InheritedTurns(divergenceTurn, entries.Len()) {
+		if id := entries.At(i).Turn.AttentionID; id != "" {
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
 // foldDelegateAttentionEntries is the entries form of
-// readDelegateAttentionFold: same fold over the same entry list, no file
+// attentionfold.Read: same fold over the same entry list, no file
 // read.
-func (s *Session) foldDelegateAttentionEntries(entries *transcript.Entries) (delegateAttentionFold, error) {
+func (s *Session) foldDelegateAttentionEntries(entries *transcript.Entries) (attentionfold.Fold, error) {
 	if foldEntries := s.cfg.testOnly.delegateAttentionFoldEntries; foldEntries != nil {
 		return foldEntries(entries)
 	}
-	return extendDelegateAttention(newDelegateAttentionFold(), entries.All())
+	return attentionfold.Extend(attentionfold.New(), entries.All())
 }
 
 // retainDelegateAttentionTurn puts the durable turn into the history: a resident
@@ -2377,8 +1659,8 @@ func (s *Session) retainDelegateAttentionTurn(turn schema.Turn, later ...schema.
 		return nil
 	}
 	var at int
-	s.history, at = insertAttentionTurn(s.history, turn, later)
-	s.turnBoundaries.grow([]int{at}, false)
+	s.history, at = delivery.InsertAttentionTurn(s.history, turn, later)
+	s.turnBoundaries.Grow([]int{at}, false)
 	if at < len(s.history)-1 {
 		s.bumpHistoryRevisionLocked()
 	}
@@ -2400,14 +1682,14 @@ func (s *Session) removeUnverifiedDelegateAttentionTurn(turn schema.Turn) {
 			// follows the same rule.
 			// Deleting AT the boundary leaves it correct: the next in-flight
 			// turn slides into the boundary index.
-			s.turnBoundaries.shiftForDrops([]int{index})
+			s.turnBoundaries.ShiftForDrops([]int{index})
 			s.bumpHistoryRevisionLocked()
 			return
 		}
 	}
 }
 
-func (s *Session) readDelegateAttentionFold(path, sessionID string) (delegateAttentionFold, error) {
+func (s *Session) readDelegateAttentionFold(path, sessionID string) (attentionfold.Fold, error) {
 	// The hook is read under s.mu because a test installs and clears it under
 	// that same lock (updateSessionTestConfig). Every caller reaches here with
 	// s.mu released -- the rows above read what the fold needs from it and drop
@@ -2419,156 +1701,18 @@ func (s *Session) readDelegateAttentionFold(path, sessionID string) (delegateAtt
 	if readFold != nil {
 		return readFold(path, sessionID)
 	}
-	return s.attentionFoldCursor.read(path, sessionID)
-}
-
-// delegateAttentionFoldTailBytes is how much of the folded prefix, ending at
-// the cursor's offset, a resumed read re-reads and compares. One page costs
-// the same read as a few bytes and covers the whole of most trailing records.
-const delegateAttentionFoldTailBytes = 4096
-
-// delegateAttentionFoldCursor keeps a resident Session's attention fold of its
-// own transcript, so the check-append-verify reads of every delivery and
-// resolution decode only what was appended since the last read instead of the
-// whole transcript (a long root's runs to ~100MB, and it is read about five
-// times per delegate report). The zero value is an empty cursor, and the
-// Session's attentionMu guards it.
-//
-// Every read still reads the file: a resumed read decodes the bytes past the
-// offset, so the verify after an append sees the appended record on disk
-// exactly as a full read would. What a resumed read trusts is the prefix, and
-// it trusts it only while the file is provably the one that was folded, grown
-// by appends: the same session, the same file (device and inode, so a
-// replacement renamed over the path refolds), at least as long as the offset
-// (a truncation refolds), and the recorded trailing bytes still at the offset
-// (a truncation that regrew past it refolds). Any other outcome, and any
-// error, folds from byte zero.
-//
-// Those checks cover every change the transcript's writers make. The resident
-// writer appends, and rolls back only its own failed append, all under
-// attentionMu — which every read here also holds, so a read never sees a record
-// that is later taken back. A cold writer appends, and on open trims an
-// unterminated tail, which a fold never consumes. What the checks cannot see is
-// an in-place rewrite before the tail window that keeps the file's identity,
-// its length, and its last delegateAttentionFoldTailBytes; nothing writes a
-// transcript that way.
-//
-// This is not delegateAttentionFoldCache (foldcache) for three reasons. It
-// resumes only when a grown file's mtime moved, and a delivery's appends can
-// land within one coarse mtime tick of the previous write, so the verify
-// after an append would refold from zero; it has no file-identity check; and
-// its shared LRU can evict the root's entry during a hub-wide sweep.
-type delegateAttentionFoldCursor struct {
-	sessionID string
-	file      os.FileInfo
-	offset    int64
-	tail      []byte
-	fold      delegateAttentionFold
-}
-
-// read returns the fold of the transcript at path, with readDelegateAttentionFold's
-// decisions: the same fold, the same errors, and the empty fold for a missing
-// file. The cursor is left empty unless this read succeeds on a regular file.
-// The returned fold is the one the next read resumes from, so callers must not
-// change it.
-func (c *delegateAttentionFoldCursor) read(path, sessionID string) (delegateAttentionFold, error) {
-	previous := *c
-	*c = delegateAttentionFoldCursor{}
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return newDelegateAttentionFold(), nil
-		}
-		return delegateAttentionFold{}, fmt.Errorf("open delegate attention transcript: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return delegateAttentionFold{}, fmt.Errorf("stat delegate attention transcript: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		// Only a regular file has offsets to resume from; anything else is
-		// folded as a stream, from its start, every time.
-		fold, _, err := extendDelegateAttentionFoldFrom(f, 0, newDelegateAttentionFold(), sessionID, nil)
-		return fold, err
-	}
-	from, prior := int64(0), newDelegateAttentionFold()
-	if previous.resumes(f, info, sessionID) {
-		from, prior = previous.offset, previous.fold
-		if _, err := f.Seek(from, io.SeekStart); err != nil {
-			return delegateAttentionFold{}, fmt.Errorf("seek delegate attention transcript: %w", err)
-		}
-	}
-	fold, consumed, err := extendDelegateAttentionFoldFrom(f, from, prior, sessionID, nil)
-	if err != nil {
-		return delegateAttentionFold{}, err
-	}
-	tail, err := delegateAttentionFoldTail(f, consumed)
-	if err != nil {
-		return delegateAttentionFold{}, err
-	}
-	*c = delegateAttentionFoldCursor{sessionID: sessionID, file: info, offset: consumed, tail: tail, fold: fold}
-	return fold, nil
-}
-
-// newDelegateAttentionFoldCursor returns a cursor over the transcript at path
-// whose first offset bytes fold to fold. A transcript that cannot be read back
-// gets the empty cursor, whose next read folds from the start. The cursor holds
-// its own copy of the fold, without the ranges restore attached to its turns,
-// so it answers exactly as a read of the file would.
-func newDelegateAttentionFoldCursor(path, sessionID string, offset int64, fold delegateAttentionFold) delegateAttentionFoldCursor {
-	f, err := os.Open(path)
-	if err != nil {
-		return delegateAttentionFoldCursor{}
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return delegateAttentionFoldCursor{}
-	}
-	tail, err := delegateAttentionFoldTail(f, offset)
-	if err != nil {
-		return delegateAttentionFoldCursor{}
-	}
-	fold = fold.clone()
-	for id, turn := range fold.turns {
-		turn.Stored = nil
-		fold.turns[id] = turn
-	}
-	return delegateAttentionFoldCursor{sessionID: sessionID, file: info, offset: offset, tail: tail, fold: fold}
-}
-
-// delegateAttentionFoldTail reads the bytes before offset that a resumed read
-// compares.
-func delegateAttentionFoldTail(f *os.File, offset int64) ([]byte, error) {
-	tail := make([]byte, min(offset, delegateAttentionFoldTailBytes))
-	if _, err := f.ReadAt(tail, offset-int64(len(tail))); err != nil {
-		return nil, fmt.Errorf("read delegate attention transcript tail: %w", err)
-	}
-	return tail, nil
-}
-
-// resumes reports whether f is the file c folded, grown only by appends since.
-func (c delegateAttentionFoldCursor) resumes(f *os.File, info os.FileInfo, sessionID string) bool {
-	if c.file == nil || c.sessionID != sessionID || !os.SameFile(c.file, info) || info.Size() < c.offset {
-		return false
-	}
-	tail := make([]byte, len(c.tail))
-	if _, err := f.ReadAt(tail, c.offset-int64(len(tail))); err != nil {
-		return false
-	}
-	return bytes.Equal(tail, c.tail)
+	return s.attentionFoldCursor.Read(path, sessionID)
 }
 
 // resolveAttentionDurably appends attention markers through the one writer
 // already owned by a resident Session. A post-append fold proves the marker is
 // durable because transcript.Writer deliberately treats a closed writer as a
 // successful no-op.
-func (s *Session) resolveAttentionDurably(ids []string, disposition delegateAttentionResolution) error {
+func (s *Session) resolveAttentionDurably(ids []string, disposition attentionfold.Resolution) error {
 	return s.resolveAttentionDurablyForGeneration(ids, disposition, 0)
 }
 
-func (s *Session) resolveAttentionDurablyForGeneration(ids []string, disposition delegateAttentionResolution, resumeGeneration uint64) error {
+func (s *Session) resolveAttentionDurablyForGeneration(ids []string, disposition attentionfold.Resolution, resumeGeneration uint64) error {
 	if s == nil {
 		return errors.New("attention resolution session is nil")
 	}
@@ -2576,7 +1720,7 @@ func (s *Session) resolveAttentionDurablyForGeneration(ids []string, disposition
 	defer s.attentionMu.Unlock()
 
 	s.mu.Lock()
-	ready := s.transcriptReady
+	ready := s.recorder.Ready()
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir
@@ -2585,7 +1729,7 @@ func (s *Session) resolveAttentionDurablyForGeneration(ids []string, disposition
 		return errors.New("attention resolution requires an attached transcript writer")
 	}
 	path := transcriptPath(stateDir, sessionID)
-	fold, err := s.attentionFoldCursor.read(path, sessionID)
+	fold, err := s.attentionFoldCursor.Read(path, sessionID)
 	if err != nil {
 		return err
 	}
@@ -2593,11 +1737,11 @@ func (s *Session) resolveAttentionDurablyForGeneration(ids []string, disposition
 	if err != nil {
 		return err
 	}
-	if err := validateDelegateAttentionResolutions(fold, ids, disposition, resumeGeneration); err != nil {
+	if err := fold.ValidateResolutions(ids, disposition, resumeGeneration); err != nil {
 		return err
 	}
 	for _, attentionID := range ids {
-		if fold.resolutions[attentionID] != disposition || fold.resumeGenerations[attentionID] != resumeGeneration {
+		if fold.Resolutions[attentionID] != disposition || fold.ResumeGenerations[attentionID] != resumeGeneration {
 			continue
 		}
 		writer, fold, err = s.reopenAttentionTranscriptDurably(writer, path, sessionID)
@@ -2611,12 +1755,12 @@ func (s *Session) resolveAttentionDurablyForGeneration(ids []string, disposition
 	if err := appendDelegateAttentionResolutions(writer, transcript.PlaceAsync, s.withEntryModel(schema.Turn{}).Model, fold, ids, disposition, resumeGeneration); err != nil {
 		return err
 	}
-	verified, err := s.attentionFoldCursor.read(path, sessionID)
+	verified, err := s.attentionFoldCursor.Read(path, sessionID)
 	if err != nil {
 		return err
 	}
 	for _, attentionID := range ids {
-		if verified.resolutions[attentionID] != disposition || verified.resumeGenerations[attentionID] != resumeGeneration {
+		if verified.Resolutions[attentionID] != disposition || verified.ResumeGenerations[attentionID] != resumeGeneration {
 			return fmt.Errorf("attention %q resolution was not durably appended", attentionID)
 		}
 	}
@@ -2631,14 +1775,14 @@ func (s *Session) resolveAttentionDurablyForGeneration(ids []string, disposition
 // holds open), establishes a fresh filesystem barrier, and preserves the session's
 // live failure accounting before publishing the replacement handle. The caller
 // holds attentionMu, which serializes this lifecycle with every transcript use.
-func (s *Session) reopenAttentionTranscriptDurably(writer *transcript.Writer, path, sessionID string) (*transcript.Writer, delegateAttentionFold, error) {
+func (s *Session) reopenAttentionTranscriptDurably(writer *transcript.Writer, path, sessionID string) (*transcript.Writer, attentionfold.Fold, error) {
 	open := s.cfg.testOnly.delegateAttentionOpenWriter
 	if open == nil {
 		open = transcript.OpenWriterForSession
 	}
 	reopened, entries, err := open(path, sessionID)
 	if err != nil {
-		return nil, delegateAttentionFold{}, err
+		return nil, attentionfold.Fold{}, err
 	}
 	adopted := false
 	defer func() {
@@ -2646,23 +1790,23 @@ func (s *Session) reopenAttentionTranscriptDurably(writer *transcript.Writer, pa
 			_ = reopened.Close()
 		}
 	}()
-	fold, err := foldDelegateAttention(entries)
+	fold, err := attentionfold.FromEntries(entries)
 	if err != nil {
-		return nil, delegateAttentionFold{}, err
+		return nil, attentionfold.Fold{}, err
 	}
 	if err := reopened.EstablishDurability(); err != nil {
-		return nil, delegateAttentionFold{}, err
+		return nil, attentionfold.Fold{}, err
 	}
 	reopened.SyncInterval = writer.SyncInterval
 	reopened.TrackFailures(entries, s.fork.divergence)
 	s.mu.Lock()
 	if s.closingOrClosedLocked() {
 		s.mu.Unlock()
-		return nil, delegateAttentionFold{}, errors.New("attention transcript session is closed")
+		return nil, attentionfold.Fold{}, errors.New("attention transcript session is closed")
 	}
 	if s.transcript != writer {
 		s.mu.Unlock()
-		return nil, delegateAttentionFold{}, errors.New("attention transcript changed during durability recovery")
+		return nil, attentionfold.Fold{}, errors.New("attention transcript changed during durability recovery")
 	}
 	s.setTranscriptLocked(reopened)
 	s.mu.Unlock()
@@ -2685,7 +1829,7 @@ func (s *Session) stabilizeAttentionForStop(attentionID string) error {
 	defer s.attentionMu.Unlock()
 
 	s.mu.Lock()
-	ready := s.transcriptReady
+	ready := s.recorder.Ready()
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir
@@ -2710,13 +1854,13 @@ func (s *Session) stabilizeAttentionForStop(attentionID string) error {
 		}
 	}()
 
-	fold, err := foldDelegateAttention(entries)
+	fold, err := attentionfold.FromEntries(entries)
 	if err != nil {
 		return err
 	}
-	disposition, resolved := fold.resolutions[attentionID]
+	disposition, resolved := fold.Resolutions[attentionID]
 	if !resolved {
-		disposition = delegateAttentionDiscarded
+		disposition = attentionfold.Discarded
 	}
 	if !resolved {
 		if _, err := reopened.Record(s.withEntryModel(delegateAttentionResolutionTurn(attentionID, disposition)), transcript.RecordOptions{Door: transcript.DoorSynced, Place: transcript.PlaceAsync}); err != nil {
@@ -2725,11 +1869,11 @@ func (s *Session) stabilizeAttentionForStop(attentionID string) error {
 	} else if err := reopened.EstablishDurability(); err != nil {
 		return err
 	}
-	verified, err := s.attentionFoldCursor.read(path, sessionID)
+	verified, err := s.attentionFoldCursor.Read(path, sessionID)
 	if err != nil {
 		return err
 	}
-	if verified.resolutions[attentionID] != disposition {
+	if verified.Resolutions[attentionID] != disposition {
 		return fmt.Errorf("attention %q was not durably stabilized", attentionID)
 	}
 	reopened.SyncInterval = writer.SyncInterval
@@ -2752,8 +1896,8 @@ func (s *Session) stabilizeAttentionForStop(attentionID string) error {
 // append would confirm it from memory.
 // model is the resident session's model, "" for a cold writer, which has no
 // session.
-func appendDelegateAttentionResolutions(writer *transcript.Writer, place transcript.Placement, model string, fold delegateAttentionFold, ids []string, disposition delegateAttentionResolution, resumeGeneration uint64) error {
-	if err := validateDelegateAttentionResolutions(fold, ids, disposition, resumeGeneration); err != nil {
+func appendDelegateAttentionResolutions(writer *transcript.Writer, place transcript.Placement, model string, fold attentionfold.Fold, ids []string, disposition attentionfold.Resolution, resumeGeneration uint64) error {
+	if err := fold.ValidateResolutions(ids, disposition, resumeGeneration); err != nil {
 		return err
 	}
 	appended := make(map[string]bool, len(ids))
@@ -2761,7 +1905,7 @@ func appendDelegateAttentionResolutions(writer *transcript.Writer, place transcr
 		if appended[attentionID] {
 			continue
 		}
-		if previous, resolved := fold.resolutions[attentionID]; resolved && previous == disposition && fold.resumeGenerations[attentionID] == resumeGeneration {
+		if previous, resolved := fold.Resolutions[attentionID]; resolved && previous == disposition && fold.ResumeGenerations[attentionID] == resumeGeneration {
 			continue
 		}
 		turn := delegateAttentionResolutionTurnForGeneration(attentionID, disposition, resumeGeneration)
@@ -2772,52 +1916,6 @@ func appendDelegateAttentionResolutions(writer *transcript.Writer, place transcr
 		appended[attentionID] = true
 	}
 	return nil
-}
-
-func validateDelegateAttentionResolutions(fold delegateAttentionFold, ids []string, disposition delegateAttentionResolution, resumeGeneration uint64) error {
-	if disposition != delegateAttentionConsumed && disposition != delegateAttentionDiscarded {
-		return fmt.Errorf("invalid attention resolution %q", disposition)
-	}
-	if resumeGeneration != 0 && (disposition != delegateAttentionConsumed || len(ids) != 1) {
-		return errors.New("resume generation requires one consumed attention ID")
-	}
-	for _, attentionID := range ids {
-		if attentionID == "" {
-			return errors.New("attention resolution ID is empty")
-		}
-		if previous, resolved := fold.resolutions[attentionID]; resolved {
-			if previous != disposition || fold.resumeGenerations[attentionID] != resumeGeneration {
-				return fmt.Errorf("attention %q has conflicting resolution %q", attentionID, previous)
-			}
-			continue
-		}
-		if _, pending := fold.content[attentionID]; !pending {
-			return fmt.Errorf("attention %q is not pending", attentionID)
-		}
-		if previousID, conflict := delegateAttentionResumeClaimConflict(fold, attentionID, resumeGeneration); conflict {
-			return fmt.Errorf("resume generation %d already claims attention %q", resumeGeneration, previousID)
-		}
-	}
-	return nil
-}
-
-func attentionTransparentTurns(history []schema.Turn) []schema.Turn {
-	visibleCount := 0
-	for _, turn := range history {
-		if turn.Kind != schema.TurnAttentionResolution {
-			visibleCount++
-		}
-	}
-	if visibleCount == len(history) {
-		return history
-	}
-	visible := make([]schema.Turn, 0, visibleCount)
-	for _, turn := range history {
-		if turn.Kind != schema.TurnAttentionResolution {
-			visible = append(visible, turn)
-		}
-	}
-	return visible
 }
 
 func attentionTransparentRecentCutoff(history []schema.Turn, preserveRecent int) (int, bool) {
@@ -2898,12 +1996,12 @@ func (s *Session) dropUnleasedWatchAttentionTurns(ctx context.Context, turns []s
 		if !isWatchNoticeAttentionID(turn.AttentionID) {
 			return false
 		}
-		if _, known := fold.content[turn.AttentionID]; !known {
+		if _, known := fold.Content[turn.AttentionID]; !known {
 			// Not one of the fold's rows: nothing durable is waiting behind it,
 			// so there is nothing to withhold.
 			return false
 		}
-		if _, resolved := fold.resolutions[turn.AttentionID]; resolved {
+		if _, resolved := fold.Resolutions[turn.AttentionID]; resolved {
 			return false
 		}
 		_, resolved := journalResolved[turn.AttentionID]

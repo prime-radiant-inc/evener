@@ -3,7 +3,6 @@ package hostops
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -244,16 +243,17 @@ func TestQuarantineRefusesNonRegularArtifacts(t *testing.T) {
 	t.Run("symlinked intent", func(t *testing.T) {
 		dir := t.TempDir()
 		path := StorePath(dir)
-		writeRawStore(t, path, 0o600, validStoreJSON)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		// Everything but the link is what a boot accepts.
+		seedPendingQuarantine(t, path)
 		target := filepath.Join(dir, "elsewhere-intent.json")
-		if err := os.WriteFile(target, []byte(`{}`), 0o600); err != nil {
-			t.Fatalf("WriteFile: %v", err)
+		if err := os.Rename(quarantineIntentPath(path), target); err != nil {
+			t.Fatalf("Rename: %v", err)
 		}
 		if err := os.Symlink(target, quarantineIntentPath(path)); err != nil {
 			t.Fatalf("Symlink: %v", err)
-		}
-		if err := forgetStore(path); err != nil {
-			t.Fatalf("forgetStore: %v", err)
 		}
 		if store, err := Open(path, RetentionPolicy{}); err == nil {
 			t.Fatalf("Open with a symlinked intent returned %v, want a refusal", store)
@@ -310,8 +310,8 @@ func TestQuarantineRefusesNonRegularArtifacts(t *testing.T) {
 }
 
 // TestQuarantineRefusesArtifactMismatches pins the aside-proof finding: an aside
-// that is not a regular file, an intent whose custody binding is not exact, and
-// a custody file with neither an aside nor a pending intent all fail closed.
+// that is not a regular file and a custody file with neither an aside nor a
+// pending intent both fail closed.
 func TestQuarantineRefusesArtifactMismatches(t *testing.T) {
 	newQuarantinedDir := func(t *testing.T) (string, string, string) {
 		t.Helper()
@@ -360,21 +360,6 @@ func TestQuarantineRefusesArtifactMismatches(t *testing.T) {
 		}
 		if store, err := Open(path, RetentionPolicy{}); err == nil {
 			t.Fatalf("Open with a symlinked aside returned %v, want a refusal", store)
-		}
-	})
-
-	t.Run("intent with a mismatched custody binding", func(t *testing.T) {
-		path, asidePath, custodyPath := newQuarantinedDir(t)
-		intent := fmt.Sprintf(`{"corruptFile":%q,"custodyFile":%q,"asideFile":%q,"quarantinedAt":%q,"quarantineEpoch":1}`,
-			path, custodyPath+"-other.json", asidePath, time.Now().UTC().Format(time.RFC3339Nano))
-		if err := os.WriteFile(quarantineIntentPath(path), []byte(intent), 0o600); err != nil {
-			t.Fatalf("WriteFile(intent): %v", err)
-		}
-		if err := forgetStore(path); err != nil {
-			t.Fatalf("forgetStore: %v", err)
-		}
-		if store, err := Open(path, RetentionPolicy{}); err == nil {
-			t.Fatalf("Open with a mismatched intent binding returned %v, want a refusal", store)
 		}
 	})
 

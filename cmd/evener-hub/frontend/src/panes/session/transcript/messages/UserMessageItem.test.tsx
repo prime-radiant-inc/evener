@@ -1,9 +1,9 @@
-import { formatBytes, type ItemModel, type Thread, type TurnModel } from "@evener/appwire-client";
-import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { formatBytes, type ItemModel, type TurnModel } from "@evener/appwire-client";
+import { callsTo, failRequests } from "@evener/appwire-client/testing/fakeClient";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { lazy } from "react";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { afterAll, beforeEach, describe, expect, test } from "vitest";
 import { registerPaneForTests } from "../../../../shell/paneRegistry";
 import {
   documentPaneState,
@@ -11,16 +11,17 @@ import {
   resetWorkspaceStoreForTests,
   workspaceStore,
 } from "../../../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../../../storageTestUtils";
 import { BodyHydrator } from "../../../../stores/bodyHydrator";
-import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
+import { resetConnectionStoreForTests } from "../../../../stores/connection";
 import { resetThreadsStoreForTests } from "../../../../stores/threads";
-import { ALL_CAPABILITIES as FORK_CAPABILITIES } from "../../../../threadTestUtils";
+import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
+import { testThread } from "../../../../threadTestUtils";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import "../../../doc";
 import { Toast } from "../../../../widgets";
+import { resetToastStoreForTests } from "../../../../widgets/toast/store";
 import { hoverForTooltip } from "../../../../widgets/tooltip/tooltipTestUtils";
-import { readDraft } from "../../composer/draft";
+import { readDraft, writeDraft } from "../../composer/draft";
 import { SessionNowContext } from "../../liveness";
 import { BodyHydrationProvider } from "../bodyHydration";
 import { ignoringTurn, itemRendererFor } from "../types";
@@ -28,10 +29,6 @@ import { SteeringItem } from "./SteeringItem";
 import speakerStyles from "./speakerheader.module.css";
 import { UserMessageItem, UserMessageView } from "./UserMessageItem";
 import styles from "./usermessageitem.module.css";
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 const turn: TurnModel = { id: "turn_1", status: "completed", items: [] };
 
@@ -64,6 +61,19 @@ test("renders the slack-lean speaker header: avatar tile + 'You', no stacked eye
   expect(header!.children).toHaveLength(1);
   expect(root.querySelector("[class*=tag]")).toBeNull();
   expect(root.querySelector("[class*=eyebrow]")).toBeNull();
+});
+
+test("an assigned task credits the starting agent and keeps its reference out of the body", () => {
+  const actor = { kind: "agent", agentRef: "east:parent", agentSessionId: "instance" } as const;
+  const text = "Compare the two reports";
+  const { rerender } = render(<UserMessageItem item={item({ text })} turn={turn} live={false} />);
+  const body = screen.getByTestId("user-bubble").textContent;
+  expect(body).toContain(text);
+  rerender(<UserMessageItem item={item({ actor, text })} turn={turn} live={false} />);
+  const root = screen.getByTestId("user-message-item");
+  expect(root.dataset.speaker).toBe("agent");
+  expect(root.querySelector(`.${speakerStyles.header}`)?.textContent).toContain(actor.agentRef);
+  expect(screen.getByTestId("user-bubble").textContent).toBe(body);
 });
 
 test("the avatar tile is decorative (aria-hidden) - the header already names the speaker in words", () => {
@@ -314,70 +324,68 @@ afterAll(
   }),
 );
 
-function forkWireThread(overrides: Partial<Thread> = {}): Thread {
-  return {
-    id: "child_1",
-    sessionId: "child_1",
-    preview: "test",
-    ephemeral: false,
-    modelProvider: "anthropic",
-    createdAt: 1000,
-    updatedAt: 1000,
-    status: { type: "idle" },
-    cwd: "/tmp/project",
-    cliVersion: "1.0.0",
-    source: "local",
-    evener: { ref: "local/child_1", capabilities: FORK_CAPABILITIES, queue: { revision: 0 } },
-    ...overrides,
-  };
+function resetForkState() {
+  resetConnectionStoreForTests();
+  resetThreadsStoreForTests();
+  resetWorkspaceStoreForTests();
+  resetToastStoreForTests();
+  localStorage.clear();
 }
 
-function connectForkClient(): FakeClient {
-  const fake = new FakeClient("ready");
-  connectionStore.getState().connect(fake);
-  return fake;
+function connectSuccessfulFork(childRef: string, originalInput: string) {
+  return connectReadyFakeClient((client) => {
+    client.on("thread/fork", () => ({ thread: testThread(childRef), originalInput }));
+  });
 }
+
+// The hub answers a repeated fork with the session the first request made, so
+// its composer may already hold what the person wrote there.
+test("a fork the hub returns again keeps the draft already in it", async () => {
+  resetForkState();
+  const fake = connectSuccessfulFork("local:child", "original");
+  writeDraft("local:child", "written since");
+  render(
+    <UserMessageItem
+      item={item({ text: "original", transcriptKey: "k" })}
+      turn={turn}
+      live={false}
+      sessionRef="local:parent"
+    />,
+  );
+  const fork = screen.getByRole("button", { name: /fork/i });
+  await userEvent.setup().click(fork);
+  await waitFor(() => expect(callsTo(fake, "thread/fork")).toBe(1));
+  await waitFor(() => expect(fork.hasAttribute("disabled")).toBe(false));
+  expect(workspaceStore.getState().panes.find((p) => p.type === "session")?.params).toEqual({ ref: "local:child" });
+  expect(readDraft("local:child")).toBe("written since");
+});
 
 describe("per-message fork affordance", () => {
-  beforeEach(() => {
-    resetConnectionStoreForTests();
-    resetThreadsStoreForTests();
-    resetWorkspaceStoreForTests();
-    localStorage.clear();
-  });
+  beforeEach(resetForkState);
 
-  test("a user message with a sessionRef renders a Fork-from-here button; a read-only one (no ref) does not", () => {
-    const { rerender } = render(
+  function keyedMessage(sessionRef?: string) {
+    return (
       <UserMessageItem
         item={item({ text: "fix the bug", transcriptKey: "apptranscript-item-v2:turn_1:0:0" })}
         turn={turn}
         live={false}
-        sessionRef="ref_a"
-      />,
+        sessionRef={sessionRef}
+      />
     );
+  }
+
+  test("a user message with a sessionRef renders a Fork-from-here button; a read-only one (no ref) does not", () => {
+    const { rerender } = render(keyedMessage("ref_a"));
     expect(screen.getByRole("button", { name: /fork from here/i })).toBeTruthy();
 
     // No sessionRef (the read-only "open beside" transcript pane): forking
     // needs a ref to call thread/fork with, so the action is withheld.
-    rerender(
-      <UserMessageItem
-        item={item({ text: "fix the bug", transcriptKey: "apptranscript-item-v2:turn_1:0:0" })}
-        turn={turn}
-        live={false}
-      />,
-    );
+    rerender(keyedMessage());
     expect(screen.queryByRole("button", { name: /fork from here/i })).toBeNull();
   });
 
   test("the fork button's hover label is the shared Tooltip, not a native title", () => {
-    render(
-      <UserMessageItem
-        item={item({ text: "fix the bug", transcriptKey: "apptranscript-item-v2:turn_1:0:0" })}
-        turn={turn}
-        live={false}
-        sessionRef="ref_a"
-      />,
-    );
+    render(keyedMessage("ref_a"));
     const button = screen.getByRole("button", { name: /fork from here/i });
     expect(button.hasAttribute("title")).toBe(false);
     expect(hoverForTooltip(button).textContent).toBe(button.getAttribute("aria-label"));
@@ -394,12 +402,7 @@ describe("per-message fork affordance", () => {
   // names the entry.
   test("forking calls thread/fork with this message's transcriptKey (not the turn id), seeds the child's composer draft, and opens it as a pane", async () => {
     const user = userEvent.setup();
-    const fake = connectForkClient();
-    let called: unknown;
-    fake.on("thread/fork", (params) => {
-      called = params;
-      return { thread: forkWireThread(), originalInput: "fix the bug" };
-    });
+    const fake = connectSuccessfulFork("local/child_1", "fix the bug");
 
     // A live turn whose id (turn_1) and entry index (5) have diverged - the
     // everyday case past the first turn or two.
@@ -414,11 +417,9 @@ describe("per-message fork affordance", () => {
     await user.click(screen.getByRole("button", { name: /fork from here/i }));
 
     await waitFor(() =>
-      expect(called).toEqual({
-        ref: "ref_a",
-        sourceItemKey: "apptranscript-item-v2:turn_1:4:0",
-        deferInput: true,
-      }),
+      expect(fake.calls.filter((call) => call.method === "thread/fork").map((call) => call.params)).toEqual([
+        { ref: "ref_a", sourceItemKey: "apptranscript-item-v2:turn_1:4:0", deferInput: true },
+      ]),
     );
     // The child opens as its own pane...
     await waitFor(() =>
@@ -432,18 +433,13 @@ describe("per-message fork affordance", () => {
 
   test("forking from an omitted prompt requests the body and forks from the item key", async () => {
     const user = userEvent.setup();
-    const fake = connectForkClient();
+    const fake = connectSuccessfulFork("local/child_1", "fix the bug");
     const positions: unknown[] = [];
     fake.on("evener/thread/history/items/fetch", (params) => {
       positions.push(...params.positions);
       // A position with neither a body nor a missing mark is asked for again,
       // so mark each one to keep this to a single request.
       return { items: [], missingPositions: params.positions };
-    });
-    let called: unknown;
-    fake.on("thread/fork", (params) => {
-      called = params;
-      return { thread: forkWireThread(), originalInput: "fix the bug" };
     });
     const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_1" });
     render(
@@ -466,35 +462,30 @@ describe("per-message fork affordance", () => {
 
     await waitFor(() => expect(positions).toEqual([{ entry: 5, item: 0 }]));
     await waitFor(() =>
-      expect(called).toEqual({
-        ref: "ref_a",
-        sourceItemKey: "apptranscript-item-v2:turn_1:4:0",
-        deferInput: true,
-      }),
+      expect(fake.calls.filter((call) => call.method === "thread/fork").map((call) => call.params)).toEqual([
+        { ref: "ref_a", sourceItemKey: "apptranscript-item-v2:turn_1:4:0", deferInput: true },
+      ]),
     );
   });
 
   test("a failed fork surfaces an error toast and opens no pane", async () => {
     const user = userEvent.setup();
-    const fake = connectForkClient();
-    fake.on("thread/fork", () => {
-      throw new Error("fork boom");
-    });
+    const fake = connectReadyFakeClient();
+    const failureId = "e39c5eae-91d4-4521-b1bf-b944bee7a485";
+    failRequests(fake, "thread/fork", `fork failed: ${failureId}`);
 
     render(
       <>
-        <UserMessageItem
-          item={item({ text: "fix the bug", transcriptKey: "apptranscript-item-v2:turn_1:0:0" })}
-          turn={turn}
-          live={false}
-          sessionRef="ref_a"
-        />
+        {keyedMessage("ref_a")}
         <Toast />
       </>,
     );
     await user.click(screen.getByRole("button", { name: /fork from here/i }));
 
-    await screen.findByText(/fork boom/i);
+    const detail = await within(screen.getByRole("region")).findByRole("paragraph");
+    expect(detail.closest('[data-kind="error"]')).not.toBeNull();
+    expect(detail.textContent).toContain(failureId);
+    expect(callsTo(fake, "thread/fork")).toBe(1);
     expect(workspaceStore.getState().panes).toHaveLength(0);
   });
 

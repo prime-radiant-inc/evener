@@ -24,8 +24,10 @@ The existing watch journal remains the authority for watch registration,
 pending/coalesced frames, delivery acknowledgements, and end notices. It is a
 separate source journal, not a second delegate lifecycle fold. The controller
 orders stable-delegate watch admission and stop fencing against the lifecycle
-aggregate through exact process-only receipts. Receiver transcripts remain the
-only durable attention journal.
+aggregate through exact process-only receipts. A receiver transcript stores the
+message. The root transcript also records root consumption. For a child,
+the [delegate journal](#attention-drives) tracks which messages still
+need work.
 
 The controller is a synchronous Go object protected by one mutex. It is not an
 actor goroutine, detached supervisor, second session loop, or general workflow
@@ -178,9 +180,8 @@ or resumability and adds no durable unload event.
 - **Terminal packet**: the bounded canonical result or error delivered to the
   delegate's owner for one generation.
 - **Attention entry**: one model-bound steering turn in the receiver's existing
-  append-only transcript, named by a private stable attention ID and resolved
-  by a later provider-excluded consumed/discarded marker in that same
-  transcript.
+  append-only transcript. A private ID connects it to its source and
+  to the record of its consumption or removal.
 - **Subtree stop**: one controller operation that fences a target delegate and
   every descendant before external cancellation begins.
 
@@ -207,13 +208,10 @@ the owning delegate ID. No new delegate output contains parent_job_id.
 
 ### Lifecycle, phase, and outcome
 
-Public lifecycle has two states:
-
-- running: a generation is starting, processing, settling, or stopping;
-- idle: no generation is processing.
-
-An optional phase may distinguish starting, awaiting_model, model_streaming,
-tool_running, settling, and stopping while lifecycle is running.
+Read `status` with `phase`. The [snapshot](../../agent/delegate_tree_controller.go)
+reports `idle` for phases `idle` and `closed`. It reports `running` for
+`running`, `settling`, and `stopping`. During stop cleanup, `status` can
+still say `running` after the generation has recorded its outcome.
 
 The latest generation's outcome is separate:
 
@@ -277,13 +275,13 @@ that becomes idle before admission is started and the wait is honored. The
 call-scoped wait_ignored_reason field is retained in the result shape for
 compatibility; delegate_send no longer emits it.
 
-There is no caller route. A delegate reaches its owner only through
-communicate: end_turn=false posts an update into the delegate's ordered
-delivery queue, and end_turn=true settles its report. delegate_send(to="caller")
-is rejected, at the root as well.
+To update a parent, use `communicate(next="send_and_continue", …)`.
+To submit a report, use `next="send_and_end_turn"`. Evener rejects
+`delegate_send(to="caller")` even at the root.
 
-job_status accepts job_id=job_... or job_id=dlg_.... A delegate result is
-metadata-only:
+Pass a shell job ID or a delegate ID as `job_id` to `job_status`.
+Here are selected fields for a delegate that handled a notification
+without reporting again.
 
 ~~~json
 {
@@ -291,10 +289,13 @@ metadata-only:
   "type": "delegate",
   "status": "idle",
   "resumable": true,
+  "phase": "idle",
+  "needs_attention": false,
   "transcript_ref": "local:...",
   "last_outcome": {
     "status": "completed",
-    "ended_at": "..."
+    "reason": "attention_consumed_without_report",
+    "ended_at": "2026-04-06T12:00:00Z"
   }
 }
 ~~~
@@ -459,16 +460,12 @@ holding a child Session, subagent, transcript, or shell job-manager lock.
 Runtime and job callbacks snapshot what they need, release their local lock,
 then report through the controller. Lock-order tests must enforce this rule.
 
-The receiver transcript, not the process steering queue or its best-effort
-snapshot, is the durable attention journal. Attention append, consume, discard,
-and read-only fold happen outside the controller mutex. Source acknowledgement
-may occur only after the receiver append has fsynced. The controller may retain
-an in-memory index or wake hint for a resident runtime, but loss or disagreement
-of that cache cannot create, consume, discard, or otherwise settle attention.
-A receiver-local process mutex may serialize the fold-plus-append operation so
-concurrent retries of one ID write once, but it stores no pending state and is
-not a second journal or lifecycle authority. Cold operations are serialized by
-the exact delivery receipt or the root's single stop/reconciliation loop.
+Write and sync the receiver's message outside the controller mutex
+before acknowledging the source. Serialize resident transcript retries
+with `attentionMu`. A cold delivery holds an exact receipt. Fold the
+child's queue changes in the delegate journal under the controller lock.
+A process-local retry list can delay a drive. Losing that list cannot
+settle a durable row.
 
 The watch journal has the same one-way relationship. A source append/refold or
 receiver attention append never occurs while the controller mutex is held. The
@@ -577,8 +574,10 @@ unrestorable failure atomically appends terminal preparation, run finish, and
 resumability closure using the existing event kinds. Pre-commit validation or
 append failure may return a tool error because no delegate exists. If the
 compensating batch also fails, the exact non-launched binding and capacity stay
-latched for explicit stop or restart repair. No provider call occurs through any
-failure path.
+latched until the daemon's retry, an explicit stop or a restart settles the
+generation. A retry or a stop that settles it then takes the unlaunched child
+and its isolation back, the stop before it completes and admits the next start.
+No provider call occurs through any failure path.
 
 From step 4 until ready is marked, the durable generation is active and may be
 stopped or exactly finished, but steer, model, tool, child, and shell admission
@@ -708,17 +707,21 @@ If both input persistence and that compensating atomic batch append fail, the
 exact non-launched runtime binding remains installed and capacity
 remains held. A process-local recovery-required latch rejects model, tool,
 steer, and successor admission without changing durable lifecycle authority.
-Explicit stop may settle that exact lease, and restart deterministically folds
-the durable running generation as failed/runtime_lost. The provider is never
-launched through this failure path.
+The running daemon keeps the batch in memory and appends it again with backoff
+until the journal takes it. Explicit stop may settle that exact lease first, and
+restart deterministically folds the durable running generation as
+failed/runtime_lost. The provider is never launched through this failure path.
 
 The same recovery-required latch protects an exact running binding when a
 terminal-preparation append fails and the fallback atomic finish cannot be
-persisted. The controller retains the binding, capacity, and finalization
-claim. Only an exact covering stop may repair the generation: it fsyncs the
-canonical stopped run finish first and releases process state only after that
-append succeeds. A failed repair leaves the same stop and exact binding intact
-for retry.
+persisted, and an attention generation whose launch failed and whose failed
+finish cannot be. The controller retains the binding, capacity, and finalization
+claim, keeps the run's own outcome in memory, and retries the finish with
+backoff until the journal takes it. Two things can end the retries first. An
+exact covering stop fsyncs the canonical stopped run finish and releases process
+state only after that append succeeds; a failed one leaves the same stop and
+exact binding intact for retry. A session that closes, or a crash, leaves the
+durable running generation, which restart folds as failed/runtime_lost.
 
 ### Steer a running delegate
 
@@ -761,24 +764,16 @@ snapshot, and returns the immutable provider history. No transcript/history
 lock is acquired under the controller. The provider call starts only after
 claim completion and runs outside the mutex.
 
-Normal settlement cannot strand an accepted steer. Before ordinary completion
-or communicate(end_turn=true) changes running to settling, BeginSettlement
-checks pending steering:
+For ordinary completion, [`BeginRunFinalization`](../../agent/delegate_tree_finish.go)
+checks pending steering and in-flight steering claims. If either
+remains, [the runtime](../../agent/subagents.go) takes another turn
+with `EntryContinuation` before preparing a packet. Check the
+controller's `continueRun` decision here. The tool's acceptance result
+alone cannot establish that settlement has begun.
 
-- if no steer is pending, settlement constructs the accepted communicate
-  packet or a bounded missing-terminal terminal_error for ordinary completion,
-  appends delegate_terminal_prepared, folds settling, and later delegate_send
-  is rejected as target_busy;
-- if a steer is pending, normal settlement is deferred and the child must run
-  another model boundary that consumes it; and
-- fatal provider failure, exhaustion, or explicit stop may still terminate
-  because no legal continuation exists. The accepted message remains in the
-  transcript for diagnosis or a later resumable turn.
-
-If communicate(end_turn=true) is deferred by an earlier steer, its tool result
-tells the child that new owner input arrived and the activation must continue;
-it does not prepare or publish a terminal packet. This gives steer and terminal
-acceptance one honest controller order.
+A fatal error, exhaustion, or an explicit stop can end the run before
+a continuation. An accepted steer stays in the transcript for diagnosis
+or a later run.
 
 Ordinary and terminal completion then share one process-only finalization
 claim. The claim fences later quiet-attention admission and captures the
@@ -916,14 +911,14 @@ events, or forwarding notifications.
 ### Completion
 
 An exact generation finalizer covered by a stop records
-cancelled/stopped_by_parent even if normal communicate completion raced after
+`stopped/stopped_by_parent` even if normal communicate completion raced after
 the stop request. Existing terminal content may be retained for diagnostics,
 but it does not replace the stop outcome.
 
 When every active generation, shell job, and outstanding input/steer/model/
 work/watch/delivery receipt in the operation's subtree has settled, the controller appends
-delegate_subtree_stop_completed and changes stopped delegates to idle. New
-delegate_send calls may then start a later generation.
+`delegate_subtree_stop_completed`. Resumable delegates return to idle.
+Others close. Only a resumable delegate can start another run.
 
 Stop completion also waits until the stopped subtree owes no attention in
 delegatestore. These rows are distinct from aggregate owner-delivery packets.
@@ -940,8 +935,8 @@ projection — without constructing or consulting a runtime. No child transcript
 marker is written, so a cold stop needs no transcript writer, and a transcript
 row the journal already resolved is history rather than work. Cancellation can
 commit a new attention entry, so cleanup repeats until one final locked
-validation observes no active work, receipts, or unheld attention row and can
-append stop completed in that same critical section.
+validation finds no active work, receipts, or pending attention rows,
+including held rows. It records completion under the same lock.
 
 Delivery admission serializes with stop by creating one process-local receipt
 under the controller mutex after revalidating the exact head and receiver.
@@ -990,14 +985,26 @@ If the stop-request append fails, no cancellation is dispatched and aggregate
 state is unchanged. Once the append succeeds, cancellation-plan failures leave
 the stop pending and return an honest error; retry reuses the same pending
 operation rather than reopening the subtree or appending a competing stop.
-If a stop reconciliation driver previously returned an append error, close
-joins that exact driver and retries the same pending stop. Persistent store
-failure returns promptly; a successful retry clears the failed driver result
-and lets close continue without inventing a second stop identity.
+
+A stop reconciliation driver that meets a failure ends with it at once: a
+refused append of the stopped run finish, of an attention resolution or of the
+stop completion, a shell repair its journal refuses, or evidence that cannot be
+read. Whoever waits for that driver sees the failure and never waits through a
+pause. The stop warns once and gets a new driver for the same pending operation
+after a pause that doubles up to its ceiling, for as long as the session lives.
+The deliveries a failed pass had planned stay with the store for the next one.
+Until a driver completes the stop, a stop of any delegate outside it is refused
+target_busy and the daemon cannot retire. Three things end the retries: the
+stop's completion, a second request for the same stop, which starts a driver of
+its own at once, and a close. Close joins the current driver and retries the
+same pending stop within its own budget. Persistent store failure returns
+promptly there; a successful retry clears the failed driver result and lets
+close continue without inventing a second stop identity. A closed store takes
+nothing any more, so no driver follows that failure.
 
 After restart, a requested but incomplete stop is reconstructed before any
 new admission. No old runtime exists, so running generations settle
-cancelled/stopped_by_parent, running shell jobs follow shell runtime-loss
+`stopped/stopped_by_parent`, running shell jobs follow shell runtime-loss
 reconciliation, the stop completes, and only then may a new generation start.
 For a stopping member, the folded current_run_open bit is authoritative: true
 appends the one stopped run_finished; false never finishes, delivers, or
@@ -1019,42 +1026,68 @@ exhausted, cancelled, and stop-forced completion does not expose such an
 intermediate state: if it needs a packet while still running, FinishGeneration
 appends terminal_prepared and run_finished in one crash-atomic store batch.
 
-Attention-only completion has a separate, evidence- and claim-bound path. Each
-active generation has process-local delegateGenerationEvidence: an attention
-generation starts with an attention-only completion requirement, and common
-admission of owner or other report-requiring work monotonically escalates that
-requirement to report-required. The model loop must record the explicit
-attention no-action outcome; terminalSeen records terminal communicate and is
-monotonic. A bare acknowledgement is therefore not enough by itself.
+An attention run can finish without sending its parent another report.
+For example, a [timer watch](../../agent/delegate_own_timer_test.go)
+can wake an idle delegate after it reports. The delegate can handle
+the notice quietly. Comparing text would discard legitimate, identical
+reports from different runs. Use the lease and the model's decision.
 
-After attention resolution, prepareNoAction validates the exact ordinary claim,
-the explicit outcome, the unchanged attention-only requirement, terminalSeen,
-the nil run error, and the absence of a prepared packet or pending attention.
-It retains the ordinary delegateFinish as a claim-bound fallback. Only
-FinishNoAction may consume that claim. For a running generation it appends one
-packetless delegate_run_finished with public outcome completed and private
-disposition completed_no_action, then folds the claim-bound running -> idle
-transition without entering settling or creating a delivery ID. A live stop
-race uses the retained fallback through the existing stopped path; an append
-failure keeps finalization recovery state live.
+A [managed shell](../../agent/subagent_owned_job_drain_test.go) can
+keep the original generation open. Even after the result tool accepts
+a report, the delegate can handle the shell's exit before its parent
+receives that report.
 
-FinishGeneration then:
+1. An attention trigger starts with an attention-only requirement.
+   [Input admission](../../agent/session_lifecycle.go), bound steering,
+   and hook continuations can require a report. A later notification
+   cannot waive that requirement. Other triggers start with it.
+2. When an eligible attention turn ends quietly, the
+   [reply boundary](../../agent/session_tool_round.go) records the
+   no-action outcome for that lease. A result tool call with
+   `next="log_quietly_and_end_turn"` can take this path. Neither a bare
+   acknowledgement in history nor an empty response proves completion.
+   A terminal report sets `terminalSeen` and takes the report path.
+3. [The runtime](../../agent/subagents.go) checks the decision before
+   and after draining work. A missing report can earn one recovery
+   prompt if enabled and still permitted. Quietly waiting on owned work
+   can defer that prompt and the stop hook until after the drain.
+4. After joining admitted quiet work and handling bound attention, the
+   [controller](../../agent/delegate_tree_intents.go) checks the ready
+   ordinary claim, lease, trigger, explicit outcome, and unchanged
+   requirement. A run error, a prepared terminal, a terminal already
+   seen, or unresolved IDs on the live binding preclude this finish.
+   `prepareNoAction` saves the ordinary finish for a possible stop.
+5. Only `FinishNoAction` can consume this claim for quiet completion.
+   It records `delegate_run_finished` with public outcome `completed`
+   and private disposition `completed_no_action`. The running delegate
+   can return straight to idle. There is no packet or delivery ID for
+   this generation. Watches can still react to the lifecycle change,
+   and older deliveries can still arrive.
 
-1. rejects a stale generation as a no-op;
-2. resolves stop precedence from current controller state;
-3. uses the required prepared packet when settling; for a non-settling
-   terminal path, creates a bounded canonical terminal_error packet for the
-   atomic prepare+finish batch;
-4. appends delegate_run_finished with outcome, reason, timing, and a private
-   delivery ID when owner delivery is required; a non-settling terminal path
-   that needs a packet appends prepare+finish as one batch;
-5. for an ordinary finish folds the delegate to idle; for a generation covered
-   by a pending stop records the stopped outcome and releases tree capacity but
-   leaves lifecycle phase stopping until delegate_subtree_stop_completed;
-   creates no delivery when the owner delegate belongs to the same stop, and
-   queues without dispatching the stop-selected packet for a root or owner
-   outside the subtree; and
-6. returns an immutable post-mutation public snapshot and, only when this
+A live stop can use the retained finish. An append failure keeps
+recovery state in memory. A restart cannot infer quiet completion
+from an open generation. Recover from the durable events.
+
+For other finishes, `FinishGeneration` follows these steps.
+
+1. Reject a stale generation as a no-op.
+2. Resolve stop precedence from current controller state.
+3. In `settling`, use the prepared packet. In `running`, keep the
+   supplied packet. For example, a [`SubagentStart`
+   hook](../../agent/subagent_start_hook_test.go) returning `continue: false`
+   can finish the run as `completed` with its stop reason in a `reported`
+   packet. If a required packet is missing, synthesize a `terminal_error`.
+   A completion missing its required packet fails with `missing_terminal`.
+   In the running branch, prepare the packet and finish in one atomic
+   batch. A pending stop takes its own path below.
+4. Append `delegate_run_finished` with outcome, reason, timing, and a private
+   delivery ID when owner delivery is required.
+5. For an ordinary finish, return a resumable delegate to idle. For a
+   pending stop, record the stopped outcome and release tree capacity.
+   Keep phase `stopping` until `delegate_subtree_stop_completed`.
+   Suppress delivery to an owner in the same stop. Queue a packet for
+   the root or an owner outside the subtree until the stop completes.
+6. Return an immutable post-mutation public snapshot and, only when this
    packet is the ordered collection head, one delivery plan.
 
 Event emission and initial delivery planning happen after unlock from the
@@ -1070,16 +1103,9 @@ generation. Its reason is part of the outcome, and its bounded terminal_error
 packet exists only because the owner must be told what happened and restart
 must not invent a different result.
 
-completed_no_action is a private disposition on delegate_run_finished, not
-another record type and not a public outcome status. It is allowed only when
-the evidence- and claim-bound FinishNoAction path proves that an
-attention-triggered generation consumed its bound durable attention entries
-without communicate. Its public latest outcome is completed. A user-input
-generation that ends without an accepted communicate result receives the
-ordinary missing-terminal terminal_error. An accepted terminal communicate
-remains on its existing prepared-packet and reported-result path; terminalSeen
-does not replace that path. A caller-supplied completed_no_action passed to
-general FinishGeneration is invalid.
+The general finish rejects a caller-supplied `completed_no_action`.
+A user task that ends without the required result follows the
+missing-terminal path.
 
 The full child conversation remains in the transcript. The aggregate stores
 only the bounded canonical terminal packet needed for stable owner delivery,
@@ -1146,13 +1172,11 @@ Wrappers branch only on the reducer's decision; they never re-evaluate
 aggregate, live, or controller state and never assign outcomes or
 dispositions.
 
-The start-failure finishers (CompleteStartInput, FailCommittedStart,
-FailCommittedRestart, finishStoppedStartLocked) and the recovery finishers
-(reconcileRecoveryRequiredStopLocked,
-reconcileRuntimeLostFromEvidenceLocked) remain separate entry paths with
-their own claim types and batch builders. Folding them into the same reducer
-is a named deferred follow-up; until it lands, stop-finish selection exists
-in three places and prepared-terminal normalization in two.
+Start failures, live finishes, and recovery share the decisions for a
+stopped generation and for an outcome reconstructed from a prepared
+terminal. They keep their own entry points, claims, and journal batches.
+Check `stoppedGenerationFinishEvent` and `settledGenerationFinish`
+before changing the outcome on any path.
 
 The differential lifecycle harness
 (`agent/delegate_lifecycle_differential_test.go` with its model in
@@ -1199,40 +1223,19 @@ hook veto.
 
 ### communicate
 
-The dedicated communicate(end_turn=true) path:
+For `next="send_and_end_turn"` the [tool](../../agent/session_tools_communicate.go)
+validates the result. [`acceptCommunicateTerminalAs`](../../agent/session.go)
+captures the winning call's text and structured output together under
+the session lock. A competing terminal call can return `accepted: false`.
+A progress update takes a separate path.
 
-1. validates and bounds the raw result according to the active result schema;
-2. asks BeginSettlement to prove there is no earlier pending steer;
-3. if a steer is pending, returns a continue result and prepares no terminal;
-4. otherwise appends delegate_terminal_prepared with the exact generation and
-   bounded canonical packet, then transitions running to settling;
-5. returns the accepted terminal tool result to normal transcript persistence;
-6. after the transcript lock is released and its append is durable, finalizes
-   that same lease into delegate_run_finished; and
-7. if stop won while settling, retains the prepared content only as diagnostic
-   evidence and gives the stop outcome precedence.
-
-If the process crashes after the controller accepts communicate but before the
-transcript stores the tool result, restart uses the aggregate's canonical
-terminal packet to repair the orphaned tool result through the existing
-history-repair mechanism. It does not search by recency.
-
-delegate_terminal_prepared is an event inside the same delegate aggregate, not
-a second record or lifecycle authority. It contains the bounded packet itself,
-not a cross-store locator. It is valid only for the current generation and is
-used exactly once to decide delegate_run_finished. An ordinary finish clears
-it. If stop changes settling to stopping, the same field remains bounded
-diagnostic evidence through stopped finish and is cleared by
-delegate_subtree_stop_completed; it is never delivered as the normal result.
-
-If stop wins after preparation, the prepared communicate packet remains
-diagnostic evidence, but the outward terminal packet and last_outcome describe
-the stop/cancellation. Normal completion content cannot override stop
-precedence.
-
-If transcript persistence fails before terminal acceptance, the runtime
-finishes with a synthetic terminal_error. If terminal acceptance is already
-durable, later generic runtime errors cannot replace it.
+A successful call can still face hook review, further input, or Stop.
+Only at settlement does the controller prepare the bounded canonical
+packet for this generation. Once the packet is durable, recovery can
+use it without guessing from recent transcript text. Stop can supersede
+the prepared result. The packet then remains diagnostic evidence until
+subtree stop completion, and the owner receives the stop outcome where
+delivery is due.
 
 ### Owner delivery
 
@@ -1269,6 +1272,11 @@ cannot reuse it. It is never a control handle.
   acknowledges the durable head or leaves it queued; stop waits for
   intersecting receipts, so stop and receiver admission still have one linear
   order without transcript I/O under the lifecycle lock.
+- When a cell drops an inline handle with no active waiter, teardown takes
+  any result already handed off and aborts its receipts. If teardown wins
+  the handoff, the sender aborts them instead. Aborting those receipts dismisses
+  an unclaimed inline-only durable head instead of leaving it queued for
+  notification, and stop never waits for a receiver that has gone away.
 - A stop-selected finish suppresses delivery to an owner delegate covered by
   the same stop. Existing queued packets to covered owners are discarded by
   stop completion. Packets for the root or an owner outside the stopped
@@ -1369,10 +1377,8 @@ watch system.
 
 ### Store ownership
 
-One versioned delegate-tree event log belongs to the root Session. All child
-Sessions in that tree share the controller that owns it. The physical file may
-use the existing session-state directory, but it is not folded as jobs.jsonl
-and it is never opened independently by child job managers.
+The root session owns `delegates.jsonl`. All child sessions in its tree
+share the controller. The shell job manager uses `jobs.jsonl`.
 
 The first record declares the delegate-store format version. Each later JSONL
 record is one small append batch containing one or more events with
@@ -1382,17 +1388,12 @@ store fsyncs before returning success and applies the in-memory fold only after
 the append succeeds. Reopen may truncate only an unterminated trailing batch;
 a newline-terminated malformed batch fails closed.
 
-Required event kinds are:
-
-- delegate_created;
-- delegate_run_started;
-- delegate_terminal_prepared;
-- delegate_run_finished;
-- delegate_resumability_closed;
-- delegate_subtree_stop_requested;
-- delegate_subtree_stop_completed;
-- delegate_update_posted; and
-- delegate_delivery_acknowledged.
+The [event definitions](../../agent/internal/delegatestore/event.go)
+cover creation, start, terminal preparation, finish, resumability,
+subtree stop, updates, intent, delivery acknowledgements, and ACP
+admission receipts. Queue events add, resolve, hold, and release
+attention. Replay also accepts the older `delegate_attention_changed`
+event that carried only the flag.
 
 No event kind exists for a delegate activation JobRecord, current/latest job
 mapping, job stop gate, Session token mirror, subtree epoch, unload request,
@@ -1424,7 +1425,8 @@ The durable fold retains:
 - resumability and permanent close reason;
 - current run start/activity metadata;
 - latest outcome;
-- ordered pending terminal deliveries keyed by deterministic delivery ID; and
+- ordered pending terminal deliveries keyed by deterministic delivery ID,
+- pending attention rows, resolved IDs, hold information, and `NeedsAttention`, and
 - pending subtree-stop membership.
 
 Older run events remain audit history in the append-only log, but the folded
@@ -1436,12 +1438,10 @@ no independent key, file, reducer, status API, output stream, notification
 rail, cancellation route, or public projection. It is evidence used only to
 fold the owning delegate aggregate.
 
-pendingSteers is a process-local index of already-durable child-transcript
-entries for the current live generation. Attention IDs bound to a drive are a
-process-local working set derived from the same transcript fold. Neither is a
-second message store. After process loss that generation reconciles as
-runtime_lost; unresolved attention and steering entries remain in the
-conversation seen by a later resumable generation.
+`pendingSteers` indexes durable steering for the live run. The
+controller also keeps temporary claims, retry counts, and scheduling
+state. After a crash, use the journal to identify outstanding child
+work and the transcript to recover message content.
 
 ### Flag-day state and schema cutover
 
@@ -1466,46 +1466,44 @@ routes a dlg_... through old current/latest job fields.
 
 ## Restart and lazy restore
 
-Opening a root Session first folds the delegate-tree log without constructing
-child model runtimes.
+The root folds the delegate log before constructing child model
+runtimes. [Bootstrap](../../agent/delegate_bootstrap.go) repairs stable
+watch deliveries first. If the receiver already synced a message,
+acknowledge the source once. Preserve the watch journal's cancellation
+and end notices.
 
-Reconciliation applies in sequence order:
+Next, [reconcile runs and subtree stops](../../agent/delegate_tree_restore.go).
+Process-local start reservations disappear. For a run marked
+`current_run_open`, use its phase.
 
-1. A current_run_open generation left running without a process-local runtime
-   becomes failed/runtime_lost through one delegate_run_finished event.
-   Process-local starting reservations disappear without creating a
-   generation.
-2. A current_run_open generation left settling completes from its
-   delegate_terminal_prepared packet, repairs the transcript if necessary, and
-   preserves the accepted communicate result.
-3. A generation covered by an incomplete subtree stop settles
-   cancelled/stopped_by_parent only when current_run_open is true. A stopping
-   generation whose run_finished already cleared the bit is not finished,
-   delivered, or capacity-released again and contributes directly to remaining
-   stop cleanup/completion.
-4. A reconstructed stop reads shell evidence and folds each covered receiver
-   transcript outside the controller lock, performs provider-free exact
-   shell-store repair plus idempotent attention-discard marker appends after
-   unlock, and repeats until no covered running shell, pending shell source
-   notification, or unresolved attention ID remains and a final empty-evidence
-   pass completes the stop without constructing a child Session or provider.
-5. Pending terminal deliveries remain ordered; only the head is offered
-   idempotently to the owner, and each acknowledgement releases the next.
-6. Pending stable watch cursors are repaired from the watch source before the
-   receiver transcript. A receiver-fsynced/source-unacknowledged cursor is
-   acknowledged idempotently; restart cancellation/end notices follow the
-   existing journal contract.
-7. Permanently unreachable attention is transferred only after deterministic
-   ancestor attention fsync; reachable cold delegates retain their attention.
-8. Permanent resumability closures remain monotonic.
-9. No model client, provider request, timer, hook, nudge, salvage attempt,
-   worktree mutation, or child Session is constructed during reconciliation.
+| Phase | Recovery |
+| --- | --- |
+| `running` | Prepare a terminal error and record `failed/runtime_lost` in one batch. |
+| `settling` | Finish from the prepared packet. A missing packet is an error. |
+| `stopping` | Record `stopped/stopped_by_parent`. Once the open bit clears, continue cleanup without repeating the finish, delivery, or capacity release. |
 
-After reconciliation, every delegate is idle or permanently closed. A later
-delegate_send may lazily restore an idle resumable child from its descriptor
-and transcript using the start protocol. Restore receives the tree controller
-pointer and owning delegate ID directly; it does not reconstruct an ancestor
-token vector.
+Read shell evidence outside the controller lock. Repair the shell
+store. For a pending subtree stop, resolve every pending attention row
+for the covered delegates in the journal, including held rows. Preserve
+their transcript history. Repeat until the final locked check permits
+stop completion. This step needs no child runtime.
+
+After reconciliation, repair shell attention and close delegates with
+missing restore inputs. Closure is permanent. Transfer a closed
+delegate's outstanding messages to the nearest idle, resumable ancestor
+outside a pending stop, or to the root if none qualifies. A resumable
+idle child cut off by a permanently closed ancestor goes straight to
+the root. Sync the destination transcript under the original ID before
+resolving the source row in the journal.
+
+Finally, prepare pending deliveries for replay. Offer the head of each
+ordered queue to the owner. Each acknowledgement releases the next.
+
+Distinguish stop and lost-run reconciliation from
+[recovery of an owed start](#restore-after-an-interrupted-delivery).
+The latter can restore a runtime and launch the owed generation. A
+later `delegate_send` can also restore an idle, resumable child from
+its descriptor and transcript.
 
 Nested descriptors and parent edges live in the one tree store, so delegate
 lifecycle reconciliation does not depend on recursively folding child job
@@ -1611,69 +1609,128 @@ terminal packet warnings. Only an exact failed salvage on the final tool round
 receives the resume hint. Success, tool-round exhaustion, turn exhaustion,
 cancellation, stop, and a stale salvage callback do not.
 
-Unreachable-child attention also remains durable behavior. A reachable,
-resumable cold delegate retains its own pending attention even after transient
-restore failure. When an owner is permanently unreachable, attention transfers
-idempotently to the nearest reachable ancestor or root: fsync deterministic
-ancestor attention before fsyncing the child discard. Consumed attention is
-never transferred, and startup repair is provider-free.
-
 ### Attention drives
 
-An idle delegate may need a model turn because one of its own shell jobs
-finished or another existing owner-scoped notification arrived. Such a drive
-is a normal delegate generation:
+When a delegate's shell job finishes, the delegate may need to read
+the result. Its parent need not repeat the task or relay the output.
+Check `job_status` for `needs_attention`, `phase`, `resumable`, and
+`last_outcome` separately. A completed run can leave an idle delegate
+with new input. This flag concerns work for the delegate. It does
+not put a person in the web app's **Needs you** queue.
 
-1. the source derives one stable private attention ID from its own durable
-   identity: `delegate:<deliveryID>` for a delegate packet or
-   `shell:<jobID>:<terminalGeneration>` for a shell terminal;
-2. after controller/stop admission and outside the controller mutex, the
-   receiver idempotently appends and fsyncs one model-bound steering turn with
-   that private ID to its existing transcript;
-3. only after that fsync does the source acknowledge its delivery; a crash
-   before source acknowledgement replays by ID without appending a second
-   steering turn;
-4. the retained runtime requests StartAttention from the tree controller with
-   its exact runtime pointer and one still-pending transcript attention ID,
-   revalidated after taking the child's drive claim so a completed intervening
-   generation cannot leave a stale selected ID; an already accepted reservation
-   retries its exact marker and generation across a journal-commit failure;
-5. the controller applies the same owner, ancestor, stop, and capacity checks
-   as delegate_send;
-6. the controller starts a private generation with trigger=attention and binds
-   the exact pending IDs selected for that drive;
-7. the child Session processes those model-bound transcript turns; and
-8. before that generation finishes, settlement appends and fsyncs one
-   provider-excluded consumed resolution marker per bound ID.
+#### Follow a delivery
 
-Attention that reaches a delegate while one of its generations runs, whatever
-started that generation, joins the generation's history and is presented at
-its next model request. A settled request that presented it covers it: when the
-turn ends successfully, still inside the generation's lease, the runtime appends
-and fsyncs a generation-less consumed marker for each covered ID that is still
-pending, so the delegate is not driven again for attention its model has
-already seen. Attention already pending when a generation starts is consumed
-the same way once one of that generation's settled requests shows it. The lease
-is the delegate's only start claim (no attention reservation is admitted while a
-generation holds a live binding), so the marker cannot conflict with a reserved
-generation. A failed turn leaves its covered
-IDs pending; attention appended after the generation's last request was built
-stays pending and starts its own attention generation; a turn outside a lease
-covers nothing. No attention reservation reports this consumption, so the
-delegate's noted wakes stay until a clear reconciles them against the
-transcript: when the generation lets go with nothing left pending it lowers the
-needs-attention projection and drops the wakes itself, and if that clear fails
-the root's attention drive retries it. A stop meanwhile discards only the
-attention the transcript still owes; a wake whose item is already resolved is
-only forgotten, and the clear leaves the wakes to a pending stop. A delegate
-that can no longer resume never acts on a wake, and a noted wake does not
-decide retirement for any delegate: the transcript fold does. A resolved wake
-is ignored even on a resumable delegate, and anything still pending blocks
-through the fold. The non-blocking retirement snapshot, which deliberately
-skips transcript reads, keeps the wakes as its conservative proxy.
+1. Derive a private ID from the source. A delegate packet uses
+   `delegate:<deliveryID>`. Shell completion uses
+   `shell:<jobID>:<terminalGeneration>`. Append and sync the message
+   to the receiver transcript once under that ID. On retry, check
+   the ID and content before writing.
+2. For a queued packet to a delegate, [`CompleteDelivery`](../../agent/delegate_delivery.go)
+   combines a required wake with the sender's acknowledgement in one
+   journal batch. An inline result or delivery to the root needs no
+   child queue event. If the batch fails, retry from the last committed
+   state. An append to the transcript alone cannot acknowledge the source.
+3. The [delegate store](../../agent/internal/delegatestore/fold.go)
+   keeps `PendingAttention` and `ResolvedAttention` disjoint. A pending
+   row carries an ID, whether its wake has committed, and any generation
+   through which a stop holds it. A row can enter the queue before
+   the wake commits. Resolving a row removes it by ID. A rendered
+   message can remain in the transcript long after resolution.
+4. Recompute `NeedsAttention` with the queue and lifecycle change.
+   It takes at least one unheld row, a resumable delegate free of
+   a stop or closure, and an intact chain of resumable ancestors.
+   A second ID alone need not change the public projection. Advance
+   `ProjectionRevision` when that projection changes. Use the delegate's
+   own snapshot for lifecycle and outcome. Watching a child transcript
+   for content cannot establish which run is current.
 
-An attention drive is not a JobRecord, but it is an exact delegate generation
-governed by the same lease.
+#### Run and consume
+
+The root [drives an idle delegate](../../agent/delegate_attention_drive.go).
+It checks the pending IDs again after taking the drive claim, reserves
+one ID against the resident runtime with `ReserveAttention`, and calls
+`CommitStart`. If commit fails, abort the reservation and retry the
+queued row. Even a committed start leaves the row pending. This is a
+private generation under the ordinary lease rules.
+
+A settled model request can cover several IDs in any leased generation.
+[Attention coverage](../../agent/internal/delivery/attention.go) counts only the request
+that successfully finishes the round. A continuation delta covers only the
+inline results it carries. A full-history fallback also covers the attention
+messages in that history.
+The [turn boundary](../../agent/session_attention.go) removes the
+presented rows from the journal even if a later step fails, exhausts
+the tool budget, or stops the turn. No second generation should read
+the same report merely because the first run failed. A message that
+arrived after the last request keeps its wake. Simply loading transcript
+history proves no presentation.
+
+If the queue resolution fails, the runtime warns, remembers the
+presented IDs in `attentionCov.awaitingResolution`, and retries the journal
+write before another drive. That protection lives in the process.
+After a crash the journal can still show an unresolved row. Test
+[the failed append and retry](../../agent/delegate_attention_consume_on_present_test.go)
+separately from a failed start.
+
+Root consumption follows different rules. A successful root turn writes
+consumed markers in the root transcript. A failed turn leaves work
+pending. Transient failures get a delayed retry. A permanent provider
+refusal pauses automatic retries until a fresh wake or a model switch.
+A Stop keeps the work parked until the user re-engages. A quiet child
+completion can produce
+[no further parent report](#one-exact-finalizer).
+
+#### Stop and retirement
+
+A transient failure before presentation can leave the row available
+for retry. A user or hook stop can hold an accepted but unpresented
+trigger. The finish records the hold with the generation. An explicit
+send or a fresh committed wake releases holds. A deferred delivery
+can release only the holds covered by its earlier sample. Otherwise
+an old delivery could undo a newer Stop.
+
+A [subtree stop](#completion) also covers a delegate's earlier holds.
+[Cleanup](../../agent/delegate_tree_restore.go) resolves all pending
+attention rows for each covered delegate in the journal. It leaves
+the transcript intact. A cold child needs no writer for this.
+
+During live operation, [escalation](../../agent/delegate_attention_escalation.go)
+saves and arms the message at the root before resolving the source ID.
+Preserve that ID to avoid a duplicate. This path handles a permanent
+ancestor fence or a failed restore that has reached the
+[handover threshold](../product/lifecycles.md#delegate-attention-after-a-failed-restore).
+[Startup repair](#restart-and-lazy-restore) can choose a nearer ancestor.
+
+[Retirement](../../agent/delegate_tree_retirement.go) checks for
+unheld rows across the whole tree, even on a closed member. A held
+row alone lets the daemon retire. The full check also verifies cold
+metadata and transcript readability and revalidates the evidence
+after releasing the controller lock for I/O. A readable transcript
+alone cannot prove that no work remains. The nonblocking diagnostic
+checks unheld rows on resumable delegates and skips cold file checks.
+Only the full check can authorize retirement.
+
+#### Restore after an interrupted delivery
+
+- For a cold [delegate status read](../../agent/jobs_activity_past.go),
+  check eligible delegates for unheld journal rows. If none qualify,
+  a native child can also have an older transcript ID absent from both
+  journal sets. A missing transcript on this path adds a diagnostic.
+  Never count a held or resolved ID again just because the conversation
+  still shows the message. This read leaves the journal untouched.
+- During [bootstrap](../../agent/delegate_owed_bootstrap.go), check
+  eligible idle delegates for legacy consumed markers with a nonzero
+  `ResumeGeneration`. A matching attention start satisfies the marker.
+  A replacement ID minted by reopening supersedes the old claim. A
+  missing start can owe exactly the next generation. Reject a gap,
+  conflicting trigger, or multiple owed generations for one delegate.
+  A zero carries no start obligation.
+- Reserve and commit owed starts. [Reconcile](../../agent/delegate_tree_attention.go)
+  eligible transcripts against the journal before launch. Preserve
+  the recovered rows even if the old consumed markers hide them.
+  Backfill missing rows, skip journal resolutions, and clear obsolete
+  rows and legacy flags. An unreadable required transcript fails this
+  reconciliation. Launch deferred starts from the leaves up.
 
 #### Notification drives are input turns
 
@@ -1729,37 +1786,40 @@ the post-restart owed-attention bootstrap also reaches without the drive gate
 (`admitOwedDelegateAttentionStarts`). A failed drive is therefore visible on
 the delegate without being settled as its result.
 
-Attention does not use a public delegate actor, because an idle resource has no
-active generation lease to authenticate. The controller instead verifies that
-the supplied runtime is the exact resident runtime currently bound to that
-stable delegate, and narrowly verifies the pending attention ID through that
-runtime's transcript fold. A missing-file-tolerant read-only fold reconstructs
-pending attention as model-bound turns minus later consumed/discarded markers;
-it never creates a transcript, Session, provider, or queue file. After restart,
-the root may inspect and select pending IDs while cold, but lazy restore first
-installs only the selected delegate's exact runtime; only then may that runtime
-request an attention generation after revalidating the ID. This is runtime
-identity, not a copied Session lifecycle token.
+#### Transcript retries and replacement writers
 
-Attention append, consume, and discard are idempotent by exact ID. A duplicate
-pending append with the same source identity is a no-op; exact duplicate
-consumed or discarded markers are no-ops and may be retried after crash.
-Conflicting content for one ID or conflicting consumed/discarded dispositions
-fail closed. The resolution marker is presentational and excluded from
-provider history. It is also transparent to conversation structure: compaction
-and repair treat a marker inside an assistant tool-call/result exchange as an
-interleaving, never as permission to cut the exchange. Removing the marker for
-provider projection or compaction must leave neither an orphan tool result nor
-a dangling tool call. Sequence invariants apply to the projected history as if
-the marker were absent. Its private attention ID is also excluded from public
-events and rendering. If consumed-marker fsync fails, the generation does not
-finish and the entry remains pending. Stop performs the same durable
-discarded-marker append after unlock and repeats the cold fold until none
-remain.
+For IDs a successful root turn covered, the [transcript resolver](../../agent/session_attention.go)
+records `consumed` with resume generation zero. Validate the disposition
+and generation against the same fold. A matching retry renews the
+durability barrier without another record. Reject a conflicting pair.
+Keep these markers out of provider history and preserve tool call and
+result pairs across compaction.
 
-If the delegate or an ancestor is stopping, unresolved attention remains in the
-receiver transcript until stop appends its discarded marker. It must not reopen
-a stopping subtree.
+For a child, [Stop cleanup](../../agent/delegate_tree_restore.go)
+resolves the attention row in the delegate journal. It needs no
+resolution marker in the child's transcript.
+
+A retry can repair a partial tail and replace a writer. Under
+`attentionMu`, establish durability, publish the replacement under
+`Session.mu`, release `Session.mu`, then close the old handle. A
+sample of the old handle can now read closed or poisoned even though
+the session can record again.
+
+The [turn gate](../../agent/session_lifecycle.go) handles a missing
+transcript first. [`refuseOnCurrentUnhealthyTranscript`](../../agent/session_transcript_refusal.go)
+checks the sampled writer outside `Session.mu`. Before acting on a
+refusal, read the attached pointer again. Retry only on replacement.
+A closed current writer still refuses. For poison, latch failure on
+a served session only after confirming identity. An unserved session
+still returns the writer error.
+
+This check reserves nothing. A later close can follow a healthy sample,
+and replacement can still land between the final check and the poison
+latch. Do not hold `Session.mu` across writer I/O or take `attentionMu`
+in the gate. The earlier claim guards have separate locking rules.
+Use [the gate tests](../../agent/session_poisoned_wake_gate_test.go)
+to force replacement between sample and decision. Pair each repair
+case with a genuinely closed or poisoned current writer.
 
 ### Root and child close
 
@@ -2162,11 +2222,11 @@ Required interleavings include:
   waiter rather than losing or notifying it; and
 - append delegate and shell attention, crash after receiver transcript fsync
   but before source acknowledgement, and prove exact-ID replay acknowledges the
-  source without a duplicate model-bound turn; fail consumed-marker fsync and
-  prove attention settlement cannot finish; and
-- let stop's first attention fold become empty, append a
-  cancellation-generated attention entry, and prove the repeated cold fold
-  durably discards it before stop completion; hold a descendant-to-covered-parent
+  source without a duplicate model-bound turn. Fail a root resolution and
+  verify retry. Fail a child queue resolution and verify that the live
+  runtime retries without presenting the report twice.
+- Start with an empty stop scan, admit cancellation-generated attention,
+  and verify a second scan catches it before completion. Hold a descendant-to-covered-parent
   delivery and prove completion suppresses it, while a delivery to the root or
   an owner outside the subtree remains ordered and is released only after stop
   completion, in both live and restart orders; and
@@ -2217,7 +2277,7 @@ stop request before cancellation signals, then proves:
 - every pre-admitted run/process receives cancellation;
 - the blocked start cannot publish active work;
 - no provider call starts after the stop request;
-- exact finalizers settle the covered generations as stopped/cancelled;
+- exact finalizers settle covered generations as `stopped/stopped_by_parent`;
 - the stop completes once receipts and active work drain; and
 - a later explicit send may start one new generation.
 
@@ -2319,9 +2379,10 @@ The project is complete only when all of the following are true:
     observer callbacks, restart notices, and ObservedBy metadata remain. The
     watch journal stays authoritative, a stable source binds its private
     generation, and receiver fsync precedes exact source acknowledgement.
-26. Receiver transcripts are the only durable attention journal. Exact-ID
-    append/source-ack, consume, discard, unreachable transfer, restart, and
-    stop cleanup are idempotent, while queue snapshots remain non-authoritative.
+26. Receiver transcripts preserve message content. The root resolves its
+    own attention in the transcript. Child queues and resolutions live in
+    the delegate journal. Exercise exact-ID replay, failed resolution,
+    escalation, stop holds, cleanup, and restore.
 27. Quiet supervision retains the 10-minute threshold, 30-second check, and
     once-per-stretch behavior; hooks, auto-nudge, salvage, and attention
     escalation retain their exact trigger, ordering, and replay suppression.
@@ -2355,7 +2416,7 @@ to require any of the following:
 
 - retaining delegate JobRecords as lifecycle authority;
 - a second durable delegate projection;
-- a second durable attention queue/store beside the receiver transcript;
+- a second child attention queue outside the delegate journal,
 - a Session or job-manager lifecycle mirror;
 - an ancestor epoch vector;
 - a wildcard or zero-generation match;
@@ -2391,8 +2452,8 @@ stop. It is not pre-implemented.
 
 ## Documentation authority
 
-This document owns the proposed target architecture until implementation
-ships. At merge, current-behavior contracts must also be reflected in:
+Use this guide for the stable delegate resource model. When changing
+the contract, update its other readers too.
 
 - docs/internals/architecture.md;
 - docs/internals/job-control.md;
@@ -2400,6 +2461,3 @@ ships. At merge, current-behavior contracts must also be reflected in:
 - tool reference and bundled-agent guidance;
 - AppWire/TUI/web projection documentation; and
 - doctor/failure-mode documentation.
-
-Dated superpowers specs and the abandoned branch remain historical evidence.
-They do not override this evergreen target.

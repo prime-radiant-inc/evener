@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -28,14 +30,14 @@ func TestProjectThinkingForTarget_OpenAIChat_StripsPriorAndInFlight(t *testing.T
 		assistantThinkingTurn("work", "kimi-k2", "kimi-k2"),
 		assistantThinkingTurn("work", "kimi-k2", "kimi-k2"),
 	}
-	expanded := expandHistory(turns, replayScope{
+	expanded := replay.Expand(turns, replay.Scope{
 		Instance: "work", Model: "kimi-k2", Protocol: registry.ProtocolOpenAIChat,
-		boundaries: turnBoundaries{inFlight: 1}, protocolOf: replayProtocolOf,
+		Boundaries: replay.Boundaries{InFlight: 1}, ProtocolOf: replayProtocolOf,
 	})
 	if !hasContentKind(expanded, llm.ContentThinking) {
-		t.Fatal("test premise: expandHistory must preserve thinking before target projection")
+		t.Fatal("test premise: replay.Expand must preserve thinking before target projection")
 	}
-	out := projectThinkingForTarget(nonReasoningProfile(t, "tiny-chat"), expanded)
+	out := replay.ProjectThinkingForTarget(nonReasoningProfile(t, "tiny-chat"), expanded)
 	if hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("chat target replayed assistant thinking; the wire carries no continuation state in it")
 	}
@@ -64,8 +66,8 @@ func TestDropsReplayedThinking(t *testing.T) {
 		{"nil", nil, false},
 	}
 	for _, tc := range cases {
-		if got := dropsReplayedThinking(tc.profile); got != tc.want {
-			t.Errorf("dropsReplayedThinking(%s) = %v, want %v", tc.name, got, tc.want)
+		if got := replay.DropsReplayedThinking(tc.profile); got != tc.want {
+			t.Errorf("replay.DropsReplayedThinking(%s) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
@@ -81,7 +83,6 @@ func TestSession_ChatTargetRequestCarriesNoReplayedThinking(t *testing.T) {
 		{Kind: llm.ContentText, Text: "old answer"},
 	}})
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
@@ -103,7 +104,7 @@ func TestSession_ChatTargetRequestCarriesNoReplayedThinking(t *testing.T) {
 // TestProjectThinkingForTarget_OpenAIChat_KeepsEncryptedDetails pins the
 // continuation-state exception: an OpenRouter-style reasoning_details array is
 // not display text. The chat adapter must round-trip it, so the part survives
-// projectThinkingForTarget with only its text cleared. (A signature-bearing
+// replay.ProjectThinkingForTarget with only its text cleared. (A signature-bearing
 // item that needs the text is the next test's case.)
 func TestProjectThinkingForTarget_OpenAIChat_KeepsEncryptedDetails(t *testing.T) {
 	t.Parallel()
@@ -112,11 +113,11 @@ func TestProjectThinkingForTarget_OpenAIChat_KeepsEncryptedDetails(t *testing.T)
 		{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "display reasoning", EncryptedContent: compat}},
 		{Kind: llm.ContentText, Text: "answer"},
 	}}}}
-	expanded := expandHistory(turns, replayScope{
+	expanded := replay.Expand(turns, replay.Scope{
 		Instance: "work", Model: "kimi-k2", Protocol: registry.ProtocolOpenAIChat,
-		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
+		Boundaries: replay.Boundaries{InFlight: len(turns)}, ProtocolOf: replayProtocolOf,
 	})
-	out := projectThinkingForTarget(nonReasoningProfile(t, "tiny-chat"), expanded)
+	out := replay.ProjectThinkingForTarget(nonReasoningProfile(t, "tiny-chat"), expanded)
 	for _, m := range out {
 		for _, p := range m.Content {
 			if p.Kind != llm.ContentThinking {
@@ -137,7 +138,7 @@ func TestProjectThinkingForTarget_OpenAIChat_KeepsEncryptedDetails(t *testing.T)
 // TestProjectThinkingForTarget_OpenAIChat_SignatureItemKeepsItsText covers the signed
 // variant: when the reasoning_details array carries a reasoning.text item with
 // an empty text field, ThinkingData.Text is the text the builder merges into
-// that signed item, so projectThinkingForTarget must keep it.
+// that signed item, so replay.ProjectThinkingForTarget must keep it.
 func TestProjectThinkingForTarget_OpenAIChat_SignatureItemKeepsItsText(t *testing.T) {
 	t.Parallel()
 	const compat = `[{"type":"reasoning.text","text":"","signature":"sig"}]`
@@ -145,11 +146,11 @@ func TestProjectThinkingForTarget_OpenAIChat_SignatureItemKeepsItsText(t *testin
 		{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "signed reasoning", EncryptedContent: compat}},
 		{Kind: llm.ContentText, Text: "answer"},
 	}}}}
-	expanded := expandHistory(turns, replayScope{
+	expanded := replay.Expand(turns, replay.Scope{
 		Instance: "work", Model: "kimi-k2", Protocol: registry.ProtocolOpenAIChat,
-		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
+		Boundaries: replay.Boundaries{InFlight: len(turns)}, ProtocolOf: replayProtocolOf,
 	})
-	out := projectThinkingForTarget(nonReasoningProfile(t, "tiny-chat"), expanded)
+	out := replay.ProjectThinkingForTarget(nonReasoningProfile(t, "tiny-chat"), expanded)
 	for _, m := range out {
 		for _, p := range m.Content {
 			if p.Kind != llm.ContentThinking {
@@ -216,7 +217,6 @@ func TestFallbackContinuationKeepsThinkingForTheFallbackPolicy(t *testing.T) {
 			testOnly: testConfig{skipGitSnapshot: true},
 		}),
 	)
-	// TRIPWIRE: scripted in-process adapters; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "go", nil); err != nil {
@@ -385,7 +385,6 @@ func TestFallbackThinkingProjectionRepricesTheBudget(t *testing.T) {
 		{Kind: llm.ContentText, Text: "prior answer"},
 	}})
 
-	// TRIPWIRE: scripted in-process adapters; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
@@ -422,7 +421,7 @@ func TestFallbackKeepsItsOwnEarlierReasoning(t *testing.T) {
 			ResolveProfile: func(string) (*provider.Profile, error) { return fallback, nil },
 			testOnly:       testConfig{skipGitSnapshot: true},
 		}))
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: only a genuine hang.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		var driveErr error
 		for range 2 {

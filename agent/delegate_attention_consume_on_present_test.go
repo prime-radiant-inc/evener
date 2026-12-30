@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -45,11 +46,17 @@ func needsAttentionForTest(t *testing.T, c *delegateTreeController, delegateID s
 	return aggregate.NeedsAttention
 }
 
-func acceptedTriggerForTest(t *testing.T, sess *Session) string {
-	t.Helper()
+// presentAttentionIDsForTest settles one full-history request carrying all ids.
+func presentAttentionIDsForTest(sess *Session, ids ...string) {
+	turns := make([]schema.Turn, len(ids))
+	for i, id := range ids {
+		turns[i] = schema.NewTurn(schema.TurnSteering, llm.User(id))
+		turns[i].AttentionID = id
+	}
 	sess.attentionMu.Lock()
-	defer sess.attentionMu.Unlock()
-	return sess.attentionAcceptedID
+	sess.attentionCov.Stage(turns, nil)
+	sess.attentionMu.Unlock()
+	sess.promoteStagedAttentionCoverage(llm.Request{})
 }
 
 // presentAttentionForTest drives the exact production promotion step: the
@@ -57,19 +64,12 @@ func acceptedTriggerForTest(t *testing.T, sess *Session) string {
 // and clears the accepted latch.
 func presentAttentionForTest(t *testing.T, sess *Session, attentionID string) {
 	t.Helper()
-	sess.attentionMu.Lock()
-	sess.attentionAcceptedID = attentionID
-	sess.attentionAcceptedCause = nil
-	sess.attentionStagedIDs = map[string]struct{}{attentionID: {}}
-	sess.attentionMu.Unlock()
-	sess.promoteStagedAttentionCoverage(llm.Request{})
-	sess.attentionMu.Lock()
-	_, covered := sess.attentionCoveredIDs[attentionID]
-	sess.attentionMu.Unlock()
-	if !covered {
+	sess.holdAcceptedTrigger(attentionID)
+	presentAttentionIDsForTest(sess, attentionID)
+	if !slices.Contains(rootCoveredAttention(sess), attentionID) {
 		t.Fatalf("attention %q was not marked covered by its settled request", attentionID)
 	}
-	if got := acceptedTriggerForTest(t, sess); got != "" {
+	if got := sess.acceptedDelegateAttentionTriggerID(); got != "" {
 		t.Fatalf("accepted latch = %q after presentation, want empty", got)
 	}
 }
@@ -172,7 +172,7 @@ func TestDelegateAttentionReserveCommitGapStopAbortsWithoutLeaking(t *testing.T)
 	}
 	select {
 	case <-driver.done:
-	case <-time.After(5 * time.Second): // TRIPWIRE: an idle target reconciles immediately; only a stuck drain reaches this
+	case <-time.After(5 * time.Second):
 		t.Fatal("the gap stop's reconcile driver did not drain")
 	}
 
@@ -197,7 +197,7 @@ func TestDelegateAttentionReserveCommitGapStopAbortsWithoutLeaking(t *testing.T)
 	if generation != 0 {
 		t.Fatalf("delegate committed generation %d, want the gap stop to launch none", generation)
 	}
-	if got := acceptedTriggerForTest(t, runtime); got != "" {
+	if got := runtime.acceptedDelegateAttentionTriggerID(); got != "" {
 		t.Fatalf("accepted latch = %q after the aborted commit, want empty", got)
 	}
 
@@ -256,7 +256,7 @@ func TestDelegateAttentionPresentedUserStopConsumesOnlyThePresentedRow(t *testin
 	if needsAttentionForTest(t, c, delegateID) {
 		t.Fatal("NeedsAttention stayed true after the last presented row was consumed")
 	}
-	if got := acceptedTriggerForTest(t, runtime); got != "" {
+	if got := runtime.acceptedDelegateAttentionTriggerID(); got != "" {
 		t.Fatalf("accepted latch = %q after the stop consumed the presented row, want empty", got)
 	}
 }
@@ -669,7 +669,7 @@ func TestRetainPendingAttentionTurnsKeepTranscriptArrivalOrder(t *testing.T) {
 		t.Fatalf("delegateAttentionFoldLocked: %v", err)
 	}
 	// A compaction kept the later delivery resident and cut the earlier update.
-	if err := runtime.retainDelegateAttentionTurn(fold.turns[reportID]); err != nil {
+	if err := runtime.retainDelegateAttentionTurn(fold.Turns[reportID]); err != nil {
 		t.Fatalf("retain the resident delivery: %v", err)
 	}
 	runtime.attentionMu.Lock()
@@ -959,15 +959,15 @@ func TestLegacyDelegateAttentionJournalAndTranscriptStillRead(t *testing.T) {
 		if err := writer.Close(); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-		fold, err := readDelegateAttentionFold(path, sessionID)
+		fold, err := attentionfold.Read(path, sessionID)
 		if err != nil {
 			t.Fatalf("read legacy attention fold: %v", err)
 		}
-		if got := fold.resolutions["legacy-attention"]; got != delegateAttentionConsumed {
+		if got := fold.Resolutions["legacy-attention"]; got != attentionfold.Consumed {
 			t.Fatalf("legacy resolution = %q, want consumed", got)
 		}
-		if fold.resumeGenerations["legacy-attention"] != 1 {
-			t.Fatalf("legacy resume generation = %d, want 1", fold.resumeGenerations["legacy-attention"])
+		if fold.ResumeGenerations["legacy-attention"] != 1 {
+			t.Fatalf("legacy resume generation = %d, want 1", fold.ResumeGenerations["legacy-attention"])
 		}
 	})
 }

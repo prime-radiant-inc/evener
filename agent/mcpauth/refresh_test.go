@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 const (
@@ -78,15 +80,6 @@ func refreshTestToken(ctx context.Context, manager *TokenManager, record TokenRe
 	return updated, err
 }
 
-func loadStoredTokenRecord(t *testing.T, store *Store, issuer, endpoint string) TokenRecord {
-	t.Helper()
-	record, found, err := store.LoadToken(issuer, endpoint)
-	if err != nil || !found {
-		t.Fatalf("LoadToken(%s, %s) = (%+v, found=%v, err=%v)", issuer, endpoint, record, found, err)
-	}
-	return record
-}
-
 func writeTokenManagerJSON(w http.ResponseWriter, body map[string]any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(body)
@@ -136,20 +129,20 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 			updated, err := refreshTestToken(context.Background(), firstManager, record, "", Config{})
 			firstResults <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
-		awaitSignal(t, entered, "first refresh request")
+		testwait.Receive(t, "the first refresh request to reach the token endpoint", entered)
 		secondResults := make(chan tokenManagerRefreshResult, 1)
 		go func() {
 			updated, err := refreshTestToken(context.Background(), secondManager, record, "", Config{})
 			secondResults <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
-		awaitSignal(t, contended, "second refresh lock contention")
+		testwait.Receive(t, "the second refresh to contend on the lock", contended)
 		close(release)
 
-		first := awaitValue(t, firstResults, "token refresh")
+		first := testwait.Receive(t, "the first refresh to return", firstResults)
 		if first.err != nil {
 			t.Fatalf("first Refresh: %v", first.err)
 		}
-		second := awaitValue(t, secondResults, "token refresh")
+		second := testwait.Receive(t, "the second refresh to return", secondResults)
 		if second.err != nil {
 			t.Fatalf("second Refresh: %v", second.err)
 		}
@@ -179,10 +172,7 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 		if form.Get("resource") != tokenManagerTestEndpoint {
 			t.Fatalf("resource = %q, want %q", form.Get("resource"), tokenManagerTestEndpoint)
 		}
-		stored, found, err := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-		}
+		stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		if stored.State != TokenStateOK || stored.AccessToken != "rotated-access-token" || stored.RefreshToken != "rotated-refresh-token" {
 			t.Fatalf("stored record = %+v, want rotated ok record", stored)
 		}
@@ -234,16 +224,13 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for token request")
 		}
-		result := awaitValue(t, results, "token refresh")
+		result := testwait.Receive(t, "the token refresh to return", results)
 		releaseHandler()
 		if result.err == nil {
 			t.Fatal("Refresh succeeded despite a hung token endpoint")
 		}
 		requireAuthErrorKind(t, result.err, ErrKindReauthRequired)
-		stored, found, err := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-		}
+		stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		if stored.State != TokenStateReauthRequired {
 			t.Fatalf("stored state = %q, want %q after ambiguous timeout", stored.State, TokenStateReauthRequired)
 		}
@@ -277,20 +264,17 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 			updated, err := refreshTestToken(callerCtx, manager, record, "", Config{})
 			results <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
-		awaitSignal(t, seen, "token request")
+		testwait.Receive(t, "the token request to reach the token endpoint", seen)
 		cancel()
 		releaseHandler()
-		result := awaitValue(t, results, "token refresh")
+		result := testwait.Receive(t, "the token refresh to return", results)
 		if result.err != nil {
 			t.Fatalf("Refresh after caller cancellation: %v", result.err)
 		}
 		if result.record.AccessToken != "detached-access-token" || result.record.RefreshToken != "detached-refresh-token" {
 			t.Fatalf("refreshed record = %+v, want rotated tokens", result.record)
 		}
-		stored, found, err := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-		}
+		stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		if stored.State != TokenStateOK || stored.AccessToken != "detached-access-token" {
 			t.Fatalf("stored record = %+v, want ok with detached access token", stored)
 		}
@@ -430,7 +414,7 @@ func TestTokenManager_RefreshValidatesSignInAcrossLock(t *testing.T) {
 				rec, refreshErr := refreshTestToken(context.Background(), manager, accountA, tc.failedAccessToken, Config{})
 				results <- tokenManagerRefreshResult{record: rec, err: refreshErr}
 			}()
-			awaitSignal(t, contended, "public Refresh lock contention")
+			testwait.Receive(t, "the public Refresh to contend on the lock", contended)
 
 			replacement := accountA
 			replacement.SignInID = tc.postSignInID
@@ -443,15 +427,15 @@ func TestTokenManager_RefreshValidatesSignInAcrossLock(t *testing.T) {
 			}
 			holder.Unlock()
 
-			res := awaitValue(t, results, "token refresh")
+			res := testwait.Receive(t, "the token refresh to return", results)
 			if gotReqs := len(server.Requests()); gotReqs != 0 {
 				t.Fatalf("token endpoint received %d requests, want 0", gotReqs)
 			}
 			if tc.wantNeedsAuth {
 				requireAuthErrorKind(t, res.err, ErrKindNeedsAuth)
-				stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-				if loadErr != nil || !found || stored.AccessToken != tc.postAccessToken || stored.State != TokenStateOK {
-					t.Fatalf("post-lock record mutated = (%+v, found=%v, err=%v), want untouched %q", stored, found, loadErr, tc.postAccessToken)
+				stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
+				if stored.AccessToken != tc.postAccessToken || stored.State != TokenStateOK {
+					t.Fatalf("post-lock record mutated = %+v, want untouched %q", stored, tc.postAccessToken)
 				}
 				return
 			}
@@ -610,9 +594,9 @@ func TestTokenManager_RefreshEvictsDeadCachedClientOnInvalidClient(t *testing.T)
 		if got := registerCalls.Load(); got != 0 {
 			t.Fatalf("/register called %d times during refresh, want 0", got)
 		}
-		storedToken, found, loadErr := store.LoadToken(srv.URL, endpoint)
-		if loadErr != nil || !found || storedToken.State != TokenStateReauthRequired {
-			t.Fatalf("stored token = (%+v, found=%v, err=%v), want reauth_required", storedToken, found, loadErr)
+		storedToken := loadStoredTokenRecord(t, store, srv.URL, endpoint)
+		if storedToken.State != TokenStateReauthRequired {
+			t.Fatalf("stored token = %+v, want reauth_required", storedToken)
 		}
 		if cached, clientFound, clientErr := store.LoadClient(srv.URL, DefaultRedirectURI); clientErr != nil || clientFound {
 			t.Fatalf("cached DCR client after refresh invalid_client = (%+v, found=%v, err=%v), want evicted", cached, clientFound, clientErr)
@@ -707,9 +691,9 @@ func TestTokenManager_RefreshEvictsDeadCachedClientOnInvalidClient(t *testing.T)
 		if strings.Contains(authErr.Error(), deadClientSecret) {
 			t.Fatalf("refresh error leaked manual secret: %v", authErr)
 		}
-		storedToken, found, loadErr := store.LoadToken(srv.URL, endpoint)
-		if loadErr != nil || !found || storedToken.State != TokenStateReauthRequired {
-			t.Fatalf("stored token = (%+v, found=%v, err=%v), want reauth_required", storedToken, found, loadErr)
+		storedToken := loadStoredTokenRecord(t, store, srv.URL, endpoint)
+		if storedToken.State != TokenStateReauthRequired {
+			t.Fatalf("stored token = %+v, want reauth_required", storedToken)
 		}
 		if cached, clientFound, clientErr := store.LoadClient(srv.URL, DefaultRedirectURI); clientErr != nil || clientFound {
 			t.Fatalf("cached manual client after refresh invalid_client = (%+v, found=%v, err=%v), want evicted", cached, clientFound, clientErr)
@@ -840,7 +824,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Refresh: %v", err)
 		}
-		obs := awaitValue(t, observed, "token endpoint observing the refresh")
+		obs := testwait.Receive(t, "the token endpoint to observe the refresh", observed)
 		if obs.err != nil {
 			t.Fatalf("observe pending record: %v", obs.err)
 		}
@@ -853,10 +837,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 		if updated.State != TokenStateOK || updated.AccessToken != "pending-rotated-access" {
 			t.Fatalf("updated record = %+v, want ok rotated record", updated)
 		}
-		stored, found, err := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-		}
+		stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		if stored.State != TokenStateOK || stored.RefreshToken != "pending-rotated-refresh" {
 			t.Fatalf("stored record = %+v, want ok with rotated refresh token", stored)
 		}
@@ -876,10 +857,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 			t.Fatal("Refresh succeeded against a closed port")
 		}
 		requireAuthErrorKind(t, err, ErrKindTransient)
-		stored, found, err := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-		}
+		stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		if stored.State != TokenStateOK {
 			t.Fatalf("stored state = %q, want %q after an unsent request", stored.State, TokenStateOK)
 		}
@@ -970,9 +948,9 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 			if tc.secret != "" && strings.Contains(err.Error(), tc.secret) {
 				t.Fatalf("error leaked authorization server description: %v", err)
 			}
-			stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-			if loadErr != nil || !found || stored.State != TokenStateReauthRequired {
-				t.Fatalf("stored = (%+v, found=%v, err=%v), want reauth_required", stored, found, loadErr)
+			stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
+			if stored.State != TokenStateReauthRequired {
+				t.Fatalf("stored = %+v, want reauth_required", stored)
 			}
 		})
 	}
@@ -1017,9 +995,9 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 			if updated.State != TokenStateOK || updated.AccessToken != tc.access {
 				t.Fatalf("updated record = %+v, want live ok rotated record", updated)
 			}
-			stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-			if loadErr != nil || !found || stored.State != TokenStateOK || stored.AccessToken != tc.access || stored.RefreshToken != tc.fresh {
-				t.Fatalf("stored record = (%+v, found=%v, err=%v), want live rotated record", stored, found, loadErr)
+			stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
+			if stored.State != TokenStateOK || stored.AccessToken != tc.access || stored.RefreshToken != tc.fresh {
+				t.Fatalf("stored record = %+v, want live rotated record", stored)
 			}
 			logText := logBuf.String()
 			sawWarning := false
@@ -1087,10 +1065,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 		if requests := server.Requests(); len(requests) != 0 {
 			t.Fatalf("token endpoint received %d requests, want 0", len(requests))
 		}
-		stored, found, err := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-		}
+		stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		if stored.State != TokenStateReauthRequired {
 			t.Fatalf("stored state = %q, want %q", stored.State, TokenStateReauthRequired)
 		}
@@ -1133,14 +1108,14 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 			updated, _, err := manager.addPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, record.SignInID, record.SignInGeneration, []string{"files:write"})
 			results <- pendingResult{record: updated, err: err}
 		}()
-		awaitSignal(t, contended, "pending scope update lock contention")
+		testwait.Receive(t, "the pending scope update to contend on the lock", contended)
 		if err := lock.Save(rotated); err != nil {
 			lock.Unlock()
 			t.Fatalf("save rotated record: %v", err)
 		}
 		lock.Unlock()
 
-		result := awaitValue(t, results, "AddPendingScopes")
+		result := testwait.Receive(t, "AddPendingScopes to return", results)
 		if result.err != nil {
 			t.Fatalf("AddPendingScopes: %v", result.err)
 		}
@@ -1157,10 +1132,7 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 		if len(result.record.DeniedScopeSets) != 0 {
 			t.Fatalf("denied scope sets = %v, want none before the scope is requested", result.record.DeniedScopeSets)
 		}
-		stored, found, err := store.LoadToken(record.Issuer, record.Endpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-		}
+		stored := loadStoredTokenRecord(t, store, record.Issuer, record.Endpoint)
 		if stored.AccessToken != "concurrent-rotated-access" || stored.RefreshToken != "concurrent-rotated-refresh" {
 			t.Fatalf("persisted tokens = %+v, want rotated tokens", stored)
 		}
@@ -1195,10 +1167,7 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 		if updated.AccessToken != "scope-fresh-access" || updated.State != TokenStateOK {
 			t.Fatalf("refreshed record = %+v, want rotated ok record", updated)
 		}
-		stored, found, err := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-		}
+		stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		if !slices.Equal(stored.PendingRequiredScopes, []string{"files:write"}) {
 			t.Fatalf("persisted pending scopes = %v, want preserved", stored.PendingRequiredScopes)
 		}
@@ -1287,10 +1256,7 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 			t.Fatalf("save new sign-in generation: %v", err)
 		}
 		lock.Unlock()
-		cleared, found, err := store.LoadToken(record.Issuer, record.Endpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken after new sign-in = %+v, found=%v, err=%v", cleared, found, err)
-		}
+		cleared := loadStoredTokenRecord(t, store, record.Issuer, record.Endpoint)
 		if cleared.SignInGeneration != 3 || len(cleared.DeniedScopeSets) != 0 {
 			t.Fatalf("new sign-in record = %+v, want generation 3 with denied state cleared", cleared)
 		}
@@ -1317,10 +1283,7 @@ func TestTokenManager_MarkReauthRequired(t *testing.T) {
 	if err := manager.markReauthRequired(context.Background(), record.Endpoint, record.Issuer, record.AccessToken, record.SignInGeneration, record.SignInID); err != nil {
 		t.Fatalf("markReauthRequired: %v", err)
 	}
-	stored, found, err := store.LoadToken(record.Issuer, record.Endpoint)
-	if err != nil || !found {
-		t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-	}
+	stored := loadStoredTokenRecord(t, store, record.Issuer, record.Endpoint)
 	if stored.State != TokenStateReauthRequired {
 		t.Fatalf("state = %q, want %q", stored.State, TokenStateReauthRequired)
 	}
@@ -1338,7 +1301,7 @@ func TestTokenManager_MarkReauthRequired(t *testing.T) {
 	}
 }
 
-func TestTokenManager_RefreshDispatchClassification(t *testing.T) {
+func TestTokenManager_RefreshDispatchOutcomes(t *testing.T) {
 	t.Parallel()
 
 	newManager := func(t *testing.T, client *http.Client) (*TokenManager, *Store, TokenRecord) {
@@ -1353,89 +1316,71 @@ func TestTokenManager_RefreshDispatchClassification(t *testing.T) {
 		return manager, store, record
 	}
 
-	t.Run("non-nil response without httptrace callbacks is ambiguous", func(t *testing.T) {
-		t.Parallel()
-		client := &http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusBadGateway,
-				Status:     "502 Bad Gateway",
-				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader("gateway failure body marker")),
-				Request:    request,
-			}, nil
-		})}
-		manager, store, record := newManager(t, client)
-		_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
-		if err == nil {
-			t.Fatal("Refresh succeeded on an HTTP error response")
-		}
-		requireAuthErrorKind(t, err, ErrKindReauthRequired)
-		if strings.Contains(err.Error(), "gateway failure body marker") {
-			t.Fatalf("error leaked response body: %v", err)
-		}
-		stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if loadErr != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, loadErr)
-		}
-		if stored.State != TokenStateReauthRequired {
-			t.Fatalf("stored state = %q, want %q", stored.State, TokenStateReauthRequired)
-		}
-	})
-
-	t.Run("partial write trace callbacks are ambiguous", func(t *testing.T) {
-		for _, tc := range []struct {
-			name   string
-			notify func(*httptrace.ClientTrace)
-		}{
-			{
-				name: "header field",
-				notify: func(trace *httptrace.ClientTrace) {
-					if trace.WroteHeaderField != nil {
-						trace.WroteHeaderField("Content-Type", []string{"application/x-www-form-urlencoded"})
-					}
-				},
+	cases := []struct {
+		name     string
+		respond  func(request *http.Request) (*http.Response, error)
+		leakBody string
+	}{
+		{
+			name: "non-nil response without httptrace callbacks is ambiguous",
+			respond: func(request *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Status:     "502 Bad Gateway",
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("gateway failure body marker")),
+					Request:    request,
+				}, nil
 			},
-			{
-				name: "wrote headers",
-				notify: func(trace *httptrace.ClientTrace) {
-					if trace.WroteHeaders != nil {
-						trace.WroteHeaders()
-					}
-				},
+			leakBody: "gateway failure body marker",
+		},
+		{
+			name: "header field write is ambiguous",
+			respond: func(request *http.Request) (*http.Response, error) {
+				if trace := httptrace.ContextClientTrace(request.Context()); trace != nil && trace.WroteHeaderField != nil {
+					trace.WroteHeaderField("Content-Type", []string{"application/x-www-form-urlencoded"})
+				}
+				return nil, errors.New("connection failed after partial write")
 			},
-			{
-				name: "wrote request",
-				notify: func(trace *httptrace.ClientTrace) {
-					if trace.WroteRequest != nil {
-						trace.WroteRequest(httptrace.WroteRequestInfo{})
-					}
-				},
+		},
+		{
+			name: "wrote headers is ambiguous",
+			respond: func(request *http.Request) (*http.Response, error) {
+				if trace := httptrace.ContextClientTrace(request.Context()); trace != nil && trace.WroteHeaders != nil {
+					trace.WroteHeaders()
+				}
+				return nil, errors.New("connection failed after partial write")
 			},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				client := &http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
-					if trace := httptrace.ContextClientTrace(request.Context()); trace != nil {
-						tc.notify(trace)
-					}
-					return nil, errors.New("connection failed after partial write")
-				})}
-				manager, store, record := newManager(t, client)
-				_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
-				if err == nil {
-					t.Fatal("Refresh succeeded after a partial write failure")
+		},
+		{
+			name: "wrote request is ambiguous",
+			respond: func(request *http.Request) (*http.Response, error) {
+				if trace := httptrace.ContextClientTrace(request.Context()); trace != nil && trace.WroteRequest != nil {
+					trace.WroteRequest(httptrace.WroteRequestInfo{})
 				}
-				requireAuthErrorKind(t, err, ErrKindReauthRequired)
-				stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-				if loadErr != nil || !found {
-					t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, loadErr)
-				}
-				if stored.State != TokenStateReauthRequired {
-					t.Fatalf("stored state = %q, want %q", stored.State, TokenStateReauthRequired)
-				}
-			})
-		}
-	})
+				return nil, errors.New("connection failed after partial write")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := &http.Client{Transport: roundTripperFunc(tc.respond)}
+			manager, store, record := newManager(t, client)
+			_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
+			if err == nil {
+				t.Fatal("Refresh succeeded on an ambiguous dispatch outcome")
+			}
+			requireAuthErrorKind(t, err, ErrKindReauthRequired)
+			if tc.leakBody != "" && strings.Contains(err.Error(), tc.leakBody) {
+				t.Fatalf("error leaked response body: %v", err)
+			}
+			stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
+			if stored.State != TokenStateReauthRequired {
+				t.Fatalf("stored state = %q, want %q", stored.State, TokenStateReauthRequired)
+			}
+		})
+	}
 }
 
 func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
@@ -1477,10 +1422,7 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 			if requests := server.Requests(); len(requests) != 0 {
 				t.Fatalf("token endpoint received %d requests, want 0 on configured client mismatch", len(requests))
 			}
-			stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-			if loadErr != nil || !found {
-				t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, loadErr)
-			}
+			stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
 			if stored.State != TokenStateOK || stored.AccessToken != record.AccessToken || stored.RefreshToken != record.RefreshToken {
 				t.Fatalf("record mutated on configured client mismatch: %+v", stored)
 			}
@@ -1511,7 +1453,7 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 				updated, refreshErr := refreshTestToken(context.Background(), manager, record, "", tc.cfg)
 				results <- tokenManagerRefreshResult{record: updated, err: refreshErr}
 			}()
-			awaitSignal(t, contended, "mismatch refresh lock contention")
+			testwait.Receive(t, "the mismatch refresh to contend on the lock", contended)
 			rotatedExpiry := tokenManagerTestNow.Add(time.Hour)
 			rotated := record
 			rotated.AccessToken = "rotated-access-token"
@@ -1522,15 +1464,12 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 				t.Fatalf("save rotated record: %v", err)
 			}
 			holder.Unlock()
-			result := awaitValue(t, results, "token refresh")
+			result := testwait.Receive(t, "the token refresh to return", results)
 			assertMismatch(t, result.err, record)
 			if requests := server.Requests(); len(requests) != 0 {
 				t.Fatalf("token endpoint received %d requests, want 0 on configured client mismatch", len(requests))
 			}
-			stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-			if loadErr != nil || !found {
-				t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, loadErr)
-			}
+			stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
 			if stored.State != TokenStateOK || stored.AccessToken != "rotated-access-token" || stored.RefreshToken != "rotated-refresh-token" {
 				t.Fatalf("record mutated on reuse mismatch: %+v", stored)
 			}
@@ -1684,10 +1623,7 @@ func TestTokenManager_RefreshRecoveryAndLockTimeout(t *testing.T) {
 		if requests := server.Requests(); len(requests) != 0 {
 			t.Fatalf("token endpoint received %d requests, want 0 for crashed refresh_pending", len(requests))
 		}
-		stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if loadErr != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, loadErr)
-		}
+		stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		if stored.State != TokenStateReauthRequired {
 			t.Fatalf("stored state = %q, want %q", stored.State, TokenStateReauthRequired)
 		}
@@ -1720,10 +1656,7 @@ func TestTokenManager_RefreshRecoveryAndLockTimeout(t *testing.T) {
 		if requests := server.Requests(); len(requests) != 0 {
 			t.Fatalf("token endpoint received %d requests, want 0 on lock timeout", len(requests))
 		}
-		stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if loadErr != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, loadErr)
-		}
+		stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		if stored.State != TokenStateOK || stored.AccessToken != record.AccessToken {
 			t.Fatalf("record mutated on lock timeout: %+v", stored)
 		}
@@ -1806,10 +1739,7 @@ func TestTokenManager_RefreshExpiredNewerCredentialRefreshesInsteadOfReusing(t *
 	if form.Get("refresh_token") != "valid-r2-refresh" {
 		t.Fatalf("refresh_token = %q, want valid-r2-refresh", form.Get("refresh_token"))
 	}
-	stored, found, err := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-	if err != nil || !found {
-		t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-	}
+	stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
 	if stored.State != TokenStateOK || stored.AccessToken != "fresh-t3-access" {
 		t.Fatalf("stored record = %+v, want ok with fresh-t3-access", stored)
 	}
@@ -1888,10 +1818,7 @@ func TestTokenManager_RefreshMissingClientSecretMarksReauthRequired(t *testing.T
 			if requests := server.Requests(); len(requests) != 0 {
 				t.Fatalf("token endpoint received %d requests, want 0", len(requests))
 			}
-			stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-			if loadErr != nil || !found {
-				t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, loadErr)
-			}
+			stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
 			if stored.State != TokenStateReauthRequired {
 				t.Fatalf("stored state = %q, want %q", stored.State, TokenStateReauthRequired)
 			}
@@ -1912,36 +1839,36 @@ func TestTokenManager_MarkReauthRequiredConditional(t *testing.T) {
 	if err := manager.markReauthRequired(context.Background(), record.Endpoint, record.Issuer, "token-v2", 2, "signin-other"); err != nil {
 		t.Fatalf("markReauthRequired(different sign-in): %v", err)
 	}
-	stored, found, err := store.LoadToken(record.Issuer, record.Endpoint)
-	if err != nil || !found || stored.State != TokenStateOK {
-		t.Fatalf("after different sign-in: stored=(%+v, found=%v, err=%v), want ok", stored, found, err)
+	stored := loadStoredTokenRecord(t, store, record.Issuer, record.Endpoint)
+	if stored.State != TokenStateOK {
+		t.Fatalf("after different sign-in: stored=%+v, want ok", stored)
 	}
 
 	// Different access token is left untouched.
 	if err := manager.markReauthRequired(context.Background(), record.Endpoint, record.Issuer, "token-v1", 2, record.SignInID); err != nil {
 		t.Fatalf("markReauthRequired(different token): %v", err)
 	}
-	stored, found, err = store.LoadToken(record.Issuer, record.Endpoint)
-	if err != nil || !found || stored.State != TokenStateOK {
-		t.Fatalf("after different token: stored=(%+v, found=%v, err=%v), want ok", stored, found, err)
+	stored = loadStoredTokenRecord(t, store, record.Issuer, record.Endpoint)
+	if stored.State != TokenStateOK {
+		t.Fatalf("after different token: stored=%+v, want ok", stored)
 	}
 
 	// Older sign-in generation is left untouched even if token string matched.
 	if err := manager.markReauthRequired(context.Background(), record.Endpoint, record.Issuer, "token-v2", 1, record.SignInID); err != nil {
 		t.Fatalf("markReauthRequired(older generation): %v", err)
 	}
-	stored, found, err = store.LoadToken(record.Issuer, record.Endpoint)
-	if err != nil || !found || stored.State != TokenStateOK {
-		t.Fatalf("after older generation: stored=(%+v, found=%v, err=%v), want ok", stored, found, err)
+	stored = loadStoredTokenRecord(t, store, record.Issuer, record.Endpoint)
+	if stored.State != TokenStateOK {
+		t.Fatalf("after older generation: stored=%+v, want ok", stored)
 	}
 
 	// Matching token and generation transitions to reauth_required.
 	if err := manager.markReauthRequired(context.Background(), record.Endpoint, record.Issuer, "token-v2", 2, record.SignInID); err != nil {
 		t.Fatalf("markReauthRequired(matching): %v", err)
 	}
-	stored, found, err = store.LoadToken(record.Issuer, record.Endpoint)
-	if err != nil || !found || stored.State != TokenStateReauthRequired {
-		t.Fatalf("after matching mark: stored=(%+v, found=%v, err=%v), want reauth_required", stored, found, err)
+	stored = loadStoredTokenRecord(t, store, record.Issuer, record.Endpoint)
+	if stored.State != TokenStateReauthRequired {
+		t.Fatalf("after matching mark: stored=%+v, want reauth_required", stored)
 	}
 }
 
@@ -1967,10 +1894,7 @@ func TestTokenManager_AddPendingScopesForCredential(t *testing.T) {
 	if applied {
 		t.Fatal("stale sign-in unexpectedly applied pending scopes")
 	}
-	stored, found, err := store.LoadToken(record.Issuer, record.Endpoint)
-	if err != nil || !found {
-		t.Fatalf("LoadToken = (%+v, found=%v, err=%v)", stored, found, err)
-	}
+	stored := loadStoredTokenRecord(t, store, record.Issuer, record.Endpoint)
 	if len(stored.PendingRequiredScopes) != 0 || len(stored.DeniedScopeSets) != 0 {
 		t.Fatalf("stale sign-in contaminated B's grant: pending=%v denied=%v", stored.PendingRequiredScopes, stored.DeniedScopeSets)
 	}
@@ -1983,10 +1907,7 @@ func TestTokenManager_AddPendingScopesForCredential(t *testing.T) {
 	if applied {
 		t.Fatal("stale sign-in generation unexpectedly applied pending scopes")
 	}
-	stored, found, err = store.LoadToken(record.Issuer, record.Endpoint)
-	if err != nil || !found {
-		t.Fatalf("LoadToken = (%+v, found=%v, err=%v)", stored, found, err)
-	}
+	stored = loadStoredTokenRecord(t, store, record.Issuer, record.Endpoint)
 	if len(stored.PendingRequiredScopes) != 0 || len(stored.DeniedScopeSets) != 0 {
 		t.Fatalf("stale generation contaminated B's grant: pending=%v denied=%v", stored.PendingRequiredScopes, stored.DeniedScopeSets)
 	}
@@ -2126,9 +2047,9 @@ func TestTokenManager_RefreshWaitsForClientLockDuringSecretRotation(t *testing.T
 		if !slices.Equal(gotSecrets, []string{newSecret}) {
 			t.Fatalf("token endpoint saw client secrets %v, want [%s]", gotSecrets, newSecret)
 		}
-		stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if loadErr != nil || !found || stored.State != TokenStateOK {
-			t.Fatalf("stored token = (%+v, found=%v, err=%v), want ok", stored, found, loadErr)
+		stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
+		if stored.State != TokenStateOK {
+			t.Fatalf("stored token = %+v, want ok", stored)
 		}
 	})
 
@@ -2178,9 +2099,9 @@ func TestTokenManager_RefreshWaitsForClientLockDuringSecretRotation(t *testing.T
 		if got := len(server.Requests()); got != 0 {
 			t.Fatalf("token endpoint received %d requests on client lock timeout, want 0", got)
 		}
-		stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if loadErr != nil || !found || stored.State != TokenStateOK {
-			t.Fatalf("stored token mutated on client lock timeout: (%+v, found=%v, err=%v)", stored, found, loadErr)
+		stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
+		if stored.State != TokenStateOK {
+			t.Fatalf("stored token mutated on client lock timeout: %+v", stored)
 		}
 	})
 }

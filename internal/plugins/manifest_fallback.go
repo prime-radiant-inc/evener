@@ -12,15 +12,6 @@ import (
 	agentplugin "primeradiant.com/evener/agent/plugin"
 )
 
-var (
-	manifestStat          = os.Stat
-	manifestReadFile      = readMetadataFile
-	manifestMarshal       = json.Marshal
-	manifestMarshalIndent = json.MarshalIndent
-	manifestMkdirAll      = (*os.Root).MkdirAll
-	manifestWriteFile     = (*os.Root).WriteFile
-)
-
 // hasPluginManifest reports whether dir already has a plugin.json under
 // either recognized manifest directory — the same two paths
 // agent/plugin.Load tries (.claude-plugin/ first, .codex-plugin/ as
@@ -28,53 +19,21 @@ var (
 // this stays in lock-step with Load's own fallback order.
 func hasPluginManifest(dir string) bool {
 	for _, mf := range []string{".claude-plugin", ".codex-plugin"} {
-		if _, err := manifestStat(filepath.Join(dir, mf, "plugin.json")); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, mf, "plugin.json")); err == nil {
 			return true
 		}
 	}
 	return false
 }
 
-// ensureManifestFallback makes a manifest-less plugin installable by
-// honoring its marketplace entry as a fallback manifest — the fix for
-// evener's real root cause (a bare MCP/npm-package plugin with no
-// .claude-plugin/plugin.json, e.g. private-journal-mcp in
-// superpowers-marketplace, had its entry's manifest-shaped fields silently
-// dropped and could not install). See the plan's Global Constraints for why
-// this triggers on manifest-ABSENCE alone rather than gating on the entry's
-// Strict field.
+// ensureManifestFallback gives a staged plugin without either manifest
+// an ordinary .claude-plugin/plugin.json before validation. Later readers
+// can load that directory without a catalog. We never add a file to an
+// in-place source or merge entry fields into an existing manifest.
 //
-// If dir already has a plugin.json (either flavor), this is a no-op — an
-// existing manifest is always authoritative; the entry's fields are only
-// ever a fallback, never a merge (strict:false's
-// entry-supplements/conflicts-with-an-existing-plugin.json behavior is out
-// of scope for v1).
-//
-// If dir has no plugin.json:
-//   - and dir is a cache directory evener materialized (staged), it writes a
-//     synthesized .claude-plugin/plugin.json built from the entry's fields,
-//     so every later Load() of dir (this install's own validation, a future
-//     session's ResolveForLaunch(), `evener plugin list`'s Broken check,
-//     evener-doctor) finds an ordinary on-disk manifest and needs no
-//     special-casing. The entry may declare no components at all — Claude
-//     Code installs that shape fine (e.g. private-journal-mcp in
-//     superpowers-marketplace: a bare npm MCP-server repo with no plugin
-//     scaffolding and a components-free entry), with the plugin
-//     contributing only whatever conventional dirs Load() auto-discovers —
-//     so the synthesized manifest may carry just the entry's
-//     name/description.
-//   - and dir is NOT a cache directory (staged=false — a directory-source
-//     plugin referenced in place, a local-dev/test convenience), it returns
-//     a clear error: evener will not write a generated file into a directory
-//     it does not own.
-//
-// The synthesized manifest goes beyond Claude Code's zero-component parity in
-// one way: if the entry declares no mcpServers of its own, detectNPMBinServer
-// inspects the source's package.json bin map and, when it unambiguously names
-// an existing script, wires it as a stdio MCP server — see that function for
-// the rules. The returned note (empty when nothing noteworthy happened) is an
-// install-time message for the user explaining why an MCP-server-shaped
-// plugin was NOT auto-wired; it is never an error.
+// An entry with no components is valid. Conventional directories can
+// still supply them. If the entry omits mcpServers, detectNPMBinServer
+// checks for a packaged Node server and may explain why it skipped one.
 func ensureManifestFallback(dir string, staged bool, cp CatalogPlugin) (note string, err error) {
 	if hasPluginManifest(dir) {
 		return "", nil
@@ -96,7 +55,7 @@ func ensureManifestFallback(dir string, staged bool, cp CatalogPlugin) (note str
 		Hooks:       cp.Hooks,
 		MCPServers:  mcpServers,
 	}
-	data, err := manifestMarshalIndent(manifest, "", "  ")
+	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("synthesizing manifest for plugin %q: %w", cp.Name, err)
 	}
@@ -110,10 +69,10 @@ func ensureManifestFallback(dir string, staged bool, cp CatalogPlugin) (note str
 		return "", fmt.Errorf("synthesizing manifest for plugin %q: %w", cp.Name, err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := manifestMkdirAll(root, ".claude-plugin", 0o755); err != nil {
+	if err := root.MkdirAll(".claude-plugin", 0o755); err != nil {
 		return "", fmt.Errorf("synthesizing manifest for plugin %q: %w", cp.Name, err)
 	}
-	if err := manifestWriteFile(root, filepath.Join(".claude-plugin", "plugin.json"), data, 0o644); err != nil {
+	if err := root.WriteFile(filepath.Join(".claude-plugin", "plugin.json"), data, 0o644); err != nil {
 		return "", fmt.Errorf("synthesizing manifest for plugin %q: %w", cp.Name, err)
 	}
 	return note, nil
@@ -143,10 +102,10 @@ func ensureManifestFallback(dir string, staged bool, cp CatalogPlugin) (note str
 // The wired command is `node ${CLAUDE_PLUGIN_ROOT}/<bin path>`; Load() expands
 // the root placeholder to the installed plugin dir.
 func detectNPMBinServer(dir, pluginName string) (servers json.RawMessage, note string) {
-	if _, err := manifestStat(filepath.Join(dir, ".mcp.json")); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, ".mcp.json")); err == nil {
 		return nil, "" // Load() picks up the plugin's own .mcp.json
 	}
-	data, err := manifestReadFile(filepath.Join(dir, "package.json"))
+	data, err := readMetadataFile(filepath.Join(dir, "package.json"))
 	if err != nil {
 		return nil, "" // not an npm repo
 	}
@@ -193,7 +152,7 @@ func detectNPMBinServer(dir, pluginName string) (servers json.RawMessage, note s
 		"command": "node",
 		"args":    []string{"${CLAUDE_PLUGIN_ROOT}/" + filepath.ToSlash(rel)},
 	}
-	out, err := manifestMarshal(map[string]any{binName: entry})
+	out, err := json.Marshal(map[string]any{binName: entry})
 	if err != nil {
 		return nil, "" // cannot happen for this shape; fail safe by not wiring
 	}

@@ -16,8 +16,10 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -30,23 +32,35 @@ func communicateCallArgs(id string, args map[string]any) llm.ToolCallData {
 	return agenttest.CommunicateCallArgs(id, args)
 }
 
-// TestCommunicate_ToolChoiceNotForced_OnEveryRequest checks the whole request
-// sequence, not just the first: no round may force a tool call, including the
-// rounds that follow a communicate. See TestProcessInput_ToolChoiceIsNeverForced
-// for why forcing is unsafe.
+// TestCommunicate_ToolChoiceNotForced_OnEveryRequest pins the decision that
+// evener asks for a tool call rather than forcing one, on the first request and
+// on the rounds that follow a communicate. Forcing is unsafe against the
+// arbitrary gateways and models evener targets: a model that cannot honor a
+// forcing tool_choice has no legal way to stop, and glm-5.2-vision demonstrably
+// runs away under it (measured 3/3 non-terminating responses, 83-373 tool calls,
+// no finish_reason, against 3/3 clean single-call responses under "auto").
+//
+// The result-tool contract is enforced in software instead, by
+// bare-text steering and the delegate communicate nudge; see
+// TestBareText_RedirectsToCommunicate.
 func TestCommunicate_ToolChoiceNotForced_OnEveryRequest(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	c := llm.NewClient()
 
-	comm := communicateCall("c1", "done")
+	status := communicateCallArgs("c1", map[string]any{
+		"content": "Starting the work.",
+		"next":    tool.CommunicateNextSendAndContinue,
+	})
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(comm)
+		return agenttest.ToolCallResponse(status)
+	}, func(req llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(communicateCall("c2", "done"))
 	})
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
@@ -55,8 +69,8 @@ func TestCommunicate_ToolChoiceNotForced_OnEveryRequest(t *testing.T) {
 	sess.Close()
 
 	reqs := f.Requests()
-	if len(reqs) == 0 {
-		t.Fatalf("expected at least 1 request")
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want the first and the one after the communicate", len(reqs))
 	}
 	for i, req := range reqs {
 		if req.ToolChoice == nil {
@@ -86,7 +100,7 @@ func TestCommunicate_ResultExitsLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
@@ -124,7 +138,7 @@ func TestCommunicate_StatusMessageContinuesTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
@@ -221,7 +235,7 @@ func TestCommunicate_StructuredOutputExitsLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
@@ -273,7 +287,7 @@ func TestCommunicate_FirstTerminalResultWins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
@@ -402,10 +416,6 @@ func TestCommunicate_StatusBatchedWithDelegateDoesNotEndTurn(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	f.setRootSessionID(sess.ID())
-	// TRIPWIRE: every step here is a scripted single/two-round adapter call
-	// answered in-process with no I/O; the parent turn normally completes in
-	// well under a second. 30s only fires on a genuine hang, not scheduler
-	// contention under a loaded suite.
 	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "start the observer flow", nil)
 	if err != nil {
@@ -543,26 +553,6 @@ func TestCommunicateRegistryDispatchPreservesExactStructuredIntegers(t *testing.
 		t.Fatalf("terminal structured result = %s, want the exact integer 9007199254740993", packet.StructuredResult)
 	}
 }
-
-// A provider that double-encodes the output object reaches the same terminal
-// capture through the repair promotion, which must preserve exact integers
-// too: otherwise the guarantee depends on which JSON shape the model chose.
-func TestStringifiedCommunicateOutputPreservesExactIntegers(t *testing.T) {
-	t.Parallel()
-	decoded, err := decodeDefaultCommunicateOutputString(
-		`{"message":"report","data":{"large_id":9007199254740993},"artifacts":[]}`)
-	if err != nil {
-		t.Fatalf("decode stringified output: %v", err)
-	}
-	data, ok := decoded["data"].(map[string]any)
-	if !ok {
-		t.Fatalf("data = %#v, want an object", decoded["data"])
-	}
-	if got, ok := data["large_id"].(json.Number); !ok || got != json.Number("9007199254740993") {
-		t.Fatalf("large_id = %#v, want json.Number 9007199254740993", data["large_id"])
-	}
-}
-
 func TestCommunicateCapturesEmptyRawStructuredOutputForCustomSchema(t *testing.T) {
 	t.Parallel()
 	var captured any
@@ -639,7 +629,7 @@ func TestCommunicate_BareTextFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err == nil {
@@ -747,7 +737,7 @@ func TestCommunicate_ClientSteeringBeforeResultProjectsValidNextRequest(t *testi
 	}
 	t.Cleanup(sess.Close)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	firstTurn := make(chan error, 1)
 	go func() {
@@ -857,28 +847,19 @@ func TestCommunicate_TerminalClientSteeringRunsAfterTheTerminalResult(t *testing
 		t.Fatalf("provider requests = %d, want initial terminal turn plus carrier turn", got)
 	}
 
-	// The acceptance-time wake still fires; it finds nothing left to carry.
-	select {
-	case <-wake:
-		// The scripted in-process adapter and channel wake should complete well
-		// within this bound; 5s only fires on a genuine synchronization hang.
-		// TRIPWIRE: deterministic in-process wake, not synchronization; this
-		// bound is far above the expected completion time and catches hangs.
-	case <-time.After(5 * time.Second):
-		t.Fatal("pending steering wake did not arrive")
-	}
+	testwait.Receive(t, "the pending steering wake", wake)
 	if _, ran, err := sess.ProcessPendingUserInput(context.Background(), nil); err != nil {
 		t.Fatalf("ProcessPendingUserInput: %v", err)
 	} else if ran {
 		t.Fatal("the wake ran a second carrier for steering the input already carried")
 	}
 
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.PendingExecutions) != 0 || len(snapshot.SteeringOrder) != 0 {
 		t.Fatalf("client steering remains pending after carrier: pending=%v order=%v", snapshot.PendingExecutions, snapshot.SteeringOrder)
 	}
 	record := snapshot.Journal["steer_terminal_race"]
-	if record.ExecutionState != "incorporated" || record.OperationState != clientMutationOperationTerminal {
+	if record.ExecutionState != "incorporated" || record.OperationState != mutationstore.OperationTerminal {
 		t.Fatalf("steering mutation state = operation=%q execution=%q, want terminal/incorporated", record.OperationState, record.ExecutionState)
 	}
 }
@@ -967,7 +948,7 @@ func TestCommunicate_SchemaRejectsMalformedOutput(t *testing.T) {
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
 	rawArgs, _ := json.Marshal(map[string]any{
-		"message": "output.message must be a string",
+		"content": "output.message must be a string",
 		"next":    tool.CommunicateNextSendAndEndTurn,
 		"output": map[string]any{
 			"message": false,
@@ -1061,12 +1042,13 @@ func TestCommunicate_ModelFacingSchemaOmitsIntent(t *testing.T) {
 
 	var communicate *llm.ToolDefinition
 	var readFile *llm.ToolDefinition
-	for i := range sess.cachedToolDefs {
-		switch sess.cachedToolDefs[i].Name {
+	defs := sess.ToolDefinitions()
+	for i := range defs {
+		switch defs[i].Name {
 		case "communicate":
-			communicate = &sess.cachedToolDefs[i]
+			communicate = &defs[i]
 		case "read_file":
-			readFile = &sess.cachedToolDefs[i]
+			readFile = &defs[i]
 		}
 	}
 	if communicate == nil {
@@ -1105,9 +1087,10 @@ func TestCommunicate_ModelFacingSchemaOmitsIntentForResultAlias(t *testing.T) {
 	defer sess.Close()
 
 	var respond *llm.ToolDefinition
-	for i := range sess.cachedToolDefs {
-		if sess.cachedToolDefs[i].Name == "respond" {
-			respond = &sess.cachedToolDefs[i]
+	defs := sess.ToolDefinitions()
+	for i := range defs {
+		if defs[i].Name == "respond" {
+			respond = &defs[i]
 			break
 		}
 	}
@@ -1141,7 +1124,7 @@ func TestCommunicate_EmitsEvent(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
@@ -1189,7 +1172,7 @@ func TestCommunicate_AvailableImmediately(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "quick task", nil)
 	if err != nil {

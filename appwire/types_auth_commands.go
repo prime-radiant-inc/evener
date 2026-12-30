@@ -599,6 +599,8 @@ type LaunchConfigLayer struct {
 	ProviderIdleTimeout         string            `json:"providerIdleTimeout,omitempty"`
 	Sandbox                     string            `json:"sandbox,omitempty"`
 	CommitProvenance            string            `json:"commitProvenance,omitempty"`
+	SessionSpawning             *bool             `json:"sessionSpawning,omitempty"`
+	WorktreeDir                 string            `json:"worktreeDir,omitempty"`
 	SandboxNet                  *bool             `json:"sandboxNet,omitempty"`
 	MaxRounds                   *int              `json:"maxRounds,omitempty"`
 	MaxSubagentDepth            *int              `json:"maxSubagentDepth,omitempty"`
@@ -633,7 +635,7 @@ func (l LaunchConfigLayer) MarshalJSON() ([]byte, error) {
 	type alias LaunchConfigLayer
 	a := alias(l)
 	a.ModelFallbacks = nil
-	raw, err := marshalLaunchConfig(a)
+	raw, err := json.Marshal(a)
 	if err != nil {
 		return nil, err
 	}
@@ -641,22 +643,16 @@ func (l LaunchConfigLayer) MarshalJSON() ([]byte, error) {
 		return raw, nil
 	}
 	var obj map[string]json.RawMessage
-	if err := unmarshalLaunchConfig(raw, &obj); err != nil {
+	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
 	}
-	modelFallbacks, err := marshalModelFallbacks(l.ModelFallbacks)
+	modelFallbacks, err := json.Marshal(l.ModelFallbacks)
 	if err != nil {
 		return nil, err
 	}
 	obj["modelFallbacks"] = modelFallbacks
-	return marshalLaunchConfig(obj)
+	return json.Marshal(obj)
 }
-
-var (
-	marshalLaunchConfig   = json.Marshal
-	unmarshalLaunchConfig = json.Unmarshal
-	marshalModelFallbacks = json.Marshal
-)
 
 // MCPServerSpec mirrors launchconfig.MCPServerSpec on the wire.
 type MCPServerSpec struct {
@@ -670,9 +666,10 @@ type LaunchConfigResolved struct {
 	Effective   LaunchConfigLayer            `json:"effective"`
 	Layers      map[string]LaunchConfigLayer `json:"layers"`
 	Provenance  map[string]string            `json:"provenance"`
-	Repo        *RepoLaunchConfigStatus      `json:"repo,omitempty"`  // .evener/launch.toml
-	Local       *RepoLaunchConfigStatus      `json:"local,omitempty"` // .evener/launch.local.toml
-	MCP         *RepoLaunchConfigStatus      `json:"mcp,omitempty"`   // .evener/mcp.json
+	Repo        *RepoLaunchConfigStatus      `json:"repo,omitempty"`     // .evener/launch.toml
+	Local       *RepoLaunchConfigStatus      `json:"local,omitempty"`    // .evener/launch.local.toml
+	MCP         *RepoLaunchConfigStatus      `json:"mcp,omitempty"`      // .evener/mcp.json
+	NamedMCP    []RepoLaunchConfigStatus     `json:"namedMcp,omitempty"` // MCP config files in the project that its launch files name
 	Diagnostics []LaunchConfigDiagnostic     `json:"diagnostics,omitempty"`
 }
 
@@ -846,18 +843,9 @@ type MarketplaceUnregisteredCloneRemainsData struct {
 	AppliedUnavailable bool                    `json:"appliedUnavailable,omitempty"`
 }
 
-// MarketplaceRemoveAppliedData is the WireError.Data payload for
-// ErrorMarketplaceRemoveApplied: the removal APPLIED (the unregister save
-// landed and the clone cleanup that follows it completed) but the fresh read
-// that would carry the updated list to the caller failed. AppliedUnavailable
-// is true on this path - the failed read is the whole reason this outcome
-// exists - so a consumer reconciling the removal must not read the missing
-// list as "every marketplace gone", and must not retry: the removal already
-// applied, so a retry finds ErrMarketplaceNotFound. Applied is deliberately
-// absent (unlike MarketplaceUnregisteredCloneRemainsData, whose read can
-// succeed): no snapshot was read, and the wire carries no substitute for one.
-// The consumer binding is deliberately deferred to the marketplace
-// reconciliation successors (#1954 SDK, #1960 web).
+// MarketplaceRemoveAppliedData signals that unregister and cleanup succeeded
+// but the following list read failed. Fetch a fresh list. The absence of a
+// snapshot neither clears other registrations nor calls for another removal.
 type MarketplaceRemoveAppliedData struct {
 	EvenerErrorInfo    ErrorInfo `json:"evenerErrorInfo"`
 	AppliedUnavailable bool      `json:"appliedUnavailable,omitempty"`
@@ -870,11 +858,10 @@ type MarketplaceAddParams struct {
 	Source MarketplaceSourceInput `json:"source"`
 }
 
-// MarketplaceEditParams is the params for evener/marketplace/edit (spec
-// 2026-09-07 §3). NewName renames the registered marketplace (empty means
-// unchanged); Source replaces its source and re-fetches it (absent means
-// unchanged). Installed plugins are unaffected beyond being re-keyed under
-// the new name.
+// MarketplaceEditParams can rename a marketplace and change its source
+// in one request. An empty NewName keeps the name. Omitting Source keeps
+// the existing catalog. A rename changes registry keys and preserves
+// installed paths.
 type MarketplaceEditParams struct {
 	Name    string                  `json:"name"`
 	NewName string                  `json:"newName,omitempty"`
@@ -923,13 +910,9 @@ type PluginEntry struct {
 	GitCommitSha string `json:"gitCommitSha,omitempty"`
 	InstalledAt  int64  `json:"installedAt"`
 	LastUpdated  int64  `json:"lastUpdated"`
-	// UpdateAvailable is true when the last evener/plugin/checkUpdates found a
-	// newer version: a newer remote commit for a git-backed plugin, or new
-	// contents in its marketplace, which the check refreshes first, for one
-	// stored in its marketplace's own repo. Absent means no known update: no check has run,
-	// the check found the plugin current or could not read its source, or the
-	// plugin is used in place from a directory. Clients offer Upgrade only when
-	// it is true.
+	// UpdateAvailable means a check found a different revision for this
+	// installation. A missing flag also covers unknown revisions, failed
+	// checks, and sources used in place. Offer Upgrade only when true.
 	UpdateAvailable bool `json:"updateAvailable,omitempty"`
 }
 
@@ -987,11 +970,10 @@ type PluginComponents struct {
 	Warnings   []string          `json:"warnings,omitempty"`
 }
 
-// PluginComponentsResult is one target's answer: its target echoed back, its
-// components, or an error. Components nil with a non-empty Error is a
-// broken/unreadable target; both empty is a loadable plugin with zero
-// components. Per-target failures never fail the batch: the call returns 200
-// with an Error on the affected rows only.
+// PluginComponentsResult echoes one target in request order. A successful
+// load returns Components, including an empty inventory for a plugin with
+// no components. A failed load sets Error on that row. Validate all target
+// forms before loading any of them.
 type PluginComponentsResult struct {
 	PluginComponentsTarget
 	Components *PluginComponents `json:"components,omitempty"`
@@ -1137,42 +1119,25 @@ type SettingsOperationStoreQuarantine struct {
 	QuarantineEpoch uint64 `json:"quarantineEpoch,omitempty"`
 }
 
-// SettingsPastIndexOverview describes the past-session SQLite index. Settings
-// → General renders Path/Size/PerPage; Settings → Storage renders Path/Size/
-// Count — both from this same object (the frontend reads hub.pastIndex for
-// both pages; the value is not duplicated under Storage).
-// Source: web_settings.go settingsData.PastIndexPath/PastIndexSize/
-// PastPerPage/PastCount.
+// SettingsPastIndexOverview combines file details for the rebuildable
+// metadata search mirror with settings and counts from the hub.
 type SettingsPastIndexOverview struct {
-	// Path is the past-index SQLite file path, tilde-shortened against $HOME.
-	// Source: web_settings.go tildeHome(cfg.PastIndexPath).
+	// Path names the mirror beside past_index_db, with the home directory
+	// abbreviated as ~.
 	Path string `json:"path,omitempty"`
-	// Size is a human-readable file size (e.g. "48 MB"), empty if the file
-	// does not exist yet. Source: web_settings.go fileSizeHuman(cfg.PastIndexPath).
+	// Size is the mirror file's human-readable size when available.
 	Size string `json:"size,omitempty"`
-	// PerPage is the configured /past results-per-page.
-	// Source: web_settings.go settingsData.PastPerPage (cfg.PastPerPage).
+	// PerPage reports past_results_per_page. Search has its own result limits.
 	PerPage int `json:"perPage,omitempty"`
-	// Count is the total number of indexed session metas, all-time — NOT a
-	// count of currently-live/running sessions. The legacy storage.html
-	// template's own copy calls this "currently tracking N sessions", which is
-	// this same all-time indexed total. A genuine live-daemon count exists
-	// (cfg.Roster) but is intentionally not surfaced here: no legacy settings
-	// template ever rendered one.
-	// Source: web_settings.go settingsData.PastCount (len(cfg.Past.AllMetas())).
+	// Count is the number of session entries in memory. It can include live
+	// sessions and can be positive before the hub builds the mirror.
 	Count int `json:"count,omitempty"`
 }
 
-// SettingsStorageOverview is the Settings → Storage section (cmd/evener-hub/
-// templates/partials/settings/storage.html). RunDir and the past-index
-// path/size/count that storage.html also renders are not duplicated here —
-// see SettingsHubOverview / SettingsPastIndexOverview, which the frontend
-// reads for those (single source of truth; both live in the one overview
-// response already).
+// SettingsStorageOverview supplies the State dir row in Storage. The hub
+// overview supplies Run dir and Past index.
 type SettingsStorageOverview struct {
-	// StateDir is the root directory for hub state: auth token, credentials,
-	// and project sub-directories.
-	// Source: web_settings.go settingsData.StateDir (cfg.StateDir).
+	// StateDir derives from state_glob and can differ from hub_state_root.
 	StateDir string `json:"stateDir,omitempty"`
 }
 

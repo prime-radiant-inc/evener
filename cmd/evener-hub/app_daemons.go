@@ -123,8 +123,8 @@ func daemonRetireRef(params appwire.DaemonRetireParams) (appwire.Ref, error) {
 // the daemon re-proves exact ownership before and after its claim, so a
 // thread/clear that lands under an uncommitted claim aborts it. Its answer can
 // now arrive after a request sent later; responses pair to their request id,
-// and the panel fences a stale list answer by generation
-// (daemonResidents.ts latestGeneration, refreshAfterInflight). A retire is
+// and the panel fetches a new list once the retire answers and any list request
+// already in flight settles (daemonResidents.ts refreshAfterInflight). A retire is
 // retry-safe — the daemon re-proves exact ownership and answers a retryable
 // lifecycle when a claim is already preparing — so the pool's Unavailable
 // refusal at its cap is one a client can simply retry.
@@ -232,9 +232,8 @@ func listDaemons(_ context.Context, cfg hubcore.WebConfig) (appwire.DaemonListRe
 				row.ProbeState = "stale"
 			}
 		}
-		if sessionID != "" && archiveDecisions[hubcore.ArchiveKey{Kind: "session", ID: sessionID}] {
-			row.Archived = true
-		}
+		decisionID := hubcore.SessionDecisionID(archiveDecisions, sessionID, resident.Entry.WorkspaceRef)
+		row.Archived = archiveDecisions[hubcore.ArchiveKey{Kind: "session", ID: decisionID}]
 		// Archived rows stay visible with retirement disabled: archive is a
 		// separate axis from probe freshness, and retiring an archived session's
 		// daemon is not offered.
@@ -367,9 +366,9 @@ func retireDaemon(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 // archivedRetireRefusal refuses a safe retire of a daemon whose session is
 // archived. Archived rows stay visible with retirement disabled, and the
 // decision is revalidated at action time so a row rendered before the archive
-// (or an unarchived row for an archived session) cannot still retire. Both the
-// resolved session id and the alias thread id are checked, since the archive
-// decision is keyed by the stored session id.
+// (or an unarchived row for an archived session) cannot still retire. The
+// decision on the daemon's conversation counts and, while there is none, one on
+// its session or its alias thread.
 func archivedRetireRefusal(cfg hubcore.WebConfig, entry rendezvous.Entry) error {
 	if cfg.Archive == nil {
 		return nil
@@ -382,7 +381,8 @@ func archivedRetireRefusal(cfg hubcore.WebConfig, entry rendezvous.Entry) error 
 		if id == "" {
 			continue
 		}
-		if decisions[hubcore.ArchiveKey{Kind: "session", ID: id}] {
+		decisionID := hubcore.SessionDecisionID(decisions, id, entry.WorkspaceRef)
+		if decisions[hubcore.ArchiveKey{Kind: "session", ID: decisionID}] {
 			return appwire.Conflict("archived daemons cannot be safely retired")
 		}
 	}

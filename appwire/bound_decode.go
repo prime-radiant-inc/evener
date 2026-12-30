@@ -46,7 +46,7 @@ func requestTarget(out any) (newStorage func() any, copyInto func(any)) {
 		func(decoded any) { elem.Set(reflect.ValueOf(decoded).Elem()) }
 }
 
-// decodeFrameBound decodes data the way decodeFrame does, and additionally
+// decodeFrameBound decodes data the way Message.UnmarshalJSON does, and additionally
 // decodes a response frame's result into storage the binder resolves for its id
 // when the frame is large enough to pay for the header walk. The returned storage
 // is set only when one pass both validated the frame and filled it; every other
@@ -63,7 +63,10 @@ func decodeFrameBound(data []byte, bind frameBinder) (Message, any, error) {
 		}
 	}
 	var msg Message
-	if err := decodeFrame(&msg, data); err != nil {
+	// Frames decode through Message.UnmarshalJSON directly: json.Unmarshal would
+	// first scan the whole frame only to hand the same bytes to that method,
+	// which validates them itself.
+	if err := msg.UnmarshalJSON(data); err != nil {
 		return Message{}, nil, err
 	}
 	return msg, nil, nil

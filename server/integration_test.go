@@ -9,24 +9,14 @@ import (
 func TestIntegration_StatusUpdates(t *testing.T) {
 	srv := NewServer(ServerConfig{AppReplaySize: 100})
 
-	evs := make(chan events.SessionEvent, 10)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		bridgeForTest(srv, evs, nil)
-	}()
-
-	// Send session start event, then close to let the bridge helper drain and exit.
-	evs <- events.SessionEvent{
+	feedBridge(srv, events.SessionEvent{
 		Kind:      events.EventSessionStart,
 		SessionID: "test-session",
 		Data: events.SessionStartData{
 			Profile: "openai",
 			Model:   "gpt-5",
 		},
-	}
-	close(evs)
-	<-done // All events have been processed; status is now stable.
+	})
 
 	thread := srv.appThread()
 	if thread.SessionID != "test-session" {

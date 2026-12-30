@@ -56,40 +56,27 @@ the area they exercise.
   shutdown title-bar actions hit the daemon end-to-end (kata
   `gx92`; surfaced kata `k7t8` — interrupt is unwired in
   production).
-- `web-steer-live-turn.md` — web-hub counterpart: both the
-  input-area `steer` button and the `/steer` ⌘K palette command
-  inject a STEERING transcript entry mid-turn, the conversation
-  pane renders the steering divider, the model adapts, and the
-  session continues to idle (kata `a08v`; surfaced kata `gsv2` —
-  palette closes silently if the turn ends between opening and
-  submit, masking the no-active-turn error).
-- `web-queue-then-completes.md` — web counterpart of the
-  queue-then-completes scenario.
-- `web-queue-then-drain-as-steer.md` — web counterpart: Shift+Enter
-  (or the `send as steer` button) drains the pending queue as a
-  steer event.
-- `web-steer-no-active-turn-guard.md` — verifies the Composer's browser
-  guard: Shift+Enter in IDLE sends no RPC, preserves the text, and shows a
-  visible `no active turn` toast. AppWire v3's idle carrier acceptance is a
-  separate invariant.
-- `web-steer-success-reconciles.md` — happy path: pending pulse
-  appears on click, replaced by authoritative STEERING divider when
-  the daemon's evener/steering/injected notification arrives.
+- `web-steer-live-turn.md` — steer a running turn from the composer
+  and the command palette. Check the next model request.
+- `web-queue-then-completes.md` — follow a queued message into the next turn.
+- `web-queue-then-drain-as-steer.md` — steer with the whole queue and
+  draft, check a stale revision, and promote a single row.
+- `web-steer-no-active-turn-guard.md` — refuse Shift+Enter when idle
+  with an empty queue and keep the draft.
+- `web-steer-success-reconciles.md` — follow a pending steer through
+  acceptance to one recorded human message.
 - `lazy-transcript-loading.md` — a large transcript cold-loads only the
   latest window (`thread/read{turnLimit}`) and pages older turns in as
   the reader nears the top, prepended above the live content without
   moving what they were reading (commits `49445a1d`, `2d36b225`).
-- `attention-needs-you-end-to-end.md` — the attention & status model's
-  single-tab happy path: an `awaiting` session drives its own rail row,
-  the tab title, and the favicon live, plus the interrupt guard-rail.
-  Notifications must be opted into before the first load.
+- `attention-needs-you-end-to-end.md` follows a request for a written
+  reply through the sidebar, title count, and optional tab icon. Check
+  that a reply clears it and an interrupt leaves no new request.
 - `web-thread-clear-replaces-session.md` — web command-palette clear replaces
   the live instance while preserving the stable session ref and keeping the
   pane usable for a new turn (issue `#139`).
-- `status-vocabulary-roundtrip.md` — the attainable needs-you and
-  question-waiting states read the same across the web rail and the
-  session title HoverCard; a deterministic gate pins
-  the whole `hubapi.StateWord` vocabulary (Track A §1-2).
+- [Status labels](status-vocabulary-roundtrip.md) compares question
+  forms and reply requests in AppWire, the sidebar, and hover cards.
 
 ## Compaction (the `compact` tool)
 
@@ -152,11 +139,9 @@ the Past index's Recent list.
 
 ## Goal engine (`/goal`)
 
-- `web-goal-set-and-complete.md` — set a `/goal` from the ⌘K palette
-  and watch it drive to completion: appwire `goal/set` accepted (A6
-  capability gate), status pill `goal <status> · <N> turns`, the
-  compact continuation marker rendered as a "Goal" systemMessage (B6,
-  not the full prompt), and the terminal report.
+- `web-goal-set-and-complete.md` sets a goal from the desktop
+  palette. Compare the goal row, compact continuation marker,
+  AppWire state, and actual file contents.
 
 ## Shared notes
 
@@ -178,26 +163,15 @@ the Past index's Recent list.
 
 ## `ask_user` (interactive questions)
 
-End-to-end coverage for the `ask_user` tool (design:
-`docs/superpowers/specs/2026-07-03-ask-user-question-tool-design.md`): the model asks
-structured questions, the asking round ends the turn into the `awaiting` state, and the
-reply is the user's next ordinary message.
+A successful call can leave a session `awaiting`. Verify `askPending`
+and the recorded questions. See [session questions](../../docs/product/session-questions.md).
 
-- `ask-web-answer.md` — a posted question ends the turn into `awaiting`; the web card
-  renders the model's real options, an answer + note composes and reaches the model as the
-  next user message.
-- `ask-cross-session-notify.md` — from a *different* session's viewport, an awaiting
-  session surfaces in the sidebar's NeedsYou tier + count badge and fires the OS
-  notification channel.
-- `ask-two-clients.md` — two clients on one awaiting session: the loser's card converges to
-  the winner's settled echo; a losing submit never produces a second user message.
-- `ask-restart-rederive.md` — a daemon killed with an unanswered ask reports `awaiting` on
-  its first `/status` after restart, and the form is still answerable.
-- `ask-noninteractive-invisible.md` — `ask_user` is unregistered (not merely disabled) in
-  `--non-interactive` and one-shot sessions.
-- `ask-subagent-invisible.md` — a delegate can neither see nor call `ask_user`; notes that
-  the `grant_tools` protected-grant rejection is deterministic-only today (no live caller
-  yet — see the card's Sharp edges).
+- [Browser answer](ask-web-answer.md) checks the selected option and note in the actual reply.
+- [Cross-session notification](ask-cross-session-notify.md) checks attention from another session.
+- [Two clients](ask-two-clients.md) checks concurrent replies and recovery after a refusal.
+- [Restart](ask-restart-rederive.md) checks the first typed read after resume.
+- [Unattended runs](ask-noninteractive-invisible.md) compares the default registry with a one-shot responder.
+- [Delegates](ask-subagent-invisible.md) checks live and restored children and the grant guard.
 
 ## Image attachments
 
@@ -281,9 +255,9 @@ shape (refs, snippets, scan stats, window headers, Turn numbering).
   range read judges whether the child actually ran the commands it claims
   (the delegation trust-but-verify loop).
 - `transcript-read-jsonl-debug-hatch.md` — `format:"jsonl"` returns bounded
-  semantic NDJSON (one header, then entries); provider attempts require an
-  explicit API-log summary and attempt/body expansion. Asserts the agent picks
-  markdown, not JSONL, when the goal is comprehension.
+  semantic NDJSON (one header, then entries), with no system prompt or provider
+  API records. Asserts the agent picks markdown, not JSONL, when the goal is
+  comprehension.
 - `transcript-find-scope-all-projects.md` — `scope:"all_projects"`
   (with a shared `--state-dir`, distinct `--dir`s) finds a session in a
   different project bucket; default scope misses it, the cross-bucket
@@ -311,11 +285,9 @@ shape (refs, snippets, scan stats, window headers, Turn numbering).
   short-job race (a job that finished before any running-filtered list
   is still visible unfiltered), and mid-turn re-orientation before any
   terminal notification has been delivered.
-- `job-nested-visibility.md` — a delegate's nested shell job appears
-  only under `job_list(include_nested=true)`, reads and stops through
-  the single parent-visible `job_id` (routing-if-live, so a confirmed
-  stop rather than `not_controllable`), and its output stays readable
-  after the delegate is finished.
+- `job-nested-visibility.md` — list a delegate's shell with `include_nested`,
+  read its output, stop it through the live owner, and read it again after
+  the delegate reports.
 - `job-notification-semantics.md` — exactly one terminal notification for
   each notification-armed shell job, the `<job-notification>` block's exact
   field set, and fires that land mid-turn queueing to the turn boundary
@@ -377,8 +349,8 @@ shape (refs, snippets, scan stats, window headers, Turn numbering).
   (`target`/`send` deleted from the schema at `9d0d777c6`, so it dies in
   JSON-schema validation), and the closest legal observer variant
   survives a tool-heavy turn.
-- `sidecar-approval-broker-communicate.md` - approval broker watches
-  caller `communicate` frames and packages an explicit approval packet.
+- `sidecar-approval-broker-communicate.md` checks a parent watch
+  and a simulated decision in the observer's report.
 - `sidecar-drift-detector-communicate.md` - drift detector flags a
   scope-change signal without waking on ordinary assistant turns.
 - `sidecar-artifact-freshness-communicate.md` - artifact freshness
@@ -391,11 +363,9 @@ shape (refs, snippets, scan stats, window headers, Turn numbering).
   secret.
 - `sidecar-stuckness-read-file-error.md` - stuckness observer wakes
   only on `read_file` errors and reports a missing-input alert.
-- `sidecar-test-triage-shell-frame.md` - test triage observer reads a
-  failure signature out of an `assistant.tool` watch frame; pins that a
-  parent-source observer gets event payloads, never a cross-session
-  read (renamed from `sidecar-test-triage-output-match`, kata
-  `f9gn`).
+- `sidecar-test-triage-shell-frame.md` — diagnose a short foreground
+  failure from an `assistant.tool` frame. A separate local output read
+  needs an exact job ID.
 - `sidecar-feedback-governor-communicate.md` - loop governor reports
   repeated-tool-choice risk from an explicit caller frame.
 - `sidecar-quality-auditor-communicate.md` - quality auditor flags a
@@ -491,18 +461,18 @@ should replace it with.
 - `ended-session-metrics.md` — an ended session's work
   time/tokens/cost surface via the web
   details panel (the WS2 gap-fill).
-- `enter-to-send-toggle-composer.md` — the Enter-to-send Settings toggle
-  live-swaps Enter/Shift+Enter between newline-insertion and send/steer.
+- `enter-to-send-toggle-composer.md` — toggle **Enter sends** and
+  check submission, steering, and newlines without reloading.
 - `font-size-presets-visible.md` — cycling S/M/L/XL visibly changes text
   size across the sidebar, transcript, and Settings pane itself.
 
 ## Regression sweep (older surfaces)
 
-- `credentials-page-displays-sources.md` — `/credentials` shows
-  correct effective source per provider with env/file shadow
-  badges.
-- `search-finds-content-across-sessions.md` — `⌘K` overlay
-  searches transcripts.
+- `credentials-page-displays-sources.md` checks how a stored dummy
+  key takes precedence over an environment variable. Compare the
+  instance listing and the credential layers in Settings.
+- `search-finds-content-across-sessions.md` — the web palette finds a
+  reply, combines metadata and message hits, and opens the right session.
 
 ## End-to-end software development
 
@@ -516,11 +486,12 @@ output by running it.
 - `dev-fix-broken-script.md` — agent reads, edits, and re-runs a
   syntactically-broken Python script. Exercises the
   read→edit→exec→verify flow that most real evener use looks like.
-- `dev-plugin-superpowers-brainstorming.md` — clones
-  `obra/superpowers` into a tmpdir, points evener at it via
-  `launch_overrides.pluginDirs`, and confirms the `brainstorming`
-  skill loads into the agent's catalog. Plugin-discovery smoke
-  test; doesn't run brainstorming.
+
+## Session plugins
+
+- `dev-plugin-superpowers-brainstorming.md` — compare named and empty
+  selections in AppWire preview, slash completion, and two live sessions.
+  Use a local fixture and a scripted provider. No model turn is required.
 
 ## Worktrees (`manage_worktree`)
 
@@ -542,7 +513,7 @@ model to do the right thing, so they are also where model tiers separate.
   comprehension test for the isolation boundary.
 - `worktree-list-and-cleanup.md` — given one untouched lane and one with
   committed work, is `list` legible enough that the agent disposes of
-  only the disposable one (staleness fields, prune vs remove)?
+  only the disposable one (staleness fields, sweep vs remove)?
 - `worktree-resume-reentry.md` — a session killed while occupying a lane
   re-enters and re-locks it on resume; the foreign-lock variant lands at
   the restore root with a legible notice.
@@ -562,6 +533,12 @@ model to do the right thing, so they are also where model tiers separate.
   of running these cards across tiers (`kimi/kimi-for-coding` vs
   `openai/gpt-5.4-mini`), recording how the tool feels to an agent.
 
+## Plugin marketplaces
+
+- `web-plugin-lifecycle.md` — install from a disposable Git catalog,
+  change the default, upgrade, verify both paths, and remove the
+  installation and marketplace.
+
 ## Plugin hooks (lifecycle)
 
 - `hooks-claude-compat-matcher.md` — a Claude-style
@@ -580,17 +557,6 @@ model to do the right thing, so they are also where model tiers separate.
   delivers it). Commits `d454bcfeaf` (events registered),
   `8a2c8128c9` (fire site).
 
-## Native app (device only)
-
-- `native-mermaid-on-device.md` — the manual on-device runbook for
-  inline mermaid diagrams: the bundled page renders under its
-  `default-src 'none'` CSP on iOS and Android, theme switches re-render
-  mounted diagrams, invalid mermaid shows source + note, tap-to-open
-  reaches the fullscreen viewer, VoiceOver/TalkBack expose the message
-  actions plus "Open fullscreen", FlatList recycling keeps the
-  height-cached placeholder, and the fullscreen viewer's zoom/source/copy
-  work. Needs a physical iPhone and a physical Android phone.
-
 ## Open katas surfaced while writing scenarios
 
 - `96pr` — legacy diagnostics with stored source=evener never get
@@ -600,10 +566,8 @@ model to do the right thing, so they are also where model tiers separate.
 - `k7t8` — workspace interrupt button is non-functional
   (`cancelFunc` never wired in `cmd/evener/serve.go`); covered by
   `workspace-title-bar-actions.md`.
-- `gsv2` — web `/steer` palette closes silently when the turn
-  ends between opening and submit; the `no active turn` toast
-  fires but the dialog still closes, so the user thinks the steer
-  went through (surfaced by `web-steer-live-turn.md`).
+- `gsv2` — an earlier palette closed on a refused steer. Check the
+  draft handoff and submission separately in `web-steer-live-turn.md`.
 - `1pgw` — production CSP `img-src 'self' data:` blocks the
   `blob:` URL the composer-attachments helper creates in
   `reencodeToPng`; every web paste / drop / file-picker rendered

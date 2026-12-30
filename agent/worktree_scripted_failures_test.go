@@ -10,9 +10,15 @@ import (
 	"primeradiant.com/evener/agent/schema"
 )
 
+// An exit of one is a negative answer to merge-base, unlike an execution error.
+type scriptedGitExitError string
+
+func (e scriptedGitExitError) Error() string { return string(e) }
+func (scriptedGitExitError) ExitCode() int   { return 1 }
+
 // These tests cover porcelain-listing failure branches that are reached only
 // after an earlier listing succeeded. A `git` shim cannot express that: the
-// runner memoizes `worktree list --porcelain` (cachingWorktreeRunner), so
+// runner memoizes `worktree list --porcelain` (worktree.CachePorcelain), so
 // "fail the Nth call" no longer maps onto "fail this particular read". They
 // drive the branch through the scripted GitRunner seam instead, which names the
 // read being failed rather than counting subprocesses.
@@ -26,7 +32,7 @@ import (
 // against the real repository exactly as before.
 func scriptedGitRunner(s *Session, script func(args []string) (string, error, bool)) {
 	s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		delegate := gitRunner(ctx, env)
+		delegate := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			if out, err, handled := script(args); handled {
 				return out, err
@@ -36,6 +42,37 @@ func scriptedGitRunner(s *Session, script func(args []string) (string, error, bo
 	}
 }
 
+// withWorktreeGitRunner installs a runner seam for s that chains any seam
+// already installed and falls back to the production runner otherwise. It
+// restores the prior seam when the test ends. intercept may observe or perturb
+// a command; when it reports handled true its result is used and the command is
+// not run again, otherwise the command runs normally.
+func withWorktreeGitRunner(t *testing.T, s *Session, intercept func(ctx context.Context, inner worktree.GitRunner, args []string) (out string, err error, handled bool)) {
+	t.Helper()
+	base := s.cfg.testOnly.worktreeGitRunner
+	t.Cleanup(func() { s.cfg.testOnly.worktreeGitRunner = base })
+	s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+		inner := worktree.NewGitRunner(ctx, env)
+		if base != nil {
+			inner = base(ctx, env)
+		}
+		return func(args ...string) (string, error) {
+			if out, err, handled := intercept(ctx, inner, args); handled {
+				return out, err
+			}
+			return inner(args...)
+		}
+	}
+}
+
+// withScriptedGitRunner installs script behind withWorktreeGitRunner.
+func withScriptedGitRunner(t *testing.T, s *Session, script func(args []string) (string, error, bool)) {
+	t.Helper()
+	withWorktreeGitRunner(t, s, func(_ context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		return script(args)
+	})
+}
+
 // failNthPorcelainRead returns a script that fails the nth (1-based)
 // `worktree list --porcelain` it sees and passes everything else through.
 // Counting happens at the seam BELOW the cache, so n counts real reads — the
@@ -43,12 +80,12 @@ func scriptedGitRunner(s *Session, script func(args []string) (string, error, bo
 func failNthPorcelainRead(n int, stderr string) func(args []string) (string, error, bool) {
 	seen := 0
 	return func(args []string) (string, error, bool) {
-		if !isWorktreePorcelainList(args) {
+		if len(args) != 3 || args[0] != "worktree" || args[1] != "list" || args[2] != "--porcelain" {
 			return "", nil, false
 		}
 		seen++
 		if seen == n {
-			return "", &gitCmdError{code: 1, args: args, stderr: stderr}, true
+			return "", scriptedGitExitError(stderr), true
 		}
 		return "", nil, false
 	}
@@ -60,26 +97,26 @@ func failNthPorcelainRead(n int, stderr string) func(args []string) (string, err
 // the runner memoizes the listing otherwise — so this seeds a collectible lane
 // for sweep 1 to remove. That removal invalidates the memo, sweep 3 re-reads,
 // and this fails that read.
-func TestWorktreePrune_Sweep3_ListingFails(t *testing.T) {
+func TestWorktreeSweep_Sweep3_ListingFails(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	r.addManagedWorktreeFixture(t, "collectible-lane")
 	scriptedGitRunner(r.s, failNthPorcelainRead(2, "forced sweep-3 listing failure"))
 
-	_, err := r.pruneOp(t)
-	if err == nil || !strings.Contains(err.Error(), "sweep 3 listing worktrees") {
+	_, err := r.sweepOp(t)
+	if err == nil || !strings.Contains(err.Error(), "registry pass: listing worktrees") {
 		t.Fatalf("prune with sweep 3's listing failing: err = %v, want the sweep-3 listing error", err)
 	}
 }
 
 // The paired case, so the two prune listings stay distinguishable: sweep 1's
 // initial scan failing reports the plain listing error, not sweep 3's.
-func TestWorktreePrune_InitialListingFails(t *testing.T) {
+func TestWorktreeSweep_InitialListingFails(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	scriptedGitRunner(r.s, failNthPorcelainRead(1, "forced initial listing failure"))
 
-	_, err := r.pruneOp(t)
+	_, err := r.sweepOp(t)
 	if err == nil || !strings.Contains(err.Error(), "listing worktrees") {
 		t.Fatalf("prune with the initial listing failing: err = %v, want the listing error", err)
 	}
@@ -129,7 +166,7 @@ func failGitArgsFrom(n int, argv ...string) func([]string) (string, error, bool)
 		if seen < n {
 			return "", nil, false
 		}
-		return "", &gitCmdError{code: 1, args: args, stderr: "forced read failure"}, true
+		return "", scriptedGitExitError("forced read failure"), true
 	}
 }
 

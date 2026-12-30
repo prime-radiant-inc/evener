@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/agent/internal/runetrim"
 )
 
 // FuzzSessionLogFaultLifecycle drives the complete in-memory JSONL lifecycle
@@ -21,6 +23,7 @@ func FuzzSessionLogFaultLifecycle(f *testing.F) {
 	f.Add([]byte{})
 	f.Add([]byte{0, 1, 2, 3, 4, 5})
 	f.Add([]byte{255, 7, 0, 1, 9, 2, 3, 4})
+	f.Add([]byte{0, 0, 0, 0, 2})
 
 	f.Fuzz(func(t *testing.T, program []byte) {
 		const path = "/session-log/session.jsonl"
@@ -138,7 +141,7 @@ func requireSessionlogPublicView(t *testing.T, log *SessionLog, want []SessionLo
 		if entry.Kind == "advisory" {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("Turn %d [%s] %s: %s", entry.Turn, entry.Action, entry.Outcome, entry.Summary))
+		lines = append(lines, fmt.Sprintf("Turn %d [%s] %s: %s", entry.Turn, runetrim.OneLine(entry.Action), runetrim.OneLine(entry.Outcome), runetrim.OneLine(entry.Summary)))
 	}
 	if got, wantRender := log.String(), strings.Join(lines, "\n"); got != wantRender {
 		t.Fatalf("String() = %q, want %q", got, wantRender)

@@ -1,4 +1,4 @@
-import { Send } from "lucide-react";
+import Send from "lucide-react/icons/send";
 import styles from "../../styles/actionSymbol.module.css";
 import { ICON_STROKE } from "../internal/iconStroke";
 

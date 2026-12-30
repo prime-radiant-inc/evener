@@ -10,7 +10,7 @@ import "../../../../testing/cloneableBlob";
 import { formatBytes, formatElapsed, type InputItem, WireError } from "@evener/appwire-client";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
-import { beforeEach, expect, test } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 import { resetConnectionStoreForTests } from "../../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../../stores/mutationOutboxIndexedDB";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
@@ -176,6 +176,37 @@ test("renders nothing when there are no pending entries, queue rows, or durable 
   expect(container.innerHTML).toBe("");
 });
 
+test.each([
+  { speaker: "agent", actor: { kind: "agent", agentRef: "east:parent", agentSessionId: "instance" } },
+  { speaker: "user", actor: undefined },
+])("a pending turn credits the $speaker separately from its input", async ({ speaker, actor }) => {
+  const text = "Compare the two reports";
+  await hydrate(connectFakeClient(), "ref_a", {
+    evener: {
+      ref: "ref_a",
+      mutationStateAuthoritative: true,
+      capabilities: CAPABILITIES,
+      queue: { revision: 0 },
+      pendingMutations: [
+        {
+          clientMutationId: "opening",
+          method: "turn/start",
+          input: [{ type: "text", text }],
+          executionState: "accepted",
+          projectionState: "pending",
+          ...(actor ? { actor } : {}),
+        },
+      ],
+    },
+  });
+  render(<PendingRowStack ref="ref_a" />);
+  const row = await screen.findByTestId("user-message-item");
+  expect(row.dataset.provisional).toBe("true");
+  expect(within(row).getByTestId("user-bubble").textContent?.trimEnd()).toBe(text);
+  expect(row.dataset.speaker).toBe(speaker);
+  if (actor) expect(row.textContent).toContain(actor.agentRef);
+});
+
 test("renders every steer-family entry as a provisional user message, in the shared order", async () => {
   const fake = connectFakeClient();
   await hydrate(fake, "ref_a");
@@ -194,6 +225,110 @@ test("renders every steer-family entry as a provisional user message, in the sha
   // The provisional register: the caption rides the meta slot, and the
   // provisional styling marks the row as not-yet-delivered.
   expect(rows.every((row) => row.getAttribute("data-provisional") === "true")).toBe(true);
+});
+
+test("a waiting steer names its sending Manager session only on that message", async () => {
+  const fake = connectFakeClient();
+  await hydrate(fake, "ref_a");
+  const managerRef = "local:manager-origin";
+  const steer = { method: "turn/steer", executionState: "accepted", projectionState: "pending" };
+  fake.emitNotification({
+    method: "thread/pending-mutations/changed",
+    params: {
+      ref: "ref_a",
+      threadId: "thr_ref_a",
+      pendingMutations: [
+        { ...steer, clientMutationId: "m1", input: [{ type: "text", text: "human-input" }] },
+        {
+          ...steer,
+          clientMutationId: "m2",
+          input: [{ type: "text", text: "manager-input" }],
+          actor: { kind: "manager", managerRef },
+        },
+      ],
+    },
+  });
+  await flushPendingTurnsProjectionForTests();
+  render(<PendingRowStack ref="ref_a" />);
+  expect(screen.getByText("manager-input").closest("li")?.textContent).toContain(managerRef);
+  expect(screen.getByText("human-input").closest("li")?.textContent).not.toContain(managerRef);
+});
+
+test("a queue update names the sending Manager before the pending set catches up", async () => {
+  const fake = connectFakeClient();
+  await hydrate(fake, "ref_a");
+  await flushPendingTurnsProjectionForTests();
+  render(<PendingRowStack ref="ref_a" />);
+  const managerRef = "remote:queue-origin";
+  const queue = {
+    revision: 1,
+    depth: 2,
+    ids: ["q1", "q2"],
+    clientMutationIds: ["m1", "m2"],
+    texts: ["human-input", "manager-input"],
+    actors: [{ kind: "human" }, { kind: "manager", managerRef }],
+  };
+  await act(async () => {
+    fake.emitNotification({
+      method: "thread/queueChanged",
+      params: { ref: "ref_a", threadId: "thr_ref_a", queue },
+    });
+  });
+  expect(screen.getByText("manager-input").closest("li")?.textContent).toContain(managerRef);
+  expect(screen.getByText("human-input").closest("li")?.textContent).not.toContain(managerRef);
+});
+
+test("a queued Manager message keeps its sender while it leaves the queue for delivery", async () => {
+  const fake = connectFakeClient();
+  const managerRef = "remote:manager-origin";
+  await hydrate(fake, "ref_a", {
+    evener: {
+      ref: "ref_a",
+      capabilities: CAPABILITIES,
+      mutationStateAuthoritative: true,
+      queue: { revision: 1, depth: 1, ids: ["q1"], clientMutationIds: ["m1"], texts: ["queued-input"] },
+      pendingMutations: [
+        {
+          clientMutationId: "m1",
+          method: "turn/queue",
+          queueEntryIds: ["q1"],
+          input: [{ type: "text", text: "queued-input" }],
+          executionState: "accepted",
+          projectionState: "pending",
+          actor: { kind: "manager", managerRef },
+        },
+      ],
+    },
+  });
+  await flushPendingTurnsProjectionForTests();
+  render(<PendingRowStack ref="ref_a" />);
+  expect(screen.getByRole("link", { name: new RegExp(managerRef) }).getAttribute("href")).toBe(
+    "/s/remote%3Amanager-origin",
+  );
+
+  // The queue has moved on, but the follow-up read has no recorded item yet.
+  const queue = { revision: 2, depth: 0, ids: [] };
+  fake.on("thread/read", () =>
+    readResponse("ref_a", {
+      evener: {
+        ref: "ref_a",
+        capabilities: CAPABILITIES,
+        mutationStateAuthoritative: true,
+        queue,
+        pendingMutations: [],
+      },
+    }),
+  );
+  await act(async () => {
+    fake.emitNotification({
+      method: "thread/queueChanged",
+      params: { ref: "ref_a", threadId: "thr_ref_a", queue, consumedClientMutationIds: ["m1"] },
+    });
+  });
+  expect(threadsStore.getState().threads.get("ref_a")?.pendingMutations).toEqual([]);
+  expect(screen.getByRole("link", { name: new RegExp(managerRef) }).getAttribute("href")).toBe(
+    "/s/remote%3Amanager-origin",
+  );
 });
 
 test("excludes a durable family row's id from the pending entries - one rendering per message", async () => {
@@ -676,6 +811,50 @@ test("a queued text-and-image row refuses Edit rather than destroying its images
   expect(rows.some((row) => row.textContent?.includes("look at this"))).toBe(true);
 });
 
+// The hub answered every attempt with an unknown outcome, a read reopened the
+// send, and then the daemon died: the saved session can prove nothing, so the
+// row's own controls are the one way to let later messages move.
+test("a reopened send left uncertain by a saved session can be removed, and the next message goes", async () => {
+  const fake = connectFakeClient();
+  const storage = new MutationOutboxIndexedDB();
+  const enqueue = (text: string) =>
+    storage.enqueueIntent({
+      targetRef: "ref_a",
+      threadId: "thr_ref_a",
+      method: "turn/start",
+      payload: { ref: "ref_a", expectedInstanceId: "thr_ref_a", input: [{ type: "text", text }] },
+      attachments: [],
+      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text }] },
+    });
+  const uncertain = await enqueue("uncertain message");
+  await storage.markAttempted(uncertain.clientMutationId);
+  await storage.markUnknown(uncertain.clientMutationId, "blockedUnknown");
+  const [reopened] = await storage.restoreProvenAbsent("ref_a", new Set());
+  if (!reopened) throw new Error("expected the send to reopen");
+  await storage.markAttempted(reopened.clientMutationId);
+  await storage.markUnknown(reopened.clientMutationId, "blockedUnknown");
+  const next = await enqueue("next message");
+  storage.close();
+  fake.on("turn/start", () => new Promise(() => undefined));
+  await hydrate(fake, "ref_a", { status: { type: "notLoaded" } });
+  await refreshPendingTurnsProjection("ref_a");
+  await flushPendingTurnsProjectionForTests();
+  render(<PendingRowStack ref="ref_a" />);
+  const row = (text: string) =>
+    screen.getAllByTestId("user-message-item").find((item) => item.textContent?.includes(text));
+  const stopped = row("uncertain message");
+  if (!stopped) throw new Error("expected the uncertain row");
+  expect(within(stopped).getByRole("button", { name: "Edit message" })).toBeTruthy();
+  expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
+  fireEvent.click(within(stopped).getByRole("button", { name: "Remove from queue" }));
+  await waitFor(() =>
+    expect(fake.calls.filter((call) => call.method === "turn/start").map((call) => call.params)).toEqual([
+      expect.objectContaining({ clientMutationId: next.clientMutationId }),
+    ]),
+  );
+  expect(row("uncertain message")).toBeUndefined();
+});
+
 // Durable controls retain Retry until a definitive rejection. A refused
 // control has no editable composition, so its recovery action is Dismiss.
 test.each(
@@ -748,6 +927,100 @@ test.each(
   const settled = new MutationOutboxIndexedDB();
   expect((await settled.listRecovery("ref_a")).filter((record) => record.method === method)).toEqual([]);
   settled.close();
+});
+
+describe("the row of an edit with no answer", () => {
+  const words = "words that may still wait";
+  async function unansweredEdit() {
+    await hydrate(connectFakeClient(), "ref_a");
+    const storage = new MutationOutboxIndexedDB();
+    const input = [{ type: "text", text: words }];
+    const message = {
+      targetRef: "ref_a",
+      threadId: "thr_ref_a",
+      method: "turn/queue",
+      payload: { ref: "ref_a", input },
+      attachments: [],
+      composerText: words,
+      optimisticDisplay: { method: "turn/queue", input },
+    };
+    const cancel = await storage.enqueueIntent(
+      {
+        ...message,
+        method: "turn/cancelQueued",
+        payload: { ref: "ref_a", index: 0, expectedEntryId: "entry_1" },
+        composerText: undefined,
+        optimisticDisplay: { method: "turn/cancelQueued" },
+      },
+      undefined,
+      message,
+    );
+    await storage.markAttempted(cancel.clientMutationId);
+    await storage.markUnknown(cancel.clientMutationId, "blockedUnknown");
+    return storage;
+  }
+  async function showRow() {
+    await refreshPendingTurnsProjection("ref_a");
+    await flushPendingTurnsProjectionForTests();
+    render(<PendingRowStack ref="ref_a" />);
+    const row = screen.getByText(words).closest("li");
+    if (row === null) throw new Error("the words stand in no row");
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(within(row).queryByRole("button", { name: "Edit message" })).toBeNull();
+    expect(within(row).getByRole("button", { name: "Copy" })).toBeTruthy();
+    return within(row);
+  }
+
+  test("shows the message's words to copy, not to edit", async () => {
+    (await unansweredEdit()).close();
+    await showRow();
+  });
+
+  test("can be dismissed once its conversation has ended", async () => {
+    const storage = await unansweredEdit();
+    await storage.discardCanceledOfInstance("ref_a", "thr_ref_a");
+    fireEvent.click((await showRow()).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByText(words)).toBeNull());
+    expect(await storage.listRecovery("ref_a")).toEqual([]);
+    storage.close();
+  });
+});
+
+// A Clear that got no answer may have been carried out, so the person decides:
+// Retry sends it again under its own wire id, and Dismiss drops it.
+test("a clear with no answer from a stopped session offers Retry and Dismiss", async () => {
+  const fake = connectFakeClient();
+  await hydrate(fake, "ref_a");
+  const storage = new MutationOutboxIndexedDB();
+  const clear = await storage.enqueueIntent({
+    targetRef: "ref_a",
+    method: "thread/clear",
+    payload: { ref: "ref_a", expectedInstanceId: "thr_ref_a" },
+    attachments: [],
+    optimisticDisplay: { method: "thread/clear" },
+  });
+  await storage.markAttempted(clear.clientMutationId);
+  await storage.markUnknown(clear.clientMutationId, "blockedUnknown");
+  await storage.transferToRecovery(clear.clientMutationId, "rejected", undefined, { wireDeliveryUncertain: true });
+  storage.close();
+  await refreshPendingTurnsProjection("ref_a");
+  await flushPendingTurnsProjectionForTests();
+  fake.on("thread/clear", (params) => {
+    throw new WireError("control refused", -32010, {
+      clientMutationId: params.clientMutationId,
+      mutationOutcome: "notAccepted",
+      retryDisposition: "none",
+    });
+  });
+  render(<PendingRowStack ref="ref_a" />);
+  expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry" })).toBeNull());
+  expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
+  const calls = fake.calls.filter((call) => call.method === "thread/clear");
+  expect(calls.map((call) => (call.params as { clientMutationId: string }).clientMutationId)).toEqual([
+    clear.clientMutationId,
+  ]);
 });
 
 // A foreign image-only queue row arrives as texts: [""] with the daemon's
@@ -976,6 +1249,41 @@ test("a blocked delivery-uncertain row renders its submission's images", async (
   expect(gallery.getAttribute("src")).toContain("data:image/png;base64,AQID");
   const rows = screen.getAllByTestId("user-message-item");
   expect(rows.some((row) => row.textContent?.includes("look at this"))).toBe(true);
+});
+
+// The composer that opened such a message is gone after a reload, and in another
+// tab, so its row is the only way back to the words and pictures.
+test("a message with uncertain delivery can be opened again once the person has edited it", async () => {
+  await hydrate(connectFakeClient(), "ref_a");
+  const storage = new MutationOutboxIndexedDB();
+  const input = [
+    { type: "text", text: "look at this" },
+    { type: "image", mediaType: "image/png", data: "AQID", name: "shot.png" },
+  ];
+  const { clientMutationId } = await storage.enqueueIntent({
+    targetRef: "ref_a",
+    threadId: "thr_ref_a",
+    method: "turn/start",
+    payload: { ref: "ref_a", input },
+    attachments: [{ presentationId: "p1", marker: 1, name: "shot.png", mediaType: "image/png", blob: new Blob() }],
+    composerText: "look at this",
+    optimisticDisplay: { method: "turn/start", input },
+  });
+  await storage.markAttempted(clientMutationId);
+  await storage.markUnknown(clientMutationId, "blockedUnknown");
+  const uncertain = await storage.getOutbox(clientMutationId);
+  if (uncertain === undefined) throw new Error("the message is missing");
+  expect(await storage.editQueuedMessage(uncertain, { stopEpoch: 0 })).toBeDefined();
+  storage.close();
+  await refreshPendingTurnsProjection("ref_a");
+  await flushPendingTurnsProjectionForTests();
+
+  render(<PendingRowStack ref="ref_a" />);
+
+  const row = (await screen.findByRole("img")).closest("li");
+  if (row === null) throw new Error("the picture stands in no row");
+  expect(within(row).getByRole("button", { name: "Edit message" })).toBeTruthy();
+  expect(within(row).queryByRole("button", { name: "Copy" })).toBeNull();
 });
 
 // A promotion's optimistic input is the row's text (the restore seam's own

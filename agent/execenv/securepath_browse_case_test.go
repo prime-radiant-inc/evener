@@ -43,7 +43,7 @@ func TestBrowseJudgesDescendantsAgainstTheOpenedDirectorysSpelling(t *testing.T)
 		FileTool:    sandbox.AccessScope{Read: sandbox.ReadAnywhere},
 		MaskedPaths: []string{storedConfig},
 	}
-	s := newSandboxFS(rp, "")
+	s := newSandboxFS(rp)
 	t.Cleanup(s.close)
 
 	entries, err := s.listDir("list_dir", spelled, 2, false)

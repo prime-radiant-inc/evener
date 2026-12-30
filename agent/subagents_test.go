@@ -23,13 +23,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// newTestSession creates a minimal *Session backed by a no-op fakeAdapter.
-// Close is registered via t.Cleanup.
-func newTestSession(t *testing.T) *Session {
-	t.Helper()
-	return newSession(t, withConfig(minimalTestSessionConfig(t)))
-}
-
 func TestSubagentInheritsSelectedPluginDirs(t *testing.T) {
 	t.Parallel()
 	want := []string{"/plugins/selected-alpha", "/plugins/selected-beta"}
@@ -280,7 +273,7 @@ func waitForRuntimeSubagent(t *testing.T, sess *Session, agentID string) subagen
 	}
 	select {
 	case <-sub.done:
-	case <-time.After(30 * time.Second): // TRIPWIRE: subagent is a scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatalf("timed out waiting for subagent %q", agentID)
 	}
 	sub.mu.Lock()
@@ -644,9 +637,6 @@ func TestSubagentTimestamps_ResetOnResume(t *testing.T) {
 	}
 	defer sess.Close()
 
-	// TRIPWIRE: adapter is a scripted in-process call, no real I/O; this
-	// normally completes in well under a second. 30s only fires on a genuine
-	// hang.
 	ctx := tripwireCtx(t)
 
 	// Non-blocking spawn; the first run (adapter step 0) completes immediately.
@@ -750,15 +740,6 @@ func TestSubagentCannotCallRootOnlyControlTools(t *testing.T) {
 	t.Parallel()
 	if len(rootOnlyJobPresenceTools) != 1 || rootOnlyJobPresenceTools[0] != "delegate" {
 		t.Fatalf("rootOnlyJobPresenceTools = %v, want exactly [delegate]", rootOnlyJobPresenceTools)
-	}
-	if !isRootOnlyJobPresenceTool("delegate") {
-		t.Fatal("delegate must be a root-only job-presence tool")
-	}
-	if isRootOnlyJobPresenceTool("job_watch") {
-		t.Fatal("job_watch must NOT be a root-only job-presence tool: a session that can run jobs watches its own jobs")
-	}
-	if isRootOnlyJobPresenceTool("delegate_send") {
-		t.Fatal("delegate_send must not be a root-only job-presence tool")
 	}
 	if !isRootOnlySubagentTool("delegate") {
 		t.Fatal("delegate must be a root-only subagent tool")
@@ -900,7 +881,7 @@ func hasCachedCallableToolDefinition(s *Session, name string) bool {
 	if mappedName := s.profile.ToolNameMap()[name]; mappedName != "" {
 		name = mappedName
 	}
-	for _, def := range s.cachedToolDefs {
+	for _, def := range s.ToolDefinitions() {
 		if def.Name == name {
 			return true
 		}

@@ -75,6 +75,36 @@ func TestLaunchControllerApprovesEachSuppliedFileSeparately(t *testing.T) {
 	}
 }
 
+// A file the project's launch settings name is approved without approving the
+// project's own mcp.json, and one that cannot be read hides neither.
+func TestLaunchControllerApprovesANamedMCPFileOnItsOwn(t *testing.T) {
+	c := newHubLaunchControllerWithEnv(t.TempDir(), func(string) string { return "" }, false)
+	dir := projectWithSuppliedConfig(t)
+	writeMCPConfigLayer(t, filepath.Join(dir, "tools", "named.json"), `{"mcpServers":{"named":{"command":"/bin/true"}}}`)
+	writeMCPConfigLayer(t, filepath.Join(dir, ".evener", "launch.toml"), `mcp_configs = ["tools", "tools/named.json"]`)
+	resolved, err := c.Resolve(t.Context(), appwire.LaunchConfigResolveParams{CWD: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resolved.NamedMCP) != 0 {
+		t.Fatalf("named files %+v offered by launch settings nobody approved", resolved.NamedMCP)
+	}
+	resolved, err = c.TrustRepo(t.Context(), appwire.LaunchConfigTrustRepoParams{CWD: dir, File: "launch.toml", Hash: resolved.Repo.Hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resolved.NamedMCP) != 1 || resolved.NamedMCP[0].Trust != "untrusted" || resolved.NamedMCP[0].Preview == "" {
+		t.Fatalf("named files = %+v, want one to review", resolved.NamedMCP)
+	}
+	resolved, err = c.TrustRepo(t.Context(), appwire.LaunchConfigTrustRepoParams{CWD: dir, File: "mcp.json", Hash: resolved.NamedMCP[0].Hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resolved.NamedMCP) != 1 || resolved.NamedMCP[0].Trust != "trusted" || resolved.MCP == nil || resolved.MCP.Trust == "trusted" {
+		t.Fatalf("named files = %+v, mcp.json = %+v: want only the named one approved", resolved.NamedMCP, resolved.MCP)
+	}
+}
+
 // An older client sends no file name and means launch.toml.
 func TestLaunchControllerTrustWithoutAFileMeansLaunchToml(t *testing.T) {
 	c := newHubLaunchControllerWithEnv(t.TempDir(), func(string) string { return "" }, false)

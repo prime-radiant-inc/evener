@@ -108,6 +108,7 @@ test("pane-only Verbosity follows Overview, precedes the first separator, and di
   if (!firstSeparator) throw new Error("Session menu is missing its first separator");
   expect(overview.compareDocumentPosition(verbosity) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   expect(verbosity.compareDocumentPosition(firstSeparator) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(within(menu).getAllByRole("separator")).toHaveLength(2);
 
   await user.click(verbosity);
   expect(onOpenVerbosity).toHaveBeenCalledOnce();
@@ -124,6 +125,7 @@ test("pane-only Find sits with the inspection actions and dispatches its callbac
   const firstSeparator = within(menu).getAllByRole("separator")[0];
   if (!firstSeparator) throw new Error("Session menu is missing its first separator");
   expect(find.compareDocumentPosition(firstSeparator) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(within(menu).getAllByRole("separator")).toHaveLength(2);
 
   await user.click(find);
   expect(onFind).toHaveBeenCalledOnce();
@@ -363,4 +365,44 @@ test("a caller that passes only one turn verb gets only that item", async () => 
   await openMenu(user);
   expect(screen.getByRole("menuitem", { name: "Stop" })).toBeTruthy();
   expect(screen.queryByRole("menuitem", { name: "Steer" })).toBeNull();
+});
+
+test.each([
+  {
+    name: "rename dialog onClose closes the dialog",
+    menuItem: "Rename",
+    dialogName: "Rename session",
+    action: "onRename" as const,
+  },
+  {
+    name: "shutdown dialog onClose closes the dialog",
+    menuItem: "Shut down",
+    dialogName: "Shut down this session?",
+    action: "onShutdown" as const,
+  },
+  {
+    name: "delete dialog onClose closes the dialog",
+    menuItem: /Delete/i,
+    dialogName: "Delete session?",
+    action: "onDelete" as const,
+  },
+])("$name", async ({ menuItem, dialogName, action }) => {
+  const user = userEvent.setup();
+  const actions = renderMenu(action === "onDelete" ? { session: navigationSession() } : {});
+  await openMenu(user);
+  await user.click(screen.getByRole("menuitem", { name: menuItem }));
+  expect(screen.getByRole("dialog", { name: dialogName })).toBeTruthy();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: dialogName })).toBeNull());
+  expect(actions[action]).not.toHaveBeenCalled();
+});
+
+test("shutdown dialog Cancel button closes the dialog", async () => {
+  const user = userEvent.setup();
+  const actions = renderMenu();
+  await openMenu(user);
+  await user.click(screen.getByRole("menuitem", { name: "Shut down" }));
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Shut down this session?" })).toBeNull());
+  expect(actions.onShutdown).not.toHaveBeenCalled();
 });

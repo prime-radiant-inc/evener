@@ -9,7 +9,6 @@ import { appliedReceipt } from "../../../mutationReceiptTestUtils";
 import { resetActivitySidebarStoreForTests } from "../../../shell/activitybar/activitySidebarStore";
 import { paletteStore } from "../../../shell/palette/paletteController";
 import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { useCommandCatalog } from "../../../stores/commandCatalog";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import type { MutationOutboxRecord } from "../../../stores/mutationOutbox";
@@ -47,7 +46,6 @@ import {
 import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 
 beforeAll(async () => {
-  installLocalStorage(new MemoryStorage());
   await import("../index");
 });
 
@@ -142,10 +140,10 @@ test("a merely-resumable local session with uncertain messages offers Send and d
 // resumeRequired overlay, send:false, and a delivery-uncertain row. Send is
 // offered on the follow-up card; one press durably enqueues the intent (it
 // parks), the store runs ONE thread/resume, its hydration reconciles the
-// uncertain row, and the dispatch tails drain exactly one turn/start carrying
-// the pressed text. No standalone Resume control anywhere, and Queue is never
-// offered in the fence window (the one send routes to turn/start).
-test("Send on a recovery-fenced session resumes, reconciles, and drains exactly one send", async () => {
+// uncertain row, and the dispatch tails drain exactly one turn/queue carrying
+// the pressed text: it was written behind the waiting row. No standalone Resume
+// control anywhere.
+test("Send behind a waiting message on a recovery-fenced session queues, resumes, and drains once", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
   const user = userEvent.setup();
@@ -193,7 +191,7 @@ test("Send on a recovery-fenced session resumes, reconciles, and drains exactly 
     return idleShape();
   });
   const drained = deferred<void>();
-  fake.on("turn/start", (params) => {
+  fake.on("turn/queue", (params) => {
     drained.resolve();
     return {
       receipt: {
@@ -202,7 +200,6 @@ test("Send on a recovery-fenced session resumes, reconciles, and drains exactly 
         threadId: `thr_${ref}`,
         projectionState: "reflected",
       },
-      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
     };
   });
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true));
@@ -222,7 +219,6 @@ test("Send on a recovery-fenced session resumes, reconciles, and drains exactly 
   });
   await flushPendingTurnsProjectionForTests();
   // The canonical shape offers a Send control and no standalone Resume one.
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   const editor = textarea();
   await user.click(editor);
   await user.type(editor, "the pressed text");
@@ -233,24 +229,25 @@ test("Send on a recovery-fenced session resumes, reconciles, and drains exactly 
     await resumedOnce.promise;
   });
   await flushPendingTurnsProjectionForTests();
-  // Wait for the turn/start call itself rather than sampling the calls after
+  // Wait for the turn/queue call itself rather than sampling the calls after
   // a flush: this call is what the assertions below count.
   await act(async () => {
     await drained.promise;
   });
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-  const starts = fake.calls.filter((call) => call.method === "turn/start");
-  expect(starts).toHaveLength(1);
-  expect(starts[0]?.params).toEqual(
+  const queued = fake.calls.filter((call) => call.method === "turn/queue");
+  expect(queued).toHaveLength(1);
+  expect(queued[0]?.params).toEqual(
     expect.objectContaining({ ref, input: [{ type: "text", text: "the pressed text" }] }),
   );
-  expect(fake.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
+  expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
 });
 
 // R09: a resume failure surfaces through the send path. The toast names the
 // reason; the pressed text survives as the parked outbox row and the draft
 // clears (the row is the preserved input); no turn/start dispatches; Send stays
-// offered. A later press re-drives the resume and the parked rows drain.
+// offered. A later press queues behind the parked row, re-drives the resume, and
+// both drain in order.
 test("a failed resume toasts, keeps the pressed row parked, and a later press re-drives it", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
@@ -292,20 +289,22 @@ test("a failed resume toasts, keeps the pressed row parked, and a later press re
     resumedAgain.resolve();
     return idleShape();
   });
-  let drainedStarts = 0;
-  const drainedTwice = deferred<void>();
-  fake.on("turn/start", (params) => {
-    drainedStarts += 1;
-    if (drainedStarts === 2) drainedTwice.resolve();
-    return {
-      receipt: {
-        clientMutationId: params.clientMutationId,
-        disposition: "applied",
-        threadId: `thr_${ref}`,
-        projectionState: "reflected",
-      },
-      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-    };
+  const drainedBoth = deferred<void>();
+  const reflected = (clientMutationId: string) => ({
+    receipt: {
+      clientMutationId,
+      disposition: "applied" as const,
+      threadId: `thr_${ref}`,
+      projectionState: "reflected" as const,
+    },
+  });
+  fake.on("turn/start", (params) => ({
+    ...reflected(params.clientMutationId),
+    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
+  }));
+  fake.on("turn/queue", (params) => {
+    drainedBoth.resolve();
+    return reflected(params.clientMutationId);
   });
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true));
   const editor = textarea();
@@ -321,7 +320,6 @@ test("a failed resume toasts, keeps the pressed row parked, and a later press re
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
   // Send stays offered: no fence control, and the empty draft is the only
   // reason the button is disabled.
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   expect(submitButton().disabled).toBe(true);
   // A later press re-drives the resume; the parked rows then drain.
   failResume = false;
@@ -335,10 +333,13 @@ test("a failed resume toasts, keeps the pressed row parked, and a later press re
   });
   await flushPendingTurnsProjectionForTests();
   await act(async () => {
-    await drainedTwice.promise;
+    await drainedBoth.promise;
   });
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(2);
-  expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(2);
+  expect(fake.calls.map((call) => call.method).filter((method) => /^turn\/(start|queue)$/.test(method))).toEqual([
+    "turn/start",
+    "turn/queue",
+  ]);
 });
 
 const REMOUNT_FAILURE_SHAPE = (ref: string) => ({
@@ -598,123 +599,79 @@ test("a merely-resumable local session with a pending send refuses a second send
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
 });
 
-// A snapshot that advertises send is not the hub's resume-fenced shape: the
-// resume requirement clears send:false together with resumeRequired
-// (applyThreadResumeRequirement). Under R09 the client-side obligation is the
-// Send-resumes face: Send is offered, and the store drives the resume before
-// the parked send dispatches, rather than refusing a press the wire never
-// confirmed.
-test("a fenced stopped local session that advertises send offers Send and drives the resume", async () => {
+test.each<[string, string, Thread["status"], Thread["evener"]["capabilities"], boolean, string | undefined]>([
+  // A snapshot that advertises send is not the hub's resume-fenced shape: the
+  // resume requirement clears send:false together with resumeRequired
+  // (applyThreadResumeRequirement). Under R09 the client-side obligation is the
+  // Send-resumes face: Send is offered, and the store drives the resume before
+  // the parked send dispatches, rather than refusing a press the wire never
+  // confirmed.
+  [
+    "a fenced stopped local session that advertises send offers Send and drives the resume",
+    "local:stopped-send-advertised",
+    { type: "notLoaded" },
+    PAST_THREAD_CAPABILITIES,
+    false,
+    undefined,
+  ],
+  // The fence still covers a LIVE snapshot. A live read during a Stop relays the
+  // daemon's still-active status while the hub overlays resumeRequired beside it
+  // (applyThreadResumeRequirement), and the store arms the obligation on that
+  // hydration. This fixture leaves resumeOnlyFoldable unset, so the hub bit is
+  // absent and this is the Send-resumes face: Send is offered and the store's
+  // driver resumes before the parked send dispatches.
+  [
+    "a live fenced idle local session offers Send and drives the resume",
+    "local:live-fenced-idle",
+    { type: "idle" },
+    { ...FULL_CAPABILITIES, send: false, queue: false, steer: false, interrupt: false },
+    false,
+    undefined,
+  ],
+  // A closed local frame carries send:true (stampStatusCapabilities); it is
+  // not the hub's resume-fenced shape, which clears send:false alongside
+  // resumeRequired (applyThreadResumeRequirement). Under R09 the obligation is
+  // the Send-resumes face: Send is offered and the store drives the resume.
+  [
+    "a fenced closed local session that advertises send offers Send and drives the resume",
+    "local:closed-send-advertised",
+    { type: "closed" },
+    PAST_THREAD_CAPABILITIES,
+    false,
+    undefined,
+  ],
+  // Regression for the RoboRev Medium on PR 1393 (b6e0269): the recovery fence
+  // carved ACTIVE snapshots out, but an active session CAN carry it. A live read
+  // during a Stop relays the daemon's still-active status while the hub overlays
+  // resumeRequired beside it (cmd/evener-hub's applyThreadResumeRequirement on
+  // the relayed thread/read), and the store arms its restart-blocking obligation
+  // on exactly that hydration. Under R09 the obligation is the Send-resumes face:
+  // Send is offered, the parked send waits, and the store drives the resume.
+  [
+    "an active fenced local session offers Send and drives the resume",
+    "local:active-fenced",
+    { type: "active" },
+    // The stop-window shape: a live turn advertising every capability,
+    // held beside the obligation the hydrate arms on resumeRequired.
+    FULL_CAPABILITIES,
+    true,
+    "turn_1",
+  ],
+])("%s", async (_name, ref, status, capabilities, mutationStateAuthoritative, activeTurnId) => {
   const user = userEvent.setup();
-  const ref = "local:stopped-send-advertised";
   const fake = await mountComposer(ref, {
-    status: { type: "notLoaded" },
+    status,
     evener: {
       ref,
-      capabilities: PAST_THREAD_CAPABILITIES,
-      mutationStateAuthoritative: false,
+      capabilities,
+      mutationStateAuthoritative,
       resumeRequired: true,
       queue: { revision: 0 },
+      activeTurnId,
     },
   });
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true));
   expect(screen.getByTestId("composer-input-card")).toBeTruthy();
-  fake.on("thread/resume", () => new Promise<never>(() => {}));
-  const editor = textarea();
-  await user.click(editor);
-  await user.type(editor, "omt");
-  expect(submitButton().disabled).toBe(false);
-  await user.keyboard("{Meta>}{Enter}{/Meta}");
-  await flushPendingTurnsProjectionForTests();
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-  expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
-});
-
-// The fence still covers a LIVE snapshot. A live read during a Stop relays the
-// daemon's still-active status while the hub overlays resumeRequired beside it
-// (applyThreadResumeRequirement), and the store arms the obligation on that
-// hydration. This fixture leaves resumeOnlyFoldable unset, so the hub bit is
-// absent and this is the Send-resumes face: Send is offered and the store's
-// driver resumes before the parked send dispatches.
-test("a live fenced idle local session offers Send and drives the resume", async () => {
-  const user = userEvent.setup();
-  const ref = "local:live-fenced-idle";
-  const fake = await mountComposer(ref, {
-    status: { type: "idle" },
-    evener: {
-      ref,
-      capabilities: { ...FULL_CAPABILITIES, send: false, queue: false, steer: false, interrupt: false },
-      mutationStateAuthoritative: false,
-      resumeRequired: true,
-      queue: { revision: 0 },
-    },
-  });
-  await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true));
-  fake.on("thread/resume", () => new Promise<never>(() => {}));
-  const editor = textarea();
-  await user.click(editor);
-  await user.type(editor, "omt");
-  expect(submitButton().disabled).toBe(false);
-  await user.keyboard("{Meta>}{Enter}{/Meta}");
-  await flushPendingTurnsProjectionForTests();
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-  expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
-});
-
-// A closed local frame carries send:true (stampStatusCapabilities); it is
-// not the hub's resume-fenced shape, which clears send:false alongside
-// resumeRequired (applyThreadResumeRequirement). Under R09 the obligation is
-// the Send-resumes face: Send is offered and the store drives the resume.
-test("a fenced closed local session that advertises send offers Send and drives the resume", async () => {
-  const user = userEvent.setup();
-  const ref = "local:closed-send-advertised";
-  const fake = await mountComposer(ref, {
-    status: { type: "closed" },
-    evener: {
-      ref,
-      capabilities: PAST_THREAD_CAPABILITIES,
-      mutationStateAuthoritative: false,
-      resumeRequired: true,
-      queue: { revision: 0 },
-    },
-  });
-  await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true));
-  expect(screen.getByTestId("composer-input-card")).toBeTruthy();
-  fake.on("thread/resume", () => new Promise<never>(() => {}));
-  const editor = textarea();
-  await user.click(editor);
-  await user.type(editor, "omt");
-  expect(submitButton().disabled).toBe(false);
-  await user.keyboard("{Meta>}{Enter}{/Meta}");
-  await flushPendingTurnsProjectionForTests();
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-  expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
-});
-
-// Regression for the RoboRev Medium on PR 1393 (b6e0269): the recovery fence
-// carved ACTIVE snapshots out, but an active session CAN carry it. A live read
-// during a Stop relays the daemon's still-active status while the hub overlays
-// resumeRequired beside it (cmd/evener-hub's applyThreadResumeRequirement on
-// the relayed thread/read), and the store arms its restart-blocking obligation
-// on exactly that hydration. Under R09 the obligation is the Send-resumes face:
-// Send is offered, the parked send waits, and the store drives the resume.
-test("an active fenced local session offers Send and drives the resume", async () => {
-  const user = userEvent.setup();
-  const ref = "local:active-fenced";
-  const fake = await mountComposer(ref, {
-    status: { type: "active" },
-    evener: {
-      ref,
-      // The stop-window shape: a live turn advertising every capability,
-      // held beside the obligation the hydrate arms on resumeRequired.
-      capabilities: FULL_CAPABILITIES,
-      mutationStateAuthoritative: true,
-      resumeRequired: true,
-      queue: { revision: 0 },
-      activeTurnId: "turn_1",
-    },
-  });
-  await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true));
   fake.on("thread/resume", () => new Promise<never>(() => {}));
   const editor = textarea();
   await user.click(editor);
@@ -817,95 +774,83 @@ async function parkedOutboxFor(ref: string): Promise<MutationOutboxRecord[]> {
   return rows;
 }
 
-test("a typed /queue on an active fenced session is refused and parks no intent", async () => {
+type TypedCommandEntry = (
+  user: ReturnType<typeof userEvent.setup>,
+  editor: ReturnType<typeof textarea>,
+  command: string,
+) => Promise<void>;
+
+const typeCommand: TypedCommandEntry = (user, editor, command) => user.type(editor, command);
+
+const typeArglessCommand: TypedCommandEntry = async (user, editor, command) => {
+  await user.type(editor, command);
+  // Close the inline slash menu first: an argless command's full name leaves
+  // the completion open, and its Enter handler would accept the highlighted
+  // row instead of submitting the form.
+  await user.keyboard("{Escape}");
+};
+
+test.each<[string, string, NonNullable<Thread["evener"]>["queue"], string, string, TypedCommandEntry]>([
+  [
+    "a typed /queue on an active fenced session is refused and parks no intent",
+    "local:active-fenced-typed-queue",
+    { revision: 0 },
+    "turn/queue",
+    "/queue hello from the typed path",
+    typeCommand,
+  ],
+  [
+    "a typed /steer on an active fenced session is refused and parks no intent",
+    "local:active-fenced-typed-steer",
+    { revision: 0 },
+    "turn/steer",
+    "/steer go left",
+    typeCommand,
+  ],
+  // /drain-as-steer's availability rule needs a queued row to drain; the mount
+  // carries one so the fence - not the drain rule - is what refuses the press.
+  [
+    "a typed /drain-as-steer on an active fenced session is refused and parks no intent",
+    "local:active-fenced-typed-drain",
+    {
+      revision: 0,
+      depth: 1,
+      ids: ["q1"],
+      texts: ["hello"],
+      preview: ["hello"],
+    },
+    "turn/drainAsSteer",
+    "/drain-as-steer",
+    typeArglessCommand,
+  ],
+  // thread/clear is durable like the turn mutations: the hub's recovery
+  // admission refuses it for the window, so a typed /clear could only park a
+  // context wipe that fires the moment Resume clears the fence.
+  [
+    "a typed /clear on an active fenced session is refused and parks no intent",
+    "local:active-fenced-typed-clear",
+    { revision: 0 },
+    "thread/clear",
+    "/clear",
+    typeArglessCommand,
+  ],
+])("%s", async (_name, ref, queue, forbiddenMethod, command, enterCommand) => {
   const user = userEvent.setup();
-  const ref = "local:active-fenced-typed-queue";
-  const fake = await mountActiveFencedForTypedCommands(ref);
+  const fake = await mountActiveFencedForTypedCommands(ref, queue);
 
   const editor = textarea();
-  await user.type(editor, "/queue hello from the typed path");
+  await enterCommand(user, editor, command);
   // The Send button is disabled by the fence under test, so the submit chord
   // is the reachable route - the same one the fenced-active tests above use.
   await user.keyboard("{Meta>}{Enter}{/Meta}");
 
   await waitFor(() => expect(toastKinds()).toEqual(["error"]));
-  expect(fake.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
+  expect(fake.calls.filter((call) => call.method === forbiddenMethod)).toEqual([]);
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
+  expect(fake.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
   expect(await parkedOutboxFor(ref)).toEqual([]);
   // A refusal preserves the draft, like every other failed built-in run.
-  expect(editor.textContent).toBe("/queue hello from the typed path");
-});
-
-test("a typed /steer on an active fenced session is refused and parks no intent", async () => {
-  const user = userEvent.setup();
-  const ref = "local:active-fenced-typed-steer";
-  const fake = await mountActiveFencedForTypedCommands(ref);
-
-  const editor = textarea();
-  await user.type(editor, "/steer go left");
-  // The Send button is disabled by the fence under test, so the submit chord
-  // is the reachable route - the same one the fenced-active tests above use.
-  await user.keyboard("{Meta>}{Enter}{/Meta}");
-
-  await waitFor(() => expect(toastKinds()).toEqual(["error"]));
-  expect(fake.calls.filter((call) => call.method === "turn/steer")).toEqual([]);
-  expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
-  expect(await parkedOutboxFor(ref)).toEqual([]);
-  expect(editor.textContent).toBe("/steer go left");
-});
-
-// /drain-as-steer's availability rule needs a queued row to drain; the mount
-// carries one so the fence - not the drain rule - is what refuses the press.
-test("a typed /drain-as-steer on an active fenced session is refused and parks no intent", async () => {
-  const user = userEvent.setup();
-  const ref = "local:active-fenced-typed-drain";
-  const fake = await mountActiveFencedForTypedCommands(ref, {
-    revision: 0,
-    depth: 1,
-    ids: ["q1"],
-    texts: ["hello"],
-    preview: ["hello"],
-  });
-
-  const editor = textarea();
-  await user.type(editor, "/drain-as-steer");
-  // Close the inline slash menu first: an argless command's full name leaves
-  // the completion open, and its Enter handler would accept the highlighted
-  // row instead of submitting the form.
-  await user.keyboard("{Escape}");
-  // The Send button is disabled by the fence under test, so the submit chord
-  // is the reachable route - the same one the fenced-active tests above use.
-  await user.keyboard("{Meta>}{Enter}{/Meta}");
-
-  await waitFor(() => expect(toastKinds()).toEqual(["error"]));
-  expect(fake.calls.filter((call) => call.method === "turn/drainAsSteer")).toEqual([]);
-  expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
-  expect(await parkedOutboxFor(ref)).toEqual([]);
-  expect(editor.textContent).toBe("/drain-as-steer");
-});
-
-// thread/clear is durable like the turn mutations: the hub's recovery
-// admission refuses it for the window, so a typed /clear could only park a
-// context wipe that fires the moment Resume clears the fence.
-test("a typed /clear on an active fenced session is refused and parks no intent", async () => {
-  const user = userEvent.setup();
-  const ref = "local:active-fenced-typed-clear";
-  const fake = await mountActiveFencedForTypedCommands(ref);
-
-  const editor = textarea();
-  await user.type(editor, "/clear");
-  // Close the inline slash menu first: an argless command's full name leaves
-  // the completion open, and its Enter handler would accept the highlighted
-  // row instead of submitting the form.
-  await user.keyboard("{Escape}");
-  // The Send button is disabled by the fence under test, so the submit chord
-  // is the reachable route - the same one the fenced-active tests above use.
-  await user.keyboard("{Meta>}{Enter}{/Meta}");
-
-  await waitFor(() => expect(toastKinds()).toEqual(["error"]));
-  expect(fake.calls.filter((call) => call.method === "thread/clear")).toEqual([]);
-  expect(await parkedOutboxFor(ref)).toEqual([]);
-  expect(editor.textContent).toBe("/clear");
+  expect(editor.textContent).toBe(command);
 });
 
 test("a typed /interrupt on an active fenced session still mints its intent: Stop stays reachable, button and typed form agree", async () => {

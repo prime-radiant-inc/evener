@@ -168,6 +168,22 @@ func (s *relayLifecycleSource) SubscribeThread(ctx context.Context, _ appwire.Th
 	return out, nil
 }
 
+func (s *relayLifecycleSource) ThreadActivityRead(context.Context, appwire.SessionActivityReadParams) (appwire.SessionActivitySummary, error) {
+	return appwire.SessionActivitySummary{}, appwire.Unavailable("test source does not read session activity")
+}
+
+func (s *relayLifecycleSource) ThreadDelegatesList(context.Context, appwire.SessionActivityListParams) (appwire.SessionDelegatesResponse, error) {
+	return appwire.SessionDelegatesResponse{}, appwire.Unavailable("test source does not read session activity")
+}
+
+func (s *relayLifecycleSource) ThreadJobsList(context.Context, appwire.SessionActivityListParams) (appwire.SessionJobsResponse, error) {
+	return appwire.SessionJobsResponse{}, appwire.Unavailable("test source does not read session activity")
+}
+
+func (s *relayLifecycleSource) ThreadWatchesList(context.Context, appwire.SessionActivityListParams) (appwire.SessionWatchesResponse, error) {
+	return appwire.SessionWatchesResponse{}, appwire.Unavailable("test source does not read session activity")
+}
+
 type relayBroadcastSource struct {
 	relayLifecycleSource
 	id            string
@@ -514,11 +530,6 @@ func newTestCredentialsStore(t *testing.T) *credentials.Store {
 	return store
 }
 
-// newHubRPCTestServerWithWeb behaves like newHubRPCTestServer but also
-// returns the constructed *WebServer, for tests that need to wire an
-// change hook on one of its cfg stores (e.g. past.SetOnRootChange, mirroring
-// runMain's composed evener/tree/changed wiring in main.go) before the server
-// starts serving requests.
 // rosterOverRunDir is the roster a test hub gets when it names a rendezvous
 // directory and no roster: the production shape (main.go wires one over the
 // run dir with the status prober), refreshed once so the files already there
@@ -530,6 +541,15 @@ func rosterOverRunDir(t *testing.T, runDir string) *hubcore.Roster {
 	return roster
 }
 
+// errCallbackCheckFailed ends a scripted callback whose check failed. Callbacks run
+// on server goroutines, where t.Fatal would strand the caller without an answer.
+var errCallbackCheckFailed = errors.New("a check in a scripted callback failed")
+
+// newHubRPCTestServerWithWeb behaves like newHubRPCTestServer but also
+// returns the constructed *WebServer, for tests that need to wire an
+// change hook on one of its cfg stores (e.g. past.SetOnRootChange, mirroring
+// runMain's composed evener/tree/changed wiring in main.go) before the server
+// starts serving requests.
 func newHubRPCTestServerWithWeb(t *testing.T, cfg hubcore.WebConfig) (*httptest.Server, *WebServer) {
 	t.Helper()
 	if cfg.Roster == nil && cfg.RunDir != "" {
@@ -596,20 +616,4 @@ func startHubRPCTestServer(t *testing.T, cfg hubcore.WebConfig) (*httptest.Serve
 	srv.Config.Handler = web.Handler()
 	srv.Start()
 	return srv, web
-}
-
-func (s *relayLifecycleSource) ThreadActivityRead(context.Context, appwire.SessionActivityReadParams) (appwire.SessionActivitySummary, error) {
-	return appwire.SessionActivitySummary{}, appwire.Unavailable("test source does not read session activity")
-}
-
-func (s *relayLifecycleSource) ThreadDelegatesList(context.Context, appwire.SessionActivityListParams) (appwire.SessionDelegatesResponse, error) {
-	return appwire.SessionDelegatesResponse{}, appwire.Unavailable("test source does not read session activity")
-}
-
-func (s *relayLifecycleSource) ThreadJobsList(context.Context, appwire.SessionActivityListParams) (appwire.SessionJobsResponse, error) {
-	return appwire.SessionJobsResponse{}, appwire.Unavailable("test source does not read session activity")
-}
-
-func (s *relayLifecycleSource) ThreadWatchesList(context.Context, appwire.SessionActivityListParams) (appwire.SessionWatchesResponse, error) {
-	return appwire.SessionWatchesResponse{}, appwire.Unavailable("test source does not read session activity")
 }

@@ -30,7 +30,7 @@
 #   --effort LEVEL         reasoning effort passed to evener (default: low)
 #   --per-task-timeout DUR wall-clock cap per run, `timeout` syntax (default: 180s)
 #   --retries N            transient-failure (rate-limit) retries per run (default: 4)
-#   --state-dir DIR        shared recording staging dir (default: a fresh mktemp)
+#   --state-dir DIR        recordings and failed tasks' stderr (default: a fresh mktemp)
 #   --no-harvest           drive only; skip the harvest pass
 #   --pr                   after harvest, push a branch and open a PR with new
 #                          seeds (default: inspect-first — stage on a branch, no
@@ -95,9 +95,10 @@ timeout_cmd="${EVENER_FUZZ_DRIVE_TIMEOUT:-timeout}"
 
 # --- staging dirs ------------------------------------------------------------
 if [ -z "$state_dir" ]; then
-	state_dir="$(mktemp -d "${TMPDIR:-/tmp}/fuzz-drive-state.XXXXXX")"
+	state_dir="$(mktemp -d "${TMPDIR:-/tmp}/fuzz-drive-state.XXXXXX")" || die "cannot create state dir"
 fi
 mkdir -p "$state_dir" || die "cannot create state dir $state_dir"
+state_dir="$(cd "$state_dir" && pwd -P)" || die "cannot resolve state dir"
 
 [ -d "$tasks_dir" ] || die "tasks dir not found: $tasks_dir"
 tasks=()
@@ -114,6 +115,8 @@ if [ -z "$evener_bin" ]; then
 fi
 
 # --- the drive loop ----------------------------------------------------------
+source "$repo_root/scripts/lib/scratch-lib.sh" || exit 1
+trap scratch_rm EXIT
 total=0 ok=0 failed=0 skipped_provider=""
 note "state dir: $state_dir"
 note "providers: $providers"
@@ -134,18 +137,15 @@ for pm in $providers; do
 		if [ "$runs_cap" -gt 0 ] && [ "$total" -ge "$runs_cap" ]; then break 2; fi
 		total=$((total + 1))
 		task="$(cat "$task_file")"
-		# Checked: $work is deleted recursively at both loop exits below.
-		if ! work="$(mktemp -d "${TMPDIR:-/tmp}/fuzz-drive-work.XXXXXX")" ||
-			[ -z "$work" ] || [ ! -d "$work" ]; then
-			echo "fuzz-drive: could not create a task scratch directory under ${TMPDIR:-/tmp}" >&2
-			exit 1
-		fi
+		scratch_dir work fuzz-drive-work
+		# Keep the final failure log after the task workspace is reclaimed.
+		err="$(mktemp "$state_dir/fuzz-drive.XXXXXX")" || die "cannot create task log"
 		# A tiny scaffold gives read/edit/search tasks something to touch.
+		# shellcheck disable=SC2154 # work is assigned by scratch_dir
 		printf 'placeholder project for fuzz-drive task\n' >"$work/README.md"
 
 		attempt=0 run_ok=0
 		while :; do
-			err="$work/run.$attempt.err"
 			( cd "$work" && EVENER_FUZZ_RECORD=1 EVENER_STATE_DIR="$state_dir" \
 				"$timeout_cmd" "$per_task_timeout" "$evener_bin" \
 					--model "$pm" --max-rounds "$max_rounds" \
@@ -162,8 +162,10 @@ for pm in $providers; do
 			fi
 			break
 		done
+		scratch_rm
 
 		if [ "$run_ok" -eq 1 ]; then
+			rm -f "$err"
 			ok=$((ok + 1)); provider_ok=1
 			note "[$pm] ok: $(basename "$task_file")"
 		else
@@ -172,11 +174,9 @@ for pm in $providers; do
 			if [ "$provider_ok" -eq -1 ]; then
 				skipped_provider="$skipped_provider $pm"
 				note "[$pm] first run failed and looks non-transient; skipping the rest of this provider"
-				rm -rf "$work"
 				break
 			fi
 		fi
-		rm -rf "$work"
 	done
 done
 

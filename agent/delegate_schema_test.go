@@ -23,7 +23,7 @@ func TestDelegateAllowanceParamElidedWhenNoOp(t *testing.T) {
 			t.Fatalf("NewSession: %v", err)
 		}
 		t.Cleanup(sess.Close)
-		for _, td := range sess.cachedToolDefs {
+		for _, td := range sess.ToolDefinitions() {
 			props, ok := td.Parameters["properties"].(map[string]any)
 			if !ok {
 				continue

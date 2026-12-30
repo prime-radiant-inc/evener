@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 // TestGlobalCommandsDir_HomeDirError covers the path where XDG_CONFIG_HOME is
@@ -43,9 +44,7 @@ func TestGlobalCommandsDir_HomeDirFallback(t *testing.T) {
 // path (lines 79-81): a directory that exists but cannot be read produces a
 // warning, not a silent skip.
 func TestScanEvenerwideDir_UnreadableDir(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root, permission-based tests are unreliable")
-	}
+	testperm.RequireUnreadablePathEnforced(t)
 	dir := t.TempDir()
 	// Create a subdirectory and make it unreadable.
 	unreadable := filepath.Join(dir, "unreadable")
@@ -73,9 +72,7 @@ func TestScanEvenerwideDir_UnreadableDir(t *testing.T) {
 // (lines 107-109): a readable directory with an unreadable .md file produces a
 // warning.
 func TestScanEvenerwideDir_UnreadableFile(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root, permission-based tests are unreliable")
-	}
+	testperm.RequireUnreadablePathEnforced(t)
 	dir := t.TempDir()
 	file := filepath.Join(dir, "secret.md")
 	if err := os.WriteFile(file, []byte("body"), 0o644); err != nil {

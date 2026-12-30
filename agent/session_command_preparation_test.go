@@ -37,7 +37,7 @@ func acceptedCommandPreparation(t *testing.T, s *Session, id, original string, n
 	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: id, Input: input}); err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range s.clientMutations.snapshot().InputQueue {
+	for _, entry := range s.clientMutations.Snapshot().InputQueue {
 		if entry.ClientMutationID == id {
 			queued := queuedInputFromClientMutation(entry)
 			queued.ClientMutationID = entry.ClientMutationID
@@ -135,7 +135,7 @@ func TestClientMutationCommandPreparationPartialRetry(t *testing.T) {
 	ctx := withQueuedClientMutation(context.Background(), queued)
 	failure := errors.New("second preparation intent cannot persist")
 	writes := 0
-	s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		writes++
 		if writes == 3 {
 			return failure
@@ -145,7 +145,7 @@ func TestClientMutationCommandPreparationPartialRetry(t *testing.T) {
 	if _, err := s.prepareSelectedCommands(ctx, queued.CommandNames); !errors.Is(err, failure) {
 		t.Fatalf("partial error=%v", err)
 	}
-	s.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 	assertCommandEffect(t, root, "first-invoked", "x")
 	if _, err := os.Stat(filepath.Join(root, "second-invoked")); !os.IsNotExist(err) {
 		t.Fatalf("second executed before intent persisted: %v", err)
@@ -185,7 +185,7 @@ func TestClientMutationCommandPreparationUncertainTransform(t *testing.T) {
 			}
 			failure := errors.New("shell effects happened, completion save failed")
 			writes := 0
-			s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+			s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 				writes++
 				if writes == 2 {
 					return failure
@@ -195,7 +195,7 @@ func TestClientMutationCommandPreparationUncertainTransform(t *testing.T) {
 			if _, err := s.prepareSelectedCommands(withQueuedClientMutation(context.Background(), uncertain), uncertain.CommandNames); !errors.Is(err, failure) {
 				t.Fatalf("uncertain completion error=%v", err)
 			}
-			s.clientMutations.faults.BeforeEffectSnapshotRename = nil
+			s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 			assertCommandEffect(t, root, "invoked", "xx")
 			id := "transformed-318"
 			if route == "promote" {
@@ -225,9 +225,7 @@ func TestClientMutationCommandPreparationUncertainTransform(t *testing.T) {
 			if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: "healthy-318", Input: []appwire.InputItem{{Type: "text", Text: "HEALTHY_ORIGINAL_318"}}}); err != nil {
 				t.Fatal(err)
 			}
-			if _, ran, err := s.ProcessClientMutationStart(context.Background(), nil); err != nil || !ran {
-				t.Fatalf("healthy input: ran=%v err=%v", ran, err)
-			}
+			runServeProbes(t, s)
 			if findClientMutationTurn(s, "healthy-318", schema.TurnUserInput) == nil || len(adapter.Requests()) == 0 {
 				t.Fatal("uncertain input blocked healthy input")
 			}
@@ -252,7 +250,7 @@ func TestClientMutationCommandPreparationInterruptedRestore(t *testing.T) {
 			defer cancel()
 			failure := errors.New("completion snapshot did not commit")
 			writes := 0
-			s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+			s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 				writes++
 				if writes == 2 {
 					if interruption == "between-commands" {
@@ -271,7 +269,7 @@ func TestClientMutationCommandPreparationInterruptedRestore(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(root, "second-invoked")); !os.IsNotExist(err) {
 				t.Fatalf("interrupted preparation executed second command: %v", err)
 			}
-			s.clientMutations.faults.BeforeEffectSnapshotRename = nil
+			s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 			id := s.ID()
 			s.Close()
 			meta, err := schema.LoadSessionMeta(root, id)
@@ -340,7 +338,6 @@ func TestClientMutationCommandPreparationCanceledShell(t *testing.T) {
 	if err := watcher.Add(root); err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: a local printf normally completes in milliseconds, five seconds only bounds a broken signal.
 	ctx, cancel := context.WithTimeout(withQueuedClientMutation(context.Background(), queued), 5*time.Second)
 	defer cancel()
 	observed := make(chan bool, 1)

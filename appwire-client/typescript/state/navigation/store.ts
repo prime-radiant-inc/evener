@@ -44,7 +44,7 @@ import {
   type NavigationInvalidationWaiter,
   NavigationRevalidator,
 } from "./revalidator";
-import { selectProjectSummaries, selectSectionCanDemand } from "./selectors";
+import { selectListedPinSectionIDs, selectProjectSummaries, selectSectionCanDemand } from "./selectors";
 import {
   canonicalResourceKey,
   isNavigationUnavailable,
@@ -400,16 +400,32 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
       if (leases.get(id) !== owners || !owners.delete(owner) || owners.size !== 0) return;
       leases.delete(id);
       if (locationOwners.has(id) || locationReads.has(id)) return;
-      demands.delete(id);
-      revalidator?.release(resourceKey);
-      const { resources, visibleResourceKeys } = store.getState();
-      if (!resources.has(id) && !visibleResourceKeys.has(id)) return;
-      const remaining = new Map(resources);
-      remaining.delete(id);
-      const visible = new Set(visibleResourceKeys);
-      visible.delete(id);
-      store.setState({ resources: remaining, visibleResourceKeys: visible });
+      retire(resourceKey);
     };
+  }
+  /** Ends a resource's demand: its read stops, no reconnect or invalidation
+   * asks for it again, and what it held leaves the state. */
+  function retire(resourceKey: ResourceKey): void {
+    const id = keyID(resourceKey);
+    demands.delete(id);
+    revalidator?.release(resourceKey);
+    const { resources, visibleResourceKeys } = store.getState();
+    if (!resources.has(id) && !visibleResourceKeys.has(id)) return;
+    const remaining = new Map(resources);
+    remaining.delete(id);
+    const visible = new Set(visibleResourceKeys);
+    visible.delete(id);
+    store.setState({ resources: remaining, visibleResourceKeys: visible });
+  }
+  /** The pin catalog decides which pin sections exist, whatever a section's own
+   * read answers: the hub refuses a section it does not know, and a refusal
+   * alone keeps the rows on screen. */
+  function retireUnlistedPinSections(state: ResourceState): void {
+    if (state.key.kind !== "pin_catalog" || state.stale) return;
+    const listed = selectListedPinSectionIDs(store.getState());
+    if (!listed) return;
+    for (const resourceKey of revalidator?.loadedKeys() ?? [])
+      if (resourceKey.kind === "pin_section" && !listed.has(resourceKey.sectionId)) retire(resourceKey);
   }
   function retainConvergenceLocations(visibleKeys: ReadonlySet<string>, signal?: AbortSignal): () => void {
     const releases: Array<() => void> = [];
@@ -921,6 +937,7 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
       revalidator.subscribe((state) => {
         if (ownedClient !== activeClient || epoch !== bootEpoch) return;
         publishResourceState(state);
+        retireUnlistedPinSections(state);
         coordinateManifestState(state, epoch);
       }),
     );

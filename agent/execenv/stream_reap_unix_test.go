@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/internal/e2ecap"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -30,41 +31,14 @@ import (
 // Not parallel: each test signals and reaps a real process group.
 
 // redirectingHeartbeatScript backgrounds a child that appends a byte to
-// heartbeat every 20ms. The child redirects its own stdout and stderr (so it
-// holds no inherited output pipe) and ignores SIGTERM (so only a group SIGKILL
-// can end it): if it is alive after the job ended, no teardown reached it.
+// heartbeat every 20ms and records its pid in heartbeat+".pid". The child
+// redirects its own stdout and stderr (so it holds no inherited output pipe)
+// and ignores SIGTERM (so only a group SIGKILL can end it): if it is alive
+// after the job ended, no teardown reached it.
 func redirectingHeartbeatScript(heartbeat string) string {
 	return fmt.Sprintf(
-		"(trap '' TERM; while true; do printf x >> %q; sleep 0.02; done) >/dev/null 2>&1 &",
-		heartbeat)
-}
-
-func awaitHeartbeat(t *testing.T, heartbeat string) {
-	t.Helper()
-	testwait.Until(t, "the redirecting background child to start writing", func() bool {
-		info, statErr := os.Stat(heartbeat)
-		return statErr == nil && info.Size() > 0
-	})
-}
-
-// assertHeartbeatStopped fails the test if the heartbeat child is still
-// writing: a dead process gets no further chance to write, a live one gets
-// every chance to prove it is still alive.
-func assertHeartbeatStopped(t *testing.T, heartbeat string) {
-	t.Helper()
-	settledInfo, statErr := os.Stat(heartbeat)
-	if statErr != nil {
-		t.Fatalf("stat heartbeat: %v", statErr)
-	}
-	settled := settledInfo.Size()
-	time.Sleep(300 * time.Millisecond)
-	afterInfo, statErr := os.Stat(heartbeat)
-	if statErr != nil {
-		t.Fatalf("stat heartbeat after settle: %v", statErr)
-	}
-	if afterInfo.Size() > settled {
-		t.Fatalf("redirecting background child kept writing after the job ended (size %d -> %d): the process group was not reaped", settled, afterInfo.Size())
-	}
+		"(trap '' TERM; while true; do printf x >> %q; sleep 0.02; done) >/dev/null 2>&1 & echo $! > %q;",
+		heartbeat, heartbeat+".pid")
 }
 
 func reapStreamTestEnv(t *testing.T, dir string) *LocalExecutionEnvironment {
@@ -85,6 +59,7 @@ func TestStreamCommandStopReapsRedirectingBackgroundChild(t *testing.T) {
 	if _, err := execLookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
+	e2ecap.RequireProcessInspect(t)
 	dir := t.TempDir()
 	heartbeat := filepath.Join(dir, "heartbeat")
 	script := redirectingHeartbeatScript(heartbeat) + " sleep 30"
@@ -96,7 +71,7 @@ func TestStreamCommandStopReapsRedirectingBackgroundChild(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(-handle.Pid, syscall.SIGKILL) })
 
-	awaitHeartbeat(t, heartbeat)
+	awaitRecordedBackgroundChild(t, heartbeat)
 
 	handle.Signal()
 
@@ -111,7 +86,7 @@ func TestStreamCommandStopReapsRedirectingBackgroundChild(t *testing.T) {
 		t.Fatal("Wait did not return after Signal")
 	}
 
-	assertHeartbeatStopped(t, heartbeat)
+	waitForBackgroundChildGone(t, heartbeat+".pid")
 }
 
 // TestStreamCommandWaitReapsRedirectingBackgroundChildAfterLeaderExit lets
@@ -124,6 +99,7 @@ func TestStreamCommandWaitReapsRedirectingBackgroundChildAfterLeaderExit(t *test
 	if _, err := execLookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
+	e2ecap.RequireProcessInspect(t)
 	dir := t.TempDir()
 	heartbeat := filepath.Join(dir, "heartbeat")
 	script := redirectingHeartbeatScript(heartbeat) +
@@ -147,7 +123,7 @@ func TestStreamCommandWaitReapsRedirectingBackgroundChildAfterLeaderExit(t *test
 		t.Fatal("Wait did not return after the leader exited")
 	}
 
-	assertHeartbeatStopped(t, heartbeat)
+	waitForBackgroundChildGone(t, heartbeat+".pid")
 }
 
 // TestStreamCommandWaitReturnsWithSetsidPipeHolder proves that a descendant
@@ -192,6 +168,12 @@ func TestStreamCommandWaitReturnsWithSetsidPipeHolder(t *testing.T) {
 		waitDone <- waitOutcome{code: code, err: err}
 	}()
 
+	// The leader exits only once the descendant runs, and starting programs
+	// takes as long as the host needs. The bound is for what Wait does after
+	// the leader is reaped, when only the descendant holds the pipe.
+	testwait.Until(t, "the leader to be reaped", func() bool {
+		return syscall.Kill(handle.Pid, 0) == syscall.ESRCH
+	})
 	select {
 	case res := <-waitDone:
 		if res.err != nil {
@@ -206,4 +188,42 @@ func TestStreamCommandWaitReturnsWithSetsidPipeHolder(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Wait deadlocked with setsid descendant holding output pipe open")
 	}
+}
+
+// A command that ignores SIGTERM is ended by the SIGKILL that follows the grace
+// period, and not before it.
+func TestExecCommand_SIGTERM_ThenSIGKILL_Escalation(t *testing.T) {
+	root := t.TempDir()
+	env := NewLocalExecutionEnvironment(root)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := env.ExecCommand(ctx, "trap '' TERM; echo $$ > trapped; sleep 300", 300_000, "", nil)
+		done <- err
+	}()
+	var group int
+	testwait.Until(t, "the command to ignore SIGTERM", func() bool {
+		data, _ := os.ReadFile(filepath.Join(root, "trapped"))
+		group, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		return group > 0
+	})
+	t.Cleanup(func() { _ = syscall.Kill(-group, syscall.SIGKILL) })
+	start := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled command reported success")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("SIGKILL never ended the command")
+	}
+	if elapsed := time.Since(start); elapsed < terminateGrace {
+		t.Fatalf("command ended after %s, before the %s grace period", elapsed, terminateGrace)
+	}
+	// ExecCommand returns after a bounded wait even if the command survives.
+	testwait.Until(t, "the command's process group to be gone", func() bool {
+		return syscall.Kill(-group, 0) == syscall.ESRCH
+	})
 }

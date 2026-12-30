@@ -366,6 +366,36 @@ struct DemoHubTests {
         #expect(consumed.queue.depth == 0)
         let ran = try await h.client.next(.historyUpdated) { $0.items.contains { $0.clientMutationId == "queue-2" } }
         #expect(ran.threadId == thread.id)
+        #expect(ran.items.first { $0.clientMutationId == "queue-2" }?.actor?.managerSessionRef == nil)
+    }
+
+    enum QueueDelivery: CaseIterable { case sendNow, steerNow, nextTurn }
+
+    @Test(arguments: QueueDelivery.allCases)
+    func aQueuedManagerMessageKeepsItsSenderInHistory(_ delivery: QueueDelivery) async throws {
+        let h = try await DemoHarness(.managerMessages)
+        let thread = try await h.client.history("local:worker").thread
+        let queue = thread.evener.queue
+        #expect(thread.turns.flatMap(\.items).contains { $0.actor?.managerSessionRef == "studio:release" })
+        #expect(queue.actors.first?.managerSessionRef == "studio:release")
+        if delivery != .sendNow {
+            _ = try await h.client.send("Check the notes.", to: thread, id: "human")
+        }
+
+        let id: String
+        if delivery == .nextTurn {
+            id = try #require(queue.clientMutationIds.first)
+            h.clock.advance(by: .seconds(120))
+        } else {
+            id = "promote"
+            let entry = try #require(queue.ids.first)
+            _ = try await h.client.call(.turnPromoteQueuedAsSteer, TurnPromoteQueuedAsSteerParams(
+                ref: thread.evener.ref, index: 0, clientMutationId: id, expectedInstanceId: thread.id,
+                expectedEntryId: entry))
+        }
+        let update = try await h.client.next(.historyUpdated) { $0.items.contains { $0.clientMutationId == id } }
+        let item = try #require(update.items.first { $0.clientMutationId == id })
+        #expect(item.actor?.managerSessionRef == "studio:release")
     }
 
     @Test func answeringAQuestionClearsItAndTheAgentContinues() async throws {
@@ -472,7 +502,7 @@ struct DemoHubTests {
     @Test func startingTwiceWithOneKeyMakesOneSessionThatStartsWorking() async throws {
         let h = try await DemoHarness()
         let before = try await h.client.rows("live")
-        let directory = try #require(try await h.client.call(.evenerProjectsRecent, ProjectsRecentParams()).data.first)
+        let directory = try #require(try await h.client.recentProjects().first)
         let params = ThreadStartParams(cwd: directory, input: [InputItem(type: "text", text: "Add a health endpoint.")],
                                        clientMutationId: "start-1")
         let first = try await h.client.call(.threadStart, params)
@@ -489,8 +519,7 @@ struct DemoHubTests {
 
     @Test func theNewSessionFormHasProjectsModelsAndDefaults() async throws {
         let h = try await DemoHarness()
-        let recent = try await h.client.call(.evenerProjectsRecent, ProjectsRecentParams()).data
-        let directory = try #require(recent.first)
+        let directory = try #require(try await h.client.recentProjects().first)
         let models = try await h.client.call(.modelList, ModelListParams(cwd: directory)).data
         #expect(!models.isEmpty)
         #expect(models.filter(\.instanceDefault).count == 1)
@@ -583,6 +612,44 @@ struct DemoHubTests {
         let status = try await h.client.call(.evenerMutationStatus, MutationStatusParams(
             ref: thread.evener.ref, clientMutationIds: ["steer-1", "drain-b", "never-sent"]))
         #expect(Set(status.receipts.map(\.clientMutationId)) == ["steer-1", "drain-b"])
+    }
+
+    @Test func everyChangeOfTheQueueAlsoSendsTheInputsThatStillWait() async throws {
+        let h = try await DemoHarness()
+        let row = try #require(try await h.client.rows("live").first {
+            $0.state == "active" && !$0.approvalPending && $0.subagents == nil
+        })
+        let thread = try await h.client.history(row.ref).thread
+        func queue(_ id: String) async throws -> String {
+            let answer = try await h.client.call(.turnQueue, TurnQueueParams(
+                ref: thread.evener.ref, clientMutationId: id, expectedInstanceId: thread.id,
+                input: [InputItem(type: "text", text: id),
+                        InputItem(type: "image", mediaType: "image/png", data: Data([1]), name: "a.png")]))
+            return try #require(answer.receipt.queueEntryIds.first)
+        }
+        _ = try await h.client.call(.turnCancelQueued, TurnCancelQueuedParams(
+            ref: thread.evener.ref, index: 0, clientMutationId: "cancel", expectedInstanceId: thread.id,
+            expectedEntryId: try await queue("removed")))
+        _ = try await h.client.call(.turnPromoteQueuedAsSteer, TurnPromoteQueuedAsSteerParams(
+            ref: thread.evener.ref, index: 0, clientMutationId: "promote", expectedInstanceId: thread.id,
+            expectedEntryId: try await queue("steered")))
+        _ = try await queue("drained")
+        let revision = try await h.client.history(row.ref).thread.evener.queue.revision
+        _ = try await h.client.call(.turnDrainAsSteer, TurnDrainAsSteerParams(
+            ref: thread.evener.ref, clientMutationId: "drain", expectedInstanceId: thread.id,
+            expectedQueueRevision: revision))
+        _ = try await queue("run")
+        h.clock.advance(by: .seconds(120))
+
+        let sent = try await h.client.collect(thread: thread.id) {
+            try $0.params(as: .historyUpdated)?.items.contains { $0.clientMutationId == "run" } ?? false
+        }
+        let queues = try sent.compactMap { try $0.params(as: .threadQueueChanged) }.filter { $0.threadId == thread.id }
+        let waiting = try sent.compactMap { try $0.params(as: .threadPendingMutationsChanged) }
+            .filter { $0.threadId == thread.id }.map(\.pendingMutations)
+        #expect(queues.map(\.queue.clientMutationIds) == [["removed"], [], ["steered"], [], ["drained"], [], ["run"], []])
+        #expect(waiting.map { $0.map(\.clientMutationId) } == queues.map(\.queue.clientMutationIds))
+        #expect(waiting.joined().flatMap(\.input).allSatisfy { $0.data.isEmpty })
     }
 
     @Test func theOverviewsWritesTakeEffect() async throws {
@@ -732,6 +799,38 @@ struct DemoHubTests {
         }
         #expect(working(try await busy.client.rows("live")) > working(try await standard.client.rows("live")))
         #expect(try await busy.client.rows("needs_you").count > standard.client.rows("needs_you").count)
+    }
+}
+
+@Suite(.timeLimit(.minutes(1)))
+struct DemoStartKeyReuseTests {
+    /// A start key reused for another payload is refused the way the hub's
+    /// creation store refuses it (cmd/evener-hub/internal/hubcore/creation_store.go:439):
+    /// conflicting-mutation-id, marked not accepted under that key.
+    @Test func aStartKeyReusedForAnotherPayloadIsAConflictingMutationId() async throws {
+        let h = try await DemoHarness()
+        let directory = try #require(try await h.client.recentProjects().first)
+        let first = ThreadStartParams(cwd: directory, input: [InputItem(type: "text", text: "One.")],
+                                      clientMutationId: "start-reused")
+        var second = first
+        second.input = [InputItem(type: "text", text: "Two.")]
+        _ = try await h.client.call(.threadStart, first)
+        do {
+            _ = try await h.client.call(.threadStart, second)
+            Issue.record("a reused start key was accepted for another payload")
+        } catch let error as WireCallError {
+            #expect(error.code == JSONRPCErrorCode.conflict)
+            #expect(error.errorData?.evenerErrorInfo == .conflictingMutationId)
+            #expect(error.clientMutationId == "start-reused")
+            #expect(error.mutationOutcome == .notAccepted)
+            #expect(error.retryDisposition == .noneValue)
+        }
+    }
+}
+
+private extension DemoClient {
+    func recentProjects() async throws -> [String] {
+        try await call(.evenerProjectsRecent, ProjectsRecentParams()).data
     }
 }
 

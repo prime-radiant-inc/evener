@@ -11,7 +11,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 )
@@ -66,9 +68,7 @@ func TestHubRosterWatchSnapshot(t *testing.T) {
 	if len(got) != 1 || len(rosterFrameEntries(t, got[0].Frame)) != 2 {
 		t.Fatalf("snapshot deliveries=%+v", got)
 	}
-	frame := got[0].Frame
-	const marker = "roster_events: "
-	line, _, _ := strings.Cut(frame[strings.Index(frame, marker)+len(marker):], "\n")
+	line := rosterFrameField(got[0].Frame, "roster_events: ")
 	var raw []map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(line), &raw); err != nil {
 		t.Fatal(err)
@@ -80,15 +80,20 @@ func TestHubRosterWatchSnapshot(t *testing.T) {
 	}
 }
 
+func rosterFrameField(frame, field string) string {
+	_, value, _ := strings.Cut("\n"+frame, "\n"+field)
+	line, _, _ := strings.Cut(value, "\n")
+	return line
+}
+
 func rosterFrameEntries(t *testing.T, frame string) []appwire.RosterEvent {
 	t.Helper()
-	const marker = "roster_events: "
-	_, payload, found := strings.Cut(frame, marker)
-	if !found {
+	payload := rosterFrameField(frame, "roster_events: ")
+	if payload == "" {
 		t.Fatalf("missing structured roster events: %s", frame)
 	}
 	var entries []appwire.RosterEvent
-	if err := json.Unmarshal([]byte(strings.SplitN(payload, "\n", 2)[0]), &entries); err != nil {
+	if err := json.Unmarshal([]byte(payload), &entries); err != nil {
 		t.Fatal(err)
 	}
 	return entries
@@ -112,8 +117,8 @@ func TestHubRosterWatchDeliveredFrame(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("delivered notifications=%d, want 1", len(delivered))
 	}
-	n := delivered[0].notification
-	entries := rosterFrameEntries(t, n.watchSendFrame)
+	n := delivered[0].Notification
+	entries := rosterFrameEntries(t, n.WatchSendFrame)
 	if len(entries) != 1 || !equalRosterEvent(entries[0], want) {
 		t.Fatalf("delivered entries=%+v, want %+v", entries, want)
 	}
@@ -137,8 +142,7 @@ func TestHubRosterWatchCarriesAwaitingAnswer(t *testing.T) {
 	if len(got) != 1 || len(rosterFrameEntries(t, got[0].Frame)) != 1 {
 		t.Fatalf("roster deliveries=%+v", got)
 	}
-	const marker = "roster_events: "
-	line, _, _ := strings.Cut(got[0].Frame[strings.Index(got[0].Frame, marker)+len(marker):], "\n")
+	line := rosterFrameField(got[0].Frame, "roster_events: ")
 	var raw []map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(line), &raw); err != nil {
 		t.Fatal(err)
@@ -148,52 +152,6 @@ func TestHubRosterWatchCarriesAwaitingAnswer(t *testing.T) {
 	}
 	if string(raw[0]["askPending"]) != "false" || string(raw[0]["needsResponse"]) != "false" {
 		t.Fatalf("frame = %s, want askPending and needsResponse explicitly false", line)
-	}
-}
-
-func TestHubRosterWatchSettledRebindDeliversDelta(t *testing.T) {
-	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), nil)
-	jm := root.jobManager
-	jm.enqueue = root.enqueueJobNotification
-	result, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, b := rosterEntry("local:a", "new"), rosterEntry("local:b", "new")
-	if err := jm.onHubRoster(result.WatchID, rosterUpdate(10, true, a, b)); err != nil {
-		t.Fatal(err)
-	}
-	initial, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
-	if len(initial) != 1 {
-		t.Fatalf("initial delivered=%d, want one", len(initial))
-	}
-	if err := jm.settleWatchSendDelivered(initial[0].watchCfg, initial[0].watchState); err != nil {
-		t.Fatal(err)
-	}
-	jm.resetHubRosterRevision(result.WatchID)
-	b.Level, b.Kind = "error", "error"
-	if err := jm.onHubRoster(result.WatchID, rosterUpdate(1, true, a, b)); err != nil {
-		t.Fatal(err)
-	}
-	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
-	if len(delivered) != 1 {
-		t.Fatalf("rebind delivered=%d, want one delta", len(delivered))
-	}
-	frame := formatJobNotificationBlock(delivered[0].notification, notificationExcerpt{}, transcriptReaderAbsent)
-	entries := rosterFrameEntries(t, frame)
-	if len(entries) != 1 || !equalRosterEvent(entries[0], b) {
-		t.Fatalf("rebind entries=%+v, want only changed B=%+v", entries, b)
-	}
-	jm.mu.Lock()
-	_, cfg, ok := jm.watchConfigByIDLocked(result.WatchID)
-	retained := ok && len(cfg.rosterBaseline) == 2 && appwire.EqualAttentionEntry(cfg.rosterBaseline[a.Ref], a.AttentionEntry) && appwire.EqualAttentionEntry(cfg.rosterBaseline[b.Ref], b.AttentionEntry)
-	jm.mu.Unlock()
-	if !retained {
-		t.Fatal("rebind baseline lost unchanged A or changed B")
-	}
-	if rosterFrameField(frame, "roster_initial: ") != "" {
-		t.Fatalf("ordinary rebind delta carried authoritative initial marker: %s", frame)
 	}
 }
 
@@ -214,7 +172,7 @@ func TestHubRosterWatchPendingAppendFailureRecoversFullSnapshot(t *testing.T) {
 	if len(initial) != 1 {
 		t.Fatalf("initial delivered=%d, want one", len(initial))
 	}
-	if err := jm.settleWatchSendDelivered(initial[0].watchCfg, initial[0].watchState); err != nil {
+	if err := jm.settleWatchSendDelivered(initial[0].Watch.cfg, initial[0].Watch.state); err != nil {
 		t.Fatal(err)
 	}
 	appendFailure := errors.New("scripted roster pending append failure")
@@ -257,7 +215,7 @@ func TestHubRosterWatchPendingAppendFailureRecoversFullSnapshot(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("recovery delivered=%d, want one authoritative full snapshot", len(delivered))
 	}
-	frame := formatJobNotificationBlock(delivered[0].notification, notificationExcerpt{}, transcriptReaderAbsent)
+	frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
 	entries := rosterFrameEntries(t, frame)
 	if len(entries) != 2 || !equalRosterEvent(entries[0], a) || !equalRosterEvent(entries[1], b) {
 		t.Fatalf("recovery entries=%+v, want A and B", entries)
@@ -280,10 +238,10 @@ func TestHubRosterWatchRecoveryInitialReplacesDeltaAfterSettledResync(t *testing
 		t.Fatal(err)
 	}
 	notice, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
-	if len(notice) != 1 || rosterFrameField(notice[0].notification.watchSendFrame, "roster_resync: ") != "true" {
+	if len(notice) != 1 || rosterFrameField(notice[0].Notification.WatchSendFrame, "roster_resync: ") != "true" {
 		t.Fatalf("resync notice=%+v", notice)
 	}
-	if err := jm.settleWatchSendDelivered(notice[0].watchCfg, notice[0].watchState); err != nil {
+	if err := jm.settleWatchSendDelivered(notice[0].Watch.cfg, notice[0].Watch.state); err != nil {
 		t.Fatal(err)
 	}
 	if err := jm.onHubRoster(result.WatchID, rosterUpdate(2, false, rosterEntry("local:stale", "new"))); err != nil {
@@ -301,7 +259,7 @@ func TestHubRosterWatchRecoveryInitialReplacesDeltaAfterSettledResync(t *testing
 	if len(delivered) != 1 {
 		t.Fatalf("recovery delivered=%d, want one authoritative empty snapshot", len(delivered))
 	}
-	frame := formatJobNotificationBlock(delivered[0].notification, notificationExcerpt{}, transcriptReaderAbsent)
+	frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
 	if entries := rosterFrameEntries(t, frame); len(entries) != 0 {
 		t.Fatalf("pending delta survived authoritative empty recovery: %+v", entries)
 	}
@@ -329,7 +287,7 @@ func TestHubRosterWatchPendingInitialMarkerSurvivesDelta(t *testing.T) {
 				if len(notice) != 1 {
 					t.Fatalf("resync delivered=%d, want one", len(notice))
 				}
-				if err := jm.settleWatchSendDelivered(notice[0].watchCfg, notice[0].watchState); err != nil {
+				if err := jm.settleWatchSendDelivered(notice[0].Watch.cfg, notice[0].Watch.state); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -348,7 +306,7 @@ func TestHubRosterWatchPendingInitialMarkerSurvivesDelta(t *testing.T) {
 			if len(delivered) != 1 {
 				t.Fatalf("delivered=%d, want one coalesced initial", len(delivered))
 			}
-			frame := formatJobNotificationBlock(delivered[0].notification, notificationExcerpt{}, transcriptReaderAbsent)
+			frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
 			entries := rosterFrameEntries(t, frame)
 			if len(entries) != 2 || !equalRosterEvent(entries[0], a) || !equalRosterEvent(entries[1], b) {
 				t.Fatalf("coalesced initial entries=%+v, want A and B", entries)
@@ -382,7 +340,7 @@ func TestHubRosterWatchWorkerClearBaseline(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one coalesced frame", len(delivered))
 	}
-	entries := rosterFrameEntries(t, formatJobNotificationBlock(delivered[0].notification, notificationExcerpt{}, transcriptReaderAbsent))
+	entries := rosterFrameEntries(t, formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent))
 	if len(entries) != 1 || entries[0].Ref != entry.Ref || entries[0].Kind != "new" {
 		t.Fatalf("worker Clear delivered entries=%+v", entries)
 	}
@@ -411,11 +369,11 @@ func TestHubRosterWatchEmptyInitial(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("empty initial delivered=%d, want one authoritative snapshot", len(delivered))
 	}
-	frame := formatJobNotificationBlock(delivered[0].notification, notificationExcerpt{}, transcriptReaderAbsent)
+	frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
 	if rosterFrameField(frame, "roster_initial: ") != "true" || rosterFrameField(frame, "roster_events: ") != "[]" || len(rosterFrameEntries(t, frame)) != 0 {
 		t.Fatalf("empty initial frame=%s", frame)
 	}
-	if err := jm.settleWatchSendDelivered(delivered[0].watchCfg, delivered[0].watchState); err != nil {
+	if err := jm.settleWatchSendDelivered(delivered[0].Watch.cfg, delivered[0].Watch.state); err != nil {
 		t.Fatal(err)
 	}
 	jm.resetHubRosterRevision(result.WatchID)
@@ -445,7 +403,7 @@ func TestHubRosterWatchEmptyResyncRecovery(t *testing.T) {
 			if len(initial) != 1 {
 				t.Fatalf("initial delivered=%d, want one", len(initial))
 			}
-			if err := jm.settleWatchSendDelivered(initial[0].watchCfg, initial[0].watchState); err != nil {
+			if err := jm.settleWatchSendDelivered(initial[0].Watch.cfg, initial[0].Watch.state); err != nil {
 				t.Fatal(err)
 			}
 			if err := jm.onHubRoster(result.WatchID, appwire.SessionWatchUpdate{Roster: &appwire.SessionRosterUpdate{Revision: 2, Resync: true}}); err != nil {
@@ -460,10 +418,10 @@ func TestHubRosterWatchEmptyResyncRecovery(t *testing.T) {
 			}
 			if !queued {
 				notice, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
-				if len(notice) != 1 || rosterFrameField(notice[0].notification.watchSendFrame, "roster_resync: ") != "true" {
+				if len(notice) != 1 || rosterFrameField(notice[0].Notification.WatchSendFrame, "roster_resync: ") != "true" {
 					t.Fatalf("recovery notice=%+v", notice)
 				}
-				if err := jm.settleWatchSendDelivered(notice[0].watchCfg, notice[0].watchState); err != nil {
+				if err := jm.settleWatchSendDelivered(notice[0].Watch.cfg, notice[0].Watch.state); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -475,7 +433,7 @@ func TestHubRosterWatchEmptyResyncRecovery(t *testing.T) {
 			if len(delivered) != 1 {
 				t.Fatalf("empty recovery delivered=%d, want authoritative snapshot", len(delivered))
 			}
-			frame := formatJobNotificationBlock(delivered[0].notification, notificationExcerpt{}, transcriptReaderAbsent)
+			frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
 			if rosterFrameField(frame, "roster_initial: ") != "true" || rosterFrameField(frame, "roster_events: ") != "[]" || rosterFrameField(frame, "roster_resync: ") != "" {
 				t.Fatalf("empty recovery frame=%s", frame)
 			}
@@ -493,8 +451,8 @@ func TestHubRosterWatchEmptyResyncRecovery(t *testing.T) {
 func TestHubRosterWatchQueuedNotifications(t *testing.T) {
 	t.Parallel()
 	jm, id := rosterTestWatch(t)
-	notifications := make(chan jobNotification, 3)
-	jm.enqueue = func(n jobNotification) { notifications <- n }
+	notifications := make(chan delivery.JobNotification, 3)
+	jm.enqueue = func(n delivery.JobNotification) { notifications <- n }
 	for _, update := range []appwire.SessionWatchUpdate{
 		rosterUpdate(1, true, rosterEntry("local:a", "new")),
 		rosterUpdate(2, false, rosterEntry("local:b", "error")),
@@ -509,7 +467,7 @@ func TestHubRosterWatchQueuedNotifications(t *testing.T) {
 	}
 	for i := range 2 {
 		n := <-notifications
-		if n.Kind != jobNotificationKindWatch || n.WatchSend == nil {
+		if n.Kind != delivery.JobNotificationKindWatch || n.WatchSend == nil {
 			t.Fatalf("notification %d is not a watch-send wake: %+v", i, n)
 		}
 	}
@@ -546,11 +504,11 @@ func TestHubRosterWatchCoalescesUndeliveredChanges(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one coalesced frame", len(delivered))
 	}
-	entries := rosterFrameEntries(t, formatJobNotificationBlock(delivered[0].notification, notificationExcerpt{}, transcriptReaderAbsent))
+	entries := rosterFrameEntries(t, formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent))
 	if len(entries) != 2 || entries[0].Ref != a.Ref || entries[1].Ref != b.Ref {
 		t.Fatalf("undelivered entries=%+v", entries)
 	}
-	if err := root.jobManager.settleWatchSendDelivered(delivered[0].watchCfg, delivered[0].watchState); err != nil {
+	if err := root.jobManager.settleWatchSendDelivered(delivered[0].Watch.cfg, delivered[0].Watch.state); err != nil {
 		t.Fatal(err)
 	}
 	latest := rosterEntry("local:a", "error")
@@ -558,7 +516,7 @@ func TestHubRosterWatchCoalescesUndeliveredChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	delivered, _, _ = root.filterDeliverableJobNotifications(root.drainJobNotifications())
-	if len(delivered) != 1 || len(rosterFrameEntries(t, delivered[0].notification.watchSendFrame)) != 1 || rosterFrameEntries(t, delivered[0].notification.watchSendFrame)[0].Kind != "error" {
+	if len(delivered) != 1 || len(rosterFrameEntries(t, delivered[0].Notification.WatchSendFrame)) != 1 || rosterFrameEntries(t, delivered[0].Notification.WatchSendFrame)[0].Kind != "error" {
 		t.Fatalf("latest entry did not replace settled entry: %+v", delivered)
 	}
 }
@@ -593,7 +551,7 @@ func TestHubRosterWatchPreservesResyncAcrossQueuedDelta(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one coalesced frame", len(delivered))
 	}
-	frame := formatJobNotificationBlock(delivered[0].notification, notificationExcerpt{}, transcriptReaderAbsent)
+	frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
 	if len(rosterFrameEntries(t, frame)) != 1 || rosterFrameEntries(t, frame)[0].Ref != "local:b" || !strings.Contains(frame, "roster_resync: true") {
 		t.Fatalf("recovery lost in surviving frame: %s", frame)
 	}
@@ -621,11 +579,11 @@ func TestHubRosterWatchLargeRecoveryFrame(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one recovered snapshot", len(delivered))
 	}
-	frame := formatJobNotificationBlock(delivered[0].notification, notificationExcerpt{}, transcriptReaderAbsent)
+	frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
 	got := rosterFrameEntries(t, frame)
 	frameBytes := len([]byte(frame))
-	if frameBytes <= watchFrameMaxChars || frameBytes >= 64*1024 {
-		t.Fatalf("300-entry model-visible frame is %d bytes, want above the ordinary %d-character cap and below 64 KiB", frameBytes, watchFrameMaxChars)
+	if frameBytes <= watch.FrameMaxChars || frameBytes >= 64*1024 {
+		t.Fatalf("300-entry model-visible frame is %d bytes, want above the ordinary %d-character cap and below 64 KiB", frameBytes, watch.FrameMaxChars)
 	}
 	t.Logf("300-entry model-visible frame: %d bytes", frameBytes)
 	if len(got) != len(entries) || got[0].Ref != entries[0].Ref || got[len(got)-1].Ref != entries[len(entries)-1].Ref || strings.Contains(frame, "roster_resync: true") {
@@ -636,8 +594,8 @@ func TestHubRosterWatchLargeRecoveryFrame(t *testing.T) {
 func TestHubRosterWatchRuntimeSubscription(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	notifications := make(chan jobNotification, 1)
-	root.jobManager.enqueue = func(n jobNotification) { notifications <- n }
+	notifications := make(chan delivery.JobNotification, 1)
+	root.jobManager.enqueue = func(n delivery.JobNotification) { notifications <- n }
 	client := &managerSetupCancelClient{
 		view:     appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true},
 		watchCtx: make(chan context.Context, 1),
@@ -648,10 +606,9 @@ func TestHubRosterWatchRuntimeSubscription(t *testing.T) {
 	if _, err := root.configureHubWatchRuntime(t.Context(), map[string]any{"operation": "create", "hub": map[string]any{"scope": "top_level"}}); err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: the queued notification normally arrives immediately; ten seconds only guards a hung subscription.
 	awaitWithin(t, 10*time.Second, "roster notification", func() {
 		n := <-notifications
-		if n.Kind != jobNotificationKindWatch || n.WatchSend == nil {
+		if n.Kind != delivery.JobNotificationKindWatch || n.WatchSend == nil {
 			t.Fatalf("runtime notification=%+v", n)
 		}
 	})
@@ -696,7 +653,7 @@ func TestHubRosterWatchStreamEndReboundDeliversNoInterruptionNotice(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	watchID := res.(tool.StateResult).State.(jobWatchToolResult).WatchID
+	watchID := res.(tool.StateResult).State.(watch.ToolResult).WatchID
 	<-base.watches
 	jm := root.jobManager
 	if jm == nil {
@@ -963,7 +920,7 @@ func testHubRosterConcurrentReplacement(t *testing.T, failFirst bool) {
 		}
 		synctest.Wait()
 		jm.mu.Lock()
-		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: runtimeMessageAliasCaller}]
+		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: watch.Caller}]
 		live := cfg != nil
 		fresh := live && cfg.rosterBound && cfg.rosterRevision == 1 && len(cfg.rosterBaseline) == 1 && cfg.rosterBaseline["local:fresh"].Ref == "local:fresh"
 		jm.mu.Unlock()
@@ -991,7 +948,7 @@ func testHubRosterConcurrentReplacement(t *testing.T, failFirst bool) {
 			t.Fatalf("delivered frames=%d, want one accumulated frame", len(delivered))
 		}
 		found := false
-		for _, entry := range rosterFrameEntries(t, delivered[0].notification.watchSendFrame) {
+		for _, entry := range rosterFrameEntries(t, delivered[0].Notification.WatchSendFrame) {
 			found = found || entry.Ref == "local:later"
 		}
 		if !found {
@@ -1015,8 +972,8 @@ func (c *rosterRecoveryClient) Watch(context.Context, appwire.SessionWatchReques
 func TestHubRosterWatchFailedReplacementEndsWatch(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	notified := make(chan jobNotification, 3)
-	root.jobManager.enqueue = func(n jobNotification) { notified <- n }
+	notified := make(chan delivery.JobNotification, 3)
+	root.jobManager.enqueue = func(n delivery.JobNotification) { notified <- n }
 	first := make(chan appwire.SessionWatchUpdate, 1)
 	first <- rosterUpdate(10, true, rosterEntry("local:old", "new"))
 	client := &rosterRecoveryClient{
@@ -1029,7 +986,6 @@ func TestHubRosterWatchFailedReplacementEndsWatch(t *testing.T) {
 	if _, err := root.configureHubWatchRuntime(t.Context(), args); err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: the roster fixture signals immediately; ten seconds only guards a wedged consumer or notification path.
 	awaitWithin(t, 10*time.Second, "first snapshot", func() { <-notified })
 	root.jobManager.mu.Lock()
 	var id string
@@ -1059,11 +1015,10 @@ func TestHubRosterWatchFailedReplacementEndsWatch(t *testing.T) {
 	if len(got) != 2 || !got[1].EndNotice {
 		t.Fatalf("failed replacement has no explicit terminal delivery: %+v", got)
 	}
-	var terminal jobNotification
-	// TRIPWIRE: the roster fixture signals immediately; ten seconds only guards a wedged consumer or notification path.
+	var terminal delivery.JobNotification
 	awaitWithin(t, 10*time.Second, "end notice", func() { terminal = <-notified })
-	delivered, _, _ := root.filterDeliverableJobNotifications([]jobNotification{terminal})
-	if len(delivered) != 1 || !delivered[0].watchState.EndNotice {
+	delivered, _, _ := root.filterDeliverableJobNotifications([]delivery.JobNotification{terminal})
+	if len(delivered) != 1 || !delivered[0].Watch.state.EndNotice {
 		t.Fatalf("failed replacement did not deliver its end notice: %+v", delivered)
 	}
 }
@@ -1071,8 +1026,8 @@ func TestHubRosterWatchFailedReplacementEndsWatch(t *testing.T) {
 func TestHubRosterWatchReplacementAcceptsLowerRevision(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	notified := make(chan jobNotification, 4)
-	root.jobManager.enqueue = func(n jobNotification) { notified <- n }
+	notified := make(chan delivery.JobNotification, 4)
+	root.jobManager.enqueue = func(n delivery.JobNotification) { notified <- n }
 	first := make(chan appwire.SessionWatchUpdate, 1)
 	second := make(chan appwire.SessionWatchUpdate, 2)
 	first <- rosterUpdate(50, true, rosterEntry("local:old", "new"))
@@ -1086,15 +1041,12 @@ func TestHubRosterWatchReplacementAcceptsLowerRevision(t *testing.T) {
 	if _, err := root.configureHubWatchRuntime(t.Context(), args); err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: the roster fixture signals immediately; ten seconds only guards a wedged consumer or notification path.
 	awaitWithin(t, 10*time.Second, "first snapshot", func() { <-notified })
 	if _, err := root.configureHubWatchRuntime(t.Context(), args); err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: the roster fixture signals immediately; ten seconds only guards a wedged consumer or notification path.
 	awaitWithin(t, 10*time.Second, "lower-revision fresh snapshot", func() { <-notified })
 	second <- rosterUpdate(2, false, rosterEntry("local:later", "needs_you"))
-	// TRIPWIRE: the roster fixture signals immediately; ten seconds only guards a wedged consumer or notification path.
 	awaitWithin(t, 10*time.Second, "lower-revision delta", func() { <-notified })
 	root.jobManager.mu.Lock()
 	var fresh bool
@@ -1110,8 +1062,8 @@ func TestHubRosterWatchReplacementAcceptsLowerRevision(t *testing.T) {
 func TestHubRosterWatchReregisterRecoversLiveSubscription(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	notified := make(chan jobNotification, 3)
-	root.jobManager.enqueue = func(n jobNotification) { notified <- n }
+	notified := make(chan delivery.JobNotification, 3)
+	root.jobManager.enqueue = func(n delivery.JobNotification) { notified <- n }
 	first := make(chan appwire.SessionWatchUpdate, 2)
 	second := make(chan appwire.SessionWatchUpdate, 1)
 	first <- rosterUpdate(1, true, rosterEntry("local:old", "new"))
@@ -1125,7 +1077,6 @@ func TestHubRosterWatchReregisterRecoversLiveSubscription(t *testing.T) {
 	if _, err := root.configureHubWatchRuntime(t.Context(), args); err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: the roster fixture signals immediately; ten seconds only guards a wedged consumer or notification path.
 	awaitWithin(t, 10*time.Second, "initial roster", func() {
 		<-notified
 	})
@@ -1153,8 +1104,8 @@ func TestHubRosterWatchReregisterRecoversLiveSubscription(t *testing.T) {
 func TestHubRosterWatchRecoveryJoinsOldConsumerBeforeSnapshot(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	notified := make(chan jobNotification, 3)
-	root.jobManager.enqueue = func(n jobNotification) { notified <- n }
+	notified := make(chan delivery.JobNotification, 3)
+	root.jobManager.enqueue = func(n delivery.JobNotification) { notified <- n }
 	first := make(chan appwire.SessionWatchUpdate, 2)
 	second := make(chan appwire.SessionWatchUpdate, 1)
 	first <- rosterUpdate(1, true, rosterEntry("local:old", "new"))
@@ -1165,7 +1116,6 @@ func TestHubRosterWatchRecoveryJoinsOldConsumerBeforeSnapshot(t *testing.T) {
 	if _, err := root.configureHubWatchRuntime(t.Context(), args); err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: the roster fixture signals immediately; ten seconds only guards a wedged consumer or notification path.
 	awaitWithin(t, 10*time.Second, "first snapshot", func() { <-notified })
 	root.jobManager.mu.Lock()
 	var id string
@@ -1204,8 +1154,8 @@ func TestHubRosterWatchRecoveryJoinsOldConsumerBeforeSnapshot(t *testing.T) {
 func TestHubRosterWatchLateResyncJoinsBeforeReplacementWatch(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	notified := make(chan jobNotification, 3)
-	root.jobManager.enqueue = func(n jobNotification) { notified <- n }
+	notified := make(chan delivery.JobNotification, 3)
+	root.jobManager.enqueue = func(n delivery.JobNotification) { notified <- n }
 	first := make(chan appwire.SessionWatchUpdate, 2)
 	second := make(chan appwire.SessionWatchUpdate, 1)
 	first <- rosterUpdate(1, true, rosterEntry("local:old", "new"))
@@ -1219,7 +1169,6 @@ func TestHubRosterWatchLateResyncJoinsBeforeReplacementWatch(t *testing.T) {
 	if _, err := root.configureHubWatchRuntime(t.Context(), args); err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: the roster fixture signals immediately; ten seconds only guards a wedged consumer or notification path.
 	awaitWithin(t, 10*time.Second, "first snapshot", func() { <-notified })
 	root.jobManager.mu.Lock()
 	var id string
@@ -1258,12 +1207,12 @@ func TestHubRosterWatchLateResyncJoinsBeforeReplacementWatch(t *testing.T) {
 func TestHubRosterWatchLargeSnapshotKeepsEntries(t *testing.T) {
 	t.Parallel()
 	jm, id := rosterTestWatch(t)
-	want := rosterEntry("local:"+strings.Repeat("a", watchTriggerMaxChars), "new")
+	want := rosterEntry("local:"+strings.Repeat("a", watch.TriggerMaxChars), "new")
 	if err := jm.onHubRoster(id, rosterUpdate(1, true, want)); err != nil {
 		t.Fatal(err)
 	}
 	got := rosterTestEvents(t, jm, id)
-	if len(got) != 1 || len([]rune(got[0].TriggerReason)) > watchTriggerMaxChars || len(rosterFrameEntries(t, got[0].Frame)) != 1 || rosterFrameEntries(t, got[0].Frame)[0].Ref != want.Ref {
+	if len(got) != 1 || len([]rune(got[0].TriggerReason)) > watch.TriggerMaxChars || len(rosterFrameEntries(t, got[0].Frame)) != 1 || rosterFrameEntries(t, got[0].Frame)[0].Ref != want.Ref {
 		t.Fatalf("oversized snapshot notification=%+v", got)
 	}
 }

@@ -228,19 +228,32 @@ func runTour(t *testing.T, tc tourCase, candidateDir string) {
 	}
 }
 
-// Fixed-width owned paths keep CLI prompt-size diagnostics reproducible without
-// rewriting observed output. Only this minted root is registered for cleanup.
+// A tour that captures needs a fixed-width path under /tmp: it keeps CLI
+// prompt-size diagnostics reproducible without rewriting observed output. Every
+// other run takes the test's temp dir, which the gate keeps in memory: a hub
+// syncs dozens of files before it listens, and on a runner's busy disk that
+// outlasts the wait for it. Only this minted root is registered for cleanup.
 func tutorialOwnedRoot(t *testing.T) string {
 	t.Helper()
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		t.Fatal(err)
 	}
-	root := filepath.Join(string(filepath.Separator), "tmp", fmt.Sprintf("evener-tutorial-%x", id))
+	parent := os.TempDir()
+	if os.Getenv("EVENER_TUTORIAL_TOURS") == "1" {
+		parent = "/tmp"
+	}
+	root := filepath.Join(parent, fmt.Sprintf("evener-tutorial-%x", id))
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		// Under a long root the hub's socket sits in a directory of its own in
+		// /tmp, which a killed hub leaves behind.
+		if socket, err := os.Readlink(filepath.Join(root, "state", "evener", "hub.sock")); err == nil {
+			_ = os.Remove(socket)
+			_ = os.Remove(filepath.Dir(socket))
+		}
 		if err := os.RemoveAll(root); err != nil {
 			t.Error(err)
 		}

@@ -4,8 +4,8 @@ description: >-
   Go build cache under the key go-cache-restore chose, and with `modules` the
   shared module cache too. Everywhere else it does nothing: a pull request's
   saves are readable only by that pull request's branch and would crowd
-  main's entries out of the repository's 10GB limit. A re-run whose restore
-  hit this commit's key exactly also skips that save. Put it after the job's
+  main's entries out of the repository's 10GB limit. A run whose restore hit
+  a key exactly also skips that save. Put it after the job's
   last Go build or test step, conditioned on !cancelled() and given the job's
   status as job-status, so a failing step cannot leave the lane building cold
   on every later run. Deleting needs the calling job's actions: write

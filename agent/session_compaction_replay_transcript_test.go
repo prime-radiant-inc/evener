@@ -19,6 +19,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -89,7 +90,7 @@ func TestCompactionReplay_RealRoundWritesReplayTailAndResumes(t *testing.T) {
 	roundErr := make(chan error, 1)
 	go func() {
 		var rt events.RoundTimings
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
+		_, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
 		roundErr <- err
 	}()
 	<-entered // the fold is mid-flight; nothing is locked
@@ -109,7 +110,7 @@ func TestCompactionReplay_RealRoundWritesReplayTailAndResumes(t *testing.T) {
 	// The next request continues from the folded history; nothing here should
 	// fold again, so the transcript run the first round wrote is what it is.
 	var rt2 events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 2, &rt2); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 2, &rt2); err != nil {
 		t.Fatalf("prepareModelRequestWithError (next round): %v", err)
 	}
 
@@ -118,9 +119,9 @@ func TestCompactionReplay_RealRoundWritesReplayTailAndResumes(t *testing.T) {
 		t.Fatalf("the merged-back turn appears %d times in live history, want exactly 1", got)
 	}
 
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 
 	// The marker: the fold landed a checkpoint/summary anchor ResumeHistory
@@ -212,7 +213,7 @@ func TestCompactionReplay_RealRoundMarkerLessFoldWritesNoReplayTail(t *testing.T
 	roundErr := make(chan error, 1)
 	go func() {
 		var rt events.RoundTimings
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
+		_, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
 		roundErr <- err
 	}()
 	<-entered // the fold is mid-flight; nothing is locked
@@ -226,9 +227,9 @@ func TestCompactionReplay_RealRoundMarkerLessFoldWritesNoReplayTail(t *testing.T
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	markers, copies, originals := 0, 0, 0
 	for _, e := range data.Entries {

@@ -5,12 +5,15 @@ import (
 	"os"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
@@ -83,6 +86,12 @@ type testConfig struct {
 	// Tests use it to move the active turn across that window. Nil in
 	// production.
 	interruptSampled func()
+
+	// restoredTranscriptAttached observes a restored session whose transcript is
+	// attached, before the restore records anything in it. Tests swap the writer
+	// there for one on a disk that refuses the restore's own entries. Nil in
+	// production.
+	restoredTranscriptAttached func(*Session)
 	// failTurnBeforeRecording, when set, is called before a turn records its user
 	// entry; a non-nil error fails the turn. It is the one seam that reaches the
 	// pre-incorporation, non-transcript failure the start path's give-back keys on:
@@ -159,10 +168,10 @@ type testConfig struct {
 	delegateDeliveryCommitsTaken func()
 	// delegateAttentionReadFold replaces only resident attention verification
 	// reads. Nil preserves the production transcript fold.
-	delegateAttentionReadFold func(string, string) (delegateAttentionFold, error)
+	delegateAttentionReadFold func(string, string) (attentionfold.Fold, error)
 	// delegateAttentionFoldEntries replaces only the in-memory attention fold
 	// over restore-retained entries. Nil preserves the production fold.
-	delegateAttentionFoldEntries func(*transcript.Entries) (delegateAttentionFold, error)
+	delegateAttentionFoldEntries func(*transcript.Entries) (attentionfold.Fold, error)
 	// delegateAttentionOpenWriter replaces only transcript resume for attention
 	// repair. Nil preserves the production transcript opener.
 	delegateAttentionOpenWriter delegateAttentionWriterOpener
@@ -276,10 +285,6 @@ type testConfig struct {
 	// no-op; fuzz tests use it to transition the session to closing without races.
 	execToolCheckpoint func(string)
 
-	// appendCompactionTurn injects transcript append failures. Nil preserves the
-	// session transcript writer.
-	appendCompactionTurn func(schema.Turn) error
-
 	// beforeHistoryRepairPublish observes the boundary immediately before an
 	// orphaned-tool-result repair publishes to s.history. Tests use it only to
 	// place deterministic concurrent history mutations in that window. Nil in
@@ -355,7 +360,7 @@ type testConfig struct {
 
 	// responsesContinuationHistoryCurrentFunc exposes an otherwise unreachable
 	// model-call decision to deterministic tests.
-	responsesContinuationHistoryCurrentFunc func(responsesContinuationHistoryReservation, []schema.Turn) bool
+	responsesContinuationHistoryCurrentFunc func(model.ContinuationReservation, []schema.Turn) bool
 
 	// childClientFactory, when non-nil, supplies the llm.Client a spawned child
 	// (subagent/delegate) session uses instead of reusing the parent's. The fuzz

@@ -59,7 +59,7 @@ body{margin:0}
 <tr><th scope="row">You change the level</th><td>Changing the level clears every fold.</td><td><b>The same, and it is the only thing that does.</b> Every row goes to the new level, in every conversation the change reaches. Decided. It counts only when made on this phone: picking a level, going back to the mobile default, or editing that default here, when it changes the level you see.</td></tr>
 <tr><th scope="row">You close a stretch</th><td>Collapsing a group clears what was open inside it.</td><td><b>Closing a stretch keeps what you had open inside it.</b></td></tr>
 <tr><th scope="row">Another device saves the hub's mobile default</th><td>This phone's level changes live and your folds are cleared. The first read after connecting can do the same.</td><td><b>The new level shows at once, as today, and what you opened stays open.</b> Still open: whether another device should move this phone's level at all.</td></tr>
-<tr><th scope="row">The agent's next turn begins with more work</th><td>Its calls join the last group. "3 actions" becomes "7 actions" under you.</td><td><b>A stretch belongs to one turn.</b> It stops growing when the agent speaks or the turn ends. When nothing was said between two turns, their count lines stay two, and the second starts 12 lower (drawn below).</td></tr>
+<tr><th scope="row">The agent's next turn begins with more work</th><td>Its calls join the last group. "3 actions" becomes "7 actions" under you.</td><td><b>Adjacent work shares one count line.</b> The next turn adds to it unless a visible row or divider separates the two stretches (drawn below).</td></tr>
 <tr><th scope="row">A second call follows a lone one</th><td>The single step gains a header above it and everything below shifts.</td><td><b>A stretch is a stretch from its first call, at every level.</b> It reads "1 action", then "2 actions", in the same slot.</td></tr>
 <tr><th scope="row">A call is running</th><td>It is not in the list until it finishes. Counts jump, and parallel calls land in finishing order.</td><td><b>It is in the list from the moment it starts</b>, with the working ring, in start order.</td></tr>
 <tr><th scope="row">A thought's body arrives</th><td>Its line changes from "Thought · ~20 tokens" to its opening words.</td><td>The same change of words, in the same slot at the same height. Nothing below moves.</td></tr>
@@ -90,8 +90,8 @@ body{margin:0}
 </div>
 <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px">
 <p class="w"><b>The line is there from the first call and never moves.</b> Only its count and its mark change. Why: running work is held out of the list today, so rows and counts jump as it settles.</p>
-<p class="w"><b>A stretch is the work between two things the agent said, inside one turn.</b> Steps, thoughts and mid-turn notices (hook context, nudges, reminders) belong to it. "N actions" counts tool calls, hook results and notes handed over. Decided.</p>
-<p class="w"><b>What ends a stretch:</b> the agent's words, a card, a started agent's row, a row that reports (job, watch, agent), or the end of the turn. A message to an agent is a call like any other: a link row inside its stretch, and counted. Both as today. Decided. The unread line sits between turns, so it never splits one. The dock's working pill is unchanged this round.</p>
+<p class="w"><b>A stretch groups consecutive work across turns.</b> Steps, thoughts and mid-turn notices (hook context, nudges, reminders) belong to it. "N actions" counts tool calls, hook results and notes handed over.</p>
+<p class="w"><b>What ends a stretch:</b> a message in the conversation, a card, a started agent's row, a report (job, watch, agent) or the unread divider. A message to an agent is a call like any other: a link row inside its stretch, and counted. The dock's working pill is unchanged this round.</p>
 </div>
 </div>
 
@@ -114,9 +114,9 @@ body{margin:0}
 <p class="w"><b>Changed behind the screen:</b> a level change you make on this phone is the only thing that resets what you opened. A change from the hub shows at once and resets nothing.</p>
 </div>
 <div class="pan">
-<p class="h">Two turns with nothing said between them</p>
-<div class="ph sp"><div class="r f"><span class="t">3 actions</span></div><div class="r f" style="margin-top: 12px"><span class="ring" role="img" aria-label="Working"></span><span class="t">1 action</span></div></div>
-<p class="w"><b>Two lines, because a stretch belongs to one turn.</b> The second starts 12 lower than a row of the same turn would. Why: with no gap, the two read as one list.</p>
+<p class="h">Two turns with no visible separator</p>
+<div class="ph sp"><div class="r f"><span class="ring" role="img" aria-label="Working"></span><span class="t">4 actions</span></div></div>
+<p class="w"><b>One line for both turns.</b> The first turn finished three actions. The next call brings the count to four and the ring shows it running.</p>
 </div>
 </div>
 

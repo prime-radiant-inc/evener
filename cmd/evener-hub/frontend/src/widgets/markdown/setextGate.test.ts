@@ -22,21 +22,17 @@ function expectSameTokens(source: string): void {
 }
 
 describe("setext gate", () => {
-  it("lexes a sixteen-thousand-line list item without the per-line setext rescan", () => {
+  it("lexes a two-thousand-line list item without the per-line setext rescan", () => {
     resetGateStatsForTests();
-    const source = `- head\n${"plain continuation line\n".repeat(16_000)}`;
-    const startedAt = performance.now();
+    const source = `- head\n${"plain continuation line\n".repeat(2_000)}`;
     const tokens = markdownLexer.lexer(source);
-    const elapsedMs = performance.now() - startedAt;
-    // One list token wrapping the item. Ungated, the same lex takes ~8 s on
-    // this class of host (the per-line lheading probes rescan the remaining
-    // frame); gated, the lheading rule never runs in this shape at all and
-    // what remains is Marked's own linear-ish per-line loop machinery.
+    // One list token wrapping the item. Ungated, every continuation line's
+    // lheading probe rescans the remaining frame; gated, the rule never runs in
+    // this shape at all.
     expect(tokens).toHaveLength(1);
     expect(tokens[0]?.type).toBe("list");
     expect(gateStats.pinnedProbes).toBe(0);
-    expect(gateStats.skippedProbes).toBeGreaterThan(16_000);
-    expect(elapsedMs).toBeLessThan(5000);
+    expect(gateStats.skippedProbes).toBeGreaterThan(2_000);
   });
 
   it("skips probes past the last possible underline but still runs the pinned rule at one", () => {

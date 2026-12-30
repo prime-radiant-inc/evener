@@ -1,37 +1,26 @@
-import { deferred } from "@evener/appwire-client/testing/deferred";
+import { type Deferred, deferred } from "@evener/appwire-client/testing/deferred";
 import { connectFakeClient } from "../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as CAPABILITIES, testThread } from "../threadTestUtils";
 import "fake-indexeddb/auto";
 import { hydrateThread, RequestTimeoutError, type ThreadReadResponse, WireError } from "@evener/appwire-client";
 import { MutationDispatcher } from "@evener/appwire-client/state/mutation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, waitFor } from "@testing-library/react";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import {
-  refreshPendingTurnsProjection,
-  resetPendingTurnsStoreForTests,
-} from "../panes/session/composer/queue/pendingTurnsStore";
+import { act, waitFor } from "@testing-library/react";
+import { describe, expect, test, vi } from "vitest";
+import { refreshPendingTurnsProjection } from "../panes/session/composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
-import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
-import { resetWorkspaceStoreForTests } from "../shell/workspace";
-import { connectionStore, resetConnectionStoreForTests } from "./connection";
-import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import { connectionStore } from "./connection";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
-import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
-import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { holdNextWriteTransaction } from "./testing/stalledIndexedDB";
 import {
+  installThreadsStoreLifecycle,
   runScheduledHydrationRetry,
-  type ScheduledHydrationRetry,
   scheduledHydrationRetries,
 } from "./threadHydrationTestUtils";
 import {
   hasBlockedUnknown,
   hasQueuedNonSend,
-  installHydrationRetrySchedulerForTests,
   putThreadModel,
-  resetThreadsStoreForTests,
   resumeOnlyDispatchable,
   resumeOnlyModel,
   resumeStopBaseline,
@@ -54,43 +43,91 @@ import {
   settleCallerContinuations,
 } from "./threadsSessionActionsTestUtils";
 
-let restoreHydrationRetryScheduler: (() => void) | null = null;
+installThreadsStoreLifecycle();
 
-let cache: IndexedDBTranscriptCachePort;
+type RefreshStopStatus = "idle" | "restartRequired";
 
-beforeEach(async () => {
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetPendingTurnsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetSubagentModuleStoreForTests();
-  scheduledHydrationRetries.length = 0;
-  restoreHydrationRetryScheduler = installHydrationRetrySchedulerForTests((attempt, retry) => {
-    const scheduled: ScheduledHydrationRetry = { attempt, retry, cancelled: false };
-    scheduledHydrationRetries.push(scheduled);
-    return () => {
-      scheduled.cancelled = true;
+// The stopped session the recovery UX opens on: recovery-blocked until a
+// resume proves otherwise, and stopped again once the Stop below lands.
+async function stageRefreshStop(options: {
+  createMutationId: string;
+  initialStatus?: RefreshStopStatus;
+  onSend: () => void;
+}): Promise<{
+  storage: MutationOutboxIndexedDB;
+  setStatus: (status: RefreshStopStatus) => void;
+  holdNextRead: () => { arrived: Promise<void>; release: () => void };
+}> {
+  const { createMutationId, initialStatus = "restartRequired", onSend } = options;
+  const storage = new MutationOutboxIndexedDB({ createMutationId: () => createMutationId });
+  setMutationStorageForTests(storage);
+  const fake = connectFakeClient("connecting");
+  let status: RefreshStopStatus = initialStatus;
+  let heldRead: { arrived: Deferred<void>; release: Deferred<void> } | undefined;
+  fake.on("thread/read", () => {
+    const response = readResponse("ref_a", { status: { type: status } });
+    const held = heldRead;
+    heldRead = undefined;
+    if (!held) return response;
+    held.arrived.resolve();
+    return held.release.promise.then(() => response);
+  });
+  fake.on("thread/shutdown", () => ({}));
+  fake.on("turn/start", (params) => {
+    onSend();
+    return {
+      receipt: mutationReceipt(params.clientMutationId),
+      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
     };
   });
-  // The original mutation-database reset runs only on this imported fake IDB.
-  expect(indexedDB).toBeInstanceOf(IDBFactory);
-  await deleteMutationDatabase();
-  cache = new IndexedDBTranscriptCachePort({
-    indexedDB: new IDBFactory(),
-    keyRange: IDBKeyRange,
-    databaseName: `session-actions-entry-${crypto.randomUUID()}`,
+  fake.emitReady();
+  await threadsStore.getState().ensureThread("ref_a");
+  // Drain the snapshot's own reconciliation before arming anything, so a held
+  // call is unambiguously the refreshed read's.
+  await threadsStore.getState().refreshThread("ref_a");
+  // A message queued while the session was recovery-blocked, never attempted.
+  await storage.enqueueIntent({
+    targetRef: "ref_a",
+    threadId: "thr_ref_a",
+    method: "turn/start",
+    payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
+    attachments: [],
+    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "pending" }] },
   });
-  setTranscriptCachePortForTests(cache);
-});
+  return {
+    storage,
+    setStatus: (next) => {
+      status = next;
+    },
+    // The one-shot read hold: the refresh under test parks its thread/read on
+    // holdNextRead, so the Stop below lands in that refresh's pre-publication
+    // window; every later read (the scan's resync among them) answers live.
+    // For a test that also drives a newer resume, the Stop and the newer resume
+    // land inside that refresh's pre-publication window; every later read
+    // answers live.
+    holdNextRead: () => {
+      const arrived = deferred<void>();
+      const release = deferred<void>();
+      heldRead = { arrived, release };
+      return { arrived: arrived.promise, release: () => release.resolve() };
+    },
+  };
+}
 
-afterEach(() => {
-  cleanup();
-  restoreHydrationRetryScheduler?.();
-  restoreHydrationRetryScheduler = null;
-  resetThreadsStoreForTests();
-  cache.close();
-  vi.restoreAllMocks();
-});
+function holdReconcileIdentities(): { started: Promise<void>; release: () => void; restore: () => void } {
+  const started = deferred<void>();
+  const release = deferred<void>();
+  const reconcile = MutationDispatcher.prototype.reconcileIdentities;
+  const spy = vi.spyOn(MutationDispatcher.prototype, "reconcileIdentities").mockImplementation(async function (
+    this: MutationDispatcher,
+    ...args
+  ) {
+    started.resolve();
+    await release.promise;
+    return reconcile.apply(this, args);
+  });
+  return { started: started.promise, release: () => release.resolve(), restore: () => spy.mockRestore() };
+}
 
 // RoboRev Medium (round 13): the off-shut-down clear ends only the
 // merely-resumable window a genuinely resume-only snapshot opened. A ref that
@@ -429,9 +466,6 @@ test("a recovery-fenced local session's non-send durable admissions refuse at th
   await expect(threadsStore.getState().steer(ref, "steer text")).rejects.toThrow(
     "Steer isn't available until this session is resumed",
   );
-  await expect(threadsStore.getState().queue(ref, "queued text")).rejects.toThrow(
-    "Queue isn't available until this session is resumed",
-  );
   await expect(threadsStore.getState().drainAsSteer(ref, "drain text")).rejects.toThrow(
     "Drain isn't available until this session is resumed",
   );
@@ -598,14 +632,13 @@ test("a local session with a blockedUnknown row takes the Send-resumes face and 
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
   const parked = await storage.listOutbox(ref);
   expect(parked.map((record) => record.method)).toContain("turn/start");
-  // Only turn/start is carved out: every other fenced verb still refuses with
-  // its own message on the new face.
+  // A message behind the waiting ones is admitted too; the other fenced verbs
+  // still refuse on this face.
   await expect(threadsStore.getState().steer(ref, "steer text")).rejects.toThrow(
     "Steer isn't available until this session is resumed",
   );
-  await expect(threadsStore.getState().queue(ref, "queue text")).rejects.toThrow(
-    "Queue isn't available until this session is resumed",
-  );
+  await threadsStore.getState().queue(ref, "queue text");
+  expect((await storage.listOutbox(ref)).map((record) => record.composerText)).toContain("queue text");
 });
 
 // Only turn/start can resume a session. Other queued methods wait for the hub's active status.
@@ -927,59 +960,28 @@ test("a background note save does not reopen an unrelated blocked record for the
 // that fence has already passed; the dispatch must recheck it (as handleReady's
 // targeted tail does at the scheduling point) rather than run after a Stop.
 test("a Stop during refreshThread's reconciliation is not overtaken by its dispatch", async () => {
-  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "refresh-stop" });
-  setMutationStorageForTests(storage);
-  const fake = connectFakeClient("connecting");
-  fake.on("thread/read", () => readResponse("ref_a", { status: { type: "idle" } }));
-  fake.on("thread/shutdown", () => ({}));
   let sends = 0;
-  fake.on("turn/start", (params) => {
-    sends += 1;
-    return {
-      receipt: mutationReceipt(params.clientMutationId),
-      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-    };
+  await stageRefreshStop({
+    createMutationId: "refresh-stop",
+    initialStatus: "idle",
+    onSend: () => {
+      sends += 1;
+    },
   });
-  fake.emitReady();
-  await threadsStore.getState().ensureThread("ref_a");
-  // Drain the initial hydration's own reconciliation before arming the gate, so
-  // the held call is unambiguously the refreshed read's.
-  await threadsStore.getState().refreshThread("ref_a");
-  await storage.enqueueIntent({
-    targetRef: "ref_a",
-    threadId: "thr_ref_a",
-    method: "turn/start",
-    payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "pending" }] },
-  });
-  const release = deferred<void>();
-  let reconciliationStarted!: () => void;
-  const started = new Promise<void>((resolve) => {
-    reconciliationStarted = resolve;
-  });
-  const reconcile = MutationDispatcher.prototype.reconcileIdentities;
-  const spy = vi.spyOn(MutationDispatcher.prototype, "reconcileIdentities").mockImplementation(async function (
-    this: MutationDispatcher,
-    ...args
-  ) {
-    reconciliationStarted();
-    await release.promise;
-    return reconcile.apply(this, args);
-  });
+  const hold = holdReconcileIdentities();
   try {
     const fence = resumeStopFence("ref_a");
     const refresh = threadsStore.getState().refreshThread("ref_a", fence);
-    await started;
+    await hold.started;
     // The Stop lands while the refreshed read's reconciliation is in flight,
     // after its beforePublish fence has already been evaluated once.
     await threadsStore.getState().shutdown("ref_a");
-    release.resolve();
+    hold.release();
     await expect(refresh).rejects.toThrow("Stop canceled this pending action");
     await flushIndexedDBUntil(() => sends >= 1);
     expect(sends).toBe(0);
   } finally {
-    spy.mockRestore();
+    hold.restore();
   }
 });
 
@@ -993,64 +995,28 @@ test("a Stop during refreshThread's reconciliation is not overtaken by its dispa
 // the gate closes and the obligation re-arms before the rejection.
 test("a later discovery cannot dispatch what a Stop-canceled refresh earned", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "refresh-stop-discovery" });
+  let sends = 0;
   try {
-    setMutationStorageForTests(storage);
-    const fake = connectFakeClient("connecting");
-    // The stopped session the recovery UX opens on: recovery-blocked until a
-    // resume proves otherwise - and stopped again once the Stop below lands.
-    let status = "restartRequired";
-    fake.on("thread/read", () => readResponse("ref_a", { status: { type: status } }));
-    fake.on("thread/shutdown", () => ({}));
-    let sends = 0;
-    fake.on("turn/start", (params) => {
-      sends += 1;
-      return {
-        receipt: mutationReceipt(params.clientMutationId),
-        turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-      };
+    const { setStatus } = await stageRefreshStop({
+      createMutationId: "refresh-stop-discovery",
+      onSend: () => {
+        sends += 1;
+      },
     });
-    fake.emitReady();
-    await threadsStore.getState().ensureThread("ref_a");
-    // Drain the stopped snapshot's own reconciliation before arming anything,
-    // so the held call below is unambiguously the resumed read's.
-    await threadsStore.getState().refreshThread("ref_a");
     expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(true);
-    // A message queued while the session was recovery-blocked, never attempted.
-    await storage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/start",
-      payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "pending" }] },
-    });
     // The resume: a fresh authoritative snapshot whose reconciliation is the
     // window the Stop lands in.
-    status = "idle";
-    const release = deferred<void>();
-    let reconciliationStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      reconciliationStarted = resolve;
-    });
-    const reconcile = MutationDispatcher.prototype.reconcileIdentities;
-    const spy = vi.spyOn(MutationDispatcher.prototype, "reconcileIdentities").mockImplementation(async function (
-      this: MutationDispatcher,
-      ...args
-    ) {
-      reconciliationStarted();
-      await release.promise;
-      return reconcile.apply(this, args);
-    });
+    setStatus("idle");
+    const hold = holdReconcileIdentities();
     try {
       const fence = resumeStopFence("ref_a");
       const refresh = threadsStore.getState().refreshThread("ref_a", fence);
-      await started;
+      await hold.started;
       // The Stop lands while the resume's reconciliation is in flight, and the
       // stopped daemon's fresh reads are recovery-blocked again.
       await threadsStore.getState().shutdown("ref_a");
-      status = "restartRequired";
-      release.resolve();
+      setStatus("restartRequired");
+      hold.release();
       await expect(refresh).rejects.toThrow("Stop canceled this pending action");
       // Publication itself was not undone - the finding's premise - so the
       // canceled refresh's earned dispatchability is all there is to unwind.
@@ -1065,7 +1031,7 @@ test("a later discovery cannot dispatch what a Stop-canceled refresh earned", as
       // recovery again.
       expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(true);
     } finally {
-      spy.mockRestore();
+      hold.restore();
     }
   } finally {
     vi.useRealTimers();
@@ -1085,71 +1051,33 @@ test("a later discovery cannot dispatch what a Stop-canceled refresh earned", as
 // pre-publication evaluation must unwind the canceled refresh too.
 test("a later discovery cannot dispatch what a Stop during a refresh's pre-publication left banked", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "refresh-stop-prepublication" });
+  let sends = 0;
   try {
-    setMutationStorageForTests(storage);
-    const fake = connectFakeClient("connecting");
-    // The stopped session the recovery UX opens on: recovery-blocked until a
-    // resume proves otherwise - and stopped again once the Stop below lands.
-    let status = "restartRequired";
-    // The one-shot read hold: the refresh under test parks its thread/read on
-    // `holdRead`, so the Stop below lands in that refresh's pre-publication
-    // window; every later read (the scan's resync among them) answers live.
-    let holdRead: Promise<void> | undefined;
-    let heldReadArrived!: () => void;
-    const readArrived = new Promise<void>((resolve) => {
-      heldReadArrived = resolve;
+    const { setStatus, holdNextRead } = await stageRefreshStop({
+      createMutationId: "refresh-stop-prepublication",
+      onSend: () => {
+        sends += 1;
+      },
     });
-    fake.on("thread/read", () => {
-      const response = readResponse("ref_a", { status: { type: status } });
-      const hold = holdRead;
-      holdRead = undefined;
-      if (!hold) return response;
-      heldReadArrived();
-      return hold.then(() => response);
-    });
-    fake.on("thread/shutdown", () => ({}));
-    let sends = 0;
-    fake.on("turn/start", (params) => {
-      sends += 1;
-      return {
-        receipt: mutationReceipt(params.clientMutationId),
-        turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-      };
-    });
-    fake.emitReady();
-    await threadsStore.getState().ensureThread("ref_a");
-    // Drain the stopped snapshot's own reconciliation before arming anything.
-    await threadsStore.getState().refreshThread("ref_a");
     expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(true);
-    // A message queued while the session was recovery-blocked, never attempted.
-    await storage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/start",
-      payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "pending" }] },
-    });
     // The resume's proven snapshot: its publication opens the replay gate and
     // its reconciliation clears the obligation - recovery banked, exactly
     // what a later Stop must unwind again.
-    status = "idle";
+    setStatus("idle");
     await threadsStore.getState().refreshThread("ref_a");
     expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(false);
     expect(threadsStore.getState().threads.get("ref_a")?.status.type).toBe("idle");
     // One more refresh, and its read hangs: the Stop lands before that
     // refresh ever publishes.
-    const release = deferred<void>();
-    holdRead = release.promise;
+    const held = holdNextRead();
     const fence = resumeStopFence("ref_a");
     const refresh = threadsStore.getState().refreshThread("ref_a", fence);
-    await readArrived;
+    await held.arrived;
     // The Stop lands while the refreshed read is in flight, and the stopped
     // daemon's fresh reads are recovery-blocked again.
     await threadsStore.getState().shutdown("ref_a");
-    status = "restartRequired";
-    release.resolve();
+    setStatus("restartRequired");
+    held.release();
     await expect(refresh).rejects.toThrow("Stop canceled this pending action");
     // Publication itself never happened - the fence canceled it first - so
     // the canceled refresh must still unwind what recovery banked before it.
@@ -1179,65 +1107,27 @@ test("a later discovery cannot dispatch what a Stop during a refresh's pre-publi
 // owns the ref's convergence from fresh state.
 test("a superseded refresh's stale Stop fence cannot unwind a newer resume's state", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "superseded-unwind" });
+  let sends = 0;
   try {
-    setMutationStorageForTests(storage);
-    const fake = connectFakeClient("connecting");
-    // The stopped session the recovery UX opens on: recovery-blocked until a
-    // resume proves otherwise.
-    let status = "restartRequired";
-    // The one-shot read hold: the refresh under test parks its thread/read on
-    // `holdRead`, so the Stop and the newer resume below land inside that
-    // refresh's pre-publication window; every later read answers live.
-    let holdRead: Promise<void> | undefined;
-    let heldReadArrived!: () => void;
-    const readArrived = new Promise<void>((resolve) => {
-      heldReadArrived = resolve;
+    const { storage, setStatus, holdNextRead } = await stageRefreshStop({
+      createMutationId: "superseded-unwind",
+      onSend: () => {
+        sends += 1;
+      },
     });
-    fake.on("thread/read", () => {
-      const response = readResponse("ref_a", { status: { type: status } });
-      const hold = holdRead;
-      holdRead = undefined;
-      if (!hold) return response;
-      heldReadArrived();
-      return hold.then(() => response);
-    });
-    fake.on("thread/shutdown", () => ({}));
-    let sends = 0;
-    fake.on("turn/start", (params) => {
-      sends += 1;
-      return {
-        receipt: mutationReceipt(params.clientMutationId),
-        turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-      };
-    });
-    fake.emitReady();
-    await threadsStore.getState().ensureThread("ref_a");
-    // Drain the stopped snapshot's own reconciliation before arming anything.
-    await threadsStore.getState().refreshThread("ref_a");
     expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(true);
-    // A message queued while the session was recovery-blocked, never attempted.
-    await storage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/start",
-      payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "pending" }] },
-    });
     // The refresh under test: fenced with a PRE-Stop baseline, its read held.
-    const release = deferred<void>();
-    holdRead = release.promise;
+    const held = holdNextRead();
     const fence = resumeStopFence("ref_a");
     const refresh = threadsStore.getState().refreshThread("ref_a", fence);
-    await readArrived;
+    await held.arrived;
     // The Stop lands while the held read is still in flight.
     await threadsStore.getState().shutdown("ref_a");
     // The newer resume: a fresh fenced refresh captured AFTER the Stop. It
     // supersedes the held read and proves recovery from a fresh snapshot -
     // its publication opens the gate and its reconciliation clears the
     // obligation.
-    status = "idle";
+    setStatus("idle");
     const resumeFence = resumeStopFence("ref_a");
     const resumed = threadsStore.getState().refreshThread("ref_a", resumeFence);
     await resumed;
@@ -1245,7 +1135,7 @@ test("a superseded refresh's stale Stop fence cannot unwind a newer resume's sta
     // The held read releases late: its PRE-Stop fence still throws, and the
     // rejection is still its caller's honest cancellation - but the superseded
     // refresh must not unwind the newer resume's banked state.
-    release.resolve();
+    held.release();
     await expect(refresh).rejects.toThrow("Stop canceled this pending action");
     expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(false);
     // The newer resume's dispatchability stands. The shutdown durably canceled
@@ -1274,59 +1164,24 @@ test("a superseded refresh's stale Stop fence cannot unwind a newer resume's sta
 // evaluation.
 test("a refresh overtaken before its tail recheck cannot unwind the newer resume's state", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "overtaken-tail-unwind" });
+  let sends = 0;
   try {
-    setMutationStorageForTests(storage);
-    const fake = connectFakeClient("connecting");
-    // The stopped session the recovery UX opens on: recovery-blocked until a
-    // resume proves otherwise - and stopped again once the Stop below lands.
-    let status = "restartRequired";
-    fake.on("thread/read", () => readResponse("ref_a", { status: { type: status } }));
-    fake.on("thread/shutdown", () => ({}));
-    let sends = 0;
-    fake.on("turn/start", (params) => {
-      sends += 1;
-      return {
-        receipt: mutationReceipt(params.clientMutationId),
-        turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-      };
+    const { storage, setStatus } = await stageRefreshStop({
+      createMutationId: "overtaken-tail-unwind",
+      onSend: () => {
+        sends += 1;
+      },
     });
-    fake.emitReady();
-    await threadsStore.getState().ensureThread("ref_a");
-    // Drain the stopped snapshot's own reconciliation before arming anything.
-    await threadsStore.getState().refreshThread("ref_a");
     expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(true);
-    // A message queued while the session was recovery-blocked, never attempted.
-    await storage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/start",
-      payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "pending" }] },
-    });
     // The resume's proven snapshot: the refresh under test publishes it, and
     // its held reconciliation is the window where the Stop and the newer
     // refresh both land.
-    status = "idle";
-    const release = deferred<void>();
-    let reconciliationStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      reconciliationStarted = resolve;
-    });
-    const reconcile = MutationDispatcher.prototype.reconcileIdentities;
-    const spy = vi.spyOn(MutationDispatcher.prototype, "reconcileIdentities").mockImplementation(async function (
-      this: MutationDispatcher,
-      ...args
-    ) {
-      reconciliationStarted();
-      await release.promise;
-      return reconcile.apply(this, args);
-    });
+    setStatus("idle");
+    const hold = holdReconcileIdentities();
     try {
       const fence = resumeStopFence("ref_a");
       const refresh = threadsStore.getState().refreshThread("ref_a", fence);
-      await started;
+      await hold.started;
       // The Stop lands while the resume-proving refresh's reconciliation is
       // in flight.
       await threadsStore.getState().shutdown("ref_a");
@@ -1342,7 +1197,7 @@ test("a refresh overtaken before its tail recheck cannot unwind the newer resume
       // recheck then finds the acknowledged Stop and throws - its rejection
       // is its caller's honest cancellation, but it must not unwind the newer
       // resume's state.
-      release.resolve();
+      hold.release();
       await expect(refresh).rejects.toThrow("Stop canceled this pending action");
       await resumed;
       expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(false);
@@ -1356,7 +1211,7 @@ test("a refresh overtaken before its tail recheck cannot unwind the newer resume
       await flushIndexedDBUntil(() => sends >= 1);
       expect(sends).toBe(1);
     } finally {
-      spy.mockRestore();
+      hold.restore();
     }
   } finally {
     vi.useRealTimers();
@@ -1511,9 +1366,10 @@ test("persistent journal failures wait for periodic recovery between attempts", 
         // registration (the minting wrapper cleared each at its mint), so
         // the bound needs no notification channel.
         expect(rows).toHaveLength(2);
-        expect(rows[0]?.state).toBe("superseded");
-        expect(rows[0]?.attempted).toBe(true);
-        expect(rows.at(-1)?.state).toBe("blockedUnknown");
+        // The live row holds the message's place in the ref's order.
+        expect(rows[0]?.state).toBe("blockedUnknown");
+        expect(rows.at(-1)?.state).toBe("superseded");
+        expect(rows.at(-1)?.attempted).toBe(true);
         expect(rows.every((row) => row.payload.clientMutationId === "persistent-journal")).toBe(true);
       }
       if (attempt < 3) {

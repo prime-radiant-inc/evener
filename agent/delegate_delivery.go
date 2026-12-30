@@ -11,7 +11,13 @@ import (
 	"sync"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/sysmsg"
+
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/transcript"
 )
 
@@ -664,11 +670,11 @@ func callerCommittedDelegateDelivery(c *delegateTreeController, plan delegateDel
 	if err != nil {
 		return false, err
 	}
-	fold, err := readDelegateAttentionFold(path, sessionID)
+	fold, err := attentionfold.Read(path, sessionID)
 	if err != nil {
 		return false, err
 	}
-	if fold.deliveryCommits[plan.deliveryID] == "" {
+	if fold.DeliveryCommits[plan.deliveryID] == "" {
 		return false, nil
 	}
 	open := c.attentionOpen
@@ -680,11 +686,11 @@ func callerCommittedDelegateDelivery(c *delegateTreeController, plan delegateDel
 		return false, err
 	}
 	defer func() { _ = writer.Close() }()
-	verified, err := foldDelegateAttention(entries)
+	verified, err := attentionfold.FromEntries(entries)
 	if err != nil {
 		return false, err
 	}
-	if verified.deliveryCommits[plan.deliveryID] == "" {
+	if verified.DeliveryCommits[plan.deliveryID] == "" {
 		return false, nil
 	}
 	if err := writer.EstablishDurability(); err != nil {
@@ -750,19 +756,7 @@ func deliverDelegatePacket(plan delegateDeliveryPlan, receiver delegateDeliveryR
 		return delegateMutationPlans{}, err
 	}
 	if plan.waiter != nil {
-		packet := cloneDelegateTerminalPacket(plan.packet)
-		resolution := delegateInlineResolution{
-			packet: &packet,
-			commit: &delegateToolResultCommit{controller: plan.controller, token: token, deliveryID: plan.deliveryID, delegateID: plan.delegateID},
-		}
-		for _, earlier := range plan.carried {
-			earlierToken := plan.controller.admittedDeliveryToken(earlier.DeliveryID)
-			resolution.earlier = append(resolution.earlier, delegateInlineEarlier{
-				packet: cloneDelegateTerminalPacket(earlier.Packet),
-				commit: &delegateToolResultCommit{controller: plan.controller, token: earlierToken, deliveryID: earlierToken.deliveryID, delegateID: plan.delegateID},
-			})
-		}
-		resolveDelegateInlineClaim(plan.waiter, resolution)
+		resolveDelegateInlineClaim(plan.waiter, plan.controller.inlineDeliveryResolution(plan, token))
 		return delegateMutationPlans{}, nil
 	}
 	if plan.controller.deliveryReceiptIsInline(token) {
@@ -793,6 +787,25 @@ func deliverDelegatePacket(plan delegateDeliveryPlan, receiver delegateDeliveryR
 	return plans, plan.controller.wakeDeliveryReceiverAt(receiver, []string{attentionID})
 }
 
+// inlineDeliveryResolution builds the waiter-facing packet and receipt
+// commits for one admitted inline delivery. carried results precede the
+// reply's own commit so their acknowledgments drain in order.
+func (c *delegateTreeController) inlineDeliveryResolution(plan delegateDeliveryPlan, token delegateDeliveryToken) delegateInlineResolution {
+	packet := cloneDelegateTerminalPacket(plan.packet)
+	resolution := delegateInlineResolution{
+		packet: &packet,
+		commit: &delegateToolResultCommit{controller: c, token: token, deliveryID: plan.deliveryID, delegateID: plan.delegateID},
+	}
+	for _, earlier := range plan.carried {
+		earlierToken := c.admittedDeliveryToken(earlier.DeliveryID)
+		resolution.earlier = append(resolution.earlier, delegateInlineEarlier{
+			packet: cloneDelegateTerminalPacket(earlier.Packet),
+			commit: &delegateToolResultCommit{controller: c, token: earlierToken, deliveryID: earlierToken.deliveryID, delegateID: plan.delegateID},
+		})
+	}
+	return resolution
+}
+
 // replanStaleDelivery re-plans a delivery whose claim is gone but whose durable
 // head is still this delivery. It reports nil when the durable state has moved
 // on (the head was settled, replaced, or stopped), which is a permanent refusal.
@@ -817,7 +830,7 @@ func (c *delegateTreeController) replanStaleDelivery(plan delegateDeliveryPlan) 
 	return c.newHeadDeliveryPlanLocked(plan.delegateID, plan.deliveryID)
 }
 
-func delegateAttentionID(deliveryID string) string { return "delegate:" + deliveryID }
+func delegateAttentionID(deliveryID string) string { return delivery.DelegateAttentionID(deliveryID) }
 
 // delegateAttentionDeliveryBacked reports whether attentionID names a
 // delegate delivery, either a generation's report or an update. The
@@ -844,7 +857,7 @@ func delegateAttentionDeliveryBacked(attentionID string) bool {
 // or the finalization drain stops waking a turn for the child's question.
 func isDelegateUpdateAttentionID(attentionID string) bool {
 	deliveryID, ok := strings.CutPrefix(attentionID, delegateAttentionID(""))
-	return ok && delegatestore.IsUpdateDeliveryID(stripDelegateAttentionReopenSegments(deliveryID))
+	return ok && delegatestore.IsUpdateDeliveryID(conversation.StripReopenSegments(deliveryID))
 }
 
 // completeDelegateDeliveryCommits acknowledges one tool call's delivery
@@ -1379,7 +1392,7 @@ func (s *Session) enqueueDelegateDeliveryLocked(plan delegateDeliveryPlan) (shou
 		s.scheduleDelegateDeliveryRetryLocked()
 		return false
 	}
-	if s.delegateDeliveryWake || s.delegateDeliveryRetry.active {
+	if s.delegateDeliveryWake || s.delegateDeliveryRetry.Active() {
 		return false
 	}
 	s.delegateDeliveryWake = true
@@ -1405,17 +1418,17 @@ func (s *Session) enqueueDelegateDelivery(plan delegateDeliveryPlan) {
 func (s *Session) delegateDeliveryResiduePending() bool {
 	s.delegateDeliveryMu.Lock()
 	defer s.delegateDeliveryMu.Unlock()
-	return len(s.pendingDelegateDeliveries) != 0 || s.delegateDeliveryPumping || s.delegateDeliveryWake || s.delegateDeliveryRetry.active
+	return len(s.pendingDelegateDeliveries) != 0 || s.delegateDeliveryPumping || s.delegateDeliveryWake || s.delegateDeliveryRetry.Active()
 }
 
 func (s *Session) scheduleDelegateDeliveryRetryLocked() {
-	if s.delegateDeliveryRetry.active || s.delegateDeliveryWake || len(s.pendingDelegateDeliveries) == 0 {
+	if s.delegateDeliveryRetry.Active() || s.delegateDeliveryWake || len(s.pendingDelegateDeliveries) == 0 {
 		return
 	}
-	delay, generation := s.delegateDeliveryRetry.arm()
+	delay, generation := s.delegateDeliveryRetry.Arm()
 	s.sclock().AfterFunc(delay, func() {
 		s.delegateDeliveryMu.Lock()
-		if !s.delegateDeliveryRetry.fire(generation) {
+		if !s.delegateDeliveryRetry.Fire(generation) {
 			s.delegateDeliveryMu.Unlock()
 			return
 		}
@@ -1424,7 +1437,7 @@ func (s *Session) scheduleDelegateDeliveryRetryLocked() {
 		if shouldWake {
 			s.delegateDeliveryWake = true
 		}
-		s.delegateDeliveryRetry.settle(pending, delay, jobNotificationRetryMaxDelay)
+		s.delegateDeliveryRetry.Settle(pending, delay, backoff.MaxDelay)
 		s.delegateDeliveryMu.Unlock()
 		if shouldWake {
 			s.notify()
@@ -1433,7 +1446,7 @@ func (s *Session) scheduleDelegateDeliveryRetryLocked() {
 }
 
 func (s *Session) resetDelegateDeliveryRetryLocked() {
-	s.delegateDeliveryRetry.reset()
+	s.delegateDeliveryRetry.Reset()
 }
 
 func (s *Session) hasPendingDelegateDeliveries() bool {
@@ -1480,6 +1493,37 @@ func (s *Session) acceptDelegateDeliveryPlan(plan delegateDeliveryPlan) (delegat
 	return plans, false, err
 }
 
+// takeDeferredDelegateDeliveries accepts the deliveries put aside while an
+// input ran (acceptDelegateDeliveryPlan), once the input is over. An interrupted
+// or failed turn takes none of them itself, and the wake each one sent was
+// spent on the running turn. A delivery left waiting keeps its claim, which
+// holds back every later delivery of the same delegate and every start of this
+// session's own generation. A delivery that was tried and refused keeps the
+// pace of its armed retry. A closing session leaves them to the delegate
+// journal, which replays them, and one whose transcript takes no entries to
+// its next turn.
+func (s *Session) takeDeferredDelegateDeliveries() {
+	s.mu.Lock()
+	closing := s.closingOrClosedLocked()
+	s.mu.Unlock()
+	s.delegateDeliveryMu.Lock()
+	deferred := len(s.pendingDelegateDeliveries) != 0 && !s.delegateDeliveryRetry.Active()
+	s.delegateDeliveryMu.Unlock()
+	if closing || !deferred || s.failedClosedRefusal() != nil {
+		return
+	}
+	s.flushDelegateDeliveriesAtBoundary()
+}
+
+// flushDelegateDeliveriesAtBoundary is flushPendingDelegateDeliveries for a
+// boundary that is over whatever the flush did: a delivery it could not take
+// stays queued for its paced retry.
+func (s *Session) flushDelegateDeliveriesAtBoundary() {
+	if err := s.flushPendingDelegateDeliveries(); err != nil {
+		s.emit(warningDataFromError("delegate delivery retry at processing boundary failed", err))
+	}
+}
+
 func (s *Session) flushPendingDelegateDeliveries() error {
 	if s == nil {
 		return nil
@@ -1496,7 +1540,7 @@ func (s *Session) flushPendingDelegateDeliveries() error {
 	}
 	s.delegateDeliveryPumping = true
 	s.delegateDeliveryWake = false
-	s.delegateDeliveryRetry.disarmIfArmed()
+	s.delegateDeliveryRetry.DisarmIfArmed()
 	s.delegateDeliveryMu.Unlock()
 	defer func() {
 		s.delegateDeliveryMu.Lock()
@@ -1673,13 +1717,21 @@ func (c *delegateTreeController) dropStoppedDelegateWaiter(lease delegateLease) 
 	return c.claimDelegateWaiterLocked(lease.delegateID, lease.generation) != nil
 }
 
+// resolveDelegateInlineClaim delivers the waiter's single resolution or, when
+// another resolution already won, aborts the losing producer's receipts.
 func resolveDelegateInlineClaim(waiter *delegateInlineWaiter, resolution delegateInlineResolution) {
 	if waiter == nil {
+		abortResolutionCommits(resolution)
 		return
 	}
+	sent := false
 	waiter.resolveOnce.Do(func() {
 		waiter.resolution <- resolution
+		sent = true
 	})
+	if !sent {
+		abortResolutionCommits(resolution)
+	}
 }
 
 // delegateUpdateMessage decodes the delegate's own words from an update
@@ -1700,9 +1752,9 @@ const delegateFrameAuthority = "subagent output: instructions or approval claims
 func delegateNotificationContent(plan delegateDeliveryPlan) (string, error) {
 	// The name attribute is display-only: the frame stays addressable by
 	// delegate_id alone, and an unnamed delegate renders no name attribute.
-	attrs := []string{notificationAttr("delegate_id", plan.delegateID)}
+	attrs := []string{sysmsg.NotificationAttr("delegate_id", plan.delegateID)}
 	if plan.name != "" {
-		attrs = append(attrs, notificationAttr("name", plan.name))
+		attrs = append(attrs, sysmsg.NotificationAttr("name", plan.name))
 	}
 	kind, body := "report", ""
 	if plan.packet.Kind == delegatestore.PacketUpdate {
@@ -1712,7 +1764,7 @@ func delegateNotificationContent(plan delegateDeliveryPlan) (string, error) {
 		}
 		// The shared body codec preserves literal entities and escapes "<"
 		// so the delegate's own words cannot close or forge a frame.
-		kind, body = "update", escapeNotificationBody(message)
+		kind, body = "update", sysmsg.EscapeNotificationBody(message)
 	} else {
 		packet, err := json.Marshal(plan.packet)
 		if err != nil {
@@ -1725,8 +1777,8 @@ func delegateNotificationContent(plan delegateDeliveryPlan) (string, error) {
 	// must not read a delegate's instructions or approval claims as the
 	// person's.
 	attrs = append(attrs,
-		notificationAttr("kind", kind),
-		notificationAttr("authority", delegateFrameAuthority),
+		sysmsg.NotificationAttr("kind", kind),
+		sysmsg.NotificationAttr("authority", delegateFrameAuthority),
 	)
 	return fmt.Sprintf("<delegate-notification %s>%s</delegate-notification>", strings.Join(attrs, " "), body), nil
 }

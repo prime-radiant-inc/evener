@@ -194,7 +194,7 @@ func TestRetirementSettledBlockerIsNotReportedAsCurrent(t *testing.T) {
 	// it forces the full evidence path (rather than the len(c.active) early
 	// return) without any live BeginMutation blocker to mask it.
 	root.mu.Lock()
-	root.inputQueue = []queuedInput{{ID: "held", Text: "held input"}}
+	root.inbox.ReflectClientInput([]queuedInput{{ID: "held", Text: "held input"}})
 	root.mu.Unlock()
 
 	claim, state, err := c.TryClaim(true)
@@ -207,7 +207,7 @@ func TestRetirementSettledBlockerIsNotReportedAsCurrent(t *testing.T) {
 
 	// Settle the obligation.
 	root.mu.Lock()
-	root.inputQueue = nil
+	root.inbox.ReflectClientInput(nil)
 	root.mu.Unlock()
 
 	if snap := c.Snapshot(); hasRetirementBlocker(snap.Blockers, "input") {
@@ -249,7 +249,7 @@ func TestRetirementEarlyReturnDoesNotPresentResolvedBlocker(t *testing.T) {
 	// A queued input is a real evidence obligation (not an admission lease), so
 	// the first attempt runs the full evidence path and refuses.
 	root.mu.Lock()
-	root.inputQueue = []queuedInput{{ID: "held", Text: "held input"}}
+	root.inbox.ReflectClientInput([]queuedInput{{ID: "held", Text: "held input"}})
 	root.mu.Unlock()
 	claim, state, err := c.TryClaim(true)
 	if err != nil || claim != nil {
@@ -261,7 +261,7 @@ func TestRetirementEarlyReturnDoesNotPresentResolvedBlocker(t *testing.T) {
 
 	// The obligation resolves without any further claim attempt.
 	root.mu.Lock()
-	root.inputQueue = nil
+	root.inbox.ReflectClientInput(nil)
 	root.mu.Unlock()
 
 	// Admitted work forces the next manual attempt down the early-return gate
@@ -298,7 +298,7 @@ func TestRetirementEarlyReturnDoesNotLeakPreviousRootRefusal(t *testing.T) {
 	// A queued input is a real evidence obligation that is not an admission
 	// lease, so the first attempt runs the full evidence path and refuses.
 	first.mu.Lock()
-	first.inputQueue = []queuedInput{{ID: "held", Text: "held input"}}
+	first.inbox.ReflectClientInput([]queuedInput{{ID: "held", Text: "held input"}})
 	first.mu.Unlock()
 	claim, state, err := c.TryClaim(true)
 	if err != nil || claim != nil {
@@ -365,7 +365,7 @@ func TestRetirementEarlyReturnReportsFreshNonLeaseObligation(t *testing.T) {
 	// non-blocking read can surface it, and the lease alone cannot satisfy the
 	// assertion below.
 	root.mu.Lock()
-	root.inputQueue = []queuedInput{{ID: "held", Text: "held input"}}
+	root.inbox.ReflectClientInput([]queuedInput{{ID: "held", Text: "held input"}})
 	root.mu.Unlock()
 
 	claim, snapshot, err := c.TryClaim(true)
@@ -467,7 +467,7 @@ func TestRetirementClaimSnapshotDoesNotMixSwappedRootEvidence(t *testing.T) {
 	// A queued input on the old root is a fresh non-lease obligation: the
 	// evidence read returns an "input" blocker attributed to first.
 	first.mu.Lock()
-	first.inputQueue = []queuedInput{{ID: "held", Text: "held input"}}
+	first.inbox.ReflectClientInput([]queuedInput{{ID: "held", Text: "held input"}})
 	first.mu.Unlock()
 
 	// The old root's admitted lease forces the early-return gate.

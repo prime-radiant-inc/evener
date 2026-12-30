@@ -6,7 +6,7 @@ import { useTasksPanelStore } from "../../../stores/tasksPanel";
 import { useThreadsStore } from "../../../stores/threads";
 import { useTranscriptRenderContext } from "../../../transcriptDisplay/renderContext";
 import { ToolIcon } from "../../../widgets";
-import { navigationSummaryFor } from "../threadTitle";
+import { resolveThreadName } from "../threadTitle";
 import styles from "./entityref.module.css";
 
 const icons = { job: "job", agent: "delegate", session: "transcript", task: "tasks" } as const;
@@ -30,8 +30,8 @@ function TaskTitle({ scopeRef, id, children }: { scopeRef: string; id: number; c
 function SessionTitle({ sessionRef, children }: { sessionRef: string; children: RenderTitle }) {
   const { thread } = useTranscriptRenderContext();
   const live = useThreadsStore((state) => state.threads.get(sessionRef)?.name);
-  const threadTitle = live?.trim() || (thread?.ref === sessionRef && thread.name?.trim());
-  const title = useNavigationStore((state) => threadTitle || navigationSummaryFor(sessionRef, state)?.title?.trim());
+  const name = live || (thread?.ref === sessionRef ? thread.name : undefined);
+  const title = useNavigationStore((state) => resolveThreadName(sessionRef, name, state));
   return children(title);
 }
 

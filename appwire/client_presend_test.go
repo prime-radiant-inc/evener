@@ -3,10 +3,11 @@ package appwire
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // gatedWriteTransport lets a test hold a client's single frame-write slot open:
@@ -86,59 +87,22 @@ func (r *recordingTransport) Recv(ctx context.Context) (Message, error) {
 
 func (r *recordingTransport) Close() error { return nil }
 
-// TestClientRequestReportsAPreSendCancellationAsNotSent pins the seam round
-// eight's finding needs: Client serializes frame writes on one write slot, and a
-// context that ends while the request is queued there must be reported as
-// provably unsent — the caller's cancellation still matches errors.Is, wrapped
-// in RequestNotSentError so a caller deciding whether a non-idempotent remote
-// mutation may have been applied can tell it apart from a lost response.
-//
-// The transport is the proof: only the queued holder's frame ever reaches it,
-// so the request under test cannot have been written.
-func TestClientRequestReportsAPreSendCancellationAsNotSent(t *testing.T) {
-	transport := newGatedWriteTransport()
+// TestClientRequestWithAnEndedContextIsNeverSent pins the case where the write
+// slot is free and the context has already ended. The slot wait may then take
+// either arm, so the request repeats until both have been taken.
+func TestClientRequestWithAnEndedContextIsNeverSent(t *testing.T) {
+	transport := &recordingTransport{}
 	client := NewClient(transport)
-
-	// Take the write slot with a call that parks inside the transport.
-	holderCtx := t.Context()
-	holder := make(chan error, 1)
-	go func() { holder <- client.Notify(holderCtx, NotifyEvenerAuthUpdated, map[string]string{}) }()
-	select {
-	case <-transport.firstSendStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the write-slot holder never reached the transport")
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- client.Request(ctx, MethodEvenerInstanceList, EmptyParams{}, nil) }()
-	// Let the request queue on the write slot, then end its context there.
-	time.Sleep(50 * time.Millisecond)
 	cancel()
-	close(transport.release)
-
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Request did not return after its context was canceled while queued")
+	for range 64 {
+		err := client.Request(ctx, MethodEvenerInstanceList, EmptyParams{}, nil)
+		if _, notSent := errors.AsType[RequestNotSentError](err); !notSent || !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %T %v, want RequestNotSentError wrapping context.Canceled", err, err)
+		}
 	}
-
-	var notSent RequestNotSentError
-	if !errors.As(err, &notSent) {
-		t.Fatalf("error = %T %v, want RequestNotSentError: a request queued on the write slot was never transmitted", err, err)
-	}
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("error = %v, want it to still match context.Canceled", err)
-	}
-	if notSent.Err == nil {
-		t.Fatalf("RequestNotSentError must carry the context error that ended the call, got %+v", notSent)
-	}
-	if !strings.Contains(err.Error(), context.Canceled.Error()) {
-		t.Fatalf("error text = %q, want it to keep the cause's text", err.Error())
-	}
-	if got := transport.sendCount(); got != 1 {
-		t.Fatalf("transport saw %d sends, want 1: the queued request must never reach the transport", got)
+	if transport.sends != 0 {
+		t.Fatalf("the transport saw %d sends, want none", transport.sends)
 	}
 }
 
@@ -162,19 +126,10 @@ func TestClientRequestKeepsAPostSendCancellationUnmarked(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- client.Request(ctx, MethodEvenerPluginInstall, EmptyParams{}, nil) }()
-	select {
-	case <-sent:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the request never reached the transport")
-	}
+	testwait.Receive(t, "the request to reach the transport", sent)
 	cancel()
 
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Request did not return after its context was canceled")
-	}
+	err := testwait.Receive(t, "the Request to return after its context is canceled", done)
 	if err == nil {
 		t.Fatal("Request succeeded after its context was canceled")
 	}
@@ -226,11 +181,7 @@ func TestClientRequestQueuedBehindAStuckWriteReturnsNotSentOnCancel(t *testing.T
 	holderCtx := t.Context()
 	holder := make(chan error, 1)
 	go func() { holder <- client.Notify(holderCtx, NotifyEvenerAuthUpdated, map[string]string{}) }()
-	select {
-	case <-transport.firstSendStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the write-slot holder never reached the transport")
-	}
+	testwait.Receive(t, "the write-slot holder to reach the transport", transport.firstSendStarted)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -240,12 +191,7 @@ func TestClientRequestQueuedBehindAStuckWriteReturnsNotSentOnCancel(t *testing.T
 	waitForPendingRequests(t, client, 1)
 	cancel()
 
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Request stayed queued behind a write that was still in progress after its context was canceled")
-	}
+	err := testwait.Receive(t, "the queued Request to return after its context is canceled", done)
 
 	if _, notSent := errors.AsType[RequestNotSentError](err); !notSent {
 		t.Fatalf("error = %T %v, want RequestNotSentError: the queued request was never transmitted", err, err)
@@ -260,13 +206,9 @@ func TestClientRequestQueuedBehindAStuckWriteReturnsNotSentOnCancel(t *testing.T
 	// Release the parked holder; the not-sent return must have left the slot
 	// free for the next writer rather than consuming its token.
 	close(transport.release)
-	select {
-	case herr := <-holder:
-		if herr != nil {
-			t.Fatalf("holder Notify: %v", herr)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the write-slot holder did not return after release")
+	herr := testwait.Receive(t, "the write-slot holder to return after release", holder)
+	if herr != nil {
+		t.Fatalf("holder Notify: %v", herr)
 	}
 	if err := client.Notify(t.Context(), NotifyEvenerAuthUpdated, map[string]string{}); err != nil {
 		t.Fatalf("Notify after the not-sent return: %v", err)

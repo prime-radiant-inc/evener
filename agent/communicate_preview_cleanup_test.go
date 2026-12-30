@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/llm"
 )
 
@@ -103,7 +104,7 @@ func TestCallModelRetryResetsReusedPreviewCallIDGeneration(t *testing.T) {
 		Model:    "gpt-test",
 		Messages: []llm.Message{llm.User("run")},
 	}
-	resp, callErr := sess.callModel(context.Background(), llm.RetryPolicy{MaxRetries: 1}, sess.priceRoundRoute(NewOpenAIProfile("gpt-test"), req), req, &groupRecord{})
+	resp, callErr := sess.callModel(context.Background(), llm.RetryPolicy{MaxRetries: 1}, sess.priceRoundRoute(NewOpenAIProfile("gpt-test"), req), req, &model.Group{})
 	evs := recorder.stop(sess)
 	if callErr != nil {
 		t.Fatalf("callModel: %v", callErr)
@@ -161,8 +162,7 @@ func TestContentFilterRecoveryResetsReusedPreviewCallIDGeneration(t *testing.T) 
 		t.Fatal(err)
 	}
 	recorder := startPreviewEventRecorder(sess)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter and compaction; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	out, callErr := sess.ProcessInput(ctx, "run", nil)
 	evs := recorder.stop(sess)
 	if callErr != nil {
@@ -214,7 +214,7 @@ func TestContinuationRecoveryDiscardsFailedCommunicatePreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	recorder := startPreviewEventRecorder(sess)
-	resp, _, _, _, callErr := sess.callModelWithFallback(context.Background(), NewOpenAIProfile("primary"), phase8DeltaRequest(), phase8FullHistory(), "", 1)
+	resp, _, _, _, callErr := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), phase8DeltaRequest(), phase8FullHistory(), ""))
 	evs := recorder.stop(sess)
 	if callErr != nil {
 		t.Fatalf("callModelWithFallback: %v", callErr)
@@ -255,7 +255,7 @@ func TestCallModelPanicAfterConsumeResetsTransferredPreview(t *testing.T) {
 	func() {
 		defer func() { panicked = recover() != nil }()
 		req := llm.Request{Provider: "openai", Model: "gpt-test", Messages: []llm.Message{llm.User("run")}}
-		_, _ = sess.callModel(context.Background(), llm.RetryPolicy{}, sess.priceRoundRoute(NewOpenAIProfile("gpt-test"), req), req, &groupRecord{})
+		_, _ = sess.callModel(context.Background(), llm.RetryPolicy{}, sess.priceRoundRoute(NewOpenAIProfile("gpt-test"), req), req, &model.Group{})
 	}()
 	sess.Close()
 	<-done
@@ -305,7 +305,7 @@ func TestCallModelWithFallbackRetainsOnlyActivePreviewIDs(t *testing.T) {
 				t.Fatal(err)
 			}
 			recorder := startPreviewEventRecorder(sess)
-			resp, _, _, _, callErr := sess.callModelWithFallback(context.Background(), NewOpenAIProfile("gpt-primary"), llm.Request{Provider: "openai", Model: "gpt-primary", Messages: []llm.Message{llm.User("run")}}, nil, "", 0)
+			resp, _, _, _, callErr := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("gpt-primary"), llm.Request{Provider: "openai", Model: "gpt-primary", Messages: []llm.Message{llm.User("run")}}, nil, ""))
 			evs := recorder.stop(sess)
 			if callErr != nil {
 				t.Fatalf("fallback call: %v", callErr)
@@ -487,21 +487,14 @@ func TestCallModelWithFallbackPanicResetsTransferredPrimaryExactlyOnce(t *testin
 		}
 	}
 	t.Cleanup(func() { sessionCallModelAfterConsumeHook = old })
-	var got []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			got = append(got, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 	panicked := false
 	func() {
 		defer func() { panicked = recover() != nil }()
-		_, _, _, _, _ = sess.callModelWithFallback(context.Background(), NewOpenAIProfile("gpt-primary"), llm.Request{Provider: "openai", Model: "gpt-primary", Messages: []llm.Message{llm.User("run")}}, nil, "", 0)
+		_, _, _, _, _ = sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("gpt-primary"), llm.Request{Provider: "openai", Model: "gpt-primary", Messages: []llm.Message{llm.User("run")}}, nil, ""))
 	}()
 	sess.Close()
-	<-done
+	got := collect()
 	if !panicked {
 		t.Fatal("fallback call did not panic")
 	}

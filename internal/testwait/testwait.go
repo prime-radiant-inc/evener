@@ -78,6 +78,30 @@ func Budget(t testing.TB) time.Duration {
 	return budgetAt(t, time.Now())
 }
 
+// Receive waits for one value from ch and returns it. what names the wait, so a
+// hang fails as "still waiting for <what>". A channel that closes ends the wait
+// with its zero value, so a Done channel that is closed rather than sent to
+// works too.
+//
+// The wait is bounded by the same budget as Until. Call it from the test
+// goroutine, never from the goroutine that produces the value: the failure ends
+// only the calling goroutine, so a producer goroutine that fails there leaves
+// the test goroutine waiting for a value that never comes.
+func Receive[T any](t testing.TB, what string, ch <-chan T) T {
+	t.Helper()
+	budget := BudgetOrCeiling(t)
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+	select {
+	case v := <-ch:
+		return v
+	case <-timer.C:
+		t.Fatalf("still waiting for %s after %s", what, budget)
+		var zero T
+		return zero
+	}
+}
+
 // BudgetOrCeiling is Budget for a helper whose callers include synctest
 // bubbles. Testing forbids reading the binary deadline inside a bubble, and
 // that refusal is the only panic this recovers; a bubble gets the ceiling,

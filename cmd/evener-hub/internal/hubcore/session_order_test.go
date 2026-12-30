@@ -8,7 +8,7 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-func fuzzScenarioUnixTime(t *testing.T) {
+func TestUnixTime(t *testing.T) {
 	if got := UnixTime(0); !got.IsZero() {
 		t.Fatalf("UnixTime(0)=%v, want zero", got)
 	}
@@ -24,7 +24,7 @@ func fuzzScenarioUnixTime(t *testing.T) {
 	}
 }
 
-func fuzzScenarioUnixSeconds(t *testing.T) {
+func TestUnixSeconds(t *testing.T) {
 	if got := UnixSeconds(time.Time{}); got != 0 {
 		t.Fatalf("UnixSeconds(zero)=%d, want 0", got)
 	}
@@ -34,7 +34,7 @@ func fuzzScenarioUnixSeconds(t *testing.T) {
 	}
 }
 
-func fuzzScenarioAppwireThreadLess(t *testing.T) {
+func TestAppwireThreadLess(t *testing.T) {
 	newer := appwire.Thread{ID: "a", Name: "Alpha", UpdatedAt: 200, CreatedAt: 100}
 	older := appwire.Thread{ID: "b", Name: "Beta", UpdatedAt: 100, CreatedAt: 100}
 	// More recently updated threads sort first (Less == true).
@@ -53,7 +53,7 @@ func fuzzScenarioAppwireThreadLess(t *testing.T) {
 	}
 }
 
-func fuzzScenarioAppwireThreadOrderKeyTitleFallback(t *testing.T) {
+func TestAppwireThreadOrderKeyTitleFallback(t *testing.T) {
 	// Name wins when present.
 	if got := appwireThreadOrderKey(appwire.Thread{Name: "N", Preview: "P", SessionID: "S"}); got.Title != "N" {
 		t.Fatalf("title=%q, want Name", got.Title)
@@ -79,7 +79,7 @@ func liveEntry(sessionID, address string, started time.Time) LiveEntry {
 	}
 }
 
-func fuzzScenarioLiveEntryWithPastLessNilIndex(t *testing.T) {
+func TestLiveEntryWithPastLessNilIndex(t *testing.T) {
 	newer := liveEntry("02wMz5Txv1C3Hut0M8GCeB", "addr1", time.Unix(200, 0))
 	older := liveEntry("02wMz5Txv2enqVTitaig6F", "addr2", time.Unix(100, 0))
 	// With no past index, ordering uses the live entry's own StartedAt.
@@ -88,7 +88,7 @@ func fuzzScenarioLiveEntryWithPastLessNilIndex(t *testing.T) {
 	}
 }
 
-func fuzzScenarioLiveEntryWithPastLessUsesPastMeta(t *testing.T) {
+func TestLiveEntryWithPastLessUsesPastMeta(t *testing.T) {
 	// A past index whose meta for s1 is much newer must reorder s1 ahead of s2
 	// even though s1's live StartedAt is older — the past meta is authoritative.
 	past := &PastIndex{
@@ -109,7 +109,7 @@ func fuzzScenarioLiveEntryWithPastLessUsesPastMeta(t *testing.T) {
 	}
 }
 
-func fuzzScenarioLiveEntryOrderKeyFallbackID(t *testing.T) {
+func TestLiveEntryOrderKeyFallbackID(t *testing.T) {
 	// Fallback id preference: SessionID, then ThreadID, then Address.
 	le := LiveEntry{Address: "addr", ThreadID: "th"}
 	if got := liveEntryFallbackOrderKey(le); got.ID != "th" {

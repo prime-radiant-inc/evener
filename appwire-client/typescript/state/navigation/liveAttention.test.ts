@@ -39,7 +39,7 @@ const row = (ref: string, over: Partial<NavigationSessionSummary> = {}): Navigat
 const at = (minutes: number) => new Date(Date.UTC(2026, 8, 26, 12, minutes)).toISOString();
 const never = () => false;
 
-describe("a row's Board state (spec 13.1)", () => {
+describe("a row's Board state", () => {
   it.each([
     [{ state: "errored" }, false, "failed"],
     [{ state: "restartRequired" }, false, "restartNeeded"],
@@ -49,10 +49,10 @@ describe("a row's Board state (spec 13.1)", () => {
     [{ state: "active" }, true, "approval"],
     [{ state: "active" }, false, "working"],
     // Awaiting without a question is a turn that merely finished: it rests
-    // Idle (#2629).
+    // Idle.
     [{ state: "awaiting" }, false, "idle"],
     // A turn that ended otherwise rests Idle, seen or not: the row's blue
-    // dot says whether anything is new (#4093).
+    // dot says whether anything is new.
     [{ state: "idle" }, false, "idle"],
     [{ state: "idle", dormant: true }, false, "idle"],
     [{ state: "ended" }, false, "shutDown"],
@@ -201,7 +201,7 @@ describe("approvals inferred from the needs_you section", () => {
   });
 });
 
-describe("Live bands (spec 7.1)", () => {
+describe("Live bands", () => {
   it.each([
     ["failed", "needsYou"],
     ["question", "needsYou"],
@@ -368,8 +368,8 @@ describe("Live bands (spec 7.1)", () => {
     expect(bands.needsYou.find((item) => item.row.ref === "r-stale")?.state).toBe("restartNeeded");
   });
 
-  // A hub that predates S2a never sends approval_pending; approvalRefs infers
-  // the approval from needs_you section membership instead (the row's raw
+  // An older hub never sends approval_pending; approvalRefs infers the approval
+  // from needs_you section membership instead (the row's raw
   // approval_pending is absent). That inferred approval must still land in
   // the middle band, not fall to "everything else" for lack of the raw flag.
   it("an approval inferred from the needs_you section (no raw approval_pending) still sorts in the middle band", () => {
@@ -444,8 +444,8 @@ describe("Live bands (spec 7.1)", () => {
 
   // A pinned, archived, still-running session still appears on the Board
   // while it runs (its pin keeps it reachable), but the rail files it as
-  // archived, so it is new to no one: it gets no blue dot (#4199).
-  it("dots no session the rail files as archived, however new its output (issue #4199)", () => {
+  // archived, so it is new to no one: it gets no blue dot.
+  it("dots no session the rail files as archived, however new its output", () => {
     const classify = rowClassifier(
       [],
       () => false,
@@ -471,7 +471,7 @@ describe("Live bands (spec 7.1)", () => {
     expect(deviceUnseen(row("approval", { state: "active", approval_pending: true })).unseen).toBe(false);
   });
 
-  it("floats a may-be-stuck session to the top of Working when isStuck is given (spec 7.1, S5)", () => {
+  it("floats a may-be-stuck session to the top of Working when isStuck is given", () => {
     const live = [
       row("work-a", { state: "active", updated_at: at(1) }),
       row("work-b-stuck", { state: "active", updated_at: at(2) }),
@@ -485,7 +485,7 @@ describe("Live bands (spec 7.1)", () => {
     expect(bands.working.map((item) => item.row.ref)).toEqual(["work-b-stuck", "work-d-stuck", "work-a", "work-c"]);
   });
 
-  it("keeps the hub's order for Working when isStuck is omitted, same as before S5", () => {
+  it("keeps the hub's order for Working when isStuck is omitted", () => {
     const live = [
       row("work-a", { state: "active", updated_at: at(1) }),
       row("work-b", { state: "active", updated_at: at(2) }),
@@ -592,7 +592,7 @@ describe("a running agent's last words", () => {
   });
 });
 
-describe("why lines on the fallbacks (spec 7.2, 18)", () => {
+describe("why lines on the fallbacks", () => {
   it.each([
     ["failed", "danger"],
     ["question", "attention"],
@@ -720,14 +720,14 @@ describe("why lines on the fallbacks (spec 7.2, 18)", () => {
   });
 });
 
-describe("the working why line reads S5's activity (spec 7.1, 13.1)", () => {
+describe("the working why line reads the activity", () => {
   const minutes = [0, 0, 0, 0, 0, 0, 0];
   const working = row("s", { state: "active" });
   const kindOf = (line: ReturnType<typeof whyLine>) => line?.kind;
 
   it("trusts the activity read's subagent tally over the row's own tally", () => {
     // The row's own tally is a fallback the read replaces: the read (every
-    // depth, S3) says what is really running, and activity wins.
+    // depth) says what is really running, and activity wins.
     const stale = row("s", { state: "active", subagents: { running: 1, failed: 0, done: 0 } });
     const activity = { ref: "s", minutes, runningSubagents: 3 };
     expect(whyLine({ row: stale, state: "working" }, activity, 0)).toEqual(
@@ -779,7 +779,7 @@ describe("the working why line reads S5's activity (spec 7.1, 13.1)", () => {
   });
 
   it("never lets the row's own subagent tally override an activity read of zero", () => {
-    // Without S5 data, this row would say it waits on its 1 subagent (its own
+    // Without activity data, this row would say it waits on its 1 subagent (its own
     // tally) - once a real read says zero are running, that must win.
     const stale = row("s", { state: "active", subagents: { running: 1, failed: 0, done: 0 } });
     const activity = { ref: "s", minutes, runningSubagents: 0 };
@@ -813,7 +813,7 @@ describe("the working why line reads S5's activity (spec 7.1, 13.1)", () => {
     expect(kindOf(whyLine({ row: working, state: "working" }))).toBe("state");
   });
 
-  it("keeps the pre-S5 fallback (the row's own tally and jobs) when there is no activity read at all", () => {
+  it("keeps the fallback (the row's own tally and jobs) when there is no activity read at all", () => {
     const stale = row("s", { state: "active", subagents: { running: 1, failed: 0, done: 0 } });
     expect(kindOf(whyLine({ row: stale, state: "working" }))).toBe("subagents");
   });
@@ -866,7 +866,7 @@ describe("the working why line reads S5's activity (spec 7.1, 13.1)", () => {
   });
 });
 
-describe("the task line (spec 7.2, S13)", () => {
+describe("the task line", () => {
   it("names the task now in progress by the hub's own position for it", () => {
     const unfinished = row("s", {
       tasks: { total: 7, done: 3, current_id: 4, current: "Fix the settle/drain race" },
@@ -948,8 +948,8 @@ describe("the last line prints project and host only when unusual", () => {
   });
 });
 
-// "Show model on Board rows" (spec 7.2, 12): the model's display name ends
-// the last line when the setting is on and the row carries one (S17).
+// "Show model on Board rows": the model's display name ends
+// the last line when the setting is on and the row carries one.
 describe("the last line's model", () => {
   const fleet = [row("a", { model_name: "GLM 5.3 Vision" }), row("b"), row("c")];
   const label = (id: string) => id;

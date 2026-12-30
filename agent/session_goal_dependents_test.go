@@ -11,8 +11,10 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -123,7 +125,7 @@ func exhaustSilenceReminders(t *testing.T, sess *Session, jobID string) {
 	if run == nil {
 		t.Fatalf("precondition: job %s is not running", jobID)
 	}
-	run.silentRemindersSent = longRunningJobMaxRemindersPerStretch
+	run.silentRemindersSent = delivery.LongRunningJobMaxRemindersPerStretch
 }
 
 // seedProgressWatch installs an active progress-interval watch on a job, the
@@ -274,12 +276,11 @@ func seedProgressWatchState(t *testing.T, sess *Session, jobID string, tickFired
 	jm := sess.jobManager
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	jm.watches[watchKey{VisibleSessionID: sess.ID(), Target: jobID}] = &watchConfig{
-		target:              jobID,
-		progressIntervalMS:  120000,
-		tickFired:           tickFired,
-		lastTickOutputBytes: lastTickOutputBytes,
+	cfg := &watchConfig{target: jobID, progressIntervalMS: 120000}
+	if tickFired {
+		cfg.clock.RecordTick(watch.TickDecision{Fire: true}, time.Time{}, lastTickOutputBytes)
 	}
+	jm.watches[watchKey{VisibleSessionID: sess.ID(), Target: jobID}] = cfg
 }
 
 // seedJobOutputBytes gives a seeded running job an output stream holding n
@@ -606,7 +607,7 @@ func TestGoalHoldContinuationWaitsOnRunningDelegate(t *testing.T) {
 	kicks := wireKickAndNotify(sess)
 	sess.getOrCreateGoalStore().Set("triage the fleet", time.Now())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 		t.Fatalf("ProcessInputKind: %v", err)
@@ -640,7 +641,7 @@ func TestGoalHoldNotificationTurnRearmsGoal(t *testing.T) {
 	kicks := wireKickAndNotify(sess)
 	sess.getOrCreateGoalStore().Set("triage the fleet", time.Now())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 		t.Fatalf("continuation: %v", err)
@@ -649,7 +650,7 @@ func TestGoalHoldNotificationTurnRearmsGoal(t *testing.T) {
 		t.Fatalf("kicks after the held continuation = %d, want 0", *kicks)
 	}
 
-	sess.enqueueJobNotification(watchNotification("job_batch1", "output_match: done"))
+	sess.enqueueJobNotification(delivery.WatchNotification("job_batch1", "output_match: done"))
 	if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 		t.Fatalf("notification turn: %v", err)
 	}
@@ -689,7 +690,7 @@ func TestGoalBreakerSystemTurnAppendedOnce(t *testing.T) {
 	wireKickAndNotify(sess)
 	sess.getOrCreateGoalStore().Set("doomed polling loop", time.Now())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 		t.Fatalf("ProcessInputKind: %v", err)
@@ -794,10 +795,10 @@ func TestGoalHoldQuietYieldParksActiveGoal(t *testing.T) {
 			seedRunningBackgroundJob(t, sess, "job_verify")
 			sess.getOrCreateGoalStore().Set("verify the patch", time.Now())
 			if tc.enqueueNotif {
-				sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
+				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.ProcessInputKind(ctx, tc.input, nil, tc.kind); err != nil {
 				t.Fatalf("ProcessInputKind: %v", err)
@@ -843,7 +844,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 				return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "step 1"))
 			},
 			func(llm.Request) llm.Response {
-				sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
+				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
 				return agenttest.ToolCallResponse(communicateCall("c1", "step 1 done"))
 			},
 			func(llm.Request) llm.Response {
@@ -857,7 +858,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 		seedRunningBackgroundJob(t, sess, "job_verify")
 		sess.getOrCreateGoalStore().Set("ship and verify", time.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 			t.Fatalf("ProcessInputKind: %v", err)
@@ -881,7 +882,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 		}
 
 		// A real notification turn replying loudly clears the parked hold and re-arms.
-		sess.enqueueJobNotification(watchNotification("job_verify", "output_match: ready"))
+		sess.enqueueJobNotification(delivery.WatchNotification("job_verify", "output_match: ready"))
 		if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 			t.Fatalf("real notification turn: %v", err)
 		}
@@ -898,7 +899,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 				return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "step 1"))
 			},
 			func(llm.Request) llm.Response {
-				sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
+				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
 				return agenttest.ToolCallResponse(communicateCall("c1", "step 1 done"))
 			},
 			func(llm.Request) llm.Response {
@@ -909,7 +910,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 		seedRunningBackgroundJob(t, sess, "job_verify")
 		sess.getOrCreateGoalStore().Set("ship and verify", time.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 			t.Fatalf("ProcessInputKind: %v", err)
@@ -955,7 +956,7 @@ func TestGoalHoldQuietYieldOneShotContinuesInline(t *testing.T) {
 	seedRunningBackgroundJob(t, sess, "job_verify")
 	sess.getOrCreateGoalStore().Set("one-shot verify", time.Now())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 		t.Fatalf("ProcessInputKind: %v", err)
@@ -980,7 +981,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 		var sess *Session
 		sess = newSession(t, withSteps(
 			func(llm.Request) llm.Response {
-				sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
+				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
 				return quietYieldResponse("q1", quietArgs)
 			},
 			func(llm.Request) llm.Response {
@@ -991,7 +992,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 		seedRunningBackgroundJob(t, sess, "job_verify")
 		sess.getOrCreateGoalStore().Set("verify and continue", time.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 			t.Fatalf("ProcessInputKind: %v", err)
@@ -1007,7 +1008,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 		var sess *Session
 		sess = newSession(t, withSteps(
 			func(llm.Request) llm.Response {
-				staleTick := watchNotification("self", "timer")
+				staleTick := delivery.WatchNotification("self", "timer")
 				staleTick.WatchID = "watch_cleared_timer"
 				sess.enqueueJobNotification(staleTick)
 				return quietYieldResponse("q1", quietArgs)
@@ -1021,7 +1022,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 		seedRunningBackgroundJob(t, sess, "job_verify")
 		sess.getOrCreateGoalStore().Set("verify and wait", time.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 			t.Fatalf("ProcessInputKind: %v", err)
@@ -1100,10 +1101,10 @@ func TestGoalExternalProgressResetsNoProgressStreak(t *testing.T) {
 			}
 
 			if tc.kind == EntryNotification {
-				sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
+				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.ProcessInputKind(ctx, tc.input, nil, tc.kind); err != nil {
 				t.Fatalf("ProcessInputKind: %v", err)

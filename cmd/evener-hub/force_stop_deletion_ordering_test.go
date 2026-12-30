@@ -64,8 +64,8 @@ func TestForceStopValidatesDeletionUnderReservationBeforeCancelingResume(t *test
 		}()
 		// Let force stop reach its cancellation and deletion validation. A
 		// cancel-then-validate order blocks here waiting for the Resume handler
-		// with the Resume already aborted; the fixed order refuses the request
-		// under its reservations before canceling at all.
+		// with the Resume already aborted; the reservation-first order refuses
+		// the request under its reservations before canceling at all.
 		synctest.Wait()
 		active := <-resumed
 		select {
@@ -234,12 +234,11 @@ func TestForceStopValidatesSiblingDeletionUnderReservationFallback(t *testing.T)
 }
 
 // TestForceStopValidatesSiblingDeletionBeforeCancelingActiveResume pins the
-// entry-drain half of the ordering invariant: the top-level Stop used to
-// cancel an already-active Resume before discovering the full alias group or
-// consulting any sibling alias's deletion fence, so a request that the
-// sibling fence would refuse aborted the Resume first. Every ownership alias
-// of the Resume the drain would cancel must be validated before the abort,
-// under the per-alias reservations whenever they are free.
+// entry-drain half of the ordering invariant: the top-level Stop must not
+// cancel an already-active Resume before discovering the full alias group and
+// consulting every sibling alias's deletion fence. Every ownership alias of the
+// Resume the drain would cancel is validated before the abort, under the
+// per-alias reservations whenever they are free.
 func TestForceStopValidatesSiblingDeletionBeforeCancelingActiveResume(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()
@@ -307,13 +306,12 @@ func TestForceStopValidatesSiblingDeletionBeforeCancelingActiveResume(t *testing
 	})
 }
 
-// TestForceStopRefusedAfterUncanceledDrainRollsBackFence is the Medium RoboRev
-// reported against the post-ownership refusals: after BeginForceStop and
-// cancelActiveResumes, a refusal returned without Reject, so Epoch and
-// LastRecoverySequence stayed advanced even though the drain canceled no
-// Resume and the stop was refused. A drain that stopped nothing leaves the
-// refusal admission-neutral, the way the pre-cancellation refusals already
-// are; only a drain that actually canceled a Resume keeps the advance.
+// TestForceStopRefusedAfterUncanceledDrainRollsBackFence pins the fence
+// rollback after the post-ownership refusals: a refusal after BeginForceStop
+// and cancelActiveResumes rejects the fence when the drain canceled no Resume,
+// so Epoch and LastRecoverySequence advance only for a drain that actually
+// canceled a Resume. A drain that stopped nothing leaves the refusal
+// admission-neutral, the way the pre-cancellation refusals are.
 func TestForceStopRefusedAfterUncanceledDrainRollsBackFence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()
@@ -366,17 +364,14 @@ func TestForceStopRefusedAfterUncanceledDrainRollsBackFence(t *testing.T) {
 	})
 }
 
-// TestForceStopEntryDrainDefersWhenAnotherActionHoldsAReservation is the
-// Medium RoboRev reported against the entry drain: a Resume between its
-// registration and reacquiring its alias locks holds nothing, so another
-// action can hold one of the drain group's reservations. The drain then ran
-// its deletion check without synchronization, a deletion published inside the
-// check-to-cancel window, and the request refused only after it had already
-// canceled the Resume. The entry drain may cancel only under a final
-// validation — the group's reservations held by the request, or provably by
-// the drain's own launches — and otherwise defers the cancellation to the
-// main path, which revalidates the deletion under its reservations before its
-// own drain.
+// TestForceStopEntryDrainDefersWhenAnotherActionHoldsAReservation pins the
+// entry drain's deferral: a Resume between its registration and reacquiring its
+// alias locks holds nothing, and an unrelated action holds one of the drain
+// group's reservations, so the entry drain cannot take the group's reservations
+// and must not cancel the Resume. The deletion is published while that
+// reservation is held, after the entry-drain check; the entry drain defers the
+// cancellation to the main path, whose deletion recheck refuses the request
+// before it cancels the Resume.
 func TestForceStopEntryDrainDefersWhenAnotherActionHoldsAReservation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()
@@ -457,11 +452,10 @@ func TestForceStopEntryDrainDefersWhenAnotherActionHoldsAReservation(t *testing.
 
 // TestForceStopDeferredEntryDrainKeepsSiblingDeletionFenceCoverage pins the
 // group coverage the deferred entry drain must keep: the active Resume's
-// ownership group may contain aliases the daemon entry does not claim, and
-// the pre-fix entry drain validated them only in its unsynchronized check. A
+// ownership group may contain aliases the daemon entry does not claim, so a
 // deletion record that publishes on such an alias after the entry check must
-// still refuse the request — under the main path's reservations — before the
-// drain cancels the Resume the record addresses.
+// still refuse the request at the main path's deletion recheck before the main
+// path cancels the Resume the record addresses.
 func TestForceStopDeferredEntryDrainKeepsSiblingDeletionFenceCoverage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()

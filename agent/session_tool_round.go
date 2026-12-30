@@ -3,14 +3,16 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"sync"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/toolname"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/provider"
@@ -18,113 +20,31 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// handleNoToolCalls reacts to a model response that produced no tool calls.
-// noContent distinguishes a truly empty response — a model glitch (e.g.
-// gpt-5.3-codex null-content); retried with escalating "you went silent" steering,
-// phase-only responses included — from bare text that bypassed the result tool,
-// which violates the all-user-facing-messages-go-through-the-result-tool contract
-// and is retried with "use the result tool" steering. It updates the retry counters
-// in t and returns retry=true to inject the steering and retry the round, or
-// retry=false with the terminal error once the relevant retry budget is spent.
-func (s *Session) handleNoToolCalls(noContent bool, t *retryTracker) (retry bool, ferr error) {
-	dec := decideNoToolCalls(noContent, *t, s.resultToolName())
-	*t = dec.Tracker
-	return s.applyNoToolCallsDecision(dec)
-}
-
-func (s *Session) applyNoToolCallsDecision(dec noToolCallsDecision) (retry bool, ferr error) {
+// applyNoToolCallsDecision carries out a no-tool-calls decision: a retry
+// warns and injects the steering text; an exhausted budget ends the turn with
+// the matching error.
+func (s *Session) applyNoToolCallsDecision(dec turn.NoToolCallsDecision) (retry bool, ferr error) {
 	if dec.Retry {
 		s.emit(events.WarningData{Message: dec.WarningMsg})
 		s.appendSteeringTurn(dec.SteeringText, events.SteeringKindNoToolCalls)
 		return true, nil
 	}
-	switch dec.TerminalKind {
-	case noToolTerminalEmptyExhausted:
-		err := &emptyResponseExhaustedError{retries: maxEmptyRetries}
+	switch dec.Terminal {
+	case turn.NoToolCallsEmptyExhausted:
+		err := &emptyResponseExhaustedError{retries: turn.MaxEmptyRetries}
 		s.emitTurnFailure(errorDataFromError(err))
 		s.finishProcessingAtFailureBoundary(context.Background())
 		return false, err
-	case noToolTerminalBareTextExhausted:
+	case turn.NoToolCallsBareTextExhausted:
 		err := &bareTextWithoutResultToolError{
 			toolName: s.resultToolName(),
-			retries:  maxBareTextRetries,
+			retries:  turn.MaxBareTextRetries,
 		}
 		s.emitTurnFailure(errorDataFromError(err))
 		s.finishProcessingAtFailureBoundary(context.Background())
 		return false, err
 	}
 	return false, nil
-}
-
-// noToolTerminal names the terminal outcome when the no-tool-calls retry budget is
-// exhausted (none when the round should retry instead).
-type noToolTerminal int
-
-const (
-	noToolTerminalNone noToolTerminal = iota
-	noToolTerminalEmptyExhausted
-	noToolTerminalBareTextExhausted
-)
-
-// noToolCallsDecision is the outcome of decideNoToolCalls.
-type noToolCallsDecision struct {
-	Tracker      retryTracker
-	Retry        bool
-	WarningMsg   string
-	SteeringText string
-	TerminalKind noToolTerminal
-}
-
-// decideNoToolCalls is the pure decision core lifted out of handleNoToolCalls. Given
-// whether the response was truly empty (noContent) versus bare text that bypassed the
-// result tool, the current retry counters, and the result tool's name, it advances the
-// counters and decides whether to retry (with the warning + steering text to inject)
-// or to terminate (empty- or bare-text-budget exhausted). The caller performs all
-// side effects. The returned Tracker is the updated counter snapshot.
-func decideNoToolCalls(noContent bool, t retryTracker, resultToolName string) noToolCallsDecision {
-	if noContent {
-		t.consecutiveEmpty++
-		t.totalEmpty++
-		if t.consecutiveEmpty <= maxEmptyRetries && t.totalEmpty <= maxTotalEmptyResponses {
-			var steering string
-			switch t.consecutiveEmpty {
-			case 1:
-				steering = "Your previous response was empty. Please continue working on the task."
-			case 2:
-				steering = "Your response was empty again. If you're stuck, write what you've tried so far " +
-					"to notes.txt, then try a different approach. You have plenty of rounds left."
-			default:
-				steering = "You've produced multiple empty responses. You MUST either call a tool to continue " +
-					"working, or call " + resultToolName + " with your best effort so far. Take a breath — you've " +
-					"got this. Try a completely different approach."
-			}
-			return noToolCallsDecision{
-				Tracker:      t,
-				Retry:        true,
-				WarningMsg:   fmt.Sprintf("empty response from model (retry %d/%d)", t.consecutiveEmpty, maxEmptyRetries),
-				SteeringText: systemReminderBlock(steering),
-			}
-		}
-		return noToolCallsDecision{Tracker: t, TerminalKind: noToolTerminalEmptyExhausted}
-	}
-
-	t.consecutiveEmpty = 0
-	t.consecutiveBareText++
-	t.totalBareText++
-	if t.consecutiveBareText <= maxBareTextRetries && t.totalBareText <= maxTotalBareTextResponses {
-		steering := "You responded with bare text instead of a tool call. " +
-			"All user-facing messages MUST use " + resultToolName + ". " +
-			"If that bare text was meant for the user or caller, call " + resultToolName + " now with that text in content (and output when required by your schema). " +
-			"If you are waiting on running work or a notification/watch frame needs nothing from you, call " + resultToolName + ` with next="log_quietly_and_end_turn" and a brief wait note in content. ` +
-			"Otherwise call your next tool and keep working."
-		return noToolCallsDecision{
-			Tracker:      t,
-			Retry:        true,
-			WarningMsg:   fmt.Sprintf("bare text response without tool call (retry %d/%d)", t.consecutiveBareText, maxBareTextRetries),
-			SteeringText: systemReminderBlock(steering),
-		}
-	}
-	return noToolCallsDecision{Tracker: t, TerminalKind: noToolTerminalBareTextExhausted}
 }
 
 // batchToolCalls renders one PostToolBatch tool_calls entry per call in the
@@ -197,7 +117,7 @@ func (s *Session) batchToolInput(call llm.ToolCallData) map[string]any {
 func (s *Session) batchToolCalls(calls []llm.ToolCallData, results []tool.ExecResult) []hooks.BatchToolCall {
 	out := make([]hooks.BatchToolCall, len(calls))
 	for i, call := range calls {
-		// prepareToolCall synthesizes an ID for a provider call that had none,
+		// toolexec.PrepareToolCall synthesizes an ID for a provider call that had none,
 		// and dispatch records the arguments under it. Resolve it first, so the
 		// lookup below finds them and the batch names the call that ran.
 		callID := call.ID
@@ -251,7 +171,7 @@ func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, p
 	return s.execToolBatchWithAdmitted(ctx, calls, profile, finishReason, nil)
 }
 
-func (s *Session) execToolBatchWithAdmitted(ctx context.Context, calls []llm.ToolCallData, profile *provider.Profile, finishReason string, admitted *admittedDirectTools) ([]tool.ExecResult, error) {
+func (s *Session) execToolBatchWithAdmitted(ctx context.Context, calls []llm.ToolCallData, profile *provider.Profile, finishReason string, admitted *toolcatalog.Admitted) ([]tool.ExecResult, error) {
 	results := make([]tool.ExecResult, len(calls))
 	if len(calls) > 1 {
 		// Ordered-group algorithm: batch consecutive read-only calls for
@@ -299,7 +219,7 @@ func (s *Session) execToolBatchWithAdmitted(ctx context.Context, calls []llm.Too
 		var readBatch []int
 		for i, call := range calls {
 			t := s.reg.Get(call.Name)
-			if admitted != nil && !admitted.allowsCanonical(call.Name) {
+			if admitted != nil && !admitted.AllowsCanonical(call.Name) {
 				t = nil
 			}
 			if t != nil && t.ReadOnly {
@@ -521,7 +441,7 @@ func (s *Session) notifyStrategyAfterAction(ctx context.Context) error {
 	s.mu.Unlock()
 	// The strategy reasons over the turns themselves, so the stubs are read back
 	// first: it must see the payloads every other reader of these turns sees.
-	hist, err := s.decodeCapturedTurns(ctx, hist)
+	hist, err := s.hydration.HydrateTurns(ctx, s.TranscriptPath(), s.stateDir, hist, false)
 	if err != nil {
 		return err
 	}
@@ -552,51 +472,33 @@ func (s *Session) notifyStrategyAfterAction(ctx context.Context) error {
 }
 
 // injectPostToolSteering runs the post-tool-round bookkeeping that may inject
-// steering before the next model call: it appends the round's tool-call signatures
-// to toolSigs and whether each call failed to toolSigFailed, runs loop detection,
+// steering before the next model call: it checks for repeated tool calls,
 // drains queued steering messages, and injects any task reminder. The bool return
 // asks the turn loop to yield after a watch frame is handed to an observer and no
 // callback steering is ready yet.
-func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCallData, results []tool.ExecResult, toolSigs *[]string, toolSigFailed *[]bool) (bool, error) {
-	// Loop detection: track per-call signatures and check for repeating patterns.
-	// Results match calls positionally, as persistToolResults does. A length
-	// mismatch means the round was aborted before every call produced a result,
-	// so nothing in it is judged a failure rather than guessing which call is which.
-	haveResults := len(results) == len(calls)
-	lastFailure := ""
-	for i, call := range calls {
-		// RawArguments is always empty here: calls come from resp.ToolCalls()
-		// (value copies), before assistantHistoryMessage sets RawArguments.
-		*toolSigs = append(*toolSigs, loopToolSignature(call.Name, call.Arguments))
-		failed := haveResults && results[i].IsError
-		*toolSigFailed = append(*toolSigFailed, failed)
-		if failed {
-			lastFailure = results[i].Output
-		}
-	}
-	if len(calls) > 0 && s.cfg.EnableLoopDetection != nil && *s.cfg.EnableLoopDetection {
-		if detectLoop(*toolSigs, s.cfg.LoopDetectionWindow) {
-			s.mu.Lock()
-			s.loopDetectionCount++
-			count := s.loopDetectionCount
-			s.mu.Unlock()
+func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCallData, results []tool.ExecResult, loops *turn.ToolLoops) (bool, error) {
+	enabled := s.cfg.EnableLoopDetection != nil && *s.cfg.EnableLoopDetection
+	loop := loops.Observe(calls, results, enabled, s.cfg.LoopDetectionWindow)
+	if loop.Detected {
+		// The count spans inputs and advances even when an all-failed loop
+		// calls for a structural intervention instead of the next tier.
+		s.mu.Lock()
+		s.loopDetectionCount++
+		count := s.loopDetectionCount
+		s.mu.Unlock()
 
-			// A window with no successes in it needs a structural intervention, not
-			// more reasoning effort. The count still advances so a later mixed loop
-			// escalates from the right tier.
-			var warning string
-			if allFailed(*toolSigFailed, s.cfg.LoopDetectionWindow) {
-				warning = failureLoopIntervention(*toolSigs, s.cfg.LoopDetectionWindow, lastFailure)
-			} else {
-				warning = s.stuckEscalation(count)
-			}
-			if abortErr := s.withResponseSideEffects(ctx, func() {
-				s.emit(events.LoopDetectionData{Message: warning})
-				s.appendSteeringTurn(warning, events.SteeringKindLoopDetected)
-			}); abortErr != nil {
-				s.removeAllTurnOwnedSteering()
-				return false, abortErr
-			}
+		var warning string
+		if loop.Failure != nil {
+			warning = failureLoopIntervention(*loop.Failure)
+		} else {
+			warning = s.stuckEscalation(count)
+		}
+		if abortErr := s.withResponseSideEffects(ctx, func() {
+			s.emit(events.LoopDetectionData{Message: warning})
+			s.appendSteeringTurn(warning, events.SteeringKindLoopDetected)
+		}); abortErr != nil {
+			s.removeAllTurnOwnedSteering()
+			return false, abortErr
 		}
 	}
 
@@ -763,7 +665,8 @@ func (s *Session) finishReplyBoundaryAwait(ctx context.Context, state SessionSta
 		// it, so a boundary observer never sees SessionAwaiting without the
 		// marker (or the reverse).
 		s.mu.Lock()
-		s.applyAwaitingAnswerLocked(awaitAnswer, s.execution.turnID)
+		s.questions.SetAwaitingAnswer(awaitAnswer, s.execution.turnID)
+		s.syncIdleBlockedLocked()
 		s.mu.Unlock()
 	}
 	if settlePending {
@@ -795,7 +698,7 @@ func (s *Session) finishReplyBoundaryAwait(ctx context.Context, state SessionSta
 
 func (s *Session) usesDefaultCommunicateOutputEnvelope() bool {
 	name := s.resultToolName()
-	_, ok := communicateEnvelopeFor(s.reg.Get(name), name)
+	_, ok := toolexec.CommunicateEnvelopeFor(s.reg.Get(name), name)
 	return ok
 }
 

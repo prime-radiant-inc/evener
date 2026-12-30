@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	agentsandbox "primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
@@ -271,30 +272,30 @@ func idleTimeoutFixtureDaemon(t *testing.T, entry *rendezvous.Entry, handle func
 	return rec
 }
 
-// archiveTestHub builds a hub over one resident roster entry and returns the
+// archiveTestHub builds a hub over resident roster entries and returns the
 // server pair plus the archive store, mirroring the daemon-action fixtures.
-func archiveTestHub(t *testing.T, entry rendezvous.Entry, prober forceStopProberFunc) (*httptest.Server, *WebServer, *hubcore.ArchiveStore) {
+func archiveTestHub(t *testing.T, entries ...rendezvous.Entry) (*httptest.Server, *WebServer, *hubcore.ArchiveStore) {
 	t.Helper()
-	return archiveTestHubWithTimeout(t, entry, prober, 5*time.Minute)
+	return archiveTestHubOver(t, hubcore.WebConfig{DaemonIdleTimeout: 5 * time.Minute}, entries...)
 }
 
-// archiveTestHubWithTimeout is archiveTestHub with the Hub's configured daemon
-// idle timeout varying per test.
-func archiveTestHubWithTimeout(t *testing.T, entry rendezvous.Entry, prober forceStopProberFunc, idleTimeout time.Duration) (*httptest.Server, *WebServer, *hubcore.ArchiveStore) {
+// archiveTestHubOver is archiveTestHub with the rest of the Hub's configuration
+// varying per test. Every probe reports its entry's session as idle.
+func archiveTestHubOver(t *testing.T, cfg hubcore.WebConfig, entries ...rendezvous.Entry) (*httptest.Server, *WebServer, *hubcore.ArchiveStore) {
 	t.Helper()
-	runDir := t.TempDir()
-	writeRendezvous(t, runDir, entry)
-	roster := hubcore.NewRoster(runDir, prober).SetProcessAlive(func(int) bool { return true })
-	roster.Refresh()
-	archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db")))
-	hub, web := newHubRPCTestServerWithWeb(t, testWebConfig(t, hubcore.WebConfig{
-		RunDir:            runDir,
-		Roster:            roster,
-		Archive:           archive,
-		DaemonIdleTimeout: idleTimeout,
-	}))
+	cfg.RunDir = t.TempDir()
+	for _, entry := range entries {
+		writeRendezvous(t, cfg.RunDir, entry)
+	}
+	prober := forceStopProberFunc(func(e rendezvous.Entry) hubcore.ProbeResult {
+		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
+	})
+	cfg.Roster = hubcore.NewRoster(cfg.RunDir, prober).SetProcessAlive(func(int) bool { return true })
+	cfg.Roster.Refresh()
+	cfg.Archive = closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db")))
+	hub, web := newHubRPCTestServerWithWeb(t, testWebConfig(t, cfg))
 	t.Cleanup(hub.Close)
-	return hub, web, archive
+	return hub, web, cfg.Archive
 }
 
 func assertSessionArchived(t *testing.T, archive *hubcore.ArchiveStore, sessionID string, archived bool) {
@@ -316,9 +317,7 @@ func assertSessionArchived(t *testing.T, archive *hubcore.ArchiveStore, sessionI
 func TestArchiveSetRetargetsResidentDaemonIdleDeadline(t *testing.T) {
 	entry := residentEntryForTest(t, 4501)
 	rec := idleTimeoutRecordingDaemon(t, &entry, false)
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+	_, web, archive := archiveTestHub(t, entry)
 
 	if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
 		Kind: appwire.ArchiveTargetSession, ID: entry.SessionID, Archived: true,
@@ -358,9 +357,7 @@ func TestArchiveSetRetargetsResidentDaemonIdleDeadline(t *testing.T) {
 func TestArchiveSetNeverLengthensShorterConfiguredDeadline(t *testing.T) {
 	entry := residentEntryForTest(t, 4507)
 	rec := idleTimeoutRecordingDaemon(t, &entry, false)
-	_, web, archive := archiveTestHubWithTimeout(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	}, 30*time.Second)
+	_, web, archive := archiveTestHubOver(t, hubcore.WebConfig{DaemonIdleTimeout: 30 * time.Second}, entry)
 
 	if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
 		Kind: appwire.ArchiveTargetSession, ID: entry.SessionID, Archived: true,
@@ -434,8 +431,25 @@ func TestArchiveSetRemovesTheSessionsScratchTree(t *testing.T) {
 // The reconcile removes the scratch of every session the rail files as
 // archived, by any rule: an explicit decision, age, or an archived project.
 // A recent session, an explicitly unarchived old one, and a live archived one
-// keep theirs.
+// keep theirs, as does one the hub does not know. An older scratch tree follows
+// the same rules.
 func TestReconcileArchivedScratchFollowsEveryArchiveRule(t *testing.T) {
+	for layout, mint := range map[string]func(t *testing.T, id string) string{
+		"current": func(t *testing.T, id string) string { return mintEndedScratchTree(t, id, "CHILD1") },
+		"older": func(t *testing.T, id string) string {
+			tree := filepath.Join(os.TempDir(), "evener-scratch-"+id)
+			if err := os.MkdirAll(filepath.Join(tree, "CHILD1"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return tree
+		},
+	} {
+		t.Run(layout, func(t *testing.T) { testReconcileFollowsEveryArchiveRule(t, mint) })
+	}
+}
+
+func testReconcileFollowsEveryArchiveRule(t *testing.T, mint func(t *testing.T, id string) string) {
+	t.Helper()
 	tmp := testfs.CanonicalTempDir(t)
 	t.Setenv("TMPDIR", tmp)
 	root := t.TempDir()
@@ -462,6 +476,7 @@ func TestReconcileArchivedScratchFollowsEveryArchiveRule(t *testing.T) {
 		updated     time.Time
 		decision    *bool
 		live, keeps bool
+		unknown     bool
 	}
 	sessions := map[string]session{
 		"recent":              {project: project, updated: now, keeps: true},
@@ -470,6 +485,7 @@ func TestReconcileArchivedScratchFollowsEveryArchiveRule(t *testing.T) {
 		"unarchived old":      {project: project, updated: old, decision: new(false), keeps: true},
 		"archived project":    {project: other, updated: now},
 		"live and archived":   {project: project, updated: now, decision: new(true), live: true, keeps: true},
+		"unknown to the hub":  {decision: new(true), unknown: true, keeps: true},
 	}
 	archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db")))
 	if err := archive.Set("", "project", other.ID, true, now); err != nil {
@@ -481,8 +497,10 @@ func TestReconcileArchivedScratchFollowsEveryArchiveRule(t *testing.T) {
 	for name, s := range sessions {
 		id := hubtest.SessionID(t)
 		ids[name] = id
-		stateDir := filepath.Join(root, "projects", s.project.ID)
-		writeSessionUpdatedAt(t, stateDir, id, s.project.CanonicalPath, s.updated)
+		if !s.unknown {
+			stateDir := filepath.Join(root, "projects", s.project.ID)
+			writeSessionUpdatedAt(t, stateDir, id, s.project.CanonicalPath, s.updated)
+		}
 		if s.decision != nil {
 			if err := archive.Set("", "session", id, *s.decision, now); err != nil {
 				t.Fatal(err)
@@ -492,7 +510,7 @@ func TestReconcileArchivedScratchFollowsEveryArchiveRule(t *testing.T) {
 			daemon := startAliasRecoveryDaemon(t, id, id)
 			writeRendezvous(t, runDir, daemon.entry)
 		}
-		trees[name] = mintEndedScratchTree(t, id, "CHILD1")
+		trees[name] = mint(t, id)
 	}
 	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
@@ -575,6 +593,37 @@ func TestReconcileFindsAnArchivedTreeInTheDaemonsTempDir(t *testing.T) {
 
 	if _, err := os.Lstat(tree); !os.IsNotExist(err) {
 		t.Errorf("the reconcile left the archived tree %s in the daemon's temp dir: %v", tree, err)
+	}
+}
+
+// A sandboxed session can keep its scratch in a world temp base instead of the
+// temp dir. The reconcile looks in every one, whatever the meta recorded.
+func TestReconcileFindsAnArchivedTreeInAFallbackBase(t *testing.T) {
+	hubTmp, fallback := testfs.CanonicalTempDir(t), testfs.CanonicalTempDir(t)
+	if err := os.Chmod(fallback, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	sessionID := hubtest.SessionID(t)
+	projects := t.TempDir()
+	project, err := identifier.ResolveProject(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSessionUpdatedAt(t, filepath.Join(projects, project.ID), sessionID, project.CanonicalPath, time.Now())
+	past := newRebuiltPastIndex(t, filepath.Join(projects, "*"))
+	archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db")))
+	if err := archive.Set("", "session", sessionID, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", fallback)
+	tree := mintEndedScratchTree(t, sessionID, "CHILD1")
+	t.Setenv("TMPDIR", hubTmp)
+	t.Cleanup(agentsandbox.SetWorldTempBasesForTesting([]string{fallback}))
+
+	reconcileArchivedScratch(t.Context(), past, archive, nil, time.Now())
+
+	if _, err := os.Lstat(tree); !os.IsNotExist(err) {
+		t.Errorf("the reconcile left the archived tree %s in a fallback base: %v", tree, err)
 	}
 }
 
@@ -673,9 +722,7 @@ func TestArchiveSetSkipsIdleTimeoutForOlderProtocolDaemon(t *testing.T) {
 	entry := residentEntryForTest(t, 4502)
 	entry.Protocol = "evener-appwire-v3"
 	rec := idleTimeoutRecordingDaemon(t, &entry, false)
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+	_, web, archive := archiveTestHub(t, entry)
 
 	if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
 		Kind: appwire.ArchiveTargetSession, ID: entry.SessionID, Archived: true,
@@ -688,43 +735,102 @@ func TestArchiveSetSkipsIdleTimeoutForOlderProtocolDaemon(t *testing.T) {
 	}
 }
 
-// TestArchiveSetNeverRetargetsClearedSuccessorsDaemon pins the nudge's
-// session-scoped lookup. A daemon that survived thread/clear now serves the
-// replacement session, and its stable WorkspaceRef still names the predecessor
-// it was spawned for. Archiving the predecessor must not retarget that daemon —
-// the decision belongs to the predecessor, whose own daemon no longer exists —
-// while archiving the replacement, the daemon's current session, still does.
-func TestArchiveSetNeverRetargetsClearedSuccessorsDaemon(t *testing.T) {
-	entry := residentEntryForTest(t, 4512)
-	predecessorID := entry.ThreadID
-	entry.SessionID = hubtest.SessionID(t) // thread/clear advanced the current session
-	rec := idleTimeoutRecordingDaemon(t, &entry, false)
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+// The row of a cleared conversation keeps the ID of the session that opened it,
+// so a decision on that ID is about the daemon that serves the conversation now,
+// whether it lived through the clear or was started since. One on the session
+// that daemon serves reaches it too. No other conversation's daemon hears of it.
+func TestArchiveSetRetargetsTheDaemonOfAClearedConversation(t *testing.T) {
+	for name, tc := range map[string]struct{ resumed, onReplacement bool }{
+		"cleared while served":   {},
+		"resumed since":          {resumed: true},
+		"on the current session": {resumed: true, onReplacement: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			entry := residentEntryForTest(t, 4512)
+			decided := entry.SessionID
+			entry.SessionID = hubtest.SessionID(t)
+			if tc.resumed {
+				entry.ThreadID = entry.SessionID
+			}
+			if tc.onReplacement {
+				decided = entry.SessionID
+			}
+			rec := idleTimeoutRecordingDaemon(t, &entry, false)
+			other := residentEntryForTest(t, 4513)
+			otherRec := idleTimeoutRecordingDaemon(t, &other, false)
+			_, web, archive := archiveTestHub(t, entry, other)
 
-	if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
-		Kind: appwire.ArchiveTargetSession, ID: predecessorID, Archived: true,
-	}); err != nil {
-		t.Fatalf("archive predecessor session: %v", err)
+			for sets, want := range []struct {
+				archived bool
+				timeout  time.Duration
+			}{{true, time.Minute}, {false, 5 * time.Minute}} {
+				if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
+					Kind: appwire.ArchiveTargetSession, ID: decided, Archived: want.archived,
+				}); err != nil {
+					t.Fatalf("archive=%t: %v", want.archived, err)
+				}
+				assertSessionArchived(t, archive, decided, want.archived)
+				got := rec.recorded()
+				if len(got) != sets+1 {
+					t.Fatalf("archive=%t: the conversation's daemon received %d idle-timeout sets, want %d", want.archived, len(got), sets+1)
+				}
+				if set := got[sets]; set.TimeoutMillis != want.timeout.Milliseconds() || set.Identity.Generation != rendezvous.OwnershipFingerprint(entry) {
+					t.Fatalf("archive=%t: the conversation's daemon received %+v, want %v for its own identity", want.archived, set, want.timeout)
+				}
+			}
+			if got := otherRec.recorded(); len(got) != 0 {
+				t.Fatalf("another conversation's daemon received %d idle-timeout sets", len(got))
+			}
+		})
 	}
-	assertSessionArchived(t, archive, predecessorID, true)
-	if got := rec.recorded(); len(got) != 0 {
-		t.Fatalf("predecessor archive reached its former daemon %d times, want 0 — the daemon now belongs to the replacement", len(got))
-	}
+}
 
-	if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
-		Kind: appwire.ArchiveTargetSession, ID: entry.SessionID, Archived: true,
-	}); err != nil {
-		t.Fatalf("archive replacement session: %v", err)
-	}
-	assertSessionArchived(t, archive, entry.SessionID, true)
-	got := rec.recorded()
-	if len(got) != 1 {
-		t.Fatalf("replacement archive reached its daemon %d times, want 1", len(got))
-	}
-	if set := got[0]; set.Identity.Generation != rendezvous.OwnershipFingerprint(entry) {
-		t.Fatalf("forwarded identity generation = %q, want the current ownership fingerprint", set.Identity.Generation)
+// A daemon of a session that was replaced can still be ending, alone or beside
+// the one that serves the conversation now. A decision on the conversation is not
+// about it; one on the session it serves is.
+func TestArchiveSetTellsAConversationsDaemonsApart(t *testing.T) {
+	// Sessions are numbered in the order they answered for the conversation. The
+	// first opened it, the last answers now.
+	const opened, replaced, current = 0, 1, 3
+	for name, tc := range map[string]struct {
+		daemons []int
+		decided int
+		reached []int
+	}{
+		"the opened session's daemon alone":       {daemons: []int{opened}, decided: opened},
+		"the opened session's daemon and today's": {daemons: []int{opened, current}, decided: opened, reached: []int{current}},
+		"a replaced session's daemon and today's": {daemons: []int{replaced, current}, decided: opened, reached: []int{current}},
+		"a decision on the current session":       {daemons: []int{opened, current}, decided: current, reached: []int{current}},
+		"a decision on a replaced session":        {daemons: []int{replaced, current}, decided: replaced, reached: []int{replaced}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, _, _, sessions := threeTimesClearedFixture(t)
+			cfg.DaemonIdleTimeout = time.Hour
+			var entries []rendezvous.Entry
+			recorders := map[int]*idleTimeoutRecorder{}
+			for _, session := range tc.daemons {
+				entry := residentEntryForTest(t, 4520+session)
+				entry.ThreadID, entry.SessionID, entry.WorkspaceRef = sessions[session], sessions[session], localAppRef(sessions[opened])
+				recorders[session] = idleTimeoutRecordingDaemon(t, &entry, false)
+				entries = append(entries, entry)
+			}
+			_, web, _ := archiveTestHubOver(t, cfg, entries...)
+
+			if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
+				Kind: appwire.ArchiveTargetSession, ID: sessions[tc.decided], Archived: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var reached []int
+			for _, session := range tc.daemons {
+				if len(recorders[session].recorded()) != 0 {
+					reached = append(reached, session)
+				}
+			}
+			if !slices.Equal(reached, tc.reached) {
+				t.Errorf("the decision reached the daemons of sessions %v, want %v", reached, tc.reached)
+			}
+		})
 	}
 }
 
@@ -734,9 +840,7 @@ func TestArchiveSetNeverRetargetsClearedSuccessorsDaemon(t *testing.T) {
 func TestArchiveSetProjectDecisionNeverTouchesDaemons(t *testing.T) {
 	entry := residentEntryForTest(t, 4503)
 	rec := idleTimeoutRecordingDaemon(t, &entry, false)
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+	_, web, archive := archiveTestHub(t, entry)
 	project, err := identifier.ResolveProject(entry.WorkingDir)
 	if err != nil {
 		t.Fatalf("resolve project: %v", err)
@@ -765,9 +869,7 @@ func TestArchiveSetProjectDecisionNeverTouchesDaemons(t *testing.T) {
 func TestArchiveSetPersistsWhenIdleTimeoutNudgeFails(t *testing.T) {
 	entry := residentEntryForTest(t, 4504)
 	idleTimeoutRecordingDaemon(t, &entry, true)
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+	_, web, archive := archiveTestHub(t, entry)
 
 	if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
 		Kind: appwire.ArchiveTargetSession, ID: entry.SessionID, Archived: true,
@@ -797,9 +899,7 @@ func TestArchiveSetBoundedWhenDaemonNudgeWedges(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	t.Cleanup(daemonHTTP.Close)
 	entry.Endpoint = "ws" + daemonHTTP.URL[len("http"):]
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+	_, web, archive := archiveTestHub(t, entry)
 
 	type archiveOutcome struct {
 		resp appwire.ArchiveResponse
@@ -854,9 +954,7 @@ func TestArchiveSetSerializesConcurrentDecisions(t *testing.T) {
 		}
 		return appwire.DaemonIdleTimeoutSetResponse{Lifecycle: *residentLifecycleForTest()}, nil
 	})
-	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
-		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
-	})
+	_, web, archive := archiveTestHub(t, entry)
 	dispatch := func(params appwire.ArchiveParams) (appwire.ArchiveResponse, error) {
 		raw, err := json.Marshal(params)
 		if err != nil {

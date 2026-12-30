@@ -8,12 +8,11 @@
 // landing leaves the last-visit marker alone.
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../shell/clientContext";
 import { resetMobileViewportForTests } from "../../shell/useIsMobile";
 import { resetWorkspaceStoreForTests } from "../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { resetConnectionStoreForTests } from "../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
@@ -35,10 +34,6 @@ stubSessionSlots();
 // renders rows (the same stub Session.states.test.tsx documents).
 const CONTAINER_HEIGHT = 500;
 let offsetHeightDescriptor: PropertyDescriptor | undefined;
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 beforeEach(() => {
   stubSessionSlots();

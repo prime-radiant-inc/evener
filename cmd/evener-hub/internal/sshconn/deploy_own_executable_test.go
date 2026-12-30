@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
@@ -26,48 +25,6 @@ import (
 
 const dirtyControllerVersion = "abc1234-dirty"
 
-// TestDirtyControllerRefusesABuildSource pins the half of the rule that does not
-// change: -build-source cannot reproduce a "<sha>-dirty" controller (the source
-// checkout cannot be proven to match the uncommitted tree the running build
-// compiled), so the terminal refusal stands.
-func TestDirtyControllerRefusesABuildSource(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	m := newTestManager(t, testRegistry(t, host), refusingRunner(t), Options{
-		controllerVersionOverride: dirtyControllerVersion,
-		BuildSource:               "/some/evener/checkout",
-	})
-
-	_, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
-	if !errors.Is(err, ErrControllerDirty) {
-		t.Fatalf("err = %v, want ErrControllerDirty", err)
-	}
-}
-
-// TestDirtyControllerRefusesANamedBuildBinary pins the guard on the other side of
-// Options.OwnExecutable: a BuildBinary that is not declared to be the
-// controller's own executable — an operator's -deploy-binary, or an embedder's
-// own compile — is exactly the build a dirty version cannot prove, so the
-// refusal stays, and no build runs.
-func TestDirtyControllerRefusesANamedBuildBinary(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	builds := 0
-	m := newTestManager(t, testRegistry(t, host), refusingRunner(t), Options{
-		controllerVersionOverride: dirtyControllerVersion,
-		BuildBinary: func(context.Context, string, string, string) error {
-			builds++
-			return nil
-		},
-	})
-
-	_, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
-	if !errors.Is(err, ErrControllerDirty) {
-		t.Fatalf("err = %v, want ErrControllerDirty", err)
-	}
-	if builds != 0 {
-		t.Fatalf("build attempts = %d, want 0 (an undeclared build source cannot be proven to reproduce a dirty controller)", builds)
-	}
-}
-
 // TestCleanControllerDeploysANamedBuildBinary pins the scope of the narrowed
 // rule from the other side: only a DIRTY controller has to refuse a named
 // artifact. With a reproducible version, a named artifact deploys exactly as it
@@ -77,25 +34,8 @@ func TestDirtyControllerRefusesANamedBuildBinary(t *testing.T) {
 // "artifacts are second-class".
 func TestCleanControllerDeploysANamedBuildBinary(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	var pushed []byte
 	builds := 0
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		joined := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(joined, "test -d /opt/evener/bin"):
-			return nil, nil
-		case strings.Contains(joined, "evener_resolve /opt/evener/bin/evener"):
-			return []byte("/opt/evener/bin/evener\n"), nil
-		case strings.Contains(joined, "cat >"):
-			if stdin != nil {
-				pushed, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		controllerVersionOverride: "abc1234",
 		BuildBinary: func(_ context.Context, _, _, out string) error {
 			builds++
@@ -103,12 +43,12 @@ func TestCleanControllerDeploysANamedBuildBinary(t *testing.T) {
 		},
 	})
 
-	target, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil)
+	target, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil)
 	if err != nil {
 		t.Fatalf("a clean controller refused a named binary artifact: %v", err)
 	}
-	if target != "/opt/evener/bin/evener" || builds != 1 || string(pushed) != "named-artifact-bytes" {
-		t.Fatalf("deploy: target=%q builds=%d pushed=%q, want the named artifact pushed to /opt/evener/bin/evener", target, builds, pushed)
+	if target != "/opt/evener/bin/evener" || builds != 1 || string(f.pushed) != "named-artifact-bytes" {
+		t.Fatalf("deploy: target=%q builds=%d pushed=%q, want the named artifact pushed to /opt/evener/bin/evener", target, builds, f.pushed)
 	}
 }
 
@@ -260,18 +200,7 @@ func TestNamedArtifactCrossTargetKeepsThePushRefusal(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
 	goos, goarch := crossTarget()
 	builds := 0
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		joined := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(joined, "test -d /opt/evener/bin"):
-			return nil, nil
-		case strings.Contains(joined, "evener_resolve /opt/evener/bin/evener"):
-			return []byte("/opt/evener/bin/evener\n"), nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		BuildBinary: func(context.Context, string, string, string) error {
 			builds++
 			return fmt.Errorf("%w: -deploy-binary %q targets %s/%s, but the host needs %s/%s",
@@ -279,7 +208,7 @@ func TestNamedArtifactCrossTargetKeepsThePushRefusal(t *testing.T) {
 		},
 	})
 
-	_, err := m.deploy(context.Background(), host, Preflight{OS: goos, Arch: goarch, Home: "/home/dev"}, nil, nil)
+	_, err := f.m.deploy(context.Background(), host, Preflight{OS: goos, Arch: goarch, Home: "/home/dev"}, nil, nil)
 	if !errors.Is(err, ErrDeployArtifactUnusable) {
 		t.Fatalf("err = %v, want the terminal artifact-mismatch refusal", err)
 	}
@@ -289,7 +218,7 @@ func TestNamedArtifactCrossTargetKeepsThePushRefusal(t *testing.T) {
 	if builds != 1 {
 		t.Fatalf("the push seam ran %d times, want exactly 1", builds)
 	}
-	for _, run := range fr.recordedRuns() {
+	for _, run := range f.fr.recordedRuns() {
 		if joined := strings.Join(run, " "); strings.Contains(joined, "EVENER_INSTALL_VERSION=") {
 			t.Fatalf("an explicit artifact reached the installer fallback: %s", joined)
 		}
@@ -301,25 +230,8 @@ func TestNamedArtifactCrossTargetKeepsThePushRefusal(t *testing.T) {
 // as before — the fallback belongs to the cross-target pair alone.
 func TestDefaultSourceSameTargetStillPushes(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	var pushed []byte
 	builds := 0
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		joined := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(joined, "test -d /opt/evener/bin"):
-			return nil, nil
-		case strings.Contains(joined, "evener_resolve /opt/evener/bin/evener"):
-			return []byte("/opt/evener/bin/evener\n"), nil
-		case strings.Contains(joined, "cat >"):
-			if stdin != nil {
-				pushed, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		OwnExecutable: true,
 		BuildBinary: func(_ context.Context, _, _, out string) error {
 			builds++
@@ -327,39 +239,12 @@ func TestDefaultSourceSameTargetStillPushes(t *testing.T) {
 		},
 	})
 
-	target, err := m.deploy(context.Background(), host, Preflight{OS: runtime.GOOS, Arch: runtime.GOARCH, LaunchCheckKnown: true, HubEndpointSchema: 1}, nil, nil)
+	target, err := f.m.deploy(context.Background(), host, Preflight{OS: runtime.GOOS, Arch: runtime.GOARCH, LaunchCheckKnown: true, HubEndpointSchema: 1}, nil, nil)
 	if err != nil {
 		t.Fatalf("same-target deploy of the own executable: %v", err)
 	}
-	if target != "/opt/evener/bin/evener" || builds != 1 || string(pushed) != "own-build-bytes" {
-		t.Fatalf("deploy: target=%q builds=%d pushed=%q, want the own executable pushed to /opt/evener/bin/evener", target, builds, pushed)
-	}
-}
-
-// TestDirtyControllerRefusesWhenTheStagingPathIsNotTheOwnExecutable pins the
-// staging-path keying: Options.OwnExecutable claims BuildBinary serves this
-// controller's own executable, so a Manager that would actually stage through
-// BuildSource (BuildBinary nil) is judged by that path. A dirty controller with
-// the marker set and a build source still refuses terminally, and nothing
-// reaches the host.
-func TestDirtyControllerRefusesWhenTheStagingPathIsNotTheOwnExecutable(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := refusingRunner(t)
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		controllerVersionOverride: dirtyControllerVersion,
-		OwnExecutable:             true,
-		BuildSource:               "/some/evener/checkout",
-	})
-
-	_, err := m.deploy(context.Background(), host, Preflight{OS: runtime.GOOS, Arch: runtime.GOARCH, Home: "/home/dev"}, nil, nil)
-	if !errors.Is(err, ErrControllerDirty) {
-		t.Fatalf("err = %v, want ErrControllerDirty (a build source cannot reproduce a dirty controller)", err)
-	}
-	if !isTerminal(err) {
-		t.Fatalf("err = %v, want a terminal refusal", err)
-	}
-	if runs := fr.recordedRuns(); len(runs) != 0 {
-		t.Fatalf("a refused dirty source reached the host: %v", runs)
+	if target != "/opt/evener/bin/evener" || builds != 1 || string(f.pushed) != "own-build-bytes" {
+		t.Fatalf("deploy: target=%q builds=%d pushed=%q, want the own executable pushed to /opt/evener/bin/evener", target, builds, f.pushed)
 	}
 }
 
@@ -370,25 +255,8 @@ func TestDirtyControllerRefusesWhenTheStagingPathIsNotTheOwnExecutable(t *testin
 // pipe) and the staged bytes are what reaches the host.
 func TestDirtyControllerDeploysItsOwnExecutable(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	var pushed []byte
 	builds := 0
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		joined := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(joined, "test -d /opt/evener/bin"):
-			return nil, nil
-		case strings.Contains(joined, "evener_resolve /opt/evener/bin/evener"):
-			return []byte("/opt/evener/bin/evener\n"), nil
-		case strings.Contains(joined, "cat >"):
-			if stdin != nil {
-				pushed, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		controllerVersionOverride: dirtyControllerVersion,
 		OwnExecutable:             true,
 		BuildBinary: func(_ context.Context, _, _, out string) error {
@@ -397,7 +265,7 @@ func TestDirtyControllerDeploysItsOwnExecutable(t *testing.T) {
 		},
 	})
 
-	target, err := m.deploy(context.Background(), host, Preflight{OS: runtime.GOOS, Arch: runtime.GOARCH, LaunchCheckKnown: true, HubEndpointSchema: 1}, nil, nil)
+	target, err := f.m.deploy(context.Background(), host, Preflight{OS: runtime.GOOS, Arch: runtime.GOARCH, LaunchCheckKnown: true, HubEndpointSchema: 1}, nil, nil)
 	if err != nil {
 		t.Fatalf("deploy of the controller's own executable from a dirty controller: %v", err)
 	}
@@ -407,8 +275,8 @@ func TestDirtyControllerDeploysItsOwnExecutable(t *testing.T) {
 	if builds != 1 {
 		t.Fatalf("artifact staging calls = %d, want 1", builds)
 	}
-	if string(pushed) != "own-build-bytes" {
-		t.Fatalf("pushed bytes = %q, want the own executable's bytes", pushed)
+	if string(f.pushed) != "own-build-bytes" {
+		t.Fatalf("pushed bytes = %q, want the own executable's bytes", f.pushed)
 	}
 }
 
@@ -419,34 +287,17 @@ func TestDirtyControllerDeploysItsOwnExecutable(t *testing.T) {
 // own dirty version, so the terminal unstamped-build refusal does not fire.
 func TestDirtyControllerOwnExecutableDeployConvergesThroughTheOperation(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		joined := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(joined, "test -d /opt/evener/bin"):
-			return nil, nil
-		case strings.Contains(joined, "evener_resolve /opt/evener/bin/evener"):
-			return []byte("/opt/evener/bin/evener\n"), nil
-		case strings.Contains(joined, "cat >"):
-			if stdin != nil {
-				_, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		case strings.Contains(joined, "launch-check"):
-			// The artifact the deploy installed reports the controller's own
-			// dirty build, as the hub's own executable does by construction.
-			return []byte(launchCheckJSON(dirtyControllerVersion)), nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	modelEndpoint(t, fr, "oldsha", "")
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		controllerVersionOverride: dirtyControllerVersion,
 		OwnExecutable:             true,
 		BuildBinary:               writeStageBinary,
 	})
+	f.answer(opLaunchCheck, func([]string) ([]byte, error) {
+		return []byte(launchCheckJSON(dirtyControllerVersion)), nil
+	})
+	modelEndpoint(t, f.fr, "oldsha", "")
 
-	target, after, err := m.DeployForOperation(context.Background(), host, Preflight{OS: runtime.GOOS, Arch: runtime.GOARCH, LaunchCheckKnown: true, HubEndpointSchema: 1, UID: "1000"}, true, nil, nil)
+	target, after, err := f.m.DeployForOperation(context.Background(), host, Preflight{OS: runtime.GOOS, Arch: runtime.GOARCH, LaunchCheckKnown: true, HubEndpointSchema: 1, UID: "1000"}, true, nil, nil)
 	if err != nil {
 		t.Fatalf("DeployForOperation: %v", err)
 	}
@@ -485,7 +336,7 @@ func TestDeployDisabledRefusesEveryDeployPath(t *testing.T) {
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		DeployDisabled: true,
 		DeployHelp:     help,
-		sleep:          func(context.Context, time.Duration) error { return nil },
+		sleep:          newStartupSleepRecorder(false).sleep,
 	})
 
 	// The decision ladder never picks a deploy: nothing may be installed, so a
@@ -549,7 +400,7 @@ func TestDirtyControllerOwnExecutableMismatchRefusesUnstamped(t *testing.T) {
 		controllerVersionOverride: dirtyControllerVersion,
 		OwnExecutable:             true,
 		BuildBinary:               writeStageBinary,
-		sleep:                     func(context.Context, time.Duration) error { return nil },
+		sleep:                     newStartupSleepRecorder(false).sleep,
 	})
 	testDeployRecorder(t, m)
 	testRestartRecorder(t, m)
@@ -574,4 +425,166 @@ func TestDirtyControllerOwnExecutableMismatchRefusesUnstamped(t *testing.T) {
 // protocol moved to v6 on main).
 func launchCheckJSON(version string) string {
 	return fmt.Sprintf(`{"hub_endpoint_schema":1,"protocol":%q,"version":%q,"launch_flags":["api-log"]}`, appwire.ProtocolVersion, version)
+}
+
+func TestDirtyControllerDeployRefusals(t *testing.T) {
+	const help = "set -deploy-binary <path> (a pre-built evener for the host's target) or -build-source <path>"
+	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+	for _, tc := range []struct {
+		name        string
+		run         func(t *testing.T) (builds, runs int, err error)
+		wantErr     error
+		forbidErr   error
+		wantText    []string
+		forbidText  []string
+		wantTerm    bool
+		wantNoBuild bool
+		wantNoRuns  bool
+	}{
+		{
+			name: "build source",
+			run: func(t *testing.T) (int, int, error) {
+				m := newTestManager(t, testRegistry(t, host), refusingRunner(t), Options{
+					controllerVersionOverride: dirtyControllerVersion,
+					BuildSource:               "/some/evener/checkout",
+				})
+				_, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
+				return 0, 0, err
+			},
+			wantErr: ErrControllerDirty,
+		},
+		{
+			name: "named build binary",
+			run: func(t *testing.T) (int, int, error) {
+				builds := 0
+				m := newTestManager(t, testRegistry(t, host), refusingRunner(t), Options{
+					controllerVersionOverride: dirtyControllerVersion,
+					BuildBinary: func(context.Context, string, string, string) error {
+						builds++
+						return nil
+					},
+				})
+				_, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
+				return builds, 0, err
+			},
+			wantErr:     ErrControllerDirty,
+			wantText:    []string{"rebuild the controller from a clean checkout"},
+			wantNoBuild: true,
+		},
+		{
+			name: "own executable with build source",
+			run: func(t *testing.T) (int, int, error) {
+				fr := refusingRunner(t)
+				m := newTestManager(t, testRegistry(t, host), fr, Options{
+					controllerVersionOverride: dirtyControllerVersion,
+					OwnExecutable:             true,
+					BuildSource:               "/some/evener/checkout",
+				})
+				_, err := m.deploy(context.Background(), host, Preflight{OS: runtime.GOOS, Arch: runtime.GOARCH, Home: "/home/dev"}, nil, nil)
+				return 0, len(fr.recordedRuns()), err
+			},
+			wantErr:    ErrControllerDirty,
+			wantTerm:   true,
+			wantNoRuns: true,
+		},
+		{
+			name: "installer fallback",
+			run: func(t *testing.T) (int, int, error) {
+				return 0, 0, installerRefusal(t, host, help, "release", "true")
+			},
+			wantErr:    ErrDeploy,
+			wantText:   []string{help},
+			forbidText: []string{"Options."},
+		},
+		{
+			name: "Ensure terminal refusal stands the supervisor down",
+			run: func(t *testing.T) (int, int, error) {
+				const dirty = dirtyControllerVersion
+				builds := 0
+				fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+					joined := strings.Join(argv, " ")
+					switch {
+					case strings.HasSuffix(joined, "uname -s"):
+						return []byte("Linux\n"), nil
+					case strings.HasSuffix(joined, "uname -m"):
+						return []byte("x86_64\n"), nil
+					case strings.HasSuffix(joined, "id -u"):
+						return []byte("1000\n"), nil
+					case argv[len(argv)-1] == envProbeScript:
+						return []byte("HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
+					case strings.Contains(joined, "launch-check"):
+						return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"` + dirty + `","launch_flags":["api-log"]}`), nil
+					default:
+						return nil, fmt.Errorf("unexpected remote command: %v", argv)
+					}
+				}, startFn: goodStartFn(t)}
+				ep := modelEndpoint(t, fr, dirty, "")
+				ep.stopped = true
+				m := newTestManager(t, testRegistry(t, host), fr, Options{
+					controllerVersionOverride: dirty,
+					BuildBinary: func(_ context.Context, _, _, out string) error {
+						builds++
+						return os.WriteFile(out, []byte("staged-binary"), 0o755)
+					},
+					sleep: newStartupSleepRecorder(false).sleep,
+				})
+				testDeployRecorder(t, m)
+				testRestartRecorder(t, m)
+
+				if !m.deployRequired(Preflight{
+					Host:             host.Name,
+					LaunchCheckKnown: true,
+					Protocol:         "evener-appwire-v5",
+					Version:          dirty,
+					LaunchFlags:      []string{requiredLaunchFlag},
+				}) {
+					t.Fatal("an incompatible protocol did not require deployment")
+				}
+
+				_, err := m.Ensure(context.Background(), "alpha")
+				requireNoAttach(t, fr)
+				requireNoRemoteOps(t, fr, "the refused deploy still started a hub", opRelaunch)
+				hostGate := m.hostLock(host.Name)
+				defer m.releaseHostLock(host.Name)
+				if more := m.reconnectOnce(context.Background(), host, hostGate); more {
+					t.Fatal("reconnectOnce asked for another attempt, so the supervisor would loop on the terminal refusal")
+				}
+				return builds, 0, err
+			},
+			wantErr:     ErrControllerDirty,
+			forbidErr:   ErrDeploy,
+			wantText:    []string{"dirty tree"},
+			wantTerm:    true,
+			wantNoBuild: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			builds, runs, err := tc.run(t)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if tc.forbidErr != nil && errors.Is(err, tc.forbidErr) {
+				t.Fatalf("err = %v still wraps %v, so the supervisor would retry the same refusal forever", err, tc.forbidErr)
+			}
+			if tc.wantTerm && !isTerminal(err) {
+				t.Fatalf("err = %v, want a terminal refusal", err)
+			}
+			for _, want := range tc.wantText {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error = %v, want it to name %q", err, want)
+				}
+			}
+			for _, forbid := range tc.forbidText {
+				if strings.Contains(err.Error(), forbid) {
+					t.Fatalf("error = %v still contains %q", err, forbid)
+				}
+			}
+			if tc.wantNoBuild && builds != 0 {
+				t.Fatalf("build attempts = %d, want 0 (a dirty controller has no deployable source build)", builds)
+			}
+			if tc.wantNoRuns && runs != 0 {
+				t.Fatalf("a refused dirty source reached the host: %d commands", runs)
+			}
+		})
+	}
 }

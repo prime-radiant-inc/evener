@@ -9,6 +9,9 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appprojector"
 )
@@ -150,7 +153,7 @@ func TestNotificationBoundaryPrecedesItsJobReminder(t *testing.T) {
 	}
 	s.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, s.ID())
-	s.enqueueJobNotification(jobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -184,7 +187,7 @@ func TestNotificationTurnReleasesItsTurnID(t *testing.T) {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
 	}
 
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after the notification turn ended, want it released", got)
 	}
 }
@@ -207,14 +210,14 @@ func TestRefusedNotificationWakeAnnouncesNoBoundary(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after a refused wake, want empty", got)
 	}
 }
 
 // TestRefusedDurableAppendAnnouncesNoBoundary pins the ordering
 // acceptNotificationInput's "persist before announcing" comment argues for.
-// appendSteeringTurnDurably is the turn's last refusal, and moving the mint and
+// appendSteeringTurnDurablyForOwner is the turn's last refusal, and moving the mint and
 // the boundary above it costs twice: the refusal path returns no id, so the
 // deferred release in processOneInput never sees the one that was minted and it
 // leaks, and the projection is left holding an open active turn whose close
@@ -231,7 +234,7 @@ func TestRefusedDurableAppendAnnouncesNoBoundary(t *testing.T) {
 	}
 	s.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, s.ID())
-	s.enqueueJobNotification(jobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 
 	ctx := context.WithValue(context.Background(), sessionLifecycleFaultsKey{},
 		map[string]error{"append_notification": errors.New("append failed")})
@@ -245,7 +248,7 @@ func TestRefusedDurableAppendAnnouncesNoBoundary(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after a refused wake; the id was minted above the refusal and leaked", got)
 	}
 }
@@ -276,19 +279,19 @@ func TestWakeStandsDownWhileAUserTurnIsClaimed(t *testing.T) {
 	}
 	s.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, s.ID())
-	s.enqueueJobNotification(jobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 
 	// A turn/start the client has been told exists, accepted but not yet run.
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		turnID := appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		snapshot.ActiveTurnID = turnID
 		snapshot.PendingExecutions["cm-user"] = appwire.PendingMutation{
 			ClientMutationID: "cm-user",
-			Method:           clientMutationMethodStart,
+			Method:           mutationstore.MethodStart,
 			ExecutionState:   "accepted",
 			TurnID:           turnID,
 			ProjectionState:  appwire.MutationProjectionPending,
@@ -334,7 +337,7 @@ func TestStandDownConsumesNoWakeState(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		return nil
@@ -372,7 +375,7 @@ func TestStandDownSettlesTheProcessingTransition(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		return nil
@@ -394,7 +397,7 @@ func TestStandDownSettlesTheProcessingTransition(t *testing.T) {
 // being deliverable, because the flag being set is exactly what suppresses a
 // new one. armRootDelegateAttention only notifies when !rootAttentionWake, scheduleRootAttentionRetryLocked returns early
 // while it is set (:559), and the drain loop's tail gate counts job
-// notifications alone -- peekNotifications reads s.pendingJobNotifs and nothing
+// notifications alone -- peekNotifications reads s.jobNotifs.queued and nothing
 // else.
 //
 // So a stood-down wake whose EntryNotification the serve loop already consumed
@@ -429,7 +432,7 @@ func TestStandDownReArmsTheWake(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		turnID := appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		snapshot.ActiveTurnID = turnID
@@ -438,7 +441,7 @@ func TestStandDownReArmsTheWake(t *testing.T) {
 		// nothing to wait for -- see TestStandDownDoesNotSpinOnAStaleName.
 		snapshot.PendingExecutions["cm-user"] = appwire.PendingMutation{
 			ClientMutationID: "cm-user",
-			Method:           clientMutationMethodStart,
+			Method:           mutationstore.MethodStart,
 			ExecutionState:   "accepted",
 			TurnID:           turnID,
 			ProjectionState:  appwire.MutationProjectionPending,
@@ -457,7 +460,7 @@ func TestStandDownReArmsTheWake(t *testing.T) {
 		t.Fatalf("standing down armed %d retry timers, want the baseline %d plus one; the consumed EntryNotification is gone, the attention flag suppresses a new one, and the tail gate does not count attention -- without this the delegate waits forever",
 			got, timersBefore)
 	}
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	<-woken
 
 	mu.Lock()
@@ -497,7 +500,7 @@ func TestStandDownDoesNotSpinOnAStaleName(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		return nil
@@ -535,12 +538,12 @@ func TestWakeResumesOnceTheUserTurnReleasesTheName(t *testing.T) {
 	}
 	s.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, s.ID())
-	s.enqueueJobNotification(jobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		return nil
@@ -553,7 +556,7 @@ func TestWakeResumesOnceTheUserTurnReleasesTheName(t *testing.T) {
 	}
 
 	// The user's turn ends and hands the name back.
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.ActiveTurnID = ""
 		return nil
 	}); err != nil {

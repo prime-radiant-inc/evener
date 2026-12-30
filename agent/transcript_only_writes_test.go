@@ -32,7 +32,7 @@ func entriesOfKind(turns []schema.Turn, kind schema.TurnKind) []schema.Turn {
 // execution and before the round's tool results.
 func TestCommunicateIsRecordedBeforeItIsAnnounced(t *testing.T) {
 	s, adapter := newExecutionSession(t)
-	adapter.script(respond(agenttest.ToolCallResponse(communicateCallArgs("comm-1", map[string]any{"content": "halfway", "next": "send_and_continue"}))))
+	adapter.Script(respond(agenttest.ToolCallResponse(communicateCallArgs("comm-1", map[string]any{"content": "halfway", "next": "send_and_continue"}))))
 	var mu sync.Mutex
 	recordedAtEmit := map[string]bool{}
 	drained := make(chan struct{})
@@ -78,7 +78,7 @@ func TestCommunicateIsRecordedBeforeItIsAnnounced(t *testing.T) {
 // nothing.
 func TestAFailedCommunicateRecordsNothing(t *testing.T) {
 	s, adapter := newExecutionSession(t)
-	adapter.script(respond(agenttest.ToolCallResponse(communicateCallArgs("comm-empty", map[string]any{"content": ""}))))
+	adapter.Script(respond(agenttest.ToolCallResponse(communicateCallArgs("comm-empty", map[string]any{"content": ""}))))
 	if _, err := s.ProcessInput(context.Background(), "talk", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestCommunicateToolSucceedsWhenNotRecordedAndUnserved(t *testing.T) {
 func TestToolRepairIsRecordedAsANotice(t *testing.T) {
 	s, adapter := newExecutionSession(t)
 	s.registerTool("widget", "does a thing", widgetSchema(), func(context.Context, any) (any, error) { return "done", nil })
-	adapter.script(respond(agenttest.ToolCallResponse(llm.ToolCallData{ID: "w1", Name: "widget", Arguments: json.RawMessage(`{"path":"/x"}`)})))
+	adapter.Script(respond(agenttest.ToolCallResponse(llm.ToolCallData{ID: "w1", Name: "widget", Arguments: json.RawMessage(`{"path":"/x"}`)})))
 	if _, err := s.ProcessInput(context.Background(), "call widget", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestTurnLimitIsRecordedAsANotice(t *testing.T) {
 	s, adapter := newExecutionSession(t)
 	s.cfg.MaxToolRoundsPerInput = 1
 	s.registerTool("widget", "does a thing", widgetSchema(), func(context.Context, any) (any, error) { return "done", nil })
-	adapter.script(respond(agenttest.ToolCallResponse(llm.ToolCallData{ID: "w1", Name: "widget", Arguments: json.RawMessage(`{"file_path":"/x"}`)})))
+	adapter.Script(respond(agenttest.ToolCallResponse(llm.ToolCallData{ID: "w1", Name: "widget", Arguments: json.RawMessage(`{"file_path":"/x"}`)})))
 	if _, err := s.ProcessInput(context.Background(), "loop", nil); err == nil {
 		t.Fatal("the tool-round cap did not end the input")
 	}
@@ -186,7 +186,7 @@ func TestTurnLimitIsRecordedAsANotice(t *testing.T) {
 
 func TestTranscriptOnlyWritesNeverEnterHistory(t *testing.T) {
 	s, adapter := newExecutionSession(t)
-	adapter.script(respond(agenttest.ToolCallResponse(communicateCallArgs("comm-1", map[string]any{"content": "halfway", "next": "send_and_continue"}))))
+	adapter.Script(respond(agenttest.ToolCallResponse(communicateCallArgs("comm-1", map[string]any{"content": "halfway", "next": "send_and_continue"}))))
 	if _, err := s.ProcessInput(context.Background(), "talk", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -196,16 +196,5 @@ func TestTranscriptOnlyWritesNeverEnterHistory(t *testing.T) {
 		if turn.Kind.TranscriptOnly() {
 			t.Fatalf("%s entered history", turn.Kind)
 		}
-	}
-}
-
-// Tool timing is history: each TOOL_RESULTS part keeps its DurationMS in the
-// persisted form the transcript records.
-func TestPersistedToolResultsKeepTheirDuration(t *testing.T) {
-	calls := []llm.ToolCallData{{ID: "c1", Name: "read_file", Arguments: json.RawMessage(`{}`)}}
-	parts := []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c1", Name: "read_file", Content: "ok", DurationMS: 37}}}
-	persisted := projectToolResultsForTranscript(calls, nil, parts)
-	if persisted[0].ToolResult.DurationMS != 37 {
-		t.Fatalf("persisted duration = %d, want 37", persisted[0].ToolResult.DurationMS)
 	}
 }

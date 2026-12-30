@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
@@ -103,7 +103,7 @@ func TestTaskTool_PreparedPlaceholderOnlyEntriesLetSiblingApply(t *testing.T) {
 			h := newDependentTaskHarness(t)
 			updates := append(slices.Clone(placeholders), map[string]any{"id": 1, "status": "in_progress"})
 			registered := h.reg.Get("task_list")
-			prepared := prepareToolCall(llm.ToolCallData{ID: "c", Name: "task_list", Arguments: json.RawMessage(mustJSON(t, map[string]any{"update": updates}))},
+			prepared := toolexec.PrepareToolCall(llm.ToolCallData{ID: "c", Name: "task_list", Arguments: json.RawMessage(mustJSON(t, map[string]any{"update": updates}))},
 				registered, []string{"task_list"}, "task_list", "communicate", "")
 			if prepared.PrevalErr != "" {
 				t.Fatalf("preparation rejected the call: %s", prepared.PrevalErr)
@@ -141,37 +141,5 @@ func TestTaskTool_MeaningfulEffortIsNotAPlaceholder(t *testing.T) {
 				t.Fatalf("reasoning_effort = %q, want %q", got, want)
 			}
 		})
-	}
-}
-
-// The placeholder table covers every optional update field, so a field
-// added to the update shape cannot miss it.
-func TestUpdatePlaceholdersCoverEveryOptionalField(t *testing.T) {
-	t.Parallel()
-	optional := slices.DeleteFunc(slices.Clone(taskListUpdateFields), func(field string) bool { return field == "id" })
-	slices.Sort(optional)
-	if tabled := slices.Sorted(maps.Keys(updatePlaceholders)); !slices.Equal(optional, tabled) {
-		t.Fatalf("update fields %v, placeholder table %v", optional, tabled)
-	}
-}
-
-// Every depends_on element is a task id within the same bound as an update
-// id, so a fractional or out-of-range number is rejected, not truncated.
-func TestDecodeTaskArgs_DependsOnElementsAreTaskIDs(t *testing.T) {
-	t.Parallel()
-	for _, bad := range []any{1.5, 1e20, -1.0, float64(1 << 53)} {
-		for _, kind := range []string{"add", "update"} {
-			t.Run(fmt.Sprintf("%s %v", kind, bad), func(t *testing.T) {
-				t.Parallel()
-				entry := map[string]any{"type": "fix", "description": "d", "prompt": "p", "depends_on": []any{bad}}
-				if kind == "update" {
-					entry = map[string]any{"id": float64(2), "depends_on": []any{bad}}
-				}
-				_, _, err := decodeTaskArgs(map[string]any{kind: []any{entry}})
-				if err == nil || !strings.Contains(err.Error(), "depends_on") {
-					t.Fatalf("depends_on [%v] should be rejected, got %v", bad, err)
-				}
-			})
-		}
 	}
 }

@@ -14,11 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
@@ -42,8 +46,7 @@ func TestSession_StreamOpenFailureHonorsRetryBudget(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err = sess.ProcessInput(ctx, "hi", nil)
 	if err == nil {
 		t.Fatal("expected stream error")
@@ -86,8 +89,7 @@ func TestSession_StreamErrorReturnsSessionToIdle(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected stream-ended error")
 	}
@@ -128,8 +130,7 @@ func TestSession_RetriesMidStreamFailure(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected failure after exhausting the retry budget")
 	}
@@ -181,8 +182,7 @@ func TestSession_RetriesAfterPartialOutputAndResets(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected failure after exhausting the retry budget")
 	}
@@ -278,10 +278,9 @@ func TestSession_StreamErrorFlushesMetaJSON_AfterPauseTurnGap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected stream-ended error after pause_turn")
 	}
@@ -345,8 +344,7 @@ func TestSession_EmitsReasoningSummaryDelta(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -388,10 +386,9 @@ func TestSession_StreamErrorFlushesMetaJSON_FirstTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected stream-ended error")
 	}
@@ -465,10 +462,9 @@ func TestSession_StreamErrorFlushesMetaJSON_AfterHappyTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	// Turn 1: happy path → completed assistant turn, turn_count → 1.
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
@@ -509,7 +505,7 @@ func TestSession_EmptyResponseExhaustedFlushesMeta(t *testing.T) {
 	dir := t.TempDir()
 	c := llm.NewClient()
 	// Each empty response increments modelResponses (the loop bumps it before
-	// retrying). After maxEmptyRetries=3 consecutive empties, the loop returns
+	// retrying). After turn.MaxEmptyRetries=3 consecutive empties, the loop returns
 	// emptyResponseExhaustedError. modelResponses ends at 4 (1 initial + 3 retries).
 	emptyStep := func(req llm.Request) llm.Response {
 		return llm.Response{
@@ -520,10 +516,9 @@ func TestSession_EmptyResponseExhaustedFlushesMeta(t *testing.T) {
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "hi", nil)
 	if err == nil || !errors.Is(err, errEmptyResponseExhausted) {
 		t.Fatalf("expected emptyResponseExhaustedError, got %v", err)
@@ -537,9 +532,9 @@ func TestSession_EmptyResponseExhaustedFlushesMeta(t *testing.T) {
 	}
 	// Each empty response (initial + 3 retries) bumps modelResponses, then
 	// the loop hits the exhausted exit. meta.json must reflect exactly
-	// maxEmptyRetries+1 rounds.
-	if want := maxEmptyRetries + 1; meta.TurnCount != want {
-		t.Fatalf("turn_count after empty-response exhaustion: got %d, want %d (1 initial + maxEmptyRetries retries)", meta.TurnCount, want)
+	// turn.MaxEmptyRetries+1 rounds.
+	if want := turn.MaxEmptyRetries + 1; meta.TurnCount != want {
+		t.Fatalf("turn_count after empty-response exhaustion: got %d, want %d (1 initial + turn.MaxEmptyRetries retries)", meta.TurnCount, want)
 	}
 }
 
@@ -557,10 +552,9 @@ func TestSession_BareTextWithoutResultToolFlushesMeta(t *testing.T) {
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "hi", nil)
 	if err == nil || !errors.Is(err, errBareTextWithoutResultTool) {
 		t.Fatalf("expected bareTextWithoutResultToolError, got %v", err)
@@ -572,8 +566,8 @@ func TestSession_BareTextWithoutResultToolFlushesMeta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSessionMeta: %v", err)
 	}
-	if want := maxBareTextRetries + 1; meta.TurnCount != want {
-		t.Fatalf("turn_count after bare-text exhaustion: got %d, want %d (1 initial + maxBareTextRetries retries)", meta.TurnCount, want)
+	if want := turn.MaxBareTextRetries + 1; meta.TurnCount != want {
+		t.Fatalf("turn_count after bare-text exhaustion: got %d, want %d (1 initial + turn.MaxBareTextRetries retries)", meta.TurnCount, want)
 	}
 }
 
@@ -616,10 +610,9 @@ func TestSession_MaxToolRoundsExitFlushesMeta(t *testing.T) {
 	sess.registerTool("my_loop_tool", "loops forever", map[string]any{"type": "object"}, func(ctx context.Context, args any) (any, error) {
 		return "ok", nil
 	})
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err = sess.ProcessInput(ctx, "hi", nil)
 	requireBudgetExhaustion(t, err, exhaustedBudgetToolRounds, 1, true)
 	sessID := sess.ID()
@@ -657,11 +650,10 @@ func TestSession_CtxCancellationFlushesMeta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
 	// Happy turn 1.
-	ctx1, cancel1 := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel1()
+	ctx1 := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx1, "hi", nil); err != nil {
 		t.Fatalf("turn 1: %v", err)
 	}
@@ -732,7 +724,7 @@ func TestSession_PanicFlushesMeta(t *testing.T) {
 	sess.registerTool("boom_tool", "panics on call", map[string]any{"type": "object"}, func(ctx context.Context, args any) (any, error) {
 		panic("ztne kata test panic")
 	})
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
 	sessID := sess.ID()
 	// Delete the initial meta.json so we can detect the panic-path flush.
@@ -747,8 +739,7 @@ func TestSession_PanicFlushesMeta(t *testing.T) {
 		defer func() {
 			panicked = recover()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-		defer cancel()
+		ctx := tripwireCtx(t)
 		_, _ = sess.ProcessInput(ctx, "hi", nil)
 	}()
 	if panicked == nil {
@@ -829,8 +820,7 @@ func TestSession_WebSearch_FlagSetOnRequest(t *testing.T) {
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "hello", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -895,8 +885,7 @@ func TestSession_WebSearch_FlagNotSetWhenBaseURLDiverges(t *testing.T) {
 	sess := newSession(t, withClient(c), withProfile(withTestSessionNamer(c, profile)), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "hello", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -940,8 +929,7 @@ func TestSession_PauseTurn_ContinuesLoop(t *testing.T) {
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	result, err := sess.ProcessInput(ctx, "search for something", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -1003,8 +991,7 @@ func TestSession_PauseTurn_DoesNotCountAsToolRound(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	result, err := sess.ProcessInput(ctx, "search for something", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -1029,7 +1016,7 @@ func TestSession_PauseTurn_ConsecutiveBudget(t *testing.T) {
 	var calls int
 	responder := func(llm.Request) llm.Response {
 		calls++
-		if calls > 2*maxServerContinuations {
+		if calls > 2*turn.MaxServerContinuations {
 			return agenttest.CommunicateResponse(true, "done")
 		}
 		return llm.Response{
@@ -1041,9 +1028,9 @@ func TestSession_PauseTurn_ConsecutiveBudget(t *testing.T) {
 	sess, adapter, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 2}, responder)
 
 	_, err := sess.processInputKindWithProvenance(context.Background(), "search for something", nil, EntryUserInput, nil)
-	requireBudgetExhaustion(t, err, exhaustedBudgetServerContinuations, maxServerContinuations, true)
-	if got := len(adapter.Requests()); got != maxServerContinuations {
-		t.Fatalf("model requests = %d, want the %d-call consecutive-pause budget", got, maxServerContinuations)
+	requireBudgetExhaustion(t, err, exhaustedBudgetServerContinuations, turn.MaxServerContinuations, true)
+	if got := len(adapter.Requests()); got != turn.MaxServerContinuations {
+		t.Fatalf("model requests = %d, want the %d-call consecutive-pause budget", got, turn.MaxServerContinuations)
 	}
 }
 
@@ -1055,7 +1042,7 @@ func TestSession_PauseTurn_ExhaustionPersistsTurnFailure(t *testing.T) {
 	var calls int
 	responder := func(llm.Request) llm.Response {
 		calls++
-		if calls > 2*maxServerContinuations {
+		if calls > 2*turn.MaxServerContinuations {
 			return agenttest.CommunicateResponse(true, "done")
 		}
 		return llm.Response{
@@ -1067,7 +1054,7 @@ func TestSession_PauseTurn_ExhaustionPersistsTurnFailure(t *testing.T) {
 	sess, _, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 2}, responder)
 
 	_, err := sess.processInputKindWithProvenance(context.Background(), "search for something", nil, EntryUserInput, nil)
-	exhausted := requireBudgetExhaustion(t, err, exhaustedBudgetServerContinuations, maxServerContinuations, true)
+	exhausted := requireBudgetExhaustion(t, err, exhaustedBudgetServerContinuations, turn.MaxServerContinuations, true)
 
 	for _, turn := range budgetHistory(sess) {
 		if turn.Kind == schema.TurnFailure && turn.Error != nil &&
@@ -1141,7 +1128,7 @@ func TestSession_PauseTurn_CancellationDuringChain(t *testing.T) {
 	if _, exhausted := budgetExhaustionFromError(err); exhausted {
 		t.Fatal("cancellation during a pause chain was reported as budget exhaustion")
 	}
-	if got := len(adapter.Requests()); got >= maxServerContinuations {
+	if got := len(adapter.Requests()); got >= turn.MaxServerContinuations {
 		t.Fatalf("cancellation made %d requests, want it to stop the chain before the budget", got)
 	}
 }
@@ -1302,8 +1289,7 @@ func TestSession_ContentFilterRecovery_CompactsAndRetries(t *testing.T) {
 		close(evDone)
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	out, err := sess.ProcessInput(ctx, "trigger content filter", nil)
 	if err != nil {
@@ -1370,10 +1356,9 @@ func TestSession_ContentFilterRecovery_FailsOnSecondFilterHit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	_, err = sess.ProcessInput(ctx, "trigger content filter twice", nil)
 	if err == nil {
@@ -1392,7 +1377,7 @@ func TestSession_ContentFilterRecovery_FailsOnSecondFilterHit(t *testing.T) {
 }
 
 // testContentFilterRecoveryAdjustsBaseline pins the N4 in-flight-turn
-// boundary (turnBoundaries.inFlight) through a content-filter ForceCompact retry
+// boundary (replay.Boundaries.InFlight) through a content-filter ForceCompact retry
 // (issue #634). It ground-truths the expected baseline against the ACTUAL
 // post-fold position of the turn that was at the baseline — found by its
 // unique text in the resulting history — rather than a hand-derived formula
@@ -1430,7 +1415,7 @@ func testContentFilterRecoveryAdjustsBaseline(t *testing.T, withGoalSteering boo
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnBoundaries.inFlight = baselineIdx
+	s.turnBoundaries.InFlight = baselineIdx
 	s.mu.Unlock()
 
 	contentFilterErr := llm.ErrorFromHTTPStatus(
@@ -1458,11 +1443,11 @@ func testContentFilterRecoveryAdjustsBaseline(t *testing.T, withGoalSteering boo
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -1548,7 +1533,7 @@ func TestHandleModelError_ContentFilterRetry_PreservesConcurrentAppendDuringSlow
 	}
 }
 
-// testManageContextShrinksBaselineOnFold pins turnBoundaries.inFlight through
+// testManageContextShrinksBaselineOnFold pins replay.Boundaries.InFlight through
 // prepareModelRequestWithError's pre-existing mid-turn ManageContext fold —
 // the computation issue #634 asked the content-filter fix to mirror, which
 // turned out to inherit the same injected-turns under-shrink (see
@@ -1579,11 +1564,11 @@ func testManageContextShrinksBaselineOnFold(t *testing.T, withGoalSteering bool)
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnBoundaries.inFlight = baselineIdx
+	s.turnBoundaries.InFlight = baselineIdx
 	s.mu.Unlock()
 
 	var timings events.RoundTimings
-	_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &timings)
+	_, err := s.prepareModelRequestWithError(context.Background(), 1, &timings)
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -1598,11 +1583,11 @@ func testManageContextShrinksBaselineOnFold(t *testing.T, withGoalSteering bool)
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -1679,11 +1664,11 @@ func testManageContextShrinksBaselineWithStrategy(t *testing.T, withGoalSteering
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnBoundaries.inFlight = baselineIdx
+	s.turnBoundaries.InFlight = baselineIdx
 	s.mu.Unlock()
 
 	var timings events.RoundTimings
-	_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &timings)
+	_, err := s.prepareModelRequestWithError(context.Background(), 1, &timings)
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -1719,11 +1704,11 @@ func testManageContextShrinksBaselineWithStrategy(t *testing.T, withGoalSteering
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -1759,7 +1744,7 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_WithGoalAndStrategyInjected
 
 // TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline pins
 // marker-before-baseline correction: a strategy marker (ooda here)
-// planted in an EARLIER turn can end up sitting BEFORE turnBoundaries.inFlight by
+// planted in an EARLIER turn can end up sitting BEFORE replay.Boundaries.InFlight by
 // the time a LATER turn's fold refreshes it. Removing a pre-baseline marker
 // shifts every in-flight turn left by one; the marker's own re-append (always
 // at the end, after baseline) does not restore that. The net turn-count delta
@@ -1801,7 +1786,7 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline(t *tes
 	// remove) and captures baseline immediately after -- the marker is
 	// "prior" content, exactly like production's round==0 reset.
 	var timings events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
 		t.Fatalf("prepareModelRequestWithError round 0: %v", err)
 	}
 
@@ -1826,12 +1811,12 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline(t *tes
 		schema.NewTurn(schema.TurnUserInput, llm.User(inFlight1)),
 		schema.NewTurn(schema.TurnUserInput, llm.User(inFlight2)),
 	)
-	baselineIdx := s.turnBoundaries.inFlight
+	baselineIdx := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	preHistory := currentHistory(t, s)
 	if baselineIdx < 0 || baselineIdx >= len(preHistory) || preHistory[baselineIdx].Message.Text() != inFlight0 {
-		t.Fatalf("test setup invalid: turnBoundaries.inFlight=%d does not point at %q in %d-turn history", baselineIdx, inFlight0, len(preHistory))
+		t.Fatalf("test setup invalid: replay.Boundaries.InFlight=%d does not point at %q in %d-turn history", baselineIdx, inFlight0, len(preHistory))
 	}
 	markerIdx := indexOfSteeringMarker(preHistory, "[SESSION ORIENTATION]")
 	if markerIdx < 0 || markerIdx >= baselineIdx {
@@ -1840,7 +1825,7 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline(t *tes
 
 	s.contextMgr.CheckpointThreshold = 0 // the ooda strategy resets the exact measurement before its layers, so only a zero threshold forces its checkpoint layer; SummarizeThreshold stays out of reach
 
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &timings); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 1, &timings); err != nil {
 		t.Fatalf("prepareModelRequestWithError round 1: %v", err)
 	}
 
@@ -1854,11 +1839,11 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline(t *tes
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -1910,7 +1895,7 @@ func TestPrepareModelRequestWithError_DoesNotClobberConcurrentPublish(t *testing
 	var timings events.RoundTimings
 	prepErr := make(chan error, 1)
 	go func() {
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &timings)
+		_, err := s.prepareModelRequestWithError(context.Background(), 1, &timings)
 		prepErr <- err
 	}()
 
@@ -1962,22 +1947,14 @@ func TestSession_AssistantTextStart_IncludesModel(t *testing.T) {
 
 	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test-model-42")), withDir(dir), withConfig(SessionConfig{}))
 
-	var evs []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			evs = append(evs, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
 		t.Fatal(err)
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
 	var found *events.SessionEvent
 	for i, ev := range evs {
@@ -2043,23 +2020,15 @@ func TestSession_StreamsCommunicateToolArgumentsAsAssistantDeltas(t *testing.T) 
 		t.Fatalf("NewSession: %v", err)
 	}
 
-	var evs []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			evs = append(evs, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
 	if out != "Hello" {
 		t.Fatalf("ProcessInput output = %q, want Hello", out)
@@ -2088,33 +2057,6 @@ func TestSession_StreamsCommunicateToolArgumentsAsAssistantDeltas(t *testing.T) 
 	}
 	if len(deltas) < 2 {
 		t.Fatalf("assistant deltas = %q, want multiple streamed chunks", deltas)
-	}
-}
-
-func TestPartialJSONStringFieldDecodesUnicodeEscapes(t *testing.T) {
-	t.Parallel()
-	got, ok := partialJSONStringField(`{"message":"Hello \u263A"}`, "message")
-	if !ok {
-		t.Fatal("message field not found")
-	}
-	if got != "Hello \u263A" {
-		t.Fatalf("message=%q, want decoded unicode escape", got)
-	}
-
-	got, ok = partialJSONStringField(`{"message":"Hello \ud83d\ude00"}`, "message")
-	if !ok {
-		t.Fatal("message field with surrogate pair not found")
-	}
-	if got != "Hello 😀" {
-		t.Fatalf("message=%q, want decoded surrogate pair", got)
-	}
-
-	got, ok = partialJSONStringField(`{"message":"Hello \u26`, "message")
-	if !ok {
-		t.Fatal("partial message field not found")
-	}
-	if got != "Hello " {
-		t.Fatalf("partial message=%q, want prefix before incomplete unicode escape", got)
 	}
 }
 
@@ -2147,24 +2089,16 @@ func TestAssistantTextEnd_EnrichedData(t *testing.T) {
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
 	// Collect events.
-	var evs []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			evs = append(evs, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	_, err := sess.ProcessInput(ctx, "test", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
 	// Find the ASSISTANT_TEXT_END event.
 	var found *events.SessionEvent
@@ -2252,10 +2186,9 @@ func TestSession_ProvideErrorReturnsErrorToCaller(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	defer sess.Close()
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err == nil {
 		t.Fatalf("ProcessInput: got nil error, want provider error (got output %q)", out)
@@ -2308,14 +2241,7 @@ func TestSession_NonRetryableProviderErrorLeavesSessionIdle(t *testing.T) {
 	t.Cleanup(func() { sess.Close() })
 	sess.getOrCreateGoalStore().Set("recover from provider failure", sess.sclock().Now())
 
-	var evs []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			evs = append(evs, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 
 	_, processErr := sess.ProcessInput(context.Background(), "trigger quota failure", nil)
 	if processErr == nil || !strings.Contains(processErr.Error(), "billing-cycle quota exhausted") {
@@ -2340,7 +2266,7 @@ func TestSession_NonRetryableProviderErrorLeavesSessionIdle(t *testing.T) {
 		t.Fatalf("second ProcessInput = (%q, %v), want (%q, nil)", out, secondErr, "recovered")
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
 	var errorEvents, turnEndedEvents, goalEndedEvents int
 	var blockedGoalEnded int
@@ -2382,10 +2308,9 @@ func TestSession_AgentQuiescenceReturnsNilError(t *testing.T) {
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: got error %v (output %q), want nil error", err, out)
@@ -2416,10 +2341,9 @@ func TestSession_ProviderErrorDoesNotRecordAssistantTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err = sess.ProcessInput(ctx, "hi", nil)
 	if err == nil {
 		t.Fatal("ProcessInput: got nil error, want provider error")
@@ -2430,9 +2354,9 @@ func TestSession_ProviderErrorDoesNotRecordAssistantTurn(t *testing.T) {
 		t.Fatal("TranscriptPath is empty; session lacks state dir")
 	}
 
-	data, rerr := readTranscriptFull(context.Background(), tpath, "")
+	data, rerr := transcriptview.ReadTranscriptFull(context.Background(), tpath, "")
 	if rerr != nil {
-		t.Fatalf("readTranscriptFull: %v", rerr)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", rerr)
 	}
 	for _, entry := range data.Entries {
 		if entry.Turn.Kind == schema.TurnAssistant {
@@ -2458,7 +2382,7 @@ func TestSession_SingleAttemptMetadataRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 	if _, err := sess.ProcessInput(context.Background(), "hi", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -2467,9 +2391,9 @@ func TestSession_SingleAttemptMetadataRecorded(t *testing.T) {
 	if tpath == "" {
 		t.Fatal("TranscriptPath is empty")
 	}
-	data, err := readTranscriptFull(context.Background(), tpath, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	if len(data.Entries) == 0 {
 		t.Fatalf("no transcript entries")
@@ -2551,9 +2475,9 @@ func TestSession_SanitizesCustomAdapterEndpointMetadata(t *testing.T) {
 			transcriptPath := sess.TranscriptPath()
 			sess.Close()
 
-			data, err := readTranscriptFull(context.Background(), transcriptPath, "")
+			data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath, "")
 			if err != nil {
-				t.Fatalf("readTranscriptFull: %v", err)
+				t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 			}
 			var assistant schema.Turn
 			for _, entry := range data.Entries {
@@ -2590,6 +2514,84 @@ func TestSingleAttemptRequestMetadataCreatesSemanticGroup(t *testing.T) {
 	}
 }
 
+func TestSingleAttemptRequestMetadataDefaultsToFullHistory(t *testing.T) {
+	t.Parallel()
+	req, attempt := singleAttemptRequestMetadata(llm.Request{Model: "gpt-5.2", Provider: "openai"})
+	if req.HistoryMode != llm.HistoryModeFullHistory || attempt.HistoryMode != llm.HistoryModeFullHistory {
+		t.Fatalf("history mode = request %q, attempt %q, want full history", req.HistoryMode, attempt.HistoryMode)
+	}
+	if attempt.AttemptGroupID == "" || attempt.RequestModel != "gpt-5.2" {
+		t.Fatalf("attempt = %+v, want a group id and the request model", attempt)
+	}
+}
+
+// The recorded input count adds cache reads and writes to the plain input,
+// never falls below the full-history estimate, and is withheld when the
+// response ran a server-side web search or the count is not positive.
+func TestEffectiveRecordedInputTokens(t *testing.T) {
+	t.Parallel()
+	read, write, zero := 7, 5, 0
+	for _, tc := range []struct {
+		name       string
+		usage      llm.Usage
+		estimate   int
+		webSearch  bool
+		wantTokens int
+		wantRecord bool
+	}{
+		{name: "plain input", usage: llm.Usage{InputTokens: 10}, wantTokens: 10, wantRecord: true},
+		{name: "cache reads and writes add to input", usage: llm.Usage{InputTokens: 10, CacheReadTokens: &read, CacheWriteTokens: &write}, wantTokens: 22, wantRecord: true},
+		{name: "estimate raises a smaller count", usage: llm.Usage{InputTokens: 1}, estimate: 100, wantTokens: 100, wantRecord: true},
+		{name: "estimate never lowers a larger count", usage: llm.Usage{InputTokens: 500}, estimate: 100, wantTokens: 500, wantRecord: true},
+		{name: "empty usage records nothing", usage: llm.Usage{}},
+		{name: "zero cache counts record nothing", usage: llm.Usage{CacheReadTokens: &zero, CacheWriteTokens: &zero}},
+		{name: "web search records nothing", usage: llm.Usage{InputTokens: 10}, estimate: 100, webSearch: true},
+	} {
+		tokens, record := effectiveRecordedInputTokens(tc.usage, tc.estimate, tc.webSearch)
+		if tokens != tc.wantTokens || record != tc.wantRecord {
+			t.Errorf("%s: effectiveRecordedInputTokens = (%d, %v), want (%d, %v)", tc.name, tokens, record, tc.wantTokens, tc.wantRecord)
+		}
+	}
+}
+
+func TestResponseHasServerWebSearch(t *testing.T) {
+	t.Parallel()
+	if replay.ResponseHasServerWebSearch([]llm.ContentPart{{Kind: llm.ContentText, Text: "answer"}}) {
+		t.Fatal("a text-only response was read as a web search")
+	}
+	if !replay.ResponseHasServerWebSearch([]llm.ContentPart{{Kind: llm.ContentText}, {Kind: llm.ContentWebSearch}}) {
+		t.Fatal("a response with a web-search part was not detected")
+	}
+}
+
+// A profile whose row does not serve provider-native web search never enables
+// it; one that does enables it for a session with no sandbox.
+func TestProviderWebSearchEnabledFollowsTheProfileCapability(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	if s.providerWebSearchEnabled(withWebSearch(NewOpenAIProfile("gpt-5.2"), false)) {
+		t.Fatal("web search was enabled for a profile that does not serve it")
+	}
+	if !s.providerWebSearchEnabled(withWebSearch(NewOpenAIProfile("gpt-5.2"), true)) {
+		t.Fatal("web search was disabled for a profile that serves it")
+	}
+}
+
+// Compaction checkpoints and summaries are user-role messages the model sees
+// in place, in order; the harness context before them is unchanged.
+func TestExpandHistoryKeepsCompactionTurnsInOrder(t *testing.T) {
+	t.Parallel()
+	turns := []schema.Turn{
+		schema.NewTurn(schema.TurnCheckpoint, llm.User("checkpoint")),
+		schema.NewTurn(schema.TurnSummary, llm.User("summary")),
+		schema.NewTurn(schema.TurnUserInput, llm.User("next")),
+	}
+	got := replay.Expand(turns, replay.Scope{})
+	if len(got) != 3 || got[0].Text() != "checkpoint" || got[1].Text() != "summary" || got[2].Text() != "next" {
+		t.Fatalf("expanded history = %#v, want checkpoint, summary, next in order", got)
+	}
+}
+
 // kata ts0x: when the agent loop terminates a turn because of a provider
 // failure (HTTP error from an adapter), the EventError it emits must carry a
 // structured Cause field. Downstream consumers (toil, hub, debug-run) today
@@ -2613,22 +2615,14 @@ func TestProviderErrorEmitsStructuredCause(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 
-	var evs []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			evs = append(evs, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected provider error from ProcessInput")
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
 	var found *events.SessionEvent
 	for i, ev := range evs {
@@ -2679,10 +2673,9 @@ func TestProviderErrorTranscriptRemainsSemanticOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected provider error from ProcessInput")
 	}
@@ -2692,9 +2685,9 @@ func TestProviderErrorTranscriptRemainsSemanticOnly(t *testing.T) {
 		t.Fatal("TranscriptPath is empty; session lacks state dir")
 	}
 
-	data, rerr := readTranscriptFull(context.Background(), tpath, "")
+	data, rerr := transcriptview.ReadTranscriptFull(context.Background(), tpath, "")
 	if rerr != nil {
-		t.Fatalf("readTranscriptFull: %v", rerr)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", rerr)
 	}
 	for _, entry := range data.Entries {
 		if entry.Turn.Kind == schema.TurnAssistant {
@@ -2725,17 +2718,9 @@ func TestNonProviderErrorOmitsCause(t *testing.T) {
 	}
 	sess.getOrCreateGoalStore().Set("preserve generic failure behavior", sess.sclock().Now())
 
-	var evs []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			evs = append(evs, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected non-nil error from ProcessInput")
 	}
@@ -2746,7 +2731,7 @@ func TestNonProviderErrorOmitsCause(t *testing.T) {
 		t.Fatalf("goal after non-provider failure = %+v, want blocked", snap)
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
 	var found *events.SessionEvent
 	for i, ev := range evs {
@@ -2806,8 +2791,7 @@ func TestSession_EmitsRetryEventWhenRateLimitedAtStreamOpen(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected failure after exhausting the retry budget")
 	}

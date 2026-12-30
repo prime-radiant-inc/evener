@@ -26,6 +26,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/agent/transcript"
@@ -155,7 +156,7 @@ func foldWithReloadSelection(t *testing.T, s *Session, selection schema.SkillRel
 	}
 	s.applyPendingForceCompact(context.Background())
 	handoffs := pendingHandoffsSnapshot(s)
-	if len(handoffs) != 1 || handoffs[0].Phase != skillCompactionReceiptDelivered {
+	if len(handoffs) != 1 || handoffs[0].Phase != "delivered" {
 		t.Fatalf("test setup: the forced fold must record exactly one delivered handoff, got %+v", handoffs)
 	}
 	return handoffs[0]
@@ -807,7 +808,7 @@ func TestSkillReload_Budget_MandatoryMetadataExceeds(t *testing.T) {
 	}
 	// The receipt is retained — nothing was consumed or trimmed to fit.
 	handoffs := pendingHandoffsSnapshot(s)
-	if len(handoffs) != 1 || handoffs[0].Phase != skillCompactionReceiptDelivered {
+	if len(handoffs) != 1 || handoffs[0].Phase != "delivered" {
 		t.Fatalf("handoffs after the failed dispatch = %+v, want the unconsumed delivered receipt", handoffs)
 	}
 	for _, req := range main.Requests() {
@@ -836,7 +837,7 @@ func TestSkillReload_Budget_PreparedReminderCountsAgainstAdmission(t *testing.T)
 	// reminder receipt (optionally) plus one valid selection of the fixture,
 	// prepares them through the real machinery, and reports what preparation
 	// staged.
-	prepare := func(t *testing.T, withReminder bool) (*Session, *skillActivationBatch, []schema.SkillActivationOutcome, int) {
+	prepare := func(t *testing.T, withReminder bool) (*Session, *skillstate.Batch, []schema.SkillActivationOutcome, int) {
 		t.Helper()
 		s, _, _ := newReloadSession(t, root, 100000, func(llm.Request) llm.Response {
 			return llm.Response{Message: llm.Assistant("unused")}
@@ -851,7 +852,7 @@ func TestSkillReload_Budget_PreparedReminderCountsAgainstAdmission(t *testing.T)
 		var receipts []schema.SkillCompactionReceipt
 		if withReminder {
 			receipts = append(receipts, schema.SkillCompactionReceipt{
-				Phase: skillCompactionReceiptDelivered,
+				Phase: "delivered",
 				Operation: schema.SkillCompactionOperation{
 					Generation:    1,
 					Selection:     schema.SkillReloadSelection{State: "absent"},
@@ -860,7 +861,7 @@ func TestSkillReload_Budget_PreparedReminderCountsAgainstAdmission(t *testing.T)
 			})
 		}
 		receipts = append(receipts, schema.SkillCompactionReceipt{
-			Phase: skillCompactionReceiptDelivered,
+			Phase: "delivered",
 			Operation: schema.SkillCompactionOperation{
 				Generation:    2,
 				Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"tipped"}},
@@ -876,7 +877,7 @@ func TestSkillReload_Budget_PreparedReminderCountsAgainstAdmission(t *testing.T)
 		}
 		return s, batch, outcomes, staged
 	}
-	bodyTokens := func(t *testing.T, batch *skillActivationBatch) int {
+	bodyTokens := func(t *testing.T, batch *skillstate.Batch) int {
 		t.Helper()
 		if batch == nil || len(batch.Items) != 1 {
 			t.Fatalf("prepared batch = %+v, want the one selected reload", batch)
@@ -939,7 +940,7 @@ func TestSkillReload_Budget_RejectionExplanationCountsAgainstLaterBodies(t *test
 	plantOrdinaryRecord(t, s, root, "later", true)
 	s.mu.Lock()
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: skillCompactionReceiptDelivered,
+		Phase: "delivered",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"huge", "later"}},
@@ -959,7 +960,7 @@ func TestSkillReload_Budget_RejectionExplanationCountsAgainstLaterBodies(t *test
 	}
 	laterTokens := 0
 	for _, item := range batch.Items {
-		if skillContentIdentity(item).Name == "later" {
+		if skillstate.Identity(item).Name == "later" {
 			laterTokens = llm.EstimateMessagesInputTokens([]llm.Message{llm.User(item.Rendered.Content)}).Tokens
 		}
 	}
@@ -1008,7 +1009,7 @@ func TestSkillReload_Budget_StagedNotificationsStayWithinWindow(t *testing.T) {
 	s.mu.Lock()
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{
 		{
-			Phase: skillCompactionReceiptDelivered,
+			Phase: "delivered",
 			Operation: schema.SkillCompactionOperation{
 				Generation:    1,
 				Selection:     schema.SkillReloadSelection{State: "absent"},
@@ -1016,7 +1017,7 @@ func TestSkillReload_Budget_StagedNotificationsStayWithinWindow(t *testing.T) {
 			},
 		},
 		{
-			Phase: skillCompactionReceiptDelivered,
+			Phase: "delivered",
 			Operation: schema.SkillCompactionOperation{
 				Generation:    2,
 				Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"huge", "small"}},
@@ -1037,7 +1038,7 @@ func TestSkillReload_Budget_StagedNotificationsStayWithinWindow(t *testing.T) {
 	}
 	smallTokens := 0
 	for _, item := range batch.Items {
-		if skillContentIdentity(item).Name == "small" {
+		if skillstate.Identity(item).Name == "small" {
 			smallTokens = llm.EstimateMessagesInputTokens([]llm.Message{llm.User(item.Rendered.Content)}).Tokens
 		}
 	}
@@ -1107,7 +1108,7 @@ func TestSkillReload_Budget_LaterExplanationReservedBeforeEarlierBody(t *testing
 	}
 	s.mu.Lock()
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: skillCompactionReceiptDelivered,
+		Phase: "delivered",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"big", "titanic"}},
@@ -1123,7 +1124,7 @@ func TestSkillReload_Budget_LaterExplanationReservedBeforeEarlierBody(t *testing
 	if staged != 0 {
 		t.Fatalf("a valid-selection preparation staged %d tokens, want none", staged)
 	}
-	if batch == nil || len(batch.Items) != 2 || skillContentIdentity(batch.Items[0]).Name != "big" {
+	if batch == nil || len(batch.Items) != 2 || skillstate.Identity(batch.Items[0]).Name != "big" {
 		t.Fatalf("prepared batch = %+v, want big first and titanic second", batch)
 	}
 	bigTokens := llm.EstimateMessagesInputTokens([]llm.Message{llm.User(batch.Items[0].Rendered.Content)}).Tokens
@@ -1327,7 +1328,7 @@ func TestSkillReloadReminder_CarriesDiscoveryDiagnostics(t *testing.T) {
 		UserAuthorized: true,
 	}}
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: skillCompactionReceiptDelivered,
+		Phase: "delivered",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "absent"},
@@ -1441,7 +1442,7 @@ func TestSkillReloadReminder_ConsumesReceiptOnlyAfterDurableAdmission(t *testing
 		Route:    "user_slash",
 	}}
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: skillCompactionReceiptDelivered,
+		Phase: "delivered",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "absent"},
@@ -1463,7 +1464,7 @@ func TestSkillReloadReminder_ConsumesReceiptOnlyAfterDurableAdmission(t *testing
 		t.Cleanup(func() { _ = s.transcript.Close() })
 	}
 	s.transcript = writer
-	s.transcriptReady = true
+	s.recorder.Attach()
 	s.mu.Unlock()
 
 	_, _, _, err = s.prepareCompactedSkillReloads(context.Background())
@@ -1504,7 +1505,7 @@ func TestSkillReloadReminder_DurableReminderConsumedAtRestore(t *testing.T) {
 	s := newTestSession(t)
 	s.mu.Lock()
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: skillCompactionReceiptDelivered,
+		Phase: "delivered",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "absent"},
@@ -1525,7 +1526,7 @@ func TestSkillReloadReminder_DurableReminderConsumedAtRestore(t *testing.T) {
 	if got := countSkillReloadReminderTurns(s); got != 0 {
 		t.Fatalf("test setup: the reminder turn already joined history %d time(s)", got)
 	}
-	reconcileSkillCompactionReceipts(slices.All(entries), &s.skillLifecycle, s.id)
+	skillstate.Reconcile(slices.All(entries), &s.skillLifecycle, s.id)
 
 	if handoffs := pendingHandoffsSnapshot(s); len(handoffs) != 0 {
 		t.Fatalf("the durable reminder left its handoff pending: %+v", handoffs)
@@ -1588,7 +1589,7 @@ func TestSkillReloadReminder_FitFailureConsumesEarlierReminders(t *testing.T) {
 	if window >= 102400 {
 		t.Fatalf("test setup: window %d does not keep the 1024-token reserve", window)
 	}
-	if got := skillReloadSafetyReserve(window); got != 1024 {
+	if got := skillstate.ReloadSafetyReserve(window); got != 1024 {
 		t.Fatalf("test setup: reserve at window %d = %d, want 1024", window, got)
 	}
 	s.profile = withContextWindow(s.profile, window)
@@ -1599,7 +1600,7 @@ func TestSkillReloadReminder_FitFailureConsumesEarlierReminders(t *testing.T) {
 	s.mu.Lock()
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{
 		{
-			Phase: skillCompactionReceiptDelivered,
+			Phase: "delivered",
 			Operation: schema.SkillCompactionOperation{
 				Generation:    1,
 				Selection:     schema.SkillReloadSelection{State: "absent"},
@@ -1607,7 +1608,7 @@ func TestSkillReloadReminder_FitFailureConsumesEarlierReminders(t *testing.T) {
 			},
 		},
 		{
-			Phase: skillCompactionReceiptDelivered,
+			Phase: "delivered",
 			Operation: schema.SkillCompactionOperation{
 				Generation:    2,
 				Selection:     schema.SkillReloadSelection{State: "absent"},
@@ -1654,7 +1655,7 @@ func TestSkillReload_AdmittedCarrierWaitsForItsDurableObligation(t *testing.T) {
 	plantOrdinaryRecord(t, s, root, "opaque", true)
 	s.mu.Lock()
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: skillCompactionReceiptDelivered,
+		Phase: "delivered",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"opaque"}},
@@ -1707,7 +1708,7 @@ func failSessionTranscript(t *testing.T, s *Session) {
 		t.Cleanup(func() { _ = s.transcript.Close() })
 	}
 	s.transcript = writer
-	s.transcriptReady = true
+	s.recorder.Attach()
 	s.mu.Unlock()
 }
 
@@ -1728,7 +1729,7 @@ func TestSkillReload_CarrierWriteFailureIsVisible(t *testing.T) {
 	plantOrdinaryRecord(t, s, root, "opaque", true)
 	s.mu.Lock()
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: skillCompactionReceiptDelivered,
+		Phase: "delivered",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"opaque"}},
@@ -1774,7 +1775,7 @@ func TestSkillReload_FailedReloadNotificationWriteFailureIsVisible(t *testing.T)
 	}
 	s.mu.Lock()
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: skillCompactionReceiptDelivered,
+		Phase: "delivered",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"opaque"}},
@@ -1808,7 +1809,7 @@ func TestSkillReload_DuplicateSelectionsAdmitOneBody(t *testing.T) {
 	s.mu.Lock()
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{
 		{
-			Phase: skillCompactionReceiptDelivered,
+			Phase: "delivered",
 			Operation: schema.SkillCompactionOperation{
 				Generation:    1,
 				Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"opaque"}},
@@ -1816,7 +1817,7 @@ func TestSkillReload_DuplicateSelectionsAdmitOneBody(t *testing.T) {
 			},
 		},
 		{
-			Phase: skillCompactionReceiptDelivered,
+			Phase: "delivered",
 			Operation: schema.SkillCompactionOperation{
 				Generation:    2,
 				Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"opaque"}},
@@ -1878,7 +1879,7 @@ func TestSkillReload_IncompleteIdentitySelectionRetiresReceipt(t *testing.T) {
 		Ordinary: &schema.OrdinarySkillActivation{Description: "legacy-probe"},
 	}
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: skillCompactionReceiptDelivered,
+		Phase: "delivered",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"scope:probe", "opaque"}},
@@ -1949,7 +1950,7 @@ func countReloadOutcomes(s *Session, invocationID string) int {
 func plantReloadReceipt(s *Session, publicationID string, selection schema.SkillReloadSelection) {
 	s.mu.Lock()
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: skillCompactionReceiptDelivered,
+		Phase: "delivered",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     selection,
@@ -2133,26 +2134,16 @@ func TestSkillReloadReminder_RetryAfterAFailedConsumptionSaveAppendsNoSecondTurn
 	}
 }
 
-// TestSkillReloadReminder_ConsumingAnEmptyPublicationRetiresNoCancellation: a
-// terminal cancellation receipt carries no publication identity. Consuming a
-// reminder whose receipt also names none must not sweep those cancellations
-// away with it — they are retired on their own schedule.
-func TestSkillReloadReminder_ConsumingAnEmptyPublicationRetiresNoCancellation(t *testing.T) {
-	t.Parallel()
-	s := newSession(t)
+// publishReloadDuringSave completes a second fold while the first handoff's
+// admission is still waiting on metadata persistence.
+func publishReloadDuringSave(s *Session, selection schema.SkillReloadSelection) string {
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{
-		{Phase: skillCompactionReceiptCancelled, Operation: schema.SkillCompactionOperation{Generation: 1}},
-		{Phase: skillCompactionReceiptDelivered, Operation: schema.SkillCompactionOperation{Generation: 2, Selection: schema.SkillReloadSelection{State: "absent"}}},
-	}
-	revision := s.skillLifecycle.Revision
-	s.consumeSkillReloadReminderLocked("")
-	kept := len(s.skillLifecycle.PendingHandoffs)
-	bumped := s.skillLifecycle.Revision != revision
-	s.mu.Unlock()
-	if kept != 2 || bumped {
-		t.Fatalf("consuming an identity-less reminder kept %d of 2 receipts (revision bumped: %v), want all of them untouched", kept, bumped)
-	}
+	defer s.mu.Unlock()
+	op := &schema.SkillCompactionOperation{Generation: 2, Selection: selection, Phase: skillstate.PhasePending}
+	s.skillLifecycle.PendingCompaction = op
+	receipt := skillstate.Claim(&s.skillLifecycle, s.id, op, true)
+	skillstate.CompletePublication(&s.skillLifecycle, *receipt)
+	return receipt.Operation.PublicationID
 }
 
 // TestSkillReload_FailedAdmissionSaveKeepsAConcurrentHandoff: the admission
@@ -2164,7 +2155,7 @@ func TestSkillReloadReminder_ConsumingAnEmptyPublicationRetiresNoCancellation(t 
 func TestSkillReload_FailedAdmissionSaveKeepsAConcurrentHandoff(t *testing.T) {
 	t.Parallel()
 	const consumed = "pub-consumed-reload"
-	const arrived = "pub-arrived-mid-save"
+	var arrived string
 	metaFS := &notesRenameFailureFS{Fs: afero.NewMemMapFs(), fail: true, err: errParkedNotesSave}
 	s := newSession(t,
 		withConfig(SessionConfig{StateDir: t.TempDir(), testOnly: testConfig{metaFS: metaFS}}),
@@ -2175,21 +2166,11 @@ func TestSkillReload_FailedAdmissionSaveKeepsAConcurrentHandoff(t *testing.T) {
 	plantPreloadRecord(t, s, "opaque", "fixture description")
 	plantReloadReceipt(s, consumed, opaqueReloadSelection)
 	metaFS.before = func() {
-		s.mu.Lock()
-		s.recordSkillCompactionHandoffLocked(schema.SkillCompactionReceipt{
-			Phase: skillCompactionReceiptDelivered,
-			Operation: schema.SkillCompactionOperation{
-				Generation:    2,
-				Selection:     opaqueReloadSelection,
-				PublicationID: arrived,
-			},
-		})
-		s.skillLifecycle.Revision++
-		s.mu.Unlock()
+		arrived = publishReloadDuringSave(s, opaqueReloadSelection)
 	}
 
 	budget := &llm.TokenBudget{}
-	if err := s.admitCompactedSkillReloads(context.Background(), nil, budget, 0, &skillActivationBatch{}, nil); err == nil {
+	if err := s.admitCompactedSkillReloads(context.Background(), nil, budget, 0, &skillstate.Batch{}, nil); err == nil {
 		t.Fatal("a failed admission save must surface an error")
 	}
 	pending := map[string]bool{}
@@ -2226,20 +2207,10 @@ func TestSkillReload_FailedAdmissionSaveRestoresTheReceiptAheadOfLaterHandoffs(t
 	plantOrdinaryRecord(t, s, root, "older", true)
 	plantOrdinaryRecord(t, s, root, "newer", true)
 	const olderPublication = "pub-order-older"
-	const newerPublication = "pub-order-newer"
+	var newerPublication string
 	plantReloadReceipt(s, olderPublication, schema.SkillReloadSelection{State: "valid", Names: []string{"older"}})
 	metaFS.before = func() {
-		s.mu.Lock()
-		s.recordSkillCompactionHandoffLocked(schema.SkillCompactionReceipt{
-			Phase: skillCompactionReceiptDelivered,
-			Operation: schema.SkillCompactionOperation{
-				Generation:    2,
-				Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"newer"}},
-				PublicationID: newerPublication,
-			},
-		})
-		s.skillLifecycle.Revision++
-		s.mu.Unlock()
+		newerPublication = publishReloadDuringSave(s, schema.SkillReloadSelection{State: "valid", Names: []string{"newer"}})
 	}
 
 	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())

@@ -43,8 +43,8 @@ caller-supplied span of seconds), the text and
 argument helpers a tool call's rendering is built from, the marketplace
 source label both apps show beside a registered marketplace,
 the short lowercase session-state gloss a session row's second line leads
-with, the pulse meter's activity read decoder and the Quiet and May be stuck
-rule both apps' Boards apply (`decodeActivityRead`, `quietState`), the
+with, the browser's [pulse meter](https://github.com/prime-radiant-inc/evener/blob/main/docs/product/pulse-meter.md)
+decoder and quiet thresholds (`decodeActivityRead`, `quietState`), the
 credential labels both apps describe a provider instance's active
 credential source, shadowed layers and test outcome with, the path picker's
 flat row builder with the path helpers both apps' path fields share, the
@@ -113,11 +113,14 @@ file-reference contract described below. The hub overview store,
 `request`-only client port; it holds the fetch-once settings-overview read
 both apps' hub settings render from. The archived list store,
 `createArchivedListStore(client)`, is the same triple plus store-bound
-actions (`refresh`, `loadMore`, `refreshLoaded`, `reset`) over a
+actions (`refresh`, `loadMore`, `refreshLoaded`, `invalidated`, `reset`) over a
 `request`-only port: each opened project's archived sessions from
 `evener/archived/list`, paged by cursor and refreshed in place (a refresh
 sends the list's revision and keeps its rows when the hub answers
 unchanged); the host resets it when its connection is replaced or recovers.
+`invalidated(targets)` marks the lists of the projects a navigation
+invalidation names `stale` without reading them; the host refreshes the stale
+lists it shows.
 The scoped host read store, `createScopedHostReadStore()`, is the debounced
 read about one host and project behind the New session plugin preview and the
 web slash catalog: `start(inputs)` begins a read and returns its cancel,
@@ -152,33 +155,48 @@ even when validation succeeds, because formatted Markdown can omit source conten
 
 ## Document file references
 
-`bindFilePath`, `parseFileReference`, and `findFileReferences` keep a
-reference's three identities separate: `path` is its normalized cwd-relative
-display and deduplication identity, `cwd` is the source session directory
-captured for that render, and `readTarget` is the absolute target the opening
-action reads. `provenance` records whether the source spelling was relative or
-absolute. Recognition is lexical and pure; it neither checks existence nor
-decides which session or document port has authority.
+Use `@evener/appwire-client/docContent` to recognize a path and
+capture its source. For working files, bind and rebind only after
+you have the session's trusted, nonempty absolute working directory.
+Pass any advertised `artifactsDir` and `scratchDir`. The functions inspect strings.
+The owning hub checks the actual file when the reader opens it.
 
-Structured callers use `bindFilePath` for raw filesystem text, including
-spaces. Prose and inline-code parsing is literal too: supported numeric
-line/column suffixes are removed, but percent sequences, hashes, and question
-marks remain filename data. Inline code binds only when its last component has
-an extension starting with an ASCII letter (or `7z`), matching the phone's
-`WorkingFile.linkingPaths`; prose still requires a slash and any extension.
-Markdown link destinations are URI references:
-schemes, protocol-relative values, and query- or fragment-only values are
-rejected; raw query/fragment metadata and a raw numeric location suffix are
-removed before the pathname is decoded exactly once. Every surface rejects
-parent traversal before collapsing dot segments and repeated interior
-separators.
+| Input | Function | Example |
+| --- | --- | --- |
+| Structured path, including spaces | `bindFilePath` for the working directory or `bindServedPath` for all three roots | `docs/first pass.md` |
+| Prose | `findFileReferences` for a block or `parseFileReference` with `"prose"` for a candidate | `docs/skills.md:12:3` |
+| Inline code | `parseFileReference` with `"code"` | `README.md` |
+| Markdown destination | `parseFileReference` with `"link"` | `./Makefile` |
+| Link that may also be a local file URL | `resolveFileLink` | `file:///repo/docs/skills.md` |
 
-`rebindFileReference(reference, cwd)` is an explicit viewer transition, not an
-implicit read rewrite. A relative reference follows the new cwd and receives a
-new `readTarget`; an absolute reference records the new cwd but retains its
-original absolute target, including when that target is outside the new root
-and the server will forbid the read. Callers supply a nonempty trusted cwd and
-retain ownership of session/ref validation.
+Prose needs a slash and an extension. Inline code accepts a bare
+filename. Its extension must start with an ASCII letter followed
+by zero or more ASCII letters, digits or plus signs, or be exactly
+`7z`. Leave commands and extensionless code spans alone. For both
+literal forms, drop a trailing `:line` or `:line:column` of digits.
+Keep percent sequences literal.
+
+For a Markdown path, remove the raw query and fragment, then the
+numeric location. Decode once. `./README.md:12#note` names `README.md`.
+`./README.md%3A12` names `README.md:12`. The leading `./` avoids a
+scheme. Reject encoded separators. The separate `file://` parser
+accepts an empty host or `localhost` and decodes the absolute path
+without stripping a numeric location.
+
+The binders reject `..` segments and collapse interior dots and
+repeated slashes. Keep the resulting fields together.
+
+- `path` names the file under the selected root. `cwd` holds that
+  root. `readTarget` names the absolute file to request.
+- `provenance` records whether the path was absolute or relative. On a working directory
+  change, call `rebindFileReference`. A relative path follows the new
+  directory. An absolute target stays fixed and may become unreadable.
+- `root` identifies a special binding. Artifacts and scratch use
+  absolute targets under the advertised directories. For a staged
+  upload use `bindAttachedFilePath` with the absolute stage target,
+  display name, and any `expectedSha` and `forceFile` options. It sets
+  `cwd` to the empty string. Rebinding leaves all three kinds alone.
+
 ## Generated results
 
 `MethodTypes` correlates each method's parameters and result. Fixed result
@@ -292,34 +310,36 @@ its callback returns `false` to stop the walk early.
 `jobOutputPrunedBounds(error)` extracts the structured `jobOutputPruned`
 floor and total from error code `-32014`.
 
-Fixtures use the same six-field contract. The codec owns validation and
-decoding; each application owns its read cadence, retained windows and recovery.
-The [output guide](../../docs/product/session-activity.md#job-output-pages)
+A page can also carry `job`. Read that optional metadata from
+`response.data.job`. The codec returns only the page fields and
+the decoded bytes. Each application chooses when to read, how
+much to keep, and how to resume.
+The [output guide](https://github.com/prime-radiant-inc/evener/blob/main/docs/product/session-activity.md#job-output-pages)
 defines snapshot selection, floor/EOF semantics and the current protocol.
 
 ## Session attention
 
-`attentionState(wireState, facts)` is the one precedence order that turns a
-session's wire state and its facts (a pending question or approval, running
-children, an unreachable source) into an `AttentionClass`. It accepts the raw
-`ThreadStatus.type` vocabulary and the navigation summary's, through
-`normalizeWireState`. Below the needs-you classes and `working`, any wake fact
-(the row's `wake_pending`, or the job, armed-watch and running-child counts an
-older hub already sends) reads a resting session as `waiting`: it will wake on
-its own, needs no one, and `attentionNeedsYou` says false for it, while a
-nonblocking warning with live work behind it keeps its `working` presentation.
-`wakeFacts(row)` derives those facts from a navigation summary so callers
-cannot drift from `boardState`. `attentionNeedsYou` names the needs-you family
-and `approvalWaiting` states the approval half of the rule the hub's
-`hubapi.AttentionState` shares; the cases both run live in
-`testdata/attention`. Clients map the class onto their own presentation and
-keep no precedence table of their own. A waiting session is still in flight:
-Live's bands file it in Working, after the sessions whose own turn runs, with a
-why line naming what will wake it, and the web maps it onto the working
-notification level. The web rail and the phone Board part those rows out of
-Working into a Waiting band of their own, between Working and Idle; consumers
-that read the model's three bands keep it inside Working. Its `CadenceState`
-is `working` while running children wake it and the idle family otherwise.
+Use `attentionState(wireState, facts)` to classify a raw `ThreadStatus.type`
+or a normalized navigation state. `normalizeWireState` maps `closed` to
+`ended` and `systemError` to `errored`. `approvalWaiting` mirrors
+`hubapi.ApprovalWaiting`. See [the shared cases](https://github.com/prime-radiant-inc/evener/tree/main/testdata/attention).
+`attentionNeedsYou` excludes failures. The Needs you band includes them.
+
+For navigation rows, `boardState` uses `wakeFacts(row)`. A true
+`wake_pending`, a positive running-job or armed-watch count, or a running
+subagent on a live session can explain why a finished turn reads
+`waiting`. A warning with a wake source reads `working` unless it also
+carries a question, approval, or awaited reply.
+
+Keep `Band` and `LiveBands` compatible with three-band consumers.
+`liveBands` puts `waiting` rows after `working` rows in Working, newest
+turn end first among waits. The [web rail](https://github.com/prime-radiant-inc/evener/blob/main/docs/product/attention-navigation.md#live-bands-on-the-rail)
+splits out Waiting before it sorts each group. The iPhone Board implements
+the classification in Swift. Waiting needs no new wire state or alert.
+A Waiting row on the web shows a working indicator only when its
+running-subagent count is positive. The hub can set `wake_pending`
+from a child's state alone. That flag can put the row in Waiting
+without giving it a status dot.
 
 ## Search grouping
 
@@ -347,6 +367,11 @@ sandbox mode and network setting, and `loadedPluginNames(session)` and
 `sessionToolNames(session)`, which return `null` for an unknown inventory and
 an empty array for an empty one. `sessionToolNames` includes MCP tools under
 their namespaced names (`server__tool`).
+
+`sessionTitle(...names)` (`sessionTitle.ts`) picks what to call a session from
+the names its sources give, best source first. The hub's stand-in for a session
+without a name or a first message (`isStandInTitle`) counts only while no source
+knows better.
 
 ## Find in session
 
@@ -446,7 +471,7 @@ That owner coalesces collection demand and reads. Separate store instances
 share wire subscription membership through leases; they do not share a second
 collection cache or RPC registry.
 
-The [session activity guide](../../docs/product/session-activity.md) describes
+The [session activity guide](https://github.com/prime-radiant-inc/evener/blob/main/docs/product/session-activity.md) describes
 current browser and native binding lifetimes, collection demand and navigation
 ownership. Keep those consumers on the same subscription lease as their
 transcripts; importing the activity store alone does not migrate an application's
@@ -650,9 +675,8 @@ Besides the root, `package.json` `exports` publishes these subpaths:
   convention and a generated client identity use; both take their
   `SecureRandomSource` (`randomUUID?`/`getRandomValues?`, both optional) as a
   required parameter with no default - `globalThis.crypto` is named nowhere
-  in the package, so a host with no global Web Crypto (React Native without a
-  polyfill) passes its own source (the web's lazily-read, guarded `crypto`;
-  `expo-crypto` for native) rather than the package assuming one exists.
+  in the package, so a host with no global Web Crypto passes its own source (the web's
+  lazily-read, guarded `crypto`) rather than the package assuming one exists.
   `createSecureUUID` documents its own fallback for a source with neither
   method: a non-cryptographic id, not UUID-shaped, rather than a throw. The
   layer also carries `MutationOutbox`, the discovery half of an outbox: a class
@@ -693,11 +717,8 @@ subpath when it is a layer a consumer adopts as a whole or not at all - a data
 layer that needs a host port (`docContent`), or a state layer the apps build a
 store on (`state/navigation`). Later state layers go under `state/<name>/` with
 an `index.ts` barrel, one `exports` entry, one qualification-manifest entry of
-hand-written type uses and smoke calls, and one alias in each resolver (`tsconfig` `paths` in both apps, the Vite and vitest
-configs, and Metro's `resolveRequest`, which probes `<subpath>/index.<ext>` for
-a directory subpath). The runner derives each specifier's surface from its
-entry, and `mobile-native/src/metroResolver.test.ts` reads the same `exports`
-map, so a published subpath Metro cannot resolve fails there.
+hand-written type uses and smoke calls, and one alias in each resolver (the frontend's `tsconfig` `paths` and its Vite and
+vitest configs). The runner derives each specifier's surface from its entry.
 
 Build and qualify from this directory with `npm run qualification`. The runner
 packs the package and its installed runtime dependencies, installs those tarballs
@@ -779,7 +800,7 @@ an Authorization header, adapt `clientFromEnvironment` to the authenticated
 `@evener/appwire-client/pairing` owns temporary device invitation encoding,
 comparison fingerprints, claim requests and encrypted credential decoding.
 It is a separate subpath so ordinary AppWire consumers do not load NaCl. See
-[the device pairing protocol](../../docs/device-pairing.md) for the wire contract.
+[the device pairing protocol](https://github.com/prime-radiant-inc/evener/blob/main/docs/device-pairing.md) for the wire contract.
 
 `@evener/appwire-client/hubOrigin` exports `parseHubOrigin(raw)` and
 `hubRPCURL(origin)` for HTTP(S) hub origins and their root `/rpc` WebSocket

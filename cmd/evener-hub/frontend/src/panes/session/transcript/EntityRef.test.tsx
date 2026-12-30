@@ -593,6 +593,31 @@ test("a failed tail read falls back to the entity-view row's byte count", async 
   expect(cardField(card, "meta")?.textContent).toContain(formatByteCount(12));
 });
 
+test("an open job card repeats a failed tail read until it lands", async () => {
+  const { view, peer } = await tailCardView("job_tail_retry", {});
+  vi.useFakeTimers();
+  render(<EntityRef view={view} id="job_tail_retry" />);
+
+  fireEvent.focus(screen.getByTestId("entity-trigger"));
+  advance(300);
+  peer.fail(await peer.request("evener/jobs/output"), "read failed");
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(peer.requests("evener/jobs/output")).toHaveLength(1);
+
+  await act(() => vi.advanceTimersByTimeAsync(5_000));
+  peer.reply(await peer.request("evener/jobs/output", 1), {
+    offsetBytes: 0,
+    bytesReturned: 190,
+    totalBytes: 190,
+    retainedStartBytes: 0,
+    encoding: "utf8",
+    data: TAIL_PAGE_LINES,
+    job: undefined,
+  });
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByRole("tooltip").querySelector('[data-field="tail"]')).not.toBeNull();
+});
+
 test("a job with no intent, task, or command names itself by its compact handle", () => {
   vi.useFakeTimers();
   render(

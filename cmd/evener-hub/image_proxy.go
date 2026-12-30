@@ -127,5 +127,9 @@ func (s *WebServer) serveRemoteSessionImage(w http.ResponseWriter, r *http.Reque
 		w.Header().Set("Cache-Control", "private, max-age=60")
 		w.Header().Set("ETag", `"`+resp.SHA+`"`)
 	}
+	if ifNoneMatchNames(r.Header.Get("If-None-Match"), w.Header().Get("ETag")) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	_, _ = w.Write(resp.Data)
 }

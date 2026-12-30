@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,9 +19,9 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testperm"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/tokenauth"
 	"primeradiant.com/evener/rendezvous"
@@ -90,31 +91,6 @@ func TestSessionDeleteConfiguredStateGlobWithoutHTMLStore(t *testing.T) {
 				t.Fatal(err, stderr.String())
 			}
 			t.Cleanup(closeStores)
-			entry, ok := r.past.FindIndexed(id)
-			if kind == "literal-cwd" {
-				other, found := r.past.Find(siblingID)
-				if err := htmlapps.Collect(t.Context(), r.stateGlob); err != nil || found {
-					t.Fatalf("glob %q: indexed sibling=%q, collection error=%v", r.stateGlob, other.StateDir, err)
-				}
-				projects := filepath.Dir(stateDir)
-				if err := os.Chmod(projects, 0); err != nil {
-					t.Fatal(err)
-				}
-				_, readErr := os.ReadDir(projects)
-				absent := os.IsPermission(readErr) && r.past.ConfirmAbsent(id)
-				if err := os.Chmod(projects, 0o700); err != nil || absent {
-					t.Fatalf("unreadable projects: confirmed absent=%t, restore=%v", absent, err)
-				}
-			}
-			if !ok || stderr.Len() != 0 {
-				t.Fatalf("indexed=%t, startup diagnostics=%q", ok, stderr.String())
-			}
-			if r.stateGlob != glob || r.past.StateGlob() != glob {
-				t.Errorf("collection glob=%q, index glob=%q, want %q", r.stateGlob, r.past.StateGlob(), glob)
-			}
-			if matched, err := filepath.Abs(entry.StateDir); err != nil || matched != stateDir {
-				t.Errorf("index matched=%q, err=%v, want %q", matched, err, stateDir)
-			}
 			store, err := hubcore.NewDeletionStore(r.hubStateRoot)
 			if err != nil {
 				t.Fatal(err)
@@ -123,50 +99,86 @@ func TestSessionDeleteConfiguredStateGlobWithoutHTMLStore(t *testing.T) {
 				StateDir: r.stateDir, RunDir: r.runDir, Past: r.past, Roster: r.roster,
 				Archive: r.archive, Favorite: r.favorite, DeletionStore: store,
 			}
-			if fork, err := forkStateDir(cfg, entry); err != nil || fork != stateDir {
-				t.Errorf("fork dir=%q, err=%v, want %q", fork, err, stateDir)
-			}
-			if fallback, err := forkStateDir(cfg, hubcore.PastEntry{}); err != nil || fallback != root {
-				t.Errorf("fork fallback=%q, err=%v, want %q", fallback, err, root)
-			}
-			if _, err := os.Lstat(filepath.Join(stateDir, "html-apps.git")); !os.IsNotExist(err) {
-				t.Fatalf("expected absent HTML store: %v", err)
-			}
-			web := NewWebServer(cfg)
-			writeSession(t, root, siblingID, root)
-			missing := mustDeleteSession(t, web, siblingID)
-			if _, err := os.Stat(schema.SessionTranscriptPath(root, siblingID)); err != nil || len(missing.Deleted) != 0 || len(missing.Skipped) != 0 {
-				t.Fatalf("unindexed CWD transcript: %v, response=%+v", err, missing)
-			}
-			resp := mustDeleteSession(t, web, id)
-			for _, file := range []string{schema.SessionTranscriptPath(stateDir, id), schema.SessionMetaPath(stateDir, id)} {
-				if _, err := os.Stat(file); !os.IsNotExist(err) {
-					t.Fatalf("expected %q removed: %v, response=%+v", file, err, resp)
+			t.Run("glob configuration and index match", func(t *testing.T) {
+				entry, ok := r.past.FindIndexed(id)
+				if kind == "literal-cwd" {
+					other, found := r.past.Find(siblingID)
+					if err := htmlapps.Collect(t.Context(), r.stateGlob); err != nil || found {
+						t.Fatalf("glob %q: indexed sibling=%q, collection error=%v", r.stateGlob, other.StateDir, err)
+					}
+					projects := filepath.Dir(stateDir)
+					if err := os.Chmod(projects, 0); err != nil {
+						t.Fatal(err)
+					}
+					_, readErr := os.ReadDir(projects)
+					absent := os.IsPermission(readErr) && r.past.ConfirmAbsent(id)
+					if err := os.Chmod(projects, 0o700); err != nil || absent {
+						t.Fatalf("unreadable projects: confirmed absent=%t, restore=%v", absent, err)
+					}
 				}
-			}
-			state, ok := store.TargetState(localAppRef(id), id)
-			if !ok || state != hubcore.DeletionStateDeleted || len(resp.Deleted) != 1 || resp.Deleted[0] != id || len(resp.Skipped) != 0 {
-				t.Errorf("deleting %s: fence=%q deleted=%v skipped=%+v", id, state, resp.Deleted, resp.Skipped)
-			}
-
-			reader := projectDeleteCanonicalSessionIDs[2]
-			const source = "<p>preview</p>"
-			writeRelFile(t, root, "chart.html", source)
-			display, err := htmlapps.Publish(t.Context(), stateDir, reader, "chart", "chart.html", os.Open)
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err := json.Marshal(display)
-			if err != nil {
-				t.Fatal(err)
-			}
-			result := llm.ToolResultData{Name: "display_html", ToolCallID: "chart", ToolState: raw}
-			turn := schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &result}}})
-			seedPastJournal(t, stateDir, reader, "", schema.SessionMeta{}, turn)
-			got, err := localHTMLDisplay(t.Context(), cfg, appwire.HTMLDisplayReadParams{SessionID: reader, DisplayID: display.DisplayID})
-			if err != nil || got.DisplayID != display.DisplayID || string(got.Data) != source {
-				t.Fatalf("read preview=%+v, err=%v", got, err)
-			}
+				if !ok || stderr.Len() != 0 {
+					t.Fatalf("indexed=%t, startup diagnostics=%q", ok, stderr.String())
+				}
+				if r.stateGlob != glob || r.past.StateGlob() != glob {
+					t.Errorf("collection glob=%q, index glob=%q, want %q", r.stateGlob, r.past.StateGlob(), glob)
+				}
+				if matched, err := filepath.Abs(entry.StateDir); err != nil || matched != stateDir {
+					t.Errorf("index matched=%q, err=%v, want %q", matched, err, stateDir)
+				}
+			})
+			t.Run("fork directory", func(t *testing.T) {
+				entry, ok := r.past.FindIndexed(id)
+				if !ok {
+					t.Fatalf("past index did not find session %q", id)
+				}
+				if fork, err := forkStateDir(cfg, entry); err != nil || fork != stateDir {
+					t.Errorf("fork dir=%q, err=%v, want %q", fork, err, stateDir)
+				}
+				if fallback, err := forkStateDir(cfg, hubcore.PastEntry{}); err != nil || fallback != root {
+					t.Errorf("fork fallback=%q, err=%v, want %q", fallback, err, root)
+				}
+			})
+			t.Run("delete without HTML store", func(t *testing.T) {
+				if _, err := os.Lstat(filepath.Join(stateDir, "html-apps.git")); !os.IsNotExist(err) {
+					t.Fatalf("expected absent HTML store: %v", err)
+				}
+				web := NewWebServer(cfg)
+				writeSession(t, root, siblingID, root)
+				missing := mustDeleteSession(t, web, siblingID)
+				if _, err := os.Stat(schema.SessionTranscriptPath(root, siblingID)); err != nil || len(missing.Deleted) != 0 || len(missing.Skipped) != 0 {
+					t.Fatalf("unindexed CWD transcript: %v, response=%+v", err, missing)
+				}
+				resp := mustDeleteSession(t, web, id)
+				for _, file := range []string{schema.SessionTranscriptPath(stateDir, id), schema.SessionMetaPath(stateDir, id)} {
+					if _, err := os.Stat(file); !os.IsNotExist(err) {
+						t.Fatalf("expected %q removed: %v, response=%+v", file, err, resp)
+					}
+				}
+				state, ok := store.TargetState(localAppRef(id), id)
+				if !ok || state != hubcore.DeletionStateDeleted || len(resp.Deleted) != 1 || resp.Deleted[0] != id || len(resp.Skipped) != 0 {
+					t.Errorf("deleting %s: fence=%q deleted=%v skipped=%+v", id, state, resp.Deleted, resp.Skipped)
+				}
+			})
+			t.Run("published preview read", func(t *testing.T) {
+				reader := projectDeleteCanonicalSessionIDs[2]
+				const source = "<p>preview</p>"
+				writeRelFile(t, root, "chart.html", source)
+				display, err := htmlapps.Publish(t.Context(), stateDir, reader, "chart", "chart.html", os.Open)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := json.Marshal(display)
+				if err != nil {
+					t.Fatal(err)
+				}
+				result := llm.ToolResultData{Name: "display_html", ToolCallID: "chart", ToolState: raw}
+				turn := schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &result}}})
+				seedPastJournal(t, stateDir, reader, "", schema.SessionMeta{}, turn)
+				got, err := localHTMLDisplay(t.Context(), cfg, appwire.HTMLDisplayReadParams{SessionID: reader, DisplayID: display.DisplayID})
+				if err != nil || got.DisplayID != display.DisplayID || string(got.Data) != source {
+					t.Fatalf("read preview=%+v, err=%v", got, err)
+				}
+			})
 		})
 	}
 }
@@ -175,31 +187,11 @@ func TestSessionDeleteConfiguredStateGlobWithoutHTMLStore(t *testing.T) {
 // one ended session from a project with an unrelated survivor removes only
 // the target - siblings, their artifacts, and their decisions are untouched.
 func TestSessionDeleteRemovesOnlyTarget(t *testing.T) {
-	root := t.TempDir()
-	projectDir := filepath.Join(root, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	targetID := projectDeleteCanonicalSessionIDs[0]
 	survivorID := projectDeleteCanonicalSessionIDs[1]
-	writeSession(t, stateDir, targetID, project.CanonicalPath)
-	writeSession(t, stateDir, survivorID, project.CanonicalPath)
-	dbPath := filepath.Join(root, "index.db")
-	past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
-	archive := closeOnCleanup(t, hubcore.NewArchiveStore(dbPath))
-	favorite := closeOnCleanup(t, hubcore.NewFavoriteStore(dbPath))
-	seedProjectDeleteDecisions(t, archive, favorite, project.ID, targetID, survivorID)
-	web := NewWebServer(hubcore.WebConfig{
-		StateDir: root, Past: past, Archive: archive, Favorite: favorite, Roster: hubcore.NewRosterWithEntries(),
-	})
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{stateDirRoot: true}, targetID, survivorID)
+	stateDir, project, dbPath, past := f.stateDir, f.project, f.dbPath, f.past
+	archive, web := f.archive, f.web
 
 	resp := mustDeleteSession(t, web, targetID)
 	if len(resp.Deleted) != 1 || resp.Deleted[0] != targetID || len(resp.Skipped) != 0 {
@@ -242,32 +234,16 @@ func TestSessionDeleteRemovesOnlyTarget(t *testing.T) {
 // later reads, while an unrelated unknown ref keeps the pre-existing
 // retryable-unavailable behavior.
 func TestSessionDeletePersistsTerminalDeletionFence(t *testing.T) {
-	stateRoot := t.TempDir()
-	stateDir := filepath.Join(stateRoot, "projects", "session-delete-0123456789")
-	if err := os.MkdirAll(stateDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	projectDir := filepath.Join(stateRoot, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	targetID := projectDeleteCanonicalSessionIDs[0]
-	writeSession(t, stateDir, targetID, project.CanonicalPath)
-	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(stateRoot, "projects", "*")))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{memoryPast: true, noStores: true, noWeb: true}, targetID)
+	stateRoot := f.root
 	store, err := hubcore.NewDeletionStore(stateRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	web := NewWebServer(hubcore.WebConfig{
-		HubAddr: srv.Listener.Addr().String(), StateDir: stateRoot, Past: past,
+		HubAddr: srv.Listener.Addr().String(), StateDir: stateRoot, Past: f.past,
 		Roster: hubcore.NewRosterWithEntries(), DeletionStore: store,
 	})
 	srv.Config.Handler = web.Handler()
@@ -315,33 +291,16 @@ func TestSessionDeletePersistsTerminalDeletionFence(t *testing.T) {
 // of #5209: a sweep that refuses before removing the session must not leave a
 // terminal fence behind for a session that is still intact and resumable.
 func TestSessionDeleteFailedSweepReleasesItsDeletionFence(t *testing.T) {
-	stateRoot := t.TempDir()
-	stateDir := filepath.Join(stateRoot, "projects", "session-delete-0123456789")
-	if err := os.MkdirAll(stateDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	projectDir := filepath.Join(stateRoot, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	targetID := projectDeleteCanonicalSessionIDs[0]
-	writeSession(t, stateDir, targetID, project.CanonicalPath)
-	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(stateRoot, "projects", "*")))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{memoryPast: true, noStores: true, noWeb: true}, targetID)
 	store, err := hubcore.NewDeletionStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	web := NewWebServer(hubcore.WebConfig{
-		StateDir: stateRoot, Past: past, Roster: hubcore.NewRosterWithEntries(), DeletionStore: store,
+		StateDir: f.root, Past: f.past, Roster: hubcore.NewRosterWithEntries(), DeletionStore: store,
 	})
-	sessionsDir := filepath.Join(stateDir, "sessions")
+	sessionsDir := filepath.Join(f.stateDir, "sessions")
 	testperm.RequireUnwritableDirEnforced(t)
 	if err := os.Chmod(sessionsDir, 0o500); err != nil {
 		t.Fatal(err)
@@ -367,35 +326,19 @@ func TestSessionDeleteFailedSweepReleasesItsDeletionFence(t *testing.T) {
 // session; its fence must stay authoritative so the ref remains a terminal
 // deletion rather than falling back to retryable-unavailable.
 func TestSessionDeleteLateSweepFailureKeepsItsFence(t *testing.T) {
-	stateRoot := t.TempDir()
-	stateDir := filepath.Join(stateRoot, "projects", "session-delete-0123456789")
-	if err := os.MkdirAll(stateDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	projectDir := filepath.Join(stateRoot, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	targetID := projectDeleteCanonicalSessionIDs[0]
-	writeSession(t, stateDir, targetID, project.CanonicalPath)
-	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(stateRoot, "projects", "*")))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{memoryPast: true, noStores: true, noWeb: true}, targetID)
+	stateDir := f.stateDir
 	store, err := hubcore.NewDeletionStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	runDir := filepath.Join(stateRoot, "run")
+	runDir := filepath.Join(f.root, "run")
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	web := NewWebServer(hubcore.WebConfig{
-		StateDir: stateRoot, RunDir: runDir, Past: past,
+		StateDir: f.root, RunDir: runDir, Past: f.past,
 		Roster: hubcore.NewRosterWithEntries(), DeletionStore: store,
 	})
 	// The metadata removal succeeds; the rendezvous sweep that follows it
@@ -425,20 +368,10 @@ func TestSessionDeleteLateSweepFailureKeepsItsFence(t *testing.T) {
 // TestSessionDeleteRefusesLiveTarget covers half of n15j's verification #2: a
 // reachable live daemon refuses the delete with no partial artifact removal.
 func TestSessionDeleteRefusesLiveTarget(t *testing.T) {
-	root := t.TempDir()
-	projectDir := filepath.Join(root, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeSession(t, stateDir, webTestSessionID, project.CanonicalPath)
-	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{memoryPast: true, noStores: true, noWeb: true}, webTestSessionID)
+	stateDir := f.stateDir
 	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{SessionID: webTestSessionID, Status: "active"})
-	web := NewWebServer(hubcore.WebConfig{StateDir: root, Past: past, Roster: roster})
+	web := NewWebServer(hubcore.WebConfig{StateDir: f.root, Past: f.past, Roster: roster})
 
 	resp := mustDeleteSession(t, web, webTestSessionID)
 	if len(resp.Deleted) != 0 || len(resp.Skipped) != 1 || resp.Skipped[0].ID != webTestSessionID {
@@ -454,19 +387,8 @@ func TestSessionDeleteRefusesLiveTarget(t *testing.T) {
 // (the API-log ownership gate) is refused with no partial artifact removal,
 // even though the roster itself doesn't yet show it live.
 func TestSessionDeleteRefusesWhenAlreadyReserved(t *testing.T) {
-	root := t.TempDir()
-	projectDir := filepath.Join(root, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeSession(t, stateDir, webTestSessionID, project.CanonicalPath)
-	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-	web := NewWebServer(hubcore.WebConfig{StateDir: root, Past: past, Roster: hubcore.NewRosterWithEntries()})
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{memoryPast: true, noStores: true, stateDirRoot: true}, webTestSessionID)
+	stateDir, web := f.stateDir, f.web
 
 	resumeLogger, err := llm.NewSessionAPILogger(stateDir)
 	if err != nil {
@@ -490,23 +412,10 @@ func TestSessionDeleteRefusesWhenAlreadyReserved(t *testing.T) {
 
 // Deleting a session removes only that session's daemon log.
 func TestSessionDeleteRemovesTheSessionsDaemonLog(t *testing.T) {
-	root := t.TempDir()
-	projectDir := filepath.Join(root, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	targetID := projectDeleteCanonicalSessionIDs[0]
 	survivorID := projectDeleteCanonicalSessionIDs[1]
-	writeSession(t, stateDir, targetID, project.CanonicalPath)
-	writeSession(t, stateDir, survivorID, project.CanonicalPath)
-	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-
-	runDir := filepath.Join(root, "run")
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{memoryPast: true, noStores: true, noWeb: true}, targetID, survivorID)
+	runDir := filepath.Join(f.root, "run")
 	logDir := filepath.Join(runDir, "logs")
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -520,7 +429,7 @@ func TestSessionDeleteRemovesTheSessionsDaemonLog(t *testing.T) {
 	}
 
 	web := NewWebServer(hubcore.WebConfig{
-		StateDir: root, RunDir: runDir, Past: past, Roster: hubcore.NewRosterWithEntries(),
+		StateDir: f.root, RunDir: runDir, Past: f.past, Roster: hubcore.NewRosterWithEntries(),
 	})
 	resp := mustDeleteSession(t, web, targetID)
 	if len(resp.Deleted) != 1 || resp.Deleted[0] != targetID {
@@ -539,25 +448,13 @@ func TestSessionDeleteRemovesTheSessionsDaemonLog(t *testing.T) {
 func TestSessionDeleteRemovesTheSessionsScratchTree(t *testing.T) {
 	tmp := testfs.CanonicalTempDir(t)
 	t.Setenv("TMPDIR", tmp)
-	root := t.TempDir()
-	projectDir := filepath.Join(root, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	targetID := projectDeleteCanonicalSessionIDs[0]
 	survivorID := projectDeleteCanonicalSessionIDs[1]
-	writeSession(t, stateDir, targetID, project.CanonicalPath)
-	writeSession(t, stateDir, survivorID, project.CanonicalPath)
-	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{memoryPast: true, noStores: true, stateDirRoot: true}, targetID, survivorID)
 	targetTree := mintEndedScratchTree(t, targetID, "CHILD1")
 	survivorTree := mintEndedScratchTree(t, survivorID)
 
-	web := NewWebServer(hubcore.WebConfig{StateDir: root, Past: past, Roster: hubcore.NewRosterWithEntries()})
+	web := f.web
 	resp := mustDeleteSession(t, web, targetID)
 	if len(resp.Deleted) != 1 || resp.Deleted[0] != targetID {
 		t.Fatalf("session should have been deleted: %+v", resp)
@@ -575,28 +472,27 @@ func TestSessionDeleteRemovesTheSessionsScratchTree(t *testing.T) {
 func TestSessionDeleteRemovesTheTreeInTheDaemonsTempDir(t *testing.T) {
 	hubTmp := testfs.CanonicalTempDir(t)
 	daemonTmp := testfs.CanonicalTempDir(t)
-	root := t.TempDir()
-	project, err := identifier.ResolveProject(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", project.ID)
 	sessionID := projectDeleteCanonicalSessionIDs[0]
-	writeSession(t, stateDir, sessionID, project.CanonicalPath)
-	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta.ScratchTempDir = daemonTmp
-	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-		t.Fatal(err)
-	}
-	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{
+		memoryPast:   true,
+		noStores:     true,
+		stateDirRoot: true,
+		prepare: func(f *projectDeleteFixture) {
+			meta, err := schema.LoadSessionMeta(f.stateDir, sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta.ScratchTempDir = daemonTmp
+			if err := schema.SaveSessionMeta(f.stateDir, meta); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}, sessionID)
 	t.Setenv("TMPDIR", daemonTmp)
 	tree := mintEndedScratchTree(t, sessionID)
 	t.Setenv("TMPDIR", hubTmp)
 
-	web := NewWebServer(hubcore.WebConfig{StateDir: root, Past: past, Roster: hubcore.NewRosterWithEntries()})
+	web := f.web
 	if resp := mustDeleteSession(t, web, sessionID); len(resp.Deleted) != 1 {
 		t.Fatalf("session should have been deleted: %+v", resp)
 	}
@@ -605,23 +501,54 @@ func TestSessionDeleteRemovesTheTreeInTheDaemonsTempDir(t *testing.T) {
 	}
 }
 
+// A delegate can keep its scratch in another base than its root. Deleting the
+// root removes its tree from the bases its delegates recorded too.
+func TestSessionDeleteRemovesTheTreeInADelegatesTempDir(t *testing.T) {
+	hubTmp, rootTmp, delegateTmp := testfs.CanonicalTempDir(t), testfs.CanonicalTempDir(t), testfs.CanonicalTempDir(t)
+	rootID, childID := projectDeleteCanonicalSessionIDs[0], projectDeleteCanonicalSessionIDs[1]
+	now := time.Now()
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{
+		memoryPast:   true,
+		noStores:     true,
+		stateDirRoot: true,
+		prepare: func(f *projectDeleteFixture) {
+			for _, meta := range []schema.SessionMeta{
+				{ID: rootID, ScratchTempDir: rootTmp},
+				{ID: childID, ScratchTempDir: delegateTmp, ParentSessionID: rootID},
+			} {
+				meta.CreatedAt, meta.UpdatedAt = now, now
+				meta.EnvInfo = schema.EnvironmentInfo{WorkingDir: f.project.CanonicalPath}
+				if err := schema.SaveSessionMeta(f.stateDir, meta); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+	}, rootID, childID)
+	var trees []string
+	for _, base := range []string{rootTmp, delegateTmp} {
+		t.Setenv("TMPDIR", base)
+		trees = append(trees, mintEndedScratchTree(t, rootID, childID))
+	}
+	t.Setenv("TMPDIR", hubTmp)
+
+	web := f.web
+	if resp := mustDeleteSession(t, web, rootID); !slices.Contains(resp.Deleted, rootID) {
+		t.Fatalf("session should have been deleted: %+v", resp)
+	}
+	for _, tree := range trees {
+		if _, err := os.Lstat(tree); !os.IsNotExist(err) {
+			t.Errorf("the delete left the tree %s: %v", tree, err)
+		}
+	}
+}
+
 // TestSessionDeleteRemovesCrashedSessionAndRendezvous covers n15j's
 // verification #3, reusing kata 8at6's crash-vs-live predicate: a confirmed
 // crash marker is deletable, and its stale rendezvous records go with it.
 func TestSessionDeleteRemovesCrashedSessionAndRendezvous(t *testing.T) {
-	root := t.TempDir()
-	projectDir := filepath.Join(root, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeSession(t, stateDir, webTestSessionID, project.CanonicalPath)
-	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-	runDir := filepath.Join(root, "run")
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{memoryPast: true, noStores: true, noWeb: true}, webTestSessionID)
+	stateDir := f.stateDir
+	runDir := filepath.Join(f.root, "run")
 	staleEntry := rendezvous.Entry{
 		PID:       4242,
 		Protocol:  appwire.ProtocolVersion,
@@ -634,7 +561,7 @@ func TestSessionDeleteRemovesCrashedSessionAndRendezvous(t *testing.T) {
 	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
 		Entry: staleEntry, SessionID: webTestSessionID, Status: "errored", Crashed: true,
 	})
-	web := NewWebServer(hubcore.WebConfig{StateDir: root, RunDir: runDir, Past: past, Roster: roster})
+	web := NewWebServer(hubcore.WebConfig{StateDir: f.root, RunDir: runDir, Past: f.past, Roster: roster})
 
 	resp := mustDeleteSession(t, web, webTestSessionID)
 	if len(resp.Deleted) != 1 || resp.Deleted[0] != webTestSessionID || len(resp.Skipped) != 0 {
@@ -658,31 +585,11 @@ func TestSessionDeleteRemovesCrashedSessionAndRendezvous(t *testing.T) {
 // is safe (the second call is a clean no-op, not an error), and an unrelated
 // session's archive/favorite/index rows survive throughout.
 func TestSessionDeleteIsIdempotent(t *testing.T) {
-	root := t.TempDir()
-	projectDir := filepath.Join(root, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	targetID := projectDeleteCanonicalSessionIDs[0]
 	unrelatedID := projectDeleteCanonicalSessionIDs[1]
-	writeSession(t, stateDir, targetID, project.CanonicalPath)
-	writeSession(t, stateDir, unrelatedID, project.CanonicalPath)
-	dbPath := filepath.Join(root, "index.db")
-	past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
-	archive := closeOnCleanup(t, hubcore.NewArchiveStore(dbPath))
-	favorite := closeOnCleanup(t, hubcore.NewFavoriteStore(dbPath))
-	seedProjectDeleteDecisions(t, archive, favorite, project.ID, targetID, unrelatedID)
-	web := NewWebServer(hubcore.WebConfig{
-		StateDir: root, Past: past, Archive: archive, Favorite: favorite, Roster: hubcore.NewRosterWithEntries(),
-	})
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{stateDirRoot: true}, targetID, unrelatedID)
+	project, dbPath, past := f.project, f.dbPath, f.past
+	archive, web := f.archive, f.web
 
 	firstResp := mustDeleteSession(t, web, targetID)
 	if len(firstResp.Deleted) != 1 || firstResp.Deleted[0] != targetID {
@@ -706,73 +613,61 @@ func TestSessionDeleteIsIdempotent(t *testing.T) {
 	}
 }
 
-// TestSessionDeleteRejectsRemoteSource covers the "never offer this for a
-// remote-source thread" safety contract: a non-local ref is refused outright,
-// never routed into local filesystem cleanup.
-func TestSessionDeleteRejectsRemoteSource(t *testing.T) {
-	root := t.TempDir()
-	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
-	web := NewWebServer(hubcore.WebConfig{StateDir: root, Past: past, Roster: hubcore.NewRosterWithEntries()})
-
-	_, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: "remote:" + webTestSessionID})
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
-		t.Fatalf("remote-source delete error = %v, want invalid params", err)
+func TestSessionDeleteRejectsInvalidRequests(t *testing.T) {
+	emptyRootWeb := func(t *testing.T) *WebServer {
+		t.Helper()
+		root := t.TempDir()
+		past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
+		return NewWebServer(hubcore.WebConfig{StateDir: root, Past: past, Roster: hubcore.NewRosterWithEntries()})
 	}
-}
-
-// TestSessionDeleteRejectsInvalidSessionID guards the "never infer a
-// filesystem path from an unvalidated ID" contract: a well-formed ref
-// (passes the dispatcher's own generic ref syntax, so it reaches this
-// handler) whose session ID is not a real identifier.ValidateSessionID value
-// must be rejected before any path is built from it, not swallowed into a
-// silent no-op.
-func TestSessionDeleteRejectsInvalidSessionID(t *testing.T) {
-	root := t.TempDir()
-	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
-	web := NewWebServer(hubcore.WebConfig{StateDir: root, Past: past, Roster: hubcore.NewRosterWithEntries()})
-
-	_, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: "local:not-a-real-session-id"})
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
-		t.Fatalf("malformed session ID error = %v, want invalid params", err)
-	}
-}
-
-func TestSessionDeleteRejectsMalformedRef(t *testing.T) {
-	web := NewWebServer(hubcore.WebConfig{Past: hubcore.NewPastIndex("")})
-
-	_, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{})
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
-		t.Fatalf("empty-ref delete error = %v, want invalid params", err)
-	}
-}
-
-func TestSessionDeleteFailsWithoutPastIndex(t *testing.T) {
-	web := NewWebServer(hubcore.WebConfig{})
-
-	_, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: "local:" + webTestSessionID})
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInternalError {
-		t.Fatalf("missing-past delete error = %v, want internal error", err)
+	for _, tc := range []struct {
+		name     string
+		web      func(t *testing.T) *WebServer
+		params   appwire.SessionDeleteParams
+		wantCode int
+	}{
+		{
+			name:     "remote source gets invalid params",
+			web:      emptyRootWeb,
+			params:   appwire.SessionDeleteParams{Ref: "remote:" + webTestSessionID},
+			wantCode: appwire.CodeInvalidParams,
+		},
+		{
+			name:     "invalid session ID gets invalid params",
+			web:      emptyRootWeb,
+			params:   appwire.SessionDeleteParams{Ref: "local:not-a-real-session-id"},
+			wantCode: appwire.CodeInvalidParams,
+		},
+		{
+			name: "malformed ref gets invalid params",
+			web: func(*testing.T) *WebServer {
+				return NewWebServer(hubcore.WebConfig{Past: hubcore.NewPastIndex("")})
+			},
+			params:   appwire.SessionDeleteParams{},
+			wantCode: appwire.CodeInvalidParams,
+		},
+		{
+			name: "missing past index gets internal error",
+			web: func(*testing.T) *WebServer {
+				return NewWebServer(hubcore.WebConfig{})
+			},
+			params:   appwire.SessionDeleteParams{Ref: "local:" + webTestSessionID},
+			wantCode: appwire.CodeInternalError,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := dispatchSessionDelete(t, tc.web(t), tc.params)
+			var wireErr appwire.WireError
+			if !errors.As(err, &wireErr) || wireErr.Code != tc.wantCode {
+				t.Fatalf("delete error = %v, want wire code %d", err, tc.wantCode)
+			}
+		})
 	}
 }
 
 func TestSessionDeletePreservesSuccessAfterNavigationFailure(t *testing.T) {
-	root := t.TempDir()
-	projectDir := filepath.Join(root, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeSession(t, stateDir, webTestSessionID, project.CanonicalPath)
-	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-	web := NewWebServer(hubcore.WebConfig{StateDir: root, Past: past, Roster: hubcore.NewRosterWithEntries()})
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{memoryPast: true, noStores: true, stateDirRoot: true}, webTestSessionID)
+	stateDir, past, web := f.stateDir, f.past, f.web
 	failingSource := newTestNavigationSource(time.Unix(1_700_000_000, 0).UTC())
 	failingSource.err = errors.New("capture failed")
 	web.navigation = newTestNavigationService(t, failingSource)
@@ -790,30 +685,16 @@ func TestSessionDeletePreservesSuccessAfterNavigationFailure(t *testing.T) {
 }
 
 func TestSessionDeleteRemovesPinAssignmentButKeepsEmptySection(t *testing.T) {
-	root := t.TempDir()
-	projectDir := filepath.Join(root, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
 	targetID := projectDeleteCanonicalSessionIDs[0]
-	writeSession(t, stateDir, targetID, project.CanonicalPath)
-	dbPath := filepath.Join(root, "index.db")
-	past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noStores: true, noWeb: true}, targetID)
+	dbPath, past := f.dbPath, f.past
 	pinStore := closeOnCleanup(t, hubcore.NewPinSectionStore(dbPath))
 	section, _, err := pinStore.CreateOrReuseAndAssign("Research", "", targetID, time.Unix(1, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
 	web := NewWebServer(hubcore.WebConfig{
-		StateDir: root, Past: past, PinSections: pinStore, Roster: hubcore.NewRosterWithEntries(),
+		StateDir: f.root, Past: past, PinSections: pinStore, Roster: hubcore.NewRosterWithEntries(),
 	})
 
 	response := mustDeleteSession(t, web, targetID)
@@ -831,23 +712,9 @@ func TestSessionDeleteRemovesPinAssignmentButKeepsEmptySection(t *testing.T) {
 }
 
 func TestSessionDeleteRetryScrubsPinAfterArtifactsAreAlreadyGone(t *testing.T) {
-	root := t.TempDir()
-	projectDir := filepath.Join(root, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
 	targetID := projectDeleteCanonicalSessionIDs[0]
-	writeSession(t, stateDir, targetID, project.CanonicalPath)
-	dbPath := filepath.Join(root, "index.db")
-	past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noStores: true, noWeb: true}, targetID)
+	dbPath, past := f.dbPath, f.past
 	pinStore := closeOnCleanup(t, hubcore.NewPinSectionStore(dbPath))
 	if _, _, err := pinStore.CreateOrReuseAndAssign("Research", "", targetID, time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
@@ -857,7 +724,7 @@ func TestSessionDeleteRetryScrubsPinAfterArtifactsAreAlreadyGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	web := NewWebServer(hubcore.WebConfig{
-		StateDir: root, Past: past, PinSections: pinStore, Roster: hubcore.NewRosterWithEntries(),
+		StateDir: f.root, Past: past, PinSections: pinStore, Roster: hubcore.NewRosterWithEntries(),
 	})
 
 	oldRemove := removeProjectSessionFile
@@ -910,18 +777,8 @@ func TestSessionDeleteRetryScrubsPinAfterArtifactsAreAlreadyGone(t *testing.T) {
 // shared InputsVersion so the tree memo is busted even without a past-index
 // delta.
 func TestSessionDeleteRefreshesRosterAndBustsTreeMemo(t *testing.T) {
-	root := t.TempDir()
-	projectDir := filepath.Join(root, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeSession(t, stateDir, webTestSessionID, project.CanonicalPath)
-	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{memoryPast: true, noStores: true, noWeb: true}, webTestSessionID)
+	past := f.past
 
 	// A retained crash marker unblocks deletion (kata 8at6) while still being
 	// listed by the roster snapshot the tree is built from.
@@ -942,7 +799,7 @@ func TestSessionDeleteRefreshesRosterAndBustsTreeMemo(t *testing.T) {
 
 	inputs := &hubcore.InputsVersion{}
 	web := NewWebServer(hubcore.WebConfig{
-		StateDir: root, Past: past, Roster: roster, Inputs: inputs,
+		StateDir: f.root, Past: past, Roster: roster, Inputs: inputs,
 		PokeAttention: func() { events = append(events, "poke") },
 	})
 	before := inputs.Load()
@@ -1047,14 +904,15 @@ func TestSessionDeletePreservesDaemonOwnedDelegates(t *testing.T) {
 				name = status + "/nested"
 			}
 			t.Run(name, func(t *testing.T) {
-				root := t.TempDir()
-				projectDir := filepath.Join(root, "project")
-				if err := os.MkdirAll(projectDir, 0755); err != nil {
-					t.Fatal(err)
-				}
-				stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
 				rootID, parentID, childID := projectDeleteCanonicalSessionIDs[0], projectDeleteCanonicalSessionIDs[1], projectDeleteCanonicalSessionIDs[2]
-				writeSession(t, stateDir, rootID, projectDir)
+				f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{
+					memoryPast:      true,
+					noStores:        true,
+					noWeb:           true,
+					sessionWorkDirs: map[string]string{rootID: "project"},
+				}, rootID)
+				stateDir := f.stateDir
+				projectDir := filepath.Join(f.root, "project")
 				events := []map[string]any{}
 				addChild := func(id, parent, parentDelegate, delegate string) {
 					writeSession(t, stateDir, id, projectDir)
@@ -1082,7 +940,7 @@ func TestSessionDeletePreservesDaemonOwnedDelegates(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(stateDir, "sessions", rootID, "delegates.jsonl"), append(append([]byte("{\"version\":1}\n"), batch...), '\n'), 0600); err != nil {
 					t.Fatal(err)
 				}
-				past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
+				past := f.past
 				if _, err := past.Rebuild(); err != nil {
 					t.Fatal(err)
 				}
@@ -1122,27 +980,24 @@ func TestSessionDeletePreservesDaemonOwnedDelegates(t *testing.T) {
 func TestSessionDeleteAllowsIndependentForkOfLiveDaemon(t *testing.T) {
 	for _, status := range []string{appwire.ThreadStatusActive, appwire.ThreadStatusRestartRequired} {
 		t.Run(status, func(t *testing.T) {
-			root := t.TempDir()
-			projectDir := filepath.Join(root, "project")
-			if err := os.MkdirAll(projectDir, 0755); err != nil {
-				t.Fatal(err)
-			}
-			stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
 			rootID, forkID := projectDeleteCanonicalSessionIDs[0], projectDeleteCanonicalSessionIDs[1]
-			writeSession(t, stateDir, rootID, projectDir)
-			writeSession(t, stateDir, forkID, projectDir)
-			meta, err := schema.LoadSessionMeta(stateDir, forkID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			meta.ParentSessionID = rootID
-			if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-				t.Fatal(err)
-			}
-			past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
-			if _, err := past.Rebuild(); err != nil {
-				t.Fatal(err)
-			}
+			f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{
+				memoryPast:      true,
+				noStores:        true,
+				noWeb:           true,
+				sessionWorkDirs: map[string]string{rootID: "project", forkID: "project"},
+				prepare: func(f *projectDeleteFixture) {
+					meta, err := schema.LoadSessionMeta(f.stateDir, forkID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					meta.ParentSessionID = rootID
+					if err := schema.SaveSessionMeta(f.stateDir, meta); err != nil {
+						t.Fatal(err)
+					}
+				},
+			}, rootID, forkID)
+			stateDir, past := f.stateDir, f.past
 			roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{SessionID: rootID, Status: status})
 			web := NewWebServer(hubcore.WebConfig{Past: past, Roster: roster})
 			response, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: localAppRef(forkID)})

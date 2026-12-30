@@ -1014,6 +1014,22 @@ export interface EvenerThread {
    */
   manager?: boolean;
   /**
+   * SessionSpawning is the session's start-time allowance to start
+   * independent child sessions, reported by the session itself. It is not a
+   * runtime setting: nothing can turn it on or off after the session starts.
+   */
+  sessionSpawning?: boolean;
+  /**
+   * DisableMemory is the session's persisted memory opt-out, reported by the
+   * session itself. It is a start-time property.
+   */
+  disableMemory?: boolean;
+  /**
+   * NonInteractive is the session's persisted headless/non-interactive
+   * setting, reported by the session itself. It is a start-time property.
+   */
+  nonInteractive?: boolean;
+  /**
    * ResumeRequired means recovery stopped this session and automatic actions
    * must wait for an explicit thread/resume. Saved transcripts remain readable.
    */
@@ -1078,6 +1094,13 @@ export interface EvenerThread {
    */
   queue: QueueState;
   pendingMutations?: PendingMutation[];
+  /**
+   * WaitingInputUnknown says that this answer could not tell which accepted
+   * input still waits: no daemon answered for it, and its saved record could
+   * not be read or may be out of date. Queue and PendingMutations are then
+   * empty for want of an answer, and a client keeps the waiting input it shows.
+   */
+  waitingInputUnknown?: boolean;
   /**
    * MutationStateAuthoritative identifies a daemon snapshot that can settle
    * uncertain sends. Saved transcript data cannot prove a mutation absent.
@@ -1456,6 +1479,11 @@ export interface FeatureSet {
   transcriptDisplaySettings?: boolean;
   keybindingsSettings?: boolean;
   threadStartIdempotency?: boolean;
+  /**
+   * ThreadForkIdempotency marks a hub that accepts clientMutationId on
+   * thread/fork and answers a repeated request with the fork it already made.
+   */
+  threadForkIdempotency?: boolean;
   /**
    * FileInput marks a server that accepts {type:"file"} input items on
    * input-bearing mutations and start paths.
@@ -2942,6 +2970,8 @@ export interface LaunchConfigLayer {
   providerIdleTimeout?: string;
   sandbox?: string;
   commitProvenance?: string;
+  sessionSpawning?: boolean;
+  worktreeDir?: string;
   sandboxNet?: boolean;
   maxRounds?: number;
   maxSubagentDepth?: number;
@@ -2984,6 +3014,7 @@ export interface LaunchConfigResolved {
   repo?: RepoLaunchConfigStatus;
   local?: RepoLaunchConfigStatus;
   mcp?: RepoLaunchConfigStatus;
+  namedMcp?: RepoLaunchConfigStatus[];
   diagnostics?: LaunchConfigDiagnostic[];
 }
 
@@ -3185,6 +3216,11 @@ export interface ModelDescriptor {
   inputCostPerMillion?: number;
   outputCostPerMillion?: number;
   reasoningEffortLevels?: string[];
+  /**
+   * DefaultReasoningEffort names the tier used without a configured effort,
+   * when the model states it or the provider adapter actually uses it.
+   */
+  defaultReasoningEffort?: string;
   /**
    * Warnings carries the registry's resolved-row notes (e.g. a global-only
    * model under a regional Vertex location) so the model picker can flag a
@@ -3952,6 +3988,12 @@ export interface PendingMutation {
   projectionState: string;
 }
 
+export interface PendingMutationsChangedParams {
+  threadId: string;
+  ref: string;
+  pendingMutations: PendingMutation[];
+}
+
 export interface PendingQuestion {
   question: string;
   options?: string[];
@@ -4053,13 +4095,9 @@ export interface PluginEntry {
   installedAt: number;
   lastUpdated: number;
   /**
-   * UpdateAvailable is true when the last evener/plugin/checkUpdates found a
-   * newer version: a newer remote commit for a git-backed plugin, or new
-   * contents in its marketplace, which the check refreshes first, for one
-   * stored in its marketplace's own repo. Absent means no known update: no check has run,
-   * the check found the plugin current or could not read its source, or the
-   * plugin is used in place from a directory. Clients offer Upgrade only when
-   * it is true.
+   * UpdateAvailable means a check found a different revision for this
+   * installation. A missing flag also covers unknown revisions, failed
+   * checks, and sources used in place. Offer Upgrade only when true.
    */
   updateAvailable?: boolean;
 }
@@ -4271,6 +4309,11 @@ export interface QueueState {
   ids?: string[];
   clientMutationIds?: string[];
   texts?: string[];
+  /**
+   * Actors names the sender at each queue position when any entry came
+   * from a Manager. The queue can arrive before PendingMutations.
+   */
+  actors?: SessionActor[];
   /**
    * SkillNames is FIFO-aligned with Preview and carries each entry's
    * canonical skill selections (empty slice for an entry with none), so
@@ -4572,14 +4615,14 @@ export interface ScheduleSetEnabledParams {
 
 export interface SearchHit {
   /**
-   * TranscriptKey and Position name the transcript item the message is, as
-   * a thread read's items carry them, so a client opens the session at it.
+   * TranscriptKey and Position identify the matching thread item. A client
+   * can open the session without jumping to that item.
    */
   transcriptKey: string;
   position: ThreadItemPosition;
   /**
-   * Snippet is the message around its first match, one line, in parts: a
-   * part with match set is text the search matched.
+   * Snippet shows context around a match, favoring the first quoted
+   * phrase. Render marked runs as highlighted text.
    */
   snippet: SearchSnippetPart[];
 }
@@ -4605,7 +4648,7 @@ export interface SearchResponse {
   /**
    * InSessions lists the sessions whose messages match, each with its hits
    * (S14), newest session first: live sessions, then ended ones. Absent when
-   * none match, and from an older hub.
+   * none match, when the message index is unavailable, or on older hubs.
    */
   inSessions?: SearchResult[];
   /**
@@ -4663,7 +4706,8 @@ export interface SearchResult {
    * TopLevel names the top-level session this hit groups under when the
    * hit is a subagent session: its first non-subagent ancestor, then
    * through fork supersessions to the row the navigation tree would show.
-   * Present when a child’s ancestry resolves in a scoped search or in the Past group.
+   * The hub supplies it for children with resolved ancestry in Past and,
+   * with sessionKind "all", in the other groups too.
    */
   topLevel?: SearchTopLevel;
 }
@@ -4870,6 +4914,8 @@ export interface SessionActivitySummary {
 export interface SessionActor {
   kind: string;
   managerRef?: string;
+  agentRef?: string;
+  agentSessionId?: string;
 }
 
 export interface SessionActorProof {
@@ -5158,11 +5204,21 @@ export interface SessionMessageRequest {
   clientMutationId: string;
   text: string;
   provenance?: Causal;
+  /**
+   * From is set only between hubs, by the sender's own hub.
+   */
+  from?: SessionMessageSender;
 }
 
 export interface SessionMessageResponse {
   delivery: string;
   messageId: string;
+}
+
+export interface SessionMessageSender {
+  ref: string;
+  name: string;
+  project?: string;
 }
 
 export interface SessionObservationMetadata {
@@ -5230,6 +5286,7 @@ export interface SessionOperationRequest {
   schedule?: ScheduleRequest;
   peers?: SessionPeersRequest;
   message?: SessionMessageRequest;
+  spawn?: SessionSpawnRequest;
 }
 
 export interface SessionOperationResponse {
@@ -5281,11 +5338,20 @@ export interface SessionPeerTasks {
 export interface SessionPeersRequest {
   search?: string;
   cursor?: string;
+  /**
+   * Source is set between hubs: what the asking hub calls the answering one.
+   * Rows carry refs under it, so search and page limits see the final text.
+   */
+  source?: string;
 }
 
 export interface SessionPeersResponse {
   peers: SessionPeer[];
   nextCursor?: string;
+  /**
+   * Unreachable names the connected hosts whose sessions are missing.
+   */
+  unreachable?: string[];
 }
 
 export interface SessionPinAssignParams {
@@ -5368,6 +5434,11 @@ export interface SessionSource {
   state: SessionSourceState;
 }
 
+export interface SessionSpawnRequest {
+  task: string;
+  clientMutationId: string;
+}
+
 export interface SessionStatusArguments {
   hub: SessionStatusTarget;
 }
@@ -5437,10 +5508,16 @@ export interface SessionToolsInput {
 
 export interface SessionToolsPeerParams {
   hubId: string;
+  peerKey?: string;
+  challenge?: string;
+  proof?: string;
 }
 
 export interface SessionToolsPeerResponse {
   hubId: string;
+  peerKey?: string;
+  challenge?: string;
+  proof?: string;
 }
 
 export interface SessionURL {
@@ -5670,37 +5747,28 @@ export interface SettingsOverviewResponse {
 
 export interface SettingsPastIndexOverview {
   /**
-   * Path is the past-index SQLite file path, tilde-shortened against $HOME.
-   * Source: web_settings.go tildeHome(cfg.PastIndexPath).
+   * Path names the mirror beside past_index_db, with the home directory
+   * abbreviated as ~.
    */
   path?: string;
   /**
-   * Size is a human-readable file size (e.g. "48 MB"), empty if the file
-   * does not exist yet. Source: web_settings.go fileSizeHuman(cfg.PastIndexPath).
+   * Size is the mirror file's human-readable size when available.
    */
   size?: string;
   /**
-   * PerPage is the configured /past results-per-page.
-   * Source: web_settings.go settingsData.PastPerPage (cfg.PastPerPage).
+   * PerPage reports past_results_per_page. Search has its own result limits.
    */
   perPage?: number;
   /**
-   * Count is the total number of indexed session metas, all-time — NOT a
-   * count of currently-live/running sessions. The legacy storage.html
-   * template's own copy calls this "currently tracking N sessions", which is
-   * this same all-time indexed total. A genuine live-daemon count exists
-   * (cfg.Roster) but is intentionally not surfaced here: no legacy settings
-   * template ever rendered one.
-   * Source: web_settings.go settingsData.PastCount (len(cfg.Past.AllMetas())).
+   * Count is the number of session entries in memory. It can include live
+   * sessions and can be positive before the hub builds the mirror.
    */
   count?: number;
 }
 
 export interface SettingsStorageOverview {
   /**
-   * StateDir is the root directory for hub state: auth token, credentials,
-   * and project sub-directories.
-   * Source: web_settings.go settingsData.StateDir (cfg.StateDir).
+   * StateDir derives from state_glob and can differ from hub_state_root.
    */
   stateDir?: string;
 }
@@ -5722,15 +5790,22 @@ export interface SignInEntry {
    */
   id: string;
   /**
+   * Name is what a paired device was called when its user approved it. It is
+   * empty for any other sign-in.
+   */
+  name?: string;
+  /**
    * UserAgent is what the client called itself when it signed in.
    */
   userAgent: string;
   /**
-   * CreatedAt is Unix milliseconds.
+   * CreatedAt is Unix milliseconds: when the client signed in or, until an
+   * approved device first connects, when it was approved.
    */
   createdAt: number;
   /**
-   * LastUsedAt is Unix milliseconds, recorded at most once a day.
+   * LastUsedAt is Unix milliseconds, recorded at most once a day. It is zero for
+   * an approved device that has not connected yet.
    */
   lastUsedAt: number;
   /**
@@ -6073,6 +6148,12 @@ export interface ThreadForceStopParams {
 
 export interface ThreadForkParams {
   ref: string;
+  /**
+   * ClientMutationID names this request so that asking again with the same
+   * parameters answers with the session the first request made. Only a server
+   * that announces FeatureSet.ThreadForkIdempotency accepts it.
+   */
+  clientMutationId?: string;
   editedInput?: string;
   label?: string;
   modelProvider?: string;
@@ -6472,6 +6553,18 @@ export interface ThreadMetadataReadParams {
   ref: string;
 }
 
+export interface ThreadMeters {
+  contextPressure?: number;
+  contextUsed?: number;
+  contextWindow?: number;
+  contextAssumed?: boolean;
+  compactionThreshold?: number;
+  usage?: EvenerUsage;
+  cost?: string;
+  workMillis?: number;
+  activeTurnStartedAt?: number;
+}
+
 export interface ThreadModelChangedParams {
   threadId: string;
   ref: string;
@@ -6861,6 +6954,17 @@ export interface ThreadStatusChangedParams {
    * vintage — the absent id never outlives the turn it would have named.
    */
   endedTurnId?: string;
+  /**
+   * Meters carries the thread's context, token, cost and work figures as a
+   * read returns them now, so a client that is already open shows the same
+   * ones. A turn's figures settle at its end, which is a status change; when
+   * they move with no turn running, the daemon repeats the resting status to
+   * carry them.
+   *
+   * ABSENT MEANS "NO UPDATE": an older daemon and a descendant's frame omit
+   * it. Present, it is complete, and a figure it omits is one a read omits.
+   */
+  meters?: ThreadMeters;
 }
 
 export interface ThreadTranscriptListParams {
@@ -7383,6 +7487,7 @@ export const METHOD_NAMES = [
   "evener/runtime/session/unwatch",
   "evener/runtime/session/cancel",
   "evener/hub/session-tools/input",
+  "evener/hub/session-tools/peer",
   "thread/list",
   "thread/read",
   "evener/thread/history/read",
@@ -7635,6 +7740,7 @@ export const NOTIFICATION_NAMES = [
   "thread/status/changed",
   "thread/queueChanged",
   "thread/conversation-provenance/changed",
+  "thread/pending-mutations/changed",
   "evener/thread/name/changed",
   "thread/model/changed",
   "thread/reasoning-effort/changed",
@@ -8075,6 +8181,11 @@ export const SHIPPED_TRANSCRIPT_DISPLAY_DEFAULTS: TranscriptDisplayDefaults = {
   }
 };
 
+/**
+ * The wire's bound on a session's latest tool intent, counted in Unicode code points.
+ */
+export const MAX_INTENT_RUNES = 200;
+
 export const WIRE_FIELD_KEYS = {
   ThreadItemPosition: ["entry", "item", "sub"],
   TurnError: ["message", "additionalDetails", "codexErrorInfo", "source", "title", "hint", "cause"],
@@ -8084,7 +8195,7 @@ export const WIRE_FIELD_KEYS = {
   InputMention: ["kind", "name", "offset"],
   OutputImage: ["source", "name", "mediaType", "size", "url", "sha", "path"],
   AttachedFile: ["name", "mediaType", "size", "sha", "path", "marker"],
-  QueueState: ["depth", "revision", "preview", "ids", "clientMutationIds", "texts", "skillNames", "commandNames", "mentions", "imageCounts", "fileCounts"],
+  QueueState: ["depth", "revision", "preview", "ids", "clientMutationIds", "texts", "actors", "skillNames", "commandNames", "mentions", "imageCounts", "fileCounts"],
   EvenerUsage: ["inputTokens", "outputTokens", "cacheReadTokens", "totalTokens"],
   EvenerDelegateInfo: ["runGeneration", "delegateId", "ownerSessionId", "logicalOwnerSessionId", "rootSessionId", "childSessionId", "childRef", "transcriptRef", "parentDelegateId", "type", "lifecycle", "phase", "status", "outcome", "reason", "error", "terminal", "resumable", "needsAttention", "notResumableReason", "projectionRevision", "reportPreview", "reportPreviewTruncated", "task", "description", "agentType", "requestedModel", "resolvedProfileId", "resolvedModel", "model", "reasoningEffort", "originTurnId", "originToolCallId", "originItemId", "runStartedAt", "runEndedAt", "latestActivityAt", "drainHeldByJobs", "runningJobCount", "oldestRunningJobStartedAt", "drainHeldBySubagents", "runningSubagentCount", "holdSequence", "latestIntent", "runningForMs", "quietForMs", "durationMs", "packetKind", "message", "structuredResult", "structuredResultValid", "structuredResultReason", "warnings", "diagnostics", "exhaustionBudget", "exhaustionLimit", "exhaustionResumable", "delegationAllowance", "parentWatchGranted", "usage", "worktree"],
   JobActivityWorktree: ["path", "branch", "headSha", "ahead", "dirty"],
@@ -8116,6 +8227,7 @@ export interface MethodTypes {
   "evener/runtime/session/unwatch": { params: SessionRuntimeRequest; result: EmptyResponse };
   "evener/runtime/session/cancel": { params: SessionRuntimeCancel; result: EmptyResponse };
   "evener/hub/session-tools/input": { params: SessionToolsInput; result: Value };
+  "evener/hub/session-tools/peer": { params: SessionOperationRequest; result: SessionOperationResponse };
   "thread/list": { params: ThreadListParams; result: ThreadListResponse };
   "thread/read": { params: ThreadReadParams; result: ThreadReadResponse };
   "evener/thread/history/read": { params: ThreadReadParams; result: ThreadHistoryReadResponse };
@@ -8301,6 +8413,7 @@ export interface NotificationTypes {
   "thread/status/changed": ThreadStatusChangedParams;
   "thread/queueChanged": ThreadQueueChangedParams;
   "thread/conversation-provenance/changed": ConversationProvenanceChangedParams;
+  "thread/pending-mutations/changed": PendingMutationsChangedParams;
   "evener/thread/name/changed": ThreadNameChangedParams;
   "thread/model/changed": ThreadModelChangedParams;
   "thread/reasoning-effort/changed": ThreadReasoningEffortChangedParams;

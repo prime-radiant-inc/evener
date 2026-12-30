@@ -182,7 +182,7 @@ func TestArchiveStoreMigrationRechecksSchemaUnderWriteLock(t *testing.T) {
 	}
 }
 
-func fuzzScenarioArchiveStoreSetAndRead(t *testing.T) {
+func TestArchiveStoreSetAndRead(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "index.db")
 	s := closeOnCleanup(t, NewArchiveStore(db))
 	now := time.Unix(1_700_000_000, 0)
@@ -210,7 +210,7 @@ func fuzzScenarioArchiveStoreSetAndRead(t *testing.T) {
 	}
 }
 
-func fuzzScenarioArchiveStoreEmptyWhenNoDB(t *testing.T) {
+func TestArchiveStoreEmptyWhenNoDB(t *testing.T) {
 	s := closeOnCleanup(t, NewArchiveStore(""))
 	got, err := s.Decisions()
 	if err != nil {
@@ -221,7 +221,7 @@ func fuzzScenarioArchiveStoreEmptyWhenNoDB(t *testing.T) {
 	}
 }
 
-func fuzzScenarioArchiveStoreOpenError(t *testing.T) {
+func TestArchiveStoreOpenError(t *testing.T) {
 	// Root-proof injection: make the dbPath itself a directory. MkdirAll of the
 	// parent succeeds, but sqlite cannot open a directory as a database file, so
 	// open() fails at db.Exec regardless of uid (root cannot open a dir as a DB).
@@ -243,7 +243,7 @@ func fuzzScenarioArchiveStoreOpenError(t *testing.T) {
 	}
 }
 
-func fuzzScenarioArchiveStoreMkdirAllError(t *testing.T) {
+func TestArchiveStoreMkdirAllError(t *testing.T) {
 	dir := t.TempDir()
 	blocker := filepath.Join(dir, "blocker")
 	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
@@ -266,7 +266,7 @@ func fuzzScenarioArchiveStoreMkdirAllError(t *testing.T) {
 	}
 }
 
-func fuzzScenarioArchiveStoreDelete(t *testing.T) {
+func TestArchiveStoreDelete(t *testing.T) {
 	dir := t.TempDir()
 	store := closeOnCleanup(t, NewArchiveStore(filepath.Join(dir, "index.db")))
 	now := time.Unix(1_700_000_000, 0)

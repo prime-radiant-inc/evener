@@ -55,16 +55,12 @@ done
 [ -n "$crasher" ] || { echo "fuzz-bisect: --crasher is required" >&2; exit 2; }
 [ -n "$good" ]    || { echo "fuzz-bisect: --good is required" >&2; exit 2; }
 [ -f "$crasher" ] || { echo "fuzz-bisect: crasher file not found: $crasher" >&2; exit 2; }
-crasher="$(cd "$(dirname "$crasher")" && pwd)/$(basename "$crasher")" # absolutise
-if ! head -n1 "$crasher" | grep -q '^go test fuzz v1'; then
+if ! grep -q '^go test fuzz v1' < <(head -n1 "$crasher"); then
 	echo "fuzz-bisect: --crasher is not a Go fuzz corpus file (expected a 'go test fuzz v1' header)" >&2
 	exit 2
 fi
 
-# Resolve module + package + FuzzName from the registry ONCE, at the current
-# checkout (where the registry exists). These resolved values get baked into the
-# self-contained probe below, so the per-step replay never re-reads a repo script
-# that a checkout might have removed.
+# Resolve the module, package and fuzz target while the registry exists.
 module="" pkg="" name=""
 while IFS=: read -r tag m p n _rest; do
 	[ "$tag" = native ] || continue
@@ -77,39 +73,40 @@ done < <(bash "$runner" --list)
 seed_dir="$repo_root/$module/${pkg#./}/testdata/fuzz/$name"
 [ "$pkg" = "." ] && seed_dir="$repo_root/$module/testdata/fuzz/$name"
 
-# Generate a SELF-CONTAINED probe. `git bisect run` checks out each candidate
-# commit in $repo_root, which DELETES any tracked file that did not exist at that
-# commit — including this script and run-fuzz.sh, both new. So the probe must
-# depend on NOTHING in the repo except git's checkout of the target package
-# itself: every path, the crasher file (which lives outside the repo), the go
-# binary, and the build tags are baked in as literals, and it never re-invokes
-# this script or the registry. It classifies the current checkout for git bisect:
-#   exit 0 = good (seed passes), 1 = bad (it crashes), 125 = skip (the target does
-#   not build or does not exist here). Skip is judged off go's OWN markers, never
-#   off arbitrary words in a panic/oracle message — 'unknown', 'cannot find', etc.
-#   appear in real failure text and must not be read as "did not build".
-probe="$(mktemp -t fuzz-bisect-probe.XXXXXX.sh)"
-probe_name="__bisect_probe_$(basename "$probe" .sh)"
-cat >"$probe" <<PROBE
+# Checking out older commits can remove both the scripts and the tracked
+# crash input. Keep the replay self-contained before the first checkout.
+source "$(dirname "$0")/../lib/scratch-lib.sh" || exit 1
+scratch_dir scratch fuzz-bisect
+trap scratch_rm EXIT
+# shellcheck disable=SC2154 # scratch is assigned by scratch_dir
+cp "$crasher" "$scratch/crasher" || exit 1
+probe="$scratch/probe.sh"
+cat >"$probe" <<'PROBE' || exit 1
 #!/usr/bin/env bash
-seed_dir='$seed_dir'
-mkdir -p "\$seed_dir" 2>/dev/null || exit 125
-cp '$crasher' "\$seed_dir/$probe_name" 2>/dev/null || exit 125
-out="\$(cd '$repo_root/$module' 2>/dev/null && '$go_bin' test ${tags:+-tags '$tags'} -run '^${name}\$/${probe_name}\$' -count=1 '$pkg' 2>&1)"
-rc=\$?
-rm -f "\$seed_dir/$probe_name"; rmdir "\$seed_dir" 2>/dev/null
-# Target/package does not build, or is absent, at this commit -> skip.
-if printf '%s' "\$out" | grep -qE '\[build failed\]|\[setup failed\]'; then exit 125; fi
-if printf '%s' "\$out" | grep -qF 'no tests to run'; then exit 125; fi
-# Module directory absent at this commit: the cd failed, go never ran, output empty.
-if [ -z "\$out" ] && [ "\$rc" -ne 0 ]; then exit 125; fi
-[ "\$rc" -eq 0 ] && exit 0 || exit 1
+seed_dir=$1 module_dir=$2 name=$3 pkg=$4 go_bin=$5 tags=$6
+scratch=${0%/*}
+probe_name="__bisect_probe_${scratch##*.}"
+cd "$module_dir" 2>/dev/null || exit 125
+mkdir -p "$seed_dir" 2>/dev/null || exit 125
+cp "$scratch/crasher" "$seed_dir/$probe_name" 2>/dev/null || exit 125
+out=$("$go_bin" test -tags "$tags" -run "^${name}\$/${probe_name}\$" -count=1 "$pkg" 2>&1)
+rc=$?
+rm -f "$seed_dir/$probe_name"; rmdir "$seed_dir" 2>/dev/null
+# Skip absent or unbuildable targets using Go's markers. A panic may
+# itself contain words like "unknown" or "cannot find".
+if printf '%s' "$out" | grep -qE '\[build failed\]|\[setup failed\]|no tests to run'; then exit 125; fi
+if [ -z "$out" ] && [ "$rc" -ne 0 ]; then exit 125; fi
+[ "$rc" -eq 0 ] && exit 0 || exit 1
 PROBE
-chmod +x "$probe"
+probe_cmd=(bash "$probe" "$seed_dir" "$repo_root/$module" "$name" "$pkg" "$go_bin" "$tags")
 
 orig_ref="$(git -C "$repo_root" rev-parse --abbrev-ref HEAD 2>/dev/null)"
 [ "$orig_ref" = HEAD ] && orig_ref="$(git -C "$repo_root" rev-parse HEAD)"
-restore() { git -C "$repo_root" bisect reset >/dev/null 2>&1 || true; git -C "$repo_root" checkout -q "$orig_ref" 2>/dev/null || true; rm -f "$probe"; }
+restore() {
+	git -C "$repo_root" bisect reset >/dev/null 2>&1 || true
+	git -C "$repo_root" checkout -q "$orig_ref" 2>/dev/null || true
+	scratch_rm
+}
 trap restore EXIT
 
 # Pin the endpoints to concrete commits NOW: the bracket checks below move HEAD,
@@ -123,9 +120,9 @@ status_word() { case "$1" in 0) echo good ;; 1) echo bad ;; *) echo skip ;; esac
 
 echo "fuzz-bisect: confirming the bracket for $target …"
 git -C "$repo_root" checkout -q "$bad"  || { echo "fuzz-bisect: cannot check out --bad ($bad)" >&2; exit 2; }
-bash "$probe"; b=$?
+"${probe_cmd[@]}"; b=$?
 git -C "$repo_root" checkout -q "$good" || { echo "fuzz-bisect: cannot check out --good ($good)" >&2; exit 2; }
-bash "$probe"; g=$?
+"${probe_cmd[@]}"; g=$?
 echo "    $bad → $(status_word "$b") ;  $good → $(status_word "$g")"
 if [ "$b" -ne 1 ]; then
 	echo "fuzz-bisect: crasher does NOT reproduce at --bad ($bad) [$(status_word "$b")]; nothing to bisect." >&2
@@ -137,18 +134,20 @@ if [ "$g" -ne 0 ]; then
 fi
 
 echo "fuzz-bisect: bisecting $good..$bad …"
-git -C "$repo_root" bisect start "$bad" "$good" >/dev/null
-bisect_out="$(git -C "$repo_root" bisect run "$probe" 2>&1)"
+git -C "$repo_root" bisect start "$bad" "$good" >/dev/null || exit 1
+bisect_out="$(LC_ALL=C git -C "$repo_root" bisect run "${probe_cmd[@]}" 2>&1)"
+bisect_status=$?
 
 # git ≥2.55 quotes the bisect terms ("is the first 'bad' commit", git.git
 # 0c0f93e7fa); older gits print "is the first bad commit". Match both.
 culprit="$(printf '%s\n' "$bisect_out" | grep -iE "is the first '?bad'? commit" | head -n1)"
 echo "==============================================================="
-if [ -n "$culprit" ]; then
+if [ "$bisect_status" -eq 0 ] && [ -n "$culprit" ]; then
 	echo "fuzz-bisect: introduced by:"
 	printf '%s\n' "$bisect_out" | sed -E -n "/is the first '?bad'? commit/,/^$/p" | sed 's/^/    /'
 else
 	echo "fuzz-bisect: bisection did not converge cleanly; raw output:"
 	printf '%s\n' "$bisect_out" | sed 's/^/    /'
+	exit 1
 fi
 echo "==============================================================="

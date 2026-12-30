@@ -9,72 +9,9 @@ package appwire
 import (
 	"bytes"
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 )
-
-// hostPlanCatalogEntry returns the catalog entry for evener/host/plan, failing
-// the test when the method is not catalogued.
-func hostPlanCatalogEntry(t *testing.T) MethodSpec {
-	t.Helper()
-	for _, m := range Methods {
-		if m.Name == MethodEvenerHostPlan {
-			return m
-		}
-	}
-	t.Fatalf("the catalog carries no entry for %s", MethodEvenerHostPlan)
-	return MethodSpec{}
-}
-
-// TestHostPlanCatalogPinsTheUnionShape pins the catalog half of the plan: the
-// method exists with its own params and the union result, and its union
-// registration names exactly the two arms, each a named struct of its own.
-func TestHostPlanCatalogPinsTheUnionShape(t *testing.T) {
-	entry := hostPlanCatalogEntry(t)
-	if reflect.TypeOf(entry.Params) != reflect.TypeFor[HostPlanParams]() {
-		t.Fatalf("params = %T, want HostPlanParams", entry.Params)
-	}
-	if reflect.TypeOf(entry.Result) != reflect.TypeFor[HostPlanResult]() {
-		t.Fatalf("result = %T, want HostPlanResult", entry.Result)
-	}
-	if entry.Scope != ScopeHub {
-		t.Fatalf("scope = %q, want %q", entry.Scope, ScopeHub)
-	}
-	arms, ok := MethodResultArms[MethodEvenerHostPlan]
-	if !ok {
-		t.Fatalf("the union registration carries no arms for %s", MethodEvenerHostPlan)
-	}
-	names := make([]string, 0, len(arms))
-	for _, arm := range arms {
-		typ := reflect.TypeOf(arm)
-		if typ == nil || typ.Kind() != reflect.Struct {
-			t.Fatalf("arm %v is not a named struct", arm)
-		}
-		names = append(names, typ.Name())
-	}
-	want := []string{"HostPlanPlanned", "HostPlanNoToken"}
-	if !reflect.DeepEqual(names, want) {
-		t.Fatalf("arms = %v, want %v", names, want)
-	}
-	// Every registered method name is one the catalog defines: a typo in the
-	// registration would otherwise silently drop the union rendering.
-	for name, registered := range MethodResultArms {
-		if len(registered) == 0 {
-			t.Fatalf("method %q is registered as a union with no arms", name)
-		}
-		found := false
-		for _, m := range Methods {
-			if m.Name == name {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Fatalf("the union registration names %q, which the catalog does not define", name)
-		}
-	}
-}
 
 // TestHostPlanArmsMarshalExactly is the §10 shape rule: each arm carries its own
 // keys and nothing else — in particular `plan` and `token` are absent, never

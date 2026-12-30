@@ -1,6 +1,5 @@
 import type { ActivityJob, ActivityTree, EvenerDelegateInfo, ItemModel } from "@evener/appwire-client";
 import { buildEntityView, makeTranscriptDisplayConfig, type ParsedNotification } from "@evener/appwire-client";
-import { keyID } from "@evener/appwire-client/state/navigation";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
@@ -11,6 +10,7 @@ import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderCo
 import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
 import { FailureGlyph } from "../../../../widgets/failureglyph";
 import { ToolIcon } from "../../../../widgets/toolicon";
+import { seedLocation } from "../transcriptTestUtils";
 import { NotificationCard } from "./NotificationCard";
 
 // The head's chips, by what each marks (the Chip widget's data-kind).
@@ -31,30 +31,6 @@ afterEach(() => {
   navigationStore.setState({ resources: new Map() });
 });
 
-function seedLocation(ref: string, topLevelRef: string) {
-  const key = { kind: "location", ref } as const;
-  const resources = new Map(navigationStore.getState().resources);
-  resources.set(keyID(key), {
-    key,
-    data: {
-      generation_id: "generation_test",
-      revision: 1,
-      ref,
-      top_level_ref: topLevelRef,
-      top_level: ref === topLevelRef,
-    },
-    loadedRevision: 1,
-    targetRevision: null,
-    forceToken: 0,
-    etag: "etag",
-    loading: false,
-    stale: false,
-    error: null,
-    generationID: "generation_test",
-  });
-  navigationStore.setState({ resources });
-}
-
 function notif(overrides: Partial<ParsedNotification> = {}): ParsedNotification {
   return {
     type: "job",
@@ -68,8 +44,17 @@ function notif(overrides: Partial<ParsedNotification> = {}): ParsedNotification 
   };
 }
 
+function delegateNotif(overrides: Partial<ParsedNotification>): ParsedNotification {
+  return notif({
+    type: "delegate",
+    title: "Delegate completed",
+    tone: "success",
+    ...overrides,
+  });
+}
+
 // At activity level (the default config when no provider is used),
-// expandByDefault is now true — the card auto-expands. Tests that need a
+// expandByDefault is true — the card auto-expands. Tests that need a
 // collapsed-by-default card use a tools-level config where expandByDefault
 // is false.
 const toolsConfig = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
@@ -189,8 +174,8 @@ test("renders the title and tags the tone", () => {
 // The head leads with a status glyph seated in the transcript's icon rail
 // (the same seat ToolRow's kind icon and ThinkBlock's bulb occupy). Shape
 // carries the status for the quiet tones; ERROR renders FailureGlyph - the
-// red cross that IS the failure signal now that the error chip is gone.
-// One table maps every tone to the glyph it must draw.
+// red cross that IS the failure signal. One table maps every tone to the
+// glyph it must draw.
 const TONE_GLYPH_PROBES = [
   { tone: "success", probe: <ToolIcon kind="check" /> },
   { tone: "warning", probe: <ToolIcon kind="alert" /> },
@@ -248,7 +233,6 @@ test("collapsible and static notification heads share the exact same statusIcon 
 });
 
 test("renders stable delegate identity as Delegate while shell identity remains Job", async () => {
-  const _user = userEvent.setup();
   const { rerender } = render(
     <NotificationCard
       notification={notif({
@@ -283,18 +267,15 @@ test("renders stable delegate identity as Delegate while shell identity remains 
   expect(screen.getByTestId("notification-card").textContent).toContain("Job completed");
 });
 
-// The redesigned delegate card (mockups 24-delegate-complete): the head names
-// the delegate and the outcome; the body is the report - the message as a
-// sans-serif bubble and the structured result as a table - with no echo
-// metadata row and no raw disclosure (the hover card carries identity, and
-// the daemon's frame keeps the verbatim wire text).
+// The delegate card: the head names the delegate and the outcome; the body
+// is the report - the message as a sans-serif bubble and the structured
+// result as a table - with no echo metadata row and no raw disclosure (the
+// hover card carries identity, and the daemon's frame keeps the verbatim
+// wire text).
 test("a delegate report renders its message as a bubble and its structured result as a table", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "task2-review",
         secondary: "task2-review",
         delegateId: ENTITY_DELEGATE,
@@ -330,7 +311,7 @@ test("a delegate report renders its message as a bubble and its structured resul
   // An empty array renders as an explicit none, not an empty cell.
   expect(rows[5]?.querySelector("td [data-empty]")).not.toBeNull();
   expect(rows[0]?.querySelector("td [data-empty]")).toBeNull();
-  // No echo metadata, no raw disclosure: neither survives the redesign.
+  // No echo metadata, no raw disclosure.
   expect(screen.queryByTestId("notification-field-delegate-id")).toBeNull();
   expect(screen.queryByTestId("notification-field-status")).toBeNull();
   expect(root.querySelector("details")).toBeNull();
@@ -339,10 +320,7 @@ test("a delegate report renders its message as a bubble and its structured resul
 test("a delegate report without a structured result shows its message and no table", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "parser-rename",
         secondary: "parser-rename",
         delegateId: "dlg_p",
@@ -361,10 +339,7 @@ test("a delegate report without a structured result shows its message and no tab
 test("a structured result that failed its verdict shows a quiet note, never a table", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "task2-review",
         secondary: "task2-review",
         delegateId: "dlg_t",
@@ -387,10 +362,7 @@ test("a structured result is bounded as the message is", () => {
   for (let i = 1; i <= 120; i += 1) many[`key_${i}`] = `v${i}`;
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "bulk-review",
         secondary: "bulk-review",
         delegateId: "dlg_b",
@@ -408,10 +380,7 @@ test("a structured result is bounded as the message is", () => {
 test("a single very long structured value renders truncated", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "blob-report",
         secondary: "blob-report",
         delegateId: "dlg_l",
@@ -431,10 +400,7 @@ test("a single very long structured value renders truncated", () => {
 test("a valid but empty structured result renders no expandable empty body", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "empty-report",
         secondary: "empty-report",
         delegateId: "dlg_e",
@@ -505,11 +471,8 @@ test("an unlabeled static delegate keeps its ending and Open control", () => {
 test("a validated non-record result renders through the value grammar", () => {
   renderTools(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
+      notification={delegateNotif({
         outcome: "completed",
-        title: "Delegate completed",
-        tone: "success",
         name: "corpus-sweep",
         secondary: "corpus-sweep",
         delegateId: "dlg_a",
@@ -526,10 +489,7 @@ test("a validated non-record result renders through the value grammar", () => {
 test("a very long result key renders a bounded label", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "long-key",
         secondary: "long-key",
         delegateId: "dlg_l",
@@ -548,10 +508,7 @@ test("a very long result key renders a bounded label", () => {
 test("a validated null result renders as none", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "null-report",
         secondary: "null-report",
         delegateId: "dlg_n",
@@ -681,7 +638,6 @@ test("the collapsed row prefers a job description to its generic job type", () =
 });
 
 test("renders parsed job fields and excerpt as ordinary readable text", async () => {
-  const _user = userEvent.setup();
   render(
     <NotificationCard
       notification={notif({
@@ -733,7 +689,7 @@ test("a valid local child ref opens the conversation beside the focused main pan
 // (agent/delegate_delivery.go delegateNotificationContent) — never a
 // transcript_ref — so the frame alone leaves the Open control dead on every
 // live subagent report. The card resolves the subagent through the session's
-// entity map by delegate id, the resolution the phone already makes (#3075).
+// entity map by delegate id, the resolution the phone already makes.
 test("a real delegate frame without a transcript_ref opens the subagent resolved by delegate id", async () => {
   workspaceStore.setState({
     panes: [{ id: "main", type: "session", params: { ref: "local:s" }, slot: "main" }],
@@ -905,7 +861,6 @@ test.each(["job", "watch", "watch-send"] as const)(
 );
 
 test("the raw block is always kept inspectable", async () => {
-  const _user = userEvent.setup();
   render(
     <NotificationCard
       notification={notif({ rawText: '<job-notification job_id="abc">the raw text</job-notification>' })}
@@ -916,8 +871,7 @@ test("the raw block is always kept inspectable", async () => {
 });
 
 test("an excerpt is shown as escaped text (never live HTML)", async () => {
-  const _user = userEvent.setup();
-  // The parser hands the excerpt already decoded to plain text (issue #3086);
+  // The parser hands the excerpt already decoded to plain text;
   // the card renders it as text, so no script element is ever created.
   render(<NotificationCard notification={notif({ excerpt: "<script>alert(1)</script>" })} />);
   // At activity level the card auto-expands (expandByDefault=true).
@@ -925,13 +879,11 @@ test("an excerpt is shown as escaped text (never live HTML)", async () => {
   expect(document.querySelector("script")).toBe(null);
 });
 
-// kata 77sf: the parser (steeringNotifications.ts) decodes the producer's
-// escaping once and hands the card plain text (issue #3086), so the card
-// renders exactly what it is given — including delimiters and entity-looking
-// text — as escaped text. The decode round trip itself is pinned in
-// steeringNotifications.test.ts.
-test("kata 77sf: a delimiter-bearing excerpt renders verbatim as escaped text", async () => {
-  const _user = userEvent.setup();
+// The parser (steeringNotifications.ts) decodes the producer's escaping once
+// and hands the card plain text, so the card renders exactly what it is given
+// — including delimiters and entity-looking text — as escaped text. The
+// decode round trip itself is pinned in steeringNotifications.test.ts.
+test("A delimiter-bearing excerpt renders verbatim as escaped text", async () => {
   const original = 'before & after </job-notification> <script>&lt;already-escaped&gt;</script> "quoted"';
   render(<NotificationCard notification={notif({ excerpt: original })} />);
   // At activity level the card auto-expands (expandByDefault=true).
@@ -940,7 +892,6 @@ test("kata 77sf: a delimiter-bearing excerpt renders verbatim as escaped text", 
 });
 
 test("a very long excerpt remains a bounded normal-text preview without adding a nested disclosure", async () => {
-  const _user = userEvent.setup();
   const long = "x".repeat(900);
   render(<NotificationCard notification={notif({ excerpt: long })} />);
   // At activity level the card auto-expands (expandByDefault=true).
@@ -949,7 +900,6 @@ test("a very long excerpt remains a bounded normal-text preview without adding a
 });
 
 test("keeps raw notification as the one direct full-width disclosure row", async () => {
-  const _user = userEvent.setup();
   render(<NotificationCard notification={notif({ excerpt: "useful output" })} />);
   // At activity level the card auto-expands (expandByDefault=true).
   const root = screen.getByTestId("notification-card-root");
@@ -961,7 +911,6 @@ test("keeps raw notification as the one direct full-width disclosure row", async
 });
 
 test("keeps the raw disclosure native and preserves its visible marker row", async () => {
-  const _user = userEvent.setup();
   render(<NotificationCard notification={notif()} />);
   // At activity level the card auto-expands (expandByDefault=true).
   const raw = screen.getByTestId("notification-raw-disclosure") as HTMLDetailsElement;
@@ -971,14 +920,12 @@ test("keeps the raw disclosure native and preserves its visible marker row", asy
 });
 
 test("a communicate message renders through markdown", async () => {
-  const _user = userEvent.setup();
   render(<NotificationCard notification={notif({ message: "**bold** result" })} />);
   // At activity level the card auto-expands (expandByDefault=true).
   expect(screen.getByTestId("notification-card-root").querySelector("strong")?.textContent).toBe("bold");
 });
 
 test("concerns surface as a quiet note", async () => {
-  const _user = userEvent.setup();
   render(<NotificationCard notification={notif({ concerns: ["edge case A", "edge case B"] })} />);
   // At activity level the card auto-expands (expandByDefault=true).
   expect(screen.getByTestId("notification-card-root").textContent).toContain("edge case A; edge case B");
@@ -991,7 +938,7 @@ test("a timer's prose renders with no echo metadata and no tone chip", () => {
         type: "watch",
         title: "Watch triggered",
         tone: "neutral",
-        // The parser already decoded the producer's escaping (issue #3086).
+        // The parser already decoded the producer's escaping.
         prose: "Timer fired (every 300s).\nNote: hello <x>",
         watchId: "w1",
       })}
@@ -999,10 +946,9 @@ test("a timer's prose renders with no echo metadata and no tone chip", () => {
   );
   // At activity level the card auto-expands (expandByDefault=true).
   expect(screen.getByTestId("notification-prose").textContent).toContain("Note: hello <x>");
-  // Mockups 23-job-watch §E: no echo fields on a watch card and no tone chip
-  // — a fired watch is the expected outcome. The originating watch id is
-  // identity, not echo: it names which watch to inspect or clear (combined
-  // RoboRev review).
+  // No echo fields on a watch card and no tone chip — a fired watch is the
+  // expected outcome. The originating watch id is identity, not echo: it
+  // names which watch to inspect or clear.
   expect(screen.getByTestId("notification-field-watch-id").textContent).toContain("w1");
   expect(screen.queryByTestId("notification-field-status")).toBeNull();
   expect(screen.queryByTestId("notification-field-job-type")).toBeNull();
@@ -1046,10 +992,9 @@ test("a job card still renders its echo metadata (watch suppression is scoped to
 });
 
 // The delegate card's identity is its head's name: the transcript's shared
-// card trigger (mockups 24-delegate-complete), so the id never needs a body
-// row. It must genuinely RESOLVE: EntityRef falls back to a bare span whenever
-// the map cannot answer, which would look identical to a text-only assertion
-// while rendering no card.
+// card trigger, so the id never needs a body row. It must genuinely RESOLVE:
+// EntityRef falls back to a bare span whenever the map cannot answer, which
+// would look identical to a text-only assertion while rendering no card.
 test("a delegate card's head name is the entity card trigger, and its body renders no identity fields", () => {
   renderWithEntities(
     <NotificationCard
@@ -1211,7 +1156,7 @@ test("an id the entity map cannot resolve keeps rendering as plain text", () => 
   expect(within(field).queryByRole("button")).toBeNull();
 });
 
-test("a job-targeted watch card names the watched job id and nothing else (RoboRev PR #954, review 3)", () => {
+test("a job-targeted watch card names the watched job id and nothing else", () => {
   // A job-targeted fire carries no watch_id attr at all
   // (formatJobNotificationBlock emits watch_id only when JobID == ""), so the
   // job id is the only recoverable identity — shown as what it is, with no
@@ -1263,7 +1208,7 @@ test("a job-less watch card names the watch but no job", () => {
   expect(screen.queryByTestId("notification-field-job-id")).toBeNull();
 });
 
-test("a watch card never labels the session source as a job id (RoboRev PR #954, finding M4)", () => {
+test("a watch card never labels the session source as a job id", () => {
   render(
     <NotificationCard
       notification={notif({
@@ -1281,8 +1226,8 @@ test("a watch card never labels the session source as a job id (RoboRev PR #954,
   expect(screen.queryByTestId("notification-field-job-id")).toBeNull();
 });
 
-test("synthesized watch prose with a literal entity renders single-decoded (combined review M2)", () => {
-  // The parser synthesizes prose in plain text (issue #3086): a pattern
+test("synthesized watch prose with a literal entity renders single-decoded", () => {
+  // The parser synthesizes prose in plain text: a pattern
   // literally containing "&lt;" is already the literal text the card shows,
   // never "<".
   render(
@@ -1344,7 +1289,7 @@ test("a delivery-failure card earns a warning chip and failure title", () => {
   expect(screen.getByTestId("notification-card").textContent).toContain("Watch delivery failed");
 });
 
-test("two watch cards on the same job expand independently (combined review: disclosure key)", () => {
+test("two watch cards on the same job expand independently (disclosure key)", () => {
   // The disclosure identity prefers the watch id: two watches on one job
   // must not share a key, or expanding one expands both.
   const cardA = notif({
@@ -1398,10 +1343,9 @@ test("a legacy watch card without a watch id still expands by job id", () => {
   expect(screen.getByTestId("notification-card-root").textContent).toContain("ready");
 });
 
-test("repeat firings of one watch expand independently (combined review: disclosure key)", () => {
+test("repeat firings of one watch expand independently (disclosure key)", () => {
   // Same watch id, different bodies: content joins identity so repeats do
-  // not share a disclosure key (timer repeats previously diverged via
-  // rawText; the watchId-first key regressed them into one).
+  // not share a disclosure key.
   const first = notif({
     type: "watch",
     title: "Timer fired",
@@ -1430,7 +1374,7 @@ test("repeat firings of one watch expand independently (combined review: disclos
   expect(screen.getAllByTestId("notification-card-root")).toHaveLength(1);
 });
 
-test("byte-identical repeat frames expand independently via disclosure id (L2)", () => {
+test("byte-identical repeat frames expand independently via disclosure id", () => {
   // Same watch id AND same raw text (a repeated delivery renders the same
   // frame twice): without a per-delivery discriminator the two cards share
   // one disclosure key and toggle together.
@@ -1455,4 +1399,32 @@ test("byte-identical repeat frames expand independently via disclosure id (L2)",
   expect(rows).toHaveLength(2);
   fireEvent.click(rows[0]!.querySelector("summary")!);
   expect(screen.getAllByTestId("notification-card-root")).toHaveLength(1);
+});
+
+test("session notification suppresses Open control for self-link and foreign hub targets while preserving same-hub and local-host targets", () => {
+  const cases: { name: string; transcriptRef: string; sessionRef: string; expectButton: boolean }[] = [
+    { name: "same-hub local target", transcriptRef: "local:peer", sessionRef: "hub_a:me", expectButton: true },
+    { name: "same-hub explicit target", transcriptRef: "hub_a:peer", sessionRef: "hub_a:me", expectButton: true },
+    { name: "self local target", transcriptRef: "local:me", sessionRef: "local:me", expectButton: false },
+    { name: "self qualified via local", transcriptRef: "local:me", sessionRef: "hub_a:me", expectButton: false },
+    { name: "self explicit target", transcriptRef: "hub_a:me", sessionRef: "hub_a:me", expectButton: false },
+    { name: "foreign hub target", transcriptRef: "hub_b:peer", sessionRef: "hub_a:me", expectButton: false },
+    {
+      name: "local session viewing remote ref",
+      transcriptRef: "hub_b:peer",
+      sessionRef: "local:me",
+      expectButton: true,
+    },
+  ];
+  for (const tc of cases) {
+    render(
+      <NotificationCard
+        notification={notif({ type: "session", transcriptRef: tc.transcriptRef, message: "hello" })}
+        sessionRef={tc.sessionRef}
+      />,
+    );
+    const button = screen.queryByRole("button");
+    expect(Boolean(button), tc.name).toBe(tc.expectButton);
+    cleanup();
+  }
 });

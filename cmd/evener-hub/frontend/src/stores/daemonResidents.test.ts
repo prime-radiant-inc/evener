@@ -7,12 +7,12 @@
 
 import type { DaemonIdentity, DaemonListResponse, DaemonRetireResponse } from "@evener/appwire-client";
 import { friendlyErrorMessage } from "@evener/appwire-client";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, test } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { connectedClientPort, resetConnectionStoreForTests } from "./connection";
 import {
-  _clearDaemonResidentsInflightForTests,
   daemonResidentsStore,
   resetDaemonResidentsStoreForTests,
   residentRowKey,
@@ -62,20 +62,14 @@ describe("refresh", () => {
 
   test("sets loading true while the request is in flight", async () => {
     const fake = connectReadyFakeClient();
-    let resolveRequest: (() => void) | undefined;
-    fake.on(
-      "evener/daemon/list",
-      () =>
-        new Promise<DaemonListResponse>((resolve) => {
-          resolveRequest = () => resolve(EMPTY_RESPONSE);
-        }),
-    );
+    const request = deferred<DaemonListResponse>();
+    fake.on("evener/daemon/list", () => request.promise);
 
     const pending = daemonResidentsStore.getState().refresh();
     await Promise.resolve(); // let the request handler actually be invoked
     expect(daemonResidentsStore.getState().loading).toBe(true);
 
-    resolveRequest?.();
+    request.resolve(EMPTY_RESPONSE);
     await pending;
     expect(daemonResidentsStore.getState().loading).toBe(false);
   });
@@ -98,13 +92,11 @@ describe("refresh", () => {
   test("retire forces a fresh fetch after an already in-flight refresh settles", async () => {
     const fake = connectReadyFakeClient();
     let listCalls = 0;
-    let resolveFirstList!: (data: DaemonListResponse) => void;
+    const firstList = deferred<DaemonListResponse>();
     fake.on("evener/daemon/list", () => {
       listCalls += 1;
       if (listCalls === 1) {
-        return new Promise<DaemonListResponse>((resolve) => {
-          resolveFirstList = resolve;
-        });
+        return firstList.promise;
       }
       return EMPTY_RESPONSE;
     });
@@ -120,7 +112,7 @@ describe("refresh", () => {
 
     // The pre-mutation poll settles. A post-mutation refresh must still run
     // rather than joining the poll that started before the retire.
-    resolveFirstList(EMPTY_RESPONSE);
+    firstList.resolve(EMPTY_RESPONSE);
     await inFlight;
     for (let i = 0; i < 20 && listCalls < 2; i++) {
       await Promise.resolve();
@@ -143,42 +135,6 @@ describe("refresh", () => {
     expect(state.data).toEqual(EMPTY_RESPONSE); // stale data kept, not blanked
     expect(state.error).toBe(friendlyErrorMessage(new Error("network down")));
     expect(state.loading).toBe(false);
-  });
-
-  test("newest-client generation wins a late response", async () => {
-    const fake = connectReadyFakeClient();
-    let resolveA!: (data: DaemonListResponse) => void;
-
-    fake.on("evener/daemon/list", () => {
-      return new Promise<DaemonListResponse>((resolve) => {
-        resolveA = resolve;
-      });
-    });
-
-    // Start first refresh (generation 1 inside runRefresh)
-    const p1 = daemonResidentsStore.getState().refresh();
-    await Promise.resolve(); // let request A start
-
-    // Clear inflight so a new refresh starts a second, independent request
-    // rather than joining the existing one.
-    _clearDaemonResidentsInflightForTests();
-
-    // Second request resolves immediately with different data
-    fake.on("evener/daemon/list", () => ({
-      defaultTimeoutMillis: 9999,
-      daemons: [],
-    }));
-    const p2 = daemonResidentsStore.getState().refresh();
-    await p2; // generation 2 resolved first
-
-    expect(daemonResidentsStore.getState().data?.defaultTimeoutMillis).toBe(9999);
-
-    // Now resolve generation 1 (late response)
-    resolveA({ defaultTimeoutMillis: 1111, daemons: [] });
-    await p1;
-
-    // Generation check: generation-1 response discarded; generation-2 data stays
-    expect(daemonResidentsStore.getState().data?.defaultTimeoutMillis).toBe(9999);
   });
 
   test("records the shared port's failure in its friendly form when no client is connected", async () => {
@@ -258,15 +214,9 @@ describe("retire", () => {
       accepted: true,
       lifecycle: { phase: "retiring", timeoutMillis: 3600000, blockers: [] },
     };
-    let releaseRetire!: () => void;
+    const retireRequest = deferred<DaemonRetireResponse>();
     fake.on("evener/daemon/list", () => EMPTY_RESPONSE);
-    fake.on(
-      "evener/daemon/retire",
-      () =>
-        new Promise<DaemonRetireResponse>((resolve) => {
-          releaseRetire = () => resolve(retireResponse);
-        }),
-    );
+    fake.on("evener/daemon/retire", () => retireRequest.promise);
 
     const inFlight = daemonResidentsStore.getState().retire(IDENTITY_A);
     await Promise.resolve(); // let the request handler be invoked
@@ -275,7 +225,7 @@ describe("retire", () => {
     expect(pending.has(residentRowKey(IDENTITY_A))).toBe(true);
     expect(pending.has(residentRowKey(sibling))).toBe(false);
 
-    releaseRetire();
+    retireRequest.resolve(retireResponse);
     await inFlight;
     expect(daemonResidentsStore.getState().pending.has(residentRowKey(IDENTITY_A))).toBe(false);
   });

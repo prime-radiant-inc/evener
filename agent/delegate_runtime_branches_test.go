@@ -11,11 +11,11 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/plugin"
-	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -71,6 +71,28 @@ func TestDelegatePermanentStartFailure(t *testing.T) {
 	}
 	if len(msg) > 512 {
 		t.Fatalf("message len = %d, want <= 512", len(msg))
+	}
+	// A multibyte error crossing the byte cap keeps whole runes and its
+	// retained prefix through the persisted JSON round-trip.
+	prefix := strings.Repeat("a", 511)
+	finish = delegatePermanentStartFailure(errors.New(prefix+"é"), "construction_failed")
+	if !utf8.Valid(finish.packet.Message) {
+		t.Fatalf("packet message JSON is not valid UTF-8: %q", finish.packet.Message)
+	}
+	if err := json.Unmarshal(finish.packet.Message, &msg); err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(msg) || msg != prefix {
+		t.Fatalf("packet message len = %d, valid = %v, want retained prefix len = %d", len(msg), utf8.ValidString(msg), len(prefix))
+	}
+	// An exactly 512-byte message is kept whole without truncation.
+	exact := strings.Repeat("a", 509) + "世"
+	finish = delegatePermanentStartFailure(errors.New(exact), "construction_failed")
+	if err := json.Unmarshal(finish.packet.Message, &msg); err != nil {
+		t.Fatal(err)
+	}
+	if msg != exact {
+		t.Fatalf("exact-fit packet message = %d bytes, want %d bytes unchanged", len(msg), len(exact))
 	}
 }
 
@@ -187,45 +209,6 @@ func TestLatestDelegateMutationSnapshot(t *testing.T) {
 	got = latestDelegateMutationSnapshot("dlg_1", delegateUpdatePlan{}, delegateMutationPlans{})
 	if got.id != "" {
 		t.Fatalf("snapshot = %+v, want zero", got)
-	}
-}
-
-func TestDelegateSandboxSnapshot(t *testing.T) {
-	t.Parallel()
-	// Nil policy returns nil.
-	if got := delegateSandboxSnapshot(nil); got != nil {
-		t.Fatal("nil policy should return nil")
-	}
-	// ModeOff returns nil.
-	off := &sandbox.SandboxPolicy{Mode: sandbox.ModeOff}
-	if got := delegateSandboxSnapshot(off); got != nil {
-		t.Fatal("ModeOff should return nil")
-	}
-	// Active policy produces a snapshot with copied slices.
-	net := true
-	policy := &sandbox.SandboxPolicy{
-		Mode:               sandbox.ModeWorkspaceWrite,
-		DenylistAdd:        []string{"a"},
-		DenylistRemove:     []string{"b"},
-		ExtraWritableRoots: []string{"c"},
-		ExtraReadRoots:     []string{"d"},
-		Network:            &net,
-	}
-	got := delegateSandboxSnapshot(policy)
-	if got == nil || got.Mode != "workspace-write" {
-		t.Fatalf("snapshot = %+v", got)
-	}
-	if got.Network == nil || !*got.Network {
-		t.Error("network not copied")
-	}
-	if len(got.DenylistAdd) != 1 || got.DenylistAdd[0] != "a" {
-		t.Errorf("denylistAdd = %v", got.DenylistAdd)
-	}
-	// Nil network stays nil.
-	policy.Network = nil
-	got = delegateSandboxSnapshot(policy)
-	if got.Network != nil {
-		t.Error("nil network should stay nil")
 	}
 }
 

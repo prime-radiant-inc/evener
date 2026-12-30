@@ -9,15 +9,17 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/internal/testwait"
 )
 
-func newTimerTestJM(t *testing.T) (*jobManager, *agenttest.FakeClock, chan jobNotification) {
+func newTimerTestJM(t *testing.T) (*jobManager, *agenttest.FakeClock, chan delivery.JobNotification) {
 	t.Helper()
-	got := make(chan jobNotification, 64)
-	jm, err := newJobManagerNoSync(t.TempDir(), testOwnerSessionID, func(n jobNotification) { got <- n })
+	got := make(chan delivery.JobNotification, 64)
+	jm, err := newJobManagerNoSync(t.TempDir(), testOwnerSessionID, func(n delivery.JobNotification) { got <- n })
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -27,24 +29,21 @@ func newTimerTestJM(t *testing.T) (*jobManager, *agenttest.FakeClock, chan jobNo
 	return jm, clk, got
 }
 
-func recvNotification(t *testing.T, got chan jobNotification) jobNotification {
+func recvNotification(t *testing.T, got chan delivery.JobNotification) delivery.JobNotification {
 	t.Helper()
 	select {
 	case n := <-got:
 		return n
-	// TRIPWIRE: the notification is the real completion signal and arrives as
-	// soon as the tick the test just advanced onto is served, normally in
-	// microseconds. 5s only fires on a genuine hang.
 	case <-time.After(5 * time.Second):
 		t.Fatal("no notification delivered")
-		return jobNotification{}
+		return delivery.JobNotification{}
 	}
 }
 
 func TestRepeatTimer_FiresEveryIntervalWithNote(t *testing.T) {
 	t.Parallel()
 	jm, clk, got := newTimerTestJM(t)
-	res, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60, Note: "check the deploy"})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60, Note: "check the deploy"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +51,7 @@ func TestRepeatTimer_FiresEveryIntervalWithNote(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		clk.Advance(60 * time.Second)
 		n := recvNotification(t, got)
-		if !n.isWatch() || n.Reason != "repeat" || n.WatchID != res.WatchID || n.Note != "check the deploy" || n.IntervalSeconds != 60 || n.Fires != 1 || n.Terminal {
+		if !n.IsWatch() || n.Reason != "repeat" || n.WatchID != res.WatchID || n.Note != "check the deploy" || n.IntervalSeconds != 60 || n.Fires != 1 || n.Terminal {
 			t.Fatalf("tick %d = %+v", i, n)
 		}
 	}
@@ -62,15 +61,15 @@ func TestRepeatTimer_FiresEveryIntervalWithNote(t *testing.T) {
 	if !ok {
 		t.Fatalf("repeat timer %s left the live set", res.WatchID)
 	}
-	if cfg.deliveries != 3 {
-		t.Fatalf("deliveries = %d, want 3", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 3 {
+		t.Fatalf("deliveries = %d, want 3", cfg.accounting.Deliveries())
 	}
 }
 
 func TestOneShotTimer_FiresOnceAndEndsWithReasonFired(t *testing.T) {
 	t.Parallel()
 	jm, clk, got := newTimerTestJM(t)
-	res, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 600, Note: "job_x should be done"})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 600, Note: "job_x should be done"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,9 +89,6 @@ func TestOneShotTimer_FiresOnceAndEndsWithReasonFired(t *testing.T) {
 	select {
 	case extra := <-got:
 		t.Fatalf("one-shot fired twice: %+v", extra)
-	// TRIPWIRE: Advance fires the tick synchronously, so a still-armed timer
-	// would deliver in microseconds. 200ms is the quiescence window that gives
-	// a wrong implementation room to show itself, not a tuned expectation.
 	case <-time.After(200 * time.Millisecond):
 	}
 	recent := jm.recentWatchSummaries()
@@ -110,7 +106,7 @@ func TestOneShotTimer_FiresOnceAndEndsWithReasonFired(t *testing.T) {
 func TestOneShotTimer_ClearBeforeDeadlineLeavesNoTimer(t *testing.T) {
 	t.Parallel()
 	jm, clk, got := newTimerTestJM(t)
-	res, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,9 +118,6 @@ func TestOneShotTimer_ClearBeforeDeadlineLeavesNoTimer(t *testing.T) {
 	select {
 	case n := <-got:
 		t.Fatalf("cleared one-shot fired: %+v", n)
-	// TRIPWIRE: Advance fires the tick synchronously, so a timer that survived
-	// the clear would deliver in microseconds. 200ms is the quiescence window
-	// that gives a wrong implementation room to show itself.
 	case <-time.After(200 * time.Millisecond):
 	}
 }
@@ -132,7 +125,7 @@ func TestOneShotTimer_ClearBeforeDeadlineLeavesNoTimer(t *testing.T) {
 func TestPeriodicTicks_NeverEndTheWatch(t *testing.T) {
 	t.Parallel()
 	jm, clk, got := newTimerTestJM(t)
-	res, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,11 +163,11 @@ func TestUnfiredWatchExcuseFollowsConditionFires(t *testing.T) {
 
 	// Fired once, then ticked many times: no longer unfired, so not an excuse.
 	jm.mu.Lock()
-	cfg.conditionFires = 1
-	cfg.deliveries = 60
+	cfg.accounting = watchAccounting(60)
+	cfg.accounting.Match()
 	jm.mu.Unlock()
 	if jm.hasLiveUnfiredWatchOnTarget(jobID) {
-		t.Fatalf("a watch with %d tick deliveries and one match still excused its target", cfg.deliveries)
+		t.Fatalf("a watch with %d tick deliveries and one match still excused its target", cfg.accounting.Deliveries())
 	}
 }
 
@@ -199,7 +192,7 @@ func TestOneShotTimer_FailedTeardownWarnsThroughTheSession(t *testing.T) {
 		warnings = append(warnings, w)
 		mu.Unlock()
 	}
-	res, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +231,7 @@ func TestOneShotTimer_FailedTeardownWarnsThroughTheSession(t *testing.T) {
 func TestOneShotTimer_FailedTeardownRetriesOnTheNextTick(t *testing.T) {
 	t.Parallel()
 	jm, clk, got := newTimerTestJM(t)
-	res, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
 	if err != nil {
 		t.Fatal(err)
 	}

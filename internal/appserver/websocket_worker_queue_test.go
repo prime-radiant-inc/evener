@@ -649,16 +649,26 @@ func TestServeWebSocketOrphanedHandlerFencesRefuseAfterTeardown(t *testing.T) {
 }
 
 // gatedSendTransport wraps the real transport with a Send that parks while
-// gated, so a test can hold the send loop mid-write. Recv passes through.
+// gated or after armed is closed, so a test can hold the send loop mid-write.
+// Recv passes through.
 type gatedSendTransport struct {
 	webSocketTransport
 	gated   atomic.Bool
+	armed   chan struct{}
 	blocked chan struct{}
 	release chan struct{}
 }
 
 func (t *gatedSendTransport) Send(ctx context.Context, msg appwire.Message) error {
-	if !t.gated.Load() {
+	parked := t.gated.Load()
+	if !parked && t.armed != nil {
+		select {
+		case <-t.armed:
+			parked = true
+		default:
+		}
+	}
+	if !parked {
 		return t.webSocketTransport.Send(ctx, msg)
 	}
 	select {
@@ -690,30 +700,10 @@ func parkSendLoopWithFullBuffer(t *testing.T, server *Server, gate *gatedSendTra
 	return conn
 }
 
-// TestServeWebSocketPingOnFullOutboundBufferEndsConnection pins the reader's
-// nonblocking output rule: a full send channel ends the connection promptly.
-func TestServeWebSocketPingOnFullOutboundBufferEndsConnection(t *testing.T) {
-	server := NewServer(ServerConfig{ServerName: "test-server", Version: "test", SourceID: "local"})
-	gate := &gatedSendTransport{blocked: make(chan struct{}, 1), release: make(chan struct{})}
-	server.wrapWebSocketTransport = func(inner webSocketTransport) webSocketTransport {
-		gate.webSocketTransport = inner
-		return gate
-	}
-	httpServer := serveWebSocketHTTP(t, server)
-	transport := dialRawAppWire(t, httpServer)
-	initializeRaw(t, transport)
-	conn := parkSendLoopWithFullBuffer(t, server, gate)
-	t.Cleanup(func() { close(gate.release) })
-
-	_ = collectFrames(transport)
-	sendRaw(t, transport, rawRequest(t, 2, appwire.MethodPing, appwire.EmptyParams{}))
-	waitFor(t, "worker to exit after output refusal", conn.workerExited)
-	waitUnregistered(t, server)
-}
-
-// TestServeWebSocketWriteTimeoutTearsDownConnectionWithPingParked also pins
-// send-loop write-timeout teardown while the reader refuses full output.
-func TestServeWebSocketWriteTimeoutTearsDownConnectionWithPingParked(t *testing.T) {
+// TestServeWebSocketWriteTimeoutTearsDownConnection pins that a peer which
+// stops reading loses its connection. The client sends nothing after the write
+// parks, so only the write deadline can end it.
+func TestServeWebSocketWriteTimeoutTearsDownConnection(t *testing.T) {
 	server := NewServer(ServerConfig{ServerName: "test-server", Version: "test", SourceID: "local"})
 	server.sendWriteTimeout = 150 * time.Millisecond
 	gate := &gatedSendTransport{blocked: make(chan struct{}, 1), release: make(chan struct{})}
@@ -725,7 +715,6 @@ func TestServeWebSocketWriteTimeoutTearsDownConnectionWithPingParked(t *testing.
 	transport := dialRawAppWire(t, httpServer)
 	initializeRaw(t, transport)
 	conn := parkSendLoopWithFullBuffer(t, server, gate)
-	sendRaw(t, transport, rawRequest(t, 2, appwire.MethodPing, appwire.EmptyParams{}))
 	// Keep draining the client side: the receive loop's error-path Close
 	// performs a close handshake, and a peer that never reads would stall it
 	// for coder/websocket's own close timeout — incidental to the cascade

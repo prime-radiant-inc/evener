@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -17,7 +16,8 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -56,23 +56,65 @@ func shellDoneChannel(jm *jobManager, jobID string) (<-chan struct{}, bool) {
 // job from jm.running before it resolves the stable-delegate receipt, enqueues
 // the owner notification and closes done, so absence from the running map is
 // not a finish signal: a job that has already left it settles on its shell
-// receipt instead.
+// receipt and on the end of its notice emission instead. The emission spans
+// the output's close, which can still write into the job's directory.
 func waitForShellDone(t *testing.T, jm *jobManager, jobID string) {
 	t.Helper()
 	done, live := shellDoneChannel(jm, jobID)
 	if !live {
 		waitForShellReceiptResolved(t, jm, jobID)
+		testwait.Until(t, "job "+jobID+" to finish emitting its notices", func() bool {
+			return !jm.hasNoticeEmissionInFlight()
+		})
 		return
 	}
 
 	select {
 	case <-done:
-	// TRIPWIRE: a finishing job returns immediately, so this only bounds a
-	// genuine hang. Sized so a delegate's real work isn't reported as a false
-	// hang when CPU-starved under -race on a slow/few-core box.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("job %s did not finish", jobID)
 	}
+}
+
+// waitForAllJobsSettled blocks until every running or finishing job on jm has
+// closed its done channel and finished emitting notices, so a session can close
+// without racing its testCloseGrace deadline against already-released test jobs.
+func waitForAllJobsSettled(t *testing.T, jm *jobManager) {
+	t.Helper()
+	if jm == nil {
+		return
+	}
+	jm.mu.Lock()
+	dones := make([]<-chan struct{}, 0, len(jm.running)+len(jm.finishing))
+	for _, run := range jm.running {
+		if run != nil && run.done != nil {
+			dones = append(dones, run.done)
+		}
+	}
+	for _, done := range jm.finishing {
+		if done != nil && !channelClosed(done) {
+			dones = append(dones, done)
+		}
+	}
+	jm.mu.Unlock()
+
+	for _, done := range dones {
+		testwait.Receive(t, "released background job to finish", done)
+	}
+	testwait.Until(t, "all background jobs and notice emissions to settle", func() bool {
+		jm.mu.Lock()
+		busy := len(jm.running) > 0
+		if !busy {
+			for _, done := range jm.finishing {
+				if !channelClosed(done) {
+					busy = true
+					break
+				}
+			}
+		}
+		jm.mu.Unlock()
+		return !busy && !jm.hasNoticeEmissionInFlight()
+	})
 }
 
 // waitForShellReceiptResolved blocks until the stable-delegate controller holds
@@ -174,7 +216,7 @@ func TestRunShellForegroundEphemeral(t *testing.T) {
 	if res.Status != string(jobstore.StatusCompleted) || res.RunningInBackground {
 		t.Errorf("res = %+v, want completed/foreground", res)
 	}
-	if len(jm.list(listFilter{})) != 0 {
+	if len(jm.list(jobview.Filter{})) != 0 {
 		t.Errorf("ephemeral job must not appear in job_list")
 	}
 	assertNoShellJobArtifacts(t, jm)
@@ -196,7 +238,7 @@ func TestRunShellForegroundEphemeralReturnsFullOutput(t *testing.T) {
 	if res.Truncated {
 		t.Fatalf("truncated = true, want false for full foreground output")
 	}
-	if len(jm.list(listFilter{})) != 0 {
+	if len(jm.list(jobview.Filter{})) != 0 {
 		t.Errorf("ephemeral job must not appear in job_list")
 	}
 }
@@ -279,81 +321,6 @@ func TestRunShellBackgroundSignalKilledPersistsSignalOutcome(t *testing.T) {
 	}
 }
 
-// The terminal decision splits the command's outcome from the job system's:
-// a reaped process that exited nonzero is a COMMAND failure (the job ran it
-// fine — the three-way split of tool-call-failed / job-failed / job-ran-a-
-// command-that-failed), a signalled process is a COMMAND kill, and only
-// supervision failures remain job failures.
-func TestShellTerminalDecisionSplitsCommandOutcomeFromJobFailure(t *testing.T) {
-	t.Parallel()
-	waitErr := errors.New("wait failed")
-	tests := []struct {
-		name       string
-		exitCode   int
-		signalName string
-		timedOut   bool
-		waitErr    error
-		wantStatus jobstore.Status
-		wantReason string
-	}{
-		{
-			name:       "clean exit",
-			exitCode:   0,
-			wantStatus: jobstore.StatusCompleted,
-			wantReason: "exit_zero",
-		},
-		{
-			name:       "command exited nonzero",
-			exitCode:   7,
-			wantStatus: jobstore.StatusCommandExitedNonzero,
-			wantReason: "exit_nonzero",
-		},
-		{
-			name:       "command killed by named signal",
-			exitCode:   -9,
-			signalName: "SIGKILL",
-			wantStatus: jobstore.StatusCommandKilled,
-			wantReason: "killed_by_signal: SIGKILL",
-		},
-		{
-			name:       "command killed by unnamed signal",
-			exitCode:   -9,
-			wantStatus: jobstore.StatusCommandKilled,
-			wantReason: "killed_by_signal",
-		},
-		{
-			name:       "runtime timeout",
-			timedOut:   true,
-			wantStatus: jobstore.StatusStopped,
-			wantReason: "run_timeout",
-		},
-		{
-			name:       "supervision wait failed",
-			waitErr:    waitErr,
-			wantStatus: jobstore.StatusFailed,
-			wantReason: "wait_failed",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			status, reason := shellTerminalDecisionWithSignal("", "", tt.exitCode, tt.signalName, tt.timedOut, tt.waitErr)
-			if status != tt.wantStatus || reason != tt.wantReason {
-				t.Fatalf("decision = (%q, %q), want (%q, %q)", status, reason, tt.wantStatus, tt.wantReason)
-			}
-			if !status.IsTerminal() {
-				t.Fatalf("status %q must be terminal", status)
-			}
-		})
-	}
-	// An explicit stop still dominates every signal below it and passes
-	// through verbatim.
-	status, reason := shellTerminalDecisionWithSignal(jobstore.StatusStopped, "stopped_by_parent", 7, "SIGKILL", true, waitErr)
-	if status != jobstore.StatusStopped || reason != "stopped_by_parent" {
-		t.Fatalf("stop must win: got (%q, %q)", status, reason)
-	}
-}
-
 type waitErrorStreamingExecutor struct{}
 
 type startErrorStreamingExecutor struct{}
@@ -379,6 +346,70 @@ func TestRunShellStartFailureIncludesDiagnostic(t *testing.T) {
 	}
 	if !strings.Contains(formatted.Output, "shell start failed: bash unavailable") {
 		t.Fatalf("formatted start failure = %q, want diagnostic", formatted.Output)
+	}
+}
+
+// startedStreamingExecutor counts the commands it starts and stops.
+type startedStreamingExecutor struct{ started, stopped atomic.Int32 }
+
+func (e *startedStreamingExecutor) StreamCommand(context.Context, string, string, map[string]string, io.Writer) (*execenv.StreamHandle, error) {
+	e.started.Add(1)
+	done := make(chan struct{})
+	var once sync.Once
+	return &execenv.StreamHandle{
+		Wait: func() (int, error) { <-done; return 0, nil },
+		Signal: func() {
+			once.Do(func() {
+				e.stopped.Add(1)
+				close(done)
+			})
+		},
+	}, nil
+}
+
+// A background command whose job the journal cannot record fails with the
+// journal's reason in its text, and is not kept. One the journal would refuse
+// from the outset never runs.
+func TestRunShellBackgroundCarriesTheJournalsRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		refuse func(*jobManager, error)
+		ran    int32
+	}{
+		{"before the command", func(jm *jobManager, refusal error) {
+			jm.appendEvents = func([]jobstore.Event) error { return refusal }
+		}, 0},
+		{"after the command started", func(jm *jobManager, refusal error) {
+			jm.appendEvent = func(jobstore.Event) error { return refusal }
+		}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			jm := newTestJM(t)
+			refusal := errors.New("sentinel-7f3a")
+			tc.refuse(jm, refusal)
+			executor := &startedStreamingExecutor{}
+
+			res := runShell(context.Background(), jm, executor, shellArgs{Command: "true", Background: true})
+			if res.Status != string(jobstore.StatusFailed) || res.JobID != "" || res.RunningInBackground {
+				t.Fatalf("result = %+v, want a failure that names no job", res)
+			}
+			if started, stopped := executor.started.Load(), executor.stopped.Load(); started != tc.ran || stopped != tc.ran {
+				t.Fatalf("commands started and stopped = %d and %d, want %d of each", started, stopped, tc.ran)
+			}
+			formatted, err := marshalShellToolResult(res, shellToolResultDefaultMaxChars, 0, false, "")
+			if err != nil {
+				t.Fatalf("marshalShellToolResult: %v", err)
+			}
+			state, ok := formatted.State.(shellToolResult)
+			if !formatted.IsError || !strings.Contains(formatted.Output, refusal.Error()) || !ok || state.Output == nil || !strings.Contains(*state.Output, refusal.Error()) {
+				t.Fatalf("tool result = %+v, want an error that carries the journal's refusal to the model and the person", formatted)
+			}
+			if records, err := jm.store.Load(); err != nil || len(records) != 0 {
+				t.Fatalf("recorded jobs = %+v, %v, want none", records, err)
+			}
+		})
 	}
 }
 
@@ -531,8 +562,6 @@ func TestRunShellBackgroundCloseDuringStartDoesNotCommitJob(t *testing.T) {
 
 	select {
 	case <-se.started:
-	// TRIPWIRE: the fake streaming executor signals started in-process with no
-	// real I/O; this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("streaming executor did not start")
 	}
@@ -547,8 +576,6 @@ func TestRunShellBackgroundCloseDuringStartDoesNotCommitJob(t *testing.T) {
 	var res shellResult
 	select {
 	case res = <-resultCh:
-	// TRIPWIRE: runShell returns as soon as the released fake executor exits;
-	// this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("runShell did not return after job manager close")
 	}
@@ -564,8 +591,6 @@ func TestRunShellBackgroundCloseDuringStartDoesNotCommitJob(t *testing.T) {
 		if err != nil {
 			t.Fatalf("close: %v", err)
 		}
-	// TRIPWIRE: close only waits on in-process fakes with no real I/O; this
-	// only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("job manager close did not finish")
 	}
@@ -619,8 +644,6 @@ func TestDiscardDelayedShellAfterAbandonDoesNotPanic(t *testing.T) {
 
 	select {
 	case <-done:
-	// TRIPWIRE: abandonRunningJobs closes done synchronously before returning;
-	// this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("abandonRunningJobs did not close delayed shell done channel")
 	}
@@ -651,8 +674,6 @@ func TestRunShellPromotesOnTimeout(t *testing.T) {
 	var res shellResult
 	select {
 	case res = <-resCh:
-	// TRIPWIRE: the fake clock has already advanced past the timeout, so
-	// runShell returns promptly; this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("runShell did not return after foreground timeout")
 	}
@@ -662,7 +683,7 @@ func TestRunShellPromotesOnTimeout(t *testing.T) {
 	if res.Reason != "foreground_timeout" || !res.RunningInBackground || !res.TimedOut {
 		t.Errorf("res = %+v, want foreground_timeout/background/timed_out", res)
 	}
-	if len(jm.list(listFilter{})) != 1 {
+	if len(jm.list(jobview.Filter{})) != 1 {
 		t.Errorf("promoted job must appear in job_list")
 	}
 	_, _ = jm.stop(res.JobID)
@@ -693,8 +714,6 @@ func TestRunShellForegroundMaxRuntimeCreatesDurableStoppedJob(t *testing.T) {
 	var res shellResult
 	select {
 	case res = <-resCh:
-	// TRIPWIRE: the fake clock has already advanced past max runtime, so
-	// runShell returns promptly; this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("runShell did not return after max runtime")
 	}
@@ -705,7 +724,7 @@ func TestRunShellForegroundMaxRuntimeCreatesDurableStoppedJob(t *testing.T) {
 		t.Errorf("res = %+v, want stopped/run_timeout/not_timed_out/foreground", res)
 	}
 
-	jobs := jm.list(listFilter{})
+	jobs := jm.list(jobview.Filter{})
 	if len(jobs) != 1 {
 		t.Fatalf("max runtime job must appear in job_list, got %+v", jobs)
 	}
@@ -721,13 +740,23 @@ func TestRunShellForegroundMaxRuntimeCreatesDurableStoppedJob(t *testing.T) {
 	}
 }
 
+// immediateSleepClock is a fake clock whose sleeps return at once, so retry
+// backoff needs no advancing while timers still wait for the test.
+type immediateSleepClock struct{ *agenttest.FakeClock }
+
+func (immediateSleepClock) Sleep(time.Duration) {}
+
 func TestRunShellForegroundMaxRuntimeFinalizerFailureConvergesDetached(t *testing.T) {
 	t.Parallel()
-	jm, se := newShellTestRig(t)
+	jm, se, clk := newFakeClockShellTestRig(t)
+	// Nothing advances the clock after a failure, so closing must not wait on it.
+	jm.closeGrace = 0
+	t.Cleanup(func() { _ = jm.close() })
+	jm.clock = immediateSleepClock{clk}
 	appendErr := errors.New("temporary append failure")
 	var finishAttempts atomic.Int32
 	var pendingAttempts atomic.Int32
-	failuresBeforeSuccess := int32(shellFinalizeAttempts + 2)
+	failuresBeforeSuccess := int32(job.FinalizeAttempts + 2)
 	origAppend := jm.appendEvent
 	jm.appendEvent = func(e jobstore.Event) error {
 		switch e.Kind {
@@ -743,18 +772,27 @@ func TestRunShellForegroundMaxRuntimeFinalizerFailureConvergesDetached(t *testin
 		return origAppend(e)
 	}
 
-	res := runShell(context.Background(), jm, se, shellArgs{
-		Command:        "printf timeout-retry; sleep 30",
-		BlockTimeoutMS: 5000,
-		MaxRuntimeMS:   100,
+	results := make(chan shellResult, 1)
+	go func() {
+		results <- runShell(context.Background(), jm, se, shellArgs{
+			Command:        "printf timeout-retry; touch ready; sleep 30",
+			BlockTimeoutMS: 5000,
+			MaxRuntimeMS:   100,
+		})
+	}()
+	awaitShellReady(t, se)
+	testwait.Until(t, "the runtime limit and the foreground wait to be armed", func() bool {
+		return clk.BlockedCount() >= 2
 	})
+	clk.Advance(100 * time.Millisecond)
+	res := receiveShellResult(t, results)
 	if res.JobID == "" {
 		t.Fatal("max runtime finalize failure must still return the durable job_id")
 	}
 	if res.Status != string(jobstore.StatusFailed) || res.Reason != "finalize_failed" || res.TimedOut || !res.RunningInBackground {
 		t.Fatalf("res = %+v, want failed/finalize_failed/not_timed_out/background", res)
 	}
-	if finishAttempts.Load() < shellFinalizeAttempts {
+	if finishAttempts.Load() < job.FinalizeAttempts {
 		t.Fatalf("finish attempts = %d, want bounded attempts exhausted", finishAttempts.Load())
 	}
 
@@ -798,7 +836,7 @@ func TestRunShellBackgroundReturnsImmediately(t *testing.T) {
 // "background shell job records env.WorkingDirectory() at launch" (spec §5
 // remove step 4's "New plumbing", §7 liveWorkUnder): shellArgs.WorkingDir
 // (set by the shell tool handler from the executing env, not the model) rides
-// onto the job record, is visible to jm.liveWorkHandles() while the job is
+// onto the job record, is visible to jm.liveShellHandles() while the job is
 // running, and survives a durable store reload.
 func TestRunShellBackgroundRecordsLaunchWorkingDirForLiveWorkGuard(t *testing.T) {
 	t.Parallel()
@@ -809,7 +847,7 @@ func TestRunShellBackgroundRecordsLaunchWorkingDirForLiveWorkGuard(t *testing.T)
 		t.Fatalf("res = %+v, want background job", res)
 	}
 
-	handles := jm.liveWorkHandles()
+	handles := jm.liveShellHandles()
 	var found *liveWorkHandle
 	for i := range handles {
 		if handles[i].dir == wd {
@@ -817,7 +855,7 @@ func TestRunShellBackgroundRecordsLaunchWorkingDirForLiveWorkGuard(t *testing.T)
 		}
 	}
 	if found == nil || !strings.Contains(found.handle, res.JobID) {
-		t.Fatalf("liveWorkHandles() = %+v, want an entry for job %s at %s", handles, res.JobID, wd)
+		t.Fatalf("liveShellHandles() = %+v, want an entry for job %s at %s", handles, res.JobID, wd)
 	}
 
 	_, _ = jm.stop(res.JobID)
@@ -910,8 +948,6 @@ func TestRunShellForegroundCancelsBeforePromotion(t *testing.T) {
 
 	select {
 	case <-se.started:
-	// TRIPWIRE: the fake streaming executor signals started in-process with no
-	// real I/O; this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("streaming executor did not start")
 	}
@@ -920,8 +956,6 @@ func TestRunShellForegroundCancelsBeforePromotion(t *testing.T) {
 	var res shellResult
 	select {
 	case res = <-resultCh:
-	// TRIPWIRE: runShell returns as soon as the cancellation-aware fake
-	// executor observes ctx.Done(); this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("runShell did not return after cancellation")
 	}
@@ -931,51 +965,10 @@ func TestRunShellForegroundCancelsBeforePromotion(t *testing.T) {
 	if se.signals.Load() == 0 {
 		t.Fatal("foreground cancellation did not signal the shell")
 	}
-	if jobs := jm.list(listFilter{}); len(jobs) != 0 {
+	if jobs := jm.list(jobview.Filter{}); len(jobs) != 0 {
 		t.Fatalf("cancelled foreground job must not be durable, got %+v", jobs)
 	}
 	assertNoShellJobArtifacts(t, jm)
-}
-
-func TestStartOnlyContextSeesPreCanceledParent(t *testing.T) {
-	t.Parallel()
-	parent, cancel := context.WithCancel(context.Background())
-	cancel()
-	startCtx, detach := newStartOnlyContext(parent)
-	detach()
-
-	select {
-	case <-startCtx.Done():
-	// TRIPWIRE: the parent is already canceled before newStartOnlyContext runs,
-	// so Done() closes immediately; this only fires on a genuine hang.
-	case <-time.After(30 * time.Second):
-		t.Fatal("start-only context did not observe pre-canceled parent")
-	}
-	if startCtx.Err() == nil {
-		t.Fatal("start-only context Err() = nil, want cancellation")
-	}
-}
-
-func TestStartOnlyContextIgnoresCancellationAfterDetach(t *testing.T) {
-	t.Parallel()
-	parent, cancel := context.WithCancel(context.Background())
-	startCtx, detach := newStartOnlyContext(parent)
-	detach()
-	cancel()
-
-	select {
-	case <-startCtx.Done():
-		t.Fatal("start-only context cancelled after detach")
-	// TRIPWIRE: negative wait -- asserts detach severed propagation, so Done()
-	// must NOT fire in this window. There is no completion signal to await
-	// instead; kept short by design since lengthening it only slows the suite
-	// without proving more (the assertion above already catches a late fire
-	// were the window longer).
-	case <-time.After(100 * time.Millisecond):
-	}
-	if startCtx.Err() != nil {
-		t.Fatalf("start-only context Err() = %v, want nil", startCtx.Err())
-	}
 }
 
 func TestRunShellDetachedFinalizerRetriesUntilDurable(t *testing.T) {
@@ -984,7 +977,7 @@ func TestRunShellDetachedFinalizerRetriesUntilDurable(t *testing.T) {
 	appendErr := errors.New("temporary append failure")
 	var finishAttempts atomic.Int32
 	var pendingAttempts atomic.Int32
-	failuresBeforeSuccess := int32(shellFinalizeAttempts + 2)
+	failuresBeforeSuccess := int32(job.FinalizeAttempts + 2)
 	origAppend := jm.appendEvent
 	jm.appendEvent = func(e jobstore.Event) error {
 		switch e.Kind {
@@ -1011,40 +1004,5 @@ func TestRunShellDetachedFinalizerRetriesUntilDurable(t *testing.T) {
 	}
 	if finishAttempts.Load() <= failuresBeforeSuccess || pendingAttempts.Load() <= failuresBeforeSuccess {
 		t.Fatalf("attempts finish=%d pending=%d, want retries past %d", finishAttempts.Load(), pendingAttempts.Load(), failuresBeforeSuccess)
-	}
-}
-
-// The test-only createShell helper and the production commit path both persist
-// jobStartedEvent, so folding it must reproduce every start field of the record.
-func TestJobStartedEventFoldsBackToRecord(t *testing.T) {
-	t.Parallel()
-	startedAt := time.Unix(1_700_000_000, 0).UTC()
-	prov := &provenance.Causal{ChainTruncated: true}
-	tests := []struct {
-		name string
-		rec  jobstore.JobRecord
-	}{
-		{"minimal", jobstore.JobRecord{JobID: "job_1", Type: jobstore.JobShell, Command: "true", StartedAt: startedAt}},
-		{"full", jobstore.JobRecord{
-			JobID: "job_2", Type: jobstore.JobShell, Command: "make", Background: true,
-			Intent: "build", Description: "build it", OwnerSessionID: "own", VisibleToSession: "vis",
-			ParentJobID: "job_1", ParentDelegateID: "del_1", StartedAt: startedAt,
-			OutputPath: "/tmp/out", WorkingDir: "/work", Provenance: prov,
-		}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rec := tc.rec
-			got := jobstore.Fold([]jobstore.Event{jobStartedEvent(&rec)})[rec.JobID]
-			if got == nil {
-				t.Fatal("event did not fold to a record")
-			}
-			want := rec
-			want.Status, want.NotifyState = got.Status, got.NotifyState
-			if !reflect.DeepEqual(*got, want) {
-				t.Fatalf("folded record = %+v, want %+v", *got, want)
-			}
-		})
 	}
 }

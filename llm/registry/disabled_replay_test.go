@@ -108,10 +108,12 @@ func TestModelDisabledPinnedVerdicts(t *testing.T) {
 	const codexBase = "[providers.mine]\nbase = \"openai-codex\"\napi_key = \"sk\"\n"
 	cases := []struct {
 		name            string
+		env             map[string]string
 		config          string
 		overlay         string
 		instance, model string
 		want            bool
+		findModelEmpty  bool
 	}{
 		{
 			name:     "no flags",
@@ -125,16 +127,36 @@ func TestModelDisabledPinnedVerdicts(t *testing.T) {
 			want: true,
 		},
 		{
+			name:     "config provider glob disables",
+			config:   "[providers.anthropic.models.\"claude-*\"]\ndisabled = true\n",
+			instance: "anthropic", model: "claude-opus-4-6",
+			want: true,
+		},
+		{
 			name:     "config provider glob disables, exact row re-enables",
 			config:   "[providers.anthropic.models.\"claude-*\"]\ndisabled = true\n[providers.anthropic.models.\"claude-opus-4-6\"]\ndisabled = false\n",
 			instance: "anthropic", model: "claude-opus-4-6",
 			want: false,
 		},
 		{
+			name:     "standalone provider config exact row disables",
+			config:   "[providers.custom]\nbase = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"sk\"\n[providers.custom.models.\"claude-opus-4-5-x\"]\ndisabled = true\n",
+			instance: "custom", model: "claude-opus-4-5-x",
+			want: true,
+		},
+		{
 			name:     "config top glob disables",
 			config:   "[models.\"*opus-4-6*\"]\ndisabled = true\n",
 			instance: "anthropic", model: "claude-opus-4-6",
 			want: true,
+		},
+		{
+			name:     "user top glob disables an implicit instance",
+			env:      map[string]string{"OPENAI_API_KEY": "sk"},
+			config:   "[models.\"gpt-*\"]\ndisabled = true\n",
+			instance: "openai", model: "gpt-5.6",
+			want:           true,
+			findModelEmpty: true,
 		},
 		{
 			name:     "config top glob disables, config exact row re-enables",
@@ -243,6 +265,12 @@ func TestModelDisabledPinnedVerdicts(t *testing.T) {
 			want: false,
 		},
 		{
+			name:     "same-provider alias ignores its own disabled flag",
+			config:   "[providers.anthropic.models.\"house-model\"]\nalias_of = \"claude-opus-4-6\"\ndisabled = true\n",
+			instance: "anthropic", model: "house-model",
+			want: false,
+		},
+		{
 			name:     "cross-provider alias inherits a disabled target",
 			config:   codexBase + "[providers.openai.models.\"gpt-5.6\"]\ndisabled = true\n[providers.mine.models.\"house-model\"]\nalias_of = \"openai/gpt-5.6\"\n",
 			instance: "mine", model: "house-model",
@@ -320,7 +348,7 @@ func TestModelDisabledPinnedVerdicts(t *testing.T) {
 			if tc.overlay != "" {
 				extra = append(extra, WithOverlay(overlayWith(tc.overlay)))
 			}
-			r := fixtureLoad(t, nil, tc.config, extra...)
+			r := fixtureLoad(t, tc.env, tc.config, extra...)
 			rec, ok := r.recordFor(tc.instance)
 			if !ok {
 				t.Fatalf("no %s record", tc.instance)
@@ -337,6 +365,11 @@ func TestModelDisabledPinnedVerdicts(t *testing.T) {
 			}
 			if resolveDisabled != tc.want {
 				t.Fatalf("Resolve disabled(%s) = %v, modelDisabled = %v, want %v", ref, resolveDisabled, got, tc.want)
+			}
+			if tc.findModelEmpty {
+				if found := r.FindModel(tc.model); len(found) != 0 {
+					t.Fatalf("FindModel(%s) = %v, want no serving instance", tc.model, found)
+				}
 			}
 		})
 	}

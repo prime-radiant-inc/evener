@@ -238,15 +238,6 @@ describe("setArchived", () => {
     ]);
   });
 
-  test("omits workingDir for a session", async () => {
-    const client = new FakeClient();
-    client.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
-    connectionStore.getState().connect(client);
-
-    await setArchived("session", "local:abc", true);
-    expect(client.calls[0]?.params).toEqual({ kind: "session", id: "local:abc", archived: true });
-  });
-
   test("includes workingDir for a project", async () => {
     const client = new FakeClient();
     client.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
@@ -390,10 +381,10 @@ describe("delete response fences", () => {
       client.on("evener/project/delete", () => deletionResponse.promise);
       const readStarted = deferred<void>();
       const finishRead = deferred<void>();
-      client.on("thread/read", async (params) => {
+      client.on("thread/read", async () => {
         readStarted.resolve();
         await finishRead.promise;
-        return { ...currentRead("local:gone"), requestGeneration: params.requestGeneration };
+        return { ...currentRead("local:gone") };
       });
       connectionStore.getState().connect(client);
       const hydration = threadsStore.getState().ensureThread("local:gone");

@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/hubendpoint"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // bearerGuard is the hub's own guard for a fixture that only bearer clients
@@ -131,13 +132,9 @@ func TestAttachBridgeRoundTripsInitializeAndThreadList(t *testing.T) {
 	if err := client.Close(); err != nil {
 		t.Fatalf("close controller: %v", err)
 	}
-	select {
-	case err := <-bridgeErr:
-		if err != nil {
-			t.Fatalf("bridge exited on clean close: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("bridge did not exit after the controller closed")
+	err := testwait.Receive(t, "the bridge to exit after the controller closed", bridgeErr)
+	if err != nil {
+		t.Fatalf("bridge exited on clean close: %v", err)
 	}
 
 	recorder.mu.Lock()
@@ -351,7 +348,11 @@ func assertOnlyAppWireFrames(t *testing.T, out string) {
 func attachTestRecord(t *testing.T, origin string) hubendpoint.Record {
 	t.Helper()
 	root := t.TempDir()
-	return hubendpoint.Record{SchemaVersion: 1, BootID: "attach-boot", PID: os.Getpid(), StartedAt: time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC), ConfigPath: filepath.Join(root, "hub.toml"), HubStateRoot: root, RequestedListenAddr: "127.0.0.1:0", ListenSource: "config", BoundAddr: strings.TrimPrefix(origin, "http://"), LocalURL: origin, LoopbackURL: origin}
+	record := hubendpoint.Record{SchemaVersion: 1, BootID: "attach-boot", PID: os.Getpid(), StartedAt: time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC), ConfigPath: filepath.Join(root, "hub.toml"), HubStateRoot: root, RequestedListenAddr: "127.0.0.1:0", ListenSource: "config", BoundAddr: strings.TrimPrefix(origin, "http://"), LocalURL: origin, LoopbackURL: origin}
+	if _, err := hubendpoint.Publish(root, record); err != nil {
+		t.Fatal(err)
+	}
+	return record
 }
 
 func TestAttachOrigin(t *testing.T) {

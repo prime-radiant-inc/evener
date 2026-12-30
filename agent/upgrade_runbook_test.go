@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -53,7 +54,7 @@ func TestUpgradeRunbookPreservesHistoryAndContinuesInFreshRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer provider.Close()
-	client := llm.NewClient(llm.WithRegistry(mustTestRegistry(map[string]registry.Provider{
+	client := llm.NewClient(llm.WithRegistry(mustTestRegistryOnly(map[string]registry.Provider{
 		"runbook": {Base: "openai-compatible", APIKey: "synthetic-runbook", Transport: registry.Transport{BaseURL: provider.BaseURL()}},
 	})))
 	profile := testOpenAICompatProfile("runbook", fakellm.ModelID, 100_000)
@@ -75,8 +76,6 @@ func TestUpgradeRunbookPreservesHistoryAndContinuesInFreshRoot(t *testing.T) {
 	// execute in the session loop and persist their results before ProcessInput returns.
 	completeTask := func(session *Session, filename string) {
 		t.Helper()
-		// TRIPWIRE: scripted loopback requests and local file writes finish in seconds.
-		// provider.Next and done drive completion; 30s only guards against a hang.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		done := make(chan error, 1)
@@ -133,7 +132,7 @@ func TestUpgradeRunbookPreservesHistoryAndContinuesInFreshRoot(t *testing.T) {
 	muteNoteElicitation(restored)
 	completeTask(restored, "compatible.txt")
 	restored.Close()
-	_, restoredEntries, _, err := readTranscript(context.Background(), schema.SessionTranscriptPath(compatible, meta.ID), "")
+	_, restoredEntries, _, err := transcriptview.ReadTranscript(context.Background(), schema.SessionTranscriptPath(compatible, meta.ID), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +163,7 @@ func TestUpgradeRunbookPreservesHistoryAndContinuesInFreshRoot(t *testing.T) {
 			muteNoteElicitation(restored)
 			completeTask(restored, fmt.Sprintf("legacy-%t.txt", watch))
 			restored.Close()
-			_, entries, _, err := readTranscript(context.Background(), schema.SessionTranscriptPath(root, meta.ID), "")
+			_, entries, _, err := transcriptview.ReadTranscript(context.Background(), schema.SessionTranscriptPath(root, meta.ID), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -187,7 +186,7 @@ func TestUpgradeRunbookPreservesHistoryAndContinuesInFreshRoot(t *testing.T) {
 	}
 	completeTask(fresh, "fresh-root.txt")
 	fresh.Close()
-	_, entries, _, err := readTranscript(context.Background(), schema.SessionTranscriptPath(freshRoot, fresh.ID()), "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), schema.SessionTranscriptPath(freshRoot, fresh.ID()), "")
 	if err != nil {
 		t.Fatal(err)
 	}

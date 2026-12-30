@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/spf13/afero"
 
@@ -58,10 +56,9 @@ func TestSession_OpenAIResponsesContinuationPhase4DIProducesStoredFullHistoryAnc
 		t.Fatalf("NewSession: %v", err)
 	}
 	defer sess.Close()
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process FakeAdapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "store a phase 4d anchor", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -90,7 +87,7 @@ func TestSession_OpenAIResponsesContinuationPhase4DIProducesStoredFullHistoryAnc
 	if req.Continuation.EndpointFamily != string(llm.ResponsesEndpointFamilyOpenAIPublic) ||
 		req.Continuation.RequestFingerprint != "cont-req-v1:phase4d" ||
 		req.Continuation.StorageScopeFingerprint != "cont-scope-v1:phase4d" ||
-		req.Continuation.ContextMarker != responseContextMarkerV2 ||
+		req.Continuation.ContextMarker != "cont-ctx-v2" ||
 		req.Continuation.StoragePolicyLabel != llm.ResponsesStoragePolicyPublicOpenAIStore {
 		t.Fatalf("Continuation metadata = %+v", req.Continuation)
 	}
@@ -101,7 +98,7 @@ func TestSession_OpenAIResponsesContinuationPhase4DIProducesStoredFullHistoryAnc
 		assistant.ResponseEndpoint != "https://api.openai.com/v1/responses" ||
 		assistant.ResponseRequestFingerprint != "cont-req-v1:phase4d" ||
 		assistant.ResponseStorageScopeFingerprint != "cont-scope-v1:phase4d" ||
-		assistant.ResponseContextMarker != responseContextMarkerV2 ||
+		assistant.ResponseContextMarker != "cont-ctx-v2" ||
 		assistant.ResponseRequestModel != "gpt-5.4" {
 		t.Fatalf("assistant continuation fields = %+v", assistant)
 	}
@@ -138,7 +135,7 @@ func TestSession_OpenAIResponsesContinuationPhase4DIIConsumesStoredAnchorAsDelta
 		t.Fatalf("NewSession: %v", err)
 	}
 	defer sess.Close()
-	drainSessionEvents(sess)
+	drainEvents(sess)
 	anchor := responsesContinuationEligibleAssistantTurn("resp_phase4d_anchor")
 	anchor.ResponseIDHash = "cont-handle-v1:response_id:phase4d"
 	anchor.ResponseRequestFingerprint = "cont-req-v1:phase4d"
@@ -148,8 +145,7 @@ func TestSession_OpenAIResponsesContinuationPhase4DIIConsumesStoredAnchorAsDelta
 		anchor,
 	)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process FakeAdapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "new delta user marker", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -183,7 +179,7 @@ func TestSession_OpenAIResponsesContinuationPhase4DIIConsumesStoredAnchorAsDelta
 		req.Continuation.EndpointFamily != string(llm.ResponsesEndpointFamilyOpenAIPublic) ||
 		req.Continuation.RequestFingerprint != "cont-req-v1:phase4d" ||
 		req.Continuation.StorageScopeFingerprint != "cont-scope-v1:phase4d" ||
-		req.Continuation.ContextMarker != responseContextMarkerV2 ||
+		req.Continuation.ContextMarker != "cont-ctx-v2" ||
 		req.Continuation.StoragePolicyLabel != llm.ResponsesStoragePolicyPublicOpenAIStore {
 		t.Fatalf("Continuation metadata = %+v", req.Continuation)
 	}
@@ -266,10 +262,9 @@ func TestSession_OpenAIResponsesContinuationRegistryClientV2AnchorCutover(t *tes
 				t.Fatalf("NewSession: %v", err)
 			}
 			defer sess.Close()
-			drainSessionEvents(sess)
+			drainEvents(sess)
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: in-process httptest server with a scripted response, no real network I/O; only fires on a genuine hang.
-			defer cancel()
+			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "real openai first user marker", nil); err != nil {
 				t.Fatalf("first ProcessInput: %v", err)
 			}
@@ -370,13 +365,6 @@ func latestAssistantTurn(t *testing.T, sess *Session) schema.Turn {
 	}
 	t.Fatal("no assistant turn recorded")
 	return schema.Turn{}
-}
-
-func drainSessionEvents(sess *Session) {
-	go func() {
-		for range sess.Events() {
-		}
-	}()
 }
 
 func requestMessagesContainText(messages []llm.Message, want string) bool {

@@ -12,6 +12,8 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
@@ -20,7 +22,7 @@ import (
 // admitHTMLGuideActivation runs a real user_slash building-html-apps activation.
 func admitHTMLGuideActivation(t *testing.T, s *Session) {
 	t.Helper()
-	batch, err := s.prepareSkillActivations(t.Context(), []skillInvocation{{Name: "building-html-apps", Route: "user_slash", InvocationID: "html-guide"}})
+	batch, err := s.prepareSkillActivations(t.Context(), []skillstate.Invocation{{Name: "building-html-apps", Route: "user_slash", InvocationID: "html-guide"}})
 	if err != nil || len(batch.Items) != 1 {
 		t.Fatalf("prepare activation: batch=%+v err=%v", batch, err)
 	}
@@ -73,7 +75,7 @@ func TestSessionAppsSkillCarrierOmittedOnOneShotRestore(t *testing.T) {
 			}
 			r := restoreAppsOneShot(t, s, workspace)
 			requireAppsSurface(t, r, last, false)
-			if !requestContainsUserMarker(last, "KEEP_54f1") {
+			if !agenttest.RequestContainsUserMarker(last, "KEEP_54f1") {
 				t.Error("lost the original user turn")
 			}
 			after, err := os.ReadFile(path)
@@ -188,12 +190,12 @@ func startAppsSkillCarrierWithSibling(t *testing.T, followups ...func(llm.Reques
 func requireProjectedAppsRound(t *testing.T, r *Session, req llm.Request, sibling string) {
 	t.Helper()
 	requireAppsSurface(t, r, req, false)
-	if req.HistoryMode != llm.HistoryModeFullHistory || !requestContainsUserMarker(req, "ORIGIN_195c") {
+	if req.HistoryMode != llm.HistoryModeFullHistory || !agenttest.RequestContainsUserMarker(req, "ORIGIN_195c") {
 		t.Fatalf("expected full replay, mode=%q", req.HistoryMode)
 	}
 	paired := slices.ContainsFunc(req.Messages, func(msg llm.Message) bool {
 		calls := map[string]string{}
-		for _, call := range assistantToolCalls(msg) {
+		for _, call := range conversation.AssistantToolCalls(msg) {
 			calls[call.ID] = call.Name
 		}
 		return msg.Role == llm.RoleAssistant && calls["skill-1"] == "use_skill" && calls["sib-1"] == "read_file"

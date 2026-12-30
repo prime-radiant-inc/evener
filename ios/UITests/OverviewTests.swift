@@ -157,13 +157,14 @@ final class OverviewTests: EvenerUITestCase {
     /// The conversation's list.bullet menu lands on a section directly.
     /// Back returns to the directory, and Session details opens that
     /// directory with its Files row from the conversation.
-    func testTheConversationMenuOpensASectionAndSessionDetails() {
-        launch("-demo", "-session", "working")
+    func testTheConversationMenuOpensASectionAndSessionDetails() throws {
+        launch("-demo", "busy", "-session", "working")
 
         tap("conversation.overview")
-        waitFor("conversation.section.agents")
+        let agents = waitFor("conversation.section.agents")
+        try checkStaysTappableWhileStreaming(agents)
         shot("conversation-sections-menu")
-        tap("conversation.section.agents")
+        agents.tap()
         scrollTo("overview.agent")
         tap("BackButton")
         waitFor("overview.directory.agents")
@@ -229,8 +230,9 @@ final class OverviewTests: EvenerUITestCase {
     func testTheNoteIsKeptWhenTheSheetCloses() {
         openOverview("notes")
         let note = scrollTo("overview.note")
+        let path = "docs/retry-budget.md"
         note.tap()
-        note.typeText(" Ping me first.")
+        note.typeText(" \(path) ")
         shot("overview-note-editing")
         tap("sheet.overview.done")
         waitUntilGone(element("sheet.overview"))
@@ -238,8 +240,12 @@ final class OverviewTests: EvenerUITestCase {
         tap("conversation.overview.details")
         scrollTo("overview.directory.notes").tap()
         let reopened = scrollTo("overview.note")
-        XCTAssertTrue((reopened.value as? String ?? "").contains("Ping me first."))
+        XCTAssertTrue((reopened.value as? String ?? "").contains(path))
         XCTAssertFalse(element("overview.note.count").exists)
+        let link = waitFor("overview.note.link")
+        shot("overview-note-file-link")
+        link.tap()
+        waitFor("file.contents")
     }
 
     func testStoppingARunningAgentAsksFirst() {

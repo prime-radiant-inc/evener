@@ -13,11 +13,11 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 // writeACPDelegateJournalBatch records the committed descriptors of the ACP
@@ -232,7 +232,7 @@ func TestProjectDeleteReapsVendorGroupsBeforeUnlink(t *testing.T) {
 		t.Fatalf("project delete: %v", err)
 	}
 	if !firstRemovalSeen {
-		t.Fatal("project delete unlinked nothing")
+		t.Fatalf("project delete unlinked nothing; skipped %+v", response.Skipped)
 	}
 	if firstRemovalSawLiveVendor {
 		t.Fatal("project delete unlinked a target while an ACP vendor group was still running")

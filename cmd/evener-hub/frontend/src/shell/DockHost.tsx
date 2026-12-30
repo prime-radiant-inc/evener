@@ -590,14 +590,14 @@ export function DockHost() {
       const ctx: PaneTitleCtx = {
         threadName: (ref) => {
           const name = resolveThreadName(ref, liveNames.get(ref), navigation);
-          if (name === undefined) missingName = true;
+          if (name === undefined && liveNames.get(ref) === undefined) missingName = true;
           return name;
         },
       };
       const registeredTitle = paneFor(pane.type).title(pane.params, ctx);
       const title = chromeStore.getState().paneTitles.get(pane.id) ?? registeredTitle;
       // An inactive restored pane has no reader to hydrate its name. Keep its
-      // saved label until live data or bounded navigation supplies a name.
+      // saved label until its thread is read or bounded navigation names it.
       if (missingName && title === registeredTitle) continue;
       if (panel.title !== title) panel.setTitle(title);
     }

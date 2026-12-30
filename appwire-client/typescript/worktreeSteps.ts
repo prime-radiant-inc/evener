@@ -10,13 +10,15 @@
 // to", and an `already_disposed` dispose never claims a dirty-discard,
 // because nothing was torn down to discard.
 
+import { hasItemFailure } from "./itemFailure";
 import type { ItemModel } from "./model";
 import { type StepWords, summaryOf, withDetail } from "./stepWords";
 import { parseArgs, str } from "./toolCallText";
 import { toolJSONResult } from "./toolEvidence";
 
-/** The parts of a manage_worktree step its words read. */
-export type WorktreeStep = Pick<ItemModel, "argumentsJSON" | "output">;
+// A refusal (a sweep that named one lane) reaches the client as error text
+// with no result, so the words also read whether the call failed.
+export type WorktreeStep = Pick<ItemModel, "argumentsJSON" | "output" | "error" | "status">;
 
 // Only force_dirty earns the phrase. A plain `force` overrides merge-safety
 // gating (an unmerged branch, an unmanaged sidecar) and explicitly "does NOT
@@ -85,11 +87,20 @@ export function worktreeWords(item: WorktreeStep): StepWords {
     }
     case "remove":
       return withDetail(onWorktree("Removed", name), dirty);
+    // prune is the sweep's retired name; saved transcripts still carry it.
+    case "sweep":
     case "prune": {
+      // A refused sweep reports the refusal as error text and returns no
+      // result, so it must not read as a cleanup that ran.
+      if (hasItemFailure(item)) {
+        return { verb: operation === "sweep" ? "Failed to sweep worktrees" : "Failed to prune worktrees" };
+      }
       const removed = countOf(result, "removed");
       const skipped = countOf(result, "skipped");
-      if (removed === undefined && skipped === undefined) return { verb: "Pruned worktrees" };
-      return { verb: "Pruned worktrees", detail: `${removed ?? 0} removed, ${skipped ?? 0} skipped` };
+      const verb = operation === "sweep" ? "Swept worktrees" : "Pruned worktrees";
+      return removed === undefined && skipped === undefined
+        ? { verb }
+        : { verb, detail: `${removed ?? 0} removed, ${skipped ?? 0} skipped` };
     }
     case "adopt": {
       // The result names the managed worktree the adopted path became.
@@ -144,6 +155,9 @@ export function worktreeProgress(item: Pick<WorktreeStep, "argumentsJSON">): str
       return "Leaving the worktree";
     case "remove":
       return `Removing ${target}`;
+    // prune is the sweep's retired name; saved transcripts still carry it.
+    case "sweep":
+      return "Sweeping worktrees";
     case "prune":
       return "Pruning worktrees";
     case "adopt":

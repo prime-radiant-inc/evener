@@ -27,9 +27,3 @@ func FuzzTranscriptItemLimitNormalization(f *testing.F) {
 		}
 	})
 }
-
-func TestTranscriptItemPagingHasNoTurnWindowHelpers(t *testing.T) {
-	if got, err := NormalizeTranscriptItemLimit(0); err != nil || got != TranscriptItemPageLimit {
-		t.Fatalf("default item limit = (%d, %v), want %d", got, err, TranscriptItemPageLimit)
-	}
-}

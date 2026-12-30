@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -16,22 +17,22 @@ import (
 // once and reads everything that completion has to say in that single turn.
 type notificationWakeLog struct {
 	mu    sync.Mutex
-	wakes [][]jobNotification
+	wakes [][]delivery.JobNotification
 }
 
 func (l *notificationWakeLog) observe(s *Session) {
 	s.pendingJobNotifsMu.Lock()
-	queued := append([]jobNotification(nil), s.pendingJobNotifs...)
+	queued := pendingJobNotifications(&s.jobNotifs)
 	s.pendingJobNotifsMu.Unlock()
 	l.mu.Lock()
 	l.wakes = append(l.wakes, queued)
 	l.mu.Unlock()
 }
 
-func (l *notificationWakeLog) snapshot() [][]jobNotification {
+func (l *notificationWakeLog) snapshot() [][]delivery.JobNotification {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return append([][]jobNotification(nil), l.wakes...)
+	return append([][]delivery.JobNotification(nil), l.wakes...)
 }
 
 // TestWatchedJobCompletionWakesTheSessionOnce pins the coalescing rule: when a
@@ -80,11 +81,11 @@ func TestWatchedJobCompletionWakesTheSessionOnce(t *testing.T) {
 		s.pendingJobNotifsMu.Lock()
 		defer s.pendingJobNotifsMu.Unlock()
 		var watch, terminal bool
-		for _, n := range s.pendingJobNotifs {
-			if n.Status == jobNotificationEventWatch {
+		for _, n := range pendingJobNotifications(&s.jobNotifs) {
+			if n.Status == delivery.JobNotificationEventWatch {
 				watch = true
 			}
-			if n.JobID == jobID && n.Status != jobNotificationEventWatch {
+			if n.JobID == jobID && n.Status != delivery.JobNotificationEventWatch {
 				terminal = true
 			}
 		}
@@ -98,10 +99,10 @@ func TestWatchedJobCompletionWakesTheSessionOnce(t *testing.T) {
 	}
 	var sawWatch, sawTerminal bool
 	for _, n := range wakes[0] {
-		if n.Status == jobNotificationEventWatch {
+		if n.Status == delivery.JobNotificationEventWatch {
 			sawWatch = true
 		}
-		if n.JobID == jobID && n.Status != jobNotificationEventWatch {
+		if n.JobID == jobID && n.Status != delivery.JobNotificationEventWatch {
 			sawTerminal = true
 		}
 	}
@@ -118,7 +119,7 @@ func TestWatchedJobCompletionWakesTheSessionOnce(t *testing.T) {
 	}
 }
 
-func describeWakes(wakes [][]jobNotification) string {
+func describeWakes(wakes [][]delivery.JobNotification) string {
 	var out strings.Builder
 	for i, w := range wakes {
 		out.WriteString("\n  wake ")

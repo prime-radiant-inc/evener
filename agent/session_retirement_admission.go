@@ -28,53 +28,36 @@ func (s *Session) retirementInputBlockers() []RetirementBlocker {
 	if s.state == SessionProcessing || s.goalInTurn || !s.turnStartedAt.IsZero() {
 		blockers = append(blockers, RetirementBlocker{Category: "turn", SessionID: s.id})
 	}
-	if len(s.inputQueue) != 0 || len(s.steeringQueue) != 0 {
+	if s.inbox.HasQueued() {
 		blockers = append(blockers, RetirementBlocker{Category: "input", SessionID: s.id})
 	}
 	s.mu.Unlock()
 	s.clientMutationsInitMu.Lock()
 	store := s.clientMutations
 	s.clientMutationsInitMu.Unlock()
-	if store != nil && store.retirementInputPending() {
+	if store != nil && store.RetirementInputPending() {
 		blockers = append(blockers, RetirementBlocker{Category: "input", SessionID: s.id})
 	}
 	return blockers
 }
 
-// retirementDelegateBlockers reads only this runtime's local delivery and
-// child-manager obligations. It must not recursively scan the shared tree.
+// retirementDelegateBlockers checks only this runtime's local obligations.
+// No other lock is taken under the manager mutex: each child guards its own state.
 func (s *Session) retirementDelegateBlockers() []RetirementBlocker {
 	blocked := s.delegateDeliveryResiduePending()
 	if m := s.subagents; m != nil {
 		m.mu.Lock()
-		blocked = blocked || len(m.reconstructing) != 0 || m.closing
-		for _, sub := range m.subs {
+		blocked = blocked || m.children.PendingCount() != 0 || m.children.Closing()
+		subs := m.children.Snapshot()
+		m.mu.Unlock()
+		for _, sub := range subs {
 			sub.mu.Lock()
 			blocked = blocked || sub.running || sub.driving || sub.finalizing
 			sub.mu.Unlock()
 		}
-		m.mu.Unlock()
 	}
 	if blocked {
 		return []RetirementBlocker{{Category: "delegate", SessionID: s.id, DelegateID: s.owningDelegateID}}
 	}
 	return nil
-}
-
-// Read only eligibility evidence, not historical payloads/results/input bytes.
-// Like queueHeld, this reads the committed generation under stateMu, never the
-// serializer that may be holding an in-progress filesystem write.
-func (s *clientMutationStore) retirementInputPending() bool {
-	s.stateMu.RLock()
-	defer s.stateMu.RUnlock()
-	state := &s.state
-	if state.ActiveTurnID != "" || len(state.InputQueue) != 0 || len(state.PendingExecutions) != 0 || len(state.BudgetReservations) != 0 || state.InterruptFence != nil || len(state.SteeringOrder) != 0 {
-		return true
-	}
-	for _, record := range state.Journal {
-		if record.OperationState == clientMutationOperationInFlight || record.ExecutionState == "accepted" || record.ExecutionState == "claimed" {
-			return true
-		}
-	}
-	return false
 }

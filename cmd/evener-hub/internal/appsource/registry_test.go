@@ -1,110 +1,18 @@
 package appsource
 
-import (
-	"context"
-	"testing"
+import "testing"
 
-	"primeradiant.com/evener/appwire"
-)
-
-type fakeSource struct{ id string }
+// fakeSource is a registry entry that answers only ID. The embedded nil
+// Source panics on any other call, so a registry that starts calling one fails
+// loudly.
+type fakeSource struct {
+	Source
+	id string
+}
 
 func (f fakeSource) ID() string { return f.id }
-func (f fakeSource) ListThreads(context.Context, appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
-	return appwire.ThreadListResponse{Data: []appwire.Thread{{ID: "th_1"}}}, nil
-}
-func (f fakeSource) ListTurns(context.Context, appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-	return appwire.ThreadTurnsListResponse{}, nil
-}
-func (f fakeSource) ReadThread(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-	return appwire.ThreadReadResponse{}, nil
-}
-func (f fakeSource) StartThread(context.Context, appwire.ThreadStartParams) (appwire.ThreadStartResponse, error) {
-	return appwire.ThreadStartResponse{}, nil
-}
-func (f fakeSource) ResumeThread(context.Context, appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
-	return appwire.ThreadResumeResponse{}, nil
-}
-func (f fakeSource) ForkThread(context.Context, appwire.ThreadForkParams) (appwire.ThreadForkResponse, error) {
-	return appwire.ThreadForkResponse{}, nil
-}
-func (f fakeSource) StartTurn(context.Context, appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-	return appwire.TurnStartResponse{}, nil
-}
-func (f fakeSource) SteerTurn(context.Context, appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
-	return appwire.TurnSteerResponse{}, nil
-}
-func (f fakeSource) ResolveSandboxEscalation(context.Context, appwire.SandboxEscalationResolveParams) error {
-	return nil
-}
-func (f fakeSource) InterruptTurn(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
-	return appwire.TurnInterruptResponse{}, nil
-}
-func (f fakeSource) QueueTurn(context.Context, appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
-	return appwire.TurnQueueResponse{}, nil
-}
-func (f fakeSource) DrainAsSteer(context.Context, appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
-	return appwire.TurnDrainAsSteerResponse{}, nil
-}
-func (f fakeSource) PromoteQueuedAsSteer(context.Context, appwire.TurnPromoteQueuedAsSteerParams) (appwire.TurnPromoteQueuedAsSteerResponse, error) {
-	return appwire.TurnPromoteQueuedAsSteerResponse{}, nil
-}
-func (f fakeSource) CancelQueued(context.Context, appwire.TurnCancelQueuedParams) (appwire.TurnCancelQueuedResponse, error) {
-	return appwire.TurnCancelQueuedResponse{}, nil
-}
-func (f fakeSource) CompactThread(context.Context, appwire.ThreadCompactStartParams) error {
-	return nil
-}
-func (f fakeSource) ShutdownThread(context.Context, appwire.ThreadShutdownParams) error {
-	return nil
-}
-func (f fakeSource) SetThreadModel(context.Context, appwire.ThreadModelSetParams) error {
-	return nil
-}
 
-func (f fakeSource) SetThreadVisionModel(context.Context, appwire.ThreadVisionModelSetParams) error {
-	return nil
-}
-
-func (f fakeSource) SetThreadName(context.Context, appwire.ThreadNameSetParams) error {
-	return nil
-}
-
-func (f fakeSource) SetThreadReasoningEffort(context.Context, appwire.ThreadReasoningEffortSetParams) error {
-	return nil
-}
-func (f fakeSource) GoalSet(context.Context, appwire.GoalSetParams) (appwire.GoalSetResponse, error) {
-	return appwire.GoalSetResponse{}, nil
-}
-func (f fakeSource) NotesHumanSet(context.Context, appwire.NotesHumanSetParams) (appwire.NotesHumanSetResponse, error) {
-	return appwire.NotesHumanSetResponse{}, nil
-}
-func (f fakeSource) UrlsRemove(context.Context, appwire.UrlsRemoveParams) (appwire.UrlsRemoveResponse, error) {
-	return appwire.UrlsRemoveResponse{}, nil
-}
-func (f fakeSource) ClearThread(context.Context, appwire.ThreadClearParams) (appwire.ThreadClearResponse, error) {
-	return appwire.ThreadClearResponse{}, nil
-}
-func (f fakeSource) ListModels(context.Context, appwire.ModelListParams) (appwire.ModelListResponse, error) {
-	return appwire.ModelListResponse{}, nil
-}
-func (f fakeSource) ListTasks(context.Context, appwire.TaskListParams) (appwire.TaskListResponse, error) {
-	return appwire.TaskListResponse{}, nil
-}
-func (f fakeSource) ListJobs(context.Context, appwire.JobsListParams) (appwire.JobsListResponse, error) {
-	return appwire.JobsListResponse{}, nil
-}
-func (f fakeSource) JobOutput(context.Context, appwire.JobsOutputParams) (appwire.JobsOutputResponse, error) {
-	return appwire.JobsOutputResponse{}, nil
-}
-func (f fakeSource) JobGet(context.Context, appwire.JobsGetParams) (appwire.JobsGetResponse, error) {
-	return appwire.JobsGetResponse{}, nil
-}
-func (f fakeSource) SubscribeThread(context.Context, appwire.ThreadReadParams) (<-chan appwire.Notification, error) {
-	return nil, nil
-}
-
-func fuzzScenarioRegistryRoutesByRefSource(t *testing.T) {
+func TestRegistryRoutesByRefSource(t *testing.T) {
 	reg := NewRegistry()
 	reg.Add(fakeSource{id: "local"})
 	src, err := reg.SourceForRef("local:th_1")
@@ -116,14 +24,14 @@ func fuzzScenarioRegistryRoutesByRefSource(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRegistryRejectsMissingSource(t *testing.T) {
+func TestRegistryRejectsMissingSource(t *testing.T) {
 	reg := NewRegistry()
 	if _, err := reg.SourceForRef("remote:th_1"); err == nil {
 		t.Fatal("expected missing source error")
 	}
 }
 
-func fuzzScenarioRegistryAllReturnsSourcesInIDOrder(t *testing.T) {
+func TestRegistryAllReturnsSourcesInIDOrder(t *testing.T) {
 	reg := NewRegistry()
 	// Insert in non-lexicographic order; "evener" sorts between "daemon" and "local",
 	// so all three positions must be correct — a random permutation matches in only 1/6 runs.
@@ -140,7 +48,7 @@ func fuzzScenarioRegistryAllReturnsSourcesInIDOrder(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRegistryRemove(t *testing.T) {
+func TestRegistryRemove(t *testing.T) {
 	r := NewRegistry()
 	src := fakeSource{id: "local"}
 	r.Add(src)
@@ -153,20 +61,4 @@ func fuzzScenarioRegistryRemove(t *testing.T) {
 	}
 	// Removing a missing id is a no-op.
 	r.Remove("nonexistent")
-}
-
-func (f fakeSource) ThreadActivityRead(context.Context, appwire.SessionActivityReadParams) (appwire.SessionActivitySummary, error) {
-	return appwire.SessionActivitySummary{}, appwire.Unavailable("test source does not read session activity")
-}
-
-func (f fakeSource) ThreadDelegatesList(context.Context, appwire.SessionActivityListParams) (appwire.SessionDelegatesResponse, error) {
-	return appwire.SessionDelegatesResponse{}, appwire.Unavailable("test source does not read session activity")
-}
-
-func (f fakeSource) ThreadJobsList(context.Context, appwire.SessionActivityListParams) (appwire.SessionJobsResponse, error) {
-	return appwire.SessionJobsResponse{}, appwire.Unavailable("test source does not read session activity")
-}
-
-func (f fakeSource) ThreadWatchesList(context.Context, appwire.SessionActivityListParams) (appwire.SessionWatchesResponse, error) {
-	return appwire.SessionWatchesResponse{}, appwire.Unavailable("test source does not read session activity")
 }

@@ -15,7 +15,7 @@
 // when it disagrees with the row or the row has none.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { agentNoteBody, clip, paintedJSONText, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
+import { agentNoteBody, clip, noteLeft, paintedJSONText, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
 import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MCPToolArguments } from "../MCPToolArguments";
@@ -126,7 +126,9 @@ registerToolRenderer({
   icon: "edit",
   body: NotesAgentSetBody,
   hasBody(item) {
-    return notesParts(item).hasBody;
+    // An outlined row whose note is unknown keeps its disclosure: opening it is
+    // what fetches the body. A known cleared note has nothing to fetch.
+    return (item.bodyOmitted === true && noteLeft(item) === undefined) || notesParts(item).hasBody;
   },
   bodyTexts: notesBodyTexts,
 });

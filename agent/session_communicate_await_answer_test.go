@@ -13,8 +13,10 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -457,7 +459,7 @@ func TestAwaitAnswerCompactionPreserves(t *testing.T) {
 
 	// Confirm a real compaction record landed in the transcript.
 	compactionRecords := 0
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnSummary || entry.Turn.Kind == schema.TurnCheckpoint {
 			compactionRecords++
 		}
@@ -645,6 +647,7 @@ func TestAwaitAnswerHumanNotePreservesAndAskClearClears(t *testing.T) {
 	}
 }
 
+// Status readers may sample the marker while an answer clears it.
 func TestAwaitAnswerConcurrentSampling(t *testing.T) {
 	t.Parallel()
 	adapter := newFakeAdapter("openai", awaitAnswerCall("await"))
@@ -655,14 +658,15 @@ func TestAwaitAnswerConcurrentSampling(t *testing.T) {
 	requireAwaiting(t, s)
 
 	var wg sync.WaitGroup
+	wg.Go(s.clearAskPending)
 	for range 4 {
 		wg.Add(2)
 		go func() { defer wg.Done(); s.AwaitingAnswer() }()
 		go func() { defer wg.Done(); s.Meta() }()
 	}
 	wg.Wait()
-	if !s.AwaitingAnswer() {
-		t.Fatalf("AwaitingAnswer() = false after concurrent sampling")
+	if s.AwaitingAnswer() {
+		t.Fatalf("AwaitingAnswer() = true after the answer cleared it")
 	}
 }
 
@@ -704,7 +708,8 @@ func TestAwaitAnswerPausesActiveGoalUntilCleared(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.clearAwaitingAnswerLocked()
+	s.questions.SetAwaitingAnswer(false, "")
+	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 	if s.AwaitingAnswer() {
 		t.Fatal("AwaitingAnswer() = true after clearing the waiting marker")
@@ -763,7 +768,7 @@ func TestAwaitAnswerSameRoundAskFencedAnswerClearsPause(t *testing.T) {
 	adapter.script.Reset([]func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(
-				askUserCall("ask1", askUserArgsValid()),
+				agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()),
 				rawCommunicateCall("await", awaitAnswerArgs),
 			)
 		},
@@ -874,14 +879,14 @@ func TestAwaitAnswerRestorePreservesAcrossKindlessHumanNoteSteer(t *testing.T) {
 	// Record a legacy kindless human-note steer whose note origin lives only in
 	// the client-mutation journal, then persist it onto the transcript.
 	const noteID = "cm-legacy-note"
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		req := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, noteID, struct{ Note string }{Note: "watch ingest"})
-		snapshot.Journal[noteID] = clientMutationRecord{
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, noteID, struct{ Note string }{Note: "watch ingest"})
+		snapshot.Journal[noteID] = mutationstore.Record{
 			ClientMutationID:  req.ClientMutationID,
 			Method:            req.Method,
 			Payload:           req.Payload,
 			PayloadHash:       req.PayloadHash,
-			OperationState:    clientMutationOperationTerminal,
+			OperationState:    mutationstore.OperationTerminal,
 			ExecutionState:    "incorporated",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			AttemptGeneration: 1,

@@ -1,6 +1,8 @@
 package schema
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/envctx"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -33,7 +36,7 @@ var sessionMetaFS = afero.NewOsFs()
 var ErrInvalidSessionID = errors.New("invalid session id")
 
 // sessionIDMaxLen bounds an ID so that the longest name derived from it,
-// <id>.meta.json.tmp, stays well inside the 255-byte filename limit.
+// <id>.meta.json.tmp-<number>, stays well inside the 255-byte filename limit.
 const sessionIDMaxLen = 128
 
 // windowsReservedSessionIDs are the DOS device names Windows resolves no matter
@@ -214,6 +217,12 @@ type SessionMeta struct {
 	ParentSessionID string `json:"parent_session_id,omitempty"`
 	DivergenceTurn  int    `json:"divergence_turn,omitempty"`
 	ForkLabel       string `json:"fork_label,omitempty"`
+	// WorkspaceRef is the conversation ref this session answers for when that is
+	// not its own ID. A thread/clear replacement keeps the ref of the session it
+	// replaced, and records it here so that a restarted daemon serves the same
+	// conversation and a hub without a daemon still finds its current session.
+	// Empty means the session answers for its own ref.
+	WorkspaceRef string `json:"workspace_ref,omitempty"`
 	// IsSubagent is true on sessions spawned as a subagent (i.e. the session
 	// has a parent spawn). Written by the spawn path at session initialisation.
 	IsSubagent bool `json:"is_subagent,omitempty"`
@@ -574,7 +583,9 @@ func SessionsDirListable(fs afero.Fs, dir string) bool {
 }
 
 // SaveSessionMeta writes a SessionMeta to <dir>/sessions/<id>.meta.json using
-// atomic rename and compact JSON (no indentation).
+// atomic rename and compact JSON (no indentation). After a power cut the file
+// holds the last save or the one before it, whole. A save over a file that
+// cannot be read is refused and leaves the file as it is.
 func SaveSessionMeta(dir string, meta SessionMeta) error {
 	return SaveSessionMetaWithFS(sessionMetaFS, dir, meta)
 }
@@ -634,6 +645,60 @@ func appendSessionObservedByWithFS(fs afero.Fs, dir, workerSessionID, observerSe
 		// observerSessionID is persisted as data and never joined into a path here.
 		meta.ObservedBy = stableUnion(meta.ObservedBy, []string{observerSessionID})
 		return writeSessionMetaLocked(fs, dir, meta)
+	})
+}
+
+// ConversationClaimOutranks reports whether a, not b, answers for a conversation
+// that both record in WorkspaceRef: the session created last does.
+func ConversationClaimOutranks(a, b SessionMeta) bool {
+	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID)) > 0
+}
+
+// TakeBackConversation withdraws the claims on ref that would outrank holder,
+// the session a daemon serves ref with. A thread/clear that did not finish can
+// leave such a claim, and once no daemon serves ref the claim alone would decide
+// which session the conversation shows. Older claims stay, because their
+// sessions were replaced; the session that opened the conversation records no
+// claim of its own, so every other one outranks it. A session whose process
+// lives keeps its record, which is that process's to write.
+func TakeBackConversation(dir, ref string, holder SessionMeta) error {
+	files, err := ListSessionMetaFiles(dir)
+	if err != nil {
+		return err
+	}
+	var failed error
+	for _, file := range files {
+		if !file.Eligible || file.ID == holder.ID {
+			continue
+		}
+		// This runs while a person waits for the session to resume, and hardly
+		// any record names the ref: only those that do are worth decoding.
+		data, err := afero.ReadFile(sessionMetaFS, SessionMetaPath(dir, file.ID))
+		if err != nil || !bytes.Contains(data, []byte(ref)) {
+			continue
+		}
+		claimant, err := LoadSessionMeta(dir, file.ID)
+		if err != nil || claimant.WorkspaceRef != ref ||
+			(holder.WorkspaceRef == ref && !ConversationClaimOutranks(claimant, holder)) {
+			continue
+		}
+		if held, _, err := SessionLivelockHeld(dir, claimant.ID); err != nil || held {
+			failed = errors.Join(failed, err)
+			continue
+		}
+		failed = errors.Join(failed, withdrawConversationClaim(dir, claimant.ID, ref))
+	}
+	return failed
+}
+
+func withdrawConversationClaim(dir, id, ref string) error {
+	return WithSessionMetaWriteLock(dir, id, func() error {
+		meta, err := loadSessionMetaFS(sessionMetaFS, dir, id)
+		if err != nil || meta.WorkspaceRef != ref {
+			return err
+		}
+		meta.WorkspaceRef = ""
+		return writeSessionMetaLocked(sessionMetaFS, dir, meta)
 	})
 }
 
@@ -756,7 +821,7 @@ func saveSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 // writer in another process.
 func withSessionMetaCrossProcessLock(fs afero.Fs, dir, id string, fn func() error) error {
 	sessDir := SessionsDir(dir)
-	if err := fs.MkdirAll(sessDir, 0o755); err != nil {
+	if err := fsatomic.MkdirAllFS(fs, sessDir, 0o755); err != nil {
 		return fmt.Errorf("create sessions dir: %w", err)
 	}
 	return withExistingSessionsDirLock(fs, dir, id, fn)
@@ -800,17 +865,20 @@ func writeSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 	} else if exists {
 		return ErrSessionDeleted
 	}
+	created := false
 	previous, err := loadSessionMetaFS(fs, dir, meta.ID)
-	if err == nil {
+	switch {
+	case err == nil:
 		meta.ObservedBy = stableUnion(previous.ObservedBy, meta.ObservedBy)
 		if previous.Revision == math.MaxUint64 {
 			return fmt.Errorf("session meta revision overflow for %s", meta.ID)
 		}
 		meta.Revision = previous.Revision + 1
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	} else {
+	case errors.Is(err, os.ErrNotExist):
 		meta.Revision = 1
+		created = true
+	default:
+		return err
 	}
 
 	data, err := marshalSessionMeta(meta)
@@ -818,17 +886,14 @@ func writeSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 		return fmt.Errorf("marshal session meta: %w", err)
 	}
 
-	target := SessionMetaPath(dir, meta.ID)
-	tmp := target + ".tmp"
-
-	if err := afero.WriteFile(fs, tmp, data, 0o644); err != nil {
-		return fmt.Errorf("write temp file: %w", err)
+	err = fsatomic.WriteFS(fs, SessionMetaPath(dir, meta.ID), data, 0o644)
+	// A save whose directory entry is not confirmed can only be lost to the one
+	// it replaced, which is whole. The first save has none to fall back on, and
+	// a session without the file is not found again.
+	if errors.Is(err, fsatomic.ErrPublished) && !created {
+		return nil
 	}
-	if err := fs.Rename(tmp, target); err != nil {
-		_ = fs.Remove(tmp)
-		return fmt.Errorf("rename temp to target: %w", err)
-	}
-	return nil
+	return err
 }
 
 func stableUnion(existing, added []string) []string {
@@ -900,7 +965,7 @@ func loadSessionMetaFS(fs afero.Fs, dir, id string) (SessionMeta, error) {
 // root (exclusive) and the leaf (exclusive), returning an error if any is a
 // symlink. The leaf itself is NOT checked here — it is opened with O_NOFOLLOW
 // by readMetaFile, which atomically refuses a symlink at the final component.
-// Mirrors symlinkErrorDeep from package agent (transcript_lookup.go), scoped
+// Mirrors filecheck.SymlinkErrorDeep, scoped
 // to intermediates only and using the injected afero.Fs so it works on both
 // the real filesystem (Lstat detects symlinks) and in-memory test filesystems
 // (Stat, which never reports symlinks).
@@ -911,7 +976,7 @@ func metaComponentWalk(fs afero.Fs, path, root string) error {
 	for dir != root && dir != "" && dir != string(filepath.Separator) && dir != "." {
 		info, _ := lstatIfPossible(fs, dir)
 		if info != nil && info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("path %q traverses a symlink (%q): symlinks are not allowed on the meta read path", path, dir)
+			return fmt.Errorf("path %q traverses a %w (%q): symlinks are not allowed on the meta read path", path, ErrMetaSymlink, dir)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -1069,7 +1134,13 @@ func listSessionMetasFSWithErrors(ctx context.Context, fs afero.Fs, dir string) 
 		metas = append(metas, meta)
 	}
 
-	slices.SortFunc(metas, func(a, b SessionMeta) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	slices.SortFunc(metas, func(a, b SessionMeta) int {
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), cmp.Compare(a.ID, b.ID))
+	})
 
 	return metas, failures, nil
 }
+
+// ErrMetaSymlink marks a session metadata read refused because a symlink sits
+// on the meta read path, in an intermediate component or at the leaf.
+var ErrMetaSymlink = errors.New("symlink")

@@ -18,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testperm"
 )
 
 const (
@@ -1795,7 +1797,7 @@ func TestService_CompleteLoginPostCommitChallengeCleanupFailure(t *testing.T) {
 		{
 			name: "challenge delete failure after token save returns success and logs sanitized warning",
 			inject: func(t *testing.T, _ *Service, store *Store, root, endpoint, _ string) {
-				requireMCPAuthUnwritableDirEnforced(t)
+				testperm.RequireUnwritableDirEnforced(t)
 				// Stale-fingerprint challenge forces clearLoginChallenge onto lock.Delete().
 				saveFlowTestChallenge(t, store, flowTestChallenge(endpoint, "stale-fingerprint", "", []string{"old:scope"}, nil, flowTestBaseTime))
 				challengesDir := filepath.Join(root, "challenges")
@@ -1808,7 +1810,7 @@ func TestService_CompleteLoginPostCommitChallengeCleanupFailure(t *testing.T) {
 		{
 			name: "challenge generation write failure after token save returns success and logs sanitized warning",
 			inject: func(t *testing.T, _ *Service, store *Store, root, endpoint, issuer string) {
-				requireMCPAuthUnwritableDirEnforced(t)
+				testperm.RequireUnwritableDirEnforced(t)
 				// Pre-create all locks so token save succeeds while gen write in locks/ fails.
 				tokenLock, err := store.AcquireTokenLock(context.Background(), issuer, endpoint)
 				if err != nil {
@@ -1907,7 +1909,7 @@ func TestService_ClearLoginChallengePropagatesGenerationErrors(t *testing.T) {
 
 	t.Run("clearLoginChallenge returns error when endpoint generation write fails", func(t *testing.T) {
 		t.Parallel()
-		requireMCPAuthUnwritableDirEnforced(t)
+		testperm.RequireUnwritableDirEnforced(t)
 		store, root := newStoreTestRoot(t)
 		endpoint := "https://mcp.example.test/mcp"
 		fingerprint := EndpointFingerprint(endpoint, nil)
@@ -2760,7 +2762,7 @@ func TestService_PersistLoginPreservesNewerCachedClientRegistration(t *testing.T
 
 	t.Run("failed manual switch token publication restores original client for refresh and revocation", func(t *testing.T) {
 		t.Parallel()
-		requireMCPAuthUnwritableDirEnforced(t)
+		testperm.RequireUnwritableDirEnforced(t)
 		cfg := Config{}
 		script := newOAuthScript().
 			handleJSON("/prm", flowTestProtectedResource(flowTestEndpoint, []string{"docs:read"}, "{{base}}")).

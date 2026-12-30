@@ -198,6 +198,9 @@ public struct ErrorInfo: RawRepresentable, Codable, Hashable, Sendable {
     public static let providerUnavailable: ErrorInfo = ErrorInfo(rawValue: "providerUnavailable")
     public static let sessionUnavailable: ErrorInfo = ErrorInfo(rawValue: "sessionUnavailable")
     public static let conflict: ErrorInfo = ErrorInfo(rawValue: "conflict")
+    /// ErrorTurnNotRunning refuses a turn/interrupt because no turn runs that it
+    /// could end. It shares CodeConflict with the other refusals of an interrupt.
+    public static let turnNotRunning: ErrorInfo = ErrorInfo(rawValue: "turnNotRunning")
     /// ErrorAskFenceMismatch refuses an answer or page against a changed ask set.
     public static let askFenceMismatch: ErrorInfo = ErrorInfo(rawValue: "ask-fence-mismatch")
     /// ErrorAskFenceUnsupportedOnDaemon refuses fenced work before forwarding it
@@ -421,6 +424,7 @@ public struct ErrorInfo: RawRepresentable, Codable, Hashable, Sendable {
         .providerUnavailable,
         .sessionUnavailable,
         .conflict,
+        .turnNotRunning,
         .askFenceMismatch,
         .askFenceUnsupportedOnDaemon,
         .actionUnavailable,

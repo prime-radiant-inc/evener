@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 type tokenManagerStatusResult struct {
@@ -75,7 +77,7 @@ func TestTokenManager_StatusRefreshPending(t *testing.T) {
 			status, err := manager.Status(context.Background(), record.Endpoint)
 			results <- tokenManagerStatusResult{status: status, err: err}
 		}()
-		active := awaitValue(t, results, "Status while probing refresh state")
+		active := testwait.Receive(t, "Status to return while probing the refresh state", results)
 		if active.err != nil {
 			lock.Unlock()
 			t.Fatalf("Status while refreshing: %v", active.err)

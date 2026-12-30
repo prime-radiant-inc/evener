@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -118,14 +119,16 @@ func TestRound_StubbedHistorySendsIdenticalRequest(t *testing.T) {
 	turns = append(turns, stringToolResultTurn("call-1", "tool output"))
 	recordResidentTurns(t, s, turns...)
 
-	_, _, fullHistory, fullReq, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	prepared, err := s.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	fullHistory, fullReq := prepared.history, prepared.request
 	if err != nil {
 		t.Fatalf("prepare the full request: %v", err)
 	}
 	if n := sweepResidentHistory(t, s); n == 0 {
 		t.Fatal("the sweep stubbed nothing, so there is nothing to compare")
 	}
-	_, _, stubbedHistory, stubbedReq, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	prepared, err = s.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	stubbedHistory, stubbedReq := prepared.history, prepared.request
 	if err != nil {
 		t.Fatalf("prepare the stubbed request: %v", err)
 	}
@@ -196,8 +199,7 @@ func TestDelegateAutomaticAttention_HydratesTheProjection(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	runtime.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = runtime
-	c.live[lease.delegateID].binding.runtime = runtime
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 
 	turns := plainTurns(10)
@@ -209,7 +211,8 @@ func TestDelegateAutomaticAttention_HydratesTheProjection(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	ctx = context.WithValue(ctx, delegateAttentionRunContextKey{}, struct{}{})
-	_, _, history, _, _, _, err := runtime.prepareModelRequestWithError(ctx, 1, new(events.RoundTimings))
+	prepared, err := runtime.prepareModelRequestWithError(ctx, 1, new(events.RoundTimings))
+	history := prepared.history
 	if err != nil {
 		t.Fatalf("prepare the attention drive's request: %v", err)
 	}
@@ -238,13 +241,13 @@ func TestHydration_DoesNotTakeTheSessionLock(t *testing.T) {
 	var once sync.Once
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	originalOpen := openTranscriptFile
-	openTranscriptFile = func(path, root string) (io.ReadCloser, error) {
+	originalOpen := transcriptview.OpenTranscriptFile
+	transcriptview.OpenTranscriptFile = func(path, root string) (io.ReadCloser, error) {
 		once.Do(func() { close(entered) })
 		<-release
 		return originalOpen(path, root)
 	}
-	t.Cleanup(func() { openTranscriptFile = originalOpen })
+	t.Cleanup(func() { transcriptview.OpenTranscriptFile = originalOpen })
 
 	read := make(chan schema.Turn, 1)
 	go func() {
@@ -261,8 +264,6 @@ func TestHydration_DoesNotTakeTheSessionLock(t *testing.T) {
 	}()
 	select {
 	case <-appended:
-	// TRIPWIRE: the append is a few memory writes once the reader releases the
-	// lock, so ten seconds only expires when the reader still holds it.
 	case <-time.After(10 * time.Second):
 		t.Fatal("a stub's transcript read held the session lock across its IO")
 	}
@@ -319,10 +320,10 @@ func TestIdentityReaders_NeedNoBodies(t *testing.T) {
 	if stubbedFailure.Kind != fullFailure.Kind || stubbedFailure.StableTurnID != fullFailure.StableTurnID {
 		t.Fatalf("historyTurnFailure answered %#v, want %#v", stubbedFailure, fullFailure)
 	}
-	if got, want := s.conversationInputsLocked(stubbed), s.conversationInputsLocked(full); !reflect.DeepEqual(got, want) {
-		t.Fatalf("conversationInputsLocked = %v, want %v", got, want)
+	if got, want := s.conversation.inputsForTurns(stubbed, nil), s.conversation.inputsForTurns(full, nil); !reflect.DeepEqual(got, want) {
+		t.Fatalf("conversation inputs = %v, want %v", got, want)
 	}
-	if got, want := s.snapshotConversationCoverageLocked(stubbed), s.snapshotConversationCoverageLocked(full); !reflect.DeepEqual(got, want) {
+	if got, want := s.conversation.snapshotCoverage(stubbed), s.conversation.snapshotCoverage(full); !reflect.DeepEqual(got, want) {
 		t.Fatalf("conversation coverage = %v, want %v", got, want)
 	}
 	s.attentionMu.Lock()

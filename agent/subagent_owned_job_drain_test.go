@@ -17,9 +17,11 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/llm"
 )
@@ -199,9 +201,9 @@ func newOwnedJobDrainFixtureWithParkedHook(t *testing.T, parked func(*Session, <
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child := parent.subagents.get(childID)
 	if child == nil {
@@ -210,17 +212,17 @@ func newOwnedJobDrainFixtureWithParkedHook(t *testing.T, parked func(*Session, <
 
 	select {
 	case <-env.started:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("child shell did not start")
 	}
 	select {
 	case <-idleReported:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("child did not report its interim result")
 	}
 	select {
 	case <-drainClock.drainEntered:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("subagent did not enter its owned job-tree drain")
 	}
 
@@ -295,7 +297,7 @@ func TestSubagentDrainRestoresParentDriveCallbackForFreshChildNotification(t *te
 	}
 	select {
 	case <-fixture.freshHandled:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("fresh child notification did not reach the restored parent drive callback")
 	}
 	requests := fixture.adapter.Requests()
@@ -439,7 +441,7 @@ func TestSubagentDrainReturnHandoffNoPhantomTurnInFinalizationWindow(t *testing.
 			select {
 			case <-recheckSawWindow:
 				releaseOnce.Do(func() { close(releaseWindow) })
-			case <-time.After(30 * time.Second): // TRIPWIRE: the drain's 250ms recheck fires rematerialize inside the window within one interval; 30s only fires on a genuine hang.
+			case <-time.After(30 * time.Second):
 			}
 		}()
 		requireDrainReturnHandoffMergesSteering(t, fixture)
@@ -485,7 +487,7 @@ func requireDrainReturnHandoffMergesSteering(t *testing.T, fixture *ownedJobDrai
 	var got handoffResult
 	select {
 	case got = <-handoffDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("subagent did not reach the drain-return handoff")
 	}
 	if !got.running || !got.finalizing {
@@ -509,7 +511,7 @@ func requireDrainReturnHandoffMergesSteering(t *testing.T, fixture *ownedJobDrai
 
 	select {
 	case <-fixture.runDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("delegate did not publish terminal state after drain return")
 	}
 	waitForOwnedJobDrainGeneration(t, fixture.child, fixture.shellHandled, "drain-return continuation")
@@ -580,9 +582,9 @@ func TestSubagentRunPreservesStructuredResultAcrossLateNotification(t *testing.T
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child = parent.subagents.get(childID)
 	if child == nil {
@@ -601,7 +603,7 @@ func TestSubagentRunPreservesStructuredResultAcrossLateNotification(t *testing.T
 
 	select {
 	case <-runDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("stable delegate did not publish its original structured result")
 	}
 	select {
@@ -609,7 +611,7 @@ func TestSubagentRunPreservesStructuredResultAcrossLateNotification(t *testing.T
 		if driveErr != nil {
 			t.Fatalf("late notification drive: %v", driveErr)
 		}
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("late notification drive did not finish")
 	}
 	liveStructured, ok := child.sess.communicateStructured().(map[string]any)
@@ -660,7 +662,7 @@ func TestSubagentFinalizationRefusesResumeAndDriveUntilCallbackRestored(t *testi
 		fixture.env.releaseJob()
 		select {
 		case <-finalizationEntered:
-		case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+		case <-time.After(30 * time.Second):
 			t.Fatal("subagent did not reach the post-publication finalization window")
 		}
 
@@ -695,7 +697,7 @@ func TestSubagentFinalizationRefusesResumeAndDriveUntilCallbackRestored(t *testi
 		waitForOwnedJobDrainGeneration(t, fixture.child, fixture.shellHandled, "post-finalization attention generation")
 		select {
 		case <-fixture.runDone:
-		case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+		case <-time.After(30 * time.Second):
 			t.Fatal("delegate did not finish after callback restoration")
 		}
 		// The finalize tail re-arms any attention still owed before it closes
@@ -717,7 +719,7 @@ func TestSubagentFinalizationRefusesResumeAndDriveUntilCallbackRestored(t *testi
 		fixture.child.mu.Unlock()
 		select {
 		case <-resumedDone:
-		case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+		case <-time.After(30 * time.Second):
 			t.Fatal("explicit resume after finalization did not finish")
 		}
 	})
@@ -773,9 +775,9 @@ func TestSubagentFatalRunStopsOwnedShellAndGatesNotificationDrive(t *testing.T) 
 		if result.Err != nil {
 			t.Fatalf("createDelegate: %v", result.Err)
 		}
-		_, childID, err := decodeRef(result.TranscriptRef)
+		_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 		if err != nil {
-			t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+			t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 		}
 		child := parent.subagents.get(childID)
 		if child == nil {
@@ -783,7 +785,7 @@ func TestSubagentFatalRunStopsOwnedShellAndGatesNotificationDrive(t *testing.T) 
 		}
 		select {
 		case <-env.started:
-		case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+		case <-time.After(30 * time.Second):
 			t.Fatal("child shell did not start")
 		}
 		<-enteredFatal
@@ -794,12 +796,12 @@ func TestSubagentFatalRunStopsOwnedShellAndGatesNotificationDrive(t *testing.T) 
 		releaseFatalOnce.Do(func() { close(releaseFatal) })
 		select {
 		case <-childDone:
-		case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+		case <-time.After(30 * time.Second):
 			t.Fatal("stable delegate did not finalize after fatal child run")
 		}
 		select {
 		case <-env.signaled:
-		case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+		case <-time.After(30 * time.Second):
 			t.Fatal("fatal child run did not signal its owned shell")
 		}
 
@@ -855,7 +857,7 @@ func TestSubagentFatalRunStopsOwnedShellAndGatesNotificationDrive(t *testing.T) 
 		child.mu.Unlock()
 		select {
 		case <-resumedDone:
-		case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+		case <-time.After(30 * time.Second):
 			t.Fatal("explicit child resume did not finish")
 		}
 		// The resume's request presents the stopped shell's notification and its
@@ -914,9 +916,9 @@ func TestIdleFatalGatedWatchSendDropsAndDoesNotPinDrain(t *testing.T) {
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child := parent.subagents.get(childID)
 	if child == nil {
@@ -927,7 +929,7 @@ func TestIdleFatalGatedWatchSendDropsAndDoesNotPinDrain(t *testing.T) {
 	child.mu.Unlock()
 	select {
 	case <-runDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("stable delegate did not settle its fatal initial run")
 	}
 	if !child.fatalRunGatedSnapshot() {
@@ -959,7 +961,7 @@ func TestIdleFatalGatedWatchSendDropsAndDoesNotPinDrain(t *testing.T) {
 	}
 	drainDone := make(chan drainResult, 1)
 	go func() {
-		output, err := parent.drainJobTree(drainCtx, recheck)
+		output, err := parent.drainJobTreeWith(drainCtx, recheck, parent.kickDriveTree, parent.ProcessInputKind)
 		drainDone <- drainResult{output: output, err: err}
 	}()
 	select {
@@ -1016,7 +1018,7 @@ func TestIdleFatalGatedWatchSendDropsAndDoesNotPinDrain(t *testing.T) {
 	child.mu.Unlock()
 	select {
 	case <-recoveredDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("explicit recovery did not finish")
 	}
 	if child.fatalRunGatedSnapshot() {
@@ -1073,9 +1075,9 @@ func TestSubagentFatalDriveTurnStopsOwnedShellAndSuppressesRedrive(t *testing.T)
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child := parent.subagents.get(childID)
 	if child == nil || child.sess == nil {
@@ -1086,7 +1088,7 @@ func TestSubagentFatalDriveTurnStopsOwnedShellAndSuppressesRedrive(t *testing.T)
 	child.mu.Unlock()
 	select {
 	case <-initialDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("stable delegate did not finish before notification drive")
 	}
 	child.mu.Lock()
@@ -1104,7 +1106,7 @@ func TestSubagentFatalDriveTurnStopsOwnedShellAndSuppressesRedrive(t *testing.T)
 	}
 	select {
 	case <-env.started:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("automatic notification drive did not launch its owned shell")
 	}
 	<-enteredFatalDrive
@@ -1115,12 +1117,12 @@ func TestSubagentFatalDriveTurnStopsOwnedShellAndSuppressesRedrive(t *testing.T)
 	releaseFatalDriveOnce.Do(func() { close(releaseFatalDrive) })
 	select {
 	case <-env.signaled:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("fatal automatic notification drive did not stop its owned shell")
 	}
 	select {
 	case <-shellDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("fatal-drive shell did not durably finalize")
 	}
 	pending, err := child.sess.pendingDelegateAttentionIDs()
@@ -1132,7 +1134,7 @@ func TestSubagentFatalDriveTurnStopsOwnedShellAndSuppressesRedrive(t *testing.T)
 	}
 	select {
 	case <-fatalDriveDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("fatal attention generation did not finalize")
 	}
 	child.sess.notify()
@@ -1164,7 +1166,7 @@ func (f *ownedJobDrainFixture) releaseAndWait(t *testing.T) {
 	f.env.releaseJob()
 	select {
 	case <-f.runDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatalf("stable delegate %s did not finish after its owned shell exited", f.result.DelegateID)
 	}
 	waitForOwnedJobDrainGeneration(t, f.child, f.shellHandled, "shell attention generation")
@@ -1192,7 +1194,7 @@ func waitForOwnedJobDrainGeneration(t *testing.T, child *subagent, entered <-cha
 	t.Helper()
 	select {
 	case <-entered:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatalf("%s did not reach the provider", description)
 	}
 	child.mu.Lock()
@@ -1200,7 +1202,7 @@ func waitForOwnedJobDrainGeneration(t *testing.T, child *subagent, entered <-cha
 	child.mu.Unlock()
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatalf("%s did not finish", description)
 	}
 }
@@ -1271,11 +1273,11 @@ func requireChildAttentionSettled(t *testing.T, child *subagent, requests func()
 	t.Helper()
 	requireChildQuiescent(t, child)
 	// A fresh read: the session's fold cursor belongs to attentionMu.
-	fold, err := readDelegateAttentionFold(child.sess.TranscriptPath(), child.sess.id)
+	fold, err := attentionfold.Read(child.sess.TranscriptPath(), child.sess.id)
 	if err != nil {
 		t.Fatalf("fold child attention: %v", err)
 	}
-	if len(fold.order) == 0 {
+	if len(fold.Order) == 0 {
 		t.Fatal("child transcript holds no attention")
 	}
 	// The store queue is the authority: every presented item must leave it.
@@ -1330,7 +1332,7 @@ func (f *ownedJobDrainFixture) requireHandledResult(t *testing.T, wantRequests i
 	if packet.Kind != delegatestore.PacketReported || strings.TrimSpace(message) != wantResult {
 		t.Fatalf("canonical terminal packet = kind %s message %q, want reported result %q", packet.Kind, message, wantResult)
 	}
-	pending, err := readPendingDelegateAttention(transcriptPath(f.parent.stateDir, f.parent.id), f.parent.id)
+	pending, err := attentionReader.Pending(transcriptPath(f.parent.stateDir, f.parent.id), f.parent.id)
 	if err != nil {
 		t.Fatalf("read parent stable attention: %v", err)
 	}
@@ -1371,29 +1373,55 @@ func TestRetentionDoesNotReclaimSubagentDrainingOwnedWork(t *testing.T) {
 	t.Parallel()
 	fixture := newOwnedJobDrainFixture(t)
 
-	terminalSession := newSession(t, withConfig(SessionConfig{}))
-	endedAt := time.Unix(1, 0).UTC()
-	terminalDone := make(chan struct{})
-	close(terminalDone)
-	terminal := &subagent{
-		id:             terminalSession.ID(),
-		sess:           terminalSession,
-		status:         SubagentCompleted,
-		done:           terminalDone,
-		resultConsumed: true,
-		endedAt:        &endedAt,
+	parent := fixture.parent
+	c := parent.delegateController
+	terminal := func(id string, endedAt time.Time, acknowledged bool) *subagent {
+		t.Helper()
+		runtime := newSession(t, withConfig(SessionConfig{}))
+		created := delegateControllerCreatedEvent(id, "")
+		created.Created.Descriptor.OwnerSessionID = parent.ID()
+		created.Created.Descriptor.ChildSessionID = runtime.ID()
+		created.Created.Descriptor.TranscriptRef = "local:" + runtime.ID()
+		c.mu.Lock()
+		_, err := c.appendLocked(created)
+		c.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease := startHarnessDelegateGeneration(t, c, rootDelegateActor(parent.ID()), id, runtime)
+		packet := delegateControllerReportedPacket(id)
+		finishDelegateReclaimRuntime(t, c, lease, delegateFinish{
+			outcome: delegatestore.OutcomeCompleted, packet: &packet, endedAt: endedAt,
+		}, acknowledged, false)
+		sub := &subagent{
+			id:             runtime.ID(),
+			sess:           runtime,
+			status:         SubagentCompleted,
+			done:           make(chan struct{}),
+			resultConsumed: acknowledged,
+			endedAt:        &endedAt,
+		}
+		close(sub.done)
+		parent.subagents.track(sub)
+		return sub
 	}
-	fixture.parent.subagents.track(terminal)
-	fixture.parent.subagents.mu.Lock()
-	fixture.parent.subagents.maxRetainedTerminal = 1
-	fixture.parent.subagents.mu.Unlock()
+	ack := terminal("dlg_ack", time.Unix(2, 0).UTC(), true)
+	pending := terminal("dlg_pending", time.Unix(1, 0).UTC(), false)
+	c.mu.Lock()
+	c.maxRetainedTerminal = 2
+	c.mu.Unlock()
 
-	evicted, err := fixture.parent.subagents.reserveSlot()
-	if err != nil {
-		t.Fatalf("reserveSlot: %v", err)
+	if err := parent.reclaimDelegateRuntimeCapacity(1); err != nil {
+		t.Fatal(err)
 	}
-	if len(evicted) != 1 || evicted[0] != terminal {
-		t.Fatalf("evicted = %+v, want only consumed terminal child %s", evicted, terminal.id)
+	if c.residentDelegateRuntime("dlg_ack") != nil || parent.subagents.get(ack.id) != nil {
+		t.Fatal("acknowledged sibling still resident under retention pressure")
+	}
+	if c.residentDelegateRuntime("dlg_pending") != pending.sess || parent.subagents.get(pending.id) != pending {
+		t.Fatal("older pending sibling reclaimed before acknowledged sibling")
+	}
+	if c.residentDelegateRuntime(fixture.result.DelegateID) != fixture.child.sess {
+		t.Fatal("draining child's runtime was detached")
 	}
 	if got := fixture.parent.subagents.get(fixture.child.id); got != fixture.child {
 		t.Fatalf("draining child %s was reclaimed under retention pressure", fixture.child.id)
@@ -1407,8 +1435,19 @@ func TestRetentionDoesNotReclaimSubagentDrainingOwnedWork(t *testing.T) {
 		t.Fatalf("draining child = running %v, status %s, closed %v; want true/running/false", childRunning, childStatus, childClosed)
 	}
 
-	for _, sub := range evicted {
-		sub.sess.Close()
+	// The shell's attention turn replays pending deliveries for the whole
+	// tree. Settle the competing sibling first so only the shell's two
+	// generations reach the parent's transcript.
+	plans := c.ReplayDeliveries()
+	if len(plans) != 1 || plans[0].delegateID != "dlg_pending" {
+		t.Fatalf("pending sibling delivery = %+v", plans)
+	}
+	token, admitted, err := c.BeginDelivery(plans[0])
+	if err != nil || !admitted {
+		t.Fatalf("pending sibling delivery: admitted=%v err=%v", admitted, err)
+	}
+	if _, err := c.CompleteDelivery(token, true); err != nil {
+		t.Fatal(err)
 	}
 	fixture.releaseAndWait(t)
 	fixture.requireHandledResult(t, 3, "owned shell handled")
@@ -1484,7 +1523,7 @@ func TestSubagentFinalizationDrainReenqueueRaceDeterministic(t *testing.T) {
 	fixture.env.releaseJob()
 	select {
 	case <-hookFired:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("after-notify-pending hook did not fire during owned shell finalization")
 	}
 
@@ -1552,7 +1591,7 @@ func TestSubagentFinalizationRematerializeLoadSnapshotStraddle(t *testing.T) {
 	fixture.env.releaseJob()
 	select {
 	case <-windowOpen:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("after-notify-pending hook did not fire during owned shell finalization")
 	}
 
@@ -1571,7 +1610,7 @@ func TestSubagentFinalizationRematerializeLoadSnapshotStraddle(t *testing.T) {
 	go func() { remDone <- childSess.rematerializeDurablePendings() }()
 	select {
 	case <-loaded:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("rematerialize pass did not reach its durable-load hook")
 	}
 
@@ -1589,7 +1628,7 @@ func TestSubagentFinalizationRematerializeLoadSnapshotStraddle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("rematerializeDurablePendings: %v", err)
 		}
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("rematerialize pass did not finish")
 	}
 	if n := childSess.peekNotifications(); n != 0 {
@@ -1610,7 +1649,7 @@ func TestSubagentFinalizationRematerializeLoadSnapshotStraddle(t *testing.T) {
 // NotifyDelivered.
 func waitForOwnedShellFinalized(t *testing.T, jm *jobManager, jobID string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second) // TRIPWIRE: real signal from a background goroutine/job; 30s only fires on a genuine hang.
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		jm.mu.Lock()
 		_, live := jm.running[jobID]
@@ -1705,7 +1744,7 @@ func TestDelegateAttentionSuccessorFollowsItsPredecessorsResult(t *testing.T) {
 	if wakeEligible[0] {
 		t.Fatal("an attention successor was eligible to start before the original generation announced its result")
 	}
-	pending, err := readPendingDelegateAttention(transcriptPath(fixture.parent.stateDir, fixture.parent.id), fixture.parent.id)
+	pending, err := attentionReader.Pending(transcriptPath(fixture.parent.stateDir, fixture.parent.id), fixture.parent.id)
 	if err != nil {
 		t.Fatalf("read parent stable attention: %v", err)
 	}
@@ -1777,7 +1816,7 @@ func TestSubagentOwnedJobDrainQuietYield(t *testing.T) {
 			if result.Err != nil {
 				t.Fatal(result.Err)
 			}
-			_, childID, err := decodeRef(result.TranscriptRef)
+			_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1876,7 +1915,7 @@ func TestSubagentOwnedJobDrainStandingWatchDoesNotAllowQuietYield(t *testing.T) 
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1942,7 +1981,7 @@ func TestSubagentOwnedJobDrainQuietYieldAwakesForNestedDelegate(t *testing.T) {
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	_, id, err := decodeRef(result.TranscriptRef)
+	_, id, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2587,7 +2626,7 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 			if result.Err != nil {
 				t.Fatal(result.Err)
 			}
-			_, childID, err := decodeRef(result.TranscriptRef)
+			_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 			if err != nil {
 				t.Fatal(err)
 			}

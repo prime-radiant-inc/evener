@@ -36,7 +36,7 @@ func findFuzzyMatchSpans(content, oldString string, replaceAll bool, maxSpans in
 	if normOld == "" {
 		return nil, nil, false, false
 	}
-	oldLines := splitEditLines(oldString, "\n")
+	oldLines := strings.Split(oldString, "\n")
 	wSize := len(oldLines)
 	var (
 		windowSpans []byteSpan
@@ -225,7 +225,7 @@ func findBlankTolerantMatchSpan(content string, oldLines []string, maxSpans int)
 // lines[i], and gaps[len(lines)] is trailing blanks.
 func splitNonBlank(s string) (lines []string, gaps [][]string) {
 	var blanks []string
-	for _, l := range splitEditLines(s, "\n") {
+	for l := range strings.SplitSeq(s, "\n") {
 		if normalizeWS(l) == "" {
 			blanks = append(blanks, l)
 			continue
@@ -477,12 +477,9 @@ func NearestEditLine(lines iter.Seq[string], old []string) (line int, tied bool)
 // so the caller can locate it in the file. Both strings are empty when nothing
 // is similar enough to help.
 func nearestFileRegion(content, oldString string) (region, detail string) {
-	oldLines := splitEditLines(strings.TrimSuffix(oldString, "\n"), "\n")
+	oldLines := strings.Split(strings.TrimSuffix(oldString, "\n"), "\n")
 	wantNewline := strings.HasSuffix(oldString, "\n")
 	lineBreakAfter := len(oldLines) > 1 || wantNewline
-	if len(oldLines) == 0 {
-		return "", ""
-	}
 	start, tied := NearestEditLine(strings.SplitSeq(content, "\n"), oldLines)
 	if start == 0 {
 		return "", ""

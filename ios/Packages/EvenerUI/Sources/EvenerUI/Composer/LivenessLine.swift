@@ -71,7 +71,7 @@ private struct LivenessPill: View {
 
     var body: some View {
         let line = LivenessLabel(words: words)
-        Group {
+        let pill = Group {
             if let destination = words.destination {
                 Button {
                     switch destination {
@@ -82,7 +82,7 @@ private struct LivenessPill: View {
                 } label: {
                     line
                         .glassEffect(.regular.interactive(), in: Capsule())
-                        .frame(minHeight: Metrics.minimumTarget)
+                        .frame(minHeight: Metrics.minimumTarget, alignment: .top)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -92,8 +92,16 @@ private struct LivenessPill: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, -Space.m)
         .padding(.bottom, 6)
         .accessibilityIdentifier("conversation.status")
+
+        if words.isVisible(following: scope.presentation.isFollowing) {
+            pill
+        } else {
+            // Keep the top inset stable while the reader scrolls.
+            pill.hidden()
+        }
     }
 }
 
@@ -149,6 +157,10 @@ struct LivenessWords {
     /// The line as VoiceOver says it: the state first, durations in full.
     var spoken: Text
     var signal: Signal? = .working
+
+    func isVisible(following: Bool) -> Bool {
+        following || signal == .needsYou
+    }
 
     init?(board row: BoardRow?, live: Liveness?, threadLoaded: Bool = true) {
         guard let row, row.state == .working || row.state == .waiting,

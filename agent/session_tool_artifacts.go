@@ -18,16 +18,14 @@ type artifactStore interface {
 
 var _ artifactStore = (*artifactstore.Store)(nil)
 
-// sessionArtifactStoreCacheDir is the second base the store falls back to, the
-// same way session scratch does (sandbox.sessionScratchBase). It is a seam only
-// so a test can name it; production reads the user cache dir.
+// sessionArtifactStoreCacheDir is the second base the store falls back to. It is
+// a seam only so a test can name it; production reads the user cache dir.
 var sessionArtifactStoreCacheDir = os.UserCacheDir
 
 // newSessionArtifactStore creates the store that retains full tool output. The
 // process temp dir is tried first and the user cache dir only after it fails,
-// so a working temp dir costs one call and no cache-directory filesystem probe
-// (which session scratch likewise refuses to make on the fast path). The live
-// reason the temp dir fails is an inherited TMPDIR pointing at a session
+// so a working temp dir costs one call and no cache-directory filesystem probe.
+// The live reason the temp dir fails is an inherited TMPDIR pointing at a session
 // container that has been deleted.
 func newSessionArtifactStore() (artifactStore, error) {
 	return sessionArtifactStoreFactory()

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,21 @@ func mustMarshalMeta(t *testing.T, m SessionMeta) []byte {
 	return b
 }
 
+// requireNoTemporaryFile fails if a save left a "<name>.tmp-*" file in dir, the
+// shape fsatomic gives the temporary file it renames over the target.
+func requireNoTemporaryFile(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read the sessions directory: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".tmp-") {
+			t.Fatalf("sessions directory holds temporary file %q", entry.Name())
+		}
+	}
+}
+
 // FuzzSessionMetaRoundTrip drives the on-disk session-meta persistence seam
 // (snapshot.go) with two oracles beyond no-panic:
 //
@@ -30,6 +46,8 @@ func mustMarshalMeta(t *testing.T, m SessionMeta) []byte {
 //   - Save/Load ROUND-TRIP. SaveSessionMeta + LoadSessionMeta over a t.TempDir
 //     must reproduce the canonical bytes. A dropped or mis-tagged field, or an
 //     atomic-write/read regression, diverges here immediately.
+//   - A second save over the first loads back the new content at revision 2 and
+//     leaves no temporary file in the sessions directory.
 func FuzzSessionMetaRoundTrip(f *testing.F) {
 	seeds := []string{
 		// Canonical compact meta with the common optional blocks populated.
@@ -89,6 +107,22 @@ func FuzzSessionMetaRoundTrip(f *testing.F) {
 
 		// Display-name resolution (name → original prompt → id) must not panic.
 		_ = SessionDisplayName(m1)
+
+		// A second save replaces the first: the new content is what loads back,
+		// the revision counts both saves, and the sessions directory holds the
+		// session's meta file with no temporary file beside it.
+		m1.Name = "second save"
+		if err := SaveSessionMeta(dir, m1); err != nil {
+			t.Fatalf("second SaveSessionMeta: %v", err)
+		}
+		m4, err := LoadSessionMeta(dir, "fuzz")
+		if err != nil {
+			t.Fatalf("LoadSessionMeta after the second save: %v", err)
+		}
+		if m4.Name != m1.Name || m4.Revision != 2 {
+			t.Fatalf("second save loaded as name %q revision %d, want %q revision 2", m4.Name, m4.Revision, m1.Name)
+		}
+		requireNoTemporaryFile(t, filepath.Join(dir, SessionsSubdir))
 
 		// Directory listing must scan, sort, and silently skip a corrupt or
 		// non-meta entry without panicking.

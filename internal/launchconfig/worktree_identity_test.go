@@ -16,7 +16,7 @@ import (
 // stable main-repo root so trust decisions survive switching between a repo's
 // linked worktrees, while Repo/Project config content stays keyed off the
 // active cwd (the checked-out worktree).
-func checkPathsFor_MetaAndLegacyProjectKeyedByStableRoot(t *testing.T) {
+func TestPathsFor_MetaAndLegacyProjectKeyedByStableRoot(t *testing.T) {
 	main, wt := gittest.NewLinkedWorktree(t)
 	stateRoot := t.TempDir()
 
@@ -69,7 +69,7 @@ func TestPathsFor_NonGitSymlinkPreservesOriginalIdentityPath(t *testing.T) {
 // launched from the main root must be honored when the identical content is
 // resolved from a linked worktree of the same repo, because trust is TOFU'd
 // against the content hash + stable identity, not the raw cwd.
-func checkResolve_TrustFromMainRootAppliesInLinkedWorktree(t *testing.T) {
+func TestResolve_TrustFromMainRootAppliesInLinkedWorktree(t *testing.T) {
 	main, wt := gittest.NewLinkedWorktree(t)
 	stateRoot := t.TempDir()
 

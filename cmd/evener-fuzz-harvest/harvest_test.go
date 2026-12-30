@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
 
@@ -31,7 +32,7 @@ func writeFixtureState(t *testing.T) string {
 	// Canonical per-session API log with an OpenAI Responses stream body.
 	respStream := "event: response.completed\n" +
 		`data: {"type":"response.completed","response":{"id":"resp_1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","content":[{"type":"output_text","text":"hi"}]}]}}` + "\n\n"
-	writeFile(t, filepath.Join(sessDir, "01SID.api.jsonl"), canonicalAPIAttemptLine(t, "openai", []byte(respStream))+"\n")
+	testfs.WriteFile(t, filepath.Join(sessDir, "01SID.api.jsonl"), canonicalAPIAttemptLine(t, "openai", []byte(respStream))+"\n")
 
 	// transcript with a tool call whose args embed a secret.
 	header, _ := json.Marshal(transcript.Header{Kind: "header", FormatVersion: 2, SessionID: "01SID", CreatedAt: time.Now()})
@@ -48,11 +49,11 @@ func writeFixtureState(t *testing.T) string {
 			}},
 		}},
 	})
-	writeFile(t, filepath.Join(sessDir, "01SID.transcript.jsonl"), string(header)+"\n"+string(entry)+"\n")
+	testfs.WriteFile(t, filepath.Join(sessDir, "01SID.transcript.jsonl"), string(header)+"\n"+string(entry)+"\n")
 
 	// appwire-frames.jsonl — a request frame with a known method + params.
 	frame, _ := json.Marshal(recordedFrame{Dir: "recv", Frame: `{"id":1,"method":"thread/read","params":{"threadId":"abc","subscribe":true}}`})
-	writeFile(t, filepath.Join(root, "appwire-frames.jsonl"), string(frame)+"\n")
+	testfs.WriteFile(t, filepath.Join(root, "appwire-frames.jsonl"), string(frame)+"\n")
 
 	// hub-http.jsonl — a replayable GET, a /doc/file GET, and a non-GET to drop.
 	var http strings.Builder
@@ -65,27 +66,17 @@ func writeFixtureState(t *testing.T) string {
 		http.Write(b)
 		http.WriteByte('\n')
 	}
-	writeFile(t, filepath.Join(root, "hub-http.jsonl"), http.String())
+	testfs.WriteFile(t, filepath.Join(root, "hub-http.jsonl"), http.String())
 
 	// jobs.jsonl — raw NDJSON event lines.
-	writeFile(t, filepath.Join(sessDir, "01SID", "jobs.jsonl"),
+	testfs.WriteFile(t, filepath.Join(sessDir, "01SID", "jobs.jsonl"),
 		`{"event":"job_started","job_id":"j1","ts":"2026-01-01T00:00:00Z"}`+"\n"+
 			`{"event":"job_completed","job_id":"j1","result":"done"}`+"\n")
 
 	return root
 }
 
-func writeFile(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func scenarioHarvestEndToEnd(t *testing.T) {
+func TestHarvestEndToEnd(t *testing.T) {
 	state := writeFixtureState(t)
 	out := t.TempDir()
 
@@ -133,7 +124,7 @@ func scenarioHarvestEndToEnd(t *testing.T) {
 // A non-personal-source harvest with --keep-values is allowed to keep values,
 // but the always-on secret gate must still strip the planted secret
 // (decision 6): --keep-values is not a bypass for known-secret detection.
-func scenarioHarvestPersonalSourceForcesScrub(t *testing.T) {
+func TestHarvestPersonalSourceForcesScrub(t *testing.T) {
 	// state is an arbitrary fixture path, distinct from the personal default
 	// state root (cmdutil.DefaultStateRoot()), so isPersonalStateDir treats
 	// it as an explicit, non-personal source override.
@@ -288,9 +279,9 @@ func equalSnapshot(a, b map[string]bool) bool {
 	return true
 }
 
-// scenarioDiscoverSourcesFindsCanonicalSessionLogs verifies discovery selects
+// TestDiscoverSourcesFindsCanonicalSessionLogs verifies discovery selects
 // only sessions/<id>.api.jsonl.
-func scenarioDiscoverSourcesFindsCanonicalSessionLogs(t *testing.T) {
+func TestDiscoverSourcesFindsCanonicalSessionLogs(t *testing.T) {
 	state := writeFixtureState(t)
 	sessDir := filepath.Join(state, "evener", "projects", "abcdef0123456789", "sessions")
 

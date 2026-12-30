@@ -105,7 +105,7 @@ func (s *Session) idleForPromptExit() bool {
 	// turnInterrupted is the marker that survives the interrupt branch's own
 	// settle: that settle sets SessionIdle and clears the pending ask, so
 	// without this a turn killed mid-stream would read as an idle prompt.
-	idle := s.state != SessionProcessing && !s.closing && !s.turnInterrupted
+	idle := s.state != SessionProcessing && !s.closing && !s.turnInterrupted && s.requestedCompaction == nil
 	s.mu.Unlock()
 	if !idle {
 		return false
@@ -190,7 +190,7 @@ func closedWhenDone(wg *sync.WaitGroup) <-chan struct{} {
 // the join. The joins exist for DELIVERY ORDERING — an in-flight tool's end
 // event, a detached emitter's event, reaching the stream before it closes —
 // which is a nicety, not a safety property:
-// sendEvent takes eventsMu and re-checks eventsClosed, so a straggler that
+// sendEvent takes eventStream.mu and re-checks stream.closed, so a straggler that
 // emits after this gives up is dropped, never a send on a closed channel.
 //
 // Weighed against that: a goroutine parked in an operation nothing can cancel
@@ -385,7 +385,7 @@ func (s *Session) releaseRuntimeOnce(ctx context.Context, options closeOptions, 
 // jobs, disposes isolation lanes, runs the SessionEnd hook and announces
 // session_closed.
 func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
-	budgetCtx, cancelBudget := s.publishCloseBudget(ctx)
+	budgetCtx, cancelBudget := s.shutdown.publish(ctx)
 	defer cancelBudget()
 	// Sampled before beginClosing mutates state and closing: a shutdown close may
 	// claim prompt_input_exit only if the session was idle at that instant.
@@ -541,8 +541,8 @@ func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
 	if s.mcpMgr != nil {
 		s.mcpMgr.Close()
 	}
-	// Scratch goes last: SessionEnd hooks and MCP servers above still run with
-	// TMPDIR inside it, and bubblewrap refuses a missing bind source.
+	// The session directories go last: SessionEnd hooks and MCP servers above
+	// still use them, and bubblewrap refuses a missing bind source.
 	if options.cleanupEnv {
 		s.endOwnedCurrentScratch()
 	}
@@ -583,7 +583,7 @@ func (s *Session) exportsATIF() bool {
 // and leaves the session state as it was.
 func (s *Session) releaseForRetirement(ctx context.Context, options closeOptions) error {
 	var releaseErr error
-	budgetCtx, cancelBudget := s.publishCloseBudget(ctx)
+	budgetCtx, cancelBudget := s.shutdown.publish(ctx)
 	defer cancelBudget()
 	s.beginClosing(options.forceTerminal, false)
 	joins := s.observeEventStreamJoins()
@@ -636,23 +636,49 @@ func (s *Session) releaseForRetirement(ctx context.Context, options closeOptions
 	return releaseErr
 }
 
-// publishCloseBudget returns the close cascade's shared deadline: the
+// closeDeadline is published independently of the event stream lock: a
+// blocked publisher holds that lock and needs the deadline to release it.
+type closeDeadline struct {
+	budgetMu sync.RWMutex
+	ctx      context.Context
+	signal   chan struct{}
+}
+
+func (d *closeDeadline) current() context.Context {
+	d.budgetMu.RLock()
+	defer d.budgetMu.RUnlock()
+	return d.ctx
+}
+
+// The signal is stable even for senders that arrive before close starts.
+func (d *closeDeadline) done() <-chan struct{} {
+	d.budgetMu.RLock()
+	signal := d.signal
+	d.budgetMu.RUnlock()
+	if signal == nil {
+		d.budgetMu.Lock()
+		if d.signal == nil {
+			d.signal = make(chan struct{})
+		}
+		signal = d.signal
+		d.budgetMu.Unlock()
+	}
+	return signal
+}
+
+// publish returns the close cascade's shared deadline: the
 // initiating close mints it, and descendants reached via close(budgetCtx,
 // closeOptions{}) reuse it rather than minting their own. The caller defers the
 // returned cancel.
-func (s *Session) publishCloseBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+func (d *closeDeadline) publish(ctx context.Context) (context.Context, context.CancelFunc) {
 	budgetCtx, cancelBudget := ensureCloseBudget(ctx)
-	// Publish the shared deadline independently of eventsMu: an emitter may
-	// already hold eventsMu.RLock while waiting for the authoritative bridge.
-	// Its send must observe this context so the final close can acquire the
-	// write lock after the deadline instead of waiting behind that emitter.
-	s.closeCtxMu.Lock()
-	s.closeCtx = budgetCtx
-	if s.closeSignal == nil {
-		s.closeSignal = make(chan struct{})
+	d.budgetMu.Lock()
+	d.ctx = budgetCtx
+	if d.signal == nil {
+		d.signal = make(chan struct{})
 	}
-	closeSignal := s.closeSignal
-	s.closeCtxMu.Unlock()
+	closeSignal := d.signal
+	d.budgetMu.Unlock()
 	go func() {
 		<-budgetCtx.Done()
 		close(closeSignal)
@@ -683,8 +709,7 @@ func (s *Session) beginClosing(forceTerminal, markClosed bool) (turns int, emitE
 		s.endTurnLocked() // dying turn's work counts and it ends now
 	}
 	s.closing = true
-	s.outerToolResults = nil
-	s.outerToolResultsBytes = 0
+	s.outerToolResultHistory.Clear()
 	for _, cancel := range s.hubWatchCancels {
 		cancel()
 	}
@@ -910,7 +935,7 @@ func (s *Session) announceSessionEnd(budgetCtx context.Context, emitEnd bool, tu
 // closeEventStream joins the detached event producers and closes the events
 // channel.
 func (s *Session) closeEventStream(budgetCtx context.Context, joins eventJoinSignals) {
-	s.stopFrontierEmitter()
+	s.announcements.Stop()
 	var abandoned []string
 	if !s.joinWithinCloseBudget(budgetCtx, joins.toolEvents) {
 		abandoned = append(abandoned, "in-flight tool events")
@@ -933,11 +958,8 @@ func (s *Session) closeEventStream(budgetCtx context.Context, joins eventJoinSig
 		s.emitCloseBudgetWarning(budgetCtx, abandoned)
 	}
 	s.releaseAPILogRoute()
-	// Close under eventsMu so a caller-owned emit() (the client-mutation queue
+	// Close under eventStream.mu so a caller-owned emit() (the client-mutation queue
 	// handlers or the ProcessInput loop — goroutines the session cannot join)
 	// can never send on the closed channel.
-	s.eventsMu.Lock()
-	s.eventsClosed = true
-	close(s.events)
-	s.eventsMu.Unlock()
+	s.stream.close()
 }

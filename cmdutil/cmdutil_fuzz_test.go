@@ -2,14 +2,14 @@ package cmdutil
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
 // FuzzCmdutilParsers drives cmdutil's two real string parsers. The selector bit
 // picks between ParseModelRef ("provider/model", with a Qualified() round-trip
 // oracle) and ParseAllowedDecisions (JSON-array-or-CSV decode of the
-// EVENER_ALLOWED_DECISIONS value). Oracle: no-panic floor plus, for a successful
-// ParseModelRef, Qualified()→ParseModelRef must be a fixed point.
+// EVENER_ALLOWED_DECISIONS value, with trimmed and nonempty keys).
 func FuzzCmdutilParsers(f *testing.F) {
 	seeds := []struct {
 		which int
@@ -24,6 +24,7 @@ func FuzzCmdutilParsers(f *testing.F) {
 		{0, "provider/"},
 		{0, ""},
 		{1, `["a","b","c"]`},
+		{1, `["","   "," a "]`},
 		{1, "a,b,c"},
 		{1, "  x , , y "},
 		{1, "[not json"},
@@ -52,11 +53,10 @@ func FuzzCmdutilParsers(f *testing.F) {
 			return
 		}
 
-		// JSON/CSV decode must never panic. NOTE: an empty-key invariant is NOT
-		// asserted — the JSON branch of parseAllowedDecisions does NOT filter empty
-		// strings (input `[""]` returns []string{""}), unlike the CSV branch which
-		// skips them. That inconsistency is a minor real finding (see report); it is
-		// not asserted here so the corpus stays green.
-		_ = ParseAllowedDecisions(raw)
+		for _, key := range ParseAllowedDecisions(raw) {
+			if key == "" || key != strings.TrimSpace(key) {
+				t.Fatalf("ParseAllowedDecisions(%q) produced unnormalized key %q", raw, key)
+			}
+		}
 	})
 }

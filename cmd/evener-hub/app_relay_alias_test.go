@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestHubRelaySharedSessionAliasesDeliverEachNotificationOnce(t *testing.T) {
@@ -241,6 +242,106 @@ func TestHubRelaySharedSessionAliasesEnrichUntargetedOutputImages(t *testing.T) 
 		if len(item.OutputImages) != 1 || item.OutputImages[0].Source != "written-file" || item.OutputImages[0].Path != "plot.png" {
 			t.Fatalf("completed item %d OutputImages = %+v, want written-file plot.png descriptor", i, item.OutputImages)
 		}
+	}
+}
+
+func TestHubRelayRelayKeyImageMetadata(t *testing.T) {
+	const (
+		rootRef    = "local:image-root"
+		childRef   = "local:image-child"
+		missingRef = "local:image-missing"
+	)
+	rootDir := t.TempDir()
+	childDir := t.TempDir()
+	imageBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0}
+	for path, contents := range map[string][]byte{
+		filepath.Join(rootDir, "root.png"):                    imageBytes,
+		filepath.Join(rootDir, "borrowed-only-from-root.png"): imageBytes,
+		filepath.Join(childDir, "child.png"):                  imageBytes,
+	} {
+		if err := os.WriteFile(path, contents, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pool := &aliasRelayPool{}
+	source := &aliasRelaySource{
+		pool: pool,
+		canonicalRefs: map[string]appwire.Ref{
+			"image-root":    {SourceID: "local", ThreadID: "image-root"},
+			"image-child":   {SourceID: "local", ThreadID: "image-root"},
+			"image-missing": {SourceID: "local", ThreadID: "image-root"},
+		},
+		threads: map[string]appwire.Thread{
+			"image-root": {
+				ID: "image-root", SessionID: "root-session", Source: "local", CWD: rootDir,
+				Evener: appwire.EvenerThread{Ref: rootRef},
+			},
+			"image-child": {
+				ID: "image-child", SessionID: "child-session", Source: "local", CWD: childDir,
+				Evener: appwire.EvenerThread{Ref: childRef},
+			},
+			"image-missing": {
+				ID: "image-missing", Source: "local",
+				Evener: appwire.EvenerThread{Ref: missingRef},
+			},
+		},
+	}
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{
+		StateDir: t.TempDir(),
+	}), sources)
+	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
+	defer hub.Close()
+	client := dialHubRPC(t, hub)
+	defer client.Close()
+	mustInitializeHubClient(t, client)
+	for _, ref := range []string{rootRef, childRef, missingRef} {
+		if _, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
+			t.Fatalf("subscribe client to %s: %v", ref, err)
+		}
+	}
+	awaitLiveHubSubscriptions(t, appServer, 3)
+
+	tests := []struct {
+		name       string
+		ref        string
+		threadID   string
+		itemID     string
+		callID     string
+		path       string
+		wantImages []appwire.OutputImage
+	}{
+		{name: "root uses root metadata", ref: rootRef, threadID: "image-root", itemID: "root-item", callID: "root-call", path: "root.png", wantImages: []appwire.OutputImage{{Source: "written-file", Path: "root.png"}}},
+		{name: "child uses child metadata", ref: childRef, threadID: "image-child", itemID: "child-item", callID: "child-call", path: "child.png", wantImages: []appwire.OutputImage{{Source: "written-file", Path: "child.png"}}},
+		{name: "missing metadata does not borrow root", ref: missingRef, threadID: "image-missing", itemID: "missing-item", callID: "missing-call", path: "borrowed-only-from-root.png"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pool.emit(t, overlayToolNotification(map[string]any{"ref": tc.ref, "threadId": tc.threadID}, appwire.ThreadItem{
+				Type: "commandExecution", ID: tc.itemID, ToolName: "write_file", CallID: tc.callID,
+				ArgumentsJSON: `{"file_path":"` + tc.path + `"}`, Status: appwire.TurnStatusInProgress,
+			}))
+			pool.emit(t, overlayToolNotification(map[string]any{"ref": tc.ref, "threadId": tc.threadID}, appwire.ThreadItem{
+				Type: "commandExecution", ID: tc.itemID, ToolName: "write_file", CallID: tc.callID,
+				Output: "wrote", Status: appwire.TurnStatusCompleted,
+			}))
+			appServer.BroadcastAll("test/alias-barrier", map[string]any{})
+			items := aliasCompletedItemsUntilBarrier(t, client, tc.itemID)
+			if len(items) != 1 {
+				t.Fatalf("completed item broadcasts = %d, want exactly one", len(items))
+			}
+			got := items[0].OutputImages
+			if len(got) != len(tc.wantImages) {
+				t.Fatalf("OutputImages = %+v, want %+v", got, tc.wantImages)
+			}
+			for i := range got {
+				if got[i].Source != tc.wantImages[i].Source || got[i].Path != tc.wantImages[i].Path {
+					t.Fatalf("OutputImages = %+v, want %+v", got, tc.wantImages)
+				}
+			}
+		})
 	}
 }
 
@@ -521,11 +622,7 @@ func (p *aliasRelayPool) emit(t *testing.T, notification appwire.Notification) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("relay listener did not accept notification")
 		}
-		select {
-		case <-ack:
-		case <-time.After(2 * time.Second):
-			t.Fatal("relay listener did not acknowledge notification")
-		}
+		testwait.Receive(t, "the relay listener acknowledgement", ack)
 	}
 }
 
@@ -566,77 +663,41 @@ func awaitLiveHubSubscriptions(t *testing.T, server *appserver.Server, want int)
 
 func aliasDeltaCountUntilBarrier(t *testing.T, client *appwire.Client, delta string) int {
 	t.Helper()
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
 	count := 0
-	for {
-		select {
-		case notification, ok := <-client.Notifications():
-			if !ok {
-				t.Fatal("client notification stream closed before barrier")
+	for _, notification := range notificationsUntilBarrier(t, client) {
+		if notification.Method == appwire.NotifyOverlayDelta {
+			var params appwire.OverlayDeltaParams
+			if json.Unmarshal(notification.Params, &params) == nil && params.Delta == delta {
+				count++
 			}
-			if notification.Method == "test/alias-barrier" {
-				return count
-			}
-			if notification.Method == appwire.NotifyOverlayDelta {
-				var params appwire.OverlayDeltaParams
-				if json.Unmarshal(notification.Params, &params) == nil && params.Delta == delta {
-					count++
-				}
-			}
-		case <-timer.C:
-			t.Fatal("timed out waiting for alias delivery barrier")
 		}
 	}
+	return count
 }
 
 func aliasMethodCountUntilBarrier(t *testing.T, client *appwire.Client, method string) int {
 	t.Helper()
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
 	count := 0
-	for {
-		select {
-		case notification, ok := <-client.Notifications():
-			if !ok {
-				t.Fatal("client notification stream closed before barrier")
-			}
-			if notification.Method == "test/alias-barrier" {
-				return count
-			}
-			if notification.Method == method {
-				count++
-			}
-		case <-timer.C:
-			t.Fatal("timed out waiting for alias delivery barrier")
+	for _, notification := range notificationsUntilBarrier(t, client) {
+		if notification.Method == method {
+			count++
 		}
 	}
+	return count
 }
 
 func aliasCompletedItemsUntilBarrier(t *testing.T, client *appwire.Client, itemID string) []appwire.ThreadItem {
 	t.Helper()
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
 	var items []appwire.ThreadItem
-	for {
-		select {
-		case notification, ok := <-client.Notifications():
-			if !ok {
-				t.Fatal("client notification stream closed before barrier")
+	for _, notification := range notificationsUntilBarrier(t, client) {
+		if notification.Method == appwire.NotifyOverlayUpserted {
+			var params appwire.OverlayUpsertedParams
+			if json.Unmarshal(notification.Params, &params) == nil && params.Item.Item.ID == itemID && params.Item.Item.Status == appwire.TurnStatusCompleted {
+				items = append(items, params.Item.Item)
 			}
-			if notification.Method == "test/alias-barrier" {
-				return items
-			}
-			if notification.Method == appwire.NotifyOverlayUpserted {
-				var params appwire.OverlayUpsertedParams
-				if json.Unmarshal(notification.Params, &params) == nil && params.Item.Item.ID == itemID && params.Item.Item.Status == appwire.TurnStatusCompleted {
-					items = append(items, params.Item.Item)
-				}
-			}
-		case <-timer.C:
-			t.Fatal("timed out waiting for alias delivery barrier")
 		}
 	}
+	return items
 }
 
 // overlayToolNotification is the overlay/upserted a daemon publishes for a

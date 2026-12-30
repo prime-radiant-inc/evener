@@ -87,9 +87,6 @@ func TestSession_FallbackUsesDispatchSnapshot(t *testing.T) {
 	defer sess.Close()
 	drainSessionEvents(sess)
 
-	// TRIPWIRE: scripted in-process adapter with a channel barrier, no real
-	// I/O; this ceiling only fires on a genuine deadlock, never as a timing
-	// mechanism.
 	ctx := tripwireCtx(t)
 
 	req := llm.Request{Provider: "openai", Model: "primary", Messages: []llm.Message{llm.User("hi")}}
@@ -99,7 +96,7 @@ func TestSession_FallbackUsesDispatchSnapshot(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		resp, _, _, _, callErr := sess.callModelWithFallback(ctx, NewOpenAIProfile("primary"), req, nil, "", 0)
+		resp, _, _, _, callErr := sess.callModelWithFallback(ctx, directPreparedModelCall(sess, NewOpenAIProfile("primary"), req, nil, ""))
 		done <- outcome{resp: resp, err: callErr}
 	}()
 

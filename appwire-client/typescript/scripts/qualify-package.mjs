@@ -1319,9 +1319,9 @@ ${presenceLoop}${surface.smoke ?? ""}`,
   console.log(`qualified ${packed.name}@${packed.version}: installed imports, declarations and read-only example`);
 }
 
-// Every app tree imports this package by name but declares no dependency on
-// it: each resolves the name through a repo alias onto TypeScript source, so
-// `make test-web` and `make test-native` can be green while the installed
+// The web app imports this package by name but declares no dependency on it:
+// it resolves the name through a repo alias onto TypeScript source, so
+// `make test-web` can be green while the installed
 // tarball is missing an export. This answers that question in the one place it
 // can be answered - a real consumer with the tarball in node_modules. The
 // program is generated from what the apps actually import, read off their

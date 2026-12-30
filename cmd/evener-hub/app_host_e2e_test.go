@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -289,11 +288,7 @@ func hostAddCommittedRow(ctx context.Context, client *appwire.Client, params app
 // the committed row back. The bare HostRow decode these checks used to carry
 // read zero values from the same response, so this is their regression guard.
 func TestHostAddCommittedRowDecodesTheUnion(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cfg, _, _ := hostManageWiringConfig(t, configPath,
 		[]hostreg.Host{{Name: "m4", SSH: "m4.example"}},
 		&dialRecordingRunner{})

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ClientProvider } from "../../../shell/clientContext";
 import * as pageReload from "../../../shell/pageReload";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
+import { DATE_WITH_YEAR } from "./hubStamp";
 import { alertReasons, statusReasons } from "./reasonTestUtils";
 import { describeUserAgent, SignInsCard } from "./signIns";
 
@@ -59,6 +60,30 @@ test("marks only the browser it runs in", async () => {
   await waitFor(() => row("phone"));
   expect(row("here").getAttribute("aria-current")).toBe("true");
   expect(row("phone").getAttribute("aria-current")).toBeNull();
+});
+
+test("shows a device under the name its user approved, unchanged", async () => {
+  const name = "Kitchen Linux box";
+  signIns = [here, { id: "device", name, userAgent: "okhttp/4.12.0", createdAt: 1, lastUsedAt: 2 }];
+  renderCard();
+  await waitFor(() => row("device"));
+  expect(within(row("device")).getByText(name)).toBeTruthy();
+});
+
+test("shows dates for a paired device only once it has connected", async () => {
+  const approved = Date.UTC(2026, 5, 15, 12);
+  const connected = Date.UTC(2026, 6, 20, 12);
+  const device = { name: "Kitchen Linux box", userAgent: "", createdAt: approved };
+  signIns = [here, { ...device, id: "waiting", lastUsedAt: 0 }, { ...device, id: "connected", lastUsedAt: connected }];
+  renderCard();
+  await waitFor(() => row("waiting"));
+  for (const date of [approved, connected]) {
+    expect(row("connected").textContent).toContain(DATE_WITH_YEAR.format(date));
+  }
+  for (const date of [approved, 0]) {
+    expect(row("waiting").textContent).not.toContain(DATE_WITH_YEAR.format(date));
+  }
+  expect(within(row("waiting")).getByRole("button")).toBeTruthy();
 });
 
 test("signs another browser out only after a confirmation, then reads the list again", async () => {
@@ -134,6 +159,8 @@ test.each([
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
     ["iPhone"],
   ],
+  ["Evener/412 CFNetwork/3860.200.71 Darwin/25.1.0", ["iPhone"]],
+  ["okhttp/4.12.0", ["Android"]],
   ["curl/8.7.1", ["curl/8.7.1"]],
 ])("names the browser and device in %s", (userAgent, parts) => {
   const name = describeUserAgent(userAgent);

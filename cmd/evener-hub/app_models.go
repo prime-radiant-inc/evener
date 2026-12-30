@@ -216,32 +216,16 @@ func (s *WebServer) fetchLaunchModels(ctx context.Context, workingDir string, re
 	return cloneModelListResponse(entry.resp), nil
 }
 
-// startLaunchRefresh runs a request-triggered refresh under the server's
-// refresh group, so runMain can await it at shutdown instead of returning while
-// an `evener launch-check` child is still running. It returns false once the
-// shutdown gate is closed, and releases the refresh slot it was given: a live
-// AppWire socket can still serve a model/list during shutdown, and an Add
-// racing the WaitGroup's Wait from zero is WaitGroup misuse.
+// startLaunchRefresh runs a request-triggered refresh in the server's
+// background group, so runMain can await it at shutdown instead of returning
+// while an `evener launch-check` child is still running. It returns false once
+// the shutdown gate is closed, and releases the refresh slot it was given.
 func (s *WebServer) startLaunchRefresh(workingDir string, gen uint64, served appwire.ModelListResponse) bool {
-	s.launchRefreshMu.Lock()
-	defer s.launchRefreshMu.Unlock()
-	if s.launchRefreshesClosed {
+	if !s.goBackground(func() { s.refreshLaunchModels(workingDir, gen, served) }) {
 		s.endLaunchModelsRefresh(workingDir)
 		return false
 	}
-	s.launchRefreshes.Go(func() { s.refreshLaunchModels(workingDir, gen, served) })
 	return true
-}
-
-// waitLaunchRefreshes closes the gate and blocks until every in-flight
-// request-triggered refresh has returned. Closing under the same lock
-// startLaunchRefresh takes is what makes the wait safe: once closed is visible,
-// no later caller can Add, so the group is never mutated while Waited on.
-func (s *WebServer) waitLaunchRefreshes() {
-	s.launchRefreshMu.Lock()
-	s.launchRefreshesClosed = true
-	s.launchRefreshMu.Unlock()
-	s.launchRefreshes.Wait()
 }
 
 // beginLaunchModelsRefresh claims the refresh slot for one working dir,

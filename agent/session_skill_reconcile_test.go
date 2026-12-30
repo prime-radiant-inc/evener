@@ -320,7 +320,8 @@ func TestSkillActivation_LostSteeringAdmissionGatesNextDispatch(t *testing.T) {
 		repair()
 
 		var rt events.RoundTimings
-		_, _, _, req, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
+		prepared, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
+		req := prepared.request
 		if err != nil {
 			t.Fatalf("prepareModelRequestWithError after repair: %v", err)
 		}
@@ -352,7 +353,8 @@ func TestSkillActivation_LostSteeringAdmissionGatesNextDispatch(t *testing.T) {
 		// either fail (the gate) or carry the instructions — dispatching
 		// without them is exactly the silent omission this pins out.
 		var rt events.RoundTimings
-		_, _, _, req, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
+		prepared, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
+		req := prepared.request
 		if err == nil && len(requestSkillEnvelopes(t, req)) == 0 {
 			t.Fatal("the request was prepared without the steering selection's instructions and without an error")
 		}
@@ -360,7 +362,8 @@ func TestSkillActivation_LostSteeringAdmissionGatesNextDispatch(t *testing.T) {
 		// next request admits it and carries the complete instructions.
 		repair()
 		var rt2 events.RoundTimings
-		_, _, _, req2, _, _, err2 := s.prepareModelRequestWithError(context.Background(), 0, &rt2)
+		prepared2, err2 := s.prepareModelRequestWithError(context.Background(), 0, &rt2)
+		req2 := prepared2.request
 		if err2 != nil {
 			t.Fatalf("prepareModelRequestWithError after repair: %v", err2)
 		}
@@ -436,7 +439,8 @@ func TestSkillActivation_RestoredSelectionAdmissionGatesNextDispatch(t *testing.
 	// the steering without its instructions: the retained selection makes it
 	// fail visibly instead.
 	var rt events.RoundTimings
-	_, _, _, req, _, _, err := restored.prepareModelRequestWithError(context.Background(), 0, &rt)
+	prepared, err := restored.prepareModelRequestWithError(context.Background(), 0, &rt)
+	req := prepared.request
 	if err == nil && len(requestSkillEnvelopes(t, req)) == 0 {
 		t.Fatal("the restored session prepared a request without the selection's instructions and without an error")
 	}
@@ -447,7 +451,8 @@ func TestSkillActivation_RestoredSelectionAdmissionGatesNextDispatch(t *testing.
 	// request carries the complete instructions.
 	restoreMeta()
 	var rt2 events.RoundTimings
-	_, _, _, req2, _, _, err2 := restored.prepareModelRequestWithError(context.Background(), 0, &rt2)
+	prepared2, err2 := restored.prepareModelRequestWithError(context.Background(), 0, &rt2)
+	req2 := prepared2.request
 	if err2 != nil {
 		t.Fatalf("prepareModelRequestWithError after repair: %v", err2)
 	}

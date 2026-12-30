@@ -27,10 +27,12 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/rendezvous"
@@ -88,6 +90,18 @@ func spawnerWritingEntry(t *testing.T, runDir string, entry rendezvous.Entry, sp
 		writeRendezvous(t, runDir, entry)
 		return entry, nil
 	}}
+}
+
+// serveStartedThreadReads answers the read a hub attaches live updates with
+// once its start succeeds.
+func serveStartedThreadReads(server *appserver.Server) {
+	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, func(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		threadID := strings.TrimPrefix(params.Ref, "local:")
+		appserver.SubscribeWithAdmission(ctx, threadID, false)
+		return appwire.ThreadReadResponse{Thread: appwire.Thread{
+			ID: threadID, SessionID: threadID, Source: "local", Evener: appwire.EvenerThread{Ref: params.Ref, InstanceID: threadID},
+		}}, nil
+	})
 }
 
 func TestThreadStartIdempotencyInvalidClientMutationID(t *testing.T) {
@@ -327,6 +341,9 @@ func TestThreadStartIdempotencyFastCheapMissingCredentialPreflightRetry(t *testi
 		http.NotFound(w, r)
 	}))
 	defer fakeLLM.Close()
+	// Once the credential below is stored, the spawned daemon asks its provider
+	// for a model list; here that provider has none.
+	t.Setenv(envvars.AnthropicBaseURL.Name, fakeLLM.URL+"/anthropic")
 
 	root := t.TempDir()
 	providersPath := filepath.Join(root, "providers.toml")
@@ -1327,6 +1344,7 @@ func TestThreadStartIdempotencyRemoteCapableForwardsAndDedups(t *testing.T) {
 		SourceID:   "local",
 		Features:   appwire.FeatureSet{ThreadStartIdempotency: true, TurnStart: true},
 	})
+	serveStartedThreadReads(remoteServer)
 	appserver.HandleTyped(remoteServer.Router(), appwire.MethodThreadStart, func(_ context.Context, params appwire.ThreadStartParams) (appwire.ThreadStartResponse, error) {
 		mu.Lock()
 		seenMutationIDs = append(seenMutationIDs, params.ClientMutationID)
@@ -1416,6 +1434,7 @@ func TestThreadStartIdempotencyRemoteCapableErrorsAndNotSent(t *testing.T) {
 		SourceID:   "local",
 		Features:   appwire.FeatureSet{ThreadStartIdempotency: true, TurnStart: true},
 	})
+	serveStartedThreadReads(remoteServer)
 	appserver.HandleTyped(remoteServer.Router(), appwire.MethodThreadStart, func(_ context.Context, params appwire.ThreadStartParams) (appwire.ThreadStartResponse, error) {
 		remoteStartCalls.Add(1)
 		if mode.Load() == 0 {
@@ -1574,6 +1593,7 @@ func TestThreadStartIdempotencyRemoteCapablePostSendDropAndRetry(t *testing.T) {
 		SourceID:   "local",
 		Features:   appwire.FeatureSet{ThreadStartIdempotency: true, TurnStart: true},
 	})
+	serveStartedThreadReads(remoteServer)
 	appserver.HandleTyped(remoteServer.Router(), appwire.MethodThreadStart, func(_ context.Context, params appwire.ThreadStartParams) (appwire.ThreadStartResponse, error) {
 		n := spawns.Add(1)
 		disp := appwire.MutationDispositionApplied
@@ -1641,20 +1661,11 @@ func TestThreadStartIdempotencyRemoteCapablePostSendDropAndRetry(t *testing.T) {
 		_, err := appwiretest.ThreadStart(context.Background(), client, params)
 		errCh <- err
 	}()
-	select {
-	case <-received:
-	case <-time.After(5 * time.Second):
-		t.Fatal("remote never received thread/start")
-	}
+	testwait.Receive(t, "the remote to receive thread/start", received)
 	_ = raw1.Close()
 	close(dropDone)
 
-	var firstErr error
-	select {
-	case firstErr = <-errCh:
-	case <-time.After(5 * time.Second):
-		t.Fatal("controller thread/start did not return after transport drop")
-	}
+	firstErr := testwait.Receive(t, "the controller thread/start to return after the transport drop", errCh)
 	wire, data := wireErrorData(t, firstErr)
 	if wire.Code != appwire.CodeInternalError ||
 		data.EvenerErrorInfo != appwire.ErrorMutationOutcomeUnknown ||
@@ -1685,6 +1696,7 @@ func TestThreadStartIdempotencyOlderRemoteRefusesKeyedAllowsKeyless(t *testing.T
 		SourceID:   "local",
 		Features:   appwire.FeatureSet{ThreadList: true, TurnStart: true}, // ThreadStartIdempotency == false
 	})
+	serveStartedThreadReads(remoteServer)
 	appserver.HandleTyped(remoteServer.Router(), appwire.MethodThreadStart, func(_ context.Context, _ appwire.ThreadStartParams) (appwire.ThreadStartResponse, error) {
 		remoteCalls.Add(1)
 		return appwire.ThreadStartResponse{

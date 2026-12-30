@@ -93,6 +93,19 @@ func TestWireErrorConstructors(t *testing.T) {
 	}
 }
 
+// A permanent history failure must not carry the automatic retry disposition
+// the transient index answers do: a client that retried it would loop on a
+// transcript that can never be read.
+func TestTranscriptHistoryFailedIsNotRetriedAutomatically(t *testing.T) {
+	data, ok := TranscriptHistoryFailed(7).Data.(ErrorData)
+	if !ok {
+		t.Fatalf("Data = %T, want ErrorData", TranscriptHistoryFailed(7).Data)
+	}
+	if data.RetryDisposition == RetryDispositionAutomatic {
+		t.Fatalf("RetryDisposition = %q, want anything but %q", data.RetryDisposition, RetryDispositionAutomatic)
+	}
+}
+
 func TestTranscriptItemCursorError(t *testing.T) {
 	const opaqueCursor = "opaque-cursor-bytes-MUST-NOT-LEAK"
 	err := TranscriptItemCursorStale()

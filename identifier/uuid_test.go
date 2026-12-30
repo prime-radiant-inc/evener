@@ -1,6 +1,7 @@
 package identifier
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -53,5 +54,23 @@ func TestValidateUUIDv7Payload(t *testing.T) {
 				t.Fatalf("invalid UUID accepted")
 			}
 		})
+	}
+}
+
+// TestDecodeUUID_RejectsPayloadOver128Bits proves a 22-character base62
+// payload that decodes to more than 128 bits is refused with a zero UUID.
+//
+// 22 'z' characters (the highest base62 digit) decode to 62^22 - 1, which is 131
+// bits. Shorter or non-base62 payloads are rejected by the length and
+// character checks before the width check, so this is the only input that
+// reaches it.
+func TestDecodeUUID_RejectsPayloadOver128Bits(t *testing.T) {
+	payload := "zzzzzzzzzzzzzzzzzzzzzz" // 22 'z' chars, decodes to 62^22-1 (131 bits)
+	got, err := DecodeUUID(payload)
+	if !errors.Is(err, errInvalidUUIDPayload) {
+		t.Fatalf("DecodeUUID overflow error = %v, want errInvalidUUIDPayload", err)
+	}
+	if got != uuid.Nil {
+		t.Fatalf("DecodeUUID overflow value = %v, want zero UUID", got)
 	}
 }

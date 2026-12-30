@@ -289,22 +289,18 @@ func TestNavigationProjectPagePreservesOrderAndUint32Offset(t *testing.T) {
 	}
 }
 
-func TestNavigationManifestHasNoRowsAndLocationHasSummary(t *testing.T) {
+func TestNavigationManifestCountsProjectsAndLocationHasSummary(t *testing.T) {
 	project := hubcore.TreeProject{Key: "project", Name: "project", Current: []hubcore.TreeNode{{ID: "session-parent", Title: "parent", Kind: "session", State: "idle", Children: []hubcore.TreeNode{{ID: "session-child", Title: "child", Kind: "subagent", State: "ended"}}}}}
 	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{GenerationID: "generation", Revision: 2, Tree: hubcore.Tree{Projects: []hubcore.TreeProject{project}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest := projection.Manifest()
-	if got := manifest.Catalogs.Projects.Count; got != 1 {
+	if got := projection.Manifest().Catalogs.Projects.Count; got != 1 {
 		t.Fatalf("project count=%d", got)
 	}
 	location, ok := projection.Location("local:session-child")
 	if !ok || location.Session == nil || location.TopLevel || location.TopLevelRef != "local:session-parent" || location.ProjectKey != "project" {
 		t.Fatalf("location=%#v, found=%v", location, ok)
-	}
-	if _, ok := any(manifest).(hubapi.NavigationSessionSummary); ok {
-		t.Fatal("manifest must not contain navigation rows")
 	}
 }
 
@@ -1118,85 +1114,25 @@ func TestNavigationProjectionChecksContextWhileMergingDuplicateKeys(t *testing.T
 	}
 }
 
-// The three functions below are the merge this file used before the single-pass
-// rewrite, copied verbatim: each later group that collides on a Key folded into
-// the accumulated row one pair at a time. They are the equivalence reference
-// for navigationMergeProjectGroupsContext - production now folds all of a Key's
-// groups in one pass, and
-// TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold holds the
-// two to identical output. Keep them in sync with the merge's semantics or
-// delete them together with that test.
-func navigationMergeProjectGroupsPairwiseReference(projects []hubcore.TreeProject) []hubcore.TreeProject {
-	at := make(map[string]int, len(projects))
-	out := make([]hubcore.TreeProject, 0, len(projects))
-	for _, project := range projects {
-		if index, ok := at[project.Key]; ok {
-			out[index] = navigationMergeProjectPairwiseReference(out[index], project)
-			continue
-		}
-		at[project.Key] = len(out)
-		out = append(out, project)
-	}
-	return out
-}
-
-func navigationMergeProjectPairwiseReference(first, next hubcore.TreeProject) hubcore.TreeProject {
-	lastActivity, age := first.LastActivity, first.Age
-	if next.LastActivity.After(lastActivity) {
-		lastActivity, age = next.LastActivity, next.Age
-	}
-	rollupState := first.RollupState
-	if hubapi.RollupRankWord(next.RollupState) > hubapi.RollupRankWord(rollupState) {
-		rollupState = next.RollupState
-	}
-	current := navigationMergeProjectTierPairwiseReference(first, next, "current")
-	recent := navigationMergeProjectTierPairwiseReference(first, next, "recent")
-	archived := navigationMergeProjectTierPairwiseReference(first, next, "archived")
-	return hubcore.TreeProject{
-		Name:         first.Name,
-		Key:          first.Key,
-		WorkingDir:   first.WorkingDir,
-		Current:      current,
-		Recent:       recent,
-		Archived:     archived,
-		IsArchived:   first.IsArchived,
-		LastActivity: lastActivity,
-		RollupState:  rollupState,
-		RollupLive:   first.RollupLive + next.RollupLive,
-		RollupAttn:   first.RollupAttn + next.RollupAttn,
-		Sources:      navigationMergeProjectSources(first.Sources, next.Sources),
-		Expanded:     first.Expanded || next.Expanded,
-		MoreCurrent:  navigationTierOverflow(len(current), hubcore.SidebarSessionPageSize),
-		MoreRecent:   navigationTierOverflow(len(recent), hubcore.SidebarSessionPageSize),
-		MoreArchived: navigationTierOverflow(len(archived), hubcore.SidebarSessionPageSize),
-		Age:          age,
-		Worktrees:    first.Worktrees + next.Worktrees,
-	}
-}
-
-func navigationMergeProjectTierPairwiseReference(first, next hubcore.TreeProject, tier string) []hubcore.TreeNode {
-	firstRows, _ := first.TierRows(tier)
-	nextRows, _ := next.TierRows(tier)
-	rows := make([]hubcore.TreeNode, 0, len(firstRows)+len(nextRows))
-	rows = append(rows, firstRows...)
-	rows = append(rows, nextRows...)
-	slices.SortStableFunc(rows, hubcore.ProjectTreeNodeCompare)
-	return rows
-}
-
-// The single-pass merge must produce exactly the value the pairwise fold did:
-// the rewrite changed the merge's shape - every colliding group now reaches
-// one navigationMergeProjectContext call, so each tier is concatenated and
-// sorted once instead of re-sorted after every fold - but not its output. The
-// fixture covers the shapes where the two could drift apart: session rows whose
-// comparator keys tie exactly (so only the stable sort's input order - the
-// tree's own group order - fixes their merged position), a tier that overflows
+// Colliding Keys fold into one row in a single pass: every colliding group
+// reaches one merge call, so each tier is concatenated and sorted once. The
+// fixture covers the shapes where the fold could go wrong: session rows whose
+// comparator keys tie exactly (so only the stable sort's input order, the
+// tree's own group order, fixes their merged position), a tier that overflows
 // the sidebar cap, scalar folds with LastActivity ties, and a bucket whose
 // Keys are unique (the untouched fast path).
-func TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold(t *testing.T) {
+func TestNavigationMergeProjectBucketsFoldsCollidingKeys(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	row := func(id string, age time.Duration) hubcore.TreeNode {
 		return hubcore.TreeNode{ID: id, Title: id, Project: "no-project", Kind: "session", State: "idle", CreatedAt: now.Add(-age), UpdatedAt: now.Add(-age)}
+	}
+	// tiedRow's comparator key (creation time, title, ID) is the same in every
+	// group, so only the stable sort's input order, the tree's group order, puts
+	// one group's copy before another's; Project says which group it came from.
+	tiedRow := func(group string) hubcore.TreeNode {
+		node := row("tied-row", 10*time.Minute)
+		node.Project = group
+		return node
 	}
 	overflow := make([]hubcore.TreeNode, 0, hubcore.SidebarSessionPageSize+10)
 	for index := range hubcore.SidebarSessionPageSize + 10 {
@@ -1205,32 +1141,33 @@ func TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold(t *testing.T)
 	buckets := navigationProjectBucket{
 		active: []hubcore.TreeProject{
 			{
-				Key: "no-project", Name: "one", Sources: []string{"b", "a"},
+				Key: "no-project", Name: "one", WorkingDir: "/work/one", Sources: []string{"b", "a"},
 				RollupState: "idle", RollupLive: 2, RollupAttn: 1, Worktrees: 1,
 				LastActivity: now.Add(-time.Hour), Age: "1h",
 				Current: []hubcore.TreeNode{
 					row("c1-a", 7*time.Minute),
-					row("tied-row", 10*time.Minute),
+					tiedRow("one"),
 				},
 				Recent: []hubcore.TreeNode{row("a-r0", 26*time.Hour)},
 			},
 			{
-				Key: "no-project", Name: "two", Sources: []string{"a", "c"},
+				Key: "no-project", Name: "two", WorkingDir: "/work/two", Sources: []string{"a", "c"},
 				RollupState: "warning", RollupLive: 1, RollupAttn: 3, Worktrees: 2, Expanded: true,
 				LastActivity: now.Add(-2 * time.Hour), Age: "2h",
 				Current: []hubcore.TreeNode{
 					row("c2-a", 9*time.Minute),
-					row("tied-row", 10*time.Minute),
+					tiedRow("two"),
 					row("b-0", 10*time.Minute),
 				},
 				Recent:   overflow,
 				Archived: []hubcore.TreeNode{row("c2-ax", 3*time.Hour), row("b-ax", 4*time.Hour)},
 			},
 			{
-				Key: "no-project", Name: "three", Sources: []string{"b"},
+				Key: "no-project", Name: "three", Sources: []string{"b", "d"},
 				// LastActivity ties group one's, so the merged Age must stay
 				// group one's, not this group's.
-				RollupState: "errored", LastActivity: now.Add(-time.Hour), Age: "3h",
+				RollupState: "errored", RollupLive: 4, RollupAttn: 8, Worktrees: 16,
+				LastActivity: now.Add(-time.Hour), Age: "3h",
 				Current: []hubcore.TreeNode{
 					row("c3-m", 12*time.Minute),
 					row("c-0", 10*time.Minute),
@@ -1251,48 +1188,91 @@ func TestNavigationMergeProjectGroupsSinglePassMatchesPairwiseFold(t *testing.T)
 		t.Fatal(err)
 	}
 
-	// The fixture is not vacuous: colliding Keys actually collapsed, the recent
-	// tier overflowed the cap, and the tied rows kept group order.
+	// Expected values follow from the fixture. Rows order by creation time
+	// (newest first), then title, then ID, and rows that tie on all three keep
+	// the groups' order in the tree.
 	if len(merged.active) != 2 || len(merged.archived) != 1 {
 		t.Fatalf("bucket sizes = %d/%d, want 2/1", len(merged.active), len(merged.archived))
 	}
+	// Groups one, two and three collapse into one row at group one's position;
+	// "one" sorts before "solo", so it leads the bucket.
 	collapsed := merged.active[0]
-	if collapsed.Key != "no-project" || collapsed.MoreRecent == 0 {
-		t.Fatalf("collapsed row = Key %q MoreRecent %d, want the overflowed no-project union", collapsed.Key, collapsed.MoreRecent)
+	if collapsed.Key != "no-project" || collapsed.Name != "one" || collapsed.WorkingDir != "/work/one" {
+		t.Fatalf("collapsed row = %q/%q/%q, want group one's identity no-project/one//work/one", collapsed.Key, collapsed.Name, collapsed.WorkingDir)
 	}
-	tied := 0
-	for _, row := range collapsed.Current {
-		if row.ID == "tied-row" {
-			tied++
+	// Sums are 2+1+4, 1+3+8 and 1+2+16 over the three groups; every group
+	// contributes a different amount so a dropped term changes the total.
+	if collapsed.RollupLive != 7 || collapsed.RollupAttn != 12 || collapsed.Worktrees != 19 {
+		t.Errorf("rollup live/attention/worktrees = %d/%d/%d, want 7/12/19", collapsed.RollupLive, collapsed.RollupAttn, collapsed.Worktrees)
+	}
+	// idle (rank 1), warning (3), errored (5): the highest wins.
+	if collapsed.RollupState != "errored" {
+		t.Errorf("RollupState = %q, want errored", collapsed.RollupState)
+	}
+	// Only group two is expanded, so an OR keeps it and an AND would lose it.
+	if !collapsed.Expanded {
+		t.Error("Expanded = false, want true when any group is expanded")
+	}
+	// {b,a} + {a,c} + {b,d}: the distinct union, sorted.
+	if want := []string{"a", "b", "c", "d"}; !reflect.DeepEqual(collapsed.Sources, want) {
+		t.Errorf("Sources = %v, want %v", collapsed.Sources, want)
+	}
+	// Groups one and three share the latest LastActivity; the first seen keeps
+	// its Age, so group three's "3h" does not replace group one's "1h".
+	if !collapsed.LastActivity.Equal(now.Add(-time.Hour)) || collapsed.Age != "1h" {
+		t.Errorf("LastActivity/Age = %v/%s, want %v/1h", collapsed.LastActivity, collapsed.Age, now.Add(-time.Hour))
+	}
+	nodeIDs := func(rows []hubcore.TreeNode) []string {
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		return ids
+	}
+	// Minutes since creation: c1-a 7, c2-a 9, then b-0, c-0 and both tied-row
+	// copies at 10 (ordered by title, the copies by group), then c3-m 12.
+	wantCurrent := []string{"c1-a", "c2-a", "b-0", "c-0", "tied-row", "tied-row", "c3-m"}
+	if got := nodeIDs(collapsed.Current); !slices.Equal(got, wantCurrent) {
+		t.Fatalf("Current = %v, want %v", got, wantCurrent)
+	}
+	if collapsed.Current[4].Project != "one" || collapsed.Current[5].Project != "two" {
+		t.Errorf("tied rows came from %q then %q, want group order one then two", collapsed.Current[4].Project, collapsed.Current[5].Project)
+	}
+	// The recent tier holds group two's 60 rows (25..84 minutes), group three's
+	// c3-r (120 minutes) and group one's a-r0 (26 hours): 62 rows, all kept.
+	// 12 lie beyond the 50-row page, and every other tier is under it.
+	if len(collapsed.Recent) != 62 || collapsed.MoreRecent != 12 {
+		t.Fatalf("Recent = %d rows with MoreRecent %d, want 62 and 12", len(collapsed.Recent), collapsed.MoreRecent)
+	}
+	for index := range 60 {
+		if want := fmt.Sprintf("r-%03d", index); collapsed.Recent[index].ID != want {
+			t.Fatalf("Recent[%d] = %q, want %q", index, collapsed.Recent[index].ID, want)
 		}
 	}
-	if tied != 2 {
-		t.Errorf("tied rows = %d, want both retained", tied)
+	if tail := nodeIDs(collapsed.Recent[60:]); !slices.Equal(tail, []string{"c3-r", "a-r0"}) {
+		t.Errorf("Recent tail = %v, want [c3-r a-r0]", tail)
 	}
-	if collapsed.Age != "1h" {
-		t.Errorf("merged Age = %s, want group one's (LastActivity ties keep the first-seen Age)", collapsed.Age)
+	// c2-ax and c3-a0 are both 180 minutes old and order by title; b-ax is 240.
+	wantArchived := []string{"c2-ax", "c3-a0", "b-ax"}
+	if got := nodeIDs(collapsed.Archived); !slices.Equal(got, wantArchived) {
+		t.Errorf("Archived = %v, want %v", got, wantArchived)
 	}
-
-	reference := navigationProjectBucket{
-		active:   navigationMergeProjectGroupsPairwiseReference(buckets.active),
-		archived: navigationMergeProjectGroupsPairwiseReference(buckets.archived),
+	if collapsed.MoreCurrent != 0 || collapsed.MoreArchived != 0 {
+		t.Errorf("MoreCurrent/MoreArchived = %d/%d, want 0/0", collapsed.MoreCurrent, collapsed.MoreArchived)
 	}
-	for _, bucket := range []struct {
-		name   string
-		merged []hubcore.TreeProject
-		want   []hubcore.TreeProject
-	}{
-		{"active", merged.active, reference.active},
-		{"archived", merged.archived, reference.archived},
-	} {
-		if len(bucket.merged) != len(bucket.want) {
-			t.Fatalf("%s bucket = %d rows, reference fold = %d", bucket.name, len(bucket.merged), len(bucket.want))
-		}
-		for index := range bucket.want {
-			if !reflect.DeepEqual(bucket.merged[index], bucket.want[index]) {
-				t.Fatalf("%s bucket project %d (%q) diverged from the pairwise fold:\nmerged:    %#v\nreference: %#v", bucket.name, index, bucket.want[index].Key, bucket.merged[index], bucket.want[index])
-			}
-		}
+	// A unique Key is left alone.
+	if solo := merged.active[1]; solo.Key != "solo" || !slices.Equal(nodeIDs(solo.Current), []string{"s-0"}) {
+		t.Errorf("solo row = %q %v, want it untouched", solo.Key, nodeIDs(solo.Current))
+	}
+	// The archived catalog merges on its own: both "dupe" groups fold into the
+	// first, which keeps its identity and IsArchived, with rows 30, 45 and 60
+	// minutes old.
+	dupe := merged.archived[0]
+	if dupe.Key != "dupe" || dupe.Name != "one" || !dupe.IsArchived {
+		t.Errorf("archived row = %q/%q archived=%v, want dupe/one archived", dupe.Key, dupe.Name, dupe.IsArchived)
+	}
+	if got := nodeIDs(dupe.Current); !slices.Equal(got, []string{"z-1", "z-2", "z-0"}) {
+		t.Errorf("archived Current = %v, want [z-1 z-2 z-0]", got)
 	}
 }
 

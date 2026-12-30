@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"primeradiant.com/evener/agent/sandbox"
 )
 
 // This file holds the fd-anchored browse operations (glob and the native grep
@@ -19,8 +21,7 @@ import (
 // the operations on platforms without a supported enforcement primitive.
 
 var (
-	secureBrowseWalkDir  = fs.WalkDir
-	secureBrowseReadFile = grepReadFileCapped
+	secureBrowseWalkDir = fs.WalkDir
 )
 
 // secureDirFS is an fs.FS rooted at a base directory fd that refuses symlink
@@ -96,7 +97,7 @@ func (f *secureDirFS) Stat(name string) (fs.FileInfo, error) {
 // (invisible) rather than surfacing a raw errno.
 func toFsErr(err error) error {
 	switch {
-	case errors.Is(err, errSymlinkComponent), errors.Is(err, errEscapesRoot),
+	case errors.Is(err, sandbox.ErrSymlinkComponent), errors.Is(err, sandbox.ErrEscapesRoot),
 		errors.Is(err, unix.ELOOP), errors.Is(err, unix.EXDEV):
 		return fs.ErrNotExist
 	default:
@@ -232,7 +233,7 @@ func (s *sandboxFS) grepNativeInternal(ctx context.Context, pattern, base, globF
 		return res, err
 	}
 	defer func() { _ = unix.Close(baseFd) }()
-	basePath := browseBasePath(baseFd, canonical)
+	basePath := s.openedReadPath(baseFd, canonical)
 
 	budget := newGlobBudget("grep")
 	fsys := cancelFS{ctx: ctx, fsys: &secureDirFS{baseFd: baseFd, basePath: basePath, fs: s, budget: budget, ctx: ctx}}
@@ -247,7 +248,7 @@ func (s *sandboxFS) grepNativeInternal(ctx context.Context, pattern, base, globF
 		ignoreCache: cache,
 		budget:      budget,
 		walk:        func(fn fs.WalkDirFunc) error { return secureBrowseWalkDir(fsys, ".", fn) },
-		read:        func(rel string) ([]byte, error) { return secureBrowseReadFile(fsys, rel) },
+		read:        func(rel string) ([]byte, error) { return grepReadFileCapped(fsys, rel) },
 		masked:      s.underMasked,
 	}.run()
 	res := a.structured(out)

@@ -21,6 +21,7 @@ type ManagerView struct {
 const (
 	MethodHubSessionToolsIdentify         = "evener/hub/session-tools/identify"
 	MethodHubSessionToolsInput            = "evener/hub/session-tools/input"
+	MethodHubSessionToolsPeer             = "evener/hub/session-tools/peer"
 	MethodRuntimeSessionBind              = "evener/runtime/session/bind"
 	MethodRuntimeSessionState             = "evener/runtime/session/state"
 	MethodRuntimeSessionInvoke            = "evener/runtime/session/invoke"
@@ -32,13 +33,21 @@ const (
 
 // SessionToolsPeerParams names the cooperating hub over an authenticated
 // bridge connection. A hub token authenticates access to the host, not the
-// peer's particular identity; HubID itself is nonsecret.
+// peer's particular identity; HubID itself is nonsecret. PeerKey, Challenge,
+// and Proof optionally prove that two bridges in opposite directions belong to
+// the same running hub instance.
 type SessionToolsPeerParams struct {
-	HubID string `json:"hubId"`
+	HubID     string `json:"hubId"`
+	PeerKey   string `json:"peerKey,omitempty"`
+	Challenge string `json:"challenge,omitempty"`
+	Proof     string `json:"proof,omitempty"`
 }
 
 type SessionToolsPeerResponse struct {
-	HubID string `json:"hubId"`
+	HubID     string `json:"hubId"`
+	PeerKey   string `json:"peerKey,omitempty"`
+	Challenge string `json:"challenge,omitempty"`
+	Proof     string `json:"proof,omitempty"`
 }
 
 // SessionToolsInput carries one qualified mutation on the identified bridge.
@@ -49,6 +58,14 @@ type SessionToolsInput struct {
 	CallerRef string          `json:"callerRef"`
 	Method    string          `json:"method"`
 	Params    json.RawMessage `json:"params"`
+}
+
+// SessionPeerSigner proves that two bridges in opposite directions belong to
+// the same running hub instance.
+type SessionPeerSigner interface {
+	PeerPublicKey() string
+	SignPeerChallenge(challenge, peerHubID, peerPublicKey, selfHubID string) string
+	VerifyPeerProof(challenge, selfHubID, selfPublicKey, peerHubID, peerPublicKey, proof string) bool
 }
 
 // SessionHubClient is private runtime transport, never a launch option.
@@ -66,13 +83,15 @@ type SessionBinding struct {
 }
 
 type SessionActor struct {
-	Kind       string `json:"kind"`
-	ManagerRef string `json:"managerRef,omitempty"`
+	Kind           string `json:"kind"`
+	ManagerRef     string `json:"managerRef,omitempty"`
+	AgentRef       string `json:"agentRef,omitempty"`
+	AgentSessionID string `json:"agentSessionId,omitempty"`
 }
 
 // SessionActorProof is private hub-to-runtime transport metadata. No tool
 // argument contains it; BindingID authenticates the target's live binding,
-// while CallerRef labels the authenticated manager that sent the input.
+// while CallerRef labels the authenticated session that sent the input.
 type SessionActorProof struct {
 	BindingID string       `json:"bindingId"`
 	CallerRef string       `json:"callerRef"`
@@ -100,6 +119,14 @@ type SessionOperationRequest struct {
 	Schedule  *ScheduleRequest        `json:"schedule,omitempty"`
 	Peers     *SessionPeersRequest    `json:"peers,omitempty"`
 	Message   *SessionMessageRequest  `json:"message,omitempty"`
+	Spawn     *SessionSpawnRequest    `json:"spawn,omitempty"`
+}
+
+// SessionSpawnRequest starts an independent top-level session from a task.
+// ClientMutationID is a runtime-generated idempotency key for this call.
+type SessionSpawnRequest struct {
+	Task             string `json:"task"`
+	ClientMutationID string `json:"clientMutationId"`
 }
 
 // NormalizeSessionOperationRequest translates the one supported coarse
@@ -123,7 +150,7 @@ func (r SessionOperationRequest) Validate() error {
 		return InvalidParams("actor metadata is not a tool argument")
 	}
 	count := 0
-	for _, present := range []bool{r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil, r.Schedule != nil, r.Peers != nil, r.Message != nil} {
+	for _, present := range []bool{r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil, r.Schedule != nil, r.Peers != nil, r.Message != nil, r.Spawn != nil} {
 		if present {
 			count++
 		}
@@ -142,6 +169,17 @@ func (r SessionOperationRequest) Validate() error {
 	}
 	if r.Schedule != nil {
 		return r.Schedule.Validate()
+	}
+	if r.Spawn != nil {
+		if strings.TrimSpace(r.Spawn.Task) == "" {
+			return InvalidParams("task is required")
+		}
+		if r.Spawn.ClientMutationID == "" {
+			return InvalidParams("clientMutationId is required")
+		}
+		if err := ValidateOptionalClientMutationID(r.Spawn.ClientMutationID); err != nil {
+			return err
+		}
 	}
 	if r.Read != nil {
 		if r.Read.Subscribe || r.Read.IncludeTurns {

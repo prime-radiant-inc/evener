@@ -262,13 +262,8 @@ func (s *Store) open(stateDir, id, profile, cwd string) error {
 			return schema.ErrSessionDeleted
 		}
 		if errors.Is(journalErr, os.ErrNotExist) {
-			if err := os.MkdirAll(filepath.Dir(s.journalPath), 0700); err != nil {
+			if err := fsatomic.MkdirAll(filepath.Dir(s.journalPath), 0700); err != nil {
 				return err
-			}
-			for _, d := range []string{schema.SessionsDir(stateDir), stateDir} {
-				if err := fsatomic.SyncDir(d); err != nil {
-					return err
-				}
 			}
 			s.disk = journal{ThreadID: id, Profile: profile, CWD: cwd, Receipts: make(map[string]*admission)}
 			if err := s.save(); err != nil {
@@ -639,7 +634,15 @@ func (s *Store) recordUser(a *admission) error {
 	turn := schema.NewTurn(schema.TurnUserInput, llm.User(s.disk.PendingText))
 	turn.ClientMutationID = s.disk.Active
 	turn.StableTurnID = a.TurnID
-	return s.record(turn, transcript.PlaceSession)
+	if err := s.record(turn, transcript.PlaceSession); err != nil {
+		return err
+	}
+	// The recorded user row licenses the admission's dispatch and the
+	// PendingText repair copy its callers drop right after: it must be
+	// durable, not merely recorded, or a crash that loses the row would
+	// leave reopen nothing to re-write it from. Both callers -- Begin and
+	// reopen's repair -- inherit the check here, where the row is written.
+	return s.settleRecordDurabilityLocked()
 }
 
 // Interrupt binds a session-scoped stop to the turn that was running when
@@ -677,6 +680,14 @@ func (s *Store) Interrupt(id, turnID string) (Receipt, bool, error) {
 
 func (s *Store) record(turn schema.Turn, p transcript.Placement) error {
 	rec, err := s.writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorSynced, Place: p})
+	if retained, _ := errors.AsType[*transcript.RetainedUnsyncedError](err); retained != nil {
+		// The whole row reached the file, so it is a record every returning
+		// reader finds; the synced door requires adopting it rather than
+		// re-appending, and the next successful fsync settles its durability
+		// debt. Returning it as a store fault would strand the prompt turn
+		// that owns it as if nothing was written.
+		err = nil
+	}
 	if err == nil && !rec.Recorded {
 		err = errors.New("ACP transcript entry not recorded")
 	}
@@ -689,6 +700,32 @@ func (s *Store) record(turn schema.Turn, p transcript.Placement) error {
 		s.published(rec.Offset+rec.Length, nil)
 	}
 	return nil
+}
+
+// settleRecordDurabilityLocked settles the writer's unsynced debt so a row
+// that reached the file stops being page cache only. It latches nothing, and
+// a writer whose rows already synced is durable with nothing to settle: the
+// barrier would verify nothing over it and add only a fresh chance to fail.
+// Its callers are the points where a recorded row licenses discarding the
+// journal's recovery copy, and a row the barrier cannot settle must keep that
+// copy for reopen reconciliation instead of wedging the store.
+func (s *Store) settleRecordDurabilityLocked() error {
+	return s.writer.SettleUnsyncedDebt()
+}
+
+// SettleDurability settles the writer's unsynced debt so a recovery pass may
+// acknowledge an outcome only once the rows that settle it are durable: an
+// acknowledged outcome is gone from the journal, and a crash that loses its
+// unsynced rows would otherwise drop the turn from both the transcript and
+// the journal. Rows that already synced are durable with nothing to settle. It
+// latches nothing.
+func (s *Store) SettleDurability() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fault != nil {
+		return s.fault
+	}
+	return s.settleRecordDurabilityLocked()
 }
 
 // indexRecordedTurn keeps the open transcript's client-mutation index current
@@ -779,6 +816,9 @@ func (s *Store) settle(a *admission, terminal bool) error {
 			}
 		}
 	}
+	// PendingText's row is durable -- recordUser's barrier wrote it, or
+	// open's did for a row the file already holds -- so the repair copy
+	// can go.
 	s.disk.PendingText = ""
 	if err := s.save(); err != nil {
 		return err
@@ -800,6 +840,12 @@ func (s *Store) settle(a *admission, terminal bool) error {
 		if err := s.record(turn, transcript.PlaceInTurn(a.TurnID)); err != nil {
 			return err
 		}
+	}
+	// The recorded completion row licenses retiring the active admission; it
+	// must be durable first, or a crash that loses the row would leave reopen
+	// no admission to settle or repair from.
+	if err := s.settleRecordDurabilityLocked(); err != nil {
+		return err
 	}
 	s.disk.Active = ""
 	if err := s.save(); err != nil {

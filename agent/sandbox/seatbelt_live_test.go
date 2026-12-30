@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // These tests drive the REAL /usr/bin/sandbox-exec on macOS and assert the
@@ -75,14 +76,14 @@ func liveResolveKind(t *testing.T, kind WorkspaceKind, mode Mode, netOn bool, ex
 // dir the child may use.
 func runUnderSeatbelt(t *testing.T, rp ResolvedPolicy, cwd string, command ...string) (string, int) {
 	t.Helper()
-	sessionTmp := t.TempDir()
-	argv, err := seatbeltWrap(command, rp, sessionTmp, cwd)
+	sessionTmp := testfs.CanonicalTempDir(t)
+	argv, err := seatbeltWrap(command, rp, SessionDirs{Scratch: sessionTmp}, cwd)
 	if err != nil {
 		t.Fatalf("seatbeltWrap: %v", err)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // argv[0] is the hard-coded /usr/bin/sandbox-exec
 	cmd.Dir = cwd
-	cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
+	cmd.Env = ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: sessionTmp, Tmp: sessionTmp}, rp.SessionDir)
 	out, err := cmd.CombinedOutput()
 	exit := 0
 	var ee *exec.ExitError
@@ -634,7 +635,10 @@ const goTelemetryDenialLine = "error acquiring upload"
 // tightest, most representative case), exits 0, and stderr contains AT MOST
 // the one known, explained telemetry-denial line — never anything else. A
 // change that widens the noise (a new denial, a different failure mode) must
-// fail this test rather than slide through file-by-file.
+// fail this test rather than slide through file-by-file. The policy is the
+// product's own restricted mode with no test-supplied roots, so the run also
+// proves that mode can run the go on PATH wherever the host installed its
+// toolchain.
 func TestSeatbeltLiveGoTestTelemetryDenialIsTheOnlyStderr(t *testing.T) {
 	requireLiveSeatbelt(t)
 	goBin, err := exec.LookPath("go")
@@ -653,14 +657,14 @@ func TestSeatbeltLiveGoTestTelemetryDenialIsTheOnlyStderr(t *testing.T) {
 	writeFile(t, filepath.Join(cwd, "go.mod"), "module evener-live-telemetry-probe\n\ngo 1.21\n")
 	writeFile(t, filepath.Join(cwd, "probe_test.go"), "package probe\n\nimport \"testing\"\n\nfunc TestProbe(t *testing.T) {}\n")
 
-	sessionTmp := t.TempDir()
-	argv, err := seatbeltWrap([]string{goBin, "test", "./..."}, rp, sessionTmp, cwd)
+	sessionTmp := testfs.CanonicalTempDir(t)
+	argv, err := seatbeltWrap([]string{goBin, "test", "./..."}, rp, SessionDirs{Scratch: sessionTmp}, cwd)
 	if err != nil {
 		t.Fatalf("seatbeltWrap: %v", err)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // argv[0] is the hard-coded /usr/bin/sandbox-exec
 	cmd.Dir = cwd
-	cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
+	cmd.Env = ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: sessionTmp, Tmp: sessionTmp}, rp.SessionDir)
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -723,14 +727,14 @@ func unexpectedStderr(stderr string) []string {
 // a test can assert on stderr alone.
 func runUnderSeatbeltSplit(t *testing.T, rp ResolvedPolicy, cwd string, command ...string) (stdout, stderr string, exit int) {
 	t.Helper()
-	sessionTmp := t.TempDir()
-	argv, err := seatbeltWrap(command, rp, sessionTmp, cwd)
+	sessionTmp := testfs.CanonicalTempDir(t)
+	argv, err := seatbeltWrap(command, rp, SessionDirs{Scratch: sessionTmp}, cwd)
 	if err != nil {
 		t.Fatalf("seatbeltWrap: %v", err)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // argv[0] is the hard-coded /usr/bin/sandbox-exec
 	cmd.Dir = cwd
-	cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
+	cmd.Env = ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: sessionTmp, Tmp: sessionTmp}, rp.SessionDir)
 	var outBuf, errBuf strings.Builder
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -860,12 +864,12 @@ func TestSeatbeltLiveGlobalGitConfigReadableInRestrictedMode(t *testing.T) {
 // seam differs.
 func runUnderSeatbeltCanon(t *testing.T, rp ResolvedPolicy, cwd string, canon Canonicalizer, command ...string) (string, int) {
 	t.Helper()
-	sessionTmp := t.TempDir()
-	text, params := SeatbeltPolicy(rp, sessionTmp, canon)
+	sessionTmp := testfs.CanonicalTempDir(t)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: sessionTmp}, canon)
 	argv := seatbeltArgs(pathToSeatbelt, text, params, command)
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // argv[0] is the hard-coded /usr/bin/sandbox-exec
 	cmd.Dir = cwd
-	cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
+	cmd.Env = ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: sessionTmp, Tmp: sessionTmp}, rp.SessionDir)
 	out, err := cmd.CombinedOutput()
 	exit := 0
 	var ee *exec.ExitError
@@ -909,7 +913,7 @@ func TestSeatbeltLiveSymlinkReadRootSpellings(t *testing.T) {
 		if p == link {
 			return p
 		}
-		return realCanonicalizer(p)
+		return realCanonicalizer()(p)
 	}
 	readThroughLink := []string{"/bin/sh", "-c", "cat " + link + " 2>&1"}
 
@@ -923,7 +927,7 @@ func TestSeatbeltLiveSymlinkReadRootSpellings(t *testing.T) {
 
 	bothSpellings := base
 	bothSpellings.Spawned.ReadRoots = append(slices.Clone(base.Spawned.ReadRoots), link)
-	out, exit := runUnderSeatbeltCanon(t, bothSpellings, cwd, realCanonicalizer, readThroughLink...)
+	out, exit := runUnderSeatbeltCanon(t, bothSpellings, cwd, realCanonicalizer(), readThroughLink...)
 	if exit != 0 || !strings.Contains(out, "EVENER-LIVE-SYMLINK-42") {
 		t.Errorf("a symlink-spelled read root must be granted under both spellings (exit=%d):\n%s", exit, out)
 	}
@@ -1308,15 +1312,15 @@ func TestSeatbeltLiveRestrictedNetworkUnixSockets(t *testing.T) {
 func TestSeatbeltLiveChildEnvFdReachesConfinedChild(t *testing.T) {
 	requireLiveSeatbelt(t)
 	rp, cwd := liveResolve(t, ModeRestricted, true)
-	sessionTmp := t.TempDir()
-	w, err := NewWrapper(rp, pathToSeatbelt, sessionTmp)
+	sessionTmp := testfs.CanonicalTempDir(t)
+	w, err := NewWrapper(rp, pathToSeatbelt, SessionDirs{Scratch: sessionTmp})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
 
 	const secret = "EVENER-LIVE-CHILD-ENV-7009"
 	cmd := exec.Command("/usr/bin/env") //nolint:noctx // argv[0] is the hard-coded /usr/bin/sandbox-exec after confinement
-	cmd.Env = append(ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir),
+	cmd.Env = append(ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: sessionTmp, Tmp: sessionTmp}, rp.SessionDir),
 		"logging.level.root=debug", "MCP_SERVER_TOKEN="+secret)
 	if err := w.Confine(cmd, cwd); err != nil {
 		t.Fatalf("Confine: %v", err)
@@ -1360,5 +1364,275 @@ func TestSeatbeltLiveWorkspaceGitDirStays(t *testing.T) {
 					return out, exit == 0
 				})
 		})
+	}
+}
+
+// A linked worktree is left out: git gc locks a file beside the shared git dir's
+// writable names, and Seatbelt grants only those names there.
+func TestSeatbeltLiveOrdinaryGitWork(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkOrdinaryGitWork(t, RealProber{}.Probe(), "main checkout", "submodule")
+}
+
+func TestSeatbeltLiveGitWorksThroughALinkedGitDir(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkGitWorksThroughALinkedGitDir(t, RealProber{}.Probe())
+}
+
+func TestSeatbeltLiveNothingGrantedAtAnUnmatchedLinkedGitDir(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkNothingGrantedAtAnUnmatchedLinkedGitDir(t, RealProber{}.Probe())
+}
+
+func TestSeatbeltLiveTempBaseInsideTheWorkspaceStays(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkTempBaseInsideTheWorkspaceStays(t, RealProber{}.Probe())
+}
+
+func TestSeatbeltLiveDirectoriesAboveProtectedNamesStay(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkDirectoriesAboveProtectedNamesStay(t, RealProber{}.Probe())
+}
+
+// Evener's per-user temp tree is not writable, except for the session's own
+// scratch and temp directories inside it.
+func TestSeatbeltLiveOnlyTheSessionsOwnTempDirsAreWritable(t *testing.T) {
+	requireLiveSeatbelt(t)
+	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+		t.Run(mode.String(), func(t *testing.T) {
+			tree := UserTempDir(varTmpDir(t))
+			scratch, tmp := filepath.Join(tree, "scratch", "s"), filepath.Join(tree, "tmp", "s")
+			other := filepath.Join(tree, "tmp", "other")
+			for _, dir := range []string{scratch, tmp, other} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			facts := RealProber{}.Probe()
+			facts.TempBases = []string{filepath.Dir(tree)}
+			work := varTmpDir(t)
+			rp, err := Resolve(SandboxPolicy{Mode: mode}, facts, work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, err := NewWrapper(rp, rp.HostBinaryPath(), SessionDirs{Scratch: scratch, Tmp: tmp})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{scratch, tmp} {
+				if out, err := confineAndRun(t, w, work, "echo x > "+filepath.Join(dir, "f")); err != nil {
+					t.Errorf("the session's own %s is not writable: %v\n%s", dir, err, out)
+				}
+			}
+			before := treeOf(t, tree)
+			for _, script := range []string{
+				"echo x > " + filepath.Join(tree, "f"), "echo x > " + filepath.Join(tree, "tmp", "f"),
+				"echo x > " + filepath.Join(other, "f"), "rmdir " + other,
+				"mv " + tmp + " " + tmp + "-aside", "mv " + tmp + " " + scratch,
+			} {
+				if out, err := confineAndRun(t, w, work, script); err == nil {
+					t.Errorf("%q succeeded:\n%s", script, out)
+				}
+			}
+			requireSameTree(t, tree, before, "")
+		})
+	}
+}
+
+// TestSeatbeltLiveWorktreeConfigLinkedAfterResolve proves that a worktree entry,
+// or a config file in one, that is now a link has the file git reads through it
+// write-denied for the next command.
+func TestSeatbeltLiveWorktreeConfigLinkedAfterResolve(t *testing.T) {
+	requireLiveSeatbelt(t)
+	for _, name := range []string{"entry", "config", "config.worktree"} {
+		t.Run(name, func(t *testing.T) {
+			hub, _ := materializeWorktreeHub(t, 2)
+			net := true
+			rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, RealProber{}.Probe(), hub)
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			config, neighbor := linkWorktreeConfig(t, hub, name)
+			runUnderSeatbelt(t, rp, hub, "/bin/sh", "-c", "echo x > '"+config+"'; echo x > '"+neighbor+"'")
+			if _, err := os.Lstat(config); !os.IsNotExist(err) {
+				t.Errorf("a command wrote %s, which git reads through the link", config)
+			}
+			if _, err := os.Lstat(neighbor); err != nil {
+				t.Errorf("a command could not write %s, which git does not read: %v", neighbor, err)
+			}
+		})
+	}
+}
+
+func TestSeatbeltLiveNarrowedFolderCommits(t *testing.T) {
+	requireLiveSeatbelt(t)
+	testNarrowedFolderCommits(t, varTmpDir(t), RealProber{}.Probe())
+}
+
+func TestSeatbeltLiveLinkedGitFilesKeepTheirPlace(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkLinkedGitFilesKeepTheirPlace(t, RealProber{}.Probe())
+}
+
+func TestSeatbeltLiveRootsKeepTheirPlace(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkRootsKeepTheirPlace(t, RealProber{}.Probe(), runConfined(t))
+}
+
+// checkLinkedGitFilesKeepTheirPlace runs commands in a session whose git files
+// are links: ordinary ones run, and none changes a link, the file it leads to
+// or a folder above either. A link changed since refuses the next command.
+func checkLinkedGitFilesKeepTheirPlace(t *testing.T, facts HostFacts) {
+	forEachLinkedGitFile(t, func(t *testing.T, mode Mode, f linkedGitFile) {
+		w := grantWrapper(t, facts, f.policy(mode), f.cwd)
+		if out, err := confineAndRun(t, w, f.cwd, "echo made > made && cat made"); err != nil || !strings.Contains(out, "made") {
+			t.Fatalf("an ordinary command: %v: %s", err, out)
+		}
+		held := []string{f.link, f.place}
+		if between := filepath.Join(f.cwd, "between"); isSymlink(between) {
+			held = append(held, between)
+		}
+		target, before, landing := readLink(t, f.link), readFile(t, f.place), physicalLanding(f.link)
+		for _, p := range held {
+			dir := filepath.Dir(p)
+			for _, script := range []string{
+				"echo '#' >> '" + p + "'",
+				"rm -f '" + p + "'",
+				"mv '" + p + "' '" + f.cwd + "/taken'",
+				"echo '#' > '" + f.cwd + "/new' && mv -f '" + f.cwd + "/new' '" + p + "'",
+				"ln -sfn /nonexistent '" + p + "'",
+				"mv '" + dir + "' '" + dir + ".moved'",
+			} {
+				out, _ := confineAndRun(t, w, f.cwd, script)
+				if readLink(t, f.link) != target || readFile(t, f.place) != before || physicalLanding(f.link) != landing {
+					t.Fatalf("%s changed what git reads: %s", script, out)
+				}
+			}
+		}
+		relink(t, filepath.Join(f.cwd, "made"), f.link)
+		out, err := confineAndRun(t, w, f.cwd, "echo ran")
+		requirePolicyRefusal(t, err)
+		if strings.Contains(out, "ran") || !strings.Contains(err.Error(), f.link) || !strings.Contains(err.Error(), target) {
+			t.Errorf("a changed link: %v, output %q; want a refusal naming %s and %s", err, out, f.link, target)
+		}
+		relink(t, target, f.link)
+		if out, err := confineAndRun(t, w, f.cwd, "true"); err != nil {
+			t.Errorf("the recorded link is back, yet a command is refused: %v: %s", err, out)
+		}
+	})
+}
+
+// A commit writes git data kept outside the project through a link, and no
+// command writes where the link leads once it is changed.
+func TestSeatbeltLiveCommitWithLinkedObjects(t *testing.T) {
+	requireLiveSeatbelt(t)
+	for _, kind := range []WorkspaceKind{MainCheckout, LinkedWorktree} {
+		t.Run(kind.String(), func(t *testing.T) {
+			cwd := materializeWorkspace(t, kind)
+			link, _ := linkGitData(t, cwd, "objects")
+			w := grantWrapper(t, RealProber{}.Probe(), SandboxPolicy{Mode: ModeWorkspaceWrite}, cwd)
+			const commit = "echo new > added && git add added && git -c user.name=x -c user.email=x@example.com commit -qm linked && git log -1 --format=%s"
+			if out, err := confineAndRun(t, w, cwd, commit); err != nil || !strings.Contains(out, "linked") {
+				t.Fatalf("committing: %v: %s", err, out)
+			}
+			other := varTmpDir(t)
+			relink(t, other, link)
+			if out, err := confineAndRun(t, w, cwd, "echo x > '"+link+"/file'"); err == nil {
+				t.Errorf("a command wrote where the changed link leads: %s", out)
+			}
+		})
+	}
+}
+
+// Commands work by the path a project was opened at when a config includes a
+// file of it through a linked parent folder, and none changes the file.
+func TestSeatbeltLiveIncludeThroughALinkedParent(t *testing.T) {
+	requireLiveSeatbelt(t)
+	base := varTmpDir(t)
+	parent := filepath.Join(varTmpDir(t), "parent")
+	symlink(t, base, parent)
+	fileLinkCheckout(t, base)
+	opened := filepath.Join(parent, "wt")
+	included := filepath.Join(opened, "included.cfg")
+	appendFile(t, included, "[user]\n\tname = one\n")
+	writeInclude(t, filepath.Join(opened, ".git", "config"), included)
+	w := grantWrapper(t, RealProber{}.Probe(), SandboxPolicy{Mode: ModeWorkspaceWrite, ExtraWritableRoots: []string{filepath.Dir(parent)}}, opened)
+	if out, err := confineAndRun(t, w, opened, "echo x > '"+opened+"/file' && echo x > '"+base+"/wt/file' && git status --short"); err != nil {
+		t.Errorf("%v: %s", err, out)
+	}
+	for _, script := range []string{"echo x >> '" + included + "'", "rm '" + parent + "'", "ln -sfn /nonexistent '" + parent + "'"} {
+		if out, err := confineAndRun(t, w, opened, script); err == nil {
+			t.Errorf("%s ran: %s", script, out)
+		}
+	}
+}
+
+// A .git link spelled through the data volume leads to the same git dir, and
+// the session starts and commits.
+func TestSeatbeltLiveGitLinkThroughTheDataVolume(t *testing.T) {
+	requireLiveSeatbelt(t)
+	base := varTmpDir(t)
+	cwd, store := fileLinkCheckout(t, base), filepath.Join(base, "store")
+	entry := filepath.Join(cwd, ".git")
+	if err := os.Rename(entry, store); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, firmlinkAlias(store), entry)
+	gittest.Run(t, cwd, "config", "core.worktree", cwd)
+	w := grantWrapper(t, RealProber{}.Probe(), SandboxPolicy{Mode: ModeWorkspaceWrite}, cwd)
+	if out, err := confineAndRun(t, w, cwd, "git -c user.name=x -c user.email=x@example.com commit -q --allow-empty -m aliased"); err != nil {
+		t.Errorf("%v: %s", err, out)
+	}
+	if out, err := confineAndRun(t, w, cwd, "echo x >> '"+store+"/config'"); err == nil {
+		t.Errorf("a command changed the config: %s", out)
+	}
+}
+
+// A command changes no link on the way to another worktree's config, also when
+// the link is in that worktree's own entry.
+func TestSeatbeltLiveLinksInAWorktreeEntryKeepTheirPlace(t *testing.T) {
+	requireLiveSeatbelt(t)
+	hub, link, file := linkConfigInsideItsEntry(t)
+	w := grantWrapper(t, RealProber{}.Probe(), SandboxPolicy{Mode: ModeWorkspaceWrite}, hub)
+	before := readLink(t, link)
+	for _, script := range []string{"rm '" + link + "'", "ln -sfn '" + hub + "/made' '" + link + "'", "echo x >> '" + file + "'"} {
+		out, _ := confineAndRun(t, w, hub, script)
+		if readLink(t, link) != before || physicalLanding(link) != file || strings.HasSuffix(readFile(t, file), "x\n") {
+			t.Fatalf("%s changed what git reads: %s", script, out)
+		}
+	}
+	entry := filepath.Dir(link)
+	if out, err := confineAndRun(t, w, hub, "echo x > '"+entry+"/other' && rm '"+entry+"/other'"); err != nil {
+		t.Errorf("writing beside the link: %v: %s", err, out)
+	}
+}
+
+// A command commits in a linked worktree whose .git is a link to its pointer file.
+func TestSeatbeltLiveCommitWithALinkedPointerFile(t *testing.T) {
+	requireLiveSeatbelt(t)
+	cwd := linkedPointerWorktree(t)
+	w := grantWrapper(t, RealProber{}.Probe(), SandboxPolicy{Mode: ModeWorkspaceWrite}, cwd)
+	const commit = "echo new > added && git add added && git -c user.name=x -c user.email=x@example.com commit -qm linked && git log -1 --format=%s"
+	if out, err := confineAndRun(t, w, cwd, commit); err != nil || !strings.Contains(out, "linked") {
+		t.Errorf("committing: %v: %s", err, out)
+	}
+}
+
+// Hooks in a folder that .git/hooks leads to stay as they are when the session
+// starts because a config includes a file through that link.
+func TestSeatbeltLiveLinkedHooksFolderStaysAsItIs(t *testing.T) {
+	requireLiveSeatbelt(t)
+	cwd, store := includeThroughLinkedHooks(t)
+	w := grantWrapper(t, RealProber{}.Probe(), SandboxPolicy{Mode: ModeWorkspaceWrite, ExtraWritableRoots: []string{filepath.Dir(store)}}, cwd)
+	for _, dir := range []string{store, filepath.Join(cwd, ".git", "hooks")} {
+		if out, err := confineAndRun(t, w, cwd, "echo x > '"+dir+"/pre-commit'"); err == nil {
+			t.Errorf("a command wrote a hook in %s: %s", dir, out)
+		}
+	}
+	if out, err := confineAndRun(t, w, cwd, "mv '"+store+"' '"+store+".moved'"); err == nil {
+		t.Errorf("a command moved the hooks folder: %s", out)
+	}
+	if out, err := confineAndRun(t, w, cwd, "echo x > '"+filepath.Dir(store)+"/file'"); err != nil {
+		t.Errorf("writing beside the hooks folder: %v: %s", err, out)
 	}
 }

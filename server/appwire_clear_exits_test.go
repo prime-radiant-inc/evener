@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"os"
 	"testing"
 
@@ -16,11 +15,8 @@ func clearFailure(t *testing.T, err error) (code int, outcome appwire.MutationOu
 	if err == nil {
 		t.Fatal("thread/clear succeeded, want a refusal")
 	}
-	wire, ok := errors.AsType[appwire.WireError](err)
-	if !ok {
-		t.Fatalf("thread/clear error = %T %v, want WireError", err, err)
-	}
-	data, _ := wire.Data.(appwire.ErrorData)
+	wire := wireErrorOf(t, err)
+	data := wireErrorData(t, wire)
 	return wire.Code, data.MutationOutcome
 }
 

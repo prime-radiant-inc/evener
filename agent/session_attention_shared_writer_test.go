@@ -4,8 +4,10 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -18,16 +20,8 @@ func TestColdAttentionAppendWhileSessionWriterOpenKeepsOneSequence(t *testing.T)
 	stateDir := t.TempDir()
 	const sessionID = "shared-writer"
 	path := transcriptPath(stateDir, sessionID)
-	seed, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	if _, err := seed.Record(schema.NewTurn(schema.TurnSteering, llm.User("before resume")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("seed append: %v", err)
-	}
-	if err := seed.Close(); err != nil {
-		t.Fatalf("close seed writer: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID},
+		schema.NewTurn(schema.TurnSteering, llm.User("before resume")))
 
 	sessionWriter, _, err := transcript.OpenWriterForSession(path, sessionID)
 	if err != nil {
@@ -57,12 +51,12 @@ func TestColdAttentionAppendWhileSessionWriterOpenKeepsOneSequence(t *testing.T)
 			t.Fatalf("entry %d in file order has seq %d, want %d", i, entry.Seq, i)
 		}
 	}
-	fold, err := readDelegateAttentionFold(path, sessionID)
+	fold, err := attentionfold.Read(path, sessionID)
 	if err != nil {
 		t.Fatalf("fold attention: %v", err)
 	}
 	for _, attentionID := range []string{"shell:one", "shell:two"} {
-		if _, ok := fold.content[attentionID]; !ok {
+		if _, ok := fold.Content[attentionID]; !ok {
 			t.Fatalf("cold attention %s is missing from the transcript", attentionID)
 		}
 	}

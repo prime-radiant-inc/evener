@@ -77,7 +77,7 @@ func TestWriteMissingDirectoryFails(t *testing.T) {
 }
 
 func TestSyncUnsupported(t *testing.T) {
-	for _, errno := range []error{syscall.ENOSYS, syscall.ENOTSUP, syscall.EINVAL} {
+	for _, errno := range []error{syscall.ENOSYS, syscall.ENOTSUP, syscall.ENOTTY, syscall.EINVAL} {
 		if !fsatomic.SyncUnsupported(&os.PathError{Op: "sync", Err: errno}) {
 			t.Errorf("%v should be unsupported", errno)
 		}

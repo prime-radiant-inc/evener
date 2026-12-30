@@ -17,6 +17,8 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -29,6 +31,12 @@ import (
 
 func quietYieldResponse(id, args string) llm.Response {
 	return agenttest.ToolCallResponse(rawCommunicateCall(id, args))
+}
+
+func releaseHeldJobs(t *testing.T, env *heldJobEnvironment, s *Session) {
+	t.Helper()
+	env.releaseJob()
+	waitForAllJobsSettled(t, s.jobManager)
 }
 
 func rawCommunicateCall(id, args string) llm.ToolCallData {
@@ -136,11 +144,11 @@ func TestCommunicateQuietYieldRoot(t *testing.T) {
 			steps = append(steps, func(llm.Request) llm.Response { return quietYieldResponse("probe", tc.args) }, func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") })
 			adapter := newFakeAdapter("openai", steps...)
 			s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()), withConfig(SessionConfig{TurnEndsProcess: tc.oneShot}))
-			t.Cleanup(env.releaseJob)
+			t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 			var stops atomic.Int32
 			installCommunicateStopHook(s, func() string { stops.Add(1); return `{}` })
 			if tc.watch {
-				if _, err := s.jobManager.configureWatch(watchArgs{Target: runtimeMessageAliasCaller, Source: "self", AfterSeconds: 3600}); err != nil {
+				if _, err := s.jobManager.configureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -188,7 +196,7 @@ func TestCommunicateQuietYieldRoot(t *testing.T) {
 			if got := len(adapter.Requests()); got != wantRequests {
 				t.Errorf("provider requests=%d, want %d", got, wantRequests)
 			}
-			env.releaseJob()
+			releaseHeldJobs(t, env, s)
 			s.Close()
 			turns := len(entriesOfKind(transcriptTurnsOf(t, s), schema.TurnCommunicate))
 			<-done
@@ -306,7 +314,7 @@ func TestCommunicateQuietYieldOneShotBoundOutputSchemaFinalReport(t *testing.T) 
 func TestCommunicateQuietYieldKeepsPendingQuestionAndGatesNotifications(t *testing.T) {
 	t.Parallel()
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("ask", askUserArgsValid()), rawCommunicateCall("quiet", `{"content":"waiting for user answer","next":"log_quietly_and_end_turn"}`))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("ask", agenttest.AskUserArgsValid()), rawCommunicateCall("quiet", `{"content":"waiting for user answer","next":"log_quietly_and_end_turn"}`))
 	}, func(llm.Request) llm.Response {
 		return agenttest.FinalResponse("unexpected extra request")
 	})
@@ -476,7 +484,7 @@ func TestCommunicateQuietYieldPreservesInFlightClientSteering(t *testing.T) {
 		return agenttest.FinalResponse("STEER_ACTED_ON")
 	})
 	s = newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
-	t.Cleanup(env.releaseJob)
+	t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +513,7 @@ func TestCommunicateQuietYieldAfterBlockedStopHookDoesNotAcceptBlockedReply(t *t
 			return quietYieldResponse("quiet-wait", `{"content":"waiting on running job","next":"log_quietly_and_end_turn"}`)
 		})
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()), withConfig(SessionConfig{TurnEndsProcess: true}))
-		t.Cleanup(env.releaseJob)
+		t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 
 		var stopCalls atomic.Int32
 		installCommunicateStopHook(s, func() string {
@@ -528,7 +536,7 @@ func TestCommunicateQuietYieldAfterBlockedStopHookDoesNotAcceptBlockedReply(t *t
 			t.Fatalf("reply=%q quiet=%v communicated=%v terminal=%v, want quiet yield without accepting the blocked reply",
 				reply, s.quietlyYielded(), s.communicated(), s.hasAcceptedTerminalCommunicate())
 		}
-		env.releaseJob()
+		releaseHeldJobs(t, env, s)
 		s.Close()
 		for _, turn := range transcriptTurnsOf(t, s) {
 			if turn.Completion != nil && turn.Completion.AcceptedCommunicateCallID != "" {
@@ -967,7 +975,7 @@ func TestCommunicateQuietYieldHubClientMutations(t *testing.T) {
 			},
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
-		t.Cleanup(env.releaseJob)
+		t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 		if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
 			ClientMutationID: "cm-start-with-job",
 			Input:            []appwire.InputItem{{Type: "text", Text: "run in background"}},
@@ -1151,15 +1159,15 @@ func TestQuietYieldAttentionNoActionNotLatchedWhenRoundStoppedByHook(t *testing.
 			if err != nil {
 				t.Fatalf("completionDecision: %v", err)
 			}
-			if decision == delegateCompletionFinishNoAction {
-				t.Fatalf("completionDecision = %v, want not delegateCompletionFinishNoAction after %s stop", decision, tc.event)
+			if decision == children.FinishNoAction {
+				t.Fatalf("completionDecision = %v, want not children.FinishNoAction after %s stop", decision, tc.event)
 			}
 			snap, err := c.completionSnapshot(lease)
 			if err != nil {
 				t.Fatalf("completionSnapshot: %v", err)
 			}
-			if snap.outcome != delegateCompletionOutcomeNone {
-				t.Fatalf("evidence.outcome = %v, want delegateCompletionOutcomeNone", snap.outcome)
+			if snap.outcome != children.NoOutcome {
+				t.Fatalf("evidence.outcome = %v, want children.NoOutcome", snap.outcome)
 			}
 		})
 	}
@@ -1228,25 +1236,25 @@ func TestQuietYieldAttentionNoActionNotLatchedAlongsideVisibleCommunicate(t *tes
 			if reply != "real reply" {
 				t.Fatalf("reply = %q, want %q", reply, "real reply")
 			}
-			if stopHookSnap.outcome != delegateCompletionOutcomeNone {
-				t.Fatalf("during Stop hook: evidence.outcome = %v, want delegateCompletionOutcomeNone", stopHookSnap.outcome)
+			if stopHookSnap.outcome != children.NoOutcome {
+				t.Fatalf("during Stop hook: evidence.outcome = %v, want children.NoOutcome", stopHookSnap.outcome)
 			}
-			if secondRoundSnap.outcome != delegateCompletionOutcomeNone {
-				t.Fatalf("between Stop block and settlement: evidence.outcome = %v, want delegateCompletionOutcomeNone", secondRoundSnap.outcome)
+			if secondRoundSnap.outcome != children.NoOutcome {
+				t.Fatalf("between Stop block and settlement: evidence.outcome = %v, want children.NoOutcome", secondRoundSnap.outcome)
 			}
 			finalSnap, err := c.completionSnapshot(lease)
 			if err != nil {
 				t.Fatalf("final completionSnapshot: %v", err)
 			}
-			if finalSnap.outcome != delegateCompletionOutcomeNone || !finalSnap.terminalSeen {
+			if finalSnap.outcome != children.NoOutcome || !finalSnap.terminalSeen {
 				t.Fatalf("final evidence = %+v, want outcome=None and terminalSeen=true", finalSnap)
 			}
 			decision, err := c.completionDecision(lease)
 			if err != nil {
 				t.Fatalf("completionDecision: %v", err)
 			}
-			if decision != delegateCompletionUseExistingTerminal {
-				t.Fatalf("completionDecision = %v, want delegateCompletionUseExistingTerminal", decision)
+			if decision != children.UseExistingTerminal {
+				t.Fatalf("completionDecision = %v, want children.UseExistingTerminal", decision)
 			}
 		})
 	}
@@ -1378,7 +1386,7 @@ func TestCommunicateBoundaryStateMachine(t *testing.T) {
 				c.mu.Lock()
 				versionAfter := c.evidenceVersion
 				c.mu.Unlock()
-				if snap.outcome != delegateCompletionOutcomeNone || versionAfter != versionBefore {
+				if snap.outcome != children.NoOutcome || versionAfter != versionBefore {
 					t.Fatalf("read-only probe mutated state: outcome=%v version=%d->%d", snap.outcome, versionBefore, versionAfter)
 				}
 
@@ -1401,7 +1409,7 @@ func TestCommunicateBoundaryStateMachine(t *testing.T) {
 					t.Fatalf("reportRequired quiet finishReplyBoundary = done:%t err:%v state:%v; want done, nil, idle", done, err, s.State())
 				}
 				snap, err = c.completionSnapshot(lease)
-				if err != nil || snap.outcome != delegateCompletionOutcomeNone {
+				if err != nil || snap.outcome != children.NoOutcome {
 					t.Fatalf("reportRequired snapshot = %+v, err=%v; want outcome=None", snap, err)
 				}
 
@@ -1636,12 +1644,12 @@ func TestQuietCompanionStampedAtProducer(t *testing.T) {
 			func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") },
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
-		t.Cleanup(env.releaseJob)
+		t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 		installCommunicateStopHook(s, func() string { return `{}` })
 		if _, err := s.ProcessInputKind(tripwireCtx(t), "start", nil, EntryUserInput); err != nil {
 			t.Fatal(err)
 		}
-		env.releaseJob()
+		releaseHeldJobs(t, env, s)
 		return transcriptTurnsOf(t, s)
 	}
 
@@ -1658,7 +1666,7 @@ func TestQuietCompanionStampedAtProducer(t *testing.T) {
 			func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") },
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
-		t.Cleanup(env.releaseJob)
+		t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 		installCommunicateStopHook(s, func() string { return `{}` })
 		if _, err := s.ProcessInputKind(tripwireCtx(t), "start", nil, EntryUserInput); err != nil {
 			t.Fatal(err)
@@ -1674,7 +1682,7 @@ func TestQuietCompanionStampedAtProducer(t *testing.T) {
 		if state.QuietNote == "" {
 			t.Fatal("QuietNote is empty, want the quiet message summary")
 		}
-		env.releaseJob()
+		releaseHeldJobs(t, env, s)
 		turns := transcriptTurnsOf(t, s)
 		turn := assistantTurnWithText(t, turns, "  Running the suite.  ")
 		if !turn.QuietCompanion {
@@ -1802,7 +1810,7 @@ func TestQuietCompanionStampedAtProducer(t *testing.T) {
 					func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") },
 				)
 				s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
-				t.Cleanup(env.releaseJob)
+				t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 				installCommunicateStopHook(s, func() string { return `{}` })
 				if _, err := s.ProcessInputKind(tripwireCtx(t), "start", nil, EntryUserInput); err != nil {
 					t.Fatal(err)
@@ -1815,7 +1823,7 @@ func TestQuietCompanionStampedAtProducer(t *testing.T) {
 				if state.QuietCommentary != tc.wantCommentary {
 					t.Fatalf("QuietCommentary = %q, want %q", state.QuietCommentary, tc.wantCommentary)
 				}
-				env.releaseJob()
+				releaseHeldJobs(t, env, s)
 				turns := transcriptTurnsOf(t, s)
 				turn := assistantTurnWithToolCall(t, turns, "probe")
 				if turn.QuietCompanion != tc.wantQuietCompanion {

@@ -29,11 +29,8 @@ import (
 func TestAuth_ApiKeyClear_LeavesActiveOAuthRecordIntact(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
 	if err := authopenai.SaveAuth(c.stateDir, "openai-codex", authopenai.AuthRecord{
@@ -58,7 +55,7 @@ func TestAuth_ApiKeyClear_LeavesActiveOAuthRecordIntact(t *testing.T) {
 	if got.HasStoredFile {
 		t.Errorf("status=%+v, want the stored key gone", got)
 	}
-	if v, ok := store.Get("openai-codex"); ok {
+	if v, ok := c.creds.Get("openai-codex"); ok {
 		t.Errorf("store still has a key: %q", v)
 	}
 }
@@ -68,12 +65,10 @@ func TestAuth_ApiKeyClear_LeavesActiveOAuthRecordIntact(t *testing.T) {
 // same operation Logout already performs - ApiKeyClear must agree.
 func TestAuth_ApiKeyClear_NonCodexMatchesLogout(t *testing.T) {
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	if err := store.Set("anthropic", "sk-ant-test"); err != nil {
+	c := newTestAuthController(t, dir, dir, "")
+	if err := c.creds.Set("anthropic", "sk-ant-test"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
-	c := newHubAuthControllerWithStore(dir, store)
-	attachTestRegistry(t, c)
 
 	got, err := c.ApiKeyClear(appwire.AuthApiKeyClearParams{Provider: "anthropic"})
 	if err != nil {
@@ -85,7 +80,7 @@ func TestAuth_ApiKeyClear_NonCodexMatchesLogout(t *testing.T) {
 	if got.HasStoredFile {
 		t.Errorf("status=%+v, want the stored key gone", got)
 	}
-	if v, ok := store.Get("anthropic"); ok {
+	if v, ok := c.creds.Get("anthropic"); ok {
 		t.Errorf("store still has a key: %q", v)
 	}
 }
@@ -130,9 +125,7 @@ func TestAuth_ApiKeyClear_PreservesADC(t *testing.T) {
 // wire momentarily disagrees about hasStoredFile.
 func TestAuth_ApiKeyClear_NoStoredKeyIsNoop(t *testing.T) {
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	attachTestRegistry(t, c)
+	c := newTestAuthController(t, dir, dir, "")
 
 	got, err := c.ApiKeyClear(appwire.AuthApiKeyClearParams{Provider: "anthropic"})
 	if err != nil {
@@ -149,18 +142,15 @@ func TestAuth_ApiKeyClear_NoStoredKeyIsNoop(t *testing.T) {
 func TestAuth_ApiKeyClear_EmptyProviderMeansCodex(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
 
 	if _, err := c.ApiKeyClear(appwire.AuthApiKeyClearParams{Provider: ""}); err != nil {
 		t.Fatalf("ApiKeyClear: %v", err)
 	}
-	if v, ok := store.Get("openai-codex"); ok {
+	if v, ok := c.creds.Get("openai-codex"); ok {
 		t.Errorf("store still has a key: %q", v)
 	}
 }

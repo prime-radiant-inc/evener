@@ -16,12 +16,9 @@ import (
 
 var (
 	marketplaceReadFile        = os.ReadFile
-	marketplaceMarshalIndent   = json.MarshalIndent
 	marketplaceAtomicWriteFile = atomicWriteFile
 	marketplaceGitClone        = gitClone
-	marketplaceGitSparseClone  = gitSparseClone
 	marketplaceGitPull         = gitPull
-	marketplaceGitHeadSHA      = gitHeadSHA
 	marketplaceGitFetch        = gitFetch
 	marketplaceGitFastForward  = gitFastForward
 	marketplaceRemoveAll       = os.RemoveAll
@@ -110,7 +107,7 @@ func (m *Manager) writeMarketplaces(mk Marketplaces) error {
 	if err != nil {
 		return err
 	}
-	body, err := marketplaceMarshalIndent(mk, "", "  ")
+	body, err := json.MarshalIndent(mk, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshalling marketplaces: %w", err)
 	}
@@ -160,7 +157,7 @@ func (m *Manager) fetchMarketplaceContainer(ctx context.Context, src Source, des
 		}
 		return destDir, nil
 	case SourceGitSubdir:
-		if err := marketplaceGitSparseClone(ctx, gitRemoteURL(src), destDir, src.Path, src.Ref, src.Sha); err != nil {
+		if err := gitSparseClone(ctx, gitRemoteURL(src), destDir, src.Path, src.Ref, src.Sha); err != nil {
 			return "", err
 		}
 		return filepath.Join(destDir, src.Path), nil
@@ -1696,7 +1693,7 @@ func (m *Manager) pinnedCloneIntact(ctx context.Context, ref MarketplaceRef) boo
 		}
 		want = resolved
 	}
-	head, err := marketplaceGitHeadSHA(ctx, ref.InstallLocation)
+	head, err := gitHeadSHA(ctx, ref.InstallLocation)
 	if err != nil || !sameCommit(head, want) {
 		return false
 	}
@@ -1708,7 +1705,7 @@ func (m *Manager) pinnedCloneIntact(ctx context.Context, ref MarketplaceRef) boo
 // its HEAD moved, or a failed pull was healed by a reclone, whose files are
 // fresh whatever commit it lands on. A HEAD it cannot read counts as moved.
 func (m *Manager) pullMarketplace(ctx context.Context, name string, ref MarketplaceRef) (bool, error) {
-	before, _ := marketplaceGitHeadSHA(ctx, ref.InstallLocation)
+	before, _ := gitHeadSHA(ctx, ref.InstallLocation)
 	if pullErr := m.withClone(ctx, ref.InstallLocation, func() error { return marketplaceGitPull(ctx, ref.InstallLocation) }); pullErr != nil {
 		// A failed pull can mean the clone is wedged — e.g. a stale
 		// .git/index.lock stranded by a killed git — and a plain retry
@@ -1725,6 +1722,6 @@ func (m *Manager) pullMarketplace(ctx context.Context, name string, ref Marketpl
 		return true, nil
 	}
 	// An unreadable HEAD ("") on either side counts as moved.
-	after, _ := marketplaceGitHeadSHA(ctx, ref.InstallLocation)
+	after, _ := gitHeadSHA(ctx, ref.InstallLocation)
 	return before == "" || after == "" || after != before, nil
 }

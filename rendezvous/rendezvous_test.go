@@ -58,6 +58,9 @@ func TestEntryRoundTripIncludesAppWireEndpoint(t *testing.T) {
 		SourceID:  "local",
 		ThreadID:  "th_1",
 		SessionID: "sess_1",
+		Address:   "127.0.0.1:9000",
+		Provider:  "openai",
+		Model:     "gpt-5.5",
 		HubToken:  "secret-token",
 	}
 	if _, err := Write(dir, entry); err != nil {
@@ -74,8 +77,12 @@ func TestEntryRoundTripIncludesAppWireEndpoint(t *testing.T) {
 		entries[0].Endpoint != entry.Endpoint ||
 		entries[0].SourceID != entry.SourceID ||
 		entries[0].SessionID != entry.SessionID ||
-		entries[0].ThreadID != entry.ThreadID {
-		t.Fatalf("AppWire fields mismatch: got %+v, want %+v", entries[0], entry)
+		entries[0].ThreadID != entry.ThreadID ||
+		entries[0].PID != entry.PID ||
+		entries[0].Address != entry.Address ||
+		entries[0].Provider != entry.Provider ||
+		entries[0].Model != entry.Model {
+		t.Fatalf("listed entry = %+v, want %+v", entries[0], entry)
 	}
 	if entries[0].HubToken != entry.HubToken {
 		t.Fatalf("hub token was not preserved")

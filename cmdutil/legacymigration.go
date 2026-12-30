@@ -14,8 +14,9 @@ import (
 // directory that has not been migrated to Evener's.
 var ErrLegacySerfData = errors.New("legacy Serf data")
 
-// checkLegacyDataDirs refuses to let a fresh Evener binary create an empty
-// replacement for a Serf/home-root directory that still holds real data.
+// CheckLegacyDataDirs reports stranded legacy data without creating anything.
+// Read-only commands can use it directly. Commands that write config use
+// EnsureUserConfigDirs, which runs this check before creating directories.
 //
 // cmd/evener-migrate treats an existing destination as "already migrated"
 // and silently skips it. If any Evener binary runs before the user runs
@@ -47,7 +48,7 @@ var ErrLegacySerfData = errors.New("legacy Serf data")
 // Per-project .serf directories are not checked: that migration is opt-in,
 // run by the user from a project root when ready, not something a binary
 // launch should block on.
-func checkLegacyDataDirs() error {
+func CheckLegacyDataDirs() error {
 	home, err := userdirs.HomeDir()
 	if err != nil {
 		return nil //nolint:nilerr // no home directory to compare against; the state and config root resolvers report this case themselves, so do not error here too

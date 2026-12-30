@@ -138,8 +138,8 @@ final class WakeWordTests: XCTestCase {
         try writeEvidence(afterRestart.json, name: "wake-trials.json")
     }
     private func writeEvidence(_ value: Any, name: String) throws {
-        // Each check-apple run owns a new output directory. JS tests replay these
-        // real detector/controller receipts, not a fake classifier implementation.
+        // Each check-apple run owns a new output directory. These are real
+        // detector/controller receipts, not a fake classifier implementation.
         let output = Bundle(for: WakeWordTests.self).bundleURL.deletingLastPathComponent().appendingPathComponent(name)
         try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .prettyPrinted]).write(to: output)
     }

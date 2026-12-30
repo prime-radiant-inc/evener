@@ -1,14 +1,13 @@
 package agent
 
 import (
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // These tests cover issue #4528: the manual retire's wait pre-check must see
@@ -31,8 +30,6 @@ func assertManualRetireRefusedAtOnce(t *testing.T, c *RetirementController, clk 
 		if !hasRetirementBlockerFor(got.snapshot.Blockers, category, sessionID) {
 			t.Fatalf("refusal snapshot lost the %s obligation: %+v", category, got.snapshot.Blockers)
 		}
-	// TRIPWIRE: a refusal returns at once; 30s only fires if the retire waited
-	// on the fake clock for the namer.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("manual retire waited for the namer beside %s", category)
 	}
@@ -79,9 +76,14 @@ func startRunningRetirementShell(t *testing.T, root *Session) *jobstore.JobRecor
 // no owner result to deliver in these tests, and a NotifyPending record would
 // itself be evidence the transition assertions must not see.
 func finalizeRetirementShell(root *Session, jobID string) error {
-	return root.jobManager.finalizeWithRunNoNotification(jobID, func(*runningJob) (jobstore.Status, string, *int, error) {
-		return jobstore.StatusCompleted, "fixture_cleanup", nil, nil
-	})
+	jm := root.jobManager
+	jm.mu.Lock()
+	run := jm.running[jobID]
+	jm.mu.Unlock()
+	if run == nil {
+		return nil
+	}
+	return jm.finalizeKeptSync(run, jobstore.StatusCompleted, "fixture_cleanup", nil)
 }
 
 func appendRetirementJournalEvents(t *testing.T, root *Session, events ...jobstore.Event) {
@@ -129,7 +131,7 @@ func TestManualRetireDoesNotWaitForARunningJobBesideTheNamer(t *testing.T) {
 func TestManualRetireDoesNotWaitForAnActiveWatchBesideTheNamer(t *testing.T) {
 	t.Parallel()
 	root, c, clk, release := blockedNamerSession(t)
-	registered, err := root.jobManager.configureWatch(watchArgs{Target: "caller", Source: "self", AfterSeconds: 60})
+	registered, err := root.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", AfterSeconds: 60})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +148,7 @@ func TestManualRetireDoesNotWaitForAnActiveWatchBesideTheNamer(t *testing.T) {
 }
 
 // TestManualRetireDoesNotWaitForAJournalOnlyPendingNotificationBesideTheNamer
-// is #4528's journal case: pendingJobNotifs does not mirror this record, so the
+// is #4528's journal case: the inbox queue does not mirror this record, so the
 // read has to see the journal itself.
 func TestManualRetireDoesNotWaitForAJournalOnlyPendingNotificationBesideTheNamer(t *testing.T) {
 	t.Parallel()
@@ -264,69 +266,5 @@ func TestManualRetireSnapshotCautionsWhenJobStateIsBusy(t *testing.T) {
 	}
 	if !hasRetirementBlockerFor(snapshot.Blockers, "job", root.ID()) {
 		t.Fatalf("refusal snapshot lost the unreadable job-state caution: %+v", snapshot.Blockers)
-	}
-}
-
-// TestRetirementNonBlockingJournalPendingBoundedRead pins the bounded journal
-// read itself: it sees only this session's complete Pending records, and an
-// empty, incomplete or oversized journal contributes no evidence, keeping the
-// retire's wait.
-func TestRetirementNonBlockingJournalPendingBoundedRead(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	jm := &jobManager{dir: dir}
-	path := filepath.Join(dir, "jobs.jsonl")
-	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if jm.retirementNonBlockingJournalPending(sessionID) {
-		t.Fatal("empty journal reported evidence")
-	}
-
-	store, err := jobstore.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	startedAt := now
-	for _, event := range []jobstore.Event{
-		{Kind: jobstore.EventJobStarted, TS: now, JobID: "job-bounded", Type: jobstore.JobShell, OwnerSessionID: sessionID, StartedAt: &startedAt},
-		{Kind: jobstore.EventJobFinished, TS: now, JobID: "job-bounded", Status: jobstore.StatusCompleted, TerminalGen: "gen-bounded"},
-		{Kind: jobstore.EventJobNotificationPending, TS: now, JobID: "job-bounded", TerminalGen: "gen-bounded"},
-	} {
-		if err := store.Append(event); err != nil {
-			t.Fatalf("append journal event %s: %v", event.Kind, err)
-		}
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if !jm.retirementNonBlockingJournalPending(sessionID) {
-		t.Fatal("journal-only Pending record was not read")
-	}
-	if jm.retirementNonBlockingJournalPending("another-session") {
-		t.Fatal("another session's Pending record counted as evidence")
-	}
-
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := file.WriteString(`{"kind":"job_notification_delivered","job_id":"job-bounded","terminal_generation":"gen-bounded"`); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if jm.retirementNonBlockingJournalPending(sessionID) {
-		t.Fatal("an incomplete trailing line was read as a settled journal")
-	}
-
-	if err := os.WriteFile(path, make([]byte, retirementNonBlockingJournalMaxBytes+1), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if jm.retirementNonBlockingJournalPending(sessionID) {
-		t.Fatal("an oversized journal reported evidence")
 	}
 }

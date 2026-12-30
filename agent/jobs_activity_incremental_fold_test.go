@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -19,8 +18,9 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/internal/testswap"
 )
 
 // This file holds the six crux tests proving job-activity loading is a pure
@@ -107,12 +107,12 @@ func TestLoadSessionJobActivityTree_TuesdayFullyFoldsAndFullyPaginates(t *testin
 	// ceiling degrades or truncates it: historicalJobFoldCache has no size
 	// ceiling, only a MaxLineBytes per-line pathology tripwire (see
 	// writeJobLogFast, which writes ordinary-sized lines).
-	records, _, _, err := loadCachedJobRecords(context.Background(), jobsPath)
+	records, _, _, err := historicalJobFoldCache.Load(context.Background(), jobsPath, scanJobJournal)
 	if err != nil {
 		t.Fatalf("loadCachedJobRecords: %v", err)
 	}
-	if records.len() != totalJobs {
-		t.Fatalf("loaded %d records, want the complete %d — a ceiling truncated legitimate history", records.len(), totalJobs)
+	if activityJobListLen(records) != totalJobs {
+		t.Fatalf("loaded %d records, want the complete %d — a ceiling truncated legitimate history", activityJobListLen(records), totalJobs)
 	}
 
 	// PROJECTION still paginates one response at a time (activityMaxWorkUnits
@@ -213,133 +213,6 @@ func secondPageAllocations(t *testing.T, rootID string, totalJobs int) float64 {
 	return allocs
 }
 
-// TestLoadCachedJobRecords_SecondRequestReadsOnlyTheAppendedDelta is crux
-// (b): incrementality proven via an instrumented scan seam, not assumed —
-// the second request after an append must read ONLY the delta (a nonzero
-// fromOffset, and a decoded count matching exactly what was appended), not
-// re-read the file from byte zero.
-func TestLoadCachedJobRecords_SecondRequestReadsOnlyTheAppendedDelta(t *testing.T) {
-	stateDir := t.TempDir()
-	sessID := "deltaroot"
-	started := time.Unix(2_000_000_000, 0).UTC()
-	s1cov_writeJobLog(t, stateDir, sessID,
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_a", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_b", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
-	)
-	jobsPath := filepath.Join(jobsDir(stateDir, sessID), "jobs.jsonl")
-
-	type scanCall struct {
-		fromOffset int64
-		eventsRead int
-	}
-	var calls []scanCall
-	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
-		events, toOffset, err := original(ctx, path, fromOffset, limits)
-		calls = append(calls, scanCall{fromOffset: fromOffset, eventsRead: len(events)})
-		return events, toOffset, err
-	}
-	defer func() { scanJobJournal = original }()
-
-	first, _, _, err := loadCachedJobRecords(context.Background(), jobsPath)
-	if err != nil {
-		t.Fatalf("first loadCachedJobRecords: %v", err)
-	}
-	if first.len() != 2 {
-		t.Fatalf("first load = %d records, want 2", first.len())
-	}
-	if len(calls) != 1 || calls[0].fromOffset != 0 || calls[0].eventsRead != 2 {
-		t.Fatalf("calls after first load = %+v, want exactly one call reading from offset 0 with 2 events", calls)
-	}
-
-	// mtime resolution on some filesystems is coarse (1s), so pin the
-	// appended file's mtime strictly ahead of the one the cache recorded
-	// rather than waiting for the clock to move.
-	before, err := os.Stat(jobsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s1cov_writeJobLog(t, stateDir, sessID,
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started.Add(time.Second), JobID: "job_c", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
-	)
-	later := before.ModTime().Add(2 * time.Second)
-	if err := os.Chtimes(jobsPath, later, later); err != nil {
-		t.Fatal(err)
-	}
-
-	second, _, _, err := loadCachedJobRecords(context.Background(), jobsPath)
-	if err != nil {
-		t.Fatalf("second loadCachedJobRecords: %v", err)
-	}
-	if second.len() != 3 {
-		t.Fatalf("second load = %d records, want 3 (2 old + 1 new)", second.len())
-	}
-	if len(calls) != 2 {
-		t.Fatalf("scanJobJournal called %d times total, want exactly 2", len(calls))
-	}
-	if calls[1].fromOffset == 0 {
-		t.Fatalf("second call fromOffset = 0, want nonzero — a full rescan from byte zero is not incremental")
-	}
-	if calls[1].eventsRead != 1 {
-		t.Fatalf("second call read %d events, want exactly 1 (only the newly appended job, not all 3)", calls[1].eventsRead)
-	}
-}
-
-// TestLoadCachedJobRecords_RewrittenJournalForcesFullRescanWithCorrectResult
-// is crux (c): a rewritten/shrunk journal forces a full rescan and produces
-// the correct result for the NEW content — not a stale view, and not a
-// broken merge of old and new.
-func TestLoadCachedJobRecords_RewrittenJournalForcesFullRescanWithCorrectResult(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	sessID := "rewriteroot"
-	started := time.Unix(3_000_000_000, 0).UTC()
-	s1cov_writeJobLog(t, stateDir, sessID,
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_old_a", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_old_b", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_old_c", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
-	)
-	jobsPath := filepath.Join(jobsDir(stateDir, sessID), "jobs.jsonl")
-
-	first, firstEpoch, _, err := loadCachedJobRecords(context.Background(), jobsPath)
-	if err != nil {
-		t.Fatalf("first loadCachedJobRecords: %v", err)
-	}
-	if first.len() != 3 {
-		t.Fatalf("first load = %d records, want 3", first.len())
-	}
-
-	before, err := os.Stat(jobsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A genuine rewrite: remove and recreate rather than append, so this is
-	// not the same Store instance's own further writes — a repair tool or a
-	// different process replacing the file entirely.
-	if err := os.Remove(jobsPath); err != nil {
-		t.Fatal(err)
-	}
-	newStarted := started.Add(time.Hour)
-	s1cov_writeJobLog(t, stateDir, sessID,
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: newStarted, JobID: "job_new_x", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &newStarted},
-	)
-	later := before.ModTime().Add(2 * time.Second)
-	if err := os.Chtimes(jobsPath, later, later); err != nil {
-		t.Fatal(err)
-	}
-
-	second, secondEpoch, _, err := loadCachedJobRecords(context.Background(), jobsPath)
-	if err != nil {
-		t.Fatalf("second loadCachedJobRecords: %v", err)
-	}
-	if !reflect.DeepEqual(activityRecordIDs(slices.Collect(second.all())), []string{"job_new_x"}) {
-		t.Fatalf("second load = %v, want exactly the 1 new job and none of the 3 old ones", activityRecordIDs(slices.Collect(second.all())))
-	}
-	if secondEpoch == firstEpoch {
-		t.Fatalf("epoch unchanged (%d) across a rewrite, want it bumped so an in-flight continuation is detectably stale", firstEpoch)
-	}
-}
-
 // TestLoadSessionJobActivityTree_PathologicalLineErrorsLoudlyNotSilently is
 // crux (e): a pathological single line still errors loudly with the
 // diagnostic, propagated all the way through LoadSessionJobActivityTree —
@@ -368,11 +241,10 @@ func TestLoadSessionJobActivityTree_PathologicalLineErrorsLoudlyNotSilently(t *t
 	// is about the PROPAGATION property, not re-proving the cap fires (that
 	// is what the jobstore-level tests already do).
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		limits.MaxLineBytes = 100
 		return original(ctx, path, fromOffset, limits)
-	}
-	defer func() { scanJobJournal = original }()
+	})
 
 	_, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
 	if err == nil {
@@ -380,58 +252,6 @@ func TestLoadSessionJobActivityTree_PathologicalLineErrorsLoudlyNotSilently(t *t
 	}
 	if !errors.Is(err, jobstore.ErrLineTooLong) {
 		t.Fatalf("error = %v, want ErrLineTooLong", err)
-	}
-}
-
-// TestLoadCachedJobRecords_ConcurrentRequestsShareOneFullScan is crux (f):
-// concurrent requests for the same journal, race-detector clean, must
-// coalesce onto one full scan, not N redundant ones.
-func TestLoadCachedJobRecords_ConcurrentRequestsShareOneFullScan(t *testing.T) {
-	stateDir := t.TempDir()
-	sessID := "raceroot"
-	started := time.Unix(4_000_000_000, 0).UTC()
-	events := make([]jobstore.Event, 0, 50)
-	for i := range 50 {
-		jobID := fmt.Sprintf("job_race_%d", i)
-		events = append(events, jobstore.Event{
-			Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-			OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started,
-		})
-	}
-	s1cov_writeJobLog(t, stateDir, sessID, events...)
-	jobsPath := filepath.Join(jobsDir(stateDir, sessID), "jobs.jsonl")
-
-	var scanCalls atomic.Int32
-	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
-		scanCalls.Add(1)
-		return original(ctx, path, fromOffset, limits)
-	}
-	defer func() { scanJobJournal = original }()
-
-	const n = 20
-	var wg sync.WaitGroup
-	results := make([]*activityJobList, n)
-	errs := make([]error, n)
-	for i := range n {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			results[i], _, _, errs[i] = loadCachedJobRecords(context.Background(), jobsPath)
-		}(i)
-	}
-	wg.Wait()
-
-	for i, err := range errs {
-		if err != nil {
-			t.Fatalf("loadCachedJobRecords[%d]: %v", i, err)
-		}
-		if results[i].len() != 50 {
-			t.Fatalf("results[%d] = %d records, want 50", i, results[i].len())
-		}
-	}
-	if got := scanCalls.Load(); got != 1 {
-		t.Fatalf("scanJobJournal called %d times for %d concurrent requests on the same journal, want exactly 1", got, n)
 	}
 }
 
@@ -449,12 +269,11 @@ func spyLiveActivityScans(t *testing.T) *[]liveActivityScanCall {
 	t.Helper()
 	calls := new([]liveActivityScanCall)
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		events, toOffset, err := original(ctx, path, fromOffset, limits)
 		*calls = append(*calls, liveActivityScanCall{fromOffset: fromOffset, endOffset: limits.EndOffset, eventsRead: len(events)})
 		return events, toOffset, err
-	}
-	t.Cleanup(func() { scanJobJournal = original })
+	})
 	return calls
 }
 
@@ -562,7 +381,7 @@ func TestLiveActivityBase_ReadsOnlyTheAppendedDelta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first loadLiveActivityBase: %v", err)
 	}
-	if got := first.snapshot.Jobs.len(); got != total {
+	if got := activityJobListLen(first.snapshot.Jobs); got != total {
 		t.Fatalf("first load = %d records, want the complete %d", got, total)
 	}
 	if len(*calls) != 1 || (*calls)[0].fromOffset != 0 || (*calls)[0].eventsRead != total {
@@ -575,7 +394,7 @@ func TestLiveActivityBase_ReadsOnlyTheAppendedDelta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second loadLiveActivityBase: %v", err)
 	}
-	if got := second.snapshot.Jobs.len(); got != total {
+	if got := activityJobListLen(second.snapshot.Jobs); got != total {
 		t.Fatalf("second load = %d records, want %d", got, total)
 	}
 	if len(*calls) != 0 {
@@ -594,7 +413,7 @@ func TestLiveActivityBase_ReadsOnlyTheAppendedDelta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("third loadLiveActivityBase: %v", err)
 	}
-	if got := third.snapshot.Jobs.len(); got != total+1 {
+	if got := activityJobListLen(third.snapshot.Jobs); got != total+1 {
 		t.Fatalf("third load = %d records, want %d", got, total+1)
 	}
 	if len(*calls) != 1 || (*calls)[0].fromOffset == 0 || (*calls)[0].eventsRead != 1 {
@@ -631,7 +450,7 @@ func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLiveActivityBase: %v", err)
 	}
-	if got := base.snapshot.Jobs.len(); got != 3 {
+	if got := activityJobListLen(base.snapshot.Jobs); got != 3 {
 		t.Fatalf("load = %d records, want 3", got)
 	}
 	snapshot, err := s.jobManager.store.CommittedJournal(context.Background())
@@ -653,7 +472,7 @@ func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLiveActivityBase at an unchanged boundary: %v", err)
 	}
-	if got := again.snapshot.Jobs.len(); got != 3 {
+	if got := activityJobListLen(again.snapshot.Jobs); got != 3 {
 		t.Fatalf("load = %d records at an unchanged boundary, want the same 3", got)
 	}
 	if len(*calls) != 0 {
@@ -681,7 +500,7 @@ func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLiveActivityBase after a committed append: %v", err)
 	}
-	if got := after.snapshot.Jobs.len(); got != 4 {
+	if got := activityJobListLen(after.snapshot.Jobs); got != 4 {
 		t.Fatalf("load = %d records after a committed append, want 4", got)
 	}
 	if len(*calls) != 1 || (*calls)[0].fromOffset == 0 || (*calls)[0].eventsRead != 1 || (*calls)[0].endOffset != moved {
@@ -710,12 +529,15 @@ func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 	at := func(size int64) jobstore.CommittedJournalState {
 		return jobstore.CommittedJournalState{Path: final.Path, Size: size, Generation: final.Generation, MetadataResolvesWrites: final.MetadataResolvesWrites}
 	}
-	var fold liveJobFold
-	capped, err := fold.records(context.Background(), final.Path, at(short), nil)
+	var fold jobview.LiveFold
+	capped, err := fold.Records(context.Background(), final.Path, at(short), nil, scanJobJournal)
 	if err != nil {
 		t.Fatalf("records at a boundary inside the journal: %v", err)
 	}
-	admittedIDs := activityRecordIDs(slices.Collect(capped.jobs.all()))
+	var admittedIDs []string
+	for rec := range capped.Jobs.Records("", jobview.Shell, 0) {
+		admittedIDs = append(admittedIDs, rec.JobID)
+	}
 	for _, id := range admittedIDs {
 		if id != "job_live_000000" {
 			t.Fatalf("a fold bounded at byte %d named %q, whose record starts after it: %v", short, id, admittedIDs)
@@ -727,34 +549,22 @@ func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 
 	// Advance the boundary past every record and the rows appear, each exactly
 	// once: the delta the fold withheld is read now, and nothing is counted twice.
-	full, err := fold.records(context.Background(), final.Path, at(final.Size), nil)
+	full, err := fold.Records(context.Background(), final.Path, at(final.Size), nil, scanJobJournal)
 	if err != nil {
 		t.Fatalf("records at the full boundary: %v", err)
 	}
-	for rec := range full.jobs.all() {
-		if got := countJobNamed(full.jobs, rec.JobID); got != 1 {
-			t.Fatalf("%q appears %d times after the boundary advanced past it, want exactly 1", rec.JobID, got)
+	var fullIDs []string
+	for rec := range full.Jobs.Records("", jobview.Shell, 0) {
+		fullIDs = append(fullIDs, rec.JobID)
+	}
+	for _, id := range fullIDs {
+		if got := occurrenceCount(fullIDs, id); got != 1 {
+			t.Fatalf("%q appears %d times after the boundary advanced past it, want exactly 1", id, got)
 		}
 	}
-	if got := full.jobs.len(); got != 4 {
+	if got := activityJobListLen(full.Jobs); got != 4 {
 		t.Fatalf("the advanced fold = %d records, want the 4 the journal holds", got)
 	}
-}
-
-// countJobNamed reports how many rows in list name jobID. It exists so an
-// assertion about a row appearing "exactly once" counts rows rather than
-// matching a rendered list, which is why the two are not the same question.
-func countJobNamed(list *activityJobList, jobID string) int {
-	if list == nil {
-		return 0
-	}
-	count := 0
-	for rec := range list.all() {
-		if rec.JobID == jobID {
-			count++
-		}
-	}
-	return count
 }
 
 // TestLiveActivityBase_LastWaiterLeavingStopsTheScan pins the fold's lifetime:
@@ -778,7 +588,7 @@ func TestLiveActivityBase_LastWaiterLeavingStopsTheScan(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	stopped := make(chan struct{})
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		if scans.Add(1) == 1 {
 			entered <- struct{}{}
 			<-ctx.Done()
@@ -786,8 +596,7 @@ func TestLiveActivityBase_LastWaiterLeavingStopsTheScan(t *testing.T) {
 			return nil, 0, ctx.Err()
 		}
 		return original(ctx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
+	})
 
 	// One caller on a cold fold: it blocks inside the scan until that scan's
 	// own context is canceled, which only the last waiter leaving does.
@@ -813,278 +622,11 @@ func TestLiveActivityBase_LastWaiterLeavingStopsTheScan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load after abandonment: %v", err)
 	}
-	if got := after.snapshot.Jobs.len(); got != 3 {
+	if got := activityJobListLen(after.snapshot.Jobs); got != 3 {
 		t.Fatalf("load after abandonment = %d records, want the 3 committed ones", got)
 	}
 	if got := scans.Load(); got != 2 {
 		t.Fatalf("scans = %d, want the abandoned one plus one fresh scan", got)
-	}
-}
-
-// TestLiveActivityBase_AbandonedScanStaysRegisteredUntilItExits pins the
-// ownership rule that makes the fold safe: while an extension is still running
-// it owns the position map, so the fold must not offer a second extension over
-// the same base. The abandoned scan therefore keeps its registration until its
-// goroutine exits, publishes nothing, and the next caller waits for that exit
-// and retries rather than extending beside it.
-func TestLiveActivityBase_AbandonedScanStaysRegisteredUntilItExits(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
-	seedLiveShellStarts(t, s, 3)
-
-	// The first scan blocks until the test lets it go, and then finishes as if
-	// its cancellation had not arrived yet: the point is the window between
-	// the last waiter leaving and the goroutine actually exiting.
-	var scans atomic.Int32
-	entered := make(chan struct{}, 1)
-	finish := make(chan struct{})
-	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
-		if scans.Add(1) == 1 {
-			entered <- struct{}{}
-			<-finish
-		}
-		return original(ctx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	abandoned := make(chan error, 1)
-	go func() {
-		_, err := loadLiveActivityBase(ctx, s)
-		abandoned <- err
-	}()
-	<-entered
-	cancel()
-	if err := <-abandoned; !errors.Is(err, context.Canceled) {
-		t.Fatalf("abandoned load = %v, want context.Canceled", err)
-	}
-
-	// The goroutine has not exited yet, so the scan is still the registered
-	// extension of this fold.
-	f := &s.jobManager.liveActivityFold
-	f.mu.Lock()
-	registered := f.scanning != nil
-	f.mu.Unlock()
-	if !registered {
-		t.Fatal("the abandoned scan was deregistered while its goroutine was still running")
-	}
-
-	// A caller arriving now waits for that exit instead of extending beside
-	// it, then starts its own scan once the fold is free.
-	next := make(chan error, 1)
-	go func() {
-		_, err := loadLiveActivityBase(context.Background(), s)
-		next <- err
-	}()
-	// The next caller cannot have started a scan while the first is
-	// registered, which is what keeps two extensions off the position map:
-	// it has registered as a waiter on that same scan instead.
-	testwait.Until(t, "the second caller to wait on the abandoned scan", func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.scanning != nil && f.scanning.waiters == 1 && f.scanning.abandoned
-	})
-	if got := scans.Load(); got != 1 {
-		t.Fatalf("scans = %d while the first was still running, want 1", got)
-	}
-
-	close(finish)
-	if err := <-next; err != nil {
-		t.Fatalf("load after the abandoned scan exited: %v", err)
-	}
-
-	// The abandoned extend published nothing, so the retry read the journal
-	// itself rather than resuming from a base the canceled read half-built.
-	calls := spyLiveActivityScans(t)
-	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if len(*calls) != 0 {
-		t.Fatalf("the fold was rescanned %d times after the retry completed, want 0: %+v", len(*calls), *calls)
-	}
-}
-
-// TestLiveActivityBase_ExtendsToTheCallersOwnBoundary pins the other half of
-// sharing: a caller may join a scan that started before an append its own
-// boundary includes. That scan's fold is short of what the caller asked for, so
-// the caller's read must extend the remaining delta before returning. Serving
-// the short fold under the caller's newer revision is what lets a continuation
-// skip the job it never saw — or repeat a delegate, once the missing row shifts
-// the paging positions.
-//
-// The journal starts EMPTY, so the shared scan reaches byte zero and folds
-// nothing: zero byte progress, from a boundary that is not this caller's. "The
-// scan stopped here" is not "there is nothing beyond here", and this fixture is
-// the case that tells them apart.
-func TestLiveActivityBase_ExtendsToTheCallersOwnBoundary(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
-
-	// The first scan blocks after its boundary (zero, on an empty journal) is
-	// fixed, which is the window the first append lands in.
-	var scans atomic.Int32
-	entered := make(chan struct{}, 2)
-	release := make(chan struct{})
-	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
-		scans.Add(1)
-		entered <- struct{}{}
-		select {
-		case <-release:
-		case <-ctx.Done():
-			return nil, 0, ctx.Err()
-		}
-		return original(ctx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
-
-	first := make(chan *activityLoadedBase, 1)
-	go func() {
-		base, err := loadLiveActivityBase(context.Background(), s)
-		if err != nil {
-			first <- nil
-			return
-		}
-		first <- &base
-	}()
-	<-entered
-
-	// The session's first shell job commits while that scan is still in flight,
-	// so the second caller samples a boundary the running scan's own does not
-	// reach — and the running scan will fold nothing at all.
-	if err := s.jobManager.store.Append(jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: time.Unix(1_600_000_001, 0).UTC(),
-		JobID: "job_first", Type: jobstore.JobShell,
-		OwnerSessionID: s.ID(), VisibleToSession: s.ID(),
-	}); err != nil {
-		t.Fatalf("append: %v", err)
-	}
-
-	second := make(chan *activityLoadedBase, 1)
-	go func() {
-		base, err := loadLiveActivityBase(context.Background(), s)
-		if err != nil {
-			second <- nil
-			return
-		}
-		second <- &base
-	}()
-	// The second caller joins the running scan rather than starting its own.
-	testwait.Until(t, "the second caller to join the running scan", func() bool {
-		fold := &s.jobManager.liveActivityFold
-		fold.mu.Lock()
-		defer fold.mu.Unlock()
-		return fold.scanning != nil && fold.scanning.waiters == 2
-	})
-
-	close(release)
-	// The first caller sampled an empty boundary before the append, so its own
-	// page need not carry the job.
-	if base := <-first; base == nil {
-		t.Fatal("first load failed")
-	}
-	// The second sampled a boundary that includes the append, so its page must
-	// carry the job even though the scan it joined folded nothing.
-	base := <-second
-	if base == nil {
-		t.Fatal("second load failed")
-	}
-	if got := base.snapshot.Jobs.len(); got != 1 {
-		t.Fatalf("second load = %d records, want the 1 job its boundary covers", got)
-	}
-	for rec := range base.snapshot.Jobs.all() {
-		if rec.JobID != "job_first" {
-			t.Fatalf("second load carried %q, want job_first", rec.JobID)
-		}
-	}
-	// One shared scan, then the delta the second caller was still missing.
-	if got := scans.Load(); got != 2 {
-		t.Fatalf("scans = %d, want the shared scan plus the extension to the later boundary", got)
-	}
-}
-
-// TestLiveActivityBase_CanceledRebuildLeavesTheFoldInvalid pins the reason the
-// fold's cache key is a generation rather than a "this shrank" flag. A
-// truncation invalidates the fold, but the request that notices it can be
-// canceled before its rebuild publishes anything. A flag is consumed by that
-// first sight: every later request compares against a store that has already
-// recorded the shorter length, sees "no shrink", and serves the fold holding
-// rows the file no longer has. A generation cannot be consumed — the store
-// keeps reporting the new one until a fold is actually built for it.
-func TestLiveActivityBase_CanceledRebuildLeavesTheFoldInvalid(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
-	seedLiveShellStarts(t, s, 3)
-	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
-		t.Fatalf("first load: %v", err)
-	}
-
-	// Truncate to the first record behind the store's back.
-	snapshot, err := s.jobManager.store.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
-	raw := mustReadCurrentJournal(t, snapshot.Path)
-	firstLine := bytes.IndexByte(raw, '\n') + 1
-	if firstLine <= 0 {
-		t.Fatal("journal has no first line")
-	}
-	if err := os.Truncate(snapshot.Path, int64(firstLine)); err != nil {
-		t.Fatalf("truncate: %v", err)
-	}
-
-	// The rebuild starts and is then abandoned: the caller that noticed the
-	// truncation goes away before the new fold is published.
-	entered := make(chan struct{}, 1)
-	finish := make(chan struct{})
-	original := scanJobJournal
-	scanJobJournal = func(scanCtx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
-		select {
-		case entered <- struct{}{}:
-			<-finish
-		default:
-		}
-		return original(scanCtx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	abandoned := make(chan error, 1)
-	go func() {
-		_, err := loadLiveActivityBase(ctx, s)
-		abandoned <- err
-	}()
-	<-entered
-	cancel()
-	if err := <-abandoned; !errors.Is(err, context.Canceled) {
-		t.Fatalf("abandoned load = %v, want context.Canceled", err)
-	}
-	close(finish)
-	f := &s.jobManager.liveActivityFold
-	testwait.Until(t, "the abandoned rebuild to exit", func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.scanning == nil
-	})
-
-	// The truncated journal still holds one record. The next reader must fold
-	// it, not serve the three-row fold the canceled rebuild left behind.
-	base, err := loadLiveActivityBase(context.Background(), s)
-	if err != nil {
-		t.Fatalf("load after the canceled rebuild: %v", err)
-	}
-	if got := base.snapshot.Jobs.len(); got != 1 {
-		t.Fatalf("load after the canceled rebuild = %d records, want the 1 the file still has", got)
 	}
 }
 
@@ -1143,7 +685,7 @@ func TestLiveActivityBase_RewritesInPlaceInvalidateTheFold(t *testing.T) {
 		t.Fatalf("load after an in-place rewrite: %v", err)
 	}
 	var ids []string
-	for rec := range base.snapshot.Jobs.records(base.snapshot.SessionID, activityShellJob, 0) {
+	for rec := range base.snapshot.Jobs.Records(base.snapshot.SessionID, jobview.Shell, 0) {
 		ids = append(ids, rec.JobID)
 	}
 	if len(ids) != 3 {
@@ -1176,7 +718,7 @@ func TestLiveActivityBase_RewritesInPlaceInvalidateTheFold(t *testing.T) {
 	}
 	original := scanJobJournal
 	var rewrote sync.Once
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		rewrote.Do(func() {
 			raw := mustReadCurrentJournal(t, path)
 			wasFirst := []byte("job_live_000000")
@@ -1196,14 +738,13 @@ func TestLiveActivityBase_RewritesInPlaceInvalidateTheFold(t *testing.T) {
 			}
 		})
 		return original(ctx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
+	})
 	stalled, err := loadLiveActivityBase(context.Background(), s)
 	if err != nil {
 		t.Fatalf("load after a rewrite and append: %v", err)
 	}
 	var stalledIDs []string
-	for rec := range stalled.snapshot.Jobs.records(stalled.snapshot.SessionID, activityShellJob, 0) {
+	for rec := range stalled.snapshot.Jobs.Records(stalled.snapshot.SessionID, jobview.Shell, 0) {
 		stalledIDs = append(stalledIDs, rec.JobID)
 	}
 	if slices.Contains(stalledIDs, "job_live_000000") {
@@ -1261,7 +802,7 @@ func TestLiveActivityBase_TruncationRenumbersAPagePinsTheEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load after truncation: %v", err)
 	}
-	if got := after.snapshot.Jobs.len(); got != 1 {
+	if got := activityJobListLen(after.snapshot.Jobs); got != 1 {
 		t.Fatalf("load after truncation = %d records, want the 1 the file still has", got)
 	}
 	if after.snapshot.JobsEpoch == before.snapshot.JobsEpoch {
@@ -1364,19 +905,19 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 		t.Fatalf("load after truncation: %v", err)
 	}
 	var ids []string
-	for rec := range base.snapshot.Jobs.records(base.snapshot.SessionID, activityShellJob, 0) {
+	for rec := range base.snapshot.Jobs.Records(base.snapshot.SessionID, jobview.Shell, 0) {
 		ids = append(ids, rec.JobID)
 	}
 	if !slices.Contains(ids, runningID) {
 		t.Fatalf("records after truncation = %v, want the still-running %q kept", ids, runningID)
 	}
-	if got := base.snapshot.Jobs.counts(base.snapshot.SessionID).shell; got != len(ids) || got != 1 {
+	if got := base.snapshot.Jobs.Counts(base.snapshot.SessionID).Shell; got != len(ids) || got != 1 {
 		t.Fatalf("shell count = %d over %v, want the running job counted once", got, ids)
 	}
 	// It pages: the record after skipping the only shell entry is nothing, and
 	// the entry itself is reachable at position 0.
 	var paged []string
-	for rec := range base.snapshot.Jobs.records(base.snapshot.SessionID, activityShellJob, 0) {
+	for rec := range base.snapshot.Jobs.Records(base.snapshot.SessionID, jobview.Shell, 0) {
 		paged = append(paged, rec.JobID)
 	}
 	if len(paged) != 1 || paged[0] != runningID {
@@ -1401,13 +942,13 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 		t.Fatalf("load after the unrelated append: %v", err)
 	}
 	var afterAppend []string
-	for rec := range refreshed.snapshot.Jobs.records(refreshed.snapshot.SessionID, activityShellJob, 0) {
+	for rec := range refreshed.snapshot.Jobs.Records(refreshed.snapshot.SessionID, jobview.Shell, 0) {
 		afterAppend = append(afterAppend, rec.JobID)
 	}
 	if !slices.Contains(afterAppend, runningID) {
 		t.Fatalf("records after an unrelated append = %v, want the still-running %q still kept", afterAppend, runningID)
 	}
-	if got, want := refreshed.snapshot.Jobs.counts(refreshed.snapshot.SessionID).shell, len(afterAppend); got != want {
+	if got, want := refreshed.snapshot.Jobs.Counts(refreshed.snapshot.SessionID).Shell, len(afterAppend); got != want {
 		t.Fatalf("shell count = %d over %v, want %d: a stranded running job is still counted", got, afterAppend, want)
 	}
 	// Retirement: once the job is no longer running, the fallback stops keeping
@@ -1419,7 +960,7 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 	if err != nil {
 		t.Fatalf("load after the job stopped: %v", err)
 	}
-	for rec := range retired.snapshot.Jobs.records(retired.snapshot.SessionID, activityShellJob, 0) {
+	for rec := range retired.snapshot.Jobs.Records(retired.snapshot.SessionID, jobview.Shell, 0) {
 		if rec.JobID == runningID {
 			t.Fatalf("records after the job stopped = %v, want %q retired", afterAppend, runningID)
 		}
@@ -1495,7 +1036,7 @@ func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *tes
 		t.Fatalf("load after the completion: %v", err)
 	}
 	var ids []string
-	for rec := range base.snapshot.Jobs.records(base.snapshot.SessionID, activityShellJob, 0) {
+	for rec := range base.snapshot.Jobs.Records(base.snapshot.SessionID, jobview.Shell, 0) {
 		ids = append(ids, rec.JobID)
 	}
 	if !slices.Contains(ids, runningID) {
@@ -1504,7 +1045,7 @@ func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *tes
 	// The row the page renders is the manager's live record, not the durable
 	// completion: a page that shows a running job as unsupported or as finished
 	// would be reporting the truncation rather than the job.
-	for rec := range base.snapshot.Jobs.records(base.snapshot.SessionID, activityShellJob, 0) {
+	for rec := range base.snapshot.Jobs.Records(base.snapshot.SessionID, jobview.Shell, 0) {
 		if rec.JobID != runningID {
 			continue
 		}
@@ -1515,25 +1056,21 @@ func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *tes
 			t.Fatalf("rendered type = %q, want %q", rec.Type, jobstore.JobShell)
 		}
 	}
-	if got := base.snapshot.Jobs.counts(base.snapshot.SessionID).shell; got != 1 {
+	if got := base.snapshot.Jobs.Counts(base.snapshot.SessionID).Shell; got != 1 {
 		t.Fatalf("shell count = %d, want 1: the completion must not turn a running shell job into an unsupported record", got)
 	}
-	if got := base.snapshot.Jobs.counts(base.snapshot.SessionID).unsupported; got != 0 {
+	if got := base.snapshot.Jobs.Counts(base.snapshot.SessionID).Unsupported; got != 0 {
 		t.Fatalf("unsupported count = %d, want 0: the same row must not be counted twice", got)
 	}
 }
 
-// TestLiveActivityBase_WarmRefreshAfterARebuildCostsTheLiveSet pins the other
-// cost of the stranded-row fallback. After a rebuild, the page must know which
-// running jobs the fold can no longer place — a question whose honest answer
-// walks the history. Asking it once per refresh would mean a poll that issues
-// zero journal scans still visits every historical record, so the journal read
-// would be incremental and the page behind it would not.
-//
-// The measurement is a count of records visited, not time: the fold counts how
-// many records the durable-membership walk reads, and an unchanged refresh must
-// read none after the first.
-func TestLiveActivityBase_WarmRefreshAfterARebuildCostsTheLiveSet(t *testing.T) {
+// TestLiveActivityBase_WarmRefreshAfterARebuildKeepsTheStrandedJob pins the
+// stranded-row fallback through a real session and store. After a rebuild, the
+// page must know which running jobs the fold can no longer place: the first
+// read reports them, an unchanged refresh reports the same set, and once a
+// job regains a durable row the next read places it in the durable order
+// exactly once. The zero-walk cost of the warm refresh is jobview's own claim.
+func TestLiveActivityBase_WarmRefreshAfterARebuildKeepsTheStrandedJob(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
 	if s.jobManager == nil || s.jobManager.store == nil {
@@ -1591,7 +1128,7 @@ func TestLiveActivityBase_WarmRefreshAfterARebuildCostsTheLiveSet(t *testing.T) 
 		t.Fatalf("load after truncation: %v", err)
 	}
 	var ids []string
-	for rec := range warm.snapshot.Jobs.records(warm.snapshot.SessionID, activityShellJob, 0) {
+	for rec := range warm.snapshot.Jobs.Records(warm.snapshot.SessionID, jobview.Shell, 0) {
 		ids = append(ids, rec.JobID)
 	}
 	if len(ids) != 601 || !slices.Contains(ids, runningID) {
@@ -1599,23 +1136,18 @@ func TestLiveActivityBase_WarmRefreshAfterARebuildCostsTheLiveSet(t *testing.T) 
 	}
 
 	// The warm refresh: nothing changed, so nothing publishes, and the stranded
-	// set is the one already computed. Reading it must not touch the fold.
-	visitedBefore := activityJobDurableVisits.Load()
+	// set is the one already computed.
 	again, err := loadLiveActivityBase(context.Background(), s)
 	if err != nil {
 		t.Fatalf("second load: %v", err)
 	}
 	var againIDs []string
-	for rec := range again.snapshot.Jobs.records(again.snapshot.SessionID, activityShellJob, 0) {
+	for rec := range again.snapshot.Jobs.Records(again.snapshot.SessionID, jobview.Shell, 0) {
 		againIDs = append(againIDs, rec.JobID)
 	}
 	if len(againIDs) != 601 || !slices.Contains(againIDs, runningID) {
 		t.Fatalf("records on the warm refresh = %d of them, want the same 601 as the first read", len(againIDs))
 	}
-	if visited := activityJobDurableVisits.Load() - visitedBefore; visited != 0 {
-		t.Fatalf("an unchanged refresh visited %d fold records, want 0", visited)
-	}
-
 	// The memo is only correct if a publication can retire it. Re-append the
 	// running job's start record: the fold gains a durable row for it, so the
 	// next read must place it in the durable order and stop reporting it as
@@ -1634,7 +1166,7 @@ func TestLiveActivityBase_WarmRefreshAfterARebuildCostsTheLiveSet(t *testing.T) 
 		t.Fatalf("load after the job regained a durable row: %v", err)
 	}
 	occurrences := 0
-	for rec := range regained.snapshot.Jobs.records(regained.snapshot.SessionID, activityShellJob, 0) {
+	for rec := range regained.snapshot.Jobs.Records(regained.snapshot.SessionID, jobview.Shell, 0) {
 		if rec.JobID == runningID {
 			occurrences++
 		}
@@ -1644,7 +1176,7 @@ func TestLiveActivityBase_WarmRefreshAfterARebuildCostsTheLiveSet(t *testing.T) 
 	}
 	// 600 seeded rows plus this job's own start, which the fold now carries:
 	// the stranded chunk is gone because its row is back in the durable order.
-	if got, want := regained.snapshot.Jobs.counts(regained.snapshot.SessionID).shell, 601; got != want {
+	if got, want := regained.snapshot.Jobs.Counts(regained.snapshot.SessionID).Shell, 601; got != want {
 		t.Fatalf("shell count = %d after the job regained a durable row, want %d", got, want)
 	}
 }
@@ -1660,16 +1192,12 @@ func occurrenceCount(ids []string, want string) int {
 	return count
 }
 
-// TestLiveActivityBase_RefreshAfterAnOrdinaryAppendCostsTheLiveSet pins the cost
-// of a refresh that follows an ordinary append rather than nothing.
-//
-// After a rebuild, each newly live job is a job ID the stranded memo has not
-// answered yet, so it has to ask the fold whether it names that job. Asking by
-// walking the list costs the whole history for one row that the fold's own
-// job-ID index can name directly — and it does so under the fold mutex, which
-// blocks waiters from joining a scan. The count asserted here is the number of
-// records the walk visited: an indexed answer visits none.
-func TestLiveActivityBase_RefreshAfterAnOrdinaryAppendCostsTheLiveSet(t *testing.T) {
+// TestLiveActivityBase_RefreshAfterAnOrdinaryAppendPlacesTheAppendedJobOnce
+// pins the stranded-row fallback after an ordinary append rather than nothing:
+// the appended job is durable, so the page lists it exactly once, and the job
+// whose start was truncated away is still reported. The zero-walk cost of the
+// refresh is jobview's own claim.
+func TestLiveActivityBase_RefreshAfterAnOrdinaryAppendPlacesTheAppendedJobOnce(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
 	if s.jobManager == nil || s.jobManager.store == nil {
@@ -1719,18 +1247,14 @@ func TestLiveActivityBase_RefreshAfterAnOrdinaryAppendCostsTheLiveSet(t *testing
 	markRunningShell(t, s, appendedID, appendedAt)
 	t.Cleanup(func() { dropRunningShell(s, appendedID) })
 
-	visitedBefore := activityJobDurableVisits.Load()
 	refreshed, err := loadLiveActivityBase(context.Background(), s)
 	if err != nil {
 		t.Fatalf("load after the ordinary append: %v", err)
 	}
-	if visited := activityJobDurableVisits.Load() - visitedBefore; visited != 0 {
-		t.Fatalf("a refresh after an ordinary append visited %d fold records to place one new row, want 0", visited)
-	}
 	// Correctness with it: the appended job is durable, so it is placed in the
 	// durable order exactly once, and the stranded one is still reported.
 	var ids []string
-	for rec := range refreshed.snapshot.Jobs.records(refreshed.snapshot.SessionID, activityShellJob, 0) {
+	for rec := range refreshed.snapshot.Jobs.Records(refreshed.snapshot.SessionID, jobview.Shell, 0) {
 		ids = append(ids, rec.JobID)
 	}
 	if count := occurrenceCount(ids, appendedID); count != 1 {
@@ -1844,101 +1368,13 @@ func dropRunningShell(s *Session, jobID string) {
 }
 
 // containsJob reports whether the page lists jobID as a shell record.
-func containsJob(list *activityJobList, sessionID, jobID string) bool {
-	for rec := range list.records(sessionID, activityShellJob, 0) {
+func containsJob(list *jobview.List, sessionID, jobID string) bool {
+	for rec := range list.Records(sessionID, jobview.Shell, 0) {
 		if rec.JobID == jobID {
 			return true
 		}
 	}
 	return false
-}
-
-// TestLiveActivityBase_MixedFoldIsNeverPublishedForTheOldGeneration pins the
-// ordering that makes a scan's result safe to cache.
-//
-// A rewrite during an incremental scan replaces the prefix the fold already
-// holds. The extension composes that cached prefix with the rewritten bytes — a
-// list that never existed as one file — and would label it with the generation
-// it started from. The caller that ran the scan resamples afterwards and
-// retries, so it is safe. The hazard is any request holding that same
-// generation: the mixed fold is labelled with it, so the cache answers that
-// request with rows for content the store has disowned.
-//
-// The generation therefore has to be checked BEFORE the result is installed.
-// This drives one extension with a validator that reports a newer generation,
-// which is exactly the state a rewrite leaves behind, and asserts the
-// publication did not happen: the last validated fold is untouched and the scan
-// is marked stale so its waiter resamples instead of reading the untouched fold
-// as its answer.
-func TestLiveActivityBase_MixedFoldIsNeverPublishedForTheOldGeneration(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
-	seedLiveShellStarts(t, s, 3)
-	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
-		t.Fatalf("first load: %v", err)
-	}
-	fold := &s.jobManager.liveActivityFold
-	snapshot, err := s.jobManager.store.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
-
-	// An append that the extension will fold. An ordinary append keeps the
-	// generation, so the fold and this boundary still agree on it.
-	delta := time.Unix(1_600_000_400, 0).UTC()
-	if err := s.jobManager.store.Append(jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: delta, JobID: "job_before_mixed", Type: jobstore.JobShell,
-		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &delta,
-	}); err != nil {
-		t.Fatalf("append before the mixed extension: %v", err)
-	}
-	grown, err := s.jobManager.store.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after the append: %v", err)
-	}
-	if grown.Generation != snapshot.Generation {
-		t.Fatalf("an ordinary append moved the generation %d -> %d, so the fixture would not be testing a mixed fold", snapshot.Generation, grown.Generation)
-	}
-
-	fold.mu.Lock()
-	before := fold.resultLocked()
-	fold.mu.Unlock()
-
-	// One extension whose validator reports the content changed under it.
-	scan := &liveJobScan{
-		done: make(chan struct{}), cancel: func() {}, attempted: grown.Size,
-		gen: grown.Generation,
-		validate: func(context.Context) (jobstore.CommittedJournalState, error) {
-			changed := grown
-			changed.Generation = grown.Generation + 1
-			return changed, nil
-		},
-	}
-	fold.mu.Lock()
-	fold.scanning = scan
-	fold.mu.Unlock()
-	fold.run(context.Background(), scan, grown.Path)
-
-	fold.mu.Lock()
-	after := fold.resultLocked()
-	published := fold.published
-	fold.mu.Unlock()
-	if !scan.stale {
-		t.Fatal("the extension did not record that the content changed under it")
-	}
-	if after.jobs != before.jobs || published != before.published {
-		t.Fatal("an extension whose bytes the store disowned was published as cache-visible")
-	}
-	var ids []string
-	for rec := range after.jobs.records(s.ID(), activityShellJob, 0) {
-		ids = append(ids, rec.JobID)
-	}
-	if slices.Contains(ids, "job_before_mixed") {
-		t.Fatalf("the disowned extension's row is in the published fold: %v", ids)
-	}
 }
 
 // TestLiveActivityBase_OutOfOrderAppendAdvancesTheEpoch pins the other way a
@@ -1998,7 +1434,7 @@ func TestLiveActivityBase_OutOfOrderAppendAdvancesTheEpoch(t *testing.T) {
 	}
 	// The row is there, and it is ahead of the jobs it precedes in seq order.
 	var ids []string
-	for rec := range after.snapshot.Jobs.records(after.snapshot.SessionID, activityShellJob, 0) {
+	for rec := range after.snapshot.Jobs.Records(after.snapshot.SessionID, jobview.Shell, 0) {
 		ids = append(ids, rec.JobID)
 	}
 	if len(ids) != 3 || ids[0] != "job_out_of_order" {
@@ -2047,7 +1483,7 @@ func TestLiveActivityBase_ObsoleteSnapshotIsResampledBeforeScanning(t *testing.T
 	if err != nil {
 		t.Fatalf("load after truncation: %v", err)
 	}
-	if got := repaired.snapshot.Jobs.len(); got != 1 {
+	if got := activityJobListLen(repaired.snapshot.Jobs); got != 1 {
 		t.Fatalf("repaired load = %d records, want the 1 the file still has", got)
 	}
 	committed, err := s.jobManager.store.CommittedJournal(context.Background())
@@ -2061,27 +1497,30 @@ func TestLiveActivityBase_ObsoleteSnapshotIsResampledBeforeScanning(t *testing.T
 	// The stalled request resumes with its obsolete snapshot. Its scan must run
 	// to the store's current boundary, not the length it remembered.
 	calls := spyLiveActivityScans(t)
-	folded, err := s.jobManager.liveActivityFold.records(context.Background(), stale.Path, stale, func(ctx context.Context) (jobstore.CommittedJournalState, error) {
+	folded, err := s.jobManager.liveActivityFold.Records(context.Background(), stale.Path, stale, func(ctx context.Context) (jobstore.CommittedJournalState, error) {
 		return s.jobManager.store.CommittedJournal(ctx)
-	})
+	}, scanJobJournal)
 	if err != nil {
 		t.Fatalf("stalled read: %v", err)
 	}
-	if got := folded.jobs.len(); got != 1 {
+	if got := activityJobListLen(folded.Jobs); got != 1 {
 		t.Fatalf("stalled read = %d records, want the repaired 1", got)
 	}
-	if len(*calls) != 0 {
-		for _, call := range *calls {
-			if call.endOffset != committed.Size {
-				t.Fatalf("stalled read scanned to %d, want the store's current committed boundary %d", call.endOffset, committed.Size)
-			}
+	for _, call := range *calls {
+		if call.endOffset != committed.Size {
+			t.Fatalf("stalled read scanned to %d, want the store's current committed boundary %d", call.endOffset, committed.Size)
 		}
+	}
+	// The repaired fold already covers that boundary. A store whose metadata
+	// cannot vouch for an unchanged length may still scan it again.
+	if committed.MetadataResolvesWrites && len(*calls) != 0 {
+		t.Fatalf("stalled read scanned %d times, want the repaired fold reused", len(*calls))
 	}
 	// The epoch is the published fold's: the stale request answered for the
 	// current content, so it must not hand a page an epoch from before the
 	// repair it did not perform.
-	if folded.epoch != repaired.snapshot.JobsEpoch {
-		t.Fatalf("stalled read epoch = %d, want the repaired fold's %d", folded.epoch, repaired.snapshot.JobsEpoch)
+	if folded.Epoch != repaired.snapshot.JobsEpoch {
+		t.Fatalf("stalled read epoch = %d, want the repaired fold's %d", folded.Epoch, repaired.snapshot.JobsEpoch)
 	}
 }
 
@@ -2115,9 +1554,9 @@ func TestLiveActivityBase_RebuildsAfterAConfirmedTruncation(t *testing.T) {
 	stale := snapshot
 	stale.Size = snapshot.Size - 1
 	calls := spyLiveActivityScans(t)
-	if _, err := s.jobManager.liveActivityFold.records(context.Background(), stale.Path, stale, func(ctx context.Context) (jobstore.CommittedJournalState, error) {
+	if _, err := s.jobManager.liveActivityFold.Records(context.Background(), stale.Path, stale, func(ctx context.Context) (jobstore.CommittedJournalState, error) {
 		return s.jobManager.store.CommittedJournal(ctx)
-	}); err != nil {
+	}, scanJobJournal); err != nil {
 		t.Fatalf("records at an older boundary: %v", err)
 	}
 	if len(*calls) != 0 {
@@ -2141,7 +1580,7 @@ func TestLiveActivityBase_RebuildsAfterAConfirmedTruncation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load after truncation: %v", err)
 	}
-	if got := base.snapshot.Jobs.len(); got != 1 {
+	if got := activityJobListLen(base.snapshot.Jobs); got != 1 {
 		t.Fatalf("load after truncation = %d records, want the 1 the file still has", got)
 	}
 	// It rebuilt, so the scan started at byte zero rather than resuming past
@@ -2205,7 +1644,7 @@ func TestLiveActivityBase_RetainsItsFoldAcrossManyJournals(t *testing.T) {
 		if err := os.WriteFile(path, append(line, '\n'), 0o644); err != nil {
 			t.Fatalf("write descendant journal: %v", err)
 		}
-		if _, _, _, err := loadCachedJobRecords(context.Background(), path); err != nil {
+		if _, _, _, err := historicalJobFoldCache.Load(context.Background(), path, scanJobJournal); err != nil {
 			t.Fatalf("descendant fold %d: %v", i, err)
 		}
 	}
@@ -2215,701 +1654,11 @@ func TestLiveActivityBase_RetainsItsFoldAcrossManyJournals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLiveActivityBase after visiting descendants: %v", err)
 	}
-	if got := again.snapshot.Jobs.len(); got != total {
+	if got := activityJobListLen(again.snapshot.Jobs); got != total {
 		t.Fatalf("load = %d records, want the complete %d", got, total)
 	}
 	if len(*calls) != 0 {
 		t.Fatalf("the root journal was rescanned %d times after descendant reads, want 0: %+v", len(*calls), *calls)
-	}
-}
-
-// TestLiveActivityBase_KeepsTheScanForARemainingWaiter pins the other half of
-// the fold's lifetime: one caller leaving must not cancel a scan another caller
-// still needs. Only the last waiter leaving stops the read.
-func TestLiveActivityBase_KeepsTheScanForARemainingWaiter(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
-	seedLiveShellStarts(t, s, 3)
-
-	// Every scan blocks until the test releases it, so both callers are inside
-	// the same read when the first one is canceled.
-	var scans atomic.Int32
-	entered := make(chan struct{}, 4)
-	release := make(chan struct{})
-	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
-		scans.Add(1)
-		entered <- struct{}{}
-		select {
-		case <-release:
-		case <-ctx.Done():
-			return nil, 0, ctx.Err()
-		}
-		return original(ctx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
-
-	firstCtx, cancelFirst := context.WithCancel(context.Background())
-	first := make(chan error, 1)
-	go func() {
-		_, err := loadLiveActivityBase(firstCtx, s)
-		first <- err
-	}()
-	<-entered
-
-	// A second caller joins the same cold fold rather than starting another.
-	survivor := make(chan error, 1)
-	go func() {
-		_, err := loadLiveActivityBase(context.Background(), s)
-		survivor <- err
-	}()
-	// Wait until the survivor has registered as a waiter on that same scan:
-	// canceling the first caller before it does would leave the scan with no
-	// waiters and legitimately stop it. Parking is the event under test, so
-	// read it rather than guessing at a delay.
-	testwait.Until(t, "the second caller to join the shared scan", func() bool {
-		f := &s.jobManager.liveActivityFold
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.scanning != nil && f.scanning.waiters == 2
-	})
-
-	cancelFirst()
-	if err := <-first; !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled caller = %v, want context.Canceled", err)
-	}
-
-	// The survivor's scan is still alive: releasing it lets that caller finish
-	// with the full result instead of inheriting the canceled caller's fate.
-	close(release)
-	if err := <-survivor; err != nil {
-		t.Fatalf("surviving caller = %v, want the shared scan's result", err)
-	}
-	if got := scans.Load(); got != 1 {
-		t.Fatalf("scans = %d, want the one read both callers shared", got)
-	}
-}
-
-// TestLiveActivityBase_SharedScanValidationOutlivesTheCanceledFirstCaller pins
-// the context a shared scan validates with.
-//
-// A scan belongs to every request waiting on it, not to the one that started
-// it: the first caller can be canceled while a second still holds the fold
-// request open, and the scan's own context — detached from that first request —
-// stays live until the last waiter leaves. Prepublication validation runs on
-// the scan, so it must use the scan's context. Closing over the starting
-// caller's context instead makes a canceled request decide a surviving one's
-// answer, and only in the case validation does real work: a journal that gained
-// a torn tail during the scan enters tail recovery, which stops on a canceled
-// context, so the surviving caller is handed the canceled caller's error.
-//
-// The fixture forces exactly that window. The shared scan blocks mid-read; the
-// starting caller is canceled; a partial record is appended behind the store's
-// back; then the scan is released to validate. The surviving request must
-// succeed with the complete fold, the shared scan must record that the content
-// changed under it, and the store's tail repair must have removed the fragment.
-func TestLiveActivityBase_SharedScanValidationOutlivesTheCanceledFirstCaller(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
-	const seeded = 3
-	seedLiveShellStarts(t, s, seeded)
-	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
-		t.Fatalf("first load: %v", err)
-	}
-	journal, err := s.jobManager.store.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
-
-	// One committed append for the shared scan to fold, so the scan has work to
-	// do and its boundary sits past the fold the first load published.
-	delta := time.Unix(1_600_000_900, 0).UTC()
-	if err := s.jobManager.store.Append(jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: delta, JobID: "job_shared_delta", Type: jobstore.JobShell,
-		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &delta,
-	}); err != nil {
-		t.Fatalf("append the delta the shared scan folds: %v", err)
-	}
-	prefix, err := s.jobManager.store.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after the append: %v", err)
-	}
-
-	var scans atomic.Int32
-	entered := make(chan struct{}, 1)
-	release := make(chan struct{})
-	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
-		if scans.Add(1) == 1 {
-			entered <- struct{}{}
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return nil, 0, ctx.Err()
-			}
-		}
-		return original(ctx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
-
-	firstCtx, cancelFirst := context.WithCancel(context.Background())
-	first := make(chan error, 1)
-	go func() {
-		_, err := loadLiveActivityBase(firstCtx, s)
-		first <- err
-	}()
-	<-entered
-
-	// A second caller joins that same read rather than starting another, and is
-	// still waiting when the first one leaves.
-	survivor := make(chan error, 1)
-	go func() {
-		_, err := loadLiveActivityBase(context.Background(), s)
-		survivor <- err
-	}()
-	testwait.Until(t, "the second caller to join the shared scan", func() bool {
-		f := &s.jobManager.liveActivityFold
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.scanning != nil && f.scanning.waiters == 2
-	})
-	f := &s.jobManager.liveActivityFold
-	f.mu.Lock()
-	shared := f.scanning
-	f.mu.Unlock()
-
-	cancelFirst()
-	if err := <-first; !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled caller = %v, want context.Canceled", err)
-	}
-
-	// A torn trailing record lands on the journal while the shared scan is in
-	// flight and past its boundary, so the scan itself never reads it. The
-	// prepublication boundary read is the next thing to touch the file, and it
-	// has to repair the tail — the part of the read that stops on a canceled
-	// context.
-	torn := []byte(`{"kind":"job_started","seq":99,`)
-	appendRaw(t, journal.Path, torn)
-	if got := scans.Load(); got != 1 {
-		t.Fatalf("scans = %d before the shared scan was released, want the one blocked read", got)
-	}
-
-	close(release)
-	if err := <-survivor; err != nil {
-		t.Fatalf("surviving caller = %v, want the shared scan's result validated on the scan's own context", err)
-	}
-	// Validation is the first boundary read after the fragment landed: the
-	// survivor cannot pass the scan's completion, so nothing else can have
-	// touched the tail before it. A canceled context makes that read fail
-	// outright, which is the error this test did not get.
-	if shared.err != nil {
-		t.Fatalf("shared scan recorded %v, want validation to complete on the scan's own context", shared.err)
-	}
-	if !shared.stale {
-		t.Fatal("the shared scan published a fold without recording the content change validation saw")
-	}
-
-	// Read the journal BEFORE any later load can touch it: validation is the
-	// first boundary read after the fragment landed, the survivor cannot pass
-	// the scan's completion until it returned, and it is back to the committed
-	// prefix with the fragment and nothing else cut.
-	raw := mustReadCurrentJournal(t, journal.Path)
-	if bytes.Contains(raw, torn) {
-		t.Fatalf("the journal still holds the torn trailing record %q: validation never reached tail recovery on a live context", torn)
-	}
-	if len(raw) != int(prefix.Size) {
-		t.Fatalf("journal is %d bytes after the repair, want the committed prefix %d: the tail repair must cut the fragment and nothing else", len(raw), prefix.Size)
-	}
-
-	// The surviving request answered for the repaired content: every seeded row
-	// plus the delta.
-	repaired, err := loadLiveActivityBase(context.Background(), s)
-	if err != nil {
-		t.Fatalf("load after the shared scan: %v", err)
-	}
-	if got, want := repaired.snapshot.Jobs.len(), seeded+1; got != want {
-		t.Fatalf("records after the shared scan = %d, want the complete %d", got, want)
-	}
-}
-
-// TestLiveActivityBase_UnreliableTimestampsRefoldASameLengthJournal pins the one
-// case a length and a generation cannot decide.
-//
-// The store calibrates itself for a filesystem whose appends do not move the
-// modification time, and answers its own reads by re-reading (see
-// fileCursor.disabled). A reader outside the store has no cursor to disable. It
-// compares a byte length and a content generation, and on such a filesystem a
-// same-length in-place rewrite moves neither: appends there never moved the
-// time, so the rewrite's time is the same frozen value the fold already
-// recorded. Reusing the fold would keep serving the rows the rewrite removed for
-// as long as the session stays idle.
-//
-// The counterweight is deliberate and asserted too: an ordinary append still
-// extends the fold rather than refolding it. A different length is a change an
-// append explains, so it is not this blind spot.
-// TestLiveActivityBase_DoesNotReadTheIndexWhileAnExtensionOwnsIt pins H1.
-//
-// An extension mutates the fold's position map in place — that is what makes it
-// cost the delta instead of the history — and it does so outside f.mu. A request
-// that resolved the memo's indexed lookups against that map while an extension
-// was running was therefore reading and writing the same map from two
-// goroutines, which in Go terminates the process rather than returning an error.
-// An ordinary activity read must not be able to crash the daemon.
-//
-// The observable property is the rule that removes the race: while an extension
-// owns the index, lookups go to the immutable list instead. The list answers the
-// same questions, so the rows are identical — what changes is that nothing reads
-// the map the extension is writing.
-func TestLiveActivityBase_DoesNotReadTheIndexWhileAnExtensionOwnsIt(t *testing.T) {
-	started := time.Unix(1_600_000_000, 0).UTC()
-	list := newActivityJobList([]*jobstore.JobRecord{
-		{JobID: "job_000001", Type: jobstore.JobShell, StartedAt: started},
-		{JobID: "job_000002", Type: jobstore.JobShell, StartedAt: started},
-	})
-	live := map[string]*jobstore.JobRecord{
-		"job_000001": {JobID: "job_000001", Type: jobstore.JobShell, StartedAt: started},
-		"job_000002": {JobID: "job_000002", Type: jobstore.JobShell, StartedAt: started},
-	}
-
-	var f liveJobFold
-	positions := &activityJobPositions{
-		of:   map[string]int{"job_000001": 0, "job_000002": 1},
-		list: list,
-	}
-	result := liveJobFoldResult{jobs: list, positions: positions, published: 1}
-	// Warm the memo with no extension running: the indexed path answers it.
-	warm := f.liveRows(result, live)
-	if len(warm) != 2 {
-		t.Fatalf("warm live rows = %d answers, want 2", len(warm))
-	}
-
-	// A distinct live set, so the memo cannot answer from the warm call, and an
-	// extension that owns the index while this request resolves its lookups.
-	held := map[string]*jobstore.JobRecord{
-		"job_000001": {JobID: "job_000001", Type: jobstore.JobShell, StartedAt: started},
-	}
-	f.scanning = &liveJobScan{done: make(chan struct{})}
-	visitedBefore := activityJobDurableVisits.Load()
-	rows := f.liveRows(result, held)
-	if visited := activityJobDurableVisits.Load() - visitedBefore; visited == 0 {
-		t.Fatal("a lookup was answered from the position index while an extension owned it; that read races the extension's in-place write to the same map")
-	}
-	// The answer is still the list's, so the rule costs correctness nothing.
-	row, ok := rows["job_000001"]
-	if !ok || !row.row {
-		t.Fatalf("live rows while an extension owned the index = %+v, want job_000001 placed in the list", rows)
-	}
-}
-
-// TestLiveActivityBase_RewriteThatChangesACountedRowAdvancesTheEpoch pins
-// medium 2.
-//
-// A continuation's resume index is an ordinal among the SHELL rows a session
-// owns, not among all rows. A rewrite can keep every job ID in place and in the
-// same order while turning an earlier row from a shell job into an unsupported
-// one, or handing it to a different owner. Every index after that row moves, so
-// resuming at the old index names a different job and skips one the reader never
-// saw.
-//
-// A fingerprint of the job IDs alone reads that rewrite as no change at all and
-// leaves the epoch alone. The epoch has to cover what paging counts.
-func TestLiveActivityBase_RewriteThatChangesACountedRowAdvancesTheEpoch(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "jobs.jsonl")
-	const session = "session-a"
-	original := `{"seq":1,"kind":"job_started","job_id":"job_000001","type":"shell","owner_session_id":"session-a"}` + "\n" +
-		`{"seq":2,"kind":"job_started","job_id":"job_000002","type":"shell","owner_session_id":"session-a"}` + "\n"
-	if err := os.WriteFile(target, []byte(original), 0o644); err != nil {
-		t.Fatalf("write journal: %v", err)
-	}
-	state := func(size int64, gen uint64) jobstore.CommittedJournalState {
-		return jobstore.CommittedJournalState{
-			Path: target, Size: size, Generation: gen,
-			MetadataResolvesWrites: true,
-		}
-	}
-
-	var f liveJobFold
-	first, err := f.records(context.Background(), target, state(int64(len(original)), 1), nil)
-	if err != nil {
-		t.Fatalf("first read: %v", err)
-	}
-	if got := first.jobs.counts(session).shell; got != 2 {
-		t.Fatalf("first read has %d owned shell rows, want the 2 the journal carries", got)
-	}
-
-	// The rewrite keeps both job IDs, in order and at the same length, and
-	// changes the FIRST row's class. The resume index counts one fewer row
-	// before job_000002, so any continuation past it now names the wrong job.
-	rewritten := `{"seq":1,"kind":"job_started","job_id":"job_000001","type":"other","owner_session_id":"session-a"}` + "\n" +
-		`{"seq":2,"kind":"job_started","job_id":"job_000002","type":"shell","owner_session_id":"session-a"}` + "\n"
-	if len(rewritten) != len(original) {
-		t.Fatalf("fixture rewrite is %d bytes, want the %d that keeps the length unchanged", len(rewritten), len(original))
-	}
-	if err := os.WriteFile(target, []byte(rewritten), 0o644); err != nil {
-		t.Fatalf("write rewrite: %v", err)
-	}
-
-	second, err := f.records(context.Background(), target, state(int64(len(rewritten)), 2), nil)
-	if err != nil {
-		t.Fatalf("read after the rewrite: %v", err)
-	}
-	if got := second.jobs.counts(session).shell; got != 1 {
-		t.Fatalf("after the rewrite there are %d owned shell rows, want the 1 the rewrite leaves", got)
-	}
-	if second.epoch == first.epoch {
-		t.Fatalf("epoch = %d after a rewrite that changed a row the resume index counts, want it above the %d the previous page was minted over: resuming would skip an unread job", second.epoch, first.epoch)
-	}
-}
-
-// TestLiveActivityBase_AppendThatChangesACountedRowKeepsThePagingEpoch pins
-// Medium 4.
-//
-// A warm extension accumulates each row's paging contribution, subtracting the
-// old value and adding the new one so it stays O(delta). ApplyJob updates the
-// record IN PLACE and returns the same pointer, so reading the contribution
-// after it reads the new value twice: the difference is zero and the fold's sum
-// keeps describing the row the event replaced.
-//
-// That sum is what a later verification rebuild is compared against. On a
-// filesystem whose timestamps cannot vouch for the content, a read at an
-// unchanged length refolds to be sure the bytes are the same, and the epoch
-// moves only if the rows or their contributions moved. A sum left describing
-// the old row makes a rebuild that found NOTHING changed look like a change, so
-// the epoch advances and every outstanding continuation is refused — the
-// continuation is invalidated by a read that proved nothing moved.
-//
-// So the assertion is the continuation's: after an append that changes a
-// counted row, a verification read at an unchanged boundary must not advance
-// the epoch.
-func TestLiveActivityBase_AppendThatChangesACountedRowKeepsThePagingEpoch(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "jobs.jsonl")
-	const session = "session-a"
-	original := `{"seq":1,"kind":"job_started","job_id":"job_000001","type":"shell","owner_session_id":"session-a"}` + "\n" +
-		`{"seq":2,"kind":"job_started","job_id":"job_000002","type":"shell","owner_session_id":"session-a"}` + "\n"
-	if err := os.WriteFile(target, []byte(original), 0o644); err != nil {
-		t.Fatalf("write journal: %v", err)
-	}
-	state := func(size int64, gen uint64, vouched bool) jobstore.CommittedJournalState {
-		return jobstore.CommittedJournalState{
-			Path: target, Size: size, Generation: gen,
-			MetadataResolvesWrites: vouched,
-		}
-	}
-
-	var f liveJobFold
-	first, err := f.records(context.Background(), target, state(int64(len(original)), 1, true), nil)
-	if err != nil {
-		t.Fatalf("first read: %v", err)
-	}
-	if got := first.jobs.counts(session).shell; got != 2 {
-		t.Fatalf("first read has %d owned shell rows, want the 2 the journal carries", got)
-	}
-
-	// An append that changes job_000001's class. Nothing is removed and the
-	// order is untouched: every row stays where it was, and only the row's own
-	// contribution moves.
-	delta := `{"seq":3,"kind":"job_started","job_id":"job_000001","type":"other","owner_session_id":"session-a"}` + "\n"
-	file, err := os.OpenFile(target, os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		t.Fatalf("open for append: %v", err)
-	}
-	if _, err := file.WriteString(delta); err != nil {
-		_ = file.Close()
-		t.Fatalf("append the class change: %v", err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatalf("close after append: %v", err)
-	}
-
-	extended, err := f.records(context.Background(), target, state(int64(len(original)+len(delta)), 1, true), nil)
-	if err != nil {
-		t.Fatalf("read after the append: %v", err)
-	}
-	if got := extended.jobs.counts(session).shell; got != 1 {
-		t.Fatalf("after the append there are %d owned shell rows, want the 1 the append leaves", got)
-	}
-
-	// The fold's paging sum is its promise that it describes the rows it
-	// published. Recount it from those rows — independently of the arithmetic
-	// the extension used — and the two must agree. A sum left describing the
-	// row the append replaced fails here, and in production it is what a later
-	// rebuild is compared against: the rebuild recounts correctly, the sums
-	// disagree over an unchanged list, the epoch advances, and every
-	// outstanding continuation is refused by a read that proved nothing moved.
-	var recount uint64
-	for rec := range extended.jobs.all() {
-		recount += foldJobPagingContribution(rec)
-	}
-	if got := f.fold.pagingSum; got != recount {
-		t.Fatalf("the extended fold's paging sum = %d, but its published rows recount to %d: the sum still describes the row the append replaced, so a later rebuild over these same rows disagrees and refuses a valid continuation", got, recount)
-	}
-
-	// And the rows themselves are right: the append changed one row's class.
-	if got := extended.jobs.counts(session).shell; got != 1 {
-		t.Fatalf("after the append there are %d owned shell rows, want the 1 the append leaves", got)
-	}
-}
-
-// TestLiveActivityBase_SameLengthRewriteThenAppendOnUnreliableMetadata pins
-// medium 6.
-//
-// A same-length rewrite is invisible to a store whose timestamps cannot resolve
-// writes: nothing moved, so nothing says the bytes moved either. The rewrite
-// leaves the pre-write sample untouched, and an ordinary append afterwards books
-// a LARGER length under the SAME generation. That is enough for a length-based
-// rule to call the extension ordinary: the boundary grew, and the fold's
-// recorded length differs from the caller's — so the extension resumes from the
-// cached prefix.
-//
-// But that prefix was decoded from the file the rewrite replaced. Extending it
-// serves rows the rewrite removed alongside the append that followed. On this
-// filesystem nothing available can vouch for the prefix, so the only honest
-// answer is to rebuild it.
-func TestLiveActivityBase_SameLengthRewriteThenAppendOnUnreliableMetadata(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "jobs.jsonl")
-	first := []byte(`{"seq":1,"kind":"job_started","job_id":"job_000001"}` + "\n")
-	if err := os.WriteFile(target, first, 0o644); err != nil {
-		t.Fatalf("write journal: %v", err)
-	}
-	state := func(size int64) jobstore.CommittedJournalState {
-		return jobstore.CommittedJournalState{
-			Path: target, Size: size, Generation: 0,
-			// This filesystem cannot tell one of the store's own writes from no
-			// write at all, so a length is not evidence the prefix is intact.
-			MetadataResolvesWrites: false,
-		}
-	}
-
-	var f liveJobFold
-	if _, err := f.records(context.Background(), target, state(int64(len(first))), nil); err != nil {
-		t.Fatalf("first read: %v", err)
-	}
-
-	// Rewrite the prefix to a different job of exactly the same length, then
-	// append: the store's generation does not move, only the length does.
-	rewritten := []byte(`{"seq":1,"kind":"job_started","job_id":"job_999999"}` + "\n")
-	if len(rewritten) != len(first) {
-		t.Fatalf("fixture rewritten line is %d bytes, want the %d that keeps the length unchanged", len(rewritten), len(first))
-	}
-	appended := []byte(`{"seq":2,"kind":"job_started","job_id":"job_000002"}` + "\n")
-	body := append(append([]byte(nil), rewritten...), appended...)
-	if err := os.WriteFile(target, body, 0o644); err != nil {
-		t.Fatalf("write rewritten journal: %v", err)
-	}
-
-	result, err := f.records(context.Background(), target, state(int64(len(body))), nil)
-	if err != nil {
-		t.Fatalf("read after a same-length rewrite and an append: %v", err)
-	}
-	var ids []string
-	for rec := range result.jobs.all() {
-		ids = append(ids, rec.JobID)
-	}
-	if len(ids) != 2 || ids[0] != "job_999999" || ids[1] != "job_000002" {
-		t.Fatalf("rows after the rewrite and append = %v, want [job_999999 job_000002]: the page must not keep the row the rewrite removed", ids)
-	}
-}
-
-// TestLiveActivityBase_VerificationRebuildKeepsThePagingEpoch pins M5.
-//
-// On a filesystem whose timestamps cannot vouch for the content, a read at an
-// unchanged length refolds the bytes to be sure they are the same bytes. That
-// rebuild proves nothing moved — and the epoch is what a continuation is fenced
-// on. Advancing it there means fetching the next page performs the same
-// verification that refuses the previous page's token, so every page after the
-// first is rejected for as long as the filesystem stays unreliable.
-//
-// The epoch moves for the PAGING consequence of a rebuild, so a rebuild that
-// reproduces the same rows in the same order must leave it alone.
-func TestLiveActivityBase_VerificationRebuildKeepsThePagingEpoch(t *testing.T) {
-	const gen = uint64(7)
-	dir := t.TempDir()
-	target := filepath.Join(dir, "jobs.jsonl")
-	body := []byte(`{"seq":1,"kind":"job_started","job_id":"job_000001"}` + "\n" +
-		`{"seq":2,"kind":"job_started","job_id":"job_000002"}` + "\n")
-	if err := os.WriteFile(target, body, 0o644); err != nil {
-		t.Fatalf("write journal: %v", err)
-	}
-	state := func() jobstore.CommittedJournalState {
-		return jobstore.CommittedJournalState{
-			Path: target, Size: int64(len(body)), Generation: gen,
-			// This store has proven its own appends cannot move the mtime, so
-			// an unchanged length is not evidence the bytes are unchanged.
-			MetadataResolvesWrites: false,
-		}
-	}
-
-	var f liveJobFold
-	first, err := f.records(context.Background(), target, state(), nil)
-	if err != nil {
-		t.Fatalf("first read: %v", err)
-	}
-	// The second read at the same boundary cannot reuse the fold it inherited,
-	// so it refolds those bytes. The rebuild must reproduce the same order.
-	second, err := f.records(context.Background(), target, state(), nil)
-	if err != nil {
-		t.Fatalf("second read: %v", err)
-	}
-	if second.epoch != first.epoch {
-		t.Fatalf("epoch = %d after a verification rebuild over unchanged bytes, want the %d it had: advancing it refuses the continuation minted by the page before it", second.epoch, first.epoch)
-	}
-	if got := second.jobs.len(); got != 2 {
-		t.Fatalf("the verification rebuild produced %d rows, want the 2 on disk", got)
-	}
-}
-
-// TestLiveActivityBase_SameLengthRewriteAtGenerationZero pins M3.
-//
-// The store's first published content is generation zero, and the fold's record
-// of "the generation I refolded myself" started at zero too. Testing that value
-// alone therefore treated a fold this request INHERITED as one it had built —
-// and on an unreliable-timestamp store that is exactly the same-length rewrite
-// blind spot. The bytes changed, nothing moved to say so, and the inherited rows
-// were served as though this call had just read them.
-//
-// The rewrite below happens at generation zero, which is the case the value
-// alone cannot tell apart from "never refolded".
-func TestLiveActivityBase_SameLengthRewriteAtGenerationZero(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "jobs.jsonl")
-	first := []byte(`{"seq":1,"kind":"job_started","job_id":"job_000001"}` + "\n")
-	if err := os.WriteFile(target, first, 0o644); err != nil {
-		t.Fatalf("write journal: %v", err)
-	}
-	// Generation zero: the store's initial content.
-	unreliable := func(size int64) jobstore.CommittedJournalState {
-		return jobstore.CommittedJournalState{
-			Path: target, Size: size, Generation: 0,
-			MetadataResolvesWrites: false,
-		}
-	}
-
-	var f liveJobFold
-	if _, err := f.records(context.Background(), target, unreliable(int64(len(first))), nil); err != nil {
-		t.Fatalf("first read: %v", err)
-	}
-	second := []byte(`{"seq":1,"kind":"job_started","job_id":"job_999999"}` + "\n")
-	if len(second) != len(first) {
-		t.Fatalf("fixture rewrite changed the length (%d -> %d)", len(first), len(second))
-	}
-	if err := os.WriteFile(target, second, 0o644); err != nil {
-		t.Fatalf("rewrite journal: %v", err)
-	}
-	got, err := f.records(context.Background(), target, unreliable(int64(len(second))), nil)
-	if err != nil {
-		t.Fatalf("read after the rewrite: %v", err)
-	}
-	var ids []string
-	for _, chunk := range got.jobs.chunks {
-		for _, rec := range chunk.records {
-			if rec != nil {
-				ids = append(ids, rec.JobID)
-			}
-		}
-	}
-	if len(ids) != 1 || ids[0] != "job_999999" {
-		t.Fatalf("records after a same-length rewrite at generation zero = %v, want only job_999999: an inherited fold was treated as this request's own rebuild", ids)
-	}
-}
-
-func TestLiveActivityBase_UnreliableTimestampsRefoldASameLengthJournal(t *testing.T) {
-	const (
-		path = "jobs.jsonl"
-		gen  = uint64(7)
-	)
-	dir := t.TempDir()
-	target := filepath.Join(dir, path)
-	first := []byte(`{"seq":1,"kind":"job_started","job_id":"job_000001"}` + "\n")
-	if err := os.WriteFile(target, first, 0o644); err != nil {
-		t.Fatalf("write journal: %v", err)
-	}
-
-	var f liveJobFold
-	unreliable := func(size int64) jobstore.CommittedJournalState {
-		return jobstore.CommittedJournalState{
-			Path: target, Size: size, Generation: gen,
-			// The store has proven its own appends cannot move the mtime here.
-			MetadataResolvesWrites: false,
-		}
-	}
-	trusting := func(size int64) jobstore.CommittedJournalState {
-		state := unreliable(size)
-		state.MetadataResolvesWrites = true
-		return state
-	}
-	ids := func(result liveJobFoldResult) []string {
-		var out []string
-		if result.jobs == nil {
-			return out
-		}
-		for _, chunk := range result.jobs.chunks {
-			for _, rec := range chunk.records {
-				if rec != nil {
-					out = append(out, rec.JobID)
-				}
-			}
-		}
-		return out
-	}
-
-	// A first read at an unreliable-metadata store builds the fold from what is
-	// on disk. Nothing is inherited here, so it is allowed to.
-	if _, err := f.records(context.Background(), target, unreliable(int64(len(first))), nil); err != nil {
-		t.Fatalf("first read: %v", err)
-	}
-	// The rewrite: same length, different job.
-	second := []byte(`{"seq":1,"kind":"job_started","job_id":"job_999999"}` + "\n")
-	if len(second) != len(first) {
-		t.Fatalf("fixture rewrite changed the length (%d -> %d)", len(first), len(second))
-	}
-	if err := os.WriteFile(target, second, 0o644); err != nil {
-		t.Fatalf("rewrite journal: %v", err)
-	}
-	got, err := f.records(context.Background(), target, unreliable(int64(len(second))), nil)
-	if err != nil {
-		t.Fatalf("read after the rewrite: %v", err)
-	}
-	if ids := ids(got); len(ids) != 1 || ids[0] != "job_999999" {
-		t.Fatalf("records after a same-length rewrite at an unreliable-metadata store = %v, want only job_999999: the fold was reused at an unchanged length", ids)
-	}
-
-	// The counterweight: the very same reuse, at a length an append explains, is
-	// still a cache hit. Build a fold over a longer journal and ask for a
-	// shorter boundary, which is the ordinary append shape seen from the other
-	// side (a caller that sampled before the append).
-	longer := append(slices.Clone(second), []byte(`{"seq":2,"kind":"job_started","job_id":"job_000002"}`+"\n")...)
-	if err := os.WriteFile(target, longer, 0o644); err != nil {
-		t.Fatalf("extend journal: %v", err)
-	}
-	if _, err := f.records(context.Background(), target, unreliable(int64(len(longer))), nil); err != nil {
-		t.Fatalf("read after the append: %v", err)
-	}
-	behind, err := f.records(context.Background(), target, unreliable(int64(len(second))), nil)
-	if err != nil {
-		t.Fatalf("read behind the append: %v", err)
-	}
-	if ids := ids(behind); len(ids) != 2 {
-		t.Fatalf("records at a shorter boundary = %v, want the 2 the fold already holds: a differing length is not the blind spot and must stay a cache hit", ids)
-	}
-
-	// And on a store whose metadata can resolve a write, the unchanged length is
-	// evidence: the same rewrite without touching the size is caught by the
-	// generation, so no refold is needed here and the fold is reused as before.
-	var trustingFold liveJobFold
-	if _, err := trustingFold.records(context.Background(), target, trusting(int64(len(longer))), nil); err != nil {
-		t.Fatalf("trusting first read: %v", err)
-	}
-	if _, err := trustingFold.records(context.Background(), target, trusting(int64(len(longer))), nil); err != nil {
-		t.Fatalf("trusting second read: %v", err)
 	}
 }
 
@@ -2920,9 +1669,8 @@ func TestLiveActivityBase_UnreliableTimestampsRefoldASameLengthJournal(t *testin
 // Two lanes, side by side on the SAME journal, because the comparison is the
 // point and a single number would not show it:
 //
-//   - before: Store.Load, the cached whole-history read, which decodes
-//     only finished jobs' starts on an unchanged journal but still clones every
-//     record on each call.
+//   - before: Store.Load, the cached whole-history read, which decodes nothing
+//     on an unchanged journal but still clones every record on each call.
 //   - after: the incremental fold, which reads only what was appended since the
 //     previous refresh.
 //
@@ -2973,8 +1721,8 @@ func benchRefresh(b *testing.B, total int, shape string, fold bool) {
 	// the records it returns.
 	//
 	// Those are different numbers for the baseline. Store.Load serves its
-	// cached fold once the journal is unchanged, so with no finished job here it
-	// decodes nothing and returns the whole history: a "rows" metric built from the returned slice
+	// cached fold once the journal is unchanged, so it decodes nothing and
+	// returns the whole history: a "rows" metric built from the returned slice
 	// would report the baseline at 6000 rows per refresh no matter what it cost,
 	// and comparing the incremental path against that number would be comparing
 	// a decode count against a record count. The seams below are where each lane
@@ -2986,19 +1734,17 @@ func benchRefresh(b *testing.B, total int, shape string, fold bool) {
 	// scanner, and decodedRead already counts them at the store seam.
 	var scannedRows int64
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(b, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		events, toOffset, err := original(ctx, path, fromOffset, limits)
 		scannedRows += int64(len(events))
 		return events, toOffset, err
-	}
-	b.Cleanup(func() { scanJobJournal = original })
+	})
 	var storeDecodedRows int64
 	originalDecode := jobstore.DecodeJournalEvent
-	jobstore.DecodeJournalEvent = func(data []byte, v any) error {
+	testswap.Swap(b, &jobstore.DecodeJournalEvent, func(data []byte, v any) error {
 		storeDecodedRows++
 		return originalDecode(data, v)
-	}
-	b.Cleanup(func() { jobstore.DecodeJournalEvent = originalDecode })
+	})
 
 	// Prime BOTH lanes so every measured iteration is the refresh shape a
 	// subscription actually repeats, not a first cold read.
@@ -3047,7 +1793,7 @@ func benchRefresh(b *testing.B, total int, shape string, fold bool) {
 			if err != nil {
 				b.Fatalf("loadLiveActivityBase: %v", err)
 			}
-			recordsReturned += int64(loaded.snapshot.Jobs.len())
+			recordsReturned += int64(activityJobListLen(loaded.snapshot.Jobs))
 			return
 		}
 		records, err := s.jobManager.store.Load()

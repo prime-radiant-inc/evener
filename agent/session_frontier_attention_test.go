@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -31,7 +32,7 @@ func TestExecutionFrontierAttentionFirstPersistDuringHeldProvider(t *testing.T) 
 			}
 			armOneRootAttention(t, s, "dlg_first", "delegate:first-frontier")
 			gate := newFrontierFileGate(t)
-			adapter.script(func(context.Context) (llm.Response, error) {
+			adapter.Script(func(context.Context) (llm.Response, error) {
 				gate.wait()
 				return agenttest.FinalResponse("opaque-attention-response"), nil
 			})
@@ -50,11 +51,11 @@ func TestExecutionFrontierAttentionFirstPersistDuringHeldProvider(t *testing.T) 
 			var reads atomic.Int32
 			if failReadBack {
 				updateSessionTestConfig(s, func(cfg *testConfig) {
-					cfg.delegateAttentionReadFold = func(path, id string) (delegateAttentionFold, error) {
+					cfg.delegateAttentionReadFold = func(path, id string) (attentionfold.Fold, error) {
 						if reads.Add(1) == 2 {
-							return delegateAttentionFold{}, errFrontierFileFault
+							return attentionfold.Fold{}, errFrontierFileFault
 						}
-						return readDelegateAttentionFold(path, id)
+						return attentionfold.Read(path, id)
 					}
 				})
 			}
@@ -87,7 +88,7 @@ func TestExecutionFrontierAttentionFirstPersistDuringHeldProvider(t *testing.T) 
 						continue
 					}
 					break waitForSignal
-				case <-time.After(30 * time.Second): // TRIPWIRE: only queued delivery remains while the provider is held; 30s guards a lost signal.
+				case <-time.After(30 * time.Second):
 					t.Fatal("attention first persist emitted no signal while provider held")
 				}
 			}
@@ -127,7 +128,7 @@ func TestExecutionFrontierAutomaticCompactionFirstPersist(t *testing.T) {
 	forcePressureAbove(t, s, 0.85)
 	armOneRootAttention(t, s, "dlg_compact", "delegate:compact-frontier")
 	gate := newFrontierFileGate(t)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		gate.wait()
 		return agenttest.FinalResponse("opaque-compaction-response"), nil
 	})
@@ -181,7 +182,7 @@ func TestExecutionFrontierAutomaticCompactionFirstPersist(t *testing.T) {
 				}
 			}
 			return
-		case <-time.After(30 * time.Second): // TRIPWIRE: the checkpoint is recorded; 30s guards queued delivery before the held provider finishes.
+		case <-time.After(30 * time.Second):
 			t.Fatal("automatic checkpoint emitted no first-record signal")
 		}
 	}

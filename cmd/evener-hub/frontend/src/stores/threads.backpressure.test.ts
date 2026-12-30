@@ -190,11 +190,8 @@ test("a refusal's storage notification does not itself redispatch the refused ro
 
   // Drain every storage and projection async the refusal kicked off: the
   // rollback's notification, the commit feed's projection refresh, the
-  // marker prune. Each round is bounded so a busy loop cannot hang the
-  // drain itself; any quiet gap lets one settle through.
-  for (let round = 0; round < 3; round++) {
-    await Promise.race([settleProjectionWorkForTests(), new Promise((resolve) => setTimeout(resolve, 100))]);
-  }
+  // marker prune.
+  await settleProjectionWorkForTests();
 
   expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
   expect(threadsStore.getState().transientRefusalPaces.get("ref_a")?.attempt).toBe(1);
@@ -300,9 +297,7 @@ test("a refusal rolling back to residual evidence does not redispatch the row", 
 
   // The same bounded drain as the clean-refusal test: nothing may redispatch
   // the row before the ordinary discovery cadence gets its turn.
-  for (let round = 0; round < 3; round++) {
-    await Promise.race([settleProjectionWorkForTests(), new Promise((resolve) => setTimeout(resolve, 100))]);
-  }
+  await settleProjectionWorkForTests();
 
   expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
   restoreScheduler();

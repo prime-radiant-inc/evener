@@ -179,18 +179,19 @@ func TestManagerModeClearColdRead(t *testing.T) {
 	cold := dialHubRPC(t, hub)
 	defer cold.Close()
 	mustInitializeHubClient(t, cold)
-	for _, selected := range []struct{ ref, instance string }{
-		{"local:" + instance, instance},
-		{"local:" + currentInstance, currentInstance},
-		{ref, initial.Thread.Evener.InstanceID},
+	// The newest instance keeps answering for the conversation, under either
+	// name; the one between the two Clears answers for itself.
+	for _, selected := range []struct{ requested, ref, instance string }{
+		{"local:" + instance, "local:" + instance, instance},
+		{"local:" + currentInstance, ref, currentInstance},
+		{ref, ref, currentInstance},
 	} {
-		requested := selected.ref
-		read, err := cold.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: requested})
+		read, err := cold.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: selected.requested})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if read.Thread.Evener.Ref != requested || read.Thread.Evener.InstanceID != selected.instance || !read.Thread.Evener.Manager {
-			t.Errorf("cold read %s = %+v, want selected instance %s with Manager", requested, read.Thread.Evener, selected.instance)
+		if read.Thread.Evener.Ref != selected.ref || read.Thread.Evener.InstanceID != selected.instance || !read.Thread.Evener.Manager {
+			t.Errorf("cold read %s = %+v, want instance %s as %s with Manager", selected.requested, read.Thread.Evener, selected.instance, selected.ref)
 		}
 	}
 	if _, err := cold.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
@@ -239,7 +240,7 @@ func TestManagerModeClearColdRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resumed.Thread.Evener.Ref != canonicalCurrentRef || resumed.Thread.Evener.InstanceID != currentInstance || !resumed.Thread.Evener.Manager {
+	if resumed.Thread.Evener.Ref != ref || resumed.Thread.Evener.InstanceID != currentInstance || !resumed.Thread.Evener.Manager {
 		t.Fatalf("resumed projection = %+v", resumed.Thread.Evener)
 	}
 	if err := f.launchInitial(); err != nil {

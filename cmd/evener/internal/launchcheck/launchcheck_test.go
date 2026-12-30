@@ -1102,6 +1102,10 @@ func TestLaunchCheckEffortLevelsSurviveAppWireDecode(t *testing.T) {
 	if !reflect.DeepEqual(glm.ReasoningEffortLevels, []string{"low", "high", "max"}) {
 		t.Fatalf("glm-5.3 reasoningEffortLevels=%v, want the ladder the listing stated", glm.ReasoningEffortLevels)
 	}
+	// The runtime clamps its unset medium up to the next supported tier.
+	if glm.DefaultReasoningEffort != "high" {
+		t.Fatalf("glm-5.3 defaultReasoningEffort=%q, want high", glm.DefaultReasoningEffort)
+	}
 	if glm.SupportsReasoning == nil || !*glm.SupportsReasoning {
 		t.Fatalf("glm-5.3 supportsReasoning=%v, want the stated reasoning capability", glm.SupportsReasoning)
 	}

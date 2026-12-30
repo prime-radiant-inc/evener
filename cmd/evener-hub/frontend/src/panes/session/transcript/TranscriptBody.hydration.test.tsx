@@ -1,11 +1,11 @@
 import type { ItemModel, ThreadItem, ThreadModel, TranscriptDisplayConfigV1 } from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig, markItemTextOmitted } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRef } from "react";
+import { createRef, type RefObject } from "react";
 import { afterEach, expect, test, vi } from "vitest";
-import { BodyHydrator } from "../../../stores/bodyHydrator";
+import { BODY_HYDRATOR_RETRY_MAX_MS, BodyHydrator } from "../../../stores/bodyHydrator";
 import type { VirtualListHandle } from "../../../widgets";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
 import { TranscriptBody } from "./TranscriptBody";
@@ -59,6 +59,31 @@ function wireBody(item: ItemModel, text: string): ThreadItem {
   } as ThreadItem;
 }
 
+function hydratorFor(client: FakeClient): BodyHydrator {
+  return new BodyHydrator({ client, incarnation: "inc_1", threadId: "thread_hydration" });
+}
+
+function mountBody(
+  items: ItemModel[],
+  hydrator: BodyHydrator,
+  options: {
+    config?: TranscriptDisplayConfigV1;
+    surface?: "live" | "readOnly" | "preview";
+    listRef?: RefObject<VirtualListHandle | null>;
+  } = {},
+): void {
+  render(
+    <TranscriptBody
+      model={threadOf(items)}
+      config={options.config ?? preset("tools")}
+      surface={options.surface ?? "preview"}
+      disclosureScope="scope"
+      listRef={options.listRef}
+      hydrator={hydrator}
+    />,
+  );
+}
+
 afterEach(() => {
   cleanup();
   resetDisclosureStoreForTests();
@@ -66,11 +91,7 @@ afterEach(() => {
 
 test("a resident body update refreshes the message without scanning the list", async ({ onTestFinished }) => {
   const geometry = installTranscriptGeometry(() => ({ width: 500, viewportHeight: 300, rowHeights: [100, 0] }));
-  const hydrator = new BodyHydrator({
-    client: new FakeClient("ready"),
-    incarnation: "inc_1",
-    threadId: "thread_hydration",
-  });
+  const hydrator = hydratorFor(new FakeClient("ready"));
   onTestFinished(() => {
     hydrator.close();
     geometry.restore();
@@ -79,16 +100,7 @@ test("a resident body update refreshes the message without scanning the list", a
   const body = { ...item, text: "BODY_1", bodyOmitted: false };
   hydrator.remember([body]);
   const listRef = createRef<VirtualListHandle>();
-  render(
-    <TranscriptBody
-      model={threadOf([item])}
-      config={preset("tools")}
-      surface="live"
-      disclosureScope="scope"
-      listRef={listRef}
-      hydrator={hydrator}
-    />,
-  );
+  mountBody([item], hydrator, { surface: "live", listRef });
   await act(async () => geometry.notify());
   const sizer = listRef.current?.getScrollElement()?.firstElementChild;
   if (!sizer) throw new Error("Expected a mounted transcript");
@@ -130,16 +142,7 @@ test("hydrates oversized disclosure-less messages inside the visible window and 
       output: "",
     });
     const listRef = createRef<VirtualListHandle>();
-    render(
-      <TranscriptBody
-        model={threadOf([message, collapsedTool])}
-        config={preset("tools")}
-        surface="live"
-        disclosureScope="scope"
-        listRef={listRef}
-        hydrator={hydrator}
-      />,
-    );
+    mountBody([message, collapsedTool], hydrator, { surface: "live", listRef });
     await act(async () => external.notify());
     await waitFor(() => expect(positions).toEqual([{ entry: 1, item: 0 }]));
     expect(await screen.findByText("HYDRATED")).toBeTruthy();
@@ -166,16 +169,7 @@ test("hydrates a layout-restored message that records its omitted text client-si
     const message = markItemTextOmitted(outlinedItem({ type: "userMessage", text: "" }));
     delete (message as { bodyOmitted?: boolean }).bodyOmitted;
     const listRef = createRef<VirtualListHandle>();
-    render(
-      <TranscriptBody
-        model={threadOf([message])}
-        config={preset("tools")}
-        surface="live"
-        disclosureScope="scope"
-        listRef={listRef}
-        hydrator={hydrator}
-      />,
-    );
+    mountBody([message], hydrator, { surface: "live", listRef });
     await act(async () => external.notify());
     await waitFor(() => expect(positions).toEqual([{ entry: 1, item: 0 }]));
     expect(await screen.findByText("HYDRATED")).toBeTruthy();
@@ -195,7 +189,7 @@ test("opening an omitted disclosure hydrates immediately and shows the house ske
         resolveFetch = resolve as (value: { items: ThreadItem[] }) => void;
       }),
   );
-  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const hydrator = hydratorFor(fake);
   const tool = outlinedItem({
     id: "tool_1",
     transcriptKey: "tk_tool",
@@ -206,15 +200,7 @@ test("opening an omitted disclosure hydrates immediately and shows the house ske
     output: "",
   });
 
-  render(
-    <TranscriptBody
-      model={threadOf([tool])}
-      config={preset("tools")}
-      surface="preview"
-      disclosureScope="scope"
-      hydrator={hydrator}
-    />,
-  );
+  mountBody([tool], hydrator);
 
   await user.click(screen.getByTestId("tool-row-trigger"));
   expect(screen.getByTestId("tool-body-hydrating")).toBeTruthy();
@@ -226,10 +212,39 @@ test("opening an omitted disclosure hydrates immediately and shows the house ske
   expect(screen.queryByTestId("tool-body-hydrating")).toBeNull();
 });
 
+test("an open row in a resting conversation shows its body once the hub answers again", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  let failing = 3;
+  let reads = 0;
+  const fake = new FakeClient("ready");
+  const tool = outlinedItem({ id: "tool_1", type: "commandExecution", toolName: "shell", output: "" });
+  fake.on("evener/thread/history/items/fetch", () => {
+    reads += 1;
+    if (failing-- > 0) throw new Error("hub away");
+    return { items: [wireBody(tool, "HYDRATED OUTPUT")] };
+  });
+  const hydrator = hydratorFor(fake);
+  onTestFinished(() => {
+    hydrator.close();
+    vi.useRealTimers();
+  });
+  mountBody([tool], hydrator);
+  fireEvent.click(screen.getByTestId("tool-row-trigger"));
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByTestId("tool-body-hydrating")).toBeTruthy();
+
+  await act(() => vi.advanceTimersByTimeAsync(BODY_HYDRATOR_RETRY_MAX_MS));
+  expect(screen.queryByTestId("tool-body-hydrating")).toBeNull();
+  expect(screen.getByText("HYDRATED OUTPUT")).toBeTruthy();
+  const settled = reads;
+  await act(() => vi.advanceTimersByTimeAsync(10 * BODY_HYDRATOR_RETRY_MAX_MS));
+  expect(reads).toBe(settled);
+});
+
 test("pins an expanded disclosure for its whole open lifetime, not only while its body is omitted", async () => {
   const user = userEvent.setup();
   const fake = new FakeClient("ready");
-  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const hydrator = hydratorFor(fake);
   const tool = outlinedItem({
     id: "tool_1",
     transcriptKey: "tk_tool",
@@ -240,15 +255,7 @@ test("pins an expanded disclosure for its whole open lifetime, not only while it
     bodyOmitted: false,
   });
 
-  render(
-    <TranscriptBody
-      model={threadOf([tool])}
-      config={preset("tools")}
-      surface="preview"
-      disclosureScope="scope"
-      hydrator={hydrator}
-    />,
-  );
+  mountBody([tool], hydrator);
 
   expect(hydrator.isPinned("disclosure", "tk_tool")).toBe(false);
   await user.click(screen.getByTestId("tool-row-trigger"));
@@ -280,17 +287,9 @@ test("keeps an outlined settled thought's row and hydrates it when its disclosur
       })),
     };
   });
-  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const hydrator = hydratorFor(fake);
 
-  render(
-    <TranscriptBody
-      model={threadOf([thought])}
-      config={preset("tools")}
-      surface="preview"
-      disclosureScope="scope"
-      hydrator={hydrator}
-    />,
-  );
+  mountBody([thought], hydrator);
 
   const block = await screen.findByTestId("think-block");
   expect(block.querySelector('[data-slot="preview"]')?.textContent).toBe("Pondered the seam");
@@ -324,17 +323,9 @@ test("hydrates an outlined scaffold disclosure when it opens", async () => {
       })),
     };
   });
-  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const hydrator = hydratorFor(fake);
 
-  render(
-    <TranscriptBody
-      model={threadOf([notes])}
-      config={notesConfig}
-      surface="preview"
-      disclosureScope="scope"
-      hydrator={hydrator}
-    />,
-  );
+  mountBody([notes], hydrator, { config: notesConfig });
 
   const scaffold = await screen.findByTestId("system-notice-scaffold");
   await user.click(scaffold.querySelector("summary")!);
@@ -368,17 +359,9 @@ test("hydrates an outlined memory refresh when its disclosure opens", async () =
       })),
     };
   });
-  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const hydrator = hydratorFor(fake);
 
-  render(
-    <TranscriptBody
-      model={threadOf([memory])}
-      config={preset("tools")}
-      surface="preview"
-      disclosureScope="scope"
-      hydrator={hydrator}
-    />,
-  );
+  mountBody([memory], hydrator);
 
   const row = await screen.findByTestId("memory-context-item");
   await user.click(row.querySelector("summary")!);
@@ -409,17 +392,9 @@ test("mounts an outlined delegate card before its receipt hydrates", async () =>
       delegate: { delegateId: "dlg_child", transcriptRef: "local:child", status: "running" },
     },
   });
-  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const hydrator = hydratorFor(fake);
 
-  render(
-    <TranscriptBody
-      model={threadOf([delegate])}
-      config={preset("tools")}
-      surface="preview"
-      disclosureScope="scope"
-      hydrator={hydrator}
-    />,
-  );
+  mountBody([delegate], hydrator);
 
   expect(await screen.findByTestId("subagent-row")).toBeTruthy();
   expect(screen.queryByTestId("tool-body-hydrating")).toBeNull();

@@ -48,6 +48,7 @@ export interface SkillEditorHandle {
   getCursor(): number;
   getSelection(): { start: number; end: number };
   setSelection(start: number, end?: number): void;
+  hasFocus(): boolean;
   /** False when the editor could not take the insertion (an active IME
    * composition), so the caller does not dismiss its own affordance for a skill
    * that never landed. */
@@ -518,6 +519,7 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
     ref,
     () => ({
       focus: () => viewRef.current?.focus(),
+      hasFocus: () => viewRef.current?.hasFocus() ?? false,
       getCursor: () => {
         const view = viewRef.current;
         // `selection.from` is the lower offset, which is what the textarea's
@@ -686,8 +688,18 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
         (endAtom !== undefined && endAtom !== "attachment");
       if (authoritative || splitsIdentityAtom || (prefix === 0 && end === current.text.length)) {
         const replacement = parseSkillDocument(props.value);
-        if (!replacement.eq(view.state.doc))
-          apply(view.state.tr.replaceWith(0, view.state.doc.content.size, replacement.content));
+        if (!replacement.eq(view.state.doc)) {
+          const { doc, selection } = view.state;
+          const tr = view.state.tr.replaceWith(0, doc.content.size, replacement.content);
+          // Text added after what the person is writing leaves their selection
+          // in their own words.
+          if (view.hasFocus() && current.text !== "" && props.value.text.startsWith(current.text)) {
+            const kept = (position: number) =>
+              textOffsetToDocumentPosition(tr.doc, documentPositionToTextOffset(doc, position));
+            tr.setSelection(TextSelection.create(tr.doc, kept(selection.anchor), kept(selection.head)));
+          }
+          apply(tr);
+        }
       } else {
         // A boundary strictly inside an attachment atom widens the patch to
         // that atom's whole span, union the changed region: the value must

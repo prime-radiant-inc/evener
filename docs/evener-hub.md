@@ -30,9 +30,9 @@ That doesn't test your model provider. To set one up, see [Connect a model](conn
 
 ## Trust boundary
 
-Anyone signed in to the hub, or holding its token, can do anything the hub can, including running commands as you. There are no separate users or roles. A sign-in link works for whoever uses it first, so don't paste one into chats, tickets or logs.
+Anyone signed in to the hub, or holding its token, can do anything the hub can, including running commands as you. There are no separate users or roles. A sign-in link lets in whoever opens it, so don't paste one into chats, tickets or logs.
 
-The token is in `auth-token` in the state folder, normally `~/.local/state/evener/`. The **Pair a phone** code under **Settings → Clients** contains it too, so don't share or screenshot that code. Pairing by sound or by a ten-minute invitation is different: a device gets the token only after you approve it.
+The token is in `auth-token` in the state folder, normally `~/.local/state/evener/`. The **Pair a phone** code and the **This hub** link under **Settings → Clients** don't contain it, but they sign in whoever uses them, so don't share or screenshot them. Unused, they stop working after 30 days. Pairing by sound or by invitation is different: a device gets access only after you approve it.
 
 ## Reach it from another device
 
@@ -54,15 +54,16 @@ For machines the hub should run work on, see [Remote machines](evener-hub-remote
 
 Use your service manager. Give the service its own copy of any environment variables and XDG paths it needs, since it doesn't see what you export in a shell. Keep secrets out of the command line.
 
-With systemd, set `KillMode=process`:
+With systemd, set `KillMode=process` and `OOMPolicy=continue`:
 
 ```ini
 [Service]
 ExecStart=/usr/local/bin/evener hub --config /etc/evener/hub.toml
 KillMode=process
+OOMPolicy=continue
 ```
 
-Without it, `systemctl restart` kills every running session in the middle of its work.
+Without `KillMode=process`, `systemctl restart` kills every running session in the middle of its work. Without `OOMPolicy=continue`, systemd stops the hub itself when the machine runs out of memory and kills one of its sessions.
 
 From a source checkout on macOS, `scripts/ops/deploy-hub.sh --help` explains rebuilding a launchd hub.
 
@@ -76,7 +77,11 @@ evener hub restart
 
 It restarts in place, and running sessions keep going. Pass the same `--config` and environment the service uses. The web app has **Restart hub** under **Settings → Hub**.
 
-If a restart does stop your sessions, send a message to resume each one. The `resume_killed_sessions_on_boot` setting does it automatically, but it can repeat a command that already took effect, so it's off by default.
+A session whose process crashes with waiting messages and no interrupted turn starts again by itself, even when the hub was down at the time. A session whose turn was cut off mid-run stays stopped unless `resume_killed_sessions_on_boot = true`, because re-running an interrupted turn unattended can repeat a command whose external effect already happened.
+
+If the session can't start, the hub goes on trying. If it does start and crashes seven times before it finishes a message, the hub gives up. The messages that hadn't begun stay waiting, and any cut-off turn stays unfinished in the transcript. Send another message or resume the session to run them.
+
+If a restart stops your other sessions, send a message to resume each one. With `resume_killed_sessions_on_boot = true`, the hub also resumes mid-turn crashes, sessions that were told to end (`SIGTERM`, which is what `systemctl restart` sends without `KillMode=process`), and sessions that died with the previous hub without waiting messages.
 
 ## Idle sessions
 
@@ -92,27 +97,50 @@ Change defaults for new sessions under **Settings → Agent setup**, or ask Even
 
 The hub's own options live in `~/.config/evener/hub.toml`, which you only need to change a default. Every key is in the [hub settings reference](../internal/bundled/skills/operating-evener/references/hub.md). Restart the hub after editing it.
 
-`api_log` records every request to your model provider, including your code and prompts. It's off by default.
+Leave `api_log` off unless you need to [diagnose a provider call](security.md#share-diagnostics-safely).
+It can save your prompts, code, and the model's replies. The hub default
+applies when it starts a new Evener process, including on resume. An explicit
+launch setting takes precedence. Running processes keep their own setting.
 
 To dictate prompts, open **Settings → Hub** and pick a provider and transcription model. Your audio goes to that provider and is billed to your account there.
 
-## Cut off a lost browser
+### Automatic plugin upgrades
 
-Open **Settings → Clients** in another browser and find the lost one under **Signed-in browsers**. **Sign out** disconnects its open pages and any app that shares its sign-in, and cancels unused sign-in links it made.
+By default, the hub refreshes all registered marketplaces at startup
+and then every 12 hours. This can contact Git hosts and download the
+default catalogs even if you haven't installed a plugin. The hub then
+tries to upgrade [plugins you opted in](plugins.md#control-automatic-upgrades).
+It keeps earlier revisions for sessions that still use them.
 
-Signing out doesn't stop anything that holds the hub's token. A lost device can sign straight back in with any of these:
+To stop these background passes, set `plugin_auto_upgrade = false`
+at the top level of `hub.toml` and restart the hub. To change the
+interval instead, use a duration such as `plugin_auto_upgrade_interval = "24h"`.
+Zero restores the 12-hour interval.
 
-- a phone pairing code, or the **This hub** link shown where **Pair a phone** is offered
-- a sign-in link from an older version of Evener, in its history or bookmarks (the address has no `/auth/code/` in it)
+The switch leaves manual operations available. Opening plugin
+settings can still contact Git hosts to check for updates.
+
+<a id="cut-off-a-lost-browser"></a>
+
+## Cut off a lost browser, phone or other device
+
+Open **Settings → Clients** in another browser and find the lost one under **Signed-in browsers and devices**. **Sign out** disconnects it and anything that shares its sign-in, and cancels unused sign-in links and pairing codes it made. A device you approved is listed even before it first connects, so you can sign that out too.
+
+Two phones that scan the same code share one sign-in. To give each its own, choose **New link** before the second one scans.
+
+Signing out doesn't stop anything that holds the hub's token. A lost device may have it from any of these:
+
+- pairing with an older version of Evener; such a phone isn't in the list
+- a sign-in link from an older version of Evener, in its history or bookmarks (the address has the contents of `auth-token` after `/auth/`)
 - an app installed from an older version of Evener
 
 If it may have one, [replace the token](#rotate-a-leaked-token-or-revoke-a-lost-device) instead.
 
 <a id="rotate-a-leaked-token-or-revoke-a-lost-device"></a>
 
-## Replace a leaked token or cut off a lost phone
+## Replace a leaked token
 
-Your phones and scripts share one token. Replacing it cuts them off and signs out every browser. Removing a profile from a phone, or canceling a pairing invitation, doesn't revoke it.
+Your scripts, and phones paired with an older version of Evener, share one token. Replacing it cuts them off and signs out every browser and paired device. Removing a profile from a phone doesn't revoke its access: [sign it out](#cut-off-a-lost-browser).
 
 1. Stop the hub through your service manager and make sure it stays stopped. Running sessions continue; replacing the token doesn't stop them.
 2. Move the old token out of the way. Use your `hub_state_root` if you've set one.
@@ -149,12 +177,44 @@ Keep the backup until you've checked. Don't assume an older Evener can read what
 
 ## Back up
 
-Evener has no backup command, and copying files while things are running can give you a broken copy. Shut down each session, stop the hub, then copy `~/.config/evener/` and `~/.local/state/evener/` with permissions preserved. Both hold secrets, so encrypt the copy. Back up your repositories separately, and [check that the backup restores](troubleshooting.md#check-that-a-backup-restores).
+Evener has no backup command. Make an offline copy on each host.
+
+1. Check the service account's home, environment, and chosen hub config.
+   Start with `~/.config/evener` and `~/.local/state/evener`. An absolute
+   `XDG_CONFIG_HOME` or `XDG_STATE_HOME` replaces the corresponding base
+   directory before Evener appends `evener`. Record any overrides.
+2. Finish running jobs, shut down each session, and stop the hub.
+   Prevent automatic restarts. A running session can still write after
+   the hub stops.
+3. Copy both directories and any files stored elsewhere. Include the
+   selected config, the hub's `hub_state_root`, the project folders
+   matched by `state_glob`, and the `past_index_db` database with its
+   SQLite companions. Changing the hub root leaves the other paths alone.
+4. Preserve permissions and encrypt the copy. Back up repositories
+   separately and [check that you can read the
+   history](troubleshooting.md#check-that-a-backup-restores).
+
+**Settings → Storage → Technical details → Past index** shows a search
+file the hub can rebuild. Keep the separate `past_index_db` database
+(default `index.db`). It holds the hub's identity, archive decisions,
+favorites, pins, and seen markers.
 
 Restoring an old backup over newer data loses work. [Storage and backups](security.md#storage-and-backups) lists what is where.
 
 ## When something's wrong
 
+**Refreshing or reopening a conversation can send a waiting message.**
+The browser can deliver a message from its outbox when it reloads
+that conversation, even if it stayed connected to the hub. Reconnecting
+can also send it. The message can restart an idle agent.
+
+If new replies appear but the session still looks closed, let the page
+refresh the conversation. Check the latest reply and any waiting
+messages before sending again. If the controls still look wrong,
+save a copy of your draft before reopening the same session.
+
+If only one session stays stuck, note the time and whether another tab
+shows the same problem. Leave the session running while you investigate.
 See [Troubleshooting](troubleshooting.md).
 
 <a id="trace-browser-appwire-traffic"></a>

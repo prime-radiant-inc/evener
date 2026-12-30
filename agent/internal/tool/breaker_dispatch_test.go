@@ -301,60 +301,70 @@ func TestBreakerDispatch_ParkedResultDoesNotUnparkTheNextCall(t *testing.T) {
 	}
 }
 
-func TestBreakerDispatch_ChangingBodyIsNeverNudgedOrParked(t *testing.T) {
-	r := NewRegistry()
-	fake := registerBreakerFake(t, r, "ticker", func(calls int) (any, error) {
-		return fmt.Sprintf("running for %d ms", calls), nil
-	})
-	env := breakerEnv(t)
-	ctx := context.Background()
-	call := breakerCall("t1", "ticker", `{"job":"j1"}`)
-
-	for i := range 10 {
-		res := r.ExecuteCall(ctx, env, call)
-		if fake.calls != i+1 {
-			t.Fatalf("call %d was not dispatched: invocations = %d", i+1, fake.calls)
-		}
-		if strings.Contains(res.Output, "evener did not execute this call:") ||
-			strings.Contains(res.Output, repetitionNudgeMarker) ||
-			strings.Contains(res.Output, wantFailureNudge) {
-			t.Fatalf("call %d with a changing body was judged: %q", i+1, res.Output)
-		}
+func TestBreakerDispatch_RepeatedCallsWithoutJudgement(t *testing.T) {
+	tests := []struct {
+		name      string
+		toolName  string
+		callID    string
+		args      string
+		calls     int
+		wantCalls int
+		fn        func(calls int) (any, error)
+	}{
+		{
+			name:      "changing_body_is_never_nudged_or_parked",
+			toolName:  "ticker",
+			callID:    "t1",
+			args:      `{"job":"j1"}`,
+			calls:     10,
+			wantCalls: 10,
+			fn: func(calls int) (any, error) {
+				return fmt.Sprintf("running for %d ms", calls), nil
+			},
+		},
+		{
+			name:      "different_failures_then_success_do_not_park",
+			toolName:  "recovering",
+			callID:    "r1",
+			args:      `{}`,
+			calls:     3,
+			wantCalls: 3,
+			fn: func(calls int) (any, error) {
+				switch calls {
+				case 1:
+					return nil, errors.New("alpha: no such host")
+				case 2:
+					return nil, errors.New("beta: permission denied")
+				default:
+					return "finally worked", nil
+				}
+			},
+		},
 	}
-}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewRegistry()
+			fake := registerBreakerFake(t, r, tc.toolName, tc.fn)
+			env := breakerEnv(t)
+			ctx := context.Background()
+			call := breakerCall(tc.callID, tc.toolName, tc.args)
 
-func TestBreakerDispatch_DifferentFailuresThenSuccessDoesNotPark(t *testing.T) {
-	// The two failures carry different error classes, so neither streak
-	// reaches the park threshold and the third call still reaches the tool.
-	r := NewRegistry()
-	fake := registerBreakerFake(t, r, "recovering", func(calls int) (any, error) {
-		switch calls {
-		case 1:
-			return nil, errors.New("alpha: no such host")
-		case 2:
-			return nil, errors.New("beta: permission denied")
-		default:
-			return "finally worked", nil
-		}
-	})
-	env := breakerEnv(t)
-	ctx := context.Background()
-	call := breakerCall("r1", "recovering", `{}`)
-
-	for i := range 3 {
-		res := r.ExecuteCall(ctx, env, call)
-		if fake.calls != i+1 {
-			t.Fatalf("call %d was not dispatched: invocations = %d", i+1, fake.calls)
-		}
-		if strings.Contains(res.Output, "evener did not execute this call:") {
-			t.Fatalf("call %d parked: %q", i+1, res.Output)
-		}
-		if strings.Contains(res.Output, wantFailureNudge) || strings.Contains(res.Output, repetitionNudgeMarker) {
-			t.Fatalf("call %d nudged: %q", i+1, res.Output)
-		}
-	}
-	if fake.calls != 3 {
-		t.Fatalf("invocations = %d, want 3", fake.calls)
+			for i := range tc.calls {
+				res := r.ExecuteCall(ctx, env, call)
+				if fake.calls != i+1 {
+					t.Fatalf("call %d was not dispatched: invocations = %d", i+1, fake.calls)
+				}
+				if strings.Contains(res.Output, "evener did not execute this call:") {
+					t.Fatalf("call %d parked: %q", i+1, res.Output)
+				}
+				if strings.Contains(res.Output, wantFailureNudge) || strings.Contains(res.Output, repetitionNudgeMarker) {
+					t.Fatalf("call %d nudged: %q", i+1, res.Output)
+				}
+			}
+			if fake.calls != tc.wantCalls {
+				t.Fatalf("invocations = %d, want %d", fake.calls, tc.wantCalls)
+			}
+		})
 	}
 }
 

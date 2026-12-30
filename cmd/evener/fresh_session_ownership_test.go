@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -28,102 +27,196 @@ import (
 )
 
 func TestRunResumeWithFailedReservationPreservesForeignOwnedChild(t *testing.T) {
-	installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
-	oldAttach := runAttachAPILogger
-	oldEnsure := runEnsureUserConfigDirs
-	oldResolve := runResolvePlugins
-	oldRestore := runRestoreSession
-	t.Cleanup(func() {
-		runAttachAPILogger = oldAttach
-		runEnsureUserConfigDirs = oldEnsure
-		runResolvePlugins = oldResolve
-		runRestoreSession = oldRestore
-	})
-	runEnsureUserConfigDirs = func() error { return nil }
-	runResolvePlugins = func(context.Context, []string, *[]string) (plugins.LaunchPluginResolution, error) {
-		return plugins.LaunchPluginResolution{}, nil
-	}
-	runRestoreSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
-		return nil, errors.New("stop after resume-with restore")
-	}
-
-	stateDir := t.TempDir()
-	var childID string
-	foreignAcquiredPublishedChild := false
-	var foreignLogger *llm.APILogger
-	runAttachAPILogger = func(client *llm.Client, gotStateDir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
-		reserveCreator, closeCreator, err := oldAttach(client, gotStateDir, warnings, recordAttempts)
-		if err != nil {
-			return nil, nil, err
-		}
-		foreignLogger, err = llm.NewSessionAPILogger(gotStateDir)
-		if err != nil {
-			_ = closeCreator()
-			return nil, nil, err
-		}
-		reserve := func(id string) error {
-			childID = id
-			metaPath := filepath.Join(gotStateDir, "sessions", id+".meta.json")
-			if _, statErr := os.Stat(metaPath); statErr == nil {
-				if err := foreignLogger.ReserveSession(id); err != nil {
-					return fmt.Errorf("competing process reserve published child: %w", err)
+	for _, tc := range []struct{ name, mode string }{
+		{name: "live foreign owner", mode: "live"},
+		{name: "completed foreign writer", mode: "completed"},
+		{name: "unfinished foreign transcript", mode: "unfinished"},
+		{name: "reservation precedes publication", mode: "fresh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+			oldAttach := runAttachAPILogger
+			oldEnsure := runEnsureUserConfigDirs
+			oldResolve := runResolvePlugins
+			oldRestore := runRestoreSession
+			t.Cleanup(func() {
+				runAttachAPILogger = oldAttach
+				runEnsureUserConfigDirs = oldEnsure
+				runResolvePlugins = oldResolve
+				runRestoreSession = oldRestore
+			})
+			runEnsureUserConfigDirs = func() error { return nil }
+			runResolvePlugins = func(context.Context, []string, *[]string) (plugins.LaunchPluginResolution, error) {
+				return plugins.LaunchPluginResolution{}, nil
+			}
+			read := func(path string) []byte {
+				t.Helper()
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("read %s: %v", path, err)
 				}
-				foreignAcquiredPublishedChild = true
-				return reserveCreator(id)
-			} else if !os.IsNotExist(statErr) {
-				return fmt.Errorf("inspect child publication: %w", statErr)
+				return data
+			}
+			stateDir := t.TempDir()
+			const sourceID = "02wMz5Txv1C3Hut0M8GCeC"
+			seedResumableSession(t, stateDir, sourceID, sourceID)
+			sourceMeta, err := schema.LoadSessionMeta(stateDir, sourceID)
+			if err != nil {
+				t.Fatalf("load source metadata: %v", err)
+			}
+			sourceTranscriptPath := schema.SessionTranscriptPath(stateDir, sourceID)
+			sourceMetaPath := schema.SessionMetaPath(stateDir, sourceID)
+			sourceTranscript, sourceMetaBytes := read(sourceTranscriptPath), read(sourceMetaPath)
+			exists := func(path string) bool {
+				_, statErr := os.Stat(path)
+				if statErr != nil && !os.IsNotExist(statErr) {
+					t.Fatalf("inspect %s: %v", path, statErr)
+				}
+				return statErr == nil
 			}
 
-			if err := reserveCreator(id); err != nil {
-				return err
+			var childID string
+			var foreignTranscript, foreignMeta, foreignAPILog []byte
+			var foreignLogger *llm.APILogger
+			var publishedBeforeReserve, publishedAfterReserve bool
+			var foreignBlockedAfterReserve, foreignBlockedAtRestore bool
+			runRestoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, meta schema.SessionMeta, _ agent.RestoreSessionConfig) (*agent.Session, error) {
+				if tc.mode != "fresh" {
+					t.Fatal("restore called for a foreign-owned child")
+				}
+				if meta.ID != childID {
+					t.Fatalf("restore session = %q, want reserved child %q", meta.ID, childID)
+				}
+				if err := foreignLogger.ReserveSession(meta.ID); !errors.Is(err, llm.ErrAPILogTargetLocked) {
+					t.Fatalf("foreign reservation at publication = %v, want API-log ownership refusal", err)
+				}
+				foreignBlockedAtRestore = true
+				return nil, errStopAfterResumeWithRestore
 			}
-			if err := foreignLogger.ReserveSession(id); !errors.Is(err, llm.ErrAPILogTargetLocked) {
-				return fmt.Errorf("competing reserve before publication = %w, want API-log ownership refusal", err)
+			runAttachAPILogger = func(client *llm.Client, gotStateDir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
+				reserveCreator, closeCreator, err := oldAttach(client, gotStateDir, warnings, recordAttempts)
+				if err != nil {
+					return nil, nil, err
+				}
+				foreignLogger, err = llm.NewSessionOwnershipAPILogger(gotStateDir)
+				if err != nil {
+					_ = closeCreator()
+					return nil, nil, err
+				}
+				return func(id string) error {
+					childID = id
+					metaPath := schema.SessionMetaPath(gotStateDir, id)
+					transcriptPath := schema.SessionTranscriptPath(gotStateDir, id)
+					if tc.mode == "fresh" {
+						publishedBeforeReserve = exists(metaPath) || exists(transcriptPath)
+						if err := reserveCreator(id); err != nil {
+							return err
+						}
+						publishedAfterReserve = exists(metaPath) || exists(transcriptPath)
+						if err := foreignLogger.ReserveSession(id); !errors.Is(err, llm.ErrAPILogTargetLocked) {
+							t.Fatalf("foreign reservation after ours = %v, want API-log ownership refusal", err)
+						}
+						foreignBlockedAfterReserve = true
+						return nil
+					}
+					foreignID, err := agent.AsideSessionWithConfig(gotStateDir, sourceID, sourceMeta.Config.Clone(), agent.WithForkChildID(id))
+					if err != nil || foreignID != id {
+						t.Fatalf("materialize foreign child = %q, %v; want %q", foreignID, err, id)
+					}
+					if err := foreignLogger.ReserveSession(id); err != nil {
+						t.Fatalf("foreign owner reserve: %v", err)
+					}
+					writer, _, err := transcript.OpenWriterForSession(transcriptPath, id)
+					if err != nil {
+						t.Fatalf("open foreign transcript: %v", err)
+					}
+					rec, err := writer.Record(schema.NewTurn(schema.TurnSteering, llm.User("foreign owner synced turn")), transcript.RecordOptions{Door: transcript.DoorSynced})
+					if err != nil || !rec.Recorded {
+						_ = writer.Close()
+						t.Fatalf("foreign owner record: recorded=%v err=%v", rec.Recorded, err)
+					}
+					if err := writer.Close(); err != nil {
+						t.Fatalf("close foreign writer: %v", err)
+					}
+					foreignTranscript = read(transcriptPath)
+					foreignAPILog = read(schema.SessionAPILogPath(gotStateDir, id))
+					if tc.mode == "unfinished" {
+						if err := os.Remove(metaPath); err != nil {
+							t.Fatalf("remove foreign metadata: %v", err)
+						}
+					} else {
+						foreignMeta = read(metaPath)
+					}
+					if tc.mode != "live" {
+						if err := foreignLogger.Close(); err != nil {
+							t.Fatalf("close foreign owner: %v", err)
+						}
+						foreignLogger = nil
+					}
+					return reserveCreator(id)
+				}, closeCreator, nil
 			}
-			return nil
-		}
-		return reserve, closeCreator, nil
-	}
-	t.Cleanup(func() {
-		if foreignLogger != nil {
-			_ = foreignLogger.Close()
-		}
-	})
+			t.Cleanup(func() {
+				if foreignLogger != nil {
+					_ = foreignLogger.Close()
+				}
+			})
 
-	const sourceID = "02wMz5Txv1C3Hut0M8GCeC"
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID: sourceID, ProfileID: "openai", Model: "gpt-test",
-	}); err != nil {
-		t.Fatalf("SaveSessionMeta: %v", err)
-	}
-	writer, err := transcript.NewWriter(
-		filepath.Join(stateDir, "sessions", sourceID+".transcript.jsonl"),
-		transcript.Header{SessionID: sourceID, ProfileID: "openai", Model: "gpt-test", WorkingDir: stateDir},
-	)
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("Close writer: %v", err)
-	}
-
-	err = run(context.Background(), runConfig{
-		resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
-		noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
-	})
-	if err == nil {
-		t.Fatal("run error = nil, want restore failure")
-	}
-	if !foreignAcquiredPublishedChild {
-		t.Fatal("test did not model another process acquiring the published child")
-	}
-	if childID == "" {
-		t.Fatal("resume-with child was never reserved")
-	}
-	for _, suffix := range []string{".meta.json", ".transcript.jsonl"} {
-		if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID+suffix)); err != nil {
-			t.Fatalf("foreign-owned child artifact %q was removed: %v", suffix, err)
-		}
+			err = run(context.Background(), runConfig{
+				resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
+				noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
+			})
+			if err == nil {
+				t.Fatal("run error = nil, want failure")
+			}
+			if childID == "" {
+				t.Fatal("resume-with child was never reserved")
+			}
+			if tc.mode == "fresh" {
+				if !errors.Is(err, errStopAfterResumeWithRestore) {
+					t.Fatalf("run error = %v, want %v", err, errStopAfterResumeWithRestore)
+				}
+				if publishedBeforeReserve || publishedAfterReserve {
+					t.Fatalf("child was discoverable before reservation: before=%v after=%v", publishedBeforeReserve, publishedAfterReserve)
+				}
+				if !foreignBlockedAfterReserve || !foreignBlockedAtRestore {
+					t.Fatalf("foreign logger was not blocked: after reservation=%v at publication=%v", foreignBlockedAfterReserve, foreignBlockedAtRestore)
+				}
+				for _, suffix := range []string{".meta.json", ".transcript.jsonl", ".api.jsonl", ".log.jsonl"} {
+					if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID+suffix)); !os.IsNotExist(err) {
+						t.Fatalf("failed resume-with unused child artifact %q remains: %v", suffix, err)
+					}
+				}
+				if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID)); !os.IsNotExist(err) {
+					t.Fatalf("failed resume-with unused child jobs directory remains: %v", err)
+				}
+				if !bytes.Equal(read(sourceTranscriptPath), sourceTranscript) || !bytes.Equal(read(sourceMetaPath), sourceMetaBytes) {
+					t.Fatal("source session changed with unused child rollback")
+				}
+				return
+			}
+			for _, artifact := range []struct {
+				name string
+				path string
+				want []byte
+			}{
+				{name: "transcript", path: schema.SessionTranscriptPath(stateDir, childID), want: foreignTranscript},
+				{name: "API log", path: schema.SessionAPILogPath(stateDir, childID), want: foreignAPILog},
+			} {
+				if got := read(artifact.path); !bytes.Equal(got, artifact.want) {
+					t.Fatalf("foreign-owned %s = %d bytes, want %d captured bytes", artifact.name, len(got), len(artifact.want))
+				}
+			}
+			if tc.mode == "unfinished" {
+				if _, err := os.Stat(schema.SessionMetaPath(stateDir, childID)); !os.IsNotExist(err) {
+					t.Fatalf("refused unfinished child gained metadata: %v", err)
+				}
+				return
+			}
+			if got := read(schema.SessionMetaPath(stateDir, childID)); !bytes.Equal(got, foreignMeta) {
+				t.Fatalf("foreign-owned metadata = %d bytes, want %d captured bytes", len(got), len(foreignMeta))
+			}
+		})
 	}
 }
 

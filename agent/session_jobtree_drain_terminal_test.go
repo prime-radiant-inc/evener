@@ -12,7 +12,10 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -29,7 +32,7 @@ func enqueueLeftoverNotification(t *testing.T, sess *Session, jobID string) {
 	if rec == nil {
 		t.Fatalf("job %s not in store", jobID)
 	}
-	sess.enqueueJobNotification(jobNotificationFromRecord(rec))
+	sess.enqueueJobNotification(delivery.FromRecord(rec))
 }
 
 // seedWatchSendResidue leaves the job manager in the wedged-settlement state
@@ -42,9 +45,17 @@ func enqueueLeftoverNotification(t *testing.T, sess *Session, jobID string) {
 func seedWatchSendResidue(t *testing.T, sess *Session) {
 	t.Helper()
 	jm := sess.jobManager
+	// A claimed batch whose retry was settled in memory leaves the claim
+	// alone: the drain's retry pass then stands down without settling it.
+	residue := watch.Settlement[*watchConfig]{Config: &watchConfig{}, State: jobstore.WatchSendState{DeliveryID: "wd_drain_residue"}}
 	jm.mu.Lock()
-	jm.stableWatchSettlementRetrying = true
+	jm.watchSends.RememberRetry(residue)
+	if _, owned := jm.watchSends.ClaimRetries(); !owned {
+		jm.mu.Unlock()
+		t.Fatal("setup: the residue settlement claim must be taken")
+	}
 	jm.mu.Unlock()
+	jm.forgetStableWatchSettlementRetry(residue.State)
 
 	outstanding, err := sess.treeHasOutstandingWork()
 	if err != nil || !outstanding {
@@ -74,9 +85,7 @@ func TestTerminalDrainExitsDespiteWatchSendResidue(t *testing.T) {
 		TurnEndsProcess: true,
 	}))
 
-	// TRIPWIRE: scripted adapter, in-memory residue, no real I/O. The fixed
-	// drain returns on its first pass; 10s only fires on the #329 livelock.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "do the task", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -138,8 +147,6 @@ func TestPostTerminalNotificationTurnEmptyResponseFinishesIdle(t *testing.T) {
 		TurnEndsProcess: true,
 	}))
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; 30s only fires on a
-	// genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "do the task", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -242,8 +249,6 @@ func finalizeShell(t *testing.T, jm *jobManager, jobID string, release func()) b
 	select {
 	case <-done:
 		return true
-	// TRIPWIRE: hang guard only; finalization is one goroutine hop and a few
-	// store appends past the release.
 	case <-time.After(30 * time.Second):
 		t.Errorf("job %s never finalized", jobID)
 		return false
@@ -300,8 +305,6 @@ func TestOneShotDrainDeliversCompletionThatLandsDuringTheFinalAnswer(t *testing.
 	}))
 	jobID, releaseShell = startControlledBackgroundShell(t, sess, "controlled build")
 
-	// TRIPWIRE: scripted adapter and a controlled in-process shell; 30s only
-	// fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	res, err := sess.ProcessInput(ctx, "build it and report", nil)
 	if err != nil {
@@ -376,8 +379,6 @@ func TestOneShotDrainKeepsDrainingWhenTheDeliveredCompletionStartsMoreWork(t *te
 	}))
 	firstJobID, releaseShell = startControlledBackgroundShell(t, sess, "controlled build")
 
-	// TRIPWIRE: scripted adapter and two controlled shells; 30s only fires on
-	// a genuine hang.
 	ctx := tripwireCtx(t)
 	res, err := sess.ProcessInput(ctx, "build it and report", nil)
 	if err != nil {
@@ -438,8 +439,6 @@ func TestOneShotDrainReturnsAfterAFinalAnswerThatSawEveryCompletion(t *testing.T
 		t.FailNow()
 	}
 
-	// TRIPWIRE: scripted adapter and a controlled in-process shell; 30s only
-	// fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	res, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification)
 	if err != nil {
@@ -505,8 +504,6 @@ func TestOneShotDrainDiscardsWatchFramesQueuedBeforeTheFinalAnswer(t *testing.T)
 		t.Fatalf("job_watch create: %s", watchRes.Output)
 	}
 
-	// TRIPWIRE: scripted adapter and a controlled in-process shell; 30s only
-	// fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	res, err := sess.ProcessInput(ctx, "build it and report", nil)
 	if err != nil {

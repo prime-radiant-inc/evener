@@ -190,7 +190,7 @@ func TestListDirBudgetListsThroughASymlinkToADirectory(t *testing.T) {
 // completion is the contract and holds on every platform; the CLASS of the
 // refusal is the resolver's to choose — Linux's openat2 surfaces the raw
 // ENOTDIR, while darwin's component walk classifies a non-directory final
-// component as a traversal refusal (errSymlinkComponent), which mapOpenErr
+// component as a traversal refusal (sandbox.ErrSymlinkComponent), which mapOpenErr
 // answers with the typed symlink denial, a refusal that does not preserve
 // ENOTDIR. Both are prompt, structured refusals of the same target.
 func TestSandboxedListDirBudgetRejectsAFIFOTargetPromptly(t *testing.T) {

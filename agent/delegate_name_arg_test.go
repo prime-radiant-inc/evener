@@ -181,7 +181,7 @@ func TestDelegateIsolation_NamedLaneBranch(t *testing.T) {
 	if _, err := worktree.ReadSidecar(r.metaDir(t, r.mainRoot), reservation.delegateID); !os.IsNotExist(err) {
 		t.Fatalf("rollback left the sidecar behind: %v", err)
 	}
-	if laneWorktreePresent(lanePath) {
+	if worktree.CheckoutPresent(lanePath) {
 		t.Fatal("rollback left the lane directory behind")
 	}
 }

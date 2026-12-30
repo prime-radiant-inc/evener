@@ -111,11 +111,7 @@ func bootHostManager(t *testing.T, configPath string) *hubHostManager {
 // TestHubTOMLRewriteWritesBanner pins that add rewrites hub.toml in place and
 // the rewritten file carries the machine-managed banner.
 func TestHubTOMLRewriteWritesBanner(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte("addr = \"127.0.0.1:9180\"\n"), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "addr = \"127.0.0.1:9180\"\n")
 	m := bootHostManager(t, configPath)
 	if _, err := m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{
 		Name: "side", Address: "s.example", KeyPath: "/k/s",
@@ -389,11 +385,8 @@ func TestHubTOMLRewriteWithNoHostsOmitsTheHostsKey(t *testing.T) {
 // call no temp file remains beside the rewritten hub.toml, and the entry is
 // durable.
 func TestHubTOMLRewriteLeavesNoTempFile(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte("\n"), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "\n")
+	dir := filepath.Dir(configPath)
 	m := bootHostManager(t, configPath)
 	if _, err := m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{
 		Name: "side", Address: "s.example",
@@ -431,7 +424,6 @@ func TestHubTOMLRewriteLeavesNoTempFile(t *testing.T) {
 // the prior build wrote unloadable at boot. They must decode, load, and be
 // dropped by the next rewrite.
 func TestHubTOMLLegacyBootstrapRecordLoadsAndIsDroppedOnRewrite(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
 	legacy := `[[hosts]]
 name = "alpha"
 ssh = "alpha.example"
@@ -446,9 +438,7 @@ bootstrap_attempt_token = "test"
 helper_installed = true
 helper_version = 1
 `
-	if err := os.WriteFile(configPath, []byte(legacy), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, legacy)
 	if _, err := loadWithRecords(configPath); err != nil {
 		t.Fatalf("a hub.toml from the bootstrap build refused to load: %v", err)
 	}

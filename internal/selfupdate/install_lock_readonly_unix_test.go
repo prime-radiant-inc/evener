@@ -125,3 +125,30 @@ func fakeReadOnlyCreate(t *testing.T) {
 		return os.OpenFile(name, flag, perm)
 	}
 }
+
+// TestInstallTakesTheInstallLock proves an install does not touch the managed
+// directory while another installer holds its lock. The caller leaves as soon as
+// the install reaches for the lock, so an install that never reaches for it
+// finishes and fails the test.
+func TestInstallTakesTheInstallLock(t *testing.T) {
+	oldBody := []byte("old release binary")
+	extractDir, shareBin, binDir := installFixture(t, oldBody)
+	release, err := acquireInstallLock(shareBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	previous := openInstallLockFile
+	t.Cleanup(func() { openInstallLockFile = previous })
+	openInstallLockFile = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		cancel()
+		return previous(name, flag, perm)
+	}
+
+	if _, err := installExtractedBinaries(ctx, extractDir, shareBin, binDir); !errors.Is(err, context.Canceled) {
+		t.Fatalf("install while another installer holds the lock = %v, want it to wait until its caller left", err)
+	}
+	assertManagedEvener(t, shareBin, oldBody)
+}

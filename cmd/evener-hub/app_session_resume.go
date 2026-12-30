@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -19,11 +20,10 @@ import (
 // session-unavailable error — a live in-flight error or an unknown ref is
 // returned unchanged so we never resurrect a session to mask a real fault.
 //
-// afterResume, when non-nil, runs between the resume and the retry. A mutation
-// whose change is published only as a live notification needs it: the
-// auto-resume starts a daemon but no relay, so without re-attaching one the
-// retry's thread/*/changed frame is emitted into nothing and a subscribed
-// client keeps its pre-resume value until some other read or reconnect.
+// afterResume, when non-nil, runs between the resume and the retry. The resume
+// tells subscribed clients to re-read but attaches no relay, so a mutation
+// whose own change frame must reach them attaches one here, before the retry
+// emits it.
 func withSessionResume[R any](
 	ctx context.Context,
 	cfg hubcore.WebConfig,
@@ -41,6 +41,7 @@ func withSessionResume[R any](
 	}
 	resp, err := attempt()
 	if err == nil {
+		noteDelivery(cfg, ref, "", nil)
 		return resp, nil
 	}
 	if !isSessionUnavailableError(err) {
@@ -49,7 +50,17 @@ func withSessionResume[R any](
 	if ref != "" && !hubKnowsRef(cfg, ref) {
 		return resp, err
 	}
-	resumed, resumeErr := hubThreadAutoResume(ctx, cfg, sources, appwire.ThreadResumeParams{Ref: ref})
+	var resumed appwire.ThreadResumeResponse
+	resume := func() (err error) {
+		resumed, err = hubThreadAutoResume(ctx, cfg, sources, appwire.ThreadResumeParams{Ref: ref})
+		return err
+	}
+	var resumeErr error
+	if clientMutationID == "" {
+		resumeErr = resume()
+	} else {
+		resumeErr = resumeForWaitingMessage(ctx, cfg, ref, "", resume)
+	}
 	if resumeErr != nil {
 		var zero R
 		if clientMutationID != "" {
@@ -74,6 +85,7 @@ func withSessionResume[R any](
 	// correlateRetryFailure). Only wrap when this request actually carries an
 	// id to correlate against.
 	resp, retryErr := attempt()
+	noteDelivery(cfg, ref, "", retryErr)
 	// The resumed daemon names the id it trimmed; rewrite it back to the
 	// caller's own id before anything compares or returns it, so a canonical
 	// match is recognized and the response still carries exactly the id the
@@ -89,12 +101,63 @@ func withSessionResume[R any](
 	return resp, retryErr
 }
 
+// resumeForWaitingMessage runs the resume a message needs. Clients offer a
+// refused message again every few seconds, each on its own, and a resume that
+// cannot succeed yet would start another process for every offer. After a
+// failure the offers get that failure until the session's pause is over. An
+// action a person asks for directly never waits for it.
+func resumeForWaitingMessage(ctx context.Context, cfg hubcore.WebConfig, ref, threadID string, resume func() error) error {
+	sessionID := deletionThreadID(ref, threadID)
+	if cfg.ResumeLocks != nil {
+		// Offers that come while one resumes wait for it, so they share its
+		// failure. The key is not the session's own, which the resume locks.
+		offers := cfg.ResumeLocks.For("offers " + sessionID)
+		if err := offers.LockContext(ctx); err != nil {
+			return err
+		}
+		defer offers.Unlock()
+	}
+	if err := cfg.ResumeLocks.PausedResume(sessionID); err != nil {
+		return err
+	}
+	err := resume()
+	if err != nil && resumeMayRecover(err) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		cfg.ResumeLocks.PauseResume(sessionID, err)
+	}
+	return err
+}
+
+// errDaemonDiedAgain is the failure of a resume whose daemon was gone again
+// before it was of any use.
+var errDaemonDiedAgain = errors.New("the session's daemon died right after it was started")
+
+// noteDelivery records whether a daemon took a message, for the pause of its
+// session's resumes. Only a daemon that took one ends the pause. One that a
+// resume started, and that is gone before it did, counts as a failed resume.
+func noteDelivery(cfg hubcore.WebConfig, ref, threadID string, err error) {
+	sessionID := deletionThreadID(ref, threadID)
+	switch {
+	case err == nil:
+		cfg.ResumeLocks.EndResumePause(sessionID)
+	case isSessionUnavailableError(err) || isMutationOutcomeUnknownError(err):
+		cfg.ResumeLocks.PauseResume(sessionID, errDaemonDiedAgain)
+	}
+}
+
 // shutdownThreadTolerateExited runs thread/shutdown and treats an
 // already-exited session as a no-op success. Shutdown's goal is a stopped
 // daemon; if the session the hub knows is already gone, that goal is met, so
 // we must NOT resurrect it just to kill it (kata qp94 carve-out). An unknown
 // ref or any non-session-unavailable failure is still returned unchanged.
-func shutdownThreadTolerateExited(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadShutdownParams) error {
+//
+// A daemon that dies while it shuts down leaves what a crash leaves, so the
+// session is kept from restarting by itself.
+func shutdownThreadTolerateExited(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadShutdownParams) (shutdownErr error) {
+	defer func() {
+		if shutdownErr == nil {
+			cfg.ResumeLocks.HoldCrashRestart(currentSessionID(cfg, params.Ref, ""), true)
+		}
+	}()
 	if err := shutdownCleanupError(cfg, params.Ref); err != nil {
 		return err
 	}
@@ -240,14 +303,14 @@ func removeURLWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *ap
 }
 
 // threadActionAttempt resolves the owning source for ref, gates on the named
-// thread action, and runs call.
-func threadActionAttempt[R any](ctx context.Context, sources *appsource.Registry, ref, action string, call func(appsource.Source) (R, error)) (R, error) {
+// thread action, and runs call. A refusal names clientMutationID when it is set.
+func threadActionAttempt[R any](ctx context.Context, sources *appsource.Registry, ref, clientMutationID, action string, call func(appsource.Source) (R, error)) (R, error) {
 	source, err := sourceForThread(sources, ref, "")
 	if err != nil {
 		var zero R
 		return zero, err
 	}
-	if err := ensureThreadActionAvailable(ctx, source, ref, "", action); err != nil {
+	if err := ensureThreadActionAvailable(ctx, source, ref, clientMutationID, action); err != nil {
 		var zero R
 		return zero, err
 	}
@@ -259,6 +322,6 @@ func threadActionAttempt[R any](ctx context.Context, sources *appsource.Registry
 // relays above.
 func relayWithResume[R any](ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, ref, clientMutationID, action string, call func(appsource.Source) (R, error)) (R, error) {
 	return withSessionResume(ctx, cfg, sources, ref, clientMutationID, nil, func() (R, error) {
-		return threadActionAttempt(ctx, sources, ref, action, call)
+		return threadActionAttempt(ctx, sources, ref, clientMutationID, action, call)
 	})
 }

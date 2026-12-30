@@ -30,7 +30,7 @@ func awaitRetirementReport(t *testing.T, reports chan RetirementAttempt) Retirem
 	select {
 	case attempt := <-reports:
 		return attempt
-	case <-time.After(10 * time.Second): // TRIPWIRE: the report follows a test-driven tick with no wall-clock dependency.
+	case <-time.After(10 * time.Second):
 		t.Fatal("no retirement attempt reported")
 		return RetirementAttempt{}
 	}
@@ -84,7 +84,7 @@ func TestRetirementTimerRecordsRefusedAttempt(t *testing.T) {
 	// A queued input is evidence the root reports without an admission lease,
 	// so the live snapshot alone would show no blocker at all.
 	root.mu.Lock()
-	root.inputQueue = []queuedInput{{ID: "held", Text: "held input"}}
+	root.inbox.ReflectClientInput([]queuedInput{{ID: "held", Text: "held input"}})
 	root.mu.Unlock()
 	if err := ctrl.AttachRoot(root); err != nil {
 		t.Fatalf("AttachRoot: %v", err)

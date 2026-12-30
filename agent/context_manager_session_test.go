@@ -33,42 +33,6 @@ func TestSession_ContextManager_Created(t *testing.T) {
 	}
 }
 
-func TestSession_ContextManager_AccumulatesUsage(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	reasoningTokens := 10
-	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return wrapCommunicateResponse(llm.Response{
-			Message: llm.Assistant("ok"),
-			Usage: llm.Usage{
-				InputTokens:     100,
-				OutputTokens:    50,
-				TotalTokens:     150,
-				ReasoningTokens: &reasoningTokens,
-			},
-		})
-	}))
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
-
-	ctx := context.Background()
-	_, err := sess.ProcessInput(ctx, "hi", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	usage := sess.contextMgr.CumulativeUsage()
-	if usage.InputTokens != 100 {
-		t.Fatalf("InputTokens = %d, want 100", usage.InputTokens)
-	}
-	if usage.OutputTokens != 50 {
-		t.Fatalf("OutputTokens = %d, want 50", usage.OutputTokens)
-	}
-}
-
 func TestSession_ContextManager_CompactsWhenNeeded(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

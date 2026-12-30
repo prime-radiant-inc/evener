@@ -18,43 +18,90 @@ import (
 
 func TestNewTurnFieldsRoundTripAndStayInKeyOrder(t *testing.T) {
 	ordinal := uint64(7)
-	turn := Turn{
-		Communicate:     &CommunicateInfo{CallID: "c1", EndTurn: true, Message: "hi"},
-		Completion:      &TurnCompletionInfo{Status: TurnInterrupted, CompletedAt: time.Unix(5, 0).UTC(), DurationMS: 12},
-		Format:          TurnFormatIdentity,
-		Kind:            TurnCompletion,
-		Message:         llm.Message{Role: llm.RoleUser},
-		Model:           "gpt-5.4",
-		Notice:          &NoticeInfo{Kind: NoticeGoalEnded, GoalEnded: &GoalEndedNotice{Status: "complete", Iterations: 2}},
-		OriginalOrdinal: &ordinal,
-		RoundID:         "r_1",
-		Timestamp:       time.Unix(4, 0).UTC(),
-		TurnID:          "t_1",
-		TurnKind:        TurnSpanExecution,
+	tests := []struct {
+		name     string
+		turn     Turn
+		wantJSON string
+	}{
+		{
+			name: "new_turn_fields",
+			turn: Turn{
+				Communicate:     &CommunicateInfo{CallID: "c1", EndTurn: true, Message: "hi"},
+				Completion:      &TurnCompletionInfo{Status: TurnInterrupted, CompletedAt: time.Unix(5, 0).UTC(), DurationMS: 12},
+				Format:          TurnFormatIdentity,
+				Kind:            TurnCompletion,
+				Message:         llm.Message{Role: llm.RoleUser},
+				Model:           "gpt-5.4",
+				Notice:          &NoticeInfo{Kind: NoticeGoalEnded, GoalEnded: &GoalEndedNotice{Status: "complete", Iterations: 2}},
+				OriginalOrdinal: &ordinal,
+				RoundID:         "r_1",
+				Timestamp:       time.Unix(4, 0).UTC(),
+				TurnID:          "t_1",
+				TurnKind:        TurnSpanExecution,
+			},
+			wantJSON: `"turn_id":"t_1"`,
+		},
+		{
+			name:     "attempt_group_id",
+			turn:     Turn{Kind: TurnAssistant, AttemptGroupID: "ag_test"},
+			wantJSON: `"attempt_group_id":"ag_test"`,
+		},
+		{
+			name:     "quiet_companion",
+			turn:     Turn{Kind: TurnAssistant, QuietCompanion: true},
+			wantJSON: `"quiet_companion":true`,
+		},
+		{
+			name:     "quiet_yield",
+			turn:     Turn{Kind: TurnAssistant, QuietYield: true},
+			wantJSON: `"quiet_yield":true`,
+		},
+		{
+			name:     "response_endpoint",
+			turn:     Turn{Kind: TurnAssistant, ResponseEndpoint: "https://provider.test/v1/responses"},
+			wantJSON: `"response_endpoint":"https://provider.test/v1/responses"`,
+		},
+		{
+			name:     "response_endpoint_family",
+			turn:     Turn{Kind: TurnAssistant, ResponseEndpointFamily: "responses"},
+			wantJSON: `"response_endpoint_family":"responses"`,
+		},
+		{
+			name:     "response_protocol",
+			turn:     Turn{Kind: TurnAssistant, ResponseProtocol: "openai-responses"},
+			wantJSON: `"response_protocol":"openai-responses"`,
+		},
 	}
-	data, err := json.Marshal(turn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var back Turn
-	if err := json.Unmarshal(data, &back); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(back, turn) {
-		t.Fatalf("round trip = %+v, want %+v", back, turn)
-	}
-	// The public line projection re-marshals through sorted maps and relies on
-	// the struct's field order matching the sort.
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(data, &keys); err != nil {
-		t.Fatal(err)
-	}
-	sorted, err := json.Marshal(keys)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(sorted, data) {
-		t.Fatalf("field order differs from key order:\n got %s\nwant %s", data, sorted)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(tc.turn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), tc.wantJSON) {
+				t.Fatalf("turn JSON = %s, want %s", data, tc.wantJSON)
+			}
+			var back Turn
+			if err := json.Unmarshal(data, &back); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(back, tc.turn) {
+				t.Fatalf("round trip = %+v, want %+v", back, tc.turn)
+			}
+			// The public line projection re-marshals through sorted maps and relies on
+			// the struct's field order matching the sort.
+			var keys map[string]json.RawMessage
+			if err := json.Unmarshal(data, &keys); err != nil {
+				t.Fatal(err)
+			}
+			sorted, err := json.Marshal(keys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(sorted, data) {
+				t.Fatalf("field order differs from key order:\n got %s\nwant %s", data, sorted)
+			}
+		})
 	}
 }
 
@@ -238,4 +285,19 @@ func declaredTurnKinds(t *testing.T) []TurnKind {
 		t.Fatal("no TurnKind constants found in the schema package")
 	}
 	return kinds
+}
+
+func TestNewTurnStampsTheKindMessageAndCurrentUTCTime(t *testing.T) {
+	before := time.Now().UTC()
+	turn := NewTurn(TurnUserInput, llm.User("payload"))
+	after := time.Now().UTC()
+	if turn.Kind != TurnUserInput || turn.Message.Text() != "payload" {
+		t.Fatalf("NewTurn = %+v", turn)
+	}
+	if turn.Timestamp.Location() != time.UTC {
+		t.Fatalf("timestamp location = %v, want UTC", turn.Timestamp.Location())
+	}
+	if turn.Timestamp.Before(before) || turn.Timestamp.After(after) {
+		t.Fatalf("timestamp = %v, want within [%v, %v]", turn.Timestamp, before, after)
+	}
 }

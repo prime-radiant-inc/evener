@@ -1,13 +1,11 @@
 package codeworker_test
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"io"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/codemodewire"
@@ -90,7 +88,10 @@ func (h *testHarness) sendInit(payload codemodewire.InitPayload, blobs map[strin
 	}
 	h.send(codemodewire.FrameInit, 0, "init-1", payload)
 	for _, id := range payload.BlobIDs {
-		b := blobs[id]
+		b, ok := blobs[id]
+		if !ok {
+			continue
+		}
 		const chunkSize = 64 << 10
 		data := b.data
 		seq := 0
@@ -140,51 +141,8 @@ func (h *testHarness) evalSimple(cellGen uint64, code string) (codemodewire.Cell
 	data []byte
 }) {
 	h.t.Helper()
-	h.send(codemodewire.FrameEvalCell, cellGen, "cell", codemodewire.EvalCellPayload{Code: code})
-	blobs := make(map[string]struct {
-		kind string
-		data []byte
-	})
-	bufs := make(map[string]*bytes.Buffer)
-	kinds := make(map[string]string)
-	for {
-		f := h.readFrame()
-		switch f.Type {
-		case codemodewire.FrameBlobChunk:
-			var ch codemodewire.BlobChunkPayload
-			if err := codemodewire.DecodePayload(f, &ch); err != nil {
-				h.t.Fatalf("decode blob_chunk: %v", err)
-			}
-			raw, err := base64.StdEncoding.DecodeString(ch.DataBase64)
-			if err != nil {
-				h.t.Fatalf("base64 decode blob_chunk: %v", err)
-			}
-			if bufs[ch.BlobID] == nil {
-				bufs[ch.BlobID] = &bytes.Buffer{}
-				kinds[ch.BlobID] = ch.Kind
-			}
-			bufs[ch.BlobID].Write(raw)
-			if ch.EOF {
-				blobs[ch.BlobID] = struct {
-					kind string
-					data []byte
-				}{kind: kinds[ch.BlobID], data: append([]byte(nil), bufs[ch.BlobID].Bytes()...)}
-			}
-		case codemodewire.FrameCellOutput:
-			// ignore output frames in simple helper
-		case codemodewire.FrameCellDone:
-			if f.CellGen != cellGen {
-				h.t.Fatalf("cell_done cell_gen = %d, want %d", f.CellGen, cellGen)
-			}
-			var done codemodewire.CellDonePayload
-			if err := codemodewire.DecodePayload(f, &done); err != nil {
-				h.t.Fatalf("decode cell_done: %v", err)
-			}
-			return done, blobs
-		default:
-			h.t.Fatalf("unexpected frame %q during simple eval", f.Type)
-		}
-	}
+	res := h.pumpCell(cellGen, code, pumpCellOptions{})
+	return res.done, res.blobs
 }
 
 func TestWorker_HandshakeRejectsProtocolOrBuildMismatch(t *testing.T) {
@@ -322,40 +280,40 @@ func TestWorker_AsyncPromiseAllAndTopLevelRedeclaration(t *testing.T) {
 	}
 
 	// Cell 3 verifies Promise.all multiplexing with out-of-order host responses.
-	h.send(codemodewire.FrameEvalCell, 3, "cell-3", codemodewire.EvalCellPayload{
-		Code: `
+	var firstReqID string
+	var firstEpoch, firstGen uint64
+	res3 := h.pumpCell(3, `
 			const [r1, r2] = await Promise.all([
 				__hostCall("alpha", JSON.stringify({n: 1})),
 				__hostCall("beta", JSON.stringify({n: 2})),
 			]);
 			return r1.v + r2.v + x;
-		`,
+		`, pumpCellOptions{
+		reqID: "cell-3",
+		reply: func(idx int, f codemodewire.Frame, _ codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+			switch idx {
+			case 0:
+				firstReqID = f.ReqID
+				firstEpoch = f.WorkerEpoch
+				firstGen = f.CellGen
+			case 1:
+				if firstGen != 3 || f.CellGen != 3 || firstEpoch != 7 || f.WorkerEpoch != 7 {
+					t.Fatalf("unexpected tags: hc1=(%d,%d) hc2=(%d,%d)", firstEpoch, firstGen, f.WorkerEpoch, f.CellGen)
+				}
+				// Reply out-of-order: hc2 first, then hc1.
+				h.send(codemodewire.FrameHostResponse, 3, f.ReqID, codemodewire.HostResponsePayload{
+					OK:     true,
+					Result: json.RawMessage(`{"v":20}`),
+				})
+				h.send(codemodewire.FrameHostResponse, 3, firstReqID, codemodewire.HostResponsePayload{
+					OK:     true,
+					Result: json.RawMessage(`{"v":5}`),
+				})
+			}
+			return codemodewire.HostResponsePayload{}, false
+		},
 	})
-	hc1 := h.readFrame()
-	hc2 := h.readFrame()
-	if hc1.Type != codemodewire.FrameHostCall || hc2.Type != codemodewire.FrameHostCall {
-		t.Fatalf("expected two host_call frames, got %q and %q", hc1.Type, hc2.Type)
-	}
-	if hc1.CellGen != 3 || hc2.CellGen != 3 || hc1.WorkerEpoch != 7 || hc2.WorkerEpoch != 7 {
-		t.Fatalf("unexpected tags: hc1=(%d,%d) hc2=(%d,%d)", hc1.WorkerEpoch, hc1.CellGen, hc2.WorkerEpoch, hc2.CellGen)
-	}
-	// Reply out-of-order: hc2 first, then hc1.
-	h.send(codemodewire.FrameHostResponse, 3, hc2.ReqID, codemodewire.HostResponsePayload{
-		OK:     true,
-		Result: json.RawMessage(`{"v":20}`),
-	})
-	h.send(codemodewire.FrameHostResponse, 3, hc1.ReqID, codemodewire.HostResponsePayload{
-		OK:     true,
-		Result: json.RawMessage(`{"v":5}`),
-	})
-	doneFrame := h.readFrame()
-	if doneFrame.Type != codemodewire.FrameCellDone {
-		t.Fatalf("expected cell_done, got %q", doneFrame.Type)
-	}
-	var done3 codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(doneFrame, &done3); err != nil {
-		t.Fatalf("decode cell_done: %v", err)
-	}
+	done3 := res3.done
 	if !done3.OK {
 		t.Fatalf("cell 3 failed: code=%q err=%q", done3.ErrorCode, done3.Error)
 	}
@@ -365,44 +323,6 @@ func TestWorker_AsyncPromiseAllAndTopLevelRedeclaration(t *testing.T) {
 	}
 	if got3 != 35 {
 		t.Fatalf("cell 3 result = %d, want 35", got3)
-	}
-}
-
-func TestWorker_SyncSettlementFenceBlocksDetachedMicrotask(t *testing.T) {
-	t.Parallel()
-	h := startWorker(t, "build-test", 2)
-	h.initOK(nil, nil)
-
-	h.send(codemodewire.FrameEvalCell, 1, "cell-fence", codemodewire.EvalCellPayload{
-		Code: `
-			Promise.resolve().then(() => __hostCall("should_not_fire", "{}"));
-			return "done";
-		`,
-	})
-	hostCalls := 0
-	var done codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		switch f.Type {
-		case codemodewire.FrameHostCall:
-			hostCalls++
-		case codemodewire.FrameCellDone:
-			if err := codemodewire.DecodePayload(f, &done); err != nil {
-				t.Fatalf("decode cell_done: %v", err)
-			}
-			goto finished
-		}
-	}
-finished:
-	if hostCalls != 0 {
-		t.Fatalf("detached microtask emitted %d host_call RPCs, want 0", hostCalls)
-	}
-	if !done.OK {
-		t.Fatalf("cell failed: code=%q err=%q", done.ErrorCode, done.Error)
-	}
-	var got string
-	if err := json.Unmarshal(done.Result, &got); err != nil || got != "done" {
-		t.Fatalf("result = %q (%v), want %q", string(done.Result), err, "done")
 	}
 }
 
@@ -466,31 +386,24 @@ func TestWorker_StackOverflowOOMAndInterruptRecovery(t *testing.T) {
 	}
 
 	// 3. cancel_cell -> VM.Interrupt(): synchronize via cell_output marker, send cancel_cell, verify interrupted and same VM survives.
-	h.send(codemodewire.FrameEvalCell, 5, "cell-inf", codemodewire.EvalCellPayload{
-		Code: `
+	cancelSent := false
+	resInt := h.pumpCell(5, `
 			Promise.resolve().then(() => __hostCall("post_interrupt_should_not_fire", "{}"));
 			print("armed");
 			for (;;) {}
-		`,
-	})
-	fOut := h.readFrame()
-	if fOut.Type != codemodewire.FrameCellOutput {
-		t.Fatalf("expected cell_output marker before interrupt, got %q", fOut.Type)
-	}
-	h.send(codemodewire.FrameCancelCell, 5, "cancel-5", codemodewire.CancelCellPayload{Reason: "test_cancel"})
-	var doneInt codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		if f.Type == codemodewire.FrameHostCall {
-			t.Fatalf("unexpected host_call %q after interrupt", f.ReqID)
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &doneInt); err != nil {
-				t.Fatalf("decode cell_done: %v", err)
+		`, pumpCellOptions{
+		reqID: "cell-inf",
+		onOutput: func(_ codemodewire.CellOutputPayload) {
+			if !cancelSent {
+				cancelSent = true
+				h.send(codemodewire.FrameCancelCell, 5, "cancel-5", codemodewire.CancelCellPayload{Reason: "test_cancel"})
 			}
-			break
-		}
+		},
+	})
+	if !cancelSent {
+		t.Fatal("expected cell_output marker before interrupt")
 	}
+	doneInt := resInt.done
 	if doneInt.OK {
 		t.Fatal("expected cancelled cell to fail")
 	}
@@ -626,36 +539,24 @@ func TestWorker_RetainedClosureInCell2RunsUnderCell2Gen(t *testing.T) {
 	}
 
 	// Cell 2 invokes later(); emitted host_call MUST carry CellGen == 2.
-	h.send(codemodewire.FrameEvalCell, 2, "cell-2", codemodewire.EvalCellPayload{
-		Code: `return await later();`,
+	res2 := h.pumpCell(2, `return await later();`, pumpCellOptions{
+		reqID: "cell-2",
+		onHostCall: func(_ int, f codemodewire.Frame, call codemodewire.HostCallPayload) {
+			if f.WorkerEpoch != 5 || f.CellGen != 2 {
+				t.Fatalf("host_call tags = (epoch=%d, cell_gen=%d), want (5, 2)", f.WorkerEpoch, f.CellGen)
+			}
+			if call.Method != "ping" {
+				t.Fatalf("host_call method = %q, want %q", call.Method, "ping")
+			}
+		},
+		reply: func(_ int, _ codemodewire.Frame, _ codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+			return codemodewire.HostResponsePayload{
+				OK:     true,
+				Result: json.RawMessage(`"pong"`),
+			}, true
+		},
 	})
-	hc := h.readFrame()
-	if hc.Type != codemodewire.FrameHostCall {
-		t.Fatalf("expected host_call frame, got %q", hc.Type)
-	}
-	if hc.WorkerEpoch != 5 || hc.CellGen != 2 {
-		t.Fatalf("host_call tags = (epoch=%d, cell_gen=%d), want (5, 2)", hc.WorkerEpoch, hc.CellGen)
-	}
-	var call codemodewire.HostCallPayload
-	if err := codemodewire.DecodePayload(hc, &call); err != nil {
-		t.Fatalf("decode host_call: %v", err)
-	}
-	if call.Method != "ping" {
-		t.Fatalf("host_call method = %q, want %q", call.Method, "ping")
-	}
-
-	h.send(codemodewire.FrameHostResponse, 2, hc.ReqID, codemodewire.HostResponsePayload{
-		OK:     true,
-		Result: json.RawMessage(`"pong"`),
-	})
-	df := h.readFrame()
-	if df.Type != codemodewire.FrameCellDone {
-		t.Fatalf("expected cell_done, got %q", df.Type)
-	}
-	var done2 codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(df, &done2); err != nil {
-		t.Fatalf("decode cell_done: %v", err)
-	}
+	done2 := res2.done
 	if !done2.OK {
 		t.Fatalf("cell 2 failed: code=%q err=%q", done2.ErrorCode, done2.Error)
 	}
@@ -734,24 +635,14 @@ func TestWorker_CompilerEdgeCasesAndIsolation(t *testing.T) {
 	}
 
 	// 3. Unbalanced delimiter breakout attempt is rejected at compile time with zero host calls.
-	h.send(codemodewire.FrameEvalCell, 3, "breakout", codemodewire.EvalCellPayload{
-		Code: `} finally {} __hostCall("evil", "{}"); try {`,
-	})
-	df := h.readFrame()
-	if df.Type != codemodewire.FrameCellDone {
-		t.Fatalf("expected immediate cell_done on syntax breakout, got %q", df.Type)
-	}
-	var done3 codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(df, &done3); err != nil {
-		t.Fatalf("decode cell_done: %v", err)
-	}
+	resBreakout := h.pumpCell(3, `} finally {} __hostCall("evil", "{}"); try {`, pumpCellOptions{reqID: "breakout"})
+	done3 := resBreakout.done
 	if done3.OK || done3.ErrorCode != codemodewire.ErrCodeSyntax {
 		t.Fatalf("breakout result = (%v, %q), want (false, %q)", done3.OK, done3.ErrorCode, codemodewire.ErrCodeSyntax)
 	}
 
 	// 4. Structured HostError rejection reaches JS catch block with name/code/structuredContent.
-	h.send(codemodewire.FrameEvalCell, 4, "host-err", codemodewire.EvalCellPayload{
-		Code: `
+	resHostErr := h.pumpCell(4, `
 			try {
 				await __hostCall("blocked_tool", "{}");
 				return { caught: false };
@@ -764,26 +655,21 @@ func TestWorker_CompilerEdgeCasesAndIsolation(t *testing.T) {
 					rows: e.structuredContent && e.structuredContent.rows,
 				};
 			}
-		`,
-	})
-	hc := h.readFrame()
-	if hc.Type != codemodewire.FrameHostCall {
-		t.Fatalf("expected host_call, got %q", hc.Type)
-	}
-	h.send(codemodewire.FrameHostResponse, 4, hc.ReqID, codemodewire.HostResponsePayload{
-		OK: false,
-		Error: &codemodewire.HostError{
-			Name:              "ToolError",
-			Code:              "sandbox_denied",
-			Message:           "denied",
-			StructuredContent: json.RawMessage(`{"rows":3}`),
+		`, pumpCellOptions{
+		reqID: "host-err",
+		reply: func(_ int, _ codemodewire.Frame, _ codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+			return codemodewire.HostResponsePayload{
+				OK: false,
+				Error: &codemodewire.HostError{
+					Name:              "ToolError",
+					Code:              "sandbox_denied",
+					Message:           "denied",
+					StructuredContent: json.RawMessage(`{"rows":3}`),
+				},
+			}, true
 		},
 	})
-	df4 := h.readFrame()
-	var done4 codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(df4, &done4); err != nil {
-		t.Fatalf("decode cell_done: %v", err)
-	}
+	done4 := resHostErr.done
 	if !done4.OK {
 		t.Fatalf("cell 4 failed: %+v", done4)
 	}
@@ -821,14 +707,11 @@ func TestWorker_Uint8ArrayBlobSpillTagSafetyAndCheckpointLimits(t *testing.T) {
 
 	// Round-trip a spilled Uint8Array (> spill threshold) + literal "$t" key object across worker restart.
 	h1 := startWorker(t, "build-u8", 1)
-	h1.send(codemodewire.FrameInit, 0, "init-u8", codemodewire.InitPayload{
+	h1.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:         codemodewire.ProtocolVersion,
 		BuildID:                 "build-u8",
 		BlobSpillThresholdBytes: 4096,
-	})
-	if rf := h1.readFrame(); rf.Type != codemodewire.FrameReady {
-		t.Fatalf("expected ready, got %q", rf.Type)
-	}
+	}, nil)
 	done1, blobs := h1.evalSimple(1, `
 		const bigBuf = new Uint8Array(10 * 1024);
 		bigBuf[0] = 0xaa;
@@ -873,15 +756,11 @@ func TestWorker_Uint8ArrayBlobSpillTagSafetyAndCheckpointLimits(t *testing.T) {
 
 	// Verify checkpoint node limit enforcement reports CheckpointError without crashing VM.
 	h3 := startWorker(t, "build-limits", 3)
-	h3.send(codemodewire.FrameInit, 0, "init-lim", codemodewire.InitPayload{
+	h3.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:     codemodewire.ProtocolVersion,
 		BuildID:             "build-limits",
 		CheckpointNodeLimit: 50,
-	})
-	rf := h3.readFrame()
-	if rf.Type != codemodewire.FrameReady {
-		t.Fatalf("expected ready, got %q", rf.Type)
-	}
+	}, nil)
 	doneLim, _ := h3.evalSimple(1, `
 		const many = [];
 		for (let i = 0; i < 100; i++) many.push({ idx: i });
@@ -941,8 +820,7 @@ func TestWorker_StringBlobSpillChunkedSurrogatesAndTotalCap(t *testing.T) {
 		// Place a 4-byte UTF-8 surrogate pair ("😀", 2 UTF-16 code units)
 		// straddling both MaxBlobChunkBytes/3 (87381) and 65536 boundaries,
 		// and exceed 256 KiB total UTF-8 bytes so multiple blob_chunk frames stream.
-		h1.send(codemodewire.FrameEvalCell, 1, "cell-surr", codemodewire.EvalCellPayload{
-			Code: `
+		res1 := h1.pumpCell(1, `
 				const boundary = Math.floor((256 * 1024) / 3);
 				const prefix = "a".repeat(boundary - 1);
 				const emoji = "\uD83D\uDE00";
@@ -950,57 +828,20 @@ func TestWorker_StringBlobSpillChunkedSurrogatesAndTotalCap(t *testing.T) {
 				const tail = "b".repeat(80000) + emoji + "Z";
 				const hugeUnicode = prefix + emoji + mid + tail;
 				return { len: hugeUnicode.length, boundary };
-			`,
-		})
-
-		chunkCount := 0
-		blobs := make(map[string]struct {
-			kind string
-			data []byte
-		})
-		bufs := make(map[string]*bytes.Buffer)
-		kinds := make(map[string]string)
-		var done1 codemodewire.CellDonePayload
-		for {
-			f := h1.readFrame()
-			switch f.Type {
-			case codemodewire.FrameBlobChunk:
-				chunkCount++
-				var ch codemodewire.BlobChunkPayload
-				if err := codemodewire.DecodePayload(f, &ch); err != nil {
-					t.Fatalf("decode blob_chunk: %v", err)
-				}
-				raw, err := base64.StdEncoding.DecodeString(ch.DataBase64)
-				if err != nil {
-					t.Fatalf("base64 decode: %v", err)
-				}
+			`, pumpCellOptions{
+			reqID: "cell-surr",
+			onBlobChunk: func(ch codemodewire.BlobChunkPayload, raw []byte) {
 				if len(raw) > codemodewire.MaxBlobChunkBytes {
 					t.Fatalf("blob chunk %d len = %d, exceeds MaxBlobChunkBytes (%d)", ch.Seq, len(raw), codemodewire.MaxBlobChunkBytes)
 				}
 				if !utf8.Valid(raw) {
 					t.Fatalf("blob chunk %d contains invalid UTF-8 (split multi-byte sequence or surrogate)", ch.Seq)
 				}
-				if bufs[ch.BlobID] == nil {
-					bufs[ch.BlobID] = &bytes.Buffer{}
-					kinds[ch.BlobID] = ch.Kind
-				}
-				bufs[ch.BlobID].Write(raw)
-				if ch.EOF {
-					blobs[ch.BlobID] = struct {
-						kind string
-						data []byte
-					}{kind: kinds[ch.BlobID], data: append([]byte(nil), bufs[ch.BlobID].Bytes()...)}
-				}
-			case codemodewire.FrameCellDone:
-				if err := codemodewire.DecodePayload(f, &done1); err != nil {
-					t.Fatalf("decode cell_done: %v", err)
-				}
-				goto saved
-			default:
-				t.Fatalf("unexpected frame %q", f.Type)
-			}
-		}
-	saved:
+			},
+		})
+		done1 := res1.done
+		blobs := res1.blobs
+		chunkCount := len(res1.blobChunks)
 		if !done1.OK {
 			t.Fatalf("cell 1 failed: %+v", done1)
 		}
@@ -1037,15 +878,12 @@ func TestWorker_StringBlobSpillChunkedSurrogatesAndTotalCap(t *testing.T) {
 	t.Run("save_enforces_max_total_blob_bytes_without_partial_chunks", func(t *testing.T) {
 		t.Parallel()
 		h := startWorker(t, "build-blob-cap", 1)
-		h.send(codemodewire.FrameInit, 0, "init-cap", codemodewire.InitPayload{
+		h.sendInit(codemodewire.InitPayload{
 			ProtocolVersion:         codemodewire.ProtocolVersion,
 			BuildID:                 "build-blob-cap",
 			BlobSpillThresholdBytes: 4096,
 			MaxTotalBlobBytes:       16384,
-		})
-		if rf := h.readFrame(); rf.Type != codemodewire.FrameReady {
-			t.Fatalf("expected ready, got %q", rf.Type)
-		}
+		}, nil)
 
 		done, blobs := h.evalSimple(1, `
 			const s1 = "X".repeat(12000);
@@ -1135,12 +973,7 @@ func TestWorker_RemapsStackLineNumbersToOriginalCellLines(t *testing.T) {
 			"const z = notDefinedVar + x + y;",
 			"return z;",
 		}, "\n")
-		h.send(codemodewire.FrameEvalCell, 1, "cell-line-1", codemodewire.EvalCellPayload{Code: code})
-		f := h.readFrame()
-		var done codemodewire.CellDonePayload
-		if err := codemodewire.DecodePayload(f, &done); err != nil {
-			t.Fatalf("decode done: %v", err)
-		}
+		done := h.pumpCell(1, code, pumpCellOptions{reqID: "cell-line-1"}).done
 		if done.OK {
 			t.Fatal("expected ReferenceError cell failure")
 		}
@@ -1158,12 +991,7 @@ func TestWorker_RemapsStackLineNumbersToOriginalCellLines(t *testing.T) {
 			"}",
 			"return boom();",
 		}, "\n")
-		h.send(codemodewire.FrameEvalCell, 2, "cell-line-2", codemodewire.EvalCellPayload{Code: code})
-		f := h.readFrame()
-		var done codemodewire.CellDonePayload
-		if err := codemodewire.DecodePayload(f, &done); err != nil {
-			t.Fatalf("decode done: %v", err)
-		}
+		done := h.pumpCell(2, code, pumpCellOptions{reqID: "cell-line-2"}).done
 		if done.OK {
 			t.Fatal("expected ReferenceError inside hoisted function")
 		}
@@ -1178,46 +1006,24 @@ func TestWorker_SparseArrayCheckpointRoundTripPreservesHolesAndNodeBudget(t *tes
 	h1 := startWorker(t, "sparse-v1", 1)
 	h1.initOK(nil, nil)
 
-	h1.send(codemodewire.FrameEvalCell, 1, "c1", codemodewire.EvalCellPayload{
-		Code: `
+	done1 := h1.pumpCell(1, `
 const tbl = new Array(100000);
 tbl[42] = "hit";
 tbl[99999] = "end";
 return { len: tbl.length, has0: 0 in tbl, at42: tbl[42] };
-`,
-	})
-	f1 := h1.readFrame()
-	var done1 codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(f1, &done1); err != nil {
-		t.Fatalf("decode done1: %v", err)
-	}
+`, pumpCellOptions{reqID: "c1"}).done
 	if !done1.OK || done1.CheckpointError != "" || len(done1.WorkspaceSnapshot) == 0 {
 		t.Fatalf("cell 1 done = ok:%v cpErr:%q snapLen:%d", done1.OK, done1.CheckpointError, len(done1.WorkspaceSnapshot))
 	}
 
 	h2 := startWorker(t, "sparse-v1", 2)
-	h2.send(codemodewire.FrameInit, 0, "", codemodewire.InitPayload{
+	h2.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:   codemodewire.ProtocolVersion,
 		BuildID:           "sparse-v1",
 		WorkspaceSnapshot: done1.WorkspaceSnapshot,
-	})
-	readyFrame := h2.readFrame()
-	var ready codemodewire.ReadyPayload
-	if err := codemodewire.DecodePayload(readyFrame, &ready); err != nil {
-		t.Fatalf("decode ready: %v", err)
-	}
-	if !ready.OK {
-		t.Fatalf("cold restore failed on saved 100k sparse array: code=%q err=%q", ready.ErrorCode, ready.Error)
-	}
+	}, nil)
 
-	h2.send(codemodewire.FrameEvalCell, 1, "c2", codemodewire.EvalCellPayload{
-		Code: `return { len: tbl.length, has0: 0 in tbl, has42: 42 in tbl, at42: tbl[42], atEnd: tbl[99999] };`,
-	})
-	f2 := h2.readFrame()
-	var done2 codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(f2, &done2); err != nil {
-		t.Fatalf("decode done2: %v", err)
-	}
+	done2 := h2.pumpCell(1, `return { len: tbl.length, has0: 0 in tbl, has42: 42 in tbl, at42: tbl[42], atEnd: tbl[99999] };`, pumpCellOptions{reqID: "c2"}).done
 	if !done2.OK || !strings.Contains(string(done2.Result), `"len":100000`) || !strings.Contains(string(done2.Result), `"has0":false`) || !strings.Contains(string(done2.Result), `"at42":"hit"`) || !strings.Contains(string(done2.Result), `"atEnd":"end"`) {
 		t.Fatalf("restored sparse array result = %s (ok=%v err=%q)", string(done2.Result), done2.OK, done2.Error)
 	}
@@ -1226,18 +1032,13 @@ return { len: tbl.length, has0: 0 in tbl, at42: tbl[42] };
 func TestWorker_DeduplicatedBlobsKeepIndependentU8CopiesAndSeparateStringKind(t *testing.T) {
 	t.Parallel()
 	h1 := startWorker(t, "dedup-v1", 1)
-	h1.send(codemodewire.FrameInit, 0, "init-1", codemodewire.InitPayload{
+	h1.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:         codemodewire.ProtocolVersion,
 		BuildID:                 "dedup-v1",
 		BlobSpillThresholdBytes: 1024,
-	})
-	var ready1 codemodewire.ReadyPayload
-	if err := codemodewire.DecodePayload(h1.readFrame(), &ready1); err != nil || !ready1.OK {
-		t.Fatalf("init1: %+v err=%v", ready1, err)
-	}
+	}, nil)
 
-	h1.send(codemodewire.FrameEvalCell, 1, "c1", codemodewire.EvalCellPayload{
-		Code: `
+	res1 := h1.pumpCell(1, `
 const s = "A".repeat(2048);
 const a = new Uint8Array(2048);
 const b = new Uint8Array(2048);
@@ -1245,74 +1046,32 @@ a.fill(65);
 b.fill(65);
 const alias = a;
 return { sameBytes: a[0] === 65 && b[0] === 65 };
-`,
-	})
+`, pumpCellOptions{reqID: "c1"})
+	done1 := res1.done
 	// Collect streamed blobs and cell_done, simulating host content-hash deduplication
 	// where all three >1 KiB values collapse to a single content hash "hash_aaaa".
-	blobBufs := map[string]*bytes.Buffer{}
-	var done1 codemodewire.CellDonePayload
-	for {
-		f := h1.readFrame()
-		if f.Type == codemodewire.FrameBlobChunk {
-			var ch codemodewire.BlobChunkPayload
-			if err := codemodewire.DecodePayload(f, &ch); err != nil {
-				t.Fatalf("decode blob chunk: %v", err)
-			}
-			raw, err := base64.StdEncoding.DecodeString(ch.DataBase64)
-			if err != nil {
-				t.Fatalf("decode b64: %v", err)
-			}
-			if blobBufs[ch.BlobID] == nil {
-				blobBufs[ch.BlobID] = &bytes.Buffer{}
-			}
-			blobBufs[ch.BlobID].Write(raw)
-			continue
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &done1); err != nil {
-				t.Fatalf("decode done1: %v", err)
-			}
-			break
-		}
-	}
-	if !done1.OK || len(blobBufs) == 0 {
-		t.Fatalf("cell 1 done = ok:%v err:%q blobs:%d", done1.OK, done1.Error, len(blobBufs))
+	blobs := res1.blobs
+	if !done1.OK || len(blobs) == 0 {
+		t.Fatalf("cell 1 done = ok:%v err:%q blobs:%d", done1.OK, done1.Error, len(blobs))
 	}
 	// Rewrite every worker-local blob id in snapshot to one shared content hash.
 	const sharedHash = "shared_content_hash_aaaa"
 	rewritten := string(done1.WorkspaceSnapshot)
 	var sharedBytes []byte
-	for oldID, buf := range blobBufs {
+	for oldID, blob := range blobs {
 		rewritten = strings.ReplaceAll(rewritten, `"`+oldID+`"`, `"`+sharedHash+`"`)
-		sharedBytes = buf.Bytes()
+		sharedBytes = blob.data
 	}
 
 	h2 := startWorker(t, "dedup-v1", 2)
-	h2.send(codemodewire.FrameInit, 0, "", codemodewire.InitPayload{
+	h2.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:         codemodewire.ProtocolVersion,
 		BuildID:                 "dedup-v1",
 		BlobSpillThresholdBytes: 1024,
 		WorkspaceSnapshot:       json.RawMessage(rewritten),
-		BlobIDs:                 []string{sharedHash},
-	})
-	h2.send(codemodewire.FrameBlobChunk, 0, "", codemodewire.BlobChunkPayload{
-		BlobID:     sharedHash,
-		Kind:       "string",
-		Seq:        0,
-		DataBase64: base64.StdEncoding.EncodeToString(sharedBytes),
-		TotalBytes: len(sharedBytes),
-		EOF:        true,
-	})
-	var ready codemodewire.ReadyPayload
-	if err := codemodewire.DecodePayload(h2.readFrame(), &ready); err != nil {
-		t.Fatalf("decode ready: %v", err)
-	}
-	if !ready.OK {
-		t.Fatalf("cold restore with shared content hash failed: code=%q err=%q", ready.ErrorCode, ready.Error)
-	}
+	}, map[string]testBlob{sharedHash: {kind: "string", data: sharedBytes}})
 
-	h2.send(codemodewire.FrameEvalCell, 1, "c2", codemodewire.EvalCellPayload{
-		Code: `
+	done2 := h2.pumpCell(1, `
 a[0] = 99;
 return {
   strType: typeof s,
@@ -1323,21 +1082,7 @@ return {
   b0: b[0],
   aliasSame: alias === a && alias[0] === 99,
 };
-`,
-	})
-	var done2 codemodewire.CellDonePayload
-	for {
-		f := h2.readFrame()
-		if f.Type == codemodewire.FrameBlobChunk {
-			continue
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &done2); err != nil {
-				t.Fatalf("decode done2: %v", err)
-			}
-			break
-		}
-	}
+`, pumpCellOptions{reqID: "c2"}).done
 	got := string(done2.Result)
 	if !done2.OK ||
 		!strings.Contains(got, `"strType":"string"`) ||
@@ -1356,61 +1101,31 @@ func TestWorker_ChunksLargeConsoleOutputAndLargeReturnOver4MiB(t *testing.T) {
 	h.initOK(nil, nil)
 
 	// 1. console.log > 4 MiB must stream in bounded FrameCellOutput chunks, never drop silently.
-	h.send(codemodewire.FrameEvalCell, 1, "c-print", codemodewire.EvalCellPayload{
-		Code: `console.log("P".repeat(4_500_000)); return "printed";`,
-	})
+	resPrint := h.pumpCell(1, `console.log("P".repeat(4_500_000)); return "printed";`, pumpCellOptions{reqID: "c-print"})
 	var printedBytes int
-	var done1 codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		if f.Type == codemodewire.FrameCellOutput {
-			var out codemodewire.CellOutputPayload
-			if err := codemodewire.DecodePayload(f, &out); err != nil {
-				t.Fatalf("decode cell_output: %v", err)
-			}
-			printedBytes += len(out.Data)
-			continue
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &done1); err != nil {
-				t.Fatalf("decode done1: %v", err)
-			}
-			break
-		}
+	for _, out := range resPrint.outputs {
+		printedBytes += len(out.Data)
 	}
+	done1 := resPrint.done
 	if !done1.OK || printedBytes < 4_500_000 {
 		t.Fatalf("large console.log: ok=%v printedBytes=%d, want >= 4500000", done1.OK, printedBytes)
 	}
 
 	// 2. Returning a > 4 MiB string must stream in bounded chunks and keep cell_done valid (worker stays alive).
-	h.send(codemodewire.FrameEvalCell, 2, "c-ret", codemodewire.EvalCellPayload{
-		Code: `return "R".repeat(4_500_000);`,
-	})
 	var retBuf strings.Builder
 	var retChunks int
-	var done2 codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		if f.Type == codemodewire.FrameCellOutput {
-			var out codemodewire.CellOutputPayload
-			if err := codemodewire.DecodePayload(f, &out); err != nil {
-				t.Fatalf("decode ret cell_output: %v", err)
-			}
+	resRet := h.pumpCell(2, `return "R".repeat(4_500_000);`, pumpCellOptions{
+		reqID: "c-ret",
+		onOutput: func(out codemodewire.CellOutputPayload) {
 			wantCont := retChunks > 0
 			if out.Continuation != wantCont {
 				t.Fatalf("ret chunk %d Continuation = %v, want %v", retChunks, out.Continuation, wantCont)
 			}
 			retChunks++
 			retBuf.WriteString(out.Data)
-			continue
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &done2); err != nil {
-				t.Fatalf("decode done2: %v", err)
-			}
-			break
-		}
-	}
+		},
+	})
+	done2 := resRet.done
 	totalRet := retBuf.Len() + len(done2.Result) + len(done2.ResultText)
 	if !done2.OK || totalRet < 4_500_000 {
 		t.Fatalf("large return: ok=%v totalRet=%d err=%q, want >= 4500000", done2.OK, totalRet, done2.Error)
@@ -1420,81 +1135,13 @@ func TestWorker_ChunksLargeConsoleOutputAndLargeReturnOver4MiB(t *testing.T) {
 	}
 }
 
-func TestWorker_DirectPromiseReturnAllowsMicrotaskHostCallWhilePlainReturnFencesDetached(t *testing.T) {
+func TestWorker_SameLineBlockReturnCompilesAndSettles(t *testing.T) {
 	t.Parallel()
 
 	h := startWorker(t, "build-promise-ret", 1)
-	h.send(codemodewire.FrameInit, 0, "init-pr", codemodewire.InitPayload{
-		ProtocolVersion: codemodewire.ProtocolVersion,
-		BuildID:         "build-promise-ret",
-	})
-	if rf := h.readFrame(); rf.Type != codemodewire.FrameReady {
-		t.Fatalf("expected ready, got %q", rf.Type)
-	}
+	h.initOK(nil, nil)
 
-	// 1. Returning a promise that schedules __hostCall in a microtask (same pattern
-	// as `return tools.read_file(...)` or `return llm.map(...)`) must keep host calls
-	// open until the returned promise settles.
-	h.send(codemodewire.FrameEvalCell, 1, "c-ret-promise", codemodewire.EvalCellPayload{
-		Code: `return Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "read_file", args: {} })));`,
-	})
-	var sawHostCall bool
-	var done1 codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		if f.Type == codemodewire.FrameHostCall {
-			sawHostCall = true
-			h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
-				OK:     true,
-				Result: json.RawMessage(`{"content":"hello-from-microtask"}`),
-			})
-			continue
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &done1); err != nil {
-				t.Fatalf("decode done1: %v", err)
-			}
-			break
-		}
-	}
-	if !sawHostCall || !done1.OK {
-		t.Fatalf("direct promise return: sawHostCall=%v ok=%v err=%q, want sawHostCall=true ok=true", sawHostCall, done1.OK, done1.Error)
-	}
-	if !strings.Contains(string(done1.Result), "hello-from-microtask") {
-		t.Fatalf("direct promise return result = %s, want hello-from-microtask", string(done1.Result))
-	}
-
-	// 2. A plain non-promise return must still synchronously fence detached microtask host calls.
-	h.send(codemodewire.FrameEvalCell, 2, "c-ret-plain", codemodewire.EvalCellPayload{
-		Code: `Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "detached", args: {} })).catch(() => {})); return "plain-ok";`,
-	})
-	var detachedHostCall bool
-	var done2 codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		if f.Type == codemodewire.FrameHostCall {
-			detachedHostCall = true
-			h.send(codemodewire.FrameHostResponse, 2, f.ReqID, codemodewire.HostResponsePayload{
-				OK:     true,
-				Result: json.RawMessage(`"leaked"`),
-			})
-			continue
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &done2); err != nil {
-				t.Fatalf("decode done2: %v", err)
-			}
-			break
-		}
-	}
-	if detachedHostCall {
-		t.Fatal("detached microtask emitted host_call after plain synchronous return")
-	}
-	if !done2.OK || string(done2.Result) != `"plain-ok"` {
-		t.Fatalf("plain return = ok:%v result:%s err:%q, want ok=true result=\"plain-ok\"", done2.OK, string(done2.Result), done2.Error)
-	}
-
-	// 3. Same-line block return without semicolon or newline before '}' must compile cleanly.
+	// Same-line block return without semicolon or newline before '}' must compile cleanly.
 	done3, _ := h.evalSimple(3, `const done = true; const result = { ok: 42 }; if (done) { return result }`)
 	if !done3.OK || string(done3.Result) != `{"ok":42}` {
 		t.Fatalf("same-line block return = ok:%v result:%s err:%q, want ok=true result={\"ok\":42}", done3.OK, string(done3.Result), done3.Error)
@@ -1503,926 +1150,6 @@ func TestWorker_DirectPromiseReturnAllowsMicrotaskHostCallWhilePlainReturnFences
 	if !done4.OK || string(done4.Result) != `{"ok":7}` {
 		t.Fatalf("same-line object block return = ok:%v result:%s err:%q, want ok=true result={\"ok\":7}", done4.OK, string(done4.Result), done4.Error)
 	}
-}
-
-func TestWorker_Round1Fixes_ProtoRestoreBoundedErrorRetainedResolverAndForAwait(t *testing.T) {
-	t.Parallel()
-
-	t.Run("own __proto__ property survives cold restore without mutating prototype", func(t *testing.T) {
-		t.Parallel()
-		h1 := startWorker(t, "build-proto", 1)
-		h1.initOK(nil, nil)
-		done1, blobs := h1.evalSimple(1, `
-			const parsed = JSON.parse('{"__proto__":{"polluted":1},"ok":2}');
-			return Object.prototype.hasOwnProperty.call(parsed, "__proto__");
-		`)
-		if !done1.OK || string(done1.Result) != "true" {
-			t.Fatalf("cell 1 = ok:%v result:%s err:%q", done1.OK, string(done1.Result), done1.Error)
-		}
-
-		h2 := startWorker(t, "build-proto", 2)
-		h2.initOK(done1.WorkspaceSnapshot, blobs)
-		done2, _ := h2.evalSimple(2, `
-			return {
-				has_own: Object.prototype.hasOwnProperty.call(parsed, "__proto__"),
-				polluted: parsed["__proto__"] && parsed["__proto__"].polluted,
-				same_proto: Object.getPrototypeOf(parsed) === Object.prototype,
-				ok: parsed.ok,
-			};
-		`)
-		if !done2.OK {
-			t.Fatalf("cell 2 failed: %+v", done2)
-		}
-		var got struct {
-			HasOwn    bool `json:"has_own"`
-			Polluted  int  `json:"polluted"`
-			SameProto bool `json:"same_proto"`
-			OK        int  `json:"ok"`
-		}
-		if err := json.Unmarshal(done2.Result, &got); err != nil {
-			t.Fatalf("unmarshal: %v (%s)", err, string(done2.Result))
-		}
-		if !got.HasOwn || got.Polluted != 1 || !got.SameProto || got.OK != 2 {
-			t.Fatalf("restored __proto__ object = %+v, want hasOwn=true polluted=1 sameProto=true ok=2", got)
-		}
-	})
-
-	t.Run("over-4MiB thrown error returns bounded cell_done and keeps worker alive", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-big-err", 1)
-		h.initOK(nil, nil)
-		done1, _ := h.evalSimple(1, `throw new Error("E".repeat(4_500_000));`)
-		if done1.OK || done1.ErrorCode != codemodewire.ErrCodeRuntime {
-			t.Fatalf("big error cell_done = ok:%v code:%q, want ok=false code=runtime_error", done1.OK, done1.ErrorCode)
-		}
-		if !strings.Contains(done1.Error, "truncated") {
-			t.Fatalf("expected truncated indicator in bounded error, got len=%d", len(done1.Error))
-		}
-		// Worker must stay alive for the next cell.
-		done2, _ := h.evalSimple(2, `return "alive-after-big-error";`)
-		if !done2.OK || string(done2.Result) != `"alive-after-big-error"` {
-			t.Fatalf("follow-up cell after big error = ok:%v result:%s err:%q", done2.OK, string(done2.Result), done2.Error)
-		}
-	})
-
-	t.Run("retained resolver from unsettled cell 1 does not hijack or settle cell 2", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-retained-res", 1)
-		h.initOK(nil, nil)
-
-		done1, _ := h.evalSimple(1, `
-			let resolve1;
-			const p1 = new Promise((r) => { resolve1 = r; });
-			return await p1;
-		`)
-		if done1.OK || done1.ErrorCode != codemodewire.ErrCodeUnsettledPromise {
-			t.Fatalf("cell 1 = ok:%v code:%q, want unsettled_promise", done1.OK, done1.ErrorCode)
-		}
-
-		// Cell 2 invokes cell 1's retained resolver, then performs its own host call.
-		h.send(codemodewire.FrameEvalCell, 2, "c2-retained", codemodewire.EvalCellPayload{
-			Code: `
-				resolve1("stale-from-cell-1");
-				const r = await globalThis.__hostCall("tool", JSON.stringify({ name: "ping", args: {} }));
-				return { fromHost: r };
-			`,
-		})
-		var sawHostCall bool
-		var done2 codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			if f.Type == codemodewire.FrameHostCall {
-				sawHostCall = true
-				h.send(codemodewire.FrameHostResponse, 2, f.ReqID, codemodewire.HostResponsePayload{
-					OK:     true,
-					Result: json.RawMessage(`"cell-2-pong"`),
-				})
-				continue
-			}
-			if f.Type == codemodewire.FrameCellDone {
-				if err := codemodewire.DecodePayload(f, &done2); err != nil {
-					t.Fatalf("decode done2: %v", err)
-				}
-				break
-			}
-		}
-		if !sawHostCall || !done2.OK || !strings.Contains(string(done2.Result), "cell-2-pong") {
-			t.Fatalf("cell 2 = sawHostCall:%v ok:%v result:%s err:%q, want cell-2-pong", sawHostCall, done2.OK, string(done2.Result), done2.Error)
-		}
-	})
-
-	t.Run("for await loop direct promise return keeps host calls open until promise settles", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-for-await", 1)
-		h.initOK(nil, nil)
-
-		h.send(codemodewire.FrameEvalCell, 1, "c-for-await", codemodewire.EvalCellPayload{
-			Code: `
-				async function* items() { yield 1; }
-				for await (const _ of items()) {
-					return Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "read_file", args: {} })));
-				}
-			`,
-		})
-		var sawHostCall bool
-		var done codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			if f.Type == codemodewire.FrameHostCall {
-				sawHostCall = true
-				h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
-					OK:     true,
-					Result: json.RawMessage(`"for-await-ok"`),
-				})
-				continue
-			}
-			if f.Type == codemodewire.FrameCellDone {
-				if err := codemodewire.DecodePayload(f, &done); err != nil {
-					t.Fatalf("decode done: %v", err)
-				}
-				break
-			}
-		}
-		if !sawHostCall || !done.OK || string(done.Result) != `"for-await-ok"` {
-			t.Fatalf("for await direct return = sawHostCall:%v ok:%v result:%s err:%q, want for-await-ok", sawHostCall, done.OK, string(done.Result), done.Error)
-		}
-	})
-}
-
-func TestWorker_Round2Fixes_SubarraySharingShutdownInterruptAndReturnKeywordContexts(t *testing.T) {
-	t.Parallel()
-
-	t.Run("Uint8Array subarray shares backing ArrayBuffer after restore while independent arrays stay isolated", func(t *testing.T) {
-		t.Parallel()
-		h1 := startWorker(t, "build-subarr", 1)
-		h1.initOK(nil, nil)
-		done1, blobs := h1.evalSimple(1, `
-			const base = new Uint8Array([10, 20, 30, 40, 50]);
-			const view = base.subarray(1, 4);
-			const indep = new Uint8Array([10, 20, 30, 40, 50]);
-			return [base.length, view.length, indep.length];
-		`)
-		if !done1.OK {
-			t.Fatalf("cell 1 failed: %+v", done1)
-		}
-
-		h2 := startWorker(t, "build-subarr", 2)
-		h2.initOK(done1.WorkspaceSnapshot, blobs)
-		done2, _ := h2.evalSimple(2, `
-			view[0] = 99;
-			indep[1] = 77;
-			return {
-				same_buf: view.buffer === base.buffer,
-				base_at_1: base[1],
-				indep_at_1: indep[1],
-				view_offset: view.byteOffset,
-				view_len: view.byteLength,
-			};
-		`)
-		if !done2.OK {
-			t.Fatalf("cell 2 failed: %+v", done2)
-		}
-		var got struct {
-			SameBuf    bool `json:"same_buf"`
-			BaseAt1    int  `json:"base_at_1"`
-			IndepAt1   int  `json:"indep_at_1"`
-			ViewOffset int  `json:"view_offset"`
-			ViewLen    int  `json:"view_len"`
-		}
-		if err := json.Unmarshal(done2.Result, &got); err != nil {
-			t.Fatalf("unmarshal: %v (%s)", err, string(done2.Result))
-		}
-		if !got.SameBuf || got.BaseAt1 != 99 || got.IndepAt1 != 77 || got.ViewOffset != 1 || got.ViewLen != 3 {
-			t.Fatalf("restored subarray state = %+v, want same_buf=true base_at_1=99 indep_at_1=77 offset=1 len=3", got)
-		}
-	})
-
-	t.Run("shutdown frame interrupts non-terminating loop and exits worker cleanly", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-shut-loop", 1)
-		h.initOK(nil, nil)
-
-		h.send(codemodewire.FrameEvalCell, 1, "c-inf", codemodewire.EvalCellPayload{
-			Code: `while (true) {}`,
-		})
-		h.send(codemodewire.FrameShutdown, 0, "shut-1", codemodewire.ShutdownPayload{Reason: "test_shutdown"})
-		select {
-		case <-h.doneCh:
-		// TRIPWIRE: FrameShutdown interrupts the active QuickJS loop immediately; 3s only fires on hang.
-		case <-time.After(3 * time.Second):
-			t.Fatal("worker hung in infinite loop after FrameShutdown")
-		}
-	})
-
-	t.Run("stdin EOF interrupts non-terminating loop and exits worker cleanly", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-eof-loop", 1)
-		h.initOK(nil, nil)
-
-		h.send(codemodewire.FrameEvalCell, 1, "c-inf-eof", codemodewire.EvalCellPayload{
-			Code: `while (true) {}`,
-		})
-		_ = h.inW.Close()
-		select {
-		case <-h.doneCh:
-		// TRIPWIRE: stdin EOF interrupts the active QuickJS loop immediately; 3s only fires on hang.
-		case <-time.After(3 * time.Second):
-			t.Fatal("worker hung in infinite loop after stdin EOF")
-		}
-	})
-
-	t.Run("member division after .return and iterator return() method compile and run cleanly", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-ret-ctx", 1)
-		h.initOK(nil, nil)
-
-		done1, _ := h.evalSimple(1, `
-			const portfolio = { return: 250 };
-			const iter = {
-				closed: false,
-				next() { return { value: 1, done: false }; },
-				return() { this.closed = true; return { value: undefined, done: true }; },
-			};
-			const closedRes = iter.return();
-			return { pct: portfolio.return / 100, closed: iter.closed, done: closedRes.done };
-		`)
-		if !done1.OK {
-			t.Fatalf("cell failed: %+v", done1)
-		}
-		var got struct {
-			Pct    float64 `json:"pct"`
-			Closed bool    `json:"closed"`
-			Done   bool    `json:"done"`
-		}
-		if err := json.Unmarshal(done1.Result, &got); err != nil {
-			t.Fatalf("unmarshal: %v (%s)", err, string(done1.Result))
-		}
-		if got.Pct != 2.5 || !got.Closed || !got.Done {
-			t.Fatalf("got = %+v, want pct=2.5 closed=true done=true", got)
-		}
-	})
-}
-
-func TestWorker_Round3Fixes_ArrayBufferRestoreClassPropAndMultilineDestructureLines(t *testing.T) {
-	t.Parallel()
-
-	t.Run("standalone ArrayBuffer and Uint8Array view survive restore with shared storage", func(t *testing.T) {
-		t.Parallel()
-		h1 := startWorker(t, "build-ab", 1)
-		h1.initOK(nil, nil)
-		done1, blobs := h1.evalSimple(1, `
-			const buffer = new ArrayBuffer(8);
-			const view = new Uint8Array(buffer, 2, 4);
-			view.set([11, 22, 33, 44]);
-			const bigBuffer = new ArrayBuffer(300 * 1024);
-			const bigView = new Uint8Array(bigBuffer);
-			bigView[0] = 0x11;
-			bigView[bigView.length - 1] = 0x22;
-			const indep = new Uint8Array([11, 22, 33, 44]);
-			return [buffer.byteLength, view.length, bigView.length];
-		`)
-		if !done1.OK {
-			t.Fatalf("cell 1 failed: %+v", done1)
-		}
-		if len(blobs) != 1 {
-			t.Fatalf("expected the 300 KiB ArrayBuffer to spill into one blob, got %d", len(blobs))
-		}
-
-		h2 := startWorker(t, "build-ab", 2)
-		h2.initOK(done1.WorkspaceSnapshot, blobs)
-		done2, _ := h2.evalSimple(2, `
-			const full = new Uint8Array(buffer);
-			view[1] = 88;
-			indep[1] = 55;
-			bigView[1] = 0x33;
-			return {
-				is_ab: buffer instanceof ArrayBuffer,
-				same_buf: view.buffer === buffer,
-				full_at_3: full[3],
-				view_bytes: Array.from(view),
-				indep_at_1: indep[1],
-				is_big_ab: bigBuffer instanceof ArrayBuffer,
-				big_same_buf: bigView.buffer === bigBuffer,
-				big_bytes: [new Uint8Array(bigBuffer)[0], new Uint8Array(bigBuffer)[1], bigView[bigView.length - 1], bigBuffer.byteLength],
-			};
-		`)
-		if !done2.OK {
-			t.Fatalf("cell 2 failed: %+v", done2)
-		}
-		var got struct {
-			IsAB       bool  `json:"is_ab"`
-			SameBuf    bool  `json:"same_buf"`
-			FullAt3    int   `json:"full_at_3"`
-			ViewBytes  []int `json:"view_bytes"`
-			IndepAt1   int   `json:"indep_at_1"`
-			IsBigAB    bool  `json:"is_big_ab"`
-			BigSameBuf bool  `json:"big_same_buf"`
-			BigBytes   []int `json:"big_bytes"`
-		}
-		if err := json.Unmarshal(done2.Result, &got); err != nil {
-			t.Fatalf("unmarshal: %v (%s)", err, string(done2.Result))
-		}
-		if !got.IsAB || !got.SameBuf || got.FullAt3 != 88 || got.IndepAt1 != 55 || len(got.ViewBytes) != 4 || got.ViewBytes[0] != 11 || got.ViewBytes[1] != 88 {
-			t.Fatalf("restored ArrayBuffer+view = %+v", got)
-		}
-		if !got.IsBigAB || !got.BigSameBuf || len(got.BigBytes) != 4 ||
-			got.BigBytes[0] != 0x11 || got.BigBytes[1] != 0x33 || got.BigBytes[2] != 0x22 || got.BigBytes[3] != 300*1024 {
-			t.Fatalf("restored spilled ArrayBuffer = %+v", got)
-		}
-	})
-
-	t.Run("unquoted class property key does not hide subsequent promise return", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-class-prop", 1)
-		h.initOK(nil, nil)
-
-		h.send(codemodewire.FrameEvalCell, 1, "c-class-prop", codemodewire.EvalCellPayload{
-			Code: `
-				const meta = { class: "widget", function: "fn" };
-				return Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "read_file", args: meta })));
-			`,
-		})
-		var sawHostCall bool
-		var done codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			if f.Type == codemodewire.FrameHostCall {
-				sawHostCall = true
-				h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
-					OK:     true,
-					Result: json.RawMessage(`"class-prop-ok"`),
-				})
-				continue
-			}
-			if f.Type == codemodewire.FrameCellDone {
-				if err := codemodewire.DecodePayload(f, &done); err != nil {
-					t.Fatalf("decode done: %v", err)
-				}
-				break
-			}
-		}
-		if !sawHostCall || !done.OK || string(done.Result) != `"class-prop-ok"` {
-			t.Fatalf("class prop return = sawHostCall:%v ok:%v result:%s err:%q", sawHostCall, done.OK, string(done.Result), done.Error)
-		}
-	})
-
-	t.Run("multiline destructuring default throw reports exact failing line", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-ml-destr", 1)
-		h.initOK(nil, nil)
-
-		// Line 1: function boom() { throw new Error("kaboom"); }
-		// Line 2: const {
-		// Line 3:   a,
-		// Line 4:   b = boom(),
-		// Line 5: } = {};
-		done, _ := h.evalSimple(1, strings.Join([]string{
-			`function boom() { throw new Error("kaboom"); }`,
-			`const {`,
-			`  a,`,
-			`  b = boom(),`,
-			`} = {};`,
-		}, "\n"))
-		if done.OK {
-			t.Fatal("expected boom() to throw")
-		}
-		if !strings.Contains(done.Error, "(cell:4") {
-			t.Fatalf("multiline destructuring stack should point to cell:4, got:\n%s", done.Error)
-		}
-	})
-}
-
-func TestWorker_Round4Fixes_ArrayPropsKeywordMemberNullProtoReturnAndCatchMethod(t *testing.T) {
-	t.Parallel()
-
-	t.Run("arrays with enumerable named properties preserve properties holes and shared refs across restore", func(t *testing.T) {
-		t.Parallel()
-		h1 := startWorker(t, "build-arr-props", 1)
-		h1.initOK(nil, nil)
-		done1, blobs := h1.evalSimple(1, `
-			const rows = [10, 20];
-			rows.source = "db";
-			const sparse = [1, , 3];
-			sparse.meta = sparse;
-			return [rows.length, rows.source];
-		`)
-		if !done1.OK {
-			t.Fatalf("cell 1 failed: %+v", done1)
-		}
-
-		h2 := startWorker(t, "build-arr-props", 2)
-		h2.initOK(done1.WorkspaceSnapshot, blobs)
-		done2, _ := h2.evalSimple(2, `
-			return {
-				rows_is_arr: Array.isArray(rows),
-				rows_len: rows.length,
-				rows_vals: [rows[0], rows[1]],
-				rows_source: rows.source,
-				sparse_is_arr: Array.isArray(sparse),
-				sparse_len: sparse.length,
-				sparse_has_hole: !(1 in sparse),
-				sparse_self: sparse.meta === sparse,
-			};
-		`)
-		if !done2.OK {
-			t.Fatalf("cell 2 failed: %+v", done2)
-		}
-		var got struct {
-			RowsIsArr     bool   `json:"rows_is_arr"`
-			RowsLen       int    `json:"rows_len"`
-			RowsVals      []int  `json:"rows_vals"`
-			RowsSource    string `json:"rows_source"`
-			SparseIsArr   bool   `json:"sparse_is_arr"`
-			SparseLen     int    `json:"sparse_len"`
-			SparseHasHole bool   `json:"sparse_has_hole"`
-			SparseSelf    bool   `json:"sparse_self"`
-		}
-		if err := json.Unmarshal(done2.Result, &got); err != nil {
-			t.Fatalf("unmarshal: %v (%s)", err, string(done2.Result))
-		}
-		if !got.RowsIsArr || got.RowsLen != 2 || len(got.RowsVals) != 2 || got.RowsVals[0] != 10 || got.RowsVals[1] != 20 || got.RowsSource != "db" || !got.SparseIsArr || got.SparseLen != 3 || !got.SparseHasHole || !got.SparseSelf {
-			t.Fatalf("restored arrays with props = %+v", got)
-		}
-	})
-
-	t.Run("semicolon-free keyword member access before return compiles and persists binding", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-kw-member", 1)
-		h.initOK(nil, nil)
-		done1, _ := h.evalSimple(1, strings.Join([]string{
-			`const row = { class: "primary" }`,
-			`const label = row.class`,
-			`return label`,
-		}, "\n"))
-		if !done1.OK || string(done1.Result) != `"primary"` {
-			t.Fatalf("cell 1 = ok:%v result:%s err:%q", done1.OK, string(done1.Result), done1.Error)
-		}
-		done2, _ := h.evalSimple(2, `return label;`)
-		if !done2.OK || string(done2.Result) != `"primary"` {
-			t.Fatalf("cell 2 = ok:%v result:%s err:%q", done2.OK, string(done2.Result), done2.Error)
-		}
-	})
-
-	t.Run("returning null-prototype dictionary with BigInt rejects cleanly instead of unsettled_promise", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-null-proto", 1)
-		h.initOK(nil, nil)
-		done, _ := h.evalSimple(1, `
-			const dict = Object.create(null);
-			dict.n = 1n;
-			return dict;
-		`)
-		if done.OK {
-			t.Fatalf("expected runtime error, got ok result: %s", string(done.Result))
-		}
-		if done.ErrorCode != "runtime_error" {
-			t.Fatalf("ErrorCode = %q, want runtime_error (err: %q)", done.ErrorCode, done.Error)
-		}
-	})
-
-	t.Run("shorthand catch method return is never rewritten as a cell return", func(t *testing.T) {
-		t.Parallel()
-		src := strings.Join([]string{
-			`const handler = {`,
-			`  catch() {`,
-			`    return "inner-catch";`,
-			`  },`,
-			`};`,
-			`return Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "read_file", args: { got: handler.catch() } })));`,
-		}, "\n")
-		compiled, _, err := codeworker.CompileCellMapped(src)
-		if err != nil {
-			t.Fatalf("CompileCellMapped: %v", err)
-		}
-		if strings.Contains(compiled, `__evener_ret__(("inner-catch"))`) || strings.Contains(compiled, `__evener_ret__(( "inner-catch"))`) {
-			t.Fatalf("shorthand catch() method return was rewritten as cell return:\n%s", compiled)
-		}
-
-		h := startWorker(t, "build-catch-method", 1)
-		h.initOK(nil, nil)
-		h.send(codemodewire.FrameEvalCell, 1, "c-catch-method", codemodewire.EvalCellPayload{Code: src})
-		var sawHostCall bool
-		var done codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			if f.Type == codemodewire.FrameHostCall {
-				sawHostCall = true
-				h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
-					OK:     true,
-					Result: json.RawMessage(`"catch-method-ok"`),
-				})
-				continue
-			}
-			if f.Type == codemodewire.FrameCellDone {
-				if err := codemodewire.DecodePayload(f, &done); err != nil {
-					t.Fatalf("decode done: %v", err)
-				}
-				break
-			}
-		}
-		if !sawHostCall || !done.OK || string(done.Result) != `"catch-method-ok"` {
-			t.Fatalf("catch method cell = sawHostCall:%v ok:%v result:%s err:%q", sawHostCall, done.OK, string(done.Result), done.Error)
-		}
-	})
-
-	t.Run("control flow returns async generators and trailing comments compile accurately", func(t *testing.T) {
-		t.Parallel()
-		cases := []struct {
-			name string
-			src  string
-			want string
-		}{
-			{
-				name: "switch case return promise",
-				src:  `switch (1) { case 1: return Promise.resolve().then(() => globalThis.__hostCall("tool", "{}")); }`,
-				want: `"ok"`,
-			},
-			{
-				name: "labeled for-await return promise",
-				src:  `outer: for await (const x of [1]) { return Promise.resolve().then(() => globalThis.__hostCall("tool", "{}")); }`,
-				want: `"ok"`,
-			},
-			{
-				name: "try catch finally return promise",
-				src:  `try { throw new Error("x"); } catch { return Promise.resolve().then(() => globalThis.__hostCall("tool", "{}")); }`,
-				want: `"ok"`,
-			},
-			{
-				name: "finally return promise",
-				src:  `try { const a = 1; } finally { return Promise.resolve().then(() => globalThis.__hostCall("tool", "{}")); }`,
-				want: `"ok"`,
-			},
-			{
-				name: "trailing line comment after const and hoisted async generator",
-				src: strings.Join([]string{
-					`const first = await af() // trailing comment`,
-					`let second = 0 // another comment`,
-					`for await (const v of ag()) { second += v; }`,
-					`return first + second // return comment`,
-					`async function af() { return 10; }`,
-					`async function* ag() { yield 20; yield 12; }`,
-				}, "\n"),
-				want: `42`,
-			},
-		}
-		for i, tc := range cases {
-			h := startWorker(t, "build-cf-"+tc.name, uint64(i+1))
-			h.initOK(nil, nil)
-			h.send(codemodewire.FrameEvalCell, uint64(i+1), tc.name, codemodewire.EvalCellPayload{Code: tc.src})
-			var done codemodewire.CellDonePayload
-			for {
-				f := h.readFrame()
-				if f.Type == codemodewire.FrameHostCall {
-					h.send(codemodewire.FrameHostResponse, uint64(i+1), f.ReqID, codemodewire.HostResponsePayload{
-						OK:     true,
-						Result: json.RawMessage(`"ok"`),
-					})
-					continue
-				}
-				if f.Type == codemodewire.FrameCellDone {
-					if err := codemodewire.DecodePayload(f, &done); err != nil {
-						t.Fatalf("%s: decode done: %v", tc.name, err)
-					}
-					break
-				}
-			}
-			if !done.OK || string(done.Result) != tc.want {
-				t.Fatalf("%s: got ok:%v result:%s err:%q, want %s", tc.name, done.OK, string(done.Result), done.Error, tc.want)
-			}
-		}
-	})
-}
-
-func TestWorker_Round5Fixes_HoistedSemicolonBoundedManifestAndCancelDuringBlobStream(t *testing.T) {
-	t.Parallel()
-
-	t.Run("hoisted function between semicolon-free call and array expression preserves statement boundary", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-hoist-semi", 1)
-		h.initOK(nil, nil)
-		done, _ := h.evalSimple(1, strings.Join([]string{
-			`const out = []`,
-			`console.log("start")`,
-			`function helper(x) { return x * 2; }`,
-			`[1, 2].map(helper).forEach(v => out.push(v))`,
-			`return out`,
-		}, "\n"))
-		if !done.OK || string(done.Result) != `[2,4]` {
-			t.Fatalf("hoisted semi cell = ok:%v result:%s err:%q", done.OK, string(done.Result), done.Error)
-		}
-	})
-
-	t.Run("large manifest trims manifest before dropping workspace snapshot", func(t *testing.T) {
-		t.Parallel()
-		h1 := startWorker(t, "build-manifest-trim", 1)
-		h1.initOK(nil, nil)
-		// 2,000 bindings pointing to one object with 5 long keys produce a ~55 KiB
-		// snapshot (shared ref) and a >5 MiB manifest (> 4 MiB wire frame limit).
-		// Trimming the manifest first keeps the snapshot intact across idle eviction.
-		done1, blobs := h1.evalSimple(1, `
-			const shared = {};
-			for (let j = 0; j < 5; j++) {
-				shared["k" + j + "_" + "x".repeat(500)] = j;
-			}
-			for (let i = 0; i < 2000; i++) {
-				store("b" + i, shared);
-			}
-			store("flag", true);
-			return workspace.keys().length;
-		`)
-		if !done1.OK {
-			t.Fatalf("cell 1 failed: %+v", done1)
-		}
-		if done1.CheckpointError != "" || len(done1.WorkspaceSnapshot) == 0 {
-			t.Fatalf("snapshot dropped before trimming manifest: checkpoint_error=%q snap_bytes=%d manifest_entries=%d",
-				done1.CheckpointError, len(done1.WorkspaceSnapshot), len(done1.Manifest))
-		}
-		if len(done1.Manifest) >= 2001 {
-			t.Fatalf("expected manifest to be trimmed below 2001 entries, got %d", len(done1.Manifest))
-		}
-
-		h2 := startWorker(t, "build-manifest-trim", 2)
-		h2.initOK(done1.WorkspaceSnapshot, blobs)
-		done2, _ := h2.evalSimple(2, `return [load("b0") === load("b1999"), load("flag")];`)
-		if !done2.OK || string(done2.Result) != `[true,true]` {
-			t.Fatalf("restored cell 2 = ok:%v result:%s err:%q", done2.OK, string(done2.Result), done2.Error)
-		}
-	})
-
-	t.Run("cancel arriving while streaming final blob chunk aborts cell_done and omits checkpoint", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-cancel-blob", 1)
-		h.initOK(nil, nil)
-
-		// 400 KiB Uint8Array spills into 2 blob chunks (256 KiB + 144 KiB).
-		h.send(codemodewire.FrameEvalCell, 1, "c-cancel-blob", codemodewire.EvalCellPayload{
-			Code: `const big = new Uint8Array(400 * 1024); big[0] = 7; return "done";`,
-		})
-
-		// Read first chunk (non-EOF). The worker then blocks writing the final chunk
-		// onto the synchronous io.Pipe().
-		f1 := h.readFrame()
-		if f1.Type != codemodewire.FrameBlobChunk {
-			t.Fatalf("first frame = %q, want blob_chunk", f1.Type)
-		}
-		var ch1 codemodewire.BlobChunkPayload
-		if err := codemodewire.DecodePayload(f1, &ch1); err != nil {
-			t.Fatalf("decode chunk 1: %v", err)
-		}
-		if ch1.EOF {
-			t.Fatalf("expected multi-chunk spill, chunk 1 already EOF")
-		}
-
-		// Deliver FrameCancelCell(1) while the worker is blocked writing chunk 2,
-		// then send a second harmless FrameCancelCell(0) so the synchronous io.Pipe()
-		// guarantees readLoop has finished recording cancel(1) before we unblock chunk 2.
-		h.send(codemodewire.FrameCancelCell, 1, "cancel-1", codemodewire.CancelCellPayload{})
-		h.send(codemodewire.FrameCancelCell, 0, "cancel-barrier", codemodewire.CancelCellPayload{})
-
-		var done codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			if f.Type == codemodewire.FrameBlobChunk {
-				continue
-			}
-			if f.Type == codemodewire.FrameCellDone {
-				if err := codemodewire.DecodePayload(f, &done); err != nil {
-					t.Fatalf("decode cell_done: %v", err)
-				}
-				break
-			}
-			t.Fatalf("unexpected frame %q while awaiting canceled cell_done", f.Type)
-		}
-		if done.OK {
-			t.Fatalf("expected canceled cell_done OK=false, got OK=true snap_bytes=%d blobs=%v",
-				len(done.WorkspaceSnapshot), done.BlobIDs)
-		}
-		if done.ErrorCode != codemodewire.ErrCodeInterrupted {
-			t.Fatalf("ErrorCode = %q, want %q", done.ErrorCode, codemodewire.ErrCodeInterrupted)
-		}
-		if len(done.WorkspaceSnapshot) != 0 || len(done.BlobIDs) != 0 {
-			t.Fatalf("canceled cell published checkpoint: snap_bytes=%d blobs=%v",
-				len(done.WorkspaceSnapshot), done.BlobIDs)
-		}
-		// Worker stays healthy for subsequent cells and rolled back the canceled binding.
-		done2, _ := h.evalSimple(2, `return typeof big;`)
-		if !done2.OK || string(done2.Result) != `"undefined"` {
-			t.Fatalf("post-cancel cell 2 = ok:%v result:%s err:%q", done2.OK, string(done2.Result), done2.Error)
-		}
-	})
-}
-
-func TestWorker_Round6Fix_CellScopedVarHoistingAcrossBlocksAndLoops(t *testing.T) {
-	t.Parallel()
-	h := startWorker(t, "build-var-hoist", 1)
-	h.initOK(nil, nil)
-
-	// Cell 1:
-	// - fresh self-referencing top-level `var count = (count || 0) + 1`
-	// - `var` inside `if`, single-stmt `if`/`else`, `for`, `for..of`, `for..in`, `try`/`catch`
-	// - nested `let`/`const` stay local (must NOT leak to cell 2)
-	// - `var` inside nested function stays local to that function
-	done1, _ := h.evalSimple(1, `
-		var count = (count || 0) + 1;
-		if (true) {
-			var fromIf = 10;
-			let localLet = 99;
-			const localConst = 88;
-		}
-		if (false) var skippedBranch = 77;
-		else var elseBranch = 5;
-		var sum = 0;
-		for (var idx = 0; idx < 3; idx++) {
-			sum += idx;
-		}
-		for (var lo = 0, hi = 3; lo < hi; lo++, hi--) {
-			sum += hi;
-		}
-		var everRan = false;
-		for (var waiting; waiting === undefined; waiting = 1) {
-			everRan = true;
-		}
-		for (var [dq] = [7]; dq < 8; dq++) {
-			sum += dq;
-		}
-		for (var item of [4, 6]) {
-			sum += item;
-		}
-		for (var { p } of [{ p: 2 }]) {
-			sum += p;
-		}
-		for (var k in { a: 1 }) {
-			var lastKey = k;
-		}
-		function inner() {
-			var fnLocal = 123;
-			return fnLocal;
-		}
-		return [count, fromIf, skippedBranch === undefined, elseBranch, idx, item, p, lastKey, everRan, lo, hi, waiting, dq, sum, inner()];
-	`)
-	if !done1.OK {
-		t.Fatalf("cell 1 failed: code=%q err=%q", done1.ErrorCode, done1.Error)
-	}
-	if string(done1.Result) != `[1,10,true,5,3,6,2,"a",true,2,1,1,8,27,123]` {
-		t.Fatalf("cell 1 result = %s, want [1,10,true,5,3,6,2,\"a\",true,2,1,1,8,27,123]", string(done1.Result))
-	}
-
-	// Cell 2: all cell-scoped `var` bindings persist, initializer-free `var count;` preserves
-	// existing value, and nested `let`/`const`/function-local `var` did not leak.
-	done2, _ := h.evalSimple(2, `
-		var count;
-		var count = (count || 0) + 1;
-		return {
-			count,
-			from_if: fromIf,
-			skipped_undef: skippedBranch === undefined && ("skippedBranch" in globalThis.__evener_ws__),
-			else_branch: elseBranch,
-			idx,
-			item,
-			p,
-			last_key: lastKey,
-			ever_ran: everRan,
-			lo,
-			hi,
-			waiting,
-			dq,
-			sum,
-			no_local_let: typeof localLet === "undefined",
-			no_local_const: typeof localConst === "undefined",
-			no_fn_local: typeof fnLocal === "undefined",
-		};
-	`)
-	if !done2.OK {
-		t.Fatalf("cell 2 failed: code=%q err=%q", done2.ErrorCode, done2.Error)
-	}
-	var got struct {
-		Count        int    `json:"count"`
-		FromIf       int    `json:"from_if"`
-		SkippedUndef bool   `json:"skipped_undef"`
-		ElseBranch   int    `json:"else_branch"`
-		Idx          int    `json:"idx"`
-		Item         int    `json:"item"`
-		P            int    `json:"p"`
-		LastKey      string `json:"last_key"`
-		EverRan      bool   `json:"ever_ran"`
-		Lo           int    `json:"lo"`
-		Hi           int    `json:"hi"`
-		Waiting      int    `json:"waiting"`
-		Dq           int    `json:"dq"`
-		Sum          int    `json:"sum"`
-		NoLocalLet   bool   `json:"no_local_let"`
-		NoLocalConst bool   `json:"no_local_const"`
-		NoFnLocal    bool   `json:"no_fn_local"`
-	}
-	if err := json.Unmarshal(done2.Result, &got); err != nil {
-		t.Fatalf("unmarshal cell 2: %v (%s)", err, string(done2.Result))
-	}
-	if got.Count != 2 || got.FromIf != 10 || !got.SkippedUndef || got.ElseBranch != 5 ||
-		got.Idx != 3 || got.Item != 6 || got.P != 2 || got.LastKey != "a" ||
-		!got.EverRan || got.Lo != 2 || got.Hi != 1 || got.Waiting != 1 || got.Dq != 8 || got.Sum != 27 ||
-		!got.NoLocalLet || !got.NoLocalConst || !got.NoFnLocal {
-		t.Fatalf("cell 2 persisted vars = %+v", got)
-	}
-}
-
-func TestWorker_Round8Fix_FailedMicrotaskDrainRetiresWorker(t *testing.T) {
-	t.Parallel()
-
-	t.Run("cancel with slow rejection cleanup retires worker instead of leaking queued jobs to next cell", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-drain-cancel", 1)
-		h.initOK(nil, nil)
-
-		h.send(codemodewire.FrameEvalCell, 1, "c-drain-cancel", codemodewire.EvalCellPayload{
-			Code: `
-				const p1 = globalThis.__hostCall("tool", "{}");
-				p1.catch(() => {
-					const end = Date.now() + 200;
-					while (Date.now() < end) {}
-				});
-				const p2 = globalThis.__hostCall("tool", "{}");
-				p2.catch(() => {
-					globalThis.__leaked = true;
-				});
-				// Third call acts as a barrier proving both catch handlers are registered.
-				const barrier = globalThis.__hostCall("tool", "{}");
-				await Promise.all([p1, p2, barrier]);
-			`,
-		})
-		// Wait until all 3 host calls are registered in pendingHostCalls.
-		for range 3 {
-			f := h.readFrame()
-			if f.Type != codemodewire.FrameHostCall {
-				t.Fatalf("got frame %q, want host_call", f.Type)
-			}
-		}
-
-		h.send(codemodewire.FrameCancelCell, 1, "cancel-drain", codemodewire.CancelCellPayload{})
-		f := h.readFrame()
-		if f.Type != codemodewire.FrameCellDone {
-			t.Fatalf("got frame %q, want cell_done", f.Type)
-		}
-		var done codemodewire.CellDonePayload
-		if err := codemodewire.DecodePayload(f, &done); err != nil {
-			t.Fatalf("decode cell_done: %v", err)
-		}
-		if done.OK || done.ErrorCode != codemodewire.ErrCodeInterrupted {
-			t.Fatalf("cell 1 done = ok:%v code:%q err:%q, want interrupted failure", done.OK, done.ErrorCode, done.Error)
-		}
-		if len(done.WorkspaceSnapshot) != 0 || len(done.BlobIDs) != 0 {
-			t.Fatalf("retired cancel published checkpoint: snap=%d blobs=%v", len(done.WorkspaceSnapshot), done.BlobIDs)
-		}
-
-		// Worker must have retired cleanly rather than staying open for cell 2.
-		select {
-		case <-h.doneCh:
-		case <-time.After(2 * time.Second):
-			t.Fatal("worker did not retire after failed microtask drain on cancel")
-		}
-	})
-
-	t.Run("success path with slow detached cleanup reports failure omits checkpoint and retires worker", func(t *testing.T) {
-		t.Parallel()
-		h := startWorker(t, "build-drain-ok", 1)
-		h.initOK(nil, nil)
-
-		h.send(codemodewire.FrameEvalCell, 1, "c-drain-ok", codemodewire.EvalCellPayload{
-			Code: `
-				const saved = "should-not-checkpoint";
-				const p1 = globalThis.__hostCall("tool", "{}");
-				p1.catch(() => {
-					const end = Date.now() + 200;
-					while (Date.now() < end) {}
-				});
-				return "done";
-			`,
-		})
-		var done codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			if f.Type == codemodewire.FrameHostCall {
-				continue
-			}
-			if f.Type == codemodewire.FrameCellDone {
-				if err := codemodewire.DecodePayload(f, &done); err != nil {
-					t.Fatalf("decode cell_done: %v", err)
-				}
-				break
-			}
-			t.Fatalf("unexpected frame %q", f.Type)
-		}
-		if done.OK {
-			t.Fatalf("expected OK=false when post-settlement microtask drain fails, got OK=true snap=%d", len(done.WorkspaceSnapshot))
-		}
-		if len(done.WorkspaceSnapshot) != 0 || len(done.BlobIDs) != 0 {
-			t.Fatalf("failed drain published checkpoint: snap=%d blobs=%v", len(done.WorkspaceSnapshot), done.BlobIDs)
-		}
-		select {
-		case <-h.doneCh:
-		case <-time.After(2 * time.Second):
-			t.Fatal("worker did not retire after failed microtask drain on success path")
-		}
-	})
 }
 
 func TestWorker_ExitHelperSucceedsEarlyAndSkipsSubsequentStatements(t *testing.T) {

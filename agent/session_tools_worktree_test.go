@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,13 +29,12 @@ func TestWorktreeRootResolutionErrorDoesNotSelectFallbackIdentity(t *testing.T) 
 	s := newSession(t)
 	missingRoot := filepath.Join(t.TempDir(), "missing-main-checkout")
 
-	got, err := s.worktreeRootFor(s.currentEnv(), "", missingRoot)
+	project, err := worktree.ResolveProject(s.currentEnv(), missingRoot)
 	if err == nil {
-		t.Fatal("worktreeRootFor returned nil error for an unresolvable project")
+		t.Fatal("worktree.ResolveProject returned nil error for an unresolvable project")
 	}
-	fallback := filepath.Join(missingRoot, ".evener", "worktrees")
-	if got == fallback {
-		t.Fatalf("worktreeRootFor selected fallback identity %q after resolution error", got)
+	if got, err := s.worktreeRecordsRootForProject("", project); err == nil {
+		t.Fatalf("worktreeRecordsRootForProject selected %q for the identity a failed resolution returned", got)
 	}
 }
 
@@ -71,9 +69,6 @@ func TestRollbackFreshDelegateWorktreeUsesCarriedProjectMetadataDir(t *testing.T
 	want := filepath.Join(stateDir, "worktrees", project.ID, ".meta")
 	if gotMetaDir != want {
 		t.Fatalf("rollback metadata dir = %q, want carried Project dir %q", gotMetaDir, want)
-	}
-	if gotMetaDir == metaDirForLane(lanePath) {
-		t.Fatalf("rollback metadata dir was derived from lane path: %q", gotMetaDir)
 	}
 }
 
@@ -132,25 +127,6 @@ func TestManageWorktreeToolUnknownOperationErrors(t *testing.T) {
 	}
 }
 
-// TestShortSHA_UntruncatedWhenShort covers shortSHA's pass-through branch: a
-// string already at or under the 12-char display width is returned
-// unchanged rather than sliced (which would panic on a short input if the
-// bounds check were missing). Every other worktree test only ever exercises
-// shortSHA with a full 40-char SHA (base_sha in create results), so the
-// short-input branch is otherwise never reached.
-func TestShortSHA_UntruncatedWhenShort(t *testing.T) {
-	t.Parallel()
-	cases := []string{"", "abc", "0123456789ab"} // len 0, 3, 12 (== the cutoff)
-	for _, c := range cases {
-		if got := shortSHA(c); got != c {
-			t.Errorf("shortSHA(%q) = %q, want unchanged", c, got)
-		}
-	}
-	if got := shortSHA("0123456789abcdef"); got != "0123456789ab" {
-		t.Errorf("shortSHA(16 chars) = %q, want the first 12", got)
-	}
-}
-
 // TestWorktreeControlEnv_NonLocalEnvErrors is a direct white-box test of
 // worktreeControlEnv's own local-execution-environment guard. Every current
 // call site (worktreeCreateCore, worktreeControlRun's callers) only reaches
@@ -169,36 +145,6 @@ func TestWorktreeControlEnv_NonLocalEnvErrors(t *testing.T) {
 	if err == nil || err.Error() != "manage_worktree requires a local execution environment" {
 		t.Fatalf("worktreeControlEnv with a non-local env: err = %v, want the local-execution-environment error", err)
 	}
-}
-
-// fakeZeroExitErrEnv is a minimal ExecutionEnvironment whose ExecCommand
-// returns ExitCode 0 alongside a non-nil error — a combination the real
-// execenv.LocalExecutionEnvironment.ExecCommand never actually produces
-// (cmd.Wait() only returns a non-nil error for a non-zero exit, a signal, or
-// an I/O failure, all of which set ExitCode != 0), but which the
-// ExecutionEnvironment interface does not itself forbid. It exists solely to
-// exercise gitRunner's own defensive "exit 0 but err != nil" branch, which
-// no real git invocation can reach.
-type fakeZeroExitErrEnv struct{}
-
-func (fakeZeroExitErrEnv) Initialize() error                                     { return nil }
-func (fakeZeroExitErrEnv) Cleanup()                                              {}
-func (fakeZeroExitErrEnv) WorkingDirectory() string                              { return "/tmp" }
-func (fakeZeroExitErrEnv) Platform() string                                      { return "test" }
-func (fakeZeroExitErrEnv) OSVersion() string                                     { return "test" }
-func (fakeZeroExitErrEnv) ReadFile(string, *int, *int) (string, error)           { return "", nil }
-func (fakeZeroExitErrEnv) WriteFile(string, string) (string, error)              { return "", nil }
-func (fakeZeroExitErrEnv) EditFile(string, string, string, bool) (string, error) { return "", nil }
-func (fakeZeroExitErrEnv) FileExists(string) bool                                { return false }
-func (fakeZeroExitErrEnv) Glob(context.Context, string, string, ...bool) ([]string, error) {
-	return nil, nil
-}
-func (fakeZeroExitErrEnv) Grep(_ context.Context, _ string, _ string, _ string, _ bool, _ int, _ string, _ ...int) (string, error) {
-	return "", nil
-}
-func (fakeZeroExitErrEnv) ListDirectory(string, int) ([]execenv.DirEntry, error) { return nil, nil }
-func (fakeZeroExitErrEnv) ExecCommand(context.Context, string, int, string, map[string]string) (execenv.ExecResult, error) {
-	return execenv.ExecResult{ExitCode: 0, Stdout: "partial\n"}, errors.New("wait: unexpected I/O error")
 }
 
 // TestEnterWorktree_NonLocalEnvNoOps is a direct white-box test of
@@ -238,33 +184,6 @@ func TestExitWorktree_NoSavedRestoreEnvReturnsFalse(t *testing.T) {
 	root, ok, err := s.exitWorktree()
 	if err != nil || ok || root != "" {
 		t.Fatalf("exitWorktree with no saved restore env = (%q, %v), want (\"\", false)", root, ok)
-	}
-}
-
-// TestRelPathUnderManagedDir_RelErrorReturnsFalse covers
-// relPathUnderManagedDir's own filepath.Rel error branch: mismatched
-// absolute/relative arguments (Rel refuses to relate a relative path to an
-// absolute one) must report ok=false rather than propagate the error or
-// panic. Every real production caller always passes two absolute,
-// already-canonicalized paths, so this is only reachable via a direct call
-// with deliberately mismatched inputs, exactly as exercised here.
-func TestRelPathUnderManagedDir_RelErrorReturnsFalse(t *testing.T) {
-	t.Parallel()
-	_, ok := relPathUnderManagedDir("relative/path", "/absolute/dir")
-	if ok {
-		t.Fatalf("relPathUnderManagedDir with mismatched absolute/relative args: ok=true, want false")
-	}
-}
-
-func TestGitRunner_ExitZeroButErrorPropagates(t *testing.T) {
-	t.Parallel()
-	run := gitRunner(context.Background(), fakeZeroExitErrEnv{})
-	out, err := run("status")
-	if err == nil || err.Error() != "wait: unexpected I/O error" {
-		t.Fatalf("gitRunner with exit=0/err!=nil: err = %v, want the underlying error propagated", err)
-	}
-	if out != "partial\n" {
-		t.Errorf("gitRunner with exit=0/err!=nil: stdout = %q, want it still returned", out)
 	}
 }
 
@@ -310,17 +229,17 @@ func TestWorktreeListSummaryUnknownState(t *testing.T) {
 	}
 }
 
-// TestPruneDescriptionConveysBulkCleanup covers the F2 ergonomics fix: prune's
+// TestSweepDescriptionConveysBulkCleanup covers the F2 ergonomics fix: prune's
 // description must convey that it removes lanes with no unmerged work
 // (including from finished sessions), not read as a narrow "stale
 // registrations" chore — no live run reached for prune under the old wording.
-func TestPruneDescriptionConveysBulkCleanup(t *testing.T) {
+func TestSweepDescriptionConveysBulkCleanup(t *testing.T) {
 	t.Parallel()
 	desc := tool.DefManageWorktree().Description
 	if strings.Contains(desc, "stale worktree registrations") {
-		t.Fatal("prune still described as 'stale worktree registrations' — undersells it")
+		t.Fatal("sweep still described as 'stale worktree registrations' — undersells it")
 	}
 	if !strings.Contains(desc, "unmerged") {
-		t.Fatalf("prune description should mention it removes lanes with no unmerged work; got: %s", desc)
+		t.Fatalf("sweep description should mention it removes lanes with no unmerged work; got: %s", desc)
 	}
 }

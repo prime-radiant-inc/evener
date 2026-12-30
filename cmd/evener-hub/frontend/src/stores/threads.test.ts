@@ -1,7 +1,7 @@
-import { deferred } from "@evener/appwire-client/testing/deferred";
+import { type Deferred, deferred } from "@evener/appwire-client/testing/deferred";
 import { appliedReceipt } from "../mutationReceiptTestUtils";
 import { connectFakeClient } from "../testing/connectionTestUtils";
-import { ALL_CAPABILITIES as CAPABILITIES, type TestThreadOverrides, testThread } from "../threadTestUtils";
+import { ALL_CAPABILITIES as CAPABILITIES, testThread } from "../threadTestUtils";
 import { acquireSessionActivity } from "./sessionActivity";
 import { activitySummary } from "./sessionActivityTestUtils";
 import "fake-indexeddb/auto";
@@ -15,32 +15,24 @@ import type {
   TurnStartResponse,
 } from "@evener/appwire-client";
 import { AppwireClient, RequestTimeoutError, WireError } from "@evener/appwire-client";
-import { FakeClient, type RequestHandler } from "@evener/appwire-client/testing/fakeClient";
+import { FakeClient, gateSettlements, type RequestHandler } from "@evener/appwire-client/testing/fakeClient";
 import { JobOutputPeer } from "@evener/appwire-client/testing/jobOutputPeer";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
-import { cleanup, waitFor } from "@testing-library/react";
-import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/pendingTurnsStore";
-import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
-import { resetWorkspaceStoreForTests } from "../shell/workspace";
+import { waitFor } from "@testing-library/react";
+import { describe, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import "./humanNoteDrafts";
-import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
-import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
-import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { holdNextWriteTransaction } from "./testing/stalledIndexedDB";
 import {
   establishedMemberships,
   establishMembership,
+  installThreadsStoreLifecycle,
   readResponse,
   runScheduledHydrationRetry,
-  type ScheduledHydrationRetry,
   scheduledHydrationRetries,
 } from "./threadHydrationTestUtils";
 import {
-  installHydrationRetrySchedulerForTests,
   preserveRecoveryMutation,
   resetThreadsStoreForTests,
   setMutationStorageForTests,
@@ -88,64 +80,6 @@ function nextHandledRequest<M extends MethodName>(
 // matching test to fail - is what would catch it.
 const settleCallerContinuations = nextMacrotask;
 
-// readResponse derives the wire thread id as thr_<ref>. The routing-index
-// tests need models with known and sometimes SHARED thread ids (a lean watch
-// of a ref that is also pane-owned resolves to the same thread id), so this
-// variant pins the id explicitly.
-function _readResponseWithId(ref: string, threadId: string, overrides: TestThreadOverrides = {}): ThreadReadResponse {
-  const base = readResponse(ref, overrides);
-  return { thread: { ...base.thread, id: threadId } };
-}
-
-function _sameEpochReconnectFixture() {
-  const authoritativeSnapshot = readResponse("ref_a", {
-    status: { type: "active", activeFlags: ["streaming"] },
-    turns: [
-      {
-        id: "turn_1",
-        status: "completed",
-        itemsView: "full",
-        items: [{ type: "commandExecution", id: "item_1", turnId: "turn_1", output: "done", status: "completed" }],
-      },
-    ],
-    evener: { ref: "ref_a", capabilities: CAPABILITIES, queue: { revision: 0 } },
-  });
-  const completion = {
-    method: "history/updated",
-    params: {
-      threadId: "thr_ref_a",
-      ref: "ref_a",
-      bootGeneration: "1",
-      epoch: 1,
-      snapshot: { incarnation: "inc-1", length: 1 },
-      items: [
-        {
-          ...{
-            type: "commandExecution" as const,
-            id: "item_1",
-            turnId: "turn_1",
-            output: "done",
-            status: "completed" as const,
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-  } as AnyNotification;
-  const turnCompleted = {
-    method: "history/updated",
-    params: {
-      threadId: "thr_ref_a",
-      ref: "ref_a",
-      bootGeneration: "1",
-      epoch: 1,
-      snapshot: { incarnation: "inc-1", length: 1 },
-      turns: [{ id: "turn_1", status: "completed", itemsView: "" }],
-    },
-  } as AnyNotification;
-  return { authoritativeSnapshot, completion, turnCompleted };
-}
-
 function connectMutationClient(): FakeClient {
   const fake = new FakeClient("ready");
   fake.on("thread/read", (params) => {
@@ -156,56 +90,27 @@ function connectMutationClient(): FakeClient {
   return fake;
 }
 
-// This suite exercises the ordinary entry route (the route production takes
-// when no fixture or adapter override is installed). Its storage boundary is a
-// fresh real IndexedDBTranscriptCachePort over a private fake-IDB database, so no fixture
-// can write into a shared database.
-let entryCache: IndexedDBTranscriptCachePort;
-
 function mutationReceipt(clientMutationId: string, disposition = "applied") {
   return appliedReceipt(clientMutationId, "thr_ref_a", { disposition });
 }
 
+// This suite exercises the ordinary entry route (the route production takes
+// when no fixture or adapter override is installed). Its storage boundary is a
+// fresh real IndexedDBTranscriptCachePort over a private fake-IDB database, so no fixture
+// can write into a shared database.
+//
 // The hydration retry scheduler is injected so every retry in this suite is
 // driven by an explicit call, never by elapsed time: the assertions below count
 // requests and compare map identity, and no test advances a timer or waits out
 // a delay. Installing it for EVERY test also keeps the production backoff's
 // real setTimeout out of the suite entirely, so a failing read in an unrelated
 // test cannot leave a live timer behind.
-let restoreHydrationRetryScheduler: (() => void) | null = null;
-
-beforeEach(async () => {
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  // The store-wide resume-only predicate reads the pending-turns projection
-  // (threads.ts's installResumeOnlyProjection), so clear any blockedUnknown
-  // rows a prior test left before this one hydrates.
-  resetPendingTurnsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetSubagentModuleStoreForTests();
-  scheduledHydrationRetries.length = 0;
-  restoreHydrationRetryScheduler = installHydrationRetrySchedulerForTests((attempt, retry) => {
-    const scheduled: ScheduledHydrationRetry = { attempt, retry, cancelled: false };
-    scheduledHydrationRetries.push(scheduled);
-    return () => {
-      scheduled.cancelled = true;
-    };
-  });
-  await deleteMutationDatabase();
-  entryCache = new IndexedDBTranscriptCachePort({
-    indexedDB: new IDBFactory(),
-    databaseName: `ordinary-threads-${crypto.randomUUID()}`,
-  });
-  setTranscriptCachePortForTests(entryCache);
-});
-
-afterEach(() => {
+//
+// The store-wide resume-only predicate reads the pending-turns projection
+// (threads.ts's installResumeOnlyProjection), so clear any blockedUnknown
+// rows a prior test left before this one hydrates.
+installThreadsStoreLifecycle(() => {
   for (const lease of establishedMemberships.splice(0)) lease.release();
-  cleanup();
-  restoreHydrationRetryScheduler?.();
-  restoreHydrationRetryScheduler = null;
-  entryCache.close();
-  vi.restoreAllMocks();
 });
 
 describe("useThreadsStore.ensureThread", () => {
@@ -317,14 +222,7 @@ describe("useThreadsStore.ensureThread", () => {
       await threadsStore.getState().ensureThread("ref_a");
 
       // Attempt A hangs on the wire.
-      const hungRead: { resolve: ((response: ThreadReadResponse) => void) | null } = { resolve: null };
-      fake.on(
-        "thread/read",
-        () =>
-          new Promise<ThreadReadResponse>((resolve) => {
-            hungRead.resolve = resolve;
-          }),
-      );
+      const reads = gateSettlements(fake, "thread/read");
       const refreshA = threadsStore
         .getState()
         .refreshThread("ref_a")
@@ -344,7 +242,7 @@ describe("useThreadsStore.ensureThread", () => {
 
       // A resolves late with success. Publication was already refused for it
       // (superseded); its repair-status update must be refused the same way.
-      hungRead.resolve?.(readResponse("ref_a", { name: "Late" }));
+      reads[0]!.resolve(readResponse("ref_a", { name: "Late" }));
       await refreshA;
       await refreshB;
       expect(threadsStore.getState().repairingRefs.has("ref_a")).toBe(true);
@@ -426,14 +324,7 @@ describe("useThreadsStore.ensureThread", () => {
       await threadsStore.getState().ensureThread("ref_a");
 
       // The watcher's read hangs on the wire.
-      const hungWatch: { resolve: ((response: ThreadReadResponse) => void) | null } = { resolve: null };
-      fake.on(
-        "thread/read",
-        () =>
-          new Promise<ThreadReadResponse>((resolve) => {
-            hungWatch.resolve = resolve;
-          }),
-      );
+      const reads = gateSettlements(fake, "thread/read");
       const watching = threadsStore.getState().watchThread("ref_a");
       await flushUntil(() => fake.calls.filter((call) => call.method === "thread/read").length === 2);
 
@@ -452,7 +343,7 @@ describe("useThreadsStore.ensureThread", () => {
 
       // The older watched read resolves late with success: it must not
       // publish the newer read's outcome away.
-      hungWatch.resolve?.(readResponse("ref_a", { name: "Late" }));
+      reads[0]!.resolve(readResponse("ref_a", { name: "Late" }));
       await settleCallerContinuations();
       expect(threadsStore.getState().repairingRefs.has("ref_a")).toBe(true);
       await refresh;
@@ -531,14 +422,10 @@ describe("useThreadsStore.ensureThread", () => {
     test("a lean watch does not silence a tracked read's own repair verdict", async () => {
       const fake = connectFakeClient();
       let reads = 0;
-      const hungRefresh: { reject: ((reason?: unknown) => void) | null } = { reject: null };
+      const hungRefresh = deferred<ThreadReadResponse>();
       fake.on("thread/read", () => {
         reads += 1;
-        if (reads === 2) {
-          return new Promise<ThreadReadResponse>((_, reject) => {
-            hungRefresh.reject = reject;
-          });
-        }
+        if (reads === 2) return hungRefresh.promise;
         return readResponse("ref_a", { name: "Open" });
       });
 
@@ -559,7 +446,7 @@ describe("useThreadsStore.ensureThread", () => {
       // The refresh answers rebuilding: its own verdict must publish — the
       // lean watch neither bumped the shared sequence nor fenced the
       // refresh's publication out.
-      hungRefresh.reject?.(rebuildingRejection());
+      hungRefresh.reject(rebuildingRejection());
       await flushUntil(() => threadsStore.getState().repairingRefs.has("ref_a"));
       expect(threadsStore.getState().repairingRefs.has("ref_a")).toBe(true);
 
@@ -593,17 +480,7 @@ describe("useThreadsStore.ensureThread", () => {
   test("an initial open hydration rejection follows its same-epoch resync replacement", async () => {
     const fake = connectFakeClient();
     await establishMembership(fake);
-    const reads: Array<{
-      resolve: (response: ThreadReadResponse) => void;
-      reject: (error: Error) => void;
-    }> = [];
-    fake.on(
-      "thread/read",
-      () =>
-        new Promise<ThreadReadResponse>((resolve, reject) => {
-          reads.push({ resolve, reject });
-        }),
-    );
+    const reads = gateSettlements(fake, "thread/read");
 
     const ensuring = threadsStore.getState().ensureThread("ref_a");
     await flushUntil(() => reads.length === 1);
@@ -639,17 +516,7 @@ describe("useThreadsStore.ensureThread", () => {
   test("an open lifecycle follows a newest resync after its failed predecessor already cleared ownership", async () => {
     const fake = connectFakeClient();
     await establishMembership(fake);
-    const reads: Array<{
-      resolve: (response: ThreadReadResponse) => void;
-      reject: (error: Error) => void;
-    }> = [];
-    fake.on(
-      "thread/read",
-      () =>
-        new Promise<ThreadReadResponse>((resolve, reject) => {
-          reads.push({ resolve, reject });
-        }),
-    );
+    const reads = gateSettlements(fake, "thread/read");
 
     const ensuring = threadsStore.getState().ensureThread("ref_a");
     await flushUntil(() => reads.length === 1);
@@ -693,17 +560,7 @@ describe("useThreadsStore.ensureThread", () => {
   test("a published newest open resync survives later superseded rejections", async () => {
     const fake = connectFakeClient();
     await establishMembership(fake);
-    const reads: Array<{
-      resolve: (response: ThreadReadResponse) => void;
-      reject: (error: Error) => void;
-    }> = [];
-    fake.on(
-      "thread/read",
-      () =>
-        new Promise<ThreadReadResponse>((resolve, reject) => {
-          reads.push({ resolve, reject });
-        }),
-    );
+    const reads = gateSettlements(fake, "thread/read");
 
     const ensuring = threadsStore.getState().ensureThread("ref_a");
     await flushUntil(() => reads.length === 1);
@@ -908,21 +765,14 @@ describe("wire subscription tracking", () => {
   // created does not linger until connection close.
   test("a read resolving after its final release unsubscribes instead of leaking the entry", async () => {
     const fake = connectFakeClient();
-    const releaseRead: { resolve: ((response: ThreadReadResponse) => void) | null } = { resolve: null };
-    fake.on(
-      "thread/read",
-      () =>
-        new Promise<ThreadReadResponse>((resolve) => {
-          releaseRead.resolve = resolve;
-        }),
-    );
+    const reads = gateSettlements(fake, "thread/read");
     const ensuring = threadsStore.getState().ensureThread("ref_a");
-    await flushUntil(() => releaseRead.resolve !== null);
+    await flushUntil(() => reads.length === 1);
 
     threadsStore.getState().releaseThread("ref_a"); // mid-flight: no unsubscribe yet
     expect(fake.calls.filter((call) => call.method === "thread/unsubscribe")).toHaveLength(0);
 
-    releaseRead.resolve?.(readResponse("ref_a"));
+    reads[0]!.resolve(readResponse("ref_a"));
     await ensuring;
     await flushUntil(() => fake.calls.filter((call) => call.method === "thread/unsubscribe").length === 1);
     const unsubscribes = fake.calls.filter((call) => call.method === "thread/unsubscribe");
@@ -930,8 +780,8 @@ describe("wire subscription tracking", () => {
     // And a later ensure of the same ref subscribes afresh.
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
-    const reads = fake.calls.filter((call) => call.method === "thread/read");
-    expect(reads[reads.length - 1]?.params).toMatchObject({ subscribe: true });
+    const readCalls = fake.calls.filter((call) => call.method === "thread/read");
+    expect(readCalls[readCalls.length - 1]?.params).toMatchObject({ subscribe: true });
   });
 });
 
@@ -1101,19 +951,11 @@ describe("useThreadsStore.loadOlderTurns", () => {
     oldClient.on("thread/turns/list", () => ({ data: [], nextCursor: undefined }));
     await threadsStore.getState().ensureThread("ref_a");
 
-    let resolveBlockingHydration!: (response: ThreadReadResponse) => void;
-    const blockingHydrationRequested = nextHandledRequest(
-      oldClient,
-      "thread/read",
-      () =>
-        new Promise<ThreadReadResponse>((resolve) => {
-          resolveBlockingHydration = resolve;
-        }),
-    );
+    const blockingHydration = gateSettlements(oldClient, "thread/read");
 
     oldClient.emitStateChange("reconnecting");
     oldClient.emitReady();
-    await blockingHydrationRequested;
+    await flushUntil(() => blockingHydration.length === 1);
     const loading = threadsStore.getState().loadOlderTurns("ref_a");
     await settleCallerContinuations();
 
@@ -1122,7 +964,7 @@ describe("useThreadsStore.loadOlderTurns", () => {
     newClient.on("thread/turns/list", () => ({ data: [], nextCursor: undefined }));
     connectionStore.getState().connect(newClient);
     await flushUntil(() => threadsStore.getState().threads.get("ref_a")?.olderCursor === "cursor_2");
-    resolveBlockingHydration({ thread: testThread("ref_a"), olderCursor: "stale-cursor" });
+    blockingHydration[0]!.resolve({ thread: testThread("ref_a"), olderCursor: "stale-cursor" });
     await loading;
 
     expect({
@@ -1208,9 +1050,8 @@ describe("useThreadsStore.loadOlderTurns", () => {
   test("a stale page rejection does not replace a pending same-epoch targeted resync", async () => {
     const fake = connectFakeClient();
     let reads = 0;
-    let resolveResync!: (response: ThreadReadResponse) => void;
-    let announceResyncRequest!: () => void;
-    const resyncRequested = new Promise<void>((resolve) => (announceResyncRequest = resolve));
+    const resyncRead = deferred<ThreadReadResponse>();
+    const resyncRequested = deferred<void>();
     fake.on("thread/read", () => {
       reads += 1;
       if (reads === 1) {
@@ -1222,10 +1063,8 @@ describe("useThreadsStore.loadOlderTurns", () => {
         };
       }
       if (reads === 2) {
-        return new Promise<ThreadReadResponse>((resolve) => {
-          resolveResync = resolve;
-          announceResyncRequest();
-        });
+        resyncRequested.resolve();
+        return resyncRead.promise;
       }
       return {
         thread: testThread("ref_a", {
@@ -1234,23 +1073,18 @@ describe("useThreadsStore.loadOlderTurns", () => {
         olderCursor: "recovery-cursor",
       };
     });
-    let rejectStalePage!: (error: Error) => void;
-    let announcePageRequest!: () => void;
-    const pageRequested = new Promise<void>((resolve) => (announcePageRequest = resolve));
-    fake.on(
-      "thread/turns/list",
-      () =>
-        new Promise<ThreadTurnsListResponse>((_resolve, reject) => {
-          rejectStalePage = reject;
-          announcePageRequest();
-        }),
-    );
+    const stalePage = deferred<ThreadTurnsListResponse>();
+    const pageRequested = deferred<void>();
+    fake.on("thread/turns/list", () => {
+      pageRequested.resolve();
+      return stalePage.promise;
+    });
     await threadsStore.getState().ensureThread("ref_a");
     const loading = threadsStore.getState().loadOlderTurns("ref_a");
-    await pageRequested;
+    await pageRequested.promise;
 
     fake.emitNotification({ method: "evener/thread/resync", params: { threadId: "thr_ref_a", ref: "ref_a" } });
-    await resyncRequested;
+    await resyncRequested.promise;
     const resyncPublished = new Promise<void>((resolve) => {
       const unsubscribe = threadsStore.subscribe((state) => {
         if (state.threads.get("ref_a")?.turns[0]?.id !== "after-resync") return;
@@ -1258,11 +1092,11 @@ describe("useThreadsStore.loadOlderTurns", () => {
         resolve();
       });
     });
-    rejectStalePage(new WireError("cursor stale", -32013, { evenerErrorInfo: "transcriptItemCursorStale" }));
+    stalePage.reject(new WireError("cursor stale", -32013, { evenerErrorInfo: "transcriptItemCursorStale" }));
     await loading;
 
     expect(reads).toBe(2);
-    resolveResync({
+    resyncRead.resolve({
       thread: testThread("ref_a", {
         turns: [{ id: "after-resync", status: "completed", itemsView: "full", items: [] }],
       }),
@@ -1275,9 +1109,8 @@ describe("useThreadsStore.loadOlderTurns", () => {
   test("a successful pre-resync older page does not merge while a same-epoch targeted resync is pending", async () => {
     const fake = connectFakeClient();
     let reads = 0;
-    let resolveResync!: (response: ThreadReadResponse) => void;
-    let announceResyncRequest!: () => void;
-    const resyncRequested = new Promise<void>((resolve) => (announceResyncRequest = resolve));
+    const resyncRead = deferred<ThreadReadResponse>();
+    const resyncRequested = deferred<void>();
     fake.on("thread/read", () => {
       reads += 1;
       if (reads === 1) {
@@ -1288,30 +1121,23 @@ describe("useThreadsStore.loadOlderTurns", () => {
           olderCursor: "shared-cursor",
         };
       }
-      return new Promise<ThreadReadResponse>((resolve) => {
-        resolveResync = resolve;
-        announceResyncRequest();
-      });
+      resyncRequested.resolve();
+      return resyncRead.promise;
     });
-    let resolvePage!: (response: ThreadTurnsListResponse) => void;
-    let announcePageRequest!: () => void;
-    const pageRequested = new Promise<void>((resolve) => (announcePageRequest = resolve));
-    fake.on(
-      "thread/turns/list",
-      () =>
-        new Promise<ThreadTurnsListResponse>((resolve) => {
-          resolvePage = resolve;
-          announcePageRequest();
-        }),
-    );
+    const page = deferred<ThreadTurnsListResponse>();
+    const pageRequested = deferred<void>();
+    fake.on("thread/turns/list", () => {
+      pageRequested.resolve();
+      return page.promise;
+    });
     await threadsStore.getState().ensureThread("ref_a");
 
     const loading = threadsStore.getState().loadOlderTurns("ref_a");
-    await pageRequested;
+    await pageRequested.promise;
     fake.emitNotification({ method: "evener/thread/resync", params: { threadId: "thr_ref_a", ref: "ref_a" } });
-    await resyncRequested;
+    await resyncRequested.promise;
 
-    resolvePage({
+    page.resolve({
       data: [{ id: "stale-older-page", status: "completed", itemsView: "full", items: [] }],
       nextCursor: "page-cursor",
     });
@@ -1330,7 +1156,7 @@ describe("useThreadsStore.loadOlderTurns", () => {
         resolve();
       });
     });
-    resolveResync({
+    resyncRead.resolve({
       thread: testThread("ref_a", {
         turns: [{ id: "after-resync", status: "completed", itemsView: "full", items: [] }],
       }),
@@ -1363,12 +1189,11 @@ describe("useThreadsStore.loadOlderTurns", () => {
       epoch: 1,
       snapshot: { incarnation: "inc-1", length: 0 },
     }));
-    let resolvePage!: (response: ThreadTurnsListResponse) => void;
-    fake.on("thread/turns/list", () => new Promise<ThreadTurnsListResponse>((resolve) => (resolvePage = resolve)));
+    const pages = gateSettlements(fake, "thread/turns/list");
     await threadsStore.getState().ensureThread("ref_a");
 
     const loading = threadsStore.getState().loadOlderTurns("ref_a");
-    await flushUntil(() => resolvePage !== undefined);
+    await flushUntil(() => pages.length === 1);
     fake.emitNotification({
       method: "history/updated",
       params: {
@@ -1380,7 +1205,7 @@ describe("useThreadsStore.loadOlderTurns", () => {
         turns: [{ id: "live-turn", status: "inProgress", itemsView: "", version: 2 }],
       },
     });
-    resolvePage({
+    pages[0]!.resolve({
       data: [{ id: "older-turn", status: "completed", itemsView: "full", items: [], version: 1 }],
       nextCursor: "cursor_0",
       bootGeneration: "1",
@@ -1424,13 +1249,12 @@ describe("useThreadsStore.loadOlderTurns", () => {
     fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "cursor_1" }));
     await threadsStore.getState().ensureThread("ref_a");
 
-    const box: { resolve: ((r: ThreadTurnsListResponse) => void) | null } = { resolve: null };
-    fake.on("thread/turns/list", () => new Promise<ThreadTurnsListResponse>((resolve) => (box.resolve = resolve)));
+    const pages = gateSettlements(fake, "thread/turns/list");
 
     const loading = threadsStore.getState().loadOlderTurns("ref_a");
-    await flushUntil(() => box.resolve !== null);
+    await flushUntil(() => pages.length === 1);
     threadsStore.getState().releaseThread("ref_a");
-    box.resolve?.({ data: [], nextCursor: undefined });
+    pages[0]!.resolve({ data: [], nextCursor: undefined });
     await loading;
 
     expect(threadsStore.getState().threads.has("ref_a")).toBe(false);
@@ -2114,11 +1938,13 @@ describe("retry-safe mutation outbox integration", () => {
   test("a snapshot for a ref that lost its last owner settles no durable intent", async () => {
     await seedPinnedIntent("ref_a", "mutation-a");
     await seedPinnedIntent("ref_b", "mutation-b");
-    const reads = new Map<string, { resolve: (response: ThreadReadResponse) => void }>();
+    const reads = new Map<string, Deferred<ThreadReadResponse>>();
     const fake = connectFakeClient("connecting");
     fake.on("thread/read", (params) => {
       const ref = (params as { ref: string }).ref;
-      return new Promise<ThreadReadResponse>((resolve) => reads.set(ref, { resolve }));
+      const read = deferred<ThreadReadResponse>();
+      reads.set(ref, read);
+      return read.promise;
     });
     // Neither intent may settle by way of its own replay.
     fake.on("turn/queue", () => new Promise<TurnQueueResponse>(() => {}));
@@ -2429,7 +2255,7 @@ test("reload after a failed restart write reconciles persisted uncertainty with 
   setMutationStorageForTests(reloadedStorage);
   const reloaded = connectFakeClient("connecting");
   let resumed = false;
-  reloaded.on("thread/read", (params) => ({
+  reloaded.on("thread/read", () => ({
     ...readResponse("ref_a", {
       status: { type: resumed ? "idle" : "notLoaded" },
       evener: {
@@ -2442,7 +2268,6 @@ test("reload after a failed restart write reconciles persisted uncertainty with 
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration: params.requestGeneration ?? 1,
   }));
   reloaded.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
   reloaded.emitReady();
@@ -2666,33 +2491,27 @@ test("a graceful shutdown also gates the ref a resume moved rows to", async () =
   // Hold the resumed ref's own cancellation write: that await is the window its
   // arm covers.
   const realCancel = MutationOutboxIndexedDB.prototype.cancelUnattempted;
-  let swapCancelReached!: () => void;
-  const reached = new Promise<void>((resolve) => {
-    swapCancelReached = resolve;
-  });
-  let releaseSwapCancel!: () => void;
-  const swapCancelHeld = new Promise<void>((resolve) => {
-    releaseSwapCancel = resolve;
-  });
+  const swapCancelReached = deferred<void>();
+  const swapCancelHeld = deferred<void>();
   const spy = vi.spyOn(MutationOutboxIndexedDB.prototype, "cancelUnattempted").mockImplementation(async function (
     this: MutationOutboxIndexedDB,
     target: string,
   ) {
     if (target === toRef) {
-      swapCancelReached();
-      await swapCancelHeld;
+      swapCancelReached.resolve();
+      await swapCancelHeld.promise;
     }
     return realCancel.call(this, target);
   });
   try {
     const pending = threadsStore.getState().shutdown(fromRef);
-    await reached;
+    await swapCancelReached.promise;
     // A Send on the resumed ref is admitted, but its dispatch is gated for the
     // window of that ref's own cancellation write.
     await threadsStore.getState().send(toRef, "during shutdown");
     await flushIndexedDBUntil(() => false);
     expect(startsToTarget()).toHaveLength(dispatchedBeforeStop);
-    releaseSwapCancel();
+    swapCancelHeld.resolve();
     await pending;
   } finally {
     spy.mockRestore();

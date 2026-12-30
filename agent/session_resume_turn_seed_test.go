@@ -6,7 +6,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -22,7 +22,7 @@ import (
 // s.modelResponses (the SessionStartData.Turns field) is deliberately NOT
 // this count: it tracks LLM round-trips only, and undercounts whenever a
 // non-model-response entry (e.g. a durable steering reminder,
-// session_lifecycle.go's appendSteeringTurnDurably) was appended to the transcript.
+// session_lifecycle.go's appendSteeringTurnDurablyForOwner) was appended to the transcript.
 // This test's transcript has exactly 2 entries, both ordinary turns, so a
 // regression that quietly swapped the field back to s.modelResponses would
 // still pass here — TestRestoreSessionStartTranscriptEntryCountExceedsTurns
@@ -32,31 +32,16 @@ func TestRestoreSessionStartCarriesTranscriptEntryCount(t *testing.T) {
 	dir := t.TempDir()
 	id := "01RESUMETURNSEED0000001"
 
-	tpath := schema.SessionTranscriptPath(dir, id)
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: id,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnUserInput, llm.User("hello")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append user turn: %v", err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("hi")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append assistant turn: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close transcript writer: %v", err)
-	}
-
 	meta := schema.SessionMeta{
 		ID:        id,
 		ProfileID: "openai",
 		Model:     "gpt-5.2",
 		Config:    (SessionConfig{}).toSnapshot(),
 	}
+	transcripttest.SeedTranscript(t, dir, meta,
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("hi")),
+	)
 	restored, err := RestoreSessionFromMeta(newAskRestoreClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, dir)
 	if err != nil {
 		t.Fatalf("RestoreSessionFromMeta: %v", err)
@@ -78,7 +63,7 @@ func TestRestoreSessionStartCarriesTranscriptEntryCount(t *testing.T) {
 // but the persisted meta claims only 1 model round-trip (TurnCount: 1) — the
 // gap a real session leaves whenever it durably appends a non-model-response
 // entry, e.g. session_lifecycle.go's reconnect steering reminder
-// (appendSteeringTurnDurably(...)). If a future edit collapsed
+// (appendSteeringTurnDurablyForOwner(...)). If a future edit collapsed
 // TranscriptEntries back to reading s.modelResponses, this test would still
 // see 1, not the 2 the reload path's entry-index numbering would actually
 // reach for this same file.
@@ -87,29 +72,6 @@ func TestRestoreSessionStartTranscriptEntryCountExceedsTurns(t *testing.T) {
 	dir := t.TempDir()
 	id := "01RESUMETURNSEED0000002"
 
-	tpath := schema.SessionTranscriptPath(dir, id)
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: id,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnUserInput, llm.User("hello")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append user turn: %v", err)
-	}
-	// A durable non-model-response entry (schema.TurnSteering), mirroring what
-	// session_lifecycle.go's reconnect steering reminder persists via
-	// appendSteeringTurnDurably — a second transcript entry that never increments
-	// s.modelResponses.
-	if _, err := tw.Record(schema.NewTurn(schema.TurnSteering, llm.User("reminder: ...")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append steering turn: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close transcript writer: %v", err)
-	}
-
 	meta := schema.SessionMeta{
 		ID:        id,
 		ProfileID: "openai",
@@ -117,6 +79,14 @@ func TestRestoreSessionStartTranscriptEntryCountExceedsTurns(t *testing.T) {
 		TurnCount: 1, // fewer than the transcript's 2 persisted entries
 		Config:    (SessionConfig{}).toSnapshot(),
 	}
+	transcripttest.SeedTranscript(t, dir, meta,
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+		// A durable non-model-response entry (schema.TurnSteering), mirroring what
+		// session_lifecycle.go's reconnect steering reminder persists via
+		// appendSteeringTurnDurablyForOwner — a second transcript entry that never increments
+		// s.modelResponses.
+		schema.NewTurn(schema.TurnSteering, llm.User("reminder: ...")),
+	)
 	restored, err := RestoreSessionFromMeta(newAskRestoreClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, dir)
 	if err != nil {
 		t.Fatalf("RestoreSessionFromMeta: %v", err)

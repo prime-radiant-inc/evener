@@ -131,7 +131,7 @@ func awaitFrontierGate(t *testing.T, gate *frontierFileGate) {
 	t.Helper()
 	select {
 	case <-gate.entered:
-	case <-time.After(30 * time.Second): // TRIPWIRE: the local file barrier normally signals immediately; 30s guards a missing signal.
+	case <-time.After(30 * time.Second):
 		t.Fatal("file operation did not reach its barrier")
 	}
 }
@@ -215,7 +215,7 @@ func TestExecutionFirstRecordSignalPrecedesRecoverySync(t *testing.T) {
 				t.Fatalf("settled synced record left diagnostics = %v", warnings)
 			}
 			return
-		case <-time.After(30 * time.Second): // TRIPWIRE: only queued signal delivery remains while Sync is held; 30s guards a delivery deadlock.
+		case <-time.After(30 * time.Second):
 			t.Fatal("first-record signal waited for recovery Sync")
 		}
 	}
@@ -337,7 +337,7 @@ func TestExecutionFrontierListenerDoesNotAcquireSessionLock(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(30 * time.Second): // TRIPWIRE: this local record needs no held Session.mu; 30s guards a lock inversion.
+	case <-time.After(30 * time.Second):
 		s.mu.Unlock()
 		<-done
 		t.Fatal("recorded listener waited for Session.mu")
@@ -355,7 +355,7 @@ func TestExecutionFrontierWithoutEventSinkDoesNotStartEmitter(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = w.Close() })
 	s := &Session{}
-	t.Cleanup(func() { s.stopFrontierEmitter(); s.sendersWG.Wait() })
+	t.Cleanup(func() { s.announcements.Stop(); s.sendersWG.Wait() })
 	s.attachTranscript(w, nil)
 	w.BeginExecution("turn_m406", false)
 	if rec, err := w.Record(schema.Turn{Kind: schema.TurnSteering}, transcript.RecordOptions{Place: transcript.PlaceAsync}); err != nil || !rec.Recorded {
@@ -364,7 +364,8 @@ func TestExecutionFrontierWithoutEventSinkDoesNotStartEmitter(t *testing.T) {
 	if got := s.LatestExecutionTurnID(); got != "turn_m406" {
 		t.Errorf("no-sink frontier = %q", got)
 	}
-	if s.frontierWake != nil {
+	wake, _ := s.announcements.EnableWake(false)
+	if wake != nil {
 		t.Fatal("session without an event sink started an unowned emitter")
 	}
 }

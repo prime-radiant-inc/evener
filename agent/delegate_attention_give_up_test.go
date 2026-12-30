@@ -7,11 +7,15 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -56,11 +60,11 @@ func TestUnrestorableDelegateAttentionIsHandedToTheRoot(t *testing.T) {
 		root.drivePendingDelegateAttention()
 	}
 
-	rootFold, err := readDelegateAttentionFold(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
+	rootFold, err := attentionfold.Read(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if got := rootFold.content[fenced.attentionID].Text(); got != "undelivered grandchild message" {
+	if got := rootFold.Content[fenced.attentionID].Text(); got != "undelivered grandchild message" {
 		t.Fatalf("root attention content = %q, want the grandchild's original message handed over", got)
 	}
 	// The hand-over resolves the source row in delegatestore alone; the
@@ -86,11 +90,11 @@ func TestDelegateAttentionIsNotHandedOverBeforeTheGiveUpLimit(t *testing.T) {
 		root.drivePendingDelegateAttention()
 	}
 
-	rootFold, err := readDelegateAttentionFold(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
+	rootFold, err := attentionfold.Read(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if _, handed := rootFold.content[fenced.attentionID]; handed {
+	if _, handed := rootFold.Content[fenced.attentionID]; handed {
 		t.Fatal("attention handed to the root before the give-up limit")
 	}
 }
@@ -308,7 +312,7 @@ func TestAParkedDelegateIsEscalatedStrictlyWhenItsAncestorCloses(t *testing.T) {
 	stableRetry := func(fenced fencedGrandchildAttention) (time.Duration, bool) {
 		fenced.root.attentionMu.Lock()
 		defer fenced.root.attentionMu.Unlock()
-		return fenced.root.stableAttentionRetry.delay, fenced.root.stableAttentionRetry.active
+		return fenced.root.stableAttentionRetry.Delay(), fenced.root.stableAttentionRetry.Active()
 	}
 	// makeGrandchildTranscriptUnreadable sets the grandchild transcript aside
 	// and puts a directory in its place, which stats fine and fails the read.
@@ -339,11 +343,11 @@ func TestAParkedDelegateIsEscalatedStrictlyWhenItsAncestorCloses(t *testing.T) {
 
 		fenced.root.drivePendingDelegateAttention()
 
-		rootFold, err := readDelegateAttentionFold(transcriptPath(fenced.fixture.stateDir, fenced.fixture.meta.ID), fenced.fixture.meta.ID)
+		rootFold, err := attentionfold.Read(transcriptPath(fenced.fixture.stateDir, fenced.fixture.meta.ID), fenced.fixture.meta.ID)
 		if err != nil {
 			t.Fatalf("read root attention fold: %v", err)
 		}
-		if got := rootFold.content[fenced.attentionID].Text(); got != "undelivered grandchild message" {
+		if got := rootFold.Content[fenced.attentionID].Text(); got != "undelivered grandchild message" {
 			t.Fatalf("root attention content = %q, want the parked delegate's message escalated", got)
 		}
 		if owed, parked := fenced.owedAndParked(); owed || parked {
@@ -393,10 +397,10 @@ func TestAParkedDelegateIsEscalatedStrictlyWhenItsAncestorCloses(t *testing.T) {
 		if _, active := stableRetry(fenced); !active {
 			t.Fatal("a parked delegate's escalation failing on an unreadable transcript did not arm the retry")
 		}
-		clk.Advance(jobNotificationRetryInitialDelay)
+		clk.Advance(backoff.InitialDelay)
 		clk.Drain()
-		if delay, _ := stableRetry(fenced); delay != 2*jobNotificationRetryInitialDelay {
-			t.Fatalf("retry delay after one failed pass = %v, want it backed off to %v", delay, 2*jobNotificationRetryInitialDelay)
+		if delay, _ := stableRetry(fenced); delay != 2*backoff.InitialDelay {
+			t.Fatalf("retry delay after one failed pass = %v, want it backed off to %v", delay, 2*backoff.InitialDelay)
 		}
 	})
 
@@ -409,10 +413,10 @@ func TestAParkedDelegateIsEscalatedStrictlyWhenItsAncestorCloses(t *testing.T) {
 		fenced.root.clock = clk
 		restoreTranscript := makeGrandchildTranscriptUnreadable(t, fenced)
 		fenced.root.drivePendingDelegateAttention()
-		clk.Advance(jobNotificationRetryInitialDelay)
+		clk.Advance(backoff.InitialDelay)
 		clk.Drain()
-		if backedOff, _ := stableRetry(fenced); backedOff != 2*jobNotificationRetryInitialDelay {
-			t.Fatalf("this test is not in the state it means to be: retry delay after one failed pass = %v, want %v", backedOff, 2*jobNotificationRetryInitialDelay)
+		if backedOff, _ := stableRetry(fenced); backedOff != 2*backoff.InitialDelay {
+			t.Fatalf("this test is not in the state it means to be: retry delay after one failed pass = %v, want %v", backedOff, 2*backoff.InitialDelay)
 		}
 		restoreTranscript()
 
@@ -421,8 +425,8 @@ func TestAParkedDelegateIsEscalatedStrictlyWhenItsAncestorCloses(t *testing.T) {
 		if owed, parked := fenced.owedAndParked(); owed || parked {
 			t.Fatalf("after escalation: owed=%t parked=%t, want neither", owed, parked)
 		}
-		if delay, _ := stableRetry(fenced); delay != jobNotificationRetryInitialDelay {
-			t.Fatalf("retry delay after the escalation succeeded = %v, want it reset to %v", delay, jobNotificationRetryInitialDelay)
+		if delay, _ := stableRetry(fenced); delay != backoff.InitialDelay {
+			t.Fatalf("retry delay after the escalation succeeded = %v, want it reset to %v", delay, backoff.InitialDelay)
 		}
 	})
 }
@@ -507,28 +511,84 @@ func TestABackoffResetHoldsAcrossAnArmedRetry(t *testing.T) {
 		t.Fatal("this test is not in the state it means to be: no attention is pending")
 	}
 	const staleDelay = 2 * time.Second
-	root.attentionMu.Lock()
-	root.stableAttentionRetry.delay = staleDelay
-	root.attentionMu.Unlock()
 	root.scheduleDelegateAttentionRetry()
 	root.attentionMu.Lock()
-	armedGeneration := root.stableAttentionRetry.generation
+	delay := root.stableAttentionRetry.Delay()
 	root.attentionMu.Unlock()
+	// Firings that keep finding the attention pending back the rail off to
+	// staleDelay and leave the retry armed at it.
+	for delay < staleDelay {
+		clk.Advance(delay)
+		clk.Drain()
+		root.attentionMu.Lock()
+		delay = root.stableAttentionRetry.Delay()
+		root.attentionMu.Unlock()
+	}
 
 	root.resetDelegateAttentionRetryDelay()
 
 	root.attentionMu.Lock()
-	active, generation := root.stableAttentionRetry.active, root.stableAttentionRetry.generation
+	active := root.stableAttentionRetry.Active()
 	root.attentionMu.Unlock()
-	if !active || generation != armedGeneration {
-		t.Fatalf("after the reset: active=%t generation=%d, want the armed retry kept (active, generation %d)", active, generation, armedGeneration)
+	if !active {
+		t.Fatal("after the reset: the retry armed before it must stay armed")
 	}
 	clk.Advance(staleDelay)
 	clk.Drain()
 	root.attentionMu.Lock()
-	delay := root.stableAttentionRetry.delay
+	delay = root.stableAttentionRetry.Delay()
 	root.attentionMu.Unlock()
-	if delay != 2*jobNotificationRetryInitialDelay {
-		t.Fatalf("retry delay after the armed retry fired = %v, want %v backed off from the reset delay", delay, 2*jobNotificationRetryInitialDelay)
+	if delay != 2*backoff.InitialDelay {
+		t.Fatalf("retry delay after the armed retry fired = %v, want %v backed off from the reset delay", delay, 2*backoff.InitialDelay)
+	}
+}
+
+// Attention a helper owes waits for the person who stopped the session: its
+// retry does not wake the session as long as the hold stands, and does again
+// once it is gone.
+func TestAStoppedSessionIsNotWokenForAHelpersAttention(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	root, controller := quietHubTestSession(t, clk)
+	seedDelegateControllerIdle(t, controller, "dlg_pending", "")
+	if !controller.noteDelegateAttention("dlg_pending", "delegate:dlg_pending") {
+		t.Fatal("note attention")
+	}
+	store, err := newClientMutationStore(root.stateDir, root.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root.clientMutations = store
+	var wakes atomic.Int64
+	root.SetNotifyFunc(func() { wakes.Add(1) })
+	hold := func(held bool) {
+		t.Helper()
+		if err := root.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+			snapshot.QueueHeld = held
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wakesWithinAMinute := func() int64 {
+		before := wakes.Load()
+		for range 60 {
+			clk.Advance(time.Second)
+			clk.Drain()
+		}
+		return wakes.Load() - before
+	}
+
+	root.scheduleDelegateAttentionRetry()
+	if wakesWithinAMinute() == 0 {
+		t.Fatal("this test is not in the state it means to be: the retry wakes nobody")
+	}
+	hold(true)
+	if got := wakesWithinAMinute(); got != 0 {
+		t.Errorf("the stopped session was woken %d times in a minute", got)
+	}
+	hold(false)
+	if wakesWithinAMinute() == 0 {
+		t.Error("the released session is not woken for the attention it still owes")
 	}
 }

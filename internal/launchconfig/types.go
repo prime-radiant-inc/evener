@@ -25,6 +25,8 @@ type Layer struct {
 	ProviderIdleTimeout         string            `toml:"provider_idle_timeout,omitempty"`
 	Sandbox                     string            `toml:"sandbox,omitempty"`
 	CommitProvenance            string            `toml:"commit_provenance,omitempty"`
+	SessionSpawning             *bool             `toml:"session_spawning,omitempty"`
+	WorktreeDir                 string            `toml:"worktree_dir,omitempty"`
 	SandboxNet                  *bool             `toml:"sandbox_net,omitempty"`
 	MaxRounds                   *int              `toml:"max_rounds,omitempty"`
 	MaxSubagentDepth            *int              `toml:"max_subagent_depth,omitempty"`
@@ -86,10 +88,21 @@ type Resolved struct {
 	// Local is the trust outcome of <cwd>/.evener/launch.local.toml. Nil when the
 	// resolution loads no project directory.
 	Local *RepoStatus
-	// MCP is the trust outcome of the project's .evener/mcp.json. Resolve leaves
-	// it nil: sessions check that file themselves, and only a reviewer needs it here.
-	MCP         *RepoStatus
-	Diagnostics []Diagnostic
+	// MCP is the trust outcome of the project's .evener/mcp.json, and NamedMCP of
+	// the ProjectMCPConfigs that exist. Resolve leaves them nil: sessions check
+	// those files themselves, and only a reviewer needs them here.
+	MCP      *RepoStatus
+	NamedMCP []*RepoStatus
+	// ProjectMCPConfigs are the Effective.MCPConfigs that only the project's
+	// launch files name. A session uses one only once it is approved.
+	ProjectMCPConfigs []string
+	// RefusedRepoMCPConfigs are MCP config paths declared by an approved
+	// .evener/launch.toml that failed checkout containment (and are not also
+	// named by the user). Resume passes them alongside ProjectMCPConfigs so
+	// older saved snapshots do not keep loading them without approval, while
+	// new sessions and approval listings ignore them.
+	RefusedRepoMCPConfigs []string
+	Diagnostics           []Diagnostic
 	// DaemonIdleTimeout is a runtime-only launch parameter (the Hub's
 	// configured idle-retirement deadline), not a config layer: it is never
 	// read from or written to launch.toml. The Hub assigns it after layer
@@ -153,16 +166,22 @@ type Meta struct {
 	// LocalTrust covers .evener/launch.local.toml. A clone can ship that file, so
 	// it needs the same approval as launch.toml unless the hub itself wrote it.
 	LocalTrust MetaTrust `toml:"local_trust,omitempty"`
-	// MCPTrust covers .evener/mcp.json at the Git root.
+	// MCPTrust covers .evener/mcp.json and MCP config files that the project's
+	// launch files name.
 	MCPTrust MetaTrust `toml:"mcp_trust,omitempty"`
 }
 
-// MetaTrust records the TOFU decision for one file kept in a project directory.
+// MetaTrust records the TOFU decision for configuration files kept in or named
+// by a project directory.
 type MetaTrust struct {
 	// Hashes is the set of content hashes that have been explicitly trusted or
 	// rejected. New trust decisions append to this set so that branch-switching
 	// with different .evener/launch.toml content does not require re-prompting.
-	Hashes    []string  `toml:"hashes,omitempty"`
-	Decision  string    `toml:"decision,omitempty"` // "trusted" | "rejected"
-	DecidedAt time.Time `toml:"decided_at,omitempty"`
+	Hashes []string `toml:"hashes,omitempty"`
+	// Files maps each approved MCP config file key to its last approved content
+	// hash so status reporting distinguishes an edited previously approved file
+	// (TrustChanged) from an unreviewed sibling file (TrustUntrusted).
+	Files     map[string]string `toml:"files,omitempty"`
+	Decision  string            `toml:"decision,omitempty"` // "trusted" | "rejected"
+	DecidedAt time.Time         `toml:"decided_at,omitempty"`
 }

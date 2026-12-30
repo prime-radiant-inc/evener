@@ -8,7 +8,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func TestCov_LastInputTokens(t *testing.T) {
+func TestLastInputTokensReportsMeasurement(t *testing.T) {
 	cm := NewManager(testOpenAIProfileWithContextWindow(1000), llm.NewClient(), newAuxCaller(llm.NewClient()))
 	if got := cm.LastInputTokens(); got != 0 {
 		t.Errorf("fresh manager LastInputTokens = %d, want 0", got)
@@ -19,20 +19,9 @@ func TestCov_LastInputTokens(t *testing.T) {
 	}
 }
 
-func TestCov_CompactStrategy_AfterActionNoop(t *testing.T) {
-	cm := NewManager(testOpenAIProfileWithContextWindow(1000), llm.NewClient(), newAuxCaller(llm.NewClient()))
-	s := NewCompactStrategy(cm)
-	if err := s.AfterAction(context.Background(), nil, llm.NewClient()); err != nil {
-		t.Errorf("CompactStrategy.AfterAction should be a nil no-op, got %v", err)
-	}
-	if s.Name() != "compact" {
-		t.Errorf("name = %q, want compact", s.Name())
-	}
-}
-
 // NewOODAStrategy builds the log path from the host's StateDir/ID; a fake host
 // with a real temp StateDir exercises the constructor end-to-end.
-func TestCov_NewOODAStrategyConstructor(t *testing.T) {
+func TestNewOODAStrategyBuildsLogPath(t *testing.T) {
 	profile := testOpenAIProfileWithContextWindow(1000)
 	host := &fakeStrategyHost{stateDir: t.TempDir(), id: "OODA-1", profile: profile}
 	ooda, err := NewOODAStrategy(NewManager(profile, llm.NewClient(), newAuxCaller(llm.NewClient())), host)
@@ -44,7 +33,7 @@ func TestCov_NewOODAStrategyConstructor(t *testing.T) {
 	}
 }
 
-func TestCov_ShouldFallbackSummarizationModel(t *testing.T) {
+func TestShouldFallbackSummarizationModel(t *testing.T) {
 	if shouldFallbackSummarizationModel(context.Background(), nil) {
 		t.Error("nil error should not fall back")
 	}

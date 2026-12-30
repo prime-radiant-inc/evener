@@ -173,7 +173,7 @@ function consumerTree(files) {
 
 test("a consumer that only re-exports the module names no value but does use it", () => {
   const root = consumerTree({
-    "mobile-native/src/conversation/state.ts": `export * as everything from "${ROOT}";\n`,
+    "cmd/evener-hub/frontend/src/conversation/state.ts": `export * as everything from "${ROOT}";\n`,
   });
   try {
     const usage = consumerPackageUsage(root);
@@ -185,11 +185,11 @@ test("a consumer that only re-exports the module names no value but does use it"
 });
 
 test("a value a JavaScript consumer imports is collected like a TypeScript one's", () => {
-  // Metro and Vite resolve .js beside .ts, so a value only a .js file imports
+  // Vite resolves .js beside .ts, so a value only a .js file imports
   // is still one the tarball has to provide. Sweeping .ts/.tsx/.mts alone left
   // it out of the derivation, and the generated resolve program would not name it.
   const root = consumerTree({
-    "mobile-native/src/legacyScreen.js": `import { errorText } from "${ROOT}";\nerrorText();\n`,
+    "cmd/evener-hub/frontend/src/legacyScreen.js": `import { errorText } from "${ROOT}";\nerrorText();\n`,
   });
   try {
     expect(consumerPackageUsage(root).get(ROOT)).toEqual({ values: ["errorText"], used: true });
@@ -200,7 +200,7 @@ test("a value a JavaScript consumer imports is collected like a TypeScript one's
 
 test("a consumer whose only use is type-only names no value but does use it", () => {
   const root = consumerTree({
-    "mobile-native/src/conversation/state.ts": `import type { ThreadModel } from "${ROOT}";\nexport type A = ThreadModel;\n`,
+    "cmd/evener-hub/frontend/src/conversation/state.ts": `import type { ThreadModel } from "${ROOT}";\nexport type A = ThreadModel;\n`,
   });
   try {
     expect(consumerPackageUsage(root).get(ROOT)).toEqual({ values: [], used: true });

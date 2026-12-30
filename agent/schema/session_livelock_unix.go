@@ -9,6 +9,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // This arm is linux || darwin, not unix: markLivelockHeld and
@@ -40,7 +42,7 @@ import (
 // mint fail and leave that session reading dead-looking all its life.
 func AcquireSessionLivelock(dir, id string) (release func(), applied bool, err error) {
 	path := SessionLivelockPath(dir, id)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := fsatomic.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, true, err
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)

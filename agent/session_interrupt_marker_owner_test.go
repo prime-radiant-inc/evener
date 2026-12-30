@@ -4,11 +4,12 @@ import (
 	"context"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -54,23 +55,11 @@ func TestInterruptMarkerOfMutationNamedTurnCarriesTheTurn(t *testing.T) {
 		defer close(done)
 		_, _, _ = sess.ProcessPendingUserInput(ctx, nil)
 	}()
-	select {
-	case <-entered:
-	// TRIPWIRE: the model is in-process and the turn has already started; this
-	// fires only if the turn never reaches the model at all, not under load.
-	case <-time.After(10 * time.Second):
-		t.Fatal("the turn never reached the model")
-	}
+	testwait.Receive(t, "the turn to reach the model", entered)
 	cancel()
-	select {
-	case <-done:
-	// TRIPWIRE: the cancelled turn unwinds in-process; this fires only on a
-	// genuine hang.
-	case <-time.After(10 * time.Second):
-		t.Fatal("the interrupted turn never returned")
-	}
+	testwait.Receive(t, "the interrupted turn to return", done)
 
-	data, err := readTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}

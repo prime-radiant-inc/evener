@@ -14,8 +14,10 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/atif"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -52,7 +54,7 @@ func TestSession_ExcludesConfiguredCredentialFromResponseEndpointArtifacts(t *te
 
 	// The instance's base URL carries the credential in its path, which is
 	// exactly what must not reach a session artifact.
-	r := mustTestRegistry(map[string]registry.Provider{
+	r := mustTestRegistryOnly(map[string]registry.Provider{
 		"credential-path-provider": {
 			Base:      "openai-compatible",
 			APIKey:    credential,
@@ -72,9 +74,6 @@ func TestSession_ExcludesConfiguredCredentialFromResponseEndpointArtifacts(t *te
 		t.Fatalf("NewSession: %v", err)
 	}
 	muteNoteElicitation(sess)
-	// TRIPWIRE: the adapter talks to an in-process httptest.Server on
-	// localhost with a scripted single-round response; this normally
-	// completes in well under a second. 30s only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	if output, err := sess.ProcessInput(ctx, "reply once", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -89,9 +88,9 @@ func TestSession_ExcludesConfiguredCredentialFromResponseEndpointArtifacts(t *te
 		t.Fatalf("ReadFile transcript: %v", err)
 	}
 	assertEndpointSentinelsAbsent(t, "transcript", transcriptBytes, credential)
-	_, entries, _, err := readTranscript(context.Background(), transcriptPath, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), transcriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	for i, entry := range entries {
 		if entry.Turn.ResponseEndpoint != "" {
@@ -138,26 +137,15 @@ func TestExportATIF_ExcludesCredentialBearingResponseEndpoint(t *testing.T) {
 		EndpointFamily: "openai_public",
 	}, resp)
 
-	tw, err := transcript.NewWriter(transcriptPath, transcript.Header{
-		SessionID: "test-sess",
-		Model:     "gpt-5.3-codex",
-		CreatedAt: time.Date(2026, 7, 16, 0, 0, 0, 0, time.UTC),
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if _, err := tw.Record(schema.Turn{
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{
+		ID: "test-sess", Model: "gpt-5.3-codex", CreatedAt: time.Date(2026, 7, 16, 0, 0, 0, 0, time.UTC),
+	}, schema.Turn{
 		Kind:                   schema.TurnAssistant,
 		Message:                resp.Message,
 		ResponseEndpointFamily: meta.EndpointFamily,
 		ResponseEndpoint:       meta.EndpointURL,
 		Timestamp:              time.Date(2026, 7, 16, 0, 0, 1, 0, time.UTC),
-	}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	})
 
 	transcriptBytes, err := os.ReadFile(transcriptPath)
 	if err != nil {
@@ -199,27 +187,18 @@ func TestExportATIF_SanitizesTranscriptResponseEndpoints(t *testing.T) {
 	credentialEndpoint := "https://" + endpointUser + ":" + endpointPassword +
 		"@provider.test/v1/responses?credential=" + endpointQuery + "#" + endpointFragment
 
-	tw, err := transcript.NewWriter(transcriptPath, transcript.Header{
-		SessionID: "test-sess",
-		Model:     "custom-model",
-		CreatedAt: time.Date(2026, 7, 17, 0, 0, 0, 0, time.UTC),
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
+	var turns []schema.Turn
 	for _, endpoint := range []string{credentialEndpoint, "://not-a-valid-endpoint?credential=" + endpointQuery} {
-		if _, err := tw.Record(schema.Turn{
+		turns = append(turns, schema.Turn{
 			Kind:             schema.TurnAssistant,
 			Message:          llm.Assistant("done"),
 			ResponseEndpoint: endpoint,
 			Timestamp:        time.Date(2026, 7, 17, 0, 0, 1, 0, time.UTC),
-		}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatalf("Record: %v", err)
-		}
+		})
 	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{
+		ID: "test-sess", Model: "custom-model", CreatedAt: time.Date(2026, 7, 17, 0, 0, 0, 0, time.UTC),
+	}, turns...)
 
 	outputPath := filepath.Join(dir, "output", "trajectory.json")
 	if err := exportATIF(transcriptPath, outputPath, ""); err != nil {
@@ -392,17 +371,8 @@ func TestExportATIF_ProjectsLaunchSystemPromptSavedInMeta(t *testing.T) {
 	)
 	dir := t.TempDir()
 	transcriptPath := schema.SessionTranscriptPath(dir, id)
-
-	tw, err := transcript.NewWriter(transcriptPath, transcript.Header{SessionID: id})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if _, err := tw.Record(schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("hello")}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: id},
+		schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("hello")})
 	if err := schema.SaveSessionMeta(dir, schema.SessionMeta{ID: id, LaunchSystemPrompt: launchPrompt}); err != nil {
 		t.Fatalf("SaveSessionMeta: %v", err)
 	}

@@ -1,4 +1,4 @@
-import { Flag } from "lucide-react";
+import Flag from "lucide-react/icons/flag";
 import { ICON_STROKE } from "../../widgets/internal/iconStroke";
 
 export interface GoalGlyphProps {

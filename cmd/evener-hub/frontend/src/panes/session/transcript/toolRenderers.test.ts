@@ -3,8 +3,7 @@
 import type { ItemModel } from "@evener/appwire-client";
 import { fallbackToolSummary } from "@evener/appwire-client";
 import { expect, test } from "vitest";
-import { RawToolOutput } from "./RawToolOutput";
-import { registerToolRenderer, toolRendererFor } from "./toolRenderers";
+import { defaultToolBody, registerToolRenderer, toolRendererFor } from "./toolRenderers";
 
 function item(overrides: Partial<ItemModel> = {}): ItemModel {
   return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
@@ -19,10 +18,8 @@ function DummyBody() {
   return null;
 }
 
-test("an unregistered tool name falls back to the default descriptor (raw output body)", () => {
-  const d = toolRendererFor("tt-unregistered-tool");
-  expect(d.body).not.toBe(RawToolOutput);
-  expect(d.body).toBeTypeOf("function");
+test("an unregistered tool name falls back to the default body", () => {
+  expect(toolRendererFor("tt-unregistered-tool").body).toBe(defaultToolBody);
 });
 
 // A tool no descriptor covers reads as words, never its raw name
@@ -113,8 +110,7 @@ test("registerToolRenderer with a predicate match resolves for any matching tool
 
 test("a predicate that does not match falls through to the default descriptor", () => {
   registerToolRenderer({ match: (name) => name.startsWith("tt_neverseen_"), summary: () => "should not resolve" });
-  expect(toolRendererFor("tt_completely_different").body).not.toBe(RawToolOutput);
-  expect(toolRendererFor("tt_completely_different").body).toBeTypeOf("function");
+  expect(toolRendererFor("tt_completely_different").body).toBe(defaultToolBody);
 });
 
 // Every unregistered tool - which includes every MCP tool - wears the generic

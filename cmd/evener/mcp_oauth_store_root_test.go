@@ -89,7 +89,7 @@ func TestCLIStateDirSandboxedSessionMasksMCPOAuthStore(t *testing.T) {
 		BwrapRecheck: sandbox.NewBackendRecheck(func() sandbox.CheckOutcome { return sandbox.CheckInconclusive }),
 	}
 	oldProbe := probeSandboxHost
-	probeSandboxHost = func() sandbox.HostFacts { return host }
+	probeSandboxHost = func(*execenv.LocalExecutionEnvironment) sandbox.HostFacts { return host }
 	defer func() { probeSandboxHost = oldProbe }()
 
 	if err := provisionSandbox(env, &cfg, env.WorkingDirectory()); err != nil {

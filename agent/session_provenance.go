@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -23,16 +24,52 @@ func (s *Session) completedCausalProvenance() *provenance.Causal {
 }
 
 // replaceActiveProvenance overwrites the active provenance set. Each new external
-// top-level input calls this with nil to reset provenance so a fresh turn does not
-// inherit a prior watch origin.
+// top-level human input calls this with nil to reset provenance so a fresh turn
+// inherits neither a prior watch origin nor an earlier peer-message exchange.
 func (s *Session) replaceActiveProvenance(p *provenance.Causal) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.activeProvenance = provenance.Causal{}
 	s.completedInputProvenance = provenance.Causal{}
+	s.unrenewedSessionMessageIDs = nil
 	if cloned := provenance.Clone(p); cloned != nil {
 		s.activeProvenance = *cloned
+		s.unrenewedSessionMessageIDs = slices.Clone(cloned.SessionMessageIDs)
 	}
+}
+
+// replaceActiveProvenanceKeepingSessionMessages resets per-turn watch and
+// completed provenance for an autonomous turn while retaining the peer-message
+// exchange depth accumulated since the last human user input.
+func (s *Session) replaceActiveProvenanceKeepingSessionMessages(p *provenance.Causal) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var carried *provenance.Causal
+	if len(s.unrenewedSessionMessageIDs) > 0 {
+		carried = &provenance.Causal{SessionMessageIDs: s.unrenewedSessionMessageIDs}
+	}
+	merged := provenance.Union(carried, p)
+	s.activeProvenance = provenance.Causal{}
+	s.completedInputProvenance = provenance.Causal{}
+	s.unrenewedSessionMessageIDs = nil
+	if merged != nil {
+		s.activeProvenance = *merged
+		s.unrenewedSessionMessageIDs = slices.Clone(merged.SessionMessageIDs)
+	}
+}
+
+func (s *Session) resetUnrenewedSessionMessages() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unrenewedSessionMessageIDs = nil
+	s.activeProvenance.SessionMessageIDs = nil
+}
+
+func (s *Session) isHumanSteeringMessage(msg steeringMessage) bool {
+	if msg.Source != events.SteeringSourceUser || msg.Kind == events.SteeringKindHumanNote {
+		return false
+	}
+	return msg.ClientMutationID == "" || s.clientMutationActor(msg.ClientMutationID).Kind != "manager"
 }
 
 func (s *Session) finishActiveProvenance() {
@@ -56,8 +93,20 @@ func (s *Session) unionActiveProvenance(p *provenance.Causal) {
 	defer s.mu.Unlock()
 	merged := provenance.Union(provenance.NilIfEmpty(&s.activeProvenance), p)
 	s.activeProvenance = provenance.Causal{}
+	s.unrenewedSessionMessageIDs = nil
 	if merged != nil {
 		s.activeProvenance = *merged
+		s.unrenewedSessionMessageIDs = slices.Clone(merged.SessionMessageIDs)
+	}
+}
+
+func (s *Session) foldDrainedSteeringProvenance(msgs []steeringMessage) {
+	if slices.ContainsFunc(msgs, s.isHumanSteeringMessage) ||
+		slices.ContainsFunc(msgs, func(msg steeringMessage) bool { return msg.Kind == events.SteeringKindSessionMessage }) {
+		s.resetUnrenewedSessionMessages()
+	}
+	for _, msg := range msgs {
+		s.unionActiveProvenance(msg.Provenance)
 	}
 }
 
@@ -67,9 +116,7 @@ func (s *Session) unionActiveProvenance(p *provenance.Causal) {
 // point.
 func (s *Session) drainSteeringForTurn() []steeringMessage {
 	msgs := s.drainSteering()
-	for _, msg := range msgs {
-		s.unionActiveProvenance(msg.Provenance)
-	}
+	s.foldDrainedSteeringProvenance(msgs)
 	return msgs
 }
 
@@ -82,13 +129,7 @@ func (s *Session) drainSteeringForCommunicate() []steeringMessage {
 	// Snapshot only the daemon-authored prefix. A client-authored entry is
 	// intentionally left in the durable queue for the steering carrier.
 	s.mu.Lock()
-	daemon := make([]steeringMessage, 0, len(s.steeringQueue))
-	for _, msg := range s.steeringQueue {
-		if msg.ClientMutationID != "" {
-			break
-		}
-		daemon = append(daemon, msg)
-	}
+	daemon := s.inbox.DaemonSteeringPrefix()
 	s.mu.Unlock()
 
 	// Preserve batch-up-front provenance for the entries actually being
@@ -120,20 +161,14 @@ func (s *Session) drainSteeringForCommunicate() []steeringMessage {
 // the causal-provenance machinery depends on (see the injectDrainedSteering
 // crash-window note).
 //
-// holdPeers reports whether other sessions' messages, and their provenance, were
-// left out; the caller's pops must leave them too. It is read after the queue:
-// a message is queued only once its hold is stored, so a held one cannot be in
-// the batch unseen.
-func (s *Session) peekSteeringForTurn() (msgs []steeringMessage, holdPeers bool) {
+// What waits for the user is left out of the batch, and so is its provenance;
+// the caller's pops must apply the returned holds to leave it too.
+func (s *Session) peekSteeringForTurn() ([]steeringMessage, admission.Holds) {
 	s.mu.Lock()
-	s.noteSteeringDrainLocked()
-	msgs = slices.Clone(s.steeringQueue)
+	s.inbox.NoteSteeringDrain()
+	msgs := s.inbox.SteeringSnapshot()
 	s.mu.Unlock()
-	if holdPeers = s.holdsPeerMessages(); holdPeers {
-		msgs = slices.DeleteFunc(msgs, func(msg steeringMessage) bool { return msg.Source == events.SteeringSourcePeer })
-	}
-	for _, msg := range msgs {
-		s.unionActiveProvenance(msg.Provenance)
-	}
-	return msgs, holdPeers
+	msgs, holds := s.withoutHeldSteering(msgs)
+	s.foldDrainedSteeringProvenance(msgs)
+	return msgs, holds
 }

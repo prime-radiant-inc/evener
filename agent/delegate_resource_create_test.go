@@ -19,7 +19,10 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -461,6 +464,7 @@ func TestDelegateResourceCreate_UsesFrozenDescriptorAfterCommit(t *testing.T) {
 	wantConfig.AgentName = "frozen-reviewer"
 	wantConfig.ReasoningEffort = "low"
 	wantConfig.MCPConfigFiles = nil
+	wantConfig.ProjectMCPConfigFiles = nil
 	wantConfig.MCPInline = nil
 	wantConfig.Sandbox = "read-only"
 	wantConfig.SandboxNet = new(true)
@@ -517,9 +521,6 @@ func TestDelegateResourceCreate_UsesFrozenDescriptorAfterCommit(t *testing.T) {
 	var request llm.Request
 	select {
 	case request = <-adapter.entered:
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-	// request normally arrives in well under a second. 30s only fires on
-	// a genuine hang, not scheduler contention under a loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("provider did not receive the frozen delegate request")
 	}
@@ -546,15 +547,15 @@ func TestDelegateResourceCreate_UsesFrozenDescriptorAfterCommit(t *testing.T) {
 		t.Fatalf("child agent identity = %q/%q, want %q/%q", child.cfg.AgentName, childRecord.agentType, descriptor.Config.AgentName, descriptor.AgentType)
 	}
 
-	requestText := task6RequestText(request)
+	text := requestText(request)
 	for _, want := range []string{frozenRole, frozenTask, frozenSkillBody, frozenUser} {
-		if !strings.Contains(requestText, want) {
-			t.Fatalf("provider request omitted frozen prompt %q: %s", want, requestText)
+		if !strings.Contains(text, want) {
+			t.Fatalf("provider request omitted frozen prompt %q: %s", want, text)
 		}
 	}
 	for _, forbidden := range []string{mutatedTask, mutatedSkill, mutatedUser} {
-		if strings.Contains(requestText, forbidden) {
-			t.Fatalf("provider request used post-commit prompt %q: %s", forbidden, requestText)
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("provider request used post-commit prompt %q: %s", forbidden, text)
 		}
 	}
 	if got := child.cfg.spawn.activatedSkillBodies; !reflect.DeepEqual(got, descriptor.FrozenSkillBodies) {
@@ -588,9 +589,9 @@ func TestDelegateResourceCreate_UsesFrozenDescriptorAfterCommit(t *testing.T) {
 	if !reflect.DeepEqual(child.cfg.spawn.communicateOutputSchema, frozenResultSchema) || child.delegationAllowance != descriptor.DelegationAllowance {
 		t.Fatalf("child result/allowance = %#v/%d, want %#v/%d", child.cfg.spawn.communicateOutputSchema, child.delegationAllowance, frozenResultSchema, descriptor.DelegationAllowance)
 	}
-	childSandbox := sandboxSnapshotFromEnv(child.currentEnv())
+	childSandbox := delegatebox.SnapshotFromEnv(child.currentEnv())
 	if child.currentEnv().WorkingDirectory() != descriptor.WorkingDir || descriptor.WorkingDir != originalWorkDir || localEnvPolicyName(child.currentEnv()) != descriptor.LocalEnvPolicy || child.cfg.spawn.isolation != descriptor.Isolation || childSandbox == nil || childSandbox.Mode != "read-only" || descriptor.Sandbox == nil || descriptor.Sandbox.Mode != "read-only" {
-		t.Fatalf("child environment diverged from descriptor: cwd=%q policy=%q isolation=%q sandbox=%#v descriptor=%#v", child.currentEnv().WorkingDirectory(), localEnvPolicyName(child.currentEnv()), child.cfg.spawn.isolation, sandboxSnapshotFromEnv(child.currentEnv()), descriptor)
+		t.Fatalf("child environment diverged from descriptor: cwd=%q policy=%q isolation=%q sandbox=%#v descriptor=%#v", child.currentEnv().WorkingDirectory(), localEnvPolicyName(child.currentEnv()), child.cfg.spawn.isolation, delegatebox.SnapshotFromEnv(child.currentEnv()), descriptor)
 	}
 	if !reflect.DeepEqual(descriptor.Provenance, originalProvenance) || !reflect.DeepEqual(child.activeCausalProvenance(), originalProvenance) {
 		t.Fatalf("child provenance = %#v descriptor=%#v, want frozen %#v", child.activeCausalProvenance(), descriptor.Provenance, originalProvenance)
@@ -679,9 +680,6 @@ func TestDelegateResourceCreate_PreservesCompleteNamedAgentWorkflowAfterCommit(t
 	}
 	select {
 	case <-adapter.entered:
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-	// request normally arrives in well under a second. 30s only fires on
-	// a genuine hang, not scheduler contention under a loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("provider did not receive the named-agent workflow request")
 	}
@@ -740,9 +738,6 @@ func TestDelegateResourceCreate_ToolCapabilityCeiling(t *testing.T) {
 		var request llm.Request
 		select {
 		case request = <-adapter.entered:
-		// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-		// request normally arrives in well under a second. 30s only fires on
-		// a genuine hang, not scheduler contention under a loaded suite.
 		case <-time.After(30 * time.Second):
 			t.Fatal("provider did not receive the capability-ceiling request")
 		}
@@ -798,9 +793,6 @@ func TestDelegateResourceCreate_ToolCapabilityCeiling(t *testing.T) {
 		var request llm.Request
 		select {
 		case request = <-adapter.entered:
-		// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-		// request normally arrives in well under a second. 30s only fires on
-		// a genuine hang, not scheduler contention under a loaded suite.
 		case <-time.After(30 * time.Second):
 			t.Fatal("provider did not receive the frozen named-policy request")
 		}
@@ -837,9 +829,6 @@ func TestDelegateResourceCreate_ToolCapabilityCeiling(t *testing.T) {
 		var request llm.Request
 		select {
 		case request = <-adapter.entered:
-		// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-		// request normally arrives in well under a second. 30s only fires on
-		// a genuine hang, not scheduler contention under a loaded suite.
 		case <-time.After(30 * time.Second):
 			t.Fatal("provider did not receive the parent-restricted request")
 		}
@@ -909,18 +898,21 @@ func TestDelegateResourceCreate_RestoredRootStartsNewChildWithStartupHooks(t *te
 	}
 	seed.Close()
 
-	root, err := RestoreSessionFromMetaWithConfig(client, profile, execenv.NewLocalExecutionEnvironment(workspace), meta, RestoreSessionConfig{
-		StateDir:    stateDir,
-		ForceRealIO: true,
-		testOnly: testConfig{
-			skipGitSnapshot:     true,
-			minimalSystemPrompt: true,
-		},
-	})
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	t.Cleanup(root.Close)
+	root := restoreSession(
+		t,
+		stateDir,
+		meta,
+		withRestoreClient(client),
+		withRestoreProfile(profile),
+		withRestoreEnv(execenv.NewLocalExecutionEnvironment(workspace)),
+		withRestoreConfig(RestoreSessionConfig{
+			ForceRealIO: true,
+			testOnly: testConfig{
+				skipGitSnapshot:     true,
+				minimalSystemPrompt: true,
+			},
+		}),
+	)
 	if got := root.cfg.SessionStartKind; got != plugin.SessionStartKindResume {
 		t.Fatalf("restored root SessionStartKind = %q, want resume", got)
 	}
@@ -936,22 +928,17 @@ func TestDelegateResourceCreate_RestoredRootStartsNewChildWithStartupHooks(t *te
 	var request llm.Request
 	select {
 	case request = <-adapter.entered:
-	// TRIPWIRE: ForceRealIO is set and the session runs a real hooks.json
-	// SessionStart `echo` hook subprocess before the provider request lands
-	// on this channel; the request normally arrives in well under a second.
-	// 30s only fires on a genuine hang, not scheduler contention under a
-	// loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("provider did not receive the new child's request")
 	}
 	adapter.releaseRun()
 
-	requestText := task6RequestText(request)
-	if !strings.Contains(requestText, startupMarker) {
-		t.Fatalf("new child provider request omitted startup hook marker: %s", requestText)
+	text := requestText(request)
+	if !strings.Contains(text, startupMarker) {
+		t.Fatalf("new child provider request omitted startup hook marker: %s", text)
 	}
-	if strings.Contains(requestText, resumeMarker) {
-		t.Fatalf("new child provider request included restored-root resume hook marker: %s", requestText)
+	if strings.Contains(text, resumeMarker) {
+		t.Fatalf("new child provider request included restored-root resume hook marker: %s", text)
 	}
 }
 
@@ -1332,7 +1319,7 @@ func delegateActorForTest(owner *Session) (delegateActor, error) {
 	if live == nil || live.binding == nil {
 		return delegateActor{}, fmt.Errorf("delegate %q has no live generation binding to act as", owner.owningDelegateID)
 	}
-	lease := live.binding.lease
+	lease := live.binding.Lease()
 	return delegateActor{lease: &lease}, nil
 }
 
@@ -1396,7 +1383,7 @@ func buildCommittedDelegate(root *Session, args delegateArgs, lane committedDele
 	}
 	var isolation delegateIsolation
 	if lane.dir != "" {
-		env, ownsFresh, envErr := root.prepareSubagentEnvironmentFor(lane.dir, requestedSandbox, reservation.descriptor.ChildSessionID)
+		env, ownsFresh, envErr := root.prepareSubagentEnvironmentFor(lane.dir, requestedSandbox, reservation.descriptor.ChildSessionID, "")
 		isolation, err = delegateIsolation{env: env, ownsFreshEnv: ownsFresh}, envErr
 	} else {
 		isolation, err = runtime.prepareIsolation(ctx, reservation, project, requestedSandbox)
@@ -1459,9 +1446,6 @@ func TestDelegateResourceCreate_DescendantEventCallbackSurvivesSpawnConfig(t *te
 		if got.Kind != want.Kind || got.SessionID != want.SessionID {
 			t.Fatalf("descendant callback event = %#v, want %#v", got, want)
 		}
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-	// request normally arrives in well under a second. 30s only fires on
-	// a genuine hang, not scheduler contention under a loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("descendant callback did not receive child event")
 	}
@@ -1501,13 +1485,10 @@ func TestDelegateResourceCreate_ChildTranscriptIsPreseededBeforeRun(t *testing.T
 	var childID string
 	select {
 	case childID = <-adapter.entered:
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-	// request normally arrives in well under a second. 30s only fires on
-	// a genuine hang, not scheduler contention under a loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("provider was not reached")
 	}
-	_, entries, _, err := readTranscript(context.Background(), filepath.Join(stateDir, "", schema.SessionsSubdir, childID+".transcript.jsonl"), "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), filepath.Join(stateDir, "", schema.SessionsSubdir, childID+".transcript.jsonl"), "")
 	if err != nil {
 		t.Fatalf("read child transcript at provider boundary: %v", err)
 	}
@@ -1545,9 +1526,6 @@ func TestDelegateResourceCreate_InputTranscriptAppendRunsAfterControllerUnlock(t
 	var providerChildID string
 	select {
 	case providerChildID = <-adapter.entered:
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-	// request normally arrives in well under a second. 30s only fires on
-	// a genuine hang, not scheduler contention under a loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("provider was not reached after registered stable create")
 	}
@@ -1561,7 +1539,7 @@ func TestDelegateResourceCreate_InputTranscriptAppendRunsAfterControllerUnlock(t
 	if providerChildID != childID {
 		t.Fatalf("provider child = %q, want registered child %q", providerChildID, childID)
 	}
-	_, entries, _, err := readTranscript(context.Background(), filepath.Join(root.stateDir, "", schema.SessionsSubdir, childID+".transcript.jsonl"), "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), filepath.Join(root.stateDir, "", schema.SessionsSubdir, childID+".transcript.jsonl"), "")
 	if err != nil {
 		t.Fatalf("read real child transcript at provider boundary: %v", err)
 	}
@@ -1681,11 +1659,6 @@ func TestDelegateResourceCreate_RegisteredRejectsCreationMaxWait(t *testing.T) {
 		select {
 		case childID := <-provider.entered:
 			t.Errorf("registered delegate reached provider for child %q", childID)
-		// TRIPWIRE: this branch only runs once the call.IsError assertion
-		// above has already failed the test, so it's a diagnostic for that
-		// already-failing case, not proof of absence on the passing path.
-		// The 5s bound is a deliberate wait window, not a hang guard tuned
-		// to a known-fast completion.
 		case <-time.After(5 * time.Second):
 			t.Error("registered delegate admitted creation max_wait_ms but did not reach the provider sentinel")
 		}
@@ -1729,7 +1702,7 @@ func TestDelegateResourceCreate_RegisteredToolUsesRootController(t *testing.T) {
 	if aggregate.Descriptor.OwnerSessionID != root.ID() {
 		t.Fatalf("registered owner session = %q, want root %q", aggregate.Descriptor.OwnerSessionID, root.ID())
 	}
-	for _, record := range root.jobManager.list(listFilter{IncludeNested: true}) {
+	for _, record := range root.jobManager.list(jobview.Filter{IncludeNested: true}) {
 		if string(record.Type) == delegateResourceType {
 			t.Fatalf("registered stable create wrote delegate JobRecord %#v", record)
 		}
@@ -1756,9 +1729,6 @@ func TestDelegateResourceCreate_RegisteredNestedCreateUsesCurrentLease(t *testin
 	// lease sampled from it is stale by construction.
 	select {
 	case <-adapter.entered:
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-	// request normally arrives in well under a second. 30s only fires on
-	// a genuine hang, not scheduler contention under a loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("registered parent run did not reach the provider boundary")
 	}
@@ -1772,7 +1742,7 @@ func TestDelegateResourceCreate_RegisteredNestedCreateUsesCurrentLease(t *testin
 		root.delegateController.mu.Unlock()
 		t.Fatalf("registered parent %q has no live generation binding", parentID)
 	}
-	parentLease := parentLive.binding.lease
+	parentLease := parentLive.binding.Lease()
 	root.delegateController.mu.Unlock()
 	leaseContext := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, parentLease)
 	childResult := executeTask6RegisteredDelegate(leaseContext, t, parent.sess, "registered nested child", 0)
@@ -1792,8 +1762,6 @@ func TestDelegateResourceCreate_RegisteredNestedCreateUsesCurrentLease(t *testin
 	adapter.releaseRun()
 	select {
 	case <-parentDone:
-	// TRIPWIRE: the released scripted run settles without further I/O; 30s
-	// only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("registered parent run did not settle after release")
 	}
@@ -1924,15 +1892,6 @@ func (a *task6FrozenDescriptorAdapter) Stream(context.Context, llm.Request) (llm
 
 func (a *task6FrozenDescriptorAdapter) releaseRun() {
 	a.releaseOnce.Do(func() { close(a.release) })
-}
-
-func task6RequestText(request llm.Request) string {
-	var text strings.Builder
-	for _, message := range request.Messages {
-		text.WriteString(message.Text())
-		text.WriteByte('\n')
-	}
-	return text.String()
 }
 
 func task6CommunicateOutputSchema(t *testing.T, request llm.Request) any {

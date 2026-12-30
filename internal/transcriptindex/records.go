@@ -1,10 +1,13 @@
 package transcriptindex
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 )
 
 // Record sizes. Records are fixed-size so a record's slot names its offset,
@@ -89,6 +92,14 @@ const (
 	// item's display identity stays its opener's across later contributors,
 	// which carry only their own per-part ids.
 	itemIdentity
+	// itemUnpaired marks the message of a communicate call no result answered.
+	// Its opener is the first entry of the turn that ended the wait, not an
+	// entry of the item's own turn; Call names the call and Context the entries
+	// that hold its message.
+	itemUnpaired
+	// itemCall marks a call its new-format entry announced: it runs until its
+	// result, or the end of its turn's run, contributes to it.
+	itemCall
 )
 
 // contextEntry is one entry a communicate result item's registry replay must
@@ -334,6 +345,9 @@ func decodeContextEntries(buf []byte) ([]contextEntry, error) {
 	c := codec{buf: buf}
 	for i := range list {
 		c.contextEntry(&list[i])
+		if list[i].Length == 0 {
+			return nil, fmt.Errorf("%w: a blank context entry", errCorrupt)
+		}
 	}
 	return list, nil
 }
@@ -411,6 +425,9 @@ func decodeContributors(buf []byte) ([]contributor, error) {
 	c := codec{buf: buf}
 	for i := range list {
 		c.contributor(&list[i])
+		if list[i].Length == 0 {
+			return nil, fmt.Errorf("%w: a blank contributor", errCorrupt)
+		}
 	}
 	return list, nil
 }
@@ -460,6 +477,9 @@ type table struct {
 	// buffering first (see Index.stopBufferingStrings). Nil on the update
 	// log, which never buffers.
 	onWriteThrough func() error
+	// blank reports whether a record lacks what every written one starts with.
+	// A power cut can leave zeros where the file counts records.
+	blank func(record []byte) bool
 }
 
 func (t *table) read(slot uint64, count int) ([]byte, error) {
@@ -473,10 +493,16 @@ func (t *table) read(slot uint64, count int) ([]byte, error) {
 	buf := make([]byte, int64(count)*t.size)
 	if t.buf != nil {
 		copy(buf, t.buf[int64(slot)*t.size:])
+	} else if _, err := t.file.ReadAt(buf, int64(slot)*t.size); err != nil {
+		return nil, fmt.Errorf("%w: read records: %w", errCorrupt, err)
+	}
+	if t.blank == nil {
 		return buf, nil
 	}
-	if _, err := t.file.ReadAt(buf, int64(slot)*t.size); err != nil {
-		return nil, fmt.Errorf("%w: read records: %w", errCorrupt, err)
+	for record := range slices.Chunk(buf, int(t.size)) {
+		if t.blank(record) {
+			return nil, fmt.Errorf("%w: a blank record in %d..%d", errCorrupt, slot, slot+uint64(count))
+		}
 	}
 	return buf, nil
 }
@@ -594,8 +620,16 @@ func (b *blob) put(data []byte) (strRef, error) {
 	return ref, nil
 }
 
-// putString is put for a string, sparing the byte-slice conversion.
+// Stored text escapes a NUL, so a zero in it is always damage: a page that a
+// power cut kept from the disk. Any text can be stored, valid UTF-8 or not.
+var (
+	escapeText   = strings.NewReplacer("\x00", "\xff0", "\xff", "\xff1")
+	unescapeText = strings.NewReplacer("\xff0", "\x00", "\xff1", "\xff")
+)
+
+// putString is put for text (see blob.text).
 func (b *blob) putString(s string) (strRef, error) {
+	s = escapeText.Replace(s)
 	if s == "" {
 		return strRef{}, nil
 	}
@@ -649,6 +683,31 @@ func (b *blob) get(ref strRef) ([]byte, error) {
 		return nil, fmt.Errorf("%w: read strings: %w", errCorrupt, err)
 	}
 	return buf, nil
+}
+
+// text is the text putString stored at ref. A zero in it is damage.
+func (b *blob) text(ref strRef) (string, error) {
+	data, err := b.get(ref)
+	if err != nil {
+		return "", err
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return "", fmt.Errorf("%w: a blank text in the strings file", errCorrupt)
+	}
+	return unescapeText.Replace(string(data)), nil
+}
+
+// truncate drops the bytes past n: whatever an extension that did not finish
+// left past the count.
+func (b *blob) truncate(n uint64) error {
+	if b.buf != nil {
+		b.buf = b.buf[:n]
+		b.flushed = min(b.flushed, int64(n))
+	} else if err := b.file.Truncate(int64(n)); err != nil {
+		return fmt.Errorf("truncate index strings: %w", err)
+	}
+	b.n = n
+	return nil
 }
 
 // load starts buffering an open file's content, when it fits the limit.

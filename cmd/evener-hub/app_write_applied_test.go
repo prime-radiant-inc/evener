@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -19,10 +18,11 @@ import (
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/auth/openai/oaitest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testperm"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -59,12 +59,28 @@ func blockProvidersWrites(t *testing.T, tomlPath string) {
 	blockWritesInDir(t, filepath.Dir(tomlPath))
 }
 
+// occupyAuthPathAfterDelete wraps deleteAuth so the OAuth record's path is
+// occupied by a directory right after the entry is removed, which keeps the
+// atomic restore from landing.
+func occupyAuthPathAfterDelete(t *testing.T, f *instancesFixture, authPath string) {
+	t.Helper()
+	originalDelete := f.ctl.auth.deleteAuth
+	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
+		removed, err := originalDelete(dir, name)
+		if err == nil && removed {
+			if mkErr := os.Mkdir(authPath, 0o700); mkErr != nil {
+				t.Errorf("Mkdir(%s): %v", authPath, mkErr)
+			}
+		}
+		return removed, err
+	}
+}
+
 // blockWritesInDir removes the write bit from dir for the rest of the test,
 // which is how a test refuses a writer that stages its temp file under a random
 // name in dir. The mode is restored when the test ends so the temp-dir cleanup
-// can still remove the tree. Root bypasses the permission check and Windows
-// does not refuse the create the POSIX way, so a test that relies on this must
-// call requireWritableDirRefusal first.
+// can still remove the tree. Root bypasses the permission check, so a test that
+// relies on this must call requireWritableDirRefusal first.
 func blockWritesInDir(t *testing.T, dir string) {
 	t.Helper()
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
@@ -74,15 +90,12 @@ func blockWritesInDir(t *testing.T, dir string) {
 }
 
 // requireWritableDirRefusal skips a test whose write-refusal injection makes a
-// directory unwritable: root bypasses the write-permission check, and Windows
-// does not refuse the create as POSIX does, so the writer would succeed and the
-// test would assert the wrong branch. It must run on the test goroutine, not
-// from a registry-loader callback (t.Skip uses runtime.Goexit).
+// directory unwritable: root bypasses the write-permission check, so the writer
+// would succeed and the test would assert the wrong branch. It must run on the
+// test goroutine, not from a registry-loader callback (t.Skip uses
+// runtime.Goexit).
 func requireWritableDirRefusal(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("write-refusal injection relies on POSIX directory permission, which Windows does not enforce")
-	}
 	testperm.RequireUnwritableDirEnforced(t)
 }
 
@@ -138,13 +151,9 @@ func newInstanceRollbackFixture(t *testing.T) *instanceRollbackFixture {
 func waitForAuthUpdatedBroadcast(t *testing.T, client *appwire.Client, what string) {
 	t.Helper()
 	for {
-		select {
-		case got := <-client.Notifications():
-			if got.Method == appwire.NotifyEvenerAuthUpdated {
-				return
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("timed out waiting for evener/auth/updated after %s", what)
+		got := testwait.Receive(t, "the evener/auth/updated broadcast for "+what, client.Notifications())
+		if got.Method == appwire.NotifyEvenerAuthUpdated {
+			return
 		}
 	}
 }
@@ -270,16 +279,7 @@ func TestInstances_RemoveMarksAppliedWhenTheConfigWriteFailsAndTheCredentialCann
 	if err := authopenai.SaveAuth(f.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
-	originalDelete := f.ctl.auth.deleteAuth
-	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
-		if err := os.Remove(f.tomlPath); err != nil {
-			t.Errorf("Remove(%s): %v", f.tomlPath, err)
-		}
-		if err := os.Mkdir(f.tomlPath, 0o700); err != nil {
-			t.Errorf("Mkdir(%s): %v", f.tomlPath, err)
-		}
-		return originalDelete(dir, name)
-	}
+	breakProvidersConfigWrite(t, f)
 	f.ctl.auth.setCredential = func(string, string) error { return errors.New("restore refused") }
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
@@ -378,18 +378,9 @@ func TestInstances_RemoveStandsWhenTheImplicitConfigWriteFailsAndTheOAuthRecordC
 	}
 	blockProvidersWrites(t, f.tomlPath)
 	authPath := authopenai.AuthFilePath(f.stateDir, "openai-codex")
-	originalDelete := f.ctl.auth.deleteAuth
-	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
-		removed, err := originalDelete(dir, name)
-		if err == nil && removed {
-			// Occupy the record's path so the atomic restore cannot land: the
-			// layer that carried the instance stays deleted.
-			if mkErr := os.Mkdir(authPath, 0o700); mkErr != nil {
-				t.Errorf("Mkdir(%s): %v", authPath, mkErr)
-			}
-		}
-		return removed, err
-	}
+	// Occupy the record's path so the atomic restore cannot land: the
+	// layer that carried the instance stays deleted.
+	occupyAuthPathAfterDelete(t, f, authPath)
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "openai-codex"})
 	if err == nil {
@@ -588,18 +579,9 @@ func TestInstances_RemoveStandsWhenTheCarryingRecordCannotBeRestored(t *testing.
 		t.Fatalf("priming reload: %v", err)
 	}
 	authPath := authopenai.AuthFilePath(f.stateDir, "openai-codex")
-	originalDelete := f.ctl.auth.deleteAuth
-	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
-		removed, err := originalDelete(dir, name)
-		if err == nil && removed {
-			// Occupy the record's path so the atomic restore cannot land: the
-			// stray key restores fine, the carrying record does not.
-			if mkErr := os.Mkdir(authPath, 0o700); mkErr != nil {
-				t.Errorf("Mkdir(%s): %v", authPath, mkErr)
-			}
-		}
-		return removed, err
-	}
+	// Occupy the record's path so the atomic restore cannot land: the
+	// stray key restores fine, the carrying record does not.
+	occupyAuthPathAfterDelete(t, f, authPath)
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "openai-codex"})
 	if err == nil {

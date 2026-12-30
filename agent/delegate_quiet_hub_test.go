@@ -29,8 +29,7 @@ func seedQuietHubLease(t *testing.T, controller *delegateTreeController, clk *ag
 	t.Helper()
 	seedDelegateControllerRunning(t, controller, id, "")
 	child := &Session{clock: clk, delegateController: controller}
-	controller.live[id].runtime = child
-	controller.live[id].binding.runtime = child
+	controller.live[id].bindFixtureRuntime(child)
 	controller.live[id].activityAt = clk.Now()
 	return delegateLease{delegateID: id, generation: 1}
 }
@@ -292,7 +291,7 @@ func TestDelegateQuietHub_BlockedLeaseDelaysNeitherOthersNorShutdown(t *testing.
 	}()
 	select {
 	case <-shutdown:
-	case <-time.After(quietHubTripwire): // TRIPWIRE: cancels join no tick work; sync detach is the mechanism.
+	case <-time.After(quietHubTripwire):
 		t.Fatal("hub shutdown blocked on wedged lease tick")
 	}
 }

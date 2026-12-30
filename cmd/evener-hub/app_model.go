@@ -17,7 +17,7 @@ import (
 // older hub still receives the set and applies it after its own resume.
 func setThreadModelWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, relays *hubRelay, params appwire.ThreadModelSetParams) error {
 	_, err := withSessionActionOwnership(ctx, cfg, params.Ref, "", func() (struct{}, error) {
-		return threadActionAttempt(ctx, sources, params.Ref, "model", func(source appsource.Source) (struct{}, error) {
+		return threadActionAttempt(ctx, sources, params.Ref, "", "model", func(source appsource.Source) (struct{}, error) {
 			return struct{}{}, source.SetThreadModel(ctx, params)
 		})
 	})
@@ -41,12 +41,7 @@ func setThreadModelWithResume(ctx context.Context, cfg hubcore.WebConfig, source
 	// The resumed daemon advertises the picked model itself; the relay hands
 	// its frames to subscribers the way the direct set's changed frame did.
 	if relays != nil {
-		if err := relays.startRelayForThread(ctx, resumed.Thread); err != nil {
-			return err
-		}
-		// A pane that first opened the stopped session rides the relay only
-		// now, so give it the re-read signal after the attach has settled.
-		relays.resyncThreadView(ctx, resumed.Thread)
+		return relays.startRelayForThread(ctx, resumed.Thread)
 	}
 	return nil
 }

@@ -3,6 +3,7 @@
 How skill discovery, activation, delivery, selection input, and compaction reload work inside Evener. [Skills](../skills.md) describes the behaviour for users.
 
 ## Parsing, discovery, and diagnostics
+
 A `SKILL.md` whose frontmatter block is missing only its opening `---` — it
 begins directly with a mapping entry such as `name:` and still closes on a whole
 `---` line — is read tolerantly: Evener treats the leading block as frontmatter
@@ -61,6 +62,7 @@ host. The Home and User config rows are session defaults: the host resolves them
 from its own environment with the global launch layer applied, and per-project
 or per-launch overrides can change where a particular session looks. The same
 pane edits step 5's `skills_dirs` list in place.
+
 Each public root scans its immediate children, including readable directory
 symlinks. Absolute and relative links may point outside the root; discovery does
 not recurse into nested collections. Symlinked roots and linked `SKILL.md` files
@@ -77,7 +79,21 @@ candidate. Discovery is a snapshot: restoring a target makes it discoverable on
 the next catalog read or session startup, not through a new live refresh. A
 retained descriptor can load again after its target returns, provided the
 declared identity still matches; loading uses the current bytes. Discovery and
-loading do not alter the installed links or targets.
+loading do not alter the installed links or targets. Neither pins an
+inode. A replacement at the same path with the same declared name
+can supply new bytes.
+
+[Discover](../../agent/skill/discovery.go) and the older
+[ScanSkillsDir](../../agent/skill/skills.go) share a
+[directory check](../../agent/skill/candidate.go). Use the former
+for diagnostics. The latter silently skips unreadable or invalid
+candidates and writes valid metadata into a map. Test discovery
+with real [links](../../agent/skill/directory_links_test.go) and
+[headers](../../agent/skill/description_test.go). Compare the
+delivered body with the expected text and the digest with the
+original bytes. Keep a healthy sibling beside the broken source.
+Check the restored link both by loading a saved descriptor and
+by discovering the directory again.
 
 Plugins use first-valid-manifest reservation: later manifests with the same
 plugin name are skipped even if the selected plugin has malformed unrelated
@@ -114,6 +130,49 @@ activation of it, and only a server-created user slash or selection grants
 ordinary authorization, so an agent session cannot slash-test the skill on its
 own. Verify the installed source by reading its `SKILL.md` frontmatter on disk
 or through full metadata inspection.
+
+### Which catalog can offer a skill
+
+Separate discovery from [session availability](../../agent/skill/availability.go).
+Check the winning descriptor. A file can parse correctly and
+still be absent from one or both menus.
+
+| Reader | Where to check |
+| --- | --- |
+| [Live model](../../agent/session_prompts.go) | Start with model entries. Apply the session's capability check. Omit the five bundled guides that load after tool calls. |
+| [Live user completion](../../agent/status.go) | Check availability and `user-invocable` in the owning session. |
+| [Fresh native launch](../../cmd/evener-hub/app_spawn_slashcatalog.go) | Apply the effective launch layer. Memory defaults to on. An explicit `memory_enabled = false` removes `gardening-memory`. HTML authoring also needs an interactive launch bound to the project's default state directory. |
+| [Saved native session](../../cmd/evener-hub/app_threadread.go) | Discover current sources and filter user entries with saved HTML and memory flags. The hub skips this attachment for a thread with an external harness. |
+
+Both hub builders use the hub's home and config roots and
+include configured plugin sources. A [native session](../../agent/session_init.go)
+with `EVENER_NO_USER_SKILLS=1` skips all three. Check the live
+session before relying on a preview.
+
+The two hub builders leave the other capability flags false.
+The five automatic guides already disable user invocation.
+A user-invocable override of `running-jobs`, `reading-transcripts`,
+or `using-worktrees` can therefore appear in a capable live
+session but disappear from these hub lists. Only `using-code-mode`
+and `writing-code-workflows` limit their capability checks to
+bundled winners. Replacing a guide disables automatic disclosure.
+
+For `gardening-memory`, [the session](../../agent/session_memory.go)
+needs memory enabled, a bound state root, `memory_read`, and the
+write, edit, and delete tools. Registry membership can include a
+tool reachable only through Code Mode. Each [metadata save](../../agent/session_state.go)
+records `memory_save_unavailable` when the session cannot save.
+The hub also excludes delegates and sessions with memory disabled.
+An older root without that flag can still appear capable even
+when its profile removed a save tool. Check the running session.
+
+A [fork](../../agent/internal/conversation/branch/fork.go) starts with the child's memory
+setting and inherits a recorded restriction from a root parent.
+It skips a delegate parent's restriction because the child starts
+as a root. The child's own registry determines its next save.
+Test both [parent cases](../../agent/fork_test.go), a
+[disabled launch](../../cmd/evener-hub/app_spawn_slashcatalog_availability_test.go),
+and [saved sessions](../../cmd/evener-hub/app_threadread_skillavailability_test.go).
 
 ## Activation identity and persistence
 
@@ -156,7 +215,8 @@ a structured, data-safe context. The context includes `base_directory`, the
 skill directory against which relative references to scripts, references, or
 other collateral are resolved. Referenced resources are loaded lazily only when
 the task needs them; they are not eagerly included with the skill body.
-`use_skill(skill_name, doc)` loads one relative companion doc on the same terms:
+`use_skill(skill_name, doc)` [resolves the relative path](../../agent/internal/skillstate/documents.go)
+and loads one companion doc on the same terms:
 a bundled skill reads it from Evener's embedded bundle without filesystem or
 sandbox access, while a filesystem skill requires `read_file` authorization and
 runs the read through that tool's hooks, sandbox confinement, and escalation.
@@ -165,8 +225,10 @@ instead; that fallback serves files under an advertised bundled skill's
 directory from the embedded bundle and leaves every other `bundled://` path on
 the ordinary workspace read path.
 Activation does not grant directory access.
-Sandbox carve-outs cover the standard Evener plugin store and user skills
-location, including inside masked `~/.config/evener`. Other discovered locations,
+Sandbox read access covers the default plugin store's `cache` and
+`bundled` directories and the user skills directory, subject to mask
+checks. See [plugin storage](plugin-store.md#recover-a-missing-source)
+for the limits on finding a missing skill at invocation time. Other discovered locations,
 such as arbitrary `skills_dirs` or `~/.agents/skills`, need an existing readable
 root for collateral access in `restricted` mode. See
 [sandboxing](../sandboxing.md#the-denylist-secrets-and-pseudo-filesystems).
@@ -178,13 +240,13 @@ delivered verbatim as instruction data.
 
 ## Complete delivery at dispatch
 
-Every tracked route delivers the same complete rendered document: `use_skill`
-returns it as tool content, a leading slash or structured selection supplies
-it as separately identifiable typed context next to your preserved original
-text and arguments, and a role preload carries it in the permanent prompt.
-The activation event (`SKILL_ACTIVATED`) fires only after the complete body
-is admitted into an actual outgoing model request, not at resolution or tool
-execution time.
+`use_skill` returns a rendered document as tool content. A skill
+invoked by slash or structured selection supplies typed context next
+to the original text and arguments. For ordinary native activations,
+`SKILL_ACTIVATED` follows admission into an outgoing model request.
+[A tools-only session](../../agent/session_skill_activation.go)
+records activation when returning the tool result over MCP. Seeding
+a role preload updates the inventory without emitting that event.
 
 Delivery is complete-or-fail. `use_skill` has no default output truncation: a
 skill body is never silently shortened. A configured `use_skill` output limit
@@ -200,8 +262,8 @@ detail into reference files under the skill directory; the body should hold
 the core instructions and point at collateral the model reads lazily with
 `read_file` only when the task needs it.
 
-The session inventory (loaded previously) is tracked separately from complete
-content currently present, and only the latter permits deduplication. A repeat
+In a native tool round, only the complete instructions in context can
+satisfy a repeat. The inventory alone cannot. A repeat
 `use_skill` for identical content returns a provisional already-present notice
 and keeps a pending delivery obligation. That obligation is revalidated
 against the final outgoing request: if compaction or projection removed the
@@ -219,6 +281,18 @@ removed save tool, records the same typed `policy_denied` failure a fresh
 activation produces, records no successful activation, and leaves the earlier
 body as ordinary history. A failed reinvocation never erases an earlier
 successful record.
+
+[Dispatch preparation](../../agent/session_skill_delivery.go)
+checks each pending invocation separately, before checking whether
+its instructions remain in the request. A durable denial retires
+that invocation immediately. A later cancellation leaves the other
+obligations pending. The rebuilt request can include both the
+earlier instructions and the explanation. Neither constitutes a
+fresh activation. In the [restore tests](../../agent/session_skill_delivery_test.go),
+match the invocation ID in the recorded outcome. Check that the
+outgoing request includes the same notification text. Verify the
+absence of a new success event and the inventory after retry.
+Keep a capable control case with the same body already present.
 
 ## Explicit selection versus typed inline mentions
 
@@ -243,20 +317,97 @@ Every route a skill can take, and what each one means:
 | `user_selection` | Canonical skill item selected on the input | yes — runtime preparation at consumption | yes | tracked ordinary activation |
 | `model_tool` | Model calls `use_skill` | no — model choice under current controls | no; a same-source continuation reuses the prior record's answer | tracked ordinary activation |
 | `compaction_reload` | Reload selection honored at the next dispatch after compaction | yes, once the selection is recorded | no; reuses the prior same-source answer | restores the recorded activation's body |
-| `role_preload` | Delegate role declaration | yes — loaded before the delegate starts | no — frozen provenance | permanent-prompt / frozen-delegate lifetime |
+| `auto_disclosure` | A tool result calls for a bundled guide | Subject to the result, availability, and live history | No new authorization | Tracked activation for the tool round |
+| `role_preload` | Delegate role declaration | Subject to preparation and child availability | No | Admitted bodies stay in the permanent prompt |
+
+### Automatic guides
+
+[After a native tool round](../../agent/session_guide_disclosures.go),
+Evener can prepare several guides together. A delegate launch or
+background shell job can request `running-jobs`. A worktree call
+can request `using-worktrees`. A failed cell can request
+`using-code-mode`, and recorded agent calls in a cell can request
+`writing-code-workflows`. Selected truncations and artifact
+references can request `reading-transcripts` if the session has
+`read_transcript`. Merely searching transcripts need not load it.
+
+Check both the result and the current winner. A frozen preload,
+a pending delivery, or matching live instructions can suppress a
+repeat. Deferred tool schemas have their own triggers. A schema
+in the request alone proves nothing about delivery of a guide.
+
+Full ACP's [tools-only host](../../agent/tools_only.go) returns the
+tool result directly. It skips this disclosure step. Each successful
+[explicit activation](../../agent/session_skill_activation.go) with
+`use_skill` records the skill and emits an activation event, even
+when the instructions match a previous call.
+
+### Role preloads in child sessions
+
+A parent can prepare instructions that its child cannot follow.
+The [role descriptor](../../agent/delegate_create.go) preserves what
+the parent prepared. The child checks its own tools before rendering
+a new prompt or seeding preload records.
+
+**Check the prompt as well as the inventory on restore.** With a
+valid saved launch prompt, the session can reuse the text without
+rendering again. Pruning a preload record cannot remove instructions
+already embedded in that text. A delegate can therefore see older
+instructions for a tool it cannot call.
+
+1. Keep names and rendered bodies in the same order, including when
+   appending to an inherited list. [`applyChildSkillPreloads`](../../agent/subagents.go)
+   copies the lists before appending to avoid sharing storage between
+   siblings. On a descriptor path it replaces both lists and restores
+   any frozen provenance. [Idle restore](../../agent/delegate_restore_idle.go)
+   also uses the saved bodies. `restoreFrozenSkillBodies` rejects
+   mismatched counts and blank bodies. Older descriptors can lack
+   typed metadata.
+2. [Session initialization](../../agent/session_init.go) applies child
+   tool limits and removes unavailable memory tools. Before building
+   the prompt and seeding preload records, it calls
+   [`dropUnavailableSkillPreloads`](../../agent/session_skill_activation.go).
+   This covers fresh sessions and restores. A delegate cannot save
+   memory, so it drops `gardening-memory`. Even a coordinator with
+   dispose-only worktree access lacks the full `manage_worktree`
+   needed by `using-worktrees`.
+3. Use [`SessionAvailability`](../../agent/skill/availability.go) for
+   the capability check. When a catalog entry exists, the check uses
+   `DescriptorAvailable`. A recorded source that differs from a
+   bundled winner preserves the exception for non-bundled Code Mode
+   guides. Without a catalog entry, the check uses `SkillAvailable`
+   by name.
+4. Drop unavailable name and body pairs and matching metadata. Preserve
+   the order, bytes, and provenance of survivors. The filter leaves
+   bodies without an aligned list of names alone, so keep production
+   producers aligned. Prune stale `Preload` records even when restored
+   inventory is the only evidence. Preserve an `Ordinary` record under
+   the same name, remove empty entries, and advance the inventory
+   revision on change. `seedFrozenSkillPreloads` fills missing records
+   without overwriting restored ones.
+
+[Preload tests](../../agent/session_skill_preload_availability_test.go)
+check typed request envelopes and inventory records, including a
+restore with no matching body in the spawn configuration. The
+[cold restore fixture](../../agent/delegate_resource_runtime_test.go)
+omits the prompt in the transcript header. To check reuse, also
+exercise a restore with a saved prompt that contains the old body.
+Use a session that can save memory as the positive control. In a delegate,
+check that a second, available skill survives alongside the refusal.
 
 ## Canonical skill input on AppWire
 
 AppWire's input-bearing turn mutations (`turn/start`, `turn/steer`,
 `turn/queue`, `turn/drainAsSteer`, and `thread/start`) accept skill
 selections as input items alongside text and images. A skill item is
-canonical-only: it names the catalog skill and carries nothing else. The
-user's original text travels as its own item, so a selection never replaces
-or edits prose:
+just the type and the exact catalog name. Send the user's original
+text in a separate item. For [`turn/start`](../../appwire/types_turn.go),
+read the target first and use its current instance ID.
 
 ```json
 {
   "ref": "local:th_1",
+  "expectedInstanceId": "instance-1",
   "clientMutationId": "m-47",
   "input": [
     { "type": "text", "text": "draft the release notes from the diff" },
@@ -265,20 +416,22 @@ or edits prose:
 }
 ```
 
-The wire rejects any other raw key on a skill item — `body`, `path`, and
-`text` included. A skill body always loads from the recorded `SKILL.md`
-source at activation; it is never carried on the input wire, and a client
-cannot smuggle one in a field ordinary JSON decoding would silently drop:
+[InputItem.UnmarshalJSON](../../appwire/input.go) rejects any other
+key on a skill item, even an empty `text` field. Each of these examples
+fails on its extra field.
 
 ```json
-{ "type": "skill", "name": "plugin:release-notes", "body": "ignored?" }   // rejected
-{ "type": "skill", "name": "plugin:release-notes", "path": "/sk.md" }     // rejected
-{ "type": "skill", "name": "plugin:release-notes", "text": "" }           // rejected
+[
+  { "type": "skill", "name": "plugin:release-notes", "body": "ignored?" },
+  { "type": "skill", "name": "plugin:release-notes", "path": "/sk.md" },
+  { "type": "skill", "name": "plugin:release-notes", "text": "" }
+]
 ```
 
-Names must be non-blank and are trimmed; duplicate selections are passed
-through for the runtime's identity and invocation policy to judge. Exact
-catalog identity and invocation policy remain consumption-time checks.
+Normalization trims the name, rejects blank names, and retains duplicate
+selections. The runtime checks catalog identity and invocation policy
+when it consumes the input. It loads the skill body from the selected
+source, with a [limited retry for a missing plugin file](plugin-store.md#recover-a-missing-source).
 
 Selections are consumed at the input's actual claim, not at submission: the
 queued or started input keeps its selection across the durable queue, journal
@@ -366,10 +519,10 @@ plain `@path` text on the wire without a separate structured input item:
   Completion adds a separating space whenever the text that follows would
   otherwise join the name, including at the end of the input; punctuation or
   whitespace that already bounds the reference is left as typed. Choosing a
-  user or plugin command creates a command chip, not a skill chip. Built-in
-  controls keep their existing completion and invocation behavior. The launcher
-  reads the catalog for its selected host, directory, harness and plugins;
-  the session composer filters plugin commands to that session's inventory.
+  project, user, or plugin command creates a command chip. Built-in
+  controls keep their own invocation rules. The launcher reads the
+  catalog for its selected host, directory, harness, and plugins.
+  The session composer uses the owning session's command inventory.
   A chip is one unit: it is deleted with Backspace or Delete (never edited
   letter by letter), typing a name character directly against it separates the
   two rather than dissolving the selection, and undo and redo treat the chip
@@ -423,8 +576,9 @@ cannot select or recursively invoke another command.
 
 Expansion keeps the command's source rules: project and user-global templates
 substitute arguments as inert text, while plugin templates use their existing
-shell and file expansion. A leading **typed** `/name args` keeps its argument
-behavior. Plain typed or pasted inline mentions remain prose. Command and skill
+shell and file expansion. A leading typed `/name args` supplies arguments
+only when the user message has no structured skill or command selections.
+Plain typed or pasted inline mentions remain prose. Command and skill
 selections with the same spelling still request their own distinct behavior.
 The daemon's `commandInput` capability gates the command kind independently of
 `skillInput`; refusal keeps the composed request available for correction.
@@ -544,24 +698,157 @@ activation is reused rather than duplicated, keeping a pending delivery
 obligation until final admission. A failed reload stays visible as its own
 typed outcome and never erases the earlier successful record.
 
-After the reload carriers and obligations (or the reminder notification) are
-durably recorded, the consumed receipts are removed by publication identity —
-touching no other pending operation — and the snapshot save plus the
-transcript receipt reconciliation keep a restart from repeating delivery.
+The [receipt ledger](../../agent/internal/skillstate/handoffs.go) keeps pending
+handoffs in delivery order in the skill lifecycle snapshot. A fold records one
+handoff per publication, even when both checkpoint and summary markers carry it.
+If saving a reload admission fails, the session puts just the consumed
+receipts back in their original positions, preserving later handoffs.
+A reminder is already admitted once its turn reaches the transcript. Its
+receipt stays consumed even if the snapshot save fails. On restart, the
+session [reconciles the transcript](../../agent/internal/skillstate/replay.go)
+before delivering any pending handoff. The [skill state owner](../../agent/internal/skillstate/delivery.go)
+checks the lifecycle revision before accepting a delivery. The session holds
+the locks, saves the admission and publishes activation events after the save.
+
 ## Slash command inventory in clients
 
-- The web UI opens inline completion when you type `/` in either composer.
-  Mod+K opens the separate command palette. Selecting a command in inline
-  completion stages an atomic empty-argument invocation. Leaving a leading
-  `/name args` as typed text retains normal command parsing; unmatched inline
-  mentions are prose. The launcher reserves its built-in invocation names.
-- Live inline completion uses the owning session's loaded command inventory,
-  including project commands for its cwd, host and harness. `thread/read` exposes
-  that path-free inventory as `thread.evener.diagnostics.commands`; absent or
-  empty inventory never borrows controller commands. Switching sessions replaces
-  the offered rows. The separate Mod+K palette retains controller-wide discovery,
-  while the launcher discovers the target before creation.
-- Standalone skills are not command-file entries in the command catalog, but an
-  exact `/skill-name` token is recognized by the session when that skill is
-  loaded and activates the skill body. Skill names and descriptions are shown
-  in the model's skill catalog.
+| Surface | Source of commands |
+| --- | --- |
+| Web launcher | [`evener/spawn/slashCatalog`](../../cmd/evener-hub/app_spawn_slashcatalog.go) uses the target host, directory, harness, and proposed plugin selection. A non-Evener harness gets an empty catalog here. |
+| Live session | [`DetailedStatus`](../../agent/status.go) returns the loaded winners in `thread/read` under `thread.evener.diagnostics.commands`. A client switching threads must replace this list. An absent inventory is no reason to borrow another session's commands. |
+| Web command palette (Mod+K) | [`evener/command/list`](../../cmd/evener-hub/app_rpc.go) uses hub plugin defaults and user commands. There is no project directory. A session command can hand off to the composer. |
+
+A [`CommandDescriptor`](../../appwire/types_auth_commands.go)
+reports the bare `name`, `source`, optional `pluginName`, description,
+and argument hint. Preserve `pluginName` for an exact selection.
+Both hub catalogs discard command discovery warnings. Check session
+startup for diagnostics.
+
+[Inline completion](../../appwire-client/typescript/slashCompletion.ts)
+combines available built-ins, commands, and user-invocable available
+skills. In the web editor Tab, Enter, or a click can commit a menu
+choice. Escape dismisses the menu. An explicit command selection
+uses its canonical name and empty arguments. See
+[the persistence rules](#explicit-command-selections) before changing
+how selected commands run or retry.
+
+The launcher reserves `goal`, `model`, and `reasoning-effort`.
+The [session composer](../../cmd/evener-hub/frontend/src/panes/session/composer/useBuiltinSubmission.ts)
+checks typed built-ins on drafts without attachments or selections.
+[`matchBuiltinInvocation`](../../appwire-client/typescript/builtinInvocation.ts)
+requires the slash at the start and an exact built-in ID. An argless
+built-in with extra nonblank text misses that check. The
+[palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
+can activate a highlighted global match or offer a handoff for a
+session prefix. In command-filter mode it can forward unmatched
+slash text to the focused session. Check the active mode and client
+before tracing an invocation in Go.
+
+### Loading the command map
+
+[Session initialization](../../agent/session_init.go) combines loaded
+plugins with [`DiscoverEvenerWideCommands`](../../agent/plugin/evenerwide.go)
+even when no plugin directories were supplied. To load edits, start a
+new session or restore into a new worker. Refreshing the browser or
+changing the workspace in a live session leaves the map intact. A
+queued command name alone does not preserve the old template.
+
+1. Scan `commands/` under [the config root](../../envvars/userdirs/userdirs.go)
+   unless `EVENER_NO_USER_SKILLS=1`. Skip this source if no root
+   resolves. A nil environment or empty working directory stops here.
+2. Resolve working-directory links when possible. Walk from the Git
+   root down to that directory. Without a Git root scan only that
+   directory. Each `.evener/commands/` contributes immediate `.md`
+   files. Later successfully parsed entries silently replace earlier
+   ones.
+3. Ignore missing directories. Warn on unreadable directories and
+   skip unreadable or malformed files. Reject empty basenames, Unicode
+   whitespace, and colons in project and user names. The colon rule
+   protects qualified plugin keys. Warn about shell spans in these
+   sources even though they remain inert.
+4. [Plugin discovery](../../agent/plugin/commands.go) also scans
+   immediate `commands/*.md` files. A manifest `commands` path or
+   string elements in an array can add files and directories. These
+   entries lack the bare-name checks above. The last valid file for
+   `plugin:name` wins. An individual read or parse failure goes into
+   `SkippedComponents`. A directory read error can fail the plugin.
+5. `ParseCommand` accepts bare Markdown. Use the basename without
+   `.md` even when YAML supplies `name`. It reads string `description`,
+   `argument-hint`, and `model`, plus string elements in an
+   `allowed-tools` list. Nonempty model or tool declarations parsed
+   this way prompt compatibility warnings. Neither controls execution.
+
+### Typed commands and expansion
+
+The [input path](../../agent/session_lifecycle.go) checks
+`EntryUserInput`, including a queued user input consumed as a new
+turn. Synthetic notifications and goal continuations skip it.
+[Structured selections](../../agent/session_skill_activation.go)
+own the entire input when present, so a leading slash in accompanying
+prose cannot trigger a second command. A steering message appended
+to a running turn has [its own selection path](../../agent/session_queue.go).
+
+A [new delegate](../../agent/delegate_create.go) and a delegate
+[restarted by `delegate_send`](../../agent/delegate_send.go) also
+[run the assignment as `EntryUserInput`](../../agent/subagents.go).
+A leading slash can expand a command. The child already has the
+assignment in history. If expansion changes the text, the check in
+`delegateInputWasPreseeded` misses and the child can append a second
+user turn. Introduce literal slash examples with prose.
+
+[`expandSlashCommand`](../../agent/session_slash_command.go) trims
+outer whitespace, skips whitespace after the slash, and splits at
+the next Unicode whitespace. [`ResolveCommand`](../../agent/plugin/commands.go)
+tries an exact key first. A bare project or user key therefore beats
+a plugin suffix. One matching suffix works. Multiple matches fail
+with sorted qualified candidates. Even a name containing a colon
+gets this fallback. If `a:b` is missing, `/a:b` can match `c:a:b`
+from plugin `c` and file `a:b.md`. Structured command selections
+require exact keys. Only a typed command miss reaches skill
+resolution. Unknown names can pass through as ordinary text. A known
+command replaces the input with its expansion. A successful skill
+activation keeps the original text and adds typed context.
+
+Project and user templates can come from a checkout the operator
+has never reviewed. [`ExpandArgs`](../../agent/command/expand.go)
+only substitutes arguments over the whole body. Shell spans and
+file mentions remain text, including any substitutions inside them.
+The text can still instruct the model.
+
+Both expanders replace `$ARGUMENTS` first, then substitute `$1`
+through `$9` at a word boundary. The second pass can affect text
+inserted by the first. `$10` remains literal. `shellSplit` handles
+single and double quotes, backslash escapes, and space, tab, or
+newline separators. An unmatched opening quote groups the remaining
+text and disappears. Missing positions become empty.
+
+Only plugin templates use `Expand`. It scans the original Markdown
+once, including fenced code. Arguments substitute between directives.
+Inserted arguments, file contents, and stdout cannot open another
+directive. Check the template before running it. Expansion precedes
+the model's tool calls and the user-input hook for a typed command.
+
+- `` !`cmd` `` calls `ExecCommand` in the current session environment
+  with a 10,000 ms timeout. Only captured stdout survives, with
+  trailing line feeds removed. A failure can still supply text.
+- `@file` starts at the beginning of the body or after a space, tab,
+  line break, carriage return, or opening parenthesis. Trailing
+  punctuation listed in `pathTrailingPunctuation` stays in the text.
+  The reader checks locality, resolves symlinks, and opens the file
+  under the resolved working directory via `os.Root`. This direct read
+  skips the [file tool's sandbox and denylist checks](../../agent/execenv/local_files.go).
+  The reader applies the [whole-file limit](../../agent/execenv/read_capped.go) of 128 MiB.
+  Refusals, read errors, and NUL-containing files yield inline markers.
+- Each directive contributes up to 30,000 bytes of content, cut at
+  a rune boundary, plus a marker on truncation. If `Expand` itself
+  returns an error, the typed route emits a warning and leaves the
+  original input unexpanded. Explicit selections can fail the input.
+
+Exercise [discovery](../../agent/plugin/evenerwide_test.go),
+[ambiguity](../../agent/plugin/commands_test.go),
+[expansion](../../agent/command/expand_test.go), and
+[session routing](../../agent/session_slash_command_test.go) together.
+Check the [launch catalog](../../cmd/evener-hub/app_spawn_slashcatalog_test.go)
+and [hub catalog](../../cmd/evener-hub/app_command_list_test.go)
+separately. Retain cases with zero plugins and with a project
+command shadowing a user file and a plugin suffix.

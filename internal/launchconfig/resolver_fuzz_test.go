@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +21,8 @@ import (
 //
 //	even — the fuzzed bytes are the in-repo .evener/launch.toml, marked trusted
 //	       via a matching meta.toml, so a cleanly-hashing layer flows through
-//	       resolvePaths (repo-relative expansion + escape
-//	       rejection, absolute paths kept).
+//	       resolvePaths (repo-relative expansion + escape and absolute-path
+//	       rejection).
 //	odd  — the fuzzed bytes are the global layer, flowing through
 //	       resolvePaths.
 //
@@ -31,9 +30,8 @@ import (
 //   - determinism: Resolve is a pure function of its on-disk inputs, so two
 //     runs over the identical sandbox must agree on error-ness and produce
 //     DeepEqual results.
-//   - no-escape: every relative path the trusted repo layer contributes stays
-//     inside the repo root after expansion; an absolute path is contributed only
-//     as the file spells it.
+//   - no-escape: every path the trusted repo layer contributes stays inside
+//     the repo root after expansion — nothing resolves outside the checkout.
 //   - absolute-only: every path the global layer contributes is absolute
 //     (resolvePaths drops the rest).
 func FuzzLaunchConfigResolve(f *testing.F) {
@@ -85,7 +83,7 @@ func FuzzLaunchConfigResolve(f *testing.F) {
 
 		if which&1 == 0 {
 			if repo, ok := got.Layers[LayerRepo]; ok {
-				assertNoEscape(t, cwd, repo, raw)
+				assertNoEscape(t, cwd, repo)
 			}
 		} else {
 			if global, ok := got.Layers[LayerGlobal]; ok {
@@ -131,19 +129,18 @@ func plantRepoLayer(t *testing.T, stateRoot, cwd string, raw []byte) {
 	}
 }
 
-// assertNoEscape verifies every path the (trusted) repo layer contributes is an
-// absolute path the file spells out, or a relative one expanded to an absolute
-// path that stays inside the repo root.
-func assertNoEscape(t *testing.T, root string, layer Layer, raw []byte) {
+// assertNoEscape verifies every path the (trusted) repo layer contributes was
+// expanded to an absolute path that stays inside the repo root.
+func assertNoEscape(t *testing.T, root string, layer Layer) {
 	t.Helper()
-	declared, _, err := decodeProjectFile(raw)
-	if err != nil {
-		t.Fatalf("a layer applied from content that does not decode: %v\n input=%q", err, raw)
-	}
-	spelled := layerPaths(declared)
 	for _, p := range layerPaths(layer) {
-		if !withinRoot(root, p) && (!filepath.IsAbs(p) || !slices.Contains(spelled, p)) {
-			t.Fatalf("repo layer path escapes sandbox: %q not within %q\n input=%q", p, root, raw)
+		if !withinRoot(root, p) {
+			t.Fatalf("repo layer path escapes sandbox: %q not within %q", p, root)
+		}
+	}
+	if layer.WorktreeDir != "" {
+		if filepath.IsAbs(layer.WorktreeDir) || !withinRoot(root, filepath.Join(root, layer.WorktreeDir)) {
+			t.Fatalf("repo layer worktree_dir escapes sandbox: %q not within %q", layer.WorktreeDir, root)
 		}
 	}
 }

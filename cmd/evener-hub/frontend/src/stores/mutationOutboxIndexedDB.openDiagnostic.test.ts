@@ -209,6 +209,32 @@ test("a blocked upgrade request records the blocked path", async () => {
   storage.close();
 });
 
+test("a refused open rejects with the storage error and keeps the browser's own as its cause", async () => {
+  const indexedDB = new IDBFactory();
+  const refusal = new DOMException("MARKER-from-the-database", "SecurityError");
+  vi.spyOn(indexedDB, "open").mockImplementation(() => {
+    throw refusal;
+  });
+  const storage = new MutationOutboxIndexedDB({ indexedDB });
+  const error = await storage.listOutbox().catch((thrown: unknown) => thrown);
+  expect(error).toBeInstanceOf(MutationStorageError);
+  expect(String(error)).not.toContain(refusal.message);
+  expect((error as Error).cause).toBe(refusal);
+  storage.close();
+});
+
+test("an error that judges the record is not reported as storage refusing", async () => {
+  const judgment = new DOMException("could not be cloned", "DataCloneError");
+  const storage = new MutationOutboxIndexedDB({
+    indexedDB: new IDBFactory(),
+    beforeCommit: () => {
+      throw judgment;
+    },
+  });
+  await expect(storage.enqueueIntent(intent)).rejects.toBe(judgment);
+  storage.close();
+});
+
 test("a versionchange retirement records the retire path", async () => {
   const indexedDB = new IDBFactory();
   const databaseName = "evener-mutation-outbox-versionchange";

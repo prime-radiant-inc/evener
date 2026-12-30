@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/worktree"
 )
 
 // A construct failure that races a stop settles the delegate as stopped, and
@@ -25,7 +26,7 @@ func TestDelegateResourceCreate_StopWinningConstructFailureCleansIsolation(t *te
 	if err != nil {
 		t.Fatalf("prepareIsolation: %v", err)
 	}
-	if !isolation.ownsFreshEnv || isolation.worktreePath == "" || !laneWorktreePresent(isolation.worktreePath) {
+	if !isolation.ownsFreshEnv || isolation.worktreePath == "" || !worktree.CheckoutPresent(isolation.worktreePath) {
 		t.Fatalf("isolation = %+v, want an owned lane clone on a present worktree", isolation)
 	}
 	// The construction's git snapshot is what mints the lane clone's scratch;
@@ -69,7 +70,7 @@ func TestDelegateResourceCreate_StopWinningConstructFailureCleansIsolation(t *te
 	if _, err := os.Stat(scratch); err != nil {
 		t.Errorf("the stop-won construct failure removed the resumable delegate's scratch %s: %v", scratch, err)
 	}
-	if laneWorktreePresent(isolation.worktreePath) {
+	if worktree.CheckoutPresent(isolation.worktreePath) {
 		t.Errorf("the isolation lane %s survived the stop-won construct failure", isolation.worktreePath)
 	}
 }

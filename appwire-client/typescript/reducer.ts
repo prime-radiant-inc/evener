@@ -4,7 +4,10 @@
 // on (re)subscribe). Every function here is pure: given the same inputs,
 // produces the same (possibly reference-equal, for no-op cases) output.
 
+import { compareBootGeneration } from "./bootGeneration";
+import { historyFallback } from "./historyServing";
 import type { ItemModel, ThreadModel, TurnModel } from "./model";
+import { sameJsonValue } from "./plainObject";
 import {
   buildDisplayTurn,
   classifySignal,
@@ -25,16 +28,29 @@ import {
   withoutEphemeralFlushRows,
   withoutNewerPageOmissions,
 } from "./transcriptHistory";
-import { upsertStableDelegate } from "./transcriptItems";
+import { threadMeterFields, upsertStableDelegate } from "./transcriptItems";
 import type {
   AnyNotification,
   HistoryUpdatedParams,
   OverlayDeltaParams,
   OverlayItem,
+  PendingMutation,
   SandboxEscalationRequested,
   ThreadResyncParams,
 } from "./types.gen";
 import { foldWarningParams } from "./warningFold";
+
+// The starts of `next` with no queued message parked ahead of them. A start
+// accepted while no turn runs releases what a Stop parked and runs first; one
+// accepted during a turn stands behind the messages queued by then.
+function startsDueIn(model: ThreadModel, next: readonly PendingMutation[]): string[] {
+  const held = new Set((model.pendingMutations ?? []).map((mutation) => mutation.clientMutationId));
+  const due = new Set(model.startsDue);
+  const arrivesDue = model.status.type !== "active" || !next.some((mutation) => mutation.method === "turn/queue");
+  return next
+    .filter(({ method, clientMutationId: id }) => method === "turn/start" && (held.has(id) ? due.has(id) : arrivesDue))
+    .map((mutation) => mutation.clientMutationId);
+}
 
 // history/updated: the full current form of every recorded item and turn an
 // entry changed, merged by version under the one generation state machine.
@@ -344,6 +360,7 @@ export function notificationPreservesConversation(method: string, before: Thread
 // has no case for, is transcript-shaped.
 const THREAD_SCALAR_ONLY_METHODS: ReadonlySet<string> = new Set([
   "thread/queueChanged",
+  "thread/pending-mutations/changed",
   "thread/conversation-provenance/changed",
   "thread/status/changed",
   "thread/model/changed",
@@ -366,6 +383,81 @@ const THREAD_SCALAR_ONLY_METHODS: ReadonlySet<string> = new Set([
  * treats a frame leaving `turns` untouched as a gap errs toward refetching. */
 export function notificationTouchesTranscript(method: string): boolean {
   return !THREAD_SCALAR_ONLY_METHODS.has(method);
+}
+
+/**
+ * Refreshes the turns and items the model already holds from updates that a
+ * read's answer covers but may not repeat: an answer of whole rows names its
+ * window only. Versions decide, so no row returns to an older state. Nothing
+ * is added, the model's position in the record stays, and an update of another
+ * history is ignored.
+ */
+export function refreshHeldRows<M extends ThreadModel>(model: M, notifications: readonly AnyNotification[]): M {
+  const { history } = model;
+  if (!history || history.failed !== undefined || history.invalidatedAtGeneration !== undefined) return model;
+  let turns = history.turns;
+  for (const n of notifications) {
+    if (n.method !== "history/updated" || !notificationTargetsThread(n, model)) continue;
+    const { bootGeneration, epoch, snapshot } = n.params;
+    if (classifySignal(history, { bootGeneration, epoch, incarnation: snapshot.incarnation }) !== "apply") continue;
+    const fragment = wireFragment(n.params.turns, n.params.items, modelImageSessionRoute(model));
+    turns = mergeHistory(turns, withoutNewerPageOmissions(history, fragment, snapshot.length), true);
+  }
+  return turns === history.turns ? model : withDisplay(model, { ...history, turns }, model.overlay ?? {});
+}
+
+/**
+ * Which of the notifications delivered between a read's request and its answer
+ * to fold onto that answer, in order. A source sends its answer after every
+ * update the answer contains and before every later one, but a hub that
+ * forwards the read to another hub can deliver later updates first. A
+ * history/updated of the same record with a greater length proves it.
+ *
+ * The buffer then runs from before the answer's cut to after it, so folding it
+ * whole ends at the newest state. Only two kinds must stay out from before the
+ * proof: updates the answer contains, and text appended to an overlay item that
+ * began before the buffer, which the answer can already show.
+ *
+ * Without the proof nothing is kept. A saved-history answer orders nothing
+ * against live updates.
+ */
+export function notificationsPastRead(
+  read: Pick<ThreadModel, "history" | "servingFacts">,
+  buffered: readonly AnyNotification[],
+): AnyNotification[] {
+  const { history } = read;
+  if (!history || historyFallback(read.servingFacts)) return [];
+  const proof = buffered.findIndex(
+    (n) =>
+      n.method === "history/updated" &&
+      n.params.snapshot.incarnation === history.incarnation &&
+      n.params.epoch === history.epoch &&
+      compareBootGeneration(history.bootGeneration, n.params.bootGeneration) === "apply" &&
+      n.params.snapshot.length > history.length,
+  );
+  if (proof === -1) return [];
+  const begun = new Set<string>();
+  return buffered.filter((n, index) => {
+    if (n.method === "overlay/upserted") begun.add(n.params.item.key);
+    if (index >= proof) return true;
+    if (n.method === "overlay/delta") return begun.has(n.params.key);
+    return n.method !== "history/updated";
+  });
+}
+
+// A pushed set names its images without their bytes. Those a read brought stay
+// with the same item of the same message.
+function withHeldImageBytes(pushed: readonly PendingMutation[], held: readonly PendingMutation[]): PendingMutation[] {
+  const heldInputs = new Map(held.map((mutation) => [mutation.clientMutationId, mutation.input]));
+  return pushed.map((mutation) => {
+    const heldInput = heldInputs.get(mutation.clientMutationId);
+    if (!heldInput || !mutation.input) return mutation;
+    const input = mutation.input.map((item, index) => {
+      const { data, ...named } = heldInput[index] ?? { type: "" };
+      return item.type === "image" && data !== undefined && sameJsonValue(named, item) ? { ...item, data } : item;
+    });
+    return { ...mutation, input };
+  });
 }
 
 function applyNotificationToThread<M extends ThreadModel>(
@@ -412,7 +504,11 @@ function applyNotificationToThread<M extends ThreadModel>(
 
     case "thread/queueChanged": {
       if (!notificationTargetsThread(n, model)) return model;
-      return { ...model, queue: n.params.queue, lastFrameAt: now };
+      // A read can overtake the queue frames sent before it. A Clear starts a new
+      // thread with a new queue, and a queue without a revision has no order.
+      const older =
+        n.params.threadId === model.threadId && model.queue !== null && n.params.queue.revision < model.queue.revision;
+      return { ...model, queue: older ? model.queue : n.params.queue, lastFrameAt: now };
     }
 
     case "thread/conversation-provenance/changed": {
@@ -428,6 +524,12 @@ function applyNotificationToThread<M extends ThreadModel>(
       };
     }
 
+    case "thread/pending-mutations/changed": {
+      if (!notificationTargetsThread(n, model)) return model;
+      const pendingMutations = withHeldImageBytes(n.params.pendingMutations, model.pendingMutations ?? []);
+      return { ...model, pendingMutations, startsDue: startsDueIn(model, pendingMutations), lastFrameAt: now };
+    }
+
     case "thread/status/changed": {
       if (!notificationTargetsThread(n, model)) return model;
       const status = n.params.status;
@@ -438,6 +540,7 @@ function applyNotificationToThread<M extends ThreadModel>(
         quotaResumesAt: heldQuotaResumesAt,
         quotaWaitStartedAt: heldQuotaStamp,
         modelRetry: heldChip,
+        startsDue,
         ...rest
       } = model;
       // A wait ends with its turn — a terminal transition, or a replacement:
@@ -476,13 +579,18 @@ function applyNotificationToThread<M extends ThreadModel>(
         ...(rest as M),
         ...(heldChip !== undefined && !endedWaitChip ? { modelRetry: heldChip } : {}),
         ...(n.params.activeTurnId ? { runningTurnId: n.params.activeTurnId } : {}),
+        // A turn that begins takes the start that was due, and a Stop of it can
+        // park the ones behind it.
+        ...(startsDue && (model.status.type === "active" || status.type !== "active") ? { startsDue } : {}),
         status,
-        // The work-clock anchor (activeTurnStartedAt) has no live push to
-        // refresh it, so a cold-hydrated live anchor would keep clocking
-        // now-minus-anchor forever once the turn ends (StatusRow.tsx feeds it to
-        // totalWorkMillis unconditionally). Drop it on any non-active
-        // transition so the model never carries a live anchor while at rest.
-        activeTurnStartedAt: status.type === "active" ? model.activeTurnStartedAt : undefined,
+        // The context, token, cost and work figures, complete: a figure the
+        // block leaves out is one a read leaves out too. A frame without the
+        // block (an older daemon's, a descendant's) updates none of them.
+        ...(n.params.meters ? threadMeterFields(n.params.meters) : {}),
+        // The work-clock anchor belongs to a running turn. Dropped at rest
+        // whatever the frame carries, so the clock never ticks while nothing
+        // runs (StatusRow.tsx feeds it to totalWorkMillis unconditionally).
+        ...(status.type === "active" ? {} : { activeTurnStartedAt: undefined }),
         // A usage-limit wait belongs to ONE running turn, so it ends with that
         // turn's status the same way the anchor above does. The daemon's own
         // end-of-wait signal (a no-delay quota_exceeded retry) does not cover
@@ -693,9 +801,7 @@ function applyNotificationToThread<M extends ThreadModel>(
       // conversion), so the next snapshot would not carry it either. Drop
       // it client-side; only the liveness signal survives.
       // A v6 model shows warnings as overlay notices, and its display turns
-      // are derived, so a minted item would vanish at the next derivation. The
-      // hub's own relay-attach warning (cmd/evener-hub/app_rpc.go) still comes
-      // as this notification and needs a v6 home before Task 20 deletes it.
+      // are derived, so a minted item would vanish at the next derivation.
       // bootGeneration "" (EMPTY_HISTORY's own spelling) means no real read
       // ever stamped one — applyReadModel's caller (a service layer that
       // hydrates outside this package's own snapshot branch) can mint a

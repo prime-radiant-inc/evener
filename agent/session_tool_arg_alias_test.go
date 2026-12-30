@@ -7,13 +7,14 @@ import (
 
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/llm"
 )
 
 // Models sometimes send the intuitive argument name in place of the
 // schema's spelling, with a plain string value. Each case below must fail
 // raw validation (unknown property) and pass after the alias rename, so
-// prepareToolCall heals the call instead of refusing it.
+// toolexec.PrepareToolCall heals the call instead of refusing it.
 func TestPrepareToolCall_RenamesIntuitiveArgNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -51,7 +52,7 @@ func TestPrepareToolCall_RenamesIntuitiveArgNames(t *testing.T) {
 				t.Fatal(err)
 			}
 			call := llm.ToolCallData{ID: "alias-" + tc.name, Name: tc.def.Name, Arguments: json.RawMessage(tc.args)}
-			res := prepareToolCall(call, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
+			res := toolexec.PrepareToolCall(call, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
 			if res.PrevalErr != "" {
 				t.Fatalf("alias call still refused: %s", res.PrevalErr)
 			}
@@ -87,7 +88,7 @@ func TestPrepareToolCall_JobWatchCanonicalSourceWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := llm.ToolCallData{ID: "alias-jw-canonical", Name: def.Name, Arguments: json.RawMessage(`{"operation":"create","source":"job_1","job_id":"job_2"}`)}
-	res := prepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+	res := toolexec.PrepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
 	if res.PrevalErr != "" {
 		t.Fatalf("call refused: %s", res.PrevalErr)
 	}
@@ -143,7 +144,7 @@ func TestPrepareToolCall_JobWatchRefusedKeysSurviveHealing(t *testing.T) {
 				t.Fatal(err)
 			}
 			call := llm.ToolCallData{ID: "refused-" + tc.name, Name: def.Name, Arguments: json.RawMessage(tc.args)}
-			res := prepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+			res := toolexec.PrepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
 			if res.PrevalErr == "" {
 				t.Fatalf("call healed into a watch instead of being refused: %+v", res.Changes)
 			}
@@ -174,7 +175,7 @@ func TestPrepareToolCall_JobWatchNeutralReceiverValuesPass(t *testing.T) {
 				t.Fatal(err)
 			}
 			call := llm.ToolCallData{ID: "neutral-" + tc.name, Name: def.Name, Arguments: json.RawMessage(tc.args)}
-			res := prepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+			res := toolexec.PrepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
 			if res.PrevalErr != "" {
 				t.Fatalf("neutral receiver value refused: %s", res.PrevalErr)
 			}
@@ -194,7 +195,7 @@ func TestPrepareToolCall_JobToolsJobIdIsCanonical(t *testing.T) {
 			t.Fatal(err)
 		}
 		call := llm.ToolCallData{ID: "jid-" + def.Name, Name: def.Name, Arguments: json.RawMessage(`{"job_id":"job_1"}`)}
-		res := prepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+		res := toolexec.PrepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
 		if res.PrevalErr != "" {
 			t.Fatalf("%s: canonical job_id refused: %s", def.Name, res.PrevalErr)
 		}
@@ -204,7 +205,7 @@ func TestPrepareToolCall_JobToolsJobIdIsCanonical(t *testing.T) {
 			}
 		}
 		old := llm.ToolCallData{ID: "old-" + def.Name, Name: def.Name, Arguments: json.RawMessage(`{"target":"job_1"}`)}
-		res2 := prepareToolCall(old, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+		res2 := toolexec.PrepareToolCall(old, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
 		if res2.PrevalErr == "" {
 			t.Fatalf("%s: old target spelling must be a clean break, not healed: %+v", def.Name, res2.Changes)
 		}
@@ -231,7 +232,7 @@ func TestPrepareToolCall_JobToolsRefuseRetiredTarget(t *testing.T) {
 				t.Fatal(err)
 			}
 			call := llm.ToolCallData{ID: "retired-" + tc.name, Name: tc.def.Name, Arguments: json.RawMessage(tc.args)}
-			res := prepareToolCall(call, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
+			res := toolexec.PrepareToolCall(call, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
 			if res.PrevalErr == "" {
 				t.Fatalf("retired target ran instead of refusing: %+v", res.Changes)
 			}
@@ -285,7 +286,7 @@ func TestPrepareToolCall_ContentFamilyCanonical(t *testing.T) {
 				t.Fatal(err)
 			}
 			call := llm.ToolCallData{ID: "cf-" + tc.name, Name: tc.def.Name, Arguments: json.RawMessage(tc.valid)}
-			res := prepareToolCall(call, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
+			res := toolexec.PrepareToolCall(call, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
 			if res.PrevalErr != "" {
 				t.Fatalf("%s: canonical content refused: %s", tc.name, res.PrevalErr)
 			}
@@ -295,7 +296,7 @@ func TestPrepareToolCall_ContentFamilyCanonical(t *testing.T) {
 				}
 			}
 			old := llm.ToolCallData{ID: "old-" + tc.name, Name: tc.def.Name, Arguments: json.RawMessage(tc.old)}
-			res2 := prepareToolCall(old, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
+			res2 := toolexec.PrepareToolCall(old, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
 			if res2.PrevalErr == "" {
 				t.Fatalf("%s: old spelling must be a clean break, not healed: %+v", tc.name, res2.Changes)
 			}
@@ -336,7 +337,7 @@ func TestPrepareToolCall_ArrayValuedPluralArgsAreNotRenamed(t *testing.T) {
 				t.Fatal(err)
 			}
 			call := llm.ToolCallData{ID: "noalias-" + tc.name, Name: tc.def.Name, Arguments: json.RawMessage(tc.args)}
-			res := prepareToolCall(call, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
+			res := toolexec.PrepareToolCall(call, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
 			if res.PrevalErr == "" {
 				t.Fatalf("array-valued call unexpectedly healed: %+v", res.Changes)
 			}
@@ -364,7 +365,7 @@ func TestPrepareToolCall_KeepsRealQueryParamOnToolSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := llm.ToolCallData{ID: "ts", Name: "tool_search", Arguments: json.RawMessage(`{"intent":"Finding job tools","query":"job","path":"x"}`)}
-	res := prepareToolCall(call, reg.Get("tool_search"), []string{"tool_search"}, "tool_search", "communicate", "")
+	res := toolexec.PrepareToolCall(call, reg.Get("tool_search"), []string{"tool_search"}, "tool_search", "communicate", "")
 	if res.PrevalErr != "" {
 		t.Fatalf("tool_search call refused: %s", res.PrevalErr)
 	}

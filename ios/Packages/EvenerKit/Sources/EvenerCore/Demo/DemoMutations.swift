@@ -84,10 +84,12 @@ extension DemoWorld {
 
     /// Starts a turn for the person's words: the answer to a pending
     /// question, a retry after a failure, or a new request.
-    private func startTurn(_ session: DemoSession, text: String, images: [InputItem], clientMutationId: String) {
-        var script = replyScript(for: session, to: text, input: .user(text, images: images))
+    private func startTurn(_ session: DemoSession, text: String, images: [InputItem], clientMutationId: String,
+                           actor: SessionActor? = nil) {
+        let input = DemoInput.user(text, images: images, actor: actor)
+        var script = replyScript(for: session, to: text, input: input)
         if session.status == .failed, var retry = session.afterRetry {
-            retry.input = .user(text, images: images)
+            retry.input = input
             script = retry
             session.afterRetry = nil
         }
@@ -99,7 +101,7 @@ extension DemoWorld {
             session.postedQuestions = []
             session.askRevision += 1
             if var answer = session.afterAnswer {
-                answer.input = .user(text, images: images)
+                answer.input = input
                 script = answer
                 session.afterAnswer = nil
             }
@@ -163,11 +165,12 @@ extension DemoWorld {
         }
     }
 
-    private func steer(_ session: DemoSession, text: String, images: [InputItem], clientMutationId: String) {
+    private func steer(_ session: DemoSession, text: String, images: [InputItem], clientMutationId: String,
+                       actor: SessionActor? = nil) {
         if session.status == .working {
-            recordSteer(session, text: text, clientMutationId: clientMutationId, at: nowMs)
+            recordSteer(session, text: text, actor: actor, clientMutationId: clientMutationId, at: nowMs)
         } else {
-            startTurn(session, text: text, images: images, clientMutationId: clientMutationId)
+            startTurn(session, text: text, images: images, clientMutationId: clientMutationId, actor: actor)
         }
     }
 
@@ -181,8 +184,7 @@ extension DemoWorld {
                 id: entryID, clientMutationId: params.clientMutationId,
                 text: content(of: params.input, in: session).text, input: params.input))
             session.queueRevision += 1
-            emit(.threadQueueChanged, ThreadQueueChangedParams(
-                threadId: session.id, ref: session.ref, queue: queueState(session)), toSubscribersOf: session.id)
+            sendQueue(session)
             if session.status != .working { afterTurnEnded(session) }
             return TurnQueueResponse(receipt: receipt(
                 session, params.clientMutationId, queueEntryIDs: [entryID], state: .pending))
@@ -210,9 +212,7 @@ extension DemoWorld {
             let text = (session.queue.map(\.text) + (extra.text.isEmpty ? [] : [extra.text])).joined(separator: "\n\n")
             session.queue = []
             session.queueRevision += 1
-            emit(.threadQueueChanged, ThreadQueueChangedParams(
-                threadId: session.id, ref: session.ref, queue: queueState(session),
-                consumedClientMutationIds: consumed), toSubscribersOf: session.id)
+            sendQueue(session, consumed: consumed)
             steer(session, text: text, images: extra.images, clientMutationId: params.clientMutationId)
             return TurnDrainAsSteerResponse(receipt: receipt(
                 session, params.clientMutationId, turnID: session.activeTurnID ?? "", state: .pending,
@@ -240,10 +240,8 @@ extension DemoWorld {
                                        clientMutationId: params.clientMutationId)
             session.queue.remove(at: params.index)
             session.queueRevision += 1
-            emit(.threadQueueChanged, ThreadQueueChangedParams(
-                threadId: session.id, ref: session.ref, queue: queueState(session),
-                consumedClientMutationIds: [entry.clientMutationId]), toSubscribersOf: session.id)
-            steer(session, text: entry.text, images: [], clientMutationId: params.clientMutationId)
+            sendQueue(session, consumed: [entry.clientMutationId])
+            steer(session, text: entry.text, images: [], clientMutationId: params.clientMutationId, actor: entry.actor)
             return TurnPromoteQueuedAsSteerResponse(receipt: receipt(
                 session, params.clientMutationId, turnID: session.activeTurnID ?? "", state: .pending,
                 consumed: [entry.clientMutationId]))
@@ -258,8 +256,7 @@ extension DemoWorld {
                                        clientMutationId: params.clientMutationId)
             session.queue.remove(at: params.index)
             session.queueRevision += 1
-            emit(.threadQueueChanged, ThreadQueueChangedParams(
-                threadId: session.id, ref: session.ref, queue: queueState(session)), toSubscribersOf: session.id)
+            sendQueue(session)
             // The receipt names the entry that left
             // (agent/session_client_mutation_queue.go AcceptClientMutationCancelQueued).
             return TurnCancelQueuedResponse(

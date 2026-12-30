@@ -1,9 +1,7 @@
-// New-session drafts live only for this page's lifetime. Per-project launch
-// settings are keyed by the exact working directory used by launch/default
-// resolution, while the first-message composition (prompt, staged attachments
-// and iPhone shares) is one shared composer state across projects and hosts.
-// No image bytes or unsent prompts are persisted. The shared composition owns
-// the async attachment pipeline.
+// New-session drafts, keyed by the exact working directory used by
+// launch/default resolution. Each draft owns its async attachment pipeline and
+// saves itself: a draft with something to lose is one record in browser storage
+// (spawnDraftStorage.ts) that a later page opens again.
 
 import type {
   AdvancedValues,
@@ -15,14 +13,41 @@ import type {
   PluginSelectionState,
   TextSplice,
 } from "@evener/appwire-client";
-import { mergeDraftText, sharedPrefixLength, sharedSuffixLength } from "@evener/appwire-client";
+import {
+  attachmentMarkerKey,
+  checkAttachmentCaps,
+  mergeDraftText,
+  sharedPrefixLength,
+  sharedSuffixLength,
+  validMarkerRanges,
+} from "@evener/appwire-client";
 import { type Dispatch, type SetStateAction, useCallback } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
+import { computeTextDigest, type WebInputAttachment } from "../../stores/attachmentHydration";
+import { createSecureUUID } from "../../stores/secureUUID";
 import { createAttachmentStore, removeAttachmentsByStagedId } from "../session/composer/attachments/useAttachments";
 import { patchSelectionText, type SkillEditorValue, stagedImageRangesAddedBy } from "../session/composer/skillDocument";
 import type { SessionInstanceSelection } from "./instanceAvailability";
 import { resolveInitialDefaults } from "./spawnDefaults";
+import {
+  holdsUnkeptSettings,
+  openDraftId,
+  parseSavedDraft,
+  readAttachmentBytes,
+  readSavedDraft,
+  rememberOpenDraft,
+  removeSavedDraft,
+  type SavedPendingStart,
+  type SavedSpawnBody,
+  type SavedSpawnDraft,
+  type SavedSpawnFields,
+  SPAWN_DRAFT_PREFIX,
+  saveAttachmentBytes,
+  savedDrafts,
+  sweepAttachmentBytes,
+  writeSavedDraft,
+} from "./spawnDraftStorage";
 import { readUrlPrefill } from "./urlPrefill";
 
 interface PromptCompositionFields {
@@ -42,12 +67,18 @@ interface PromptCompositionFields {
    * serialized from the editor; the attachment pipeline's writes reconcile
    * the record across their exact splices. */
   stagedImageRanges?: ImageMarkerRange[];
+  /** Keys (attachmentMarkerKey) of the attachments the saved form named and
+   * storage no longer held. A reference to one of them holds Start. */
+  missingAttachments: readonly string[];
   promptRevision: number;
   selectionRestoreRevision: number;
 }
 
 interface DraftFields extends PromptCompositionFields {
   harness: string;
+  /** Whether the person chose this harness in the form, rather than the draft
+   * starting from saved defaults. Only a choice follows a directory pick. */
+  harnessChosen: boolean;
   /** Explicit ACP harness selector choices (e.g. model, effort), scoped to the
    * host and harness they were chosen for so compact-web pane unmounts keep the
    * draft's selections intact while switching host or harness drops them. */
@@ -98,16 +129,28 @@ interface DraftFields extends PromptCompositionFields {
    * remount restores the dialog, so the binding has to survive it too. */
   createDialogPath: string | null;
   createDialogHost: string | null;
-  pendingStart: { clientMutationId: string; fingerprint: string } | null;
+  /** The key the last start went out under, and whether a press under it ended
+   * without saying whether it made the session. */
+  pendingStart: PendingStart | null;
+  /** The digest of the saved form this draft came from, when the record had left
+   * settings out (SavedSpawnDraft.omittedForm). Null once the person dismisses
+   * that or the session has started. */
+  omittedForm: string | null;
   /** The harness failure the last refused start returned, scoped to the host
    * and harness that attempt used so a draft that changes either stops showing
    * a failure about a launch it no longer describes. */
   startDiagnostic: (HarnessDiagnosticReport & { source: string; harness: string }) | null;
 }
 
-/** One unstarted iPhone share. Its staged tiles' bytes live only in this
- * page's attachment store until the launch commits, so the launch must carry
- * them and acknowledge the share only after `thread/start` succeeds. */
+/** `fingerprint` is the request this page sent under the key. It is null when
+ * the key came from a saved form: `form` then says whether the form is
+ * unchanged, and `launch` is what the next press repeats. */
+export interface PendingStart extends SavedPendingStart {
+  fingerprint: string | null;
+}
+
+/** One unstarted iPhone share. Its staged tiles' bytes live in this draft until
+ * the launch commits, so the launch must carry them and acknowledge the share only after `thread/start` succeeds. */
 export interface PendingShare {
   id: string;
   /** The caption this share placed in the prompt and its offset there, or null
@@ -134,6 +177,43 @@ function captionAt(prompt: string, start: number | null, text: string | null): s
   return prompt.slice(start, start + text.length) === text ? text : null;
 }
 
+/** What this page knows of a draft's record in browser storage. */
+interface SavedState {
+  /** The working directory the draft is keyed by now. */
+  cwd: string;
+  id: string | null;
+  revision: string | null;
+  /** The composition of the last write or read, as compositionKey gives it. */
+  composition: string;
+  /** The last write or read, to skip writing the same again. */
+  body: string;
+  url: string | null;
+  /** While true, changes the form made by itself are not saved. */
+  held: boolean;
+  /** While true, the draft is taking over what storage already holds, or is
+   * between the changes that settle a start. Neither is written. */
+  adopting: boolean;
+  /** Attachments whose bytes this page has handed to storage. */
+  storedBytes: Set<string>;
+  /** Restored attachments whose bytes are still being read. */
+  loading: Set<string>;
+}
+
+function unsaved(cwd: string): SavedState {
+  return {
+    cwd,
+    id: null,
+    revision: null,
+    composition: "",
+    body: "",
+    url: null,
+    held: false,
+    adopting: false,
+    storedBytes: new Set(),
+    loading: new Set(),
+  };
+}
+
 type DraftLaunchFields = Omit<DraftFields, keyof PromptCompositionFields>;
 
 const PROMPT_COMPOSITION_KEYS = {
@@ -143,6 +223,7 @@ const PROMPT_COMPOSITION_KEYS = {
   commandNames: true,
   mentions: true,
   stagedImageRanges: true,
+  missingAttachments: true,
   promptRevision: true,
   selectionRestoreRevision: true,
 } satisfies Record<keyof PromptCompositionFields, true>;
@@ -160,6 +241,7 @@ function createPromptComposition() {
       commandNames: [],
       promptRevision: 0,
       selectionRestoreRevision: 0,
+      missingAttachments: [],
     })),
     attachments: createAttachmentStore(),
   };
@@ -188,10 +270,14 @@ function combinedDraftFields(
     if (Object.keys(launchPatch).length > 0) launch.setState(launchPatch as Partial<DraftLaunchFields>);
   };
   const subscribe: StoreApi<DraftFields>["subscribe"] = (listener) => {
-    const unsubscribers = [
-      composition.subscribe(listener as unknown as Parameters<typeof composition.subscribe>[0]),
-      launch.subscribe(listener as unknown as Parameters<typeof launch.subscribe>[0]),
-    ];
+    let previous = getState();
+    const notify = () => {
+      const next = getState();
+      const last = previous;
+      previous = next;
+      listener(next, last);
+    };
+    const unsubscribers = [composition.subscribe(notify), launch.subscribe(notify)];
     return () => {
       for (const unsubscribe of unsubscribers) unsubscribe();
     };
@@ -200,11 +286,34 @@ function combinedDraftFields(
 }
 
 function createDraft(cwd: string) {
+  const draft = blankDraft(cwd);
+  draft.fields.subscribe((fields, previous) => {
+    const active = spawnDraftsStore.getState().current === draft;
+    const launchChanged = (Object.keys(fields) as (keyof DraftFields)[]).some(
+      (key) => !isPromptCompositionKey(key) && fields[key] !== previous[key],
+    );
+    if (!active && !launchChanged) return;
+    if (
+      fields.promptRevision !== previous.promptRevision ||
+      fields.modelChoiceRevision !== previous.modelChoiceRevision ||
+      fields.pendingStart !== previous.pendingStart
+    )
+      draft.saved.held = false;
+    saveDraft(draft);
+  });
+  draft.attachments.subscribe(() => {
+    if (spawnDraftsStore.getState().current === draft) saveDraft(draft);
+  });
+  return draft;
+}
+
+function blankDraft(cwd: string) {
   const defaults = resolveInitialDefaults({ serverPrefillDir: cwd });
   const savedModel = defaults.model ?? "";
   const composition = sharedComposition;
   const launch = createStore<DraftLaunchFields>(() => ({
     harness: defaults.harness ?? "",
+    harnessChosen: false,
     harnessOptionChoices: null,
     model: savedModel,
     sessionInstances: null,
@@ -226,16 +335,19 @@ function createDraft(cwd: string) {
     createDialogHost: null,
     pendingStart: null,
     startDiagnostic: null,
+    omittedForm: null,
   }));
   return {
     cwd,
     fields: combinedDraftFields(launch, composition.fields),
     attachments: composition.attachments,
     busyRef: { current: false },
+    saved: unsaved(cwd),
   };
 }
 
-export type SpawnDraft = ReturnType<typeof createDraft>;
+export type SpawnDraft = ReturnType<typeof blankDraft>;
+type DraftStores = Pick<SpawnDraft, "fields" | "attachments" | "saved">;
 
 export const spawnDraftsStore = createStore(() => ({
   drafts: new Map<string, SpawnDraft>(),
@@ -245,20 +357,433 @@ export const spawnDraftsStore = createStore(() => ({
   prefillRevision: 0,
 }));
 
+/** The fields a saved form keeps. Everything else is this page's own state. */
+function savedFields(fields: DraftFields): SavedSpawnFields {
+  return {
+    prompt: fields.prompt,
+    skillNames: fields.skillNames,
+    commandNames: fields.commandNames,
+    mentions: fields.mentions,
+    stagedImageRanges: fields.stagedImageRanges,
+    pendingShares: fields.pendingShares,
+    harness: fields.harness,
+    harnessChosen: fields.harnessChosen,
+    harnessOptionChoices: fields.harnessOptionChoices,
+    model: fields.model,
+    modelChoiceRevision: fields.modelChoiceRevision,
+    sessionInstances: fields.sessionInstances,
+    reasoningEffort: fields.reasoningEffort,
+    accessMode: fields.accessMode,
+    source: fields.source,
+    manager: fields.manager,
+    advancedOverrides: fields.advancedOverrides,
+    advancedValues: fields.advancedValues,
+    pluginSelection: fields.pluginSelection,
+  };
+}
+
+type StartForm = Omit<
+  SavedSpawnFields,
+  "pendingShares" | "modelChoiceRevision" | "harnessChosen" | "stagedImageRanges"
+>;
+type StartFormAttachments = readonly Pick<WebInputAttachment, "marker" | "kind" | "contentSha">[];
+
+function byName(settings: object): [string, unknown][] {
+  return Object.entries(settings).sort(([left], [right]) => (left < right ? -1 : 1));
+}
+
+/** Digest of everything the person put into a form that is about to start,
+ * including the settings its record leaves out: the one-way hash is all storage
+ * learns of them. The hub's defaults are not in it, so a page that has not read
+ * them again still recognizes the form an earlier page launched. Launch settings
+ * and environment variables count by name, because the order they were entered in
+ * is no part of the request. */
+export function startFormKey(cwd: string, form: StartForm, attachments: StartFormAttachments): string {
+  const { env, ...overrides } = form.advancedOverrides;
+  // File mentions are editing-only identity, as in spawnRequestFingerprint.
+  const mentions = form.mentions?.filter((mention) => mention.kind !== "file") ?? [];
+  return computeTextDigest(
+    JSON.stringify([
+      cwd,
+      form.source,
+      form.prompt,
+      form.skillNames,
+      form.commandNames,
+      mentions,
+      attachments.map((item) => [item.marker, item.kind ?? "image", item.contentSha]),
+      form.harness,
+      form.harnessOptionChoices,
+      form.model,
+      form.sessionInstances,
+      form.reasoningEffort,
+      form.accessMode,
+      form.manager,
+      byName(overrides),
+      byName(env ?? {}),
+      form.pluginSelection,
+    ]),
+  );
+}
+
+function bodyFormKey(body: SavedSpawnBody): string {
+  return startFormKey(body.cwd, body.fields, body.attachments);
+}
+
+/** What the person would lose with a record: the words, the attachments and the
+ * identity of an unanswered Start. */
+function compositionKey(body: SavedSpawnBody): string {
+  return JSON.stringify([
+    body.fields.prompt,
+    body.fields.skillNames,
+    body.fields.commandNames,
+    body.attachments.map((item) => item.stagedId),
+    body.pendingStart?.clientMutationId,
+  ]);
+}
+
+interface DraftBody extends SavedSpawnBody {
+  omittedForm: string | null;
+}
+
+function draftBody({ fields, attachments, saved }: DraftStores): DraftBody {
+  const state = fields.getState();
+  const kept: SavedSpawnBody["attachments"] = [];
+  for (const {
+    stagedId,
+    marker,
+    kind,
+    name,
+    mediaType,
+    width,
+    height,
+    size,
+    contentSha,
+    ...item
+  } of attachments.getState().items) {
+    // A tile still being prepared has no bytes to come back to.
+    if (stagedId === undefined || (item.pending ? !saved.loading.has(stagedId) : item.blob === undefined)) continue;
+    const next = { stagedId, marker, kind, name, mediaType, width, height, size, contentSha };
+    if (checkAttachmentCaps([...kept, next].map((each) => ({ kind: each.kind, size: each.size ?? 0 }))) === undefined)
+      kept.push(next);
+  }
+  const { pendingStart, busy } = state;
+  return {
+    cwd: saved.cwd,
+    fields: savedFields(state),
+    attachments: kept,
+    pendingStart: pendingStart && {
+      clientMutationId: pendingStart.clientMutationId,
+      // A page that ends while the answer is outstanding leaves it unknown.
+      uncertain: pendingStart.uncertain || busy,
+      form: pendingStart.form,
+      launch: pendingStart.launch,
+    },
+    omittedForm: state.omittedForm,
+  };
+}
+
+/** Whether the form still names the machine and the folder of a start that has no
+ * answer yet. That machine may have carried it out, so only the person moves
+ * such a form. */
+export function namesUnansweredStart({ pendingStart, busy, source }: DraftFields, cwd: string): boolean {
+  if (pendingStart === null || !(pendingStart.uncertain || busy)) return false;
+  return pendingStart.launch.source === source && pendingStart.launch.cwd === cwd;
+}
+
+/** A form with nothing to lose. An empty form is a valid start, so one whose
+ * Start has no answer yet still has its key to lose, also while the settings
+ * its record left out have not all been entered again. */
+function isBlankBody(body: DraftBody): boolean {
+  return (
+    body.fields.prompt.trim() === "" &&
+    body.attachments.length === 0 &&
+    (body.pendingStart === null || (body.omittedForm === null && body.pendingStart.form !== bodyFormKey(body)))
+  );
+}
+
+/** Writes the draft's record, or removes it when nothing is left to lose.
+ * Storage that refuses leaves the draft in this page's memory, and the next
+ * change tries again. */
+function saveDraft(draft: DraftStores): void {
+  const { saved } = draft;
+  if (saved.held || saved.adopting) return;
+  const body = draftBody(draft);
+  const encoded = JSON.stringify(body);
+  if (encoded === saved.body) {
+    saveNewBytes(draft, body);
+    return;
+  }
+  const stored = saved.id === null ? null : readSavedDraft(saved.id);
+  if (isBlankBody(body)) {
+    // A record another tab has written since holds that tab's words.
+    if (stored && (stored.revision === saved.revision || compositionKey(stored) === saved.composition))
+      removeSavedDraft(stored);
+    Object.assign(saved, { id: null, revision: null, composition: "", body: encoded, storedBytes: new Set() });
+    return;
+  }
+  const composition = compositionKey(body);
+  if (saved.id !== null && stored?.revision !== saved.revision) {
+    const theirs = stored ? compositionKey(stored) : null;
+    if (theirs !== saved.composition && theirs !== composition) {
+      // Another tab started, emptied or rewrote this record. A copy the person
+      // has not touched here is not brought back; one they have keeps a record
+      // of its own beside the other.
+      if (composition === saved.composition) return;
+      Object.assign(saved, { id: null, storedBytes: new Set() });
+    }
+  }
+  const { current, lastPrefillURL } = spawnDraftsStore.getState();
+  const isCurrent = current?.fields === draft.fields;
+  if (isCurrent && lastPrefillURL !== null) saved.url = lastPrefillURL;
+  const id = saved.id ?? createSecureUUID();
+  const revision = createSecureUUID();
+  const omittedForm = body.omittedForm !== null || holdsUnkeptSettings(body.fields) ? bodyFormKey(body) : undefined;
+  if (!writeSavedDraft({ version: 1, id, revision, editedAt: Date.now(), url: saved.url, ...body, omittedForm }))
+    return;
+  const droppedBytes = [...saved.storedBytes].filter(
+    (held) => !body.attachments.some((item) => item.stagedId === held),
+  );
+  Object.assign(saved, { id, revision, composition, body: encoded });
+  if (isCurrent) rememberOpenDraft(id);
+  saveNewBytes(draft, body);
+  if (droppedBytes.length > 0) {
+    for (const stagedId of droppedBytes) saved.storedBytes.delete(stagedId);
+    void sweepAttachmentBytes();
+  }
+}
+
+function saveNewBytes({ attachments, saved }: DraftStores, body: SavedSpawnBody): void {
+  const { storedBytes } = saved;
+  for (const { stagedId } of body.attachments) {
+    const blob = attachments.getState().items.find((item) => item.stagedId === stagedId)?.blob;
+    if (saved.id === null || blob === undefined || storedBytes.has(stagedId)) continue;
+    storedBytes.add(stagedId);
+    saveAttachmentBytes(stagedId, blob).catch(() => storedBytes.delete(stagedId));
+  }
+}
+
+/** A draft holding a saved form. Its attachments show as tiles at once and are
+ * ready when their bytes have been read. */
+function restoreDraft(record: SavedSpawnDraft): SpawnDraft {
+  const freshComposition = spawnDraftsStore.getState().current === null;
+  const { id, revision, url, cwd, fields, attachments, pendingStart } = record;
+  const draft = createDraft(cwd);
+  draft.saved.adopting = true;
+  const restored = savedFields({ ...draft.fields.getState(), ...fields });
+  const restoredPendingStart = pendingStart && {
+    ...pendingStart,
+    uncertain: pendingStart.uncertain !== false,
+    fingerprint: null,
+  };
+  if (freshComposition) {
+    const stagedImageRanges = validMarkerRanges(fields.prompt, fields.stagedImageRanges);
+    const named = new Set(attachments.map((item) => attachmentMarkerKey(item.kind, item.marker)));
+    draft.fields.setState({
+      ...restored,
+      stagedImageRanges,
+      pendingStart: restoredPendingStart,
+      missingAttachments: stagedImageRanges
+        .map((range) => attachmentMarkerKey(range.kind, range.marker))
+        .filter((key) => !named.has(key)),
+      omittedForm: record.omittedForm ?? null,
+    });
+    for (const item of attachments) draft.saved.loading.add(item.stagedId);
+    draft.attachments.getState().nextMarkerRef.current = Math.max(
+      0,
+      ...attachments.map((item) => item.marker),
+      ...stagedImageRanges.map((range) => range.marker),
+    );
+    draft.attachments.setState({ items: attachments.map((item) => ({ ...item, pending: true })) });
+    if (attachments.length > 0) void loadAttachments(draft);
+  } else {
+    // The composition belongs to the page, not to this folder: only the
+    // folder's launch settings and pending start come back with it.
+    const {
+      prompt: _prompt,
+      pendingShares: _pendingShares,
+      skillNames: _skillNames,
+      commandNames: _commandNames,
+      mentions: _mentions,
+      stagedImageRanges: _stagedImageRanges,
+      ...launchFields
+    } = restored;
+    draft.fields.setState({
+      ...launchFields,
+      pendingStart: restoredPendingStart,
+      omittedForm: record.omittedForm ?? null,
+    });
+  }
+  Object.assign(draft.saved, { id, revision, url });
+  finishAdopting(draft);
+  return draft;
+}
+
+/** Takes the draft as it stands for what storage holds, so that only a later
+ * change is written. */
+function finishAdopting(draft: DraftStores): void {
+  const body = draftBody(draft);
+  Object.assign(draft.saved, { adopting: false, composition: compositionKey(body), body: JSON.stringify(body) });
+}
+
+const RETRY_CAP_MS = 30_000;
+
+/** Reads a restored draft's bytes, again and again while storage cannot answer:
+ * dropping a tile for that would lose an attachment that is still there. */
+async function loadAttachments(draft: DraftStores, retryMs = 1000): Promise<void> {
+  const { loading, storedBytes } = draft.saved;
+  let bytes: Map<string, Blob>;
+  try {
+    bytes = await readAttachmentBytes([...loading]);
+  } catch {
+    setTimeout(() => void loadAttachments(draft, Math.min(retryMs * 2, RETRY_CAP_MS)), retryMs);
+    return;
+  }
+  const missing: string[] = [];
+  const items = draft.attachments.getState().items.flatMap((item) => {
+    if (item.stagedId === undefined || !loading.has(item.stagedId)) return [item];
+    const blob = bytes.get(item.stagedId);
+    if (blob !== undefined) return [{ ...item, blob, pending: false }];
+    missing.push(attachmentMarkerKey(item.kind, item.marker));
+    return [];
+  });
+  for (const stagedId of bytes.keys()) storedBytes.add(stagedId);
+  loading.clear();
+  // Bytes that are not there are no edit of the person's. One made since the
+  // form opened is already in the record.
+  draft.saved.adopting = missing.length > 0;
+  if (missing.length > 0)
+    draft.fields.setState((fields) => ({ missingAttachments: [...fields.missingAttachments, ...missing] }));
+  draft.attachments.setState({ items });
+  if (missing.length > 0) finishAdopting(draft);
+}
+
+/** The saved form this tab showed last, or else the one edited last, of `cwd`
+ * when one is named. */
+function savedDraftToOpen(cwd?: string): SavedSpawnDraft | undefined {
+  const candidates = savedDrafts().filter((draft) => cwd === undefined || draft.cwd === cwd);
+  const open = openDraftId();
+  return candidates.find((draft) => draft.id === open) ?? candidates[0];
+}
+
+/** Whether a saved form holds this iPhone share, open on this page or not. */
+export function savedFormHoldsShare(shareId: string): boolean {
+  return savedDrafts().some((draft) => draft.fields.pendingShares.some((share) => share.id === shareId));
+}
+
+/** Keeps what the form changes by itself out of storage until the person changes
+ * the form or starts it: an offline host sends the form back to this hub, and
+ * the saved form still names the host the person chose. */
+export function holdDraftSaving(draft: SpawnDraft): void {
+  draft.saved.held = true;
+}
+
+export function resumeDraftSaving(draft: SpawnDraft): void {
+  draft.saved.held = false;
+  saveDraft(draft);
+}
+
+/** Removes every record that still holds exactly the form the hub has now
+ * answered for: another tab, or a link that replaced the text, may have kept
+ * one under its own id. */
+function forgetStartedForm(clientMutationId: string): void {
+  for (const record of savedDrafts()) {
+    if (record.pendingStart?.clientMutationId !== clientMutationId) continue;
+    if (record.pendingStart.form === (record.omittedForm ?? bodyFormKey(record))) removeSavedDraft(record);
+  }
+}
+
+/** Settles a start that made its session: `clear` takes what was sent out of the
+ * draft. Storage gets only the outcome, because another tab takes a record with
+ * part of the sent message left in it for a different one and saves the sent
+ * message again. */
+export function settleStartedForm(draft: SpawnDraft, clientMutationId: string | undefined, clear: () => void): void {
+  if (clientMutationId) forgetStartedForm(clientMutationId);
+  draft.saved.adopting = true;
+  try {
+    clear();
+  } finally {
+    draft.saved.adopting = false;
+  }
+  saveDraft(draft);
+}
+
+function holdsSameMessage(left: SavedSpawnBody, right: SavedSpawnBody): boolean {
+  return compositionKey({ ...left, pendingStart: null }) === compositionKey({ ...right, pendingStart: null });
+}
+
+/** Saves the message this tab shows again, under an id of its own, when another
+ * tab has put a different one in its record. The tab whose write is in storage
+ * keeps the record, so of two that both wrote only the other one moves. */
+function keepReplacedMessage(draft: SpawnDraft, replaced: SavedSpawnDraft, record: SavedSpawnDraft): void {
+  const { saved } = draft;
+  const body = draftBody(draft);
+  if (holdsSameMessage(record, body) || !holdsSameMessage(replaced, body)) return;
+  if (readSavedDraft(record.id)?.revision === saved.revision) return;
+  const own = { id: createSecureUUID(), revision: createSecureUUID() };
+  if (!writeSavedDraft({ ...replaced, ...own })) return;
+  Object.assign(saved, own, { storedBytes: new Set() });
+  if (spawnDraftsStore.getState().current?.fields === draft.fields) rememberOpenDraft(own.id);
+  saveNewBytes(draft, body);
+}
+
+// What another tab writes over a record this tab shows. A tab that shows the
+// same untouched form takes the key another tab started it under, so Start here
+// finds that session and makes no second one.
+function followOtherTab(event: StorageEvent): void {
+  if (!event.key?.startsWith(SPAWN_DRAFT_PREFIX)) return;
+  const record = parseSavedDraft(event.newValue);
+  if (!record) return;
+  const replaced = parseSavedDraft(event.oldValue);
+  for (const draft of spawnDraftsStore.getState().drafts.values()) {
+    if (draft.saved.id !== record.id) continue;
+    if (replaced) keepReplacedMessage(draft, replaced, record);
+    if (!record.pendingStart || draft.saved.id !== record.id || draft.busyRef.current) continue;
+    const body = draftBody(draft);
+    if (compositionKey(body) !== draft.saved.composition) continue;
+    // A copy still waiting for left-out settings is known by the digest it was
+    // saved with. Start compares the whole form again before it uses the key.
+    if (![body.omittedForm, bodyFormKey(body)].includes(record.pendingStart.form)) continue;
+    draft.saved.adopting = true;
+    draft.fields.setState({ pendingStart: { ...record.pendingStart, uncertain: true, fingerprint: null } });
+    draft.saved.revision = record.revision;
+    finishAdopting(draft);
+  }
+}
+
 export function selectSpawnDirectory(cwd: string): SpawnDraft {
   const state = spawnDraftsStore.getState();
   let draft = state.drafts.get(cwd);
   const drafts = new Map(state.drafts);
+  const record = draft ? undefined : savedDraftToOpen(cwd);
   // Composing before choosing the first folder is supported: selecting it
   // assigns the unscoped draft rather than throwing away that initial work.
-  if (!draft && cwd !== "" && state.current?.cwd === "") {
+  if (!draft && cwd !== "" && state.current?.cwd === "" && !(record && isBlankBody(draftBody(state.current)))) {
     draft = { ...state.current, cwd };
     drafts.delete("");
   }
-  draft ??= createDraft(cwd);
+  draft ??= record ? restoreDraft(record) : createDraft(cwd);
   drafts.set(cwd, draft);
   spawnDraftsStore.setState({ drafts, current: draft });
+  draft.saved.cwd = cwd;
+  saveDraft(draft);
+  if (draft.saved.id !== null) rememberOpenDraft(draft.saved.id);
   return draft;
+}
+
+/** Points a draft at the host its directory was picked on, reporting whether
+ * the host changed. What the previous host vouched for (its plugin names, a
+ * pending create confirmation) does not describe the new one and is dropped. A
+ * draft whose launch is in flight keeps the host that launch is using. */
+export function retargetSpawnDraft(draft: SpawnDraft, source: string): boolean {
+  if (draft.busyRef.current || draft.fields.getState().source === source) return false;
+  draft.fields.setState({
+    source,
+    pluginSelection: { mode: "default" },
+    knownSelectionIssues: [],
+    createDialogPath: null,
+    createDialogHost: null,
+  });
+  return true;
 }
 
 /** Writes editor text and keeps the draft's selection identities in sync. */
@@ -374,8 +899,45 @@ function shortenCaptions(fields: DraftFields, kept: number): PendingShare[] {
   return shares;
 }
 
+/** The prompt with a pending share's caption cut out, or null when the caption
+ * it names no longer survives in that prompt. The blank line that separated
+ * the caption from the person's own text goes with it. */
+function exciseShareCaption(prompt: string, shareStart: number | null, shareText: string | null): string | null {
+  const shown = captionAt(prompt, shareStart, shareText);
+  if (shown === null || shareStart === null) return null;
+  const removeStart =
+    shareStart >= 2 && prompt.slice(shareStart - 2, shareStart) === "\n\n" ? shareStart - 2 : shareStart;
+  return prompt.slice(0, removeStart) + prompt.slice(shareStart + shown.length);
+}
+
+type CaptionedShare = PendingShare & { text: string; start: number };
+
+/** The shares whose caption is still placed in the source prompt, ordered so an
+ * excision leaves every earlier offset valid. */
+function captionedShares(shares: readonly PendingShare[]): CaptionedShare[] {
+  return shares
+    .filter((share): share is CaptionedShare => share.text !== null && share.start !== null)
+    .sort((left, right) => right.start - left.start);
+}
+
+/** Cuts each share's caption out of `prompt`, from the end backwards. A caption
+ * the person already deleted maps to null; its share still travels without one. */
+function exciseShareCaptions(
+  prompt: string,
+  shares: readonly CaptionedShare[],
+): { prompt: string; captions: Map<string, string | null> } {
+  const captions = new Map<string, string | null>();
+  let remaining = prompt;
+  for (const share of shares) {
+    const excised = exciseShareCaption(remaining, share.start, share.text);
+    captions.set(share.id, excised === null ? null : share.text);
+    if (excised !== null) remaining = excised;
+  }
+  return { prompt: remaining, captions };
+}
+
 /** The shares a launch has not acknowledged yet. Acknowledging a share retires
- * its App Group copy, so an id the launch placed must leave the composer. */
+ * its App Group copy, so an id the launch placed must leave the draft. */
 export function withoutPlacedShares(
   shares: readonly PendingShare[],
   placedIds: readonly string[],
@@ -387,7 +949,7 @@ export function withoutPlacedShares(
 
 /** Whether a share's receipt rides the files it brought rather than only its
  * caption. A share that brought files always does, even when every one of them
- * has left the composer: a caption cannot stand for a file the App Group copy
+ * has left the draft: a caption cannot stand for a file the App Group copy
  * still holds. */
 function shareRidesFiles(share: PendingShare): boolean {
   return share.filesBrought > 0;
@@ -435,17 +997,34 @@ export function reseedSpawnDirectory(draft: SpawnDraft, cwd: string): void {
   const reseeded = { ...draft, cwd };
   drafts.set(cwd, reseeded);
   spawnDraftsStore.setState({ drafts, current: reseeded });
+  reseeded.saved.cwd = cwd;
+  saveDraft(reseeded);
+}
+
+/** Whether the page was loaded at the address it shows, rather than having
+ * navigated there since. */
+function pageLoadedHere(): boolean {
+  const [entry] = performance.getEntriesByType?.("navigation") ?? [];
+  return entry === undefined || entry.name === window.location.href;
 }
 
 export function applySpawnURL(onNavigation = false): void {
   const state = spawnDraftsStore.getState();
   const isNew = window.location.pathname === "/new";
+  // A reload goes on with the form this tab had open: its address has given
+  // that form its prefill already.
+  const saved = state.current ? undefined : savedDraftToOpen();
+  if (saved && isNew && saved.id === openDraftId() && saved.url === window.location.href && pageLoadedHere()) {
+    spawnDraftsStore.setState({ lastPrefillURL: window.location.href });
+    selectSpawnDirectory(saved.cwd);
+    return;
+  }
   const applyPrefill = isNew && (onNavigation || state.lastPrefillURL !== window.location.href);
   const prefill = applyPrefill ? readUrlPrefill(window.location.search) : {};
   // A bare /new restores the last in-app selection even if no launch has ever
   // saved the global working-directory default.
   const urlDir = prefill.dir?.trim();
-  const cwd = urlDir || (state.current?.cwd ?? resolveInitialDefaults({}).workingDir ?? "");
+  const cwd = urlDir || (state.current?.cwd ?? saved?.cwd ?? resolveInitialDefaults({}).workingDir ?? "");
   const draft = selectSpawnDirectory(cwd);
   if (applyPrefill) {
     if (prefill.prompt) {
@@ -457,7 +1036,14 @@ export function applySpawnURL(onNavigation = false): void {
         const stagedIds = current.pendingShares.flatMap((share) => share.stagedIds);
         if (stagedIds.length > 0) removeAttachmentsByStagedId(draft.attachments, new Set(stagedIds));
         draft.fields.setState({ pendingShares: [] });
+        // The iPhone offers the shares again, so their captions go too.
+        updateSpawnPrompt(draft, exciseShareCaptions(current.prompt, captionedShares(current.pendingShares)).prompt);
       }
+      // A link's text replaces the words on screen. Their record stays, for the
+      // next page that opens this directory's form.
+      const { prompt } = draft.fields.getState();
+      if (prompt.trim() !== "" && prefill.prompt !== prompt)
+        Object.assign(draft.saved, { ...unsaved(draft.cwd), loading: draft.saved.loading });
       setDraftField(draft, "prompt", prefill.prompt);
       // The prefill is fresh prose: it stages nothing, so the replaced
       // prompt's staged record must not survive to mark a literal in it.
@@ -478,6 +1064,7 @@ export function applySpawnURL(onNavigation = false): void {
 // protects. A remount with no intervening navigation fires no popstate and
 // keeps the marker, so its suppression of a redundant re-apply survives.
 if (typeof window !== "undefined") {
+  window.addEventListener("storage", followOtherTab);
   window.addEventListener("popstate", () => {
     const state = spawnDraftsStore.getState();
     if (window.location.pathname === "/new") {

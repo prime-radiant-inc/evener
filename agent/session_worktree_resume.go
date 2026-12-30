@@ -116,7 +116,7 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 	}
 
 	// The path must still exist and still be a real (linked) worktree.
-	if !worktreeGitEntryExists(filepath.Join(target, ".git")) {
+	if !worktree.CheckoutPresent(target) {
 		notice(fmt.Sprintf("previous working directory %s no longer exists", target))
 		return nil
 	}
@@ -136,37 +136,39 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 		notice(fmt.Sprintf("previous working directory %s is no longer part of a git repository (%v)", target, err))
 		return nil
 	}
+	mainRoot := project.CanonicalPath
+	controlEnv := local.WithControlPolicy(mainRoot)
+	defer func() { _ = controlEnv.DisposeSessionScratch() }()
+	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
 	if meta.WorktreeManaged {
-		worktreeRoot, rootErr := s.worktreeRootForProject(s.currentStateDir(), project)
+		recordsRoot, rootErr := s.worktreeRecordsRootForProject(s.currentStateDir(), project)
 		if rootErr != nil {
 			notice(fmt.Sprintf("previous managed worktree %s could not be resolved (%v)", target, rootErr))
 			return nil
 		}
-		canonicalTarget := canonicalOrClean(target)
-		canonicalProjectDir := canonicalOrClean(filepath.Join(worktreeRoot, project.ID))
-		if !isUnderManagedDir(canonicalTarget, canonicalProjectDir) {
-			notice(fmt.Sprintf("previous managed worktree %s is outside project lane %s", target, canonicalProjectDir))
+		canonicalTarget := worktree.CanonicalOrClean(target)
+		owned := worktree.ReadIndex(run, recordsRoot, project, s.cfg.WorktreeDir)
+		if !owned.Records(canonicalTarget) {
+			notice(fmt.Sprintf("previous managed worktree %s is not one of this project's managed worktrees", target))
 			return nil
 		}
 		// Use the canonical target for registry, lock, and re-entry operations;
 		// persisted paths may be symlink aliases of the registered worktree.
 		target = canonicalTarget
 	}
-	mainRoot := project.CanonicalPath
-	controlEnv := local.WithWorkingDirectory(mainRoot)
-	defer func() { _ = controlEnv.DisposeSessionScratch() }()
-	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
 
 	// The path must still be a worktree git's own registry knows about (spec
 	// §7: "validated as in switch by path").
-	out, err := run("worktree", "list", "--porcelain")
+	entries, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		notice(fmt.Sprintf("previous working directory %s could not be verified as a worktree (%v)", target, err))
 		return nil
 	}
+	var entry worktree.PorcelainEntry
 	registered := false
-	for _, e := range worktree.ParsePorcelain(out) {
-		if canonicalOrClean(e.Path) == target {
+	for _, e := range entries {
+		if worktree.CanonicalOrClean(e.Path) == target {
+			entry = e
 			registered = true
 			break
 		}
@@ -183,15 +185,7 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 	// non-managed worktree carries no evener lock at all (spec §4 by-path step
 	// 3), so it re-enters unconditionally.
 	if meta.WorktreeManaged {
-		// The registry check above already read the listing, and the runner
-		// memoizes it, so this derives the lock state from the entries in hand
-		// rather than issuing a second identical read.
-		locked, reason := lockStateFromPorcelain(worktree.ParsePorcelain(out), target)
-		st := worktree.Unlocked
-		if locked {
-			st = worktree.ClassifyReason(reason, s.id, "")
-		}
-		switch worktree.Decide(worktree.EvResumeReenter, st) {
+		switch worktree.Decide(worktree.EvResumeReenter, entry.LockState(s.id, "")) {
 		case worktree.ActLock:
 			marker := worktree.FormatSessionMarker(s.id)
 			if _, err := run("worktree", "lock", "--reason", marker, target); err != nil {
@@ -203,7 +197,7 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 			// session's own marker; adopt it rather than re-lock (a literal
 			// re-lock is fatal on git).
 		default: // ActRefuseToRestoreRoot: foreign (or delegate-owned) lock.
-			occupant := reason
+			occupant := entry.LockReason
 			if occupant == "" {
 				occupant = "an unknown owner"
 			}
@@ -212,9 +206,9 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 		}
 	}
 
-	// Re-enter: root the env in the worktree directly. No swapEnvAndRefresh
-	// here — see the doc comment above.
-	reentered, err := reroot(target)
+	// Re-enter: root the env where the session was in the worktree. No
+	// swapEnvAndRefresh here — see the doc comment above.
+	reentered, err := reroot(worktree.DirectoryInLane(meta.EnvInfo.WorkingDir, target))
 	if err != nil {
 		return err
 	}
@@ -240,19 +234,14 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 	return nil
 }
 
-func worktreeGitEntryExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
-}
-
 // applyInitInsideWorktreeLock implements the native worktree tools spec §5
 // lock-state-machine table row "session init, launch cwd inside a managed
 // worktree": when a session's env is already rooted inside a managed
 // worktree and occupancy is not already tracked (resumeWorktreeReentry, if
 // it ran, would have set it), apply the idempotent EvInitInside lock rule so
-// the session is not silently prune-collectible mid-session (spec §5
+// the session is not silently sweep-collectible mid-session (spec §5
 // occupancy locks, rev-7 review finding: "a session merely launched inside a
-// kept lane held no lock and was prune-collectible mid-session"). A foreign
+// kept lane held no lock and was sweep-collectible mid-session"). A foreign
 // lock warns loudly and continues co-occupying rather than refusing — a
 // session cannot be un-launched (spec §5: "if the lane is foreign-locked the
 // session continues but warns loudly that it is co-occupying").
@@ -271,7 +260,7 @@ func worktreeGitEntryExists(path string) bool {
 //
 // The function decides repo-ness from its own structural facts —
 // ResolveProjectWith (a managed-lane root resolves from its linked-worktree
-// `.git` pointer) and projectIsGitCheckout — NOT from the caller's
+// `.git` pointer) and worktree.ProjectIsGitCheckout — NOT from the caller's
 // session-start git snapshot. That snapshot's IsGitRepo comes from snapshotGit,
 // which reports a probe that timed out or failed as "not a repo"; gating this
 // function on it let a starved probe silently disable the occupancy lock
@@ -306,10 +295,7 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	if !ok {
 		return
 	}
-	activeRoot := local.WorkingDirectory()
-	if resolved, err := filepath.EvalSymlinks(activeRoot); err == nil {
-		activeRoot = resolved
-	}
+	activeRoot := worktree.CanonicalOrClean(local.WorkingDirectory())
 	project, err := identifier.ResolveProjectWith(activeRoot, execenv.NewProjectResolver(local))
 	if err != nil {
 		// A resolution failure is a genuine silent give-up: the session cannot
@@ -323,10 +309,10 @@ func (s *Session) applyInitInsideWorktreeLock() {
 		})
 		return
 	}
-	if !projectIsGitCheckout(project) {
+	if !worktree.ProjectIsGitCheckout(project) {
 		return
 	}
-	worktreeRoot, err := s.worktreeRootForProject(s.currentStateDir(), project)
+	recordsRoot, err := s.worktreeRecordsRootForProject(s.currentStateDir(), project)
 	if err != nil {
 		// Buffered, not emitted directly: this runs from initSessionState,
 		// strictly before emitSessionStartEnvelope, on BOTH NewSession and
@@ -335,52 +321,47 @@ func (s *Session) applyInitInsideWorktreeLock() {
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: fmt.Sprintf("could not resolve managed worktree state: %v", err)})
 		return
 	}
-	projectDir := filepath.Join(worktreeRoot, project.ID)
-
-	if !isUnderManagedDir(activeRoot, projectDir) {
-		return
-	}
-
-	controlEnv := local.WithWorkingDirectory(project.CanonicalPath)
+	controlEnv := local.WithControlPolicy(project.CanonicalPath)
 	defer func() { _ = controlEnv.DisposeSessionScratch() }()
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
-	locked, reason, err := lockStateOf(run, activeRoot)
+	lane, ok := worktree.ReadIndex(run, recordsRoot, project, s.cfg.WorktreeDir).LaneHolding(activeRoot)
+	if !ok {
+		return
+	}
+	entry, err := worktree.ReadEntry(run, lane)
 	if err != nil {
-		// Buffered — see the worktreeRootForProject error branch above.
+		// Buffered — see the worktreeRecordsRootForProject error branch above.
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
-			Message: fmt.Sprintf("could not inspect the lock on worktree %s at session start: %v", activeRoot, err),
+			Message: fmt.Sprintf("could not inspect the lock on worktree %s at session start: %v", lane, err),
 		})
 		return
 	}
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, s.id, "")
-	}
+	st := entry.LockState(s.id, "")
 	switch worktree.Decide(worktree.EvInitInside, st) {
 	case worktree.ActLock:
 		marker := worktree.FormatSessionMarker(s.id)
-		if _, err := run("worktree", "lock", "--reason", marker, activeRoot); err != nil {
-			// Buffered — see the worktreeRootForProject error branch above.
+		if _, err := run("worktree", "lock", "--reason", marker, lane); err != nil {
+			// Buffered — see the worktreeRecordsRootForProject error branch above.
 			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
-				Message: fmt.Sprintf("failed to lock worktree %s at session start: %v", activeRoot, err),
+				Message: fmt.Sprintf("failed to lock worktree %s at session start: %v", lane, err),
 			})
 			return
 		}
 	case worktree.ActAdopt:
 		// Crash-resume case: already carries our own marker.
 	case worktree.ActWarnCoOccupy:
-		occupant := reason
+		occupant := entry.LockReason
 		if occupant == "" {
 			occupant = "an unknown owner"
 		}
-		// Buffered — see the worktreeRootForProject error branch above.
+		// Buffered — see the worktreeRecordsRootForProject error branch above.
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
-			Message: fmt.Sprintf("session started inside worktree %s, which is locked by %s; continuing and co-occupying it", activeRoot, occupant),
+			Message: fmt.Sprintf("session started inside worktree %s, which is locked by %s; continuing and co-occupying it", lane, occupant),
 		})
 	}
 
 	s.mu.Lock()
-	s.worktreeCurrentPath = activeRoot
+	s.worktreeCurrentPath = lane
 	s.worktreeCurrentManaged = true
 	s.mu.Unlock()
 }

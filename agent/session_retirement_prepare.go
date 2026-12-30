@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -176,29 +177,28 @@ func (s *Session) retirementLaneEvidence(ctx context.Context) ([]retirementLaneE
 		return nil, nil
 	}
 	run := s.newWorktreeGitRunner(ctx, s.currentEnv())
-	out, err := run("worktree", "list", "--porcelain")
+	entries, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		return nil, fmt.Errorf("retirement preparation: lane %q lock read: %w", path, err)
 	}
-	entries := worktree.ParsePorcelain(out)
-	target := canonicalOrClean(path)
-	locked, reason := lockStateFromPorcelain(entries, target)
-	if !locked {
+	target := worktree.CanonicalOrClean(path)
+	entry, _ := worktree.EntryAt(entries, target)
+	if !entry.Locked {
 		return nil, fmt.Errorf("retirement preparation: occupied lane %q is not locked", target)
 	}
-	state := worktree.ClassifyReason(reason, sessionID, delegateID)
+	state := entry.LockState(sessionID, delegateID)
 	if state != worktree.OwnSession && state != worktree.OwnDelegate {
 		return nil, fmt.Errorf("retirement preparation: occupied lane %q is locked by another owner", target)
 	}
 	if branch == "" {
 		for _, entry := range entries {
-			if canonicalOrClean(entry.Path) == target && entry.Branch != "" {
+			if worktree.CanonicalOrClean(entry.Path) == target && entry.Branch != "" {
 				branch = strings.TrimPrefix(entry.Branch, "refs/heads/")
 				break
 			}
 		}
 	}
-	owner := reason
+	owner := entry.LockReason
 	if owner == "" {
 		if state == worktree.OwnDelegate && delegateID != "" {
 			owner = worktree.FormatDelegateMarker(delegateID, sessionID)
@@ -239,7 +239,7 @@ func (s *Session) validateRetirementRestore(ctx context.Context) error {
 			return fmt.Errorf("retirement preparation: transcript durability: %w", err)
 		}
 	}
-	data, err := readTranscriptFull(ctx, s.TranscriptPath(), s.stateDir)
+	data, err := transcriptview.ReadTranscriptFull(ctx, s.TranscriptPath(), s.stateDir)
 	if err != nil {
 		return fmt.Errorf("retirement preparation: transcript reconstruction: %w", err)
 	}
@@ -264,13 +264,13 @@ func (s *Session) validateRetirementRestore(ctx context.Context) error {
 	// Attention state is transcript-backed. The fold read is the strict
 	// readiness check (it stats before and after); EstablishDurability above
 	// already flushed any pending attention bytes.
-	if _, err := readExistingDelegateAttentionFold(s.TranscriptPath(), s.id); err != nil {
+	if _, err := attentionReader.Existing(s.TranscriptPath(), s.id); err != nil {
 		return fmt.Errorf("retirement preparation: attention reconstruction: %w", err)
 	}
 	s.clientMutationsInitMu.Lock()
 	mutations := s.clientMutations
 	s.clientMutationsInitMu.Unlock()
-	if err := mutations.checkRetirementReady(); err != nil {
+	if err := mutations.CheckRetirementReady(); err != nil {
 		return fmt.Errorf("retirement preparation: client mutation reconstruction: %w", err)
 	}
 	return nil

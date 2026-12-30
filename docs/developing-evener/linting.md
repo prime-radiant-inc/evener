@@ -8,18 +8,24 @@ test gate reaches.) `make lint` is `LINT_TARGETS`: `lint-naming`,
 `lint-gofmt`, `lint-goimports`, `lint-evenerfuzz`, `lint-eval`,
 `lint-internal`, `lint-golangci`, `lint-generated`, `lint-fuzz-registry`, `lint-prompt-eval`,
 `lint-package-imports`, `lint-go-module-consumer`, `lint-js-toolchain-pins`,
-`lint-repo-audit`, and `secret-scan`. `make lint` runs all of them; CI enforces
+`lint-shellcheck`, `lint-repo-audit`, and `secret-scan`. `make lint` runs all
+of them; CI enforces
 every one across its split jobs, and each target's trigger says which. The
 frontend Biome scopes are the one static check that lives in the test gate
 instead: `make test-web` runs them through the frontend's own `lint` script, so
 they run once per gate rather than twice.
 
-Before pushing, run `make lint-changed` and leave the full set to CI. It lints
-only the Go packages that differ from the merge base with `origin/main`, runs
-goimports on only the changed files, and adds the quick whole-tree checks. It
-also scans for secrets in everything new since the merge base, each unpushed commit included: this repository is public,
-so CI's scan can only find a secret after it is published. A change can also break a package that
-depends on the changed one; only CI's full sweep sees that.
+For untagged local package edits, `make lint-changed` is a fast mid-branch check:
+it lints only the Go packages that differ from the merge base with `origin/main`
+for the host OS, runs goimports on only the changed files, adds the quick
+whole-tree checks (including `lint-shellcheck`), and scans for secrets in
+everything new since the merge base
+(each unpushed commit included, since this repository is public). It skips
+`-tags=evenerfuzz`, `-tags=eval`, cross-OS vet/lint, unchanged reverse
+dependencies, `lint-prompt-eval`, `lint-fuzz-registry`,
+`lint-go-module-consumer`, and `lint-generated` — so changes touching shared
+signatures, build tags, prompts, or generated artifacts should run the
+corresponding `make lint` or tagged targets before pushing.
 
 `lint-prompt-eval` is the one lint target that runs a test suite rather than a
 static check. The prompt-eval harness is Python whose tests no Go or npm gate
@@ -29,16 +35,36 @@ and reports zero tests run — so the target invokes pytest. pytest exits 5 when
 it collects nothing, which makes a renamed or deleted test file fail here
 instead of passing green.
 
-`make tools` installs two of the gate's run-time tools, `golangci-lint` and
-`gitleaks`, from the CI-pinned `.tool-versions`. Those tools behave differently
-when absent: a missing `golangci-lint` fails the gate outright, while a missing
-local `gitleaks` warns and returns zero — CI sets `EVENER_GITLEAKS_REQUIRED=1`
-so absence there is a failure rather than a silent skip. Read that local warning
-as a limitation, never as evidence that a scan ran and found nothing.
+`make tools` installs `golangci-lint`, `gitleaks` and `shellcheck`
+at the versions in `.tool-versions`. Missing `golangci-lint` fails
+the gate. To install just ShellCheck, run `make tools-shellcheck`.
+CI runs this target before linting.
+
+`make lint-shellcheck` checks tracked `.sh` files and extensionless
+files with a recognized shell shebang (`sh`, `bash`, `dash` or `ksh`,
+directly or through `/usr/bin/env`). It skips files missing from the
+working tree. It uses the first `shellcheck` on `PATH` that matches
+the pin, skipping other versions. If none matches, it checks the first
+`GOPATH` entry's `bin/shellcheck`. A missing or wrong version there
+also fails the check. The recipe passes `--norc` to ignore local configuration
+and `-x -P SCRIPTDIR` to follow sourced files relative to the script.
+Warnings and errors fail the check. Info and style findings do not.
+
+If gitleaks is missing, `scripts/ops/gitleaks-scan.sh` warns and exits
+zero unless `EVENER_GITLEAKS_REQUIRED` equals `1`. That rule covers
+`repo`, `changed`, and [`corpus`](fuzzing.md#secret-scanning--corpus-harvesting).
+CI sets the variable on the `lint-repository` step that runs
+`make secret-scan`. Use `EVENER_GITLEAKS_REQUIRED=1 make secret-scan`
+locally to require a scan.
+
+For mechanical lint repairs, keep the change local. Return a writer's
+error when the caller can report it, remove unused wrappers, and use
+the standard library where it preserves behavior. Rerun the affected
+lint target and focused package tests before the full gate.
 
 `lint-prompt-eval` needs `python3` and `pytest`, which `make tools` does not
 install (they are not Go tools). `pytest` is pinned in the same `.tool-versions`
-file as the other two, so the version is the one CI runs. Without it, `make
+file as the other tools, so the version is the one CI runs. Without it, `make
 lint` stops at `No module named pytest`; install the pin with
 `python3 -m pip install "pytest==$(awk '$1=="pytest" {print $2}' .tool-versions)"`.
 
@@ -47,8 +73,7 @@ lint` stops at `No module named pytest`; install the pin with
 Biome is the one static check whose tool does not live where a repo-root
 invocation would find it. No `biome` binary is installed at the repository root:
 the frontend's pinned `@biomejs/biome` lives in
-`cmd/evener-hub/frontend/node_modules` (and `mobile-native` carries its own copy
-for the native tree, which a root `npx biome` never resolves), so `npx biome`
+`cmd/evener-hub/frontend/node_modules`, so `npx biome`
 from the repository root finds no local package and downloads the unrelated
 `biome@0.3.3`, which ignores its arguments and exits 0. Every root-scoped
 "biome both scopes" invocation
@@ -74,9 +99,12 @@ change to an unrelated file reds that package. Such rules live in
 package's `checks` list; `make lint-repo-audit` runs them all through
 `evener-dev dev repo-audit` and prints each finding under its check's name.
 A check reports with `a.Errorf` and keeps going, or with `a.Fatalf` when it
-cannot read what it audits. A ratchet that has slack, such as a count that
-fell below its checked-in baseline, reports with `a.Notef`: the run passes and
-`make lint` prints the `NOTE` line asking for the baseline to come down. The
+cannot read what it audits. A ratchet pins what the repository holds today
+and fails in both directions: a new site fails until the baseline is raised
+with its reason in the commit, and a count that fell below the baseline
+leaves slack that would admit that many new sites unreviewed, so the stale
+baseline fails too and comes down with the removal. `a.Notef` records a note
+that is reported without failing the run. The
 checker's own logic (a predicate, a parser)
 gets unit tests against fixtures in the same package, which `go test` runs.
 A test that executes a script, a recipe or a binary and asserts what it does
@@ -135,8 +163,8 @@ the fuzz module's ordinary (untagged) Go needs the same linting as everything
 else even though its fuzz targets run through `make fuzz`, not the test gate.
 
 It then runs a second, narrower pass: `golangci-lint` with
-`.golangci-appwire.yml` against `./server/...`, `./agent`, `./cmd/evener-hub`
-and `./cmd/evener-hub/internal/hubcore`. That config retains only
+`.golangci-appwire.yml` against `./server/...`, `./agent`, `./agent/internal/model/replay`,
+`./cmd/evener-hub` and `./cmd/evener-hub/internal/hubcore`. That config retains only
 `server/appwire_*.go` and the explicitly named voice wire files. These JSON
 tags follow the camelCase AppWire/device contract, including persisted voice
 journal records. TOML tags remain snake_case in both passes.
@@ -144,7 +172,7 @@ journal records. TOML tags remain snake_case in both passes.
 `tagliatelle`'s casing overrides are per-package, but these packages also
 contain snake_case surfaces. The main `.golangci.yml` delegates only the
 listed hub voice files and the `InputID` projection fields in
-`agent/session_voice_presentation.go`, `session_voice_presentation_test.go`
+`agent/internal/model/replay/input.go`, `session_voice_presentation_test.go`
 and `session_voice_presentation_live_test.go` to the camelCase pass. The live
 test's `EndTurn`, `TargetID` and `CandidateIDs` tool-result fields remain
 checked by the primary snake_case pass. Neither the rest of the hub/agent
@@ -157,54 +185,61 @@ config does not prove that the delegated camelCase fields were checked.
 
 ## CI module concurrency
 
-`lint-golangci` sweeps the whole workspace in one `golangci-lint` invocation
+`make lint-golangci` sweeps the whole workspace in one `golangci-lint` invocation
 per build regime (host, `GOOS=darwin`) over `WORKSPACE_LINT_PATTERNS`; `go.work` resolves cross-module package patterns
 from the repo root, so no lane starts a process per module any more. CPU is
 bounded by `.golangci.yml`'s `run.concurrency` alone: the lane runs one
 linter process at a time, and the runner's old `LINT_PARALLEL` knob is gone
 with the per-module runner it capped. All workspace modules, tests, rules,
 the appwire pass and tagged compile floors remain enabled; the floors
-(`make lint-evenerfuzz lint-eval`) run in their own `lint-tagged` job, on a
-runner beside the `lint-golangci` sweep, and the required `static` check
-needs both.
+(`make lint-evenerfuzz` and `make lint-eval`) run in their own `lint-tagged`
+jobs, on runners beside the `lint-golangci` sweep, with the `evenerfuzz` tag's
+Windows vet on one of its own (`LINT_EVENERFUZZ_PASS`). The required `static`
+check needs them all.
+
+After a change to the agent module, a sweep compiles export data for most of the
+workspace and analyses it again. CI therefore runs each pass
+(`LINT_GOLANGCI_PASS`: host, darwin) as three package sets
+(`LINT_GOLANGCI_PART`), each on its own runner: `agent`, the agent package
+alone, which costs as much as the hundreds of others together; `hub`, the
+packages under `cmd/evener-hub`; and `rest`, every other package. A set runs the
+same config and linters as the whole sweep, and the host sets run the AppWire
+pass over their own share of its packages.
+`scripts/gate/golangci-lint-scoped.sh part` lists the workspace, the two named
+sets and what is left on every run, and fails unless together they hold each
+package once, so a moved package cannot drop out of the lint.
 
 ## Why `lint-generated` runs `make generate`
 
-`lint-generated` invokes the `generate` target rather than carrying its own
-copy of the generate commands, and that is structural rather than tidiness:
-the set of paths it diffs and the set it regenerates have to be the same set.
-A diff list wider than what the recipe regenerates is a gate that reports
-green forever while checking nothing — the state `lint-fuzz-registry` was in
-when its recipe went missing and `make lint` kept reporting PASS across every
-module.
+`make lint-generated` runs `make generate` and stops if a generator
+fails. Otherwise a parse error could leave the old files in place and
+produce a clean diff. Keep each generation command in `make/repo.mk`
+and list the outputs to compare in `make/linting.mk`.
 
-The generator's exit status has to reach the gate for the same reason. A
-family whose annotations no longer parse leaves its doc untouched, so the diff
-over all eight outputs comes back clean; only the nonzero status says anything
-is wrong. `lint-generated` runs `make generate` and the diff as one `&&`
-chain, so a generator failure fails the gate before the diff is ever
-consulted.
+| Source | Outputs checked against `HEAD` |
+| --- | --- |
+| AppWire catalog | `docs/appwire-protocol.md`, `appwire-client/typescript/types.gen.ts`, the Swift `AppWireTypes/Generated` and `AppWireTypesTests/Generated` directories, and `AppWireTypesTests/Fixtures/conformance.json` |
+| `internal/effortts` | `appwire-client/typescript/reasoningEffort.gen.ts` |
+| Make annotations | `README.md`, `building.md`, `testing.md`, `linting.md`, `fuzzing.md`, and `coverage.md` in this directory |
+| `internal/knobtable` | `config-knobs.md` in this directory |
 
-The diff names `HEAD` for a third instance of the same principle. A bare
-`git diff` compares the working tree to the **index**, so `git add`ing a
-regeneration without committing it satisfied the gate while the committed
-output stayed stale — green over exactly the content the gate exists to check.
-`git diff --exit-code HEAD` compares against what is committed, which is what
-the gate claims to be about.
+The gate first asks `git ls-files --error-unmatch` to find a tracked
+entry for each path. Then `git diff --exit-code HEAD` compares the
+whole tracked files, including handwritten prose outside the tables.
+Staging a change still leaves a diff against the commit. A directory
+can pass the first check with one tracked entry, and the diff omits
+untracked additions. Run `git status --short --untracked-files=all`
+after generation to catch new files.
 
-That is strictly stricter, never looser. Change an annotation and `make lint`
-stays red until you commit the regenerated doc alongside it; staging is no
-longer enough. Committing the two together is the unit this gate wants
-anyway — an annotation and the doc generated from it are one change, and a
-commit that carries only half of it leaves `HEAD` in the state the gate
-exists to refuse.
+`make generate` also writes `scripts/lib/gate-surface-lib.sh`.
+`TestShellLibMatchesGeneration` in `internal/devtool/gatesurface`
+compares the **working copy** with the Go definition. The lint diff
+omits this script. After regeneration check it separately with
+`git diff --exit-code HEAD -- scripts/lib/gate-surface-lib.sh`.
 
-The same coupling covers a non-obvious input: a **doc comment on a wire type
-in `appwire/*.go`** (say, a field comment on `EvenerThread`) changes
-`appwire-client/typescript/types.gen.ts`, because the generated TypeScript
-carries those comments. Editing only the Go comment leaves the generated file
-stale and fails `lint-generated`; run `make generate` after any comment or
-field change on a wire type and commit the regenerated file with it.
+Even a Go field comment can change the generated TypeScript. Run
+`make generate`, review the changes, and commit the inputs and outputs
+together. Then run `make lint-generated`.
 
 ## The golangci-lint cross-checkout cache hazard (issue #290)
 
@@ -261,9 +296,11 @@ the big-volume cache setup still applies, but outside the directory
 reused like the ambient cache. When the sibling is not writable or creatable
 (a sandbox overlay serves only the `GOCACHE` root and leaves its parent
 read-only), the helper falls back to `${TMPDIR:-/tmp}/lint-gocache`, which is
-the session scratch in the sandbox and is pruned with the other session
-caches. `LINT_GOCACHE=/path make lint-evenerfuzz` overrides either choice for
-a caller that needs a particular cache.
+the session's temp directory in the sandbox and is removed with it when the
+session ends. `LINT_GOCACHE=/path make lint-evenerfuzz` overrides either choice for
+a caller that needs a particular cache. The lanes also compile the workspace's
+packages without optimisation (`LINT_GOFLAGS`): a linter reads only the types in
+export data, and after an agent change compiling it is half of a lint run.
 
 Never run `go clean -cache` while sibling lanes are building or testing: tests
 and fuzz runs still use the ambient cache, and the clean evicts entries they
@@ -275,23 +312,24 @@ it fails with cache-miss errors and needs a rerun.
 <!-- BEGIN GENERATED: make targets. Edit make/linting.mk, then run `make generate`. -->
 | Command | Summary | What it proves | Trigger | Requires | Fails when |
 | --- | --- | --- | --- | --- | --- |
-| `make secret-scan` | Run gitleaks over the whole working tree using the committed .gitleaks.toml ruleset. | No secret matches the committed gitleaks ruleset anywhere in the working tree. | Required CI (via make lint); local pre-merge. | gitleaks. Local absence warns and returns zero; CI sets EVENER_GITLEAKS_REQUIRED=1. | A finding, or a required-tool absence under EVENER_GITLEAKS_REQUIRED=1, is nonzero. |
+| `make secret-scan` | Run gitleaks over the whole working tree using the committed .gitleaks.toml ruleset. | When installed, gitleaks reports no matches outside the allowlist in the files it scans, including fuzz seeds. | Required CI in lint-repository and local make lint. | gitleaks. Local absence warns and returns zero; CI sets EVENER_GITLEAKS_REQUIRED=1. | A finding, or a required-tool absence under EVENER_GITLEAKS_REQUIRED=1, is nonzero. |
 | `make lint-naming` | Enforce snake_case naming across every TOML data file in the repo. | Every TOML file's keys use snake_case naming. | Required CI (via make lint); local pre-merge. | None beyond the Go toolchain; deterministic, no provider calls. | Any TOML file has a non-snake_case key. |
-| `make lint-evenerfuzz` | The compile floor for the //go:build evenerfuzz sources: host go vet, a GOOS=windows go vet that holds the build-tag discipline the untagged sources get from static-build's cross-vet, each as one invocation over WORKSPACE_LINT_PATTERNS, and a host tagliatelle-only golangci-lint pass over the packages holding a tagged file with a json/toml struct tag. Off Linux, both the vet and the tagliatelle pass repeat with GOOS=linux: agent/execenv's runtime_edges and securepath_edge_program fuzz tests are tagged evenerfuzz && linux and are otherwise invisible to a macOS checkout. See "Why two tagged lint passes exist" in docs/developing-evener/linting.md for the full rationale. | Every evenerfuzz-tagged source across FUZZ_GO_MODULES still compiles for the host, Linux, and Windows and passes its struct-tag casing floor, catching a production signature change that strands a tagged call site, and a Unix-only tagged source that never declared its constraint. | Required CI (via make lint); local pre-merge. ~140s cold, ~10s warm across the workspace on Linux; the GOOS=linux passes run only off Linux, the GOOS=windows vet everywhere. | golangci-lint. Reads .golangci.yml's casing rules, carve-outs, and exclusions via --enable-only tagliatelle. | host, GOOS=linux, or GOOS=windows go vet -tags evenerfuzz fails, or host or GOOS=linux tagliatelle reports a casing violation. |
+| `make lint-evenerfuzz` | The compile floor for the //go:build evenerfuzz sources: host go vet, a GOOS=windows go vet that holds the build-tag discipline the untagged sources get from static-build's cross-vet, each as one invocation over WORKSPACE_LINT_PATTERNS, and a host tagliatelle-only golangci-lint pass over the packages holding a tagged file with a json/toml struct tag. Off Linux, both the vet and the tagliatelle pass repeat with GOOS=linux: a file tagged evenerfuzz && linux is otherwise invisible to a macOS checkout. See "Why two tagged lint passes exist" in docs/developing-evener/linting.md for the full rationale. | Every evenerfuzz-tagged source across FUZZ_GO_MODULES still compiles for the host, Linux, and Windows and passes its struct-tag casing floor, catching a production signature change that strands a tagged call site, and a Unix-only tagged source that never declared its constraint. | Required CI (via make lint); local pre-merge. ~140s cold, ~10s warm across the workspace on Linux; the GOOS=linux passes run only off Linux, the GOOS=windows vet everywhere. | golangci-lint. Reads .golangci.yml's casing rules, carve-outs, and exclusions via --enable-only tagliatelle. LINT_EVENERFUZZ_PASS picks the passes: all (default), windows (the GOOS=windows vet) or unix (the rest); CI runs the two on separate runners. | host, GOOS=linux, or GOOS=windows go vet -tags evenerfuzz fails, or host or GOOS=linux tagliatelle reports a casing violation. |
 | `make lint-eval` | The compile floor for the //go:build eval sources: host go vet over WORKSPACE_LINT_PATTERNS, and a host tagliatelle-only golangci-lint pass over the packages holding a tagged file with a json/toml struct tag. | The eval-tagged live-provider suites (context-compaction quality, forced notes) still compile for the host and Linux and pass their struct-tag casing floor. | Required CI (via make lint); local pre-merge. ~95s cold (the eval tag compiles nowhere else, so most runs measure it near-cold), seconds warm on Linux; the extra cross-GOOS pass runs only off Linux. | golangci-lint. Covers all of FUZZ_GO_MODULES, since eval sources could land in any module. | host or GOOS=linux go vet -tags eval fails, or host or GOOS=linux tagliatelle reports a casing violation. |
 | `make lint-internal` | Fail if any exported symbol in the `execsupport`, `agent` (plus its `diagnostic`/`execenv`/`mcpconfig`/`plugin`/`provider`/`schema`/`skill`/`task`/`transcript` subpackages), `llm`, or `llm/registry` libraries names a evener-internal type. | Those libraries stay externally importable — no exported symbol leaks an internal type name. | Required CI (via make lint); local pre-merge. | None beyond the Go toolchain. | cmd/evener-internalcheck finds an exported symbol naming an internal type. |
-| `make lint-golangci` | golangci-lint across every workspace module in one invocation per build regime, plus the second AppWire/voice camelCase pass over explicitly scoped wire files. The sweep repeats with GOOS=darwin off darwin so _darwin.go files are linted in CI. See "The AppWire and voice camelCase regimes" in docs/developing-evener/linting.md. | golangci-lint's full ruleset (struct-tag casing, formatting, exported-doc comments, and the rest) passes across every FUZZ_GO_MODULES workspace module for the host GOOS and, off darwin, for GOOS=darwin, so a darwin-only source is linted on a Linux host (#2928); and AppWire/voice camelCase holds without exempting unrelated snake_case surfaces. | Required CI (via make lint); local pre-merge. | golangci-lint. Sweeps FUZZ_GO_MODULES, not GO_MODULES, so the fuzz module's ordinary Go is covered too. | golangci-lint fails for the host GOOS or, off darwin, under GOOS=darwin. |
+| `make lint-golangci` | golangci-lint across every workspace module in one invocation per build regime, plus the second AppWire/voice camelCase pass over explicitly scoped wire files. The sweep repeats with GOOS=darwin off darwin so _darwin.go files are linted in CI. See "The AppWire and voice camelCase regimes" in docs/developing-evener/linting.md. | golangci-lint's full ruleset (struct-tag casing, formatting, exported-doc comments, and the rest) passes across every FUZZ_GO_MODULES workspace module for the host GOOS and, off darwin, for GOOS=darwin, so a darwin-only source is linted on a Linux host (#2928); and AppWire/voice camelCase holds without exempting unrelated snake_case surfaces. | Required CI (via make lint); local pre-merge. | golangci-lint. Sweeps FUZZ_GO_MODULES, not GO_MODULES, so the fuzz module's ordinary Go is covered too. LINT_GOLANGCI_PASS picks the passes: all (default), host (the host sweep and the AppWire/voice pass) or darwin (the GOOS=darwin sweep, which a darwin host has no use for). LINT_GOLANGCI_PART picks the packages: all (default), agent (the agent package), hub (the hub's packages) or rest. CI runs each part of each pass on its own runner. | golangci-lint fails for the host GOOS or, off darwin, under GOOS=darwin. |
 | `make lint-cache-clean` | Remove the current worktree's golangci-lint cache without touching sibling worktrees or the user's global golangci-lint cache. | The current worktree's isolated cache can be reclaimed on demand. | Local cleanup after a tool upgrade or cache diagnosis. | golangci-lint. | golangci-lint cannot clean the configured worktree cache. |
 | `make lint-cache-sweep` | Reclaim per-worktree golangci-lint caches whose owning worktree is gone. | Only cache dirs whose key matches no registered worktree, and whose mtime is older than GOLANGCI_SWEEP_MIN_AGE_HOURS (default 48), are deleted; live worktrees' caches, unrecognized entries, other clones' buckets, and pre-bucketing entries with no owning-clone marker are untouched. | Local cleanup after disposing worktree lanes; safe to run periodically (cron) on machines with a churning worktree fleet. | git >= 2.36 (run from any registered worktree of this repository). | Not inside a workable git repository — the live worktree set is unknown, and the sweep refuses to run rather than treat unknown as empty. |
-| `make lint-gofmt` | Keep every tracked Go source formatter-clean, including the tagged evenerfuzz/eval files golangci-lint's own gofmt pass never compiles. | `gofmt -l` reports nothing for any tracked .go file, tagged or not. | Required CI (via make lint); local pre-merge. | None beyond the Go toolchain. | Any tracked .go file is not gofmt-clean. |
+| `make lint-gofmt` | Keep every tracked Go source formatter-clean, including the tagged evenerfuzz/eval files golangci-lint's own gofmt pass never compiles. | `gofmt -l` reports nothing for any tracked .go file, tagged or not. | Required CI (via make lint); local pre-merge. | Git, Bash and the Go toolchain. | A tracked .go file needs formatting, Git cannot list files, or gofmt fails. |
 | `make lint-goimports` | Keep every tracked Go source's imports the way goimports writes them, including the tagged files golangci-lint never compiles. | goimports, at go.mod's golang.org/x/tools version, would change no tracked .go file. | Required CI (via make lint and the lint-repository lane); local pre-merge. | None beyond the Go toolchain and the module cache. | goimports would change a tracked .go file, or git or goimports fails. |
-| `make lint-generated` | Fail if any committed generated output is stale: the two AppWire outputs, the six docs/developing-evener/ target tables and the configuration knob table. | docs/appwire-protocol.md, the generated TypeScript protocol types, the marked target-table regions in docs/developing-evener/'s six family docs, and docs/developing-evener/config-knobs.md all match what `make generate` produces right now. | Required CI (via make lint); local pre-merge. | None beyond the Go toolchain. | `make generate` exits nonzero, an expected output is no longer tracked, or regenerated output differs from what is committed. |
+| `make lint-generated` | Regenerate files and check the listed outputs against HEAD. | The AppWire reference, TypeScript and Swift bindings, Swift test data, TypeScript reasoning efforts, six Make target guides, and configuration reference match HEAD at the tracked paths. | Required CI in lint-repository and local make lint. | Go and a Git checkout with a commit. | Generation fails, a listed path matches no tracked files, or a tracked file under those paths differs from HEAD. |
 | `make lint-fuzz-registry` | Wrap `make fuzz-registry-check` so a fuzz target that lands without its registry row fails the required gate instead of sitting undetected. | Every native/Rapid fuzz target in the manifest (scripts/fuzz/fuzz-targets.txt) matches AST-discovered workspace declarations. | Required CI (via make lint); local pre-merge. Well under a second. | None beyond the Go toolchain; static AST analysis only. | A discovered fuzz target has no registry row, or a registry row has no discovered target. |
 | `make lint-prompt-eval` | Run the prompt-eval harness's own Python tests. | The harness's measurement and reporting tests pass, and collection actually finds them (an empty collection is a failure, not a silent green). | Required CI (via make lint); local pre-merge. Under a second. | python3 and pytest; no provider calls, no network, no Docker. | Any harness test fails, or collection finds no test to run. |
-| `make lint-package-imports` | Fail if a web or native import names the AppWire TypeScript package by path instead of by its package name, or native imports the web app's source. | Every import specifier under cmd/evener-hub/frontend/src, mobile-native spells the package @evener/appwire-client (or a subpath its exports map publishes), with no file exempt but the resolver configs and mobile-native/src/metroResolver.test.ts, which asserts that mapping - each named one by one. No mobile-native import reaches into cmd/evener-hub/frontend/src; code both apps need lives in the package. | Required CI (via make lint); local pre-merge. Well under a second. | None beyond a POSIX shell and grep. | Any import specifier in those trees names the package directory or the protocol/ directory it moved out of, a mobile-native import names the web app's source tree, or a swept tree is missing. |
-| `make lint-go-module-consumer` | Prove each workspace module's go.mod is a complete statement of what its own packages need, from a consumer outside the workspace. | A scratch consumer whose go.mod requires just one workspace module (plus directory replaces for its siblings) resolves every import that module's own packages use with GOPROXY=off, so a missing requirement is reported instead of hidden by the workspace. | Required CI (via make lint and the lint-repository lane); local pre-merge. About 12s warm. | The workspace's module cache; the recipe downloads its build list first. | scripts/gate/go-module-consumer-check.sh exits nonzero: a module is missing a requirement, or the consumer probe cannot judge it. |
+| `make lint-package-imports` | Fail if a web import names the AppWire TypeScript package by path instead of by its package name. | Every import specifier under cmd/evener-hub/frontend/src spells the package @evener/appwire-client (or a subpath its exports map publishes), with no file exempt. | Required CI (via make lint); local pre-merge. Well under a second. | None beyond a POSIX shell and grep. | Any import specifier in that tree names the package directory or the protocol/ directory it moved out of, or the tree is missing. |
+| `make lint-go-module-consumer` | Check each module from a consumer outside the workspace. | A scratch consumer requiring one workspace module resolves its packages with go list -deps, GOWORK=off, and GOPROXY=off. The probe excludes test-only imports. | Required CI in lint-repository and local make lint. | Go and jq. The recipe runs go mod download all before the offline probe. | The download or probe fails. The script reports missing requirements separately from consumer setup errors. |
 | `make lint-js-toolchain-pins` | Fail if Biome, Vitest, TypeScript or React is not an exact version, if the toolchain differs between npm trees (React may), or a biome.jsonc $schema names another Biome. | Every npm tree that declares @biomejs/biome, vitest, @vitest/coverage-v8, typescript, react, react-dom, @types/react or @types/react-dom pins it to an exact version, all trees agree on all but react and react-dom, and each biome.jsonc $schema URL names its tree's Biome version. | Required CI (via make lint); local pre-merge. Well under a second. | node. | A shared toolchain package uses a range, two trees pin different versions, or a biome.jsonc $schema names another Biome version. |
-| `make lint-repo-audit` | Run the repository source audits in internal/devtool/repoaudit: one source for shared constants and configs, safe scratch and recursive deletes in scripts and Makefile recipes, and the repository's layout rules. | The quiet threshold, custom content seed, effort vocabulary, canonical temp-dir helper and e2e providers.toml writer each have one source; projection-work test policy stays in the host; the coverage scripts count through covstmt; the e2e and UI runners isolate through the shared helpers; and no script or recipe mints scratch outside TMPDIR or deletes recursively from a variable beyond the reviewed allowlists; mobile-native/.gitignore keeps the mobile-native/build derived-data tree untracked; no TypeScript test or Vitest config lets a fake clock follow wall time (shouldAdvanceTime); only agent/internal/mcphttp builds an MCP http or sse transport; every registered knob has a consumer; the execsupport packages stay library packages covered by the revive exported rule; scenario cards cite source paths and lines that exist and declare the Go symbols they anchor to; runbooks isolate HOME through e2e_isolate_home; and every Makefile rule is .PHONY with a recipe, in a family file, with LINT_TARGETS defined once and naming every lint rule. | Required CI (via make lint); local pre-merge. | None beyond the Go toolchain and git. | Any check in internal/devtool/repoaudit reports a finding. |
-| `make lint` | Go lint, formatting, tagged floors, generated outputs, imports, repository source audits, and secrets. The frontend's Biome scopes run in `make test-web`, not here. | TOML naming; gofmt and goimports over every tracked .go file; the evenerfuzz and eval compile floors; the internal-type check; golangci-lint across every workspace module; generated-output freshness; the fuzz registry check; that no web or native import names the AppWire TypeScript package by path; that Biome, Vitest, TypeScript and React are pinned to one exact version across the npm trees; the repository source audits in internal/devtool/repoaudit; the prompt-eval harness's own tests; and the repo secret scan. | Required CI; local pre-merge. | golangci-lint, gitleaks, python3 with pytest, and the frontend node_modules install. `make tools` installs the first two and not pytest. | Any member of LINT_TARGETS exits nonzero. |
-| `make lint-changed` | The local lint before a push: golangci-lint's usual rules on only the Go packages that differ from the merge base with origin/main, a secret scan of everything new since then, and the checks that are quick over the whole tree. CI runs the full `make lint` set. | Packages with a changed, uncommitted or untracked .go file pass both golangci-lint configs for the host OS, as do all packages if .golangci*.yml or .tool-versions changed; goimports would change none of those .go files; no secret matches the gitleaks ruleset in any line added since the merge base, whether in a commit (even if a later one removes it), uncommitted or untracked; and lint-gofmt, lint-naming, lint-internal, lint-package-imports, lint-js-toolchain-pins and lint-repo-audit pass. | Local, before pushing. Fetch origin first if origin/main is old. | golangci-lint, node, origin/main, and gitleaks, whose local absence only warns. Leaves to CI: unchanged packages that a change breaks, files for another OS, lint-evenerfuzz, lint-eval, lint-generated, lint-fuzz-registry, lint-prompt-eval, lint-go-module-consumer and secret-scan's whole-tree scan. | Any of those checks fails, or git or go cannot tell which packages changed. |
+| `make lint-shellcheck` | Run shellcheck over every tracked shell script, failing on errors and warnings. | Tracked .sh files and extensionless scripts with a recognized sh, bash, dash or ksh shebang pass ShellCheck 0.12.0 at warning severity. The check skips files missing from the working tree and uses --norc -x -P SCRIPTDIR. Info and style findings do not gate. | Required CI (via make lint); local pre-merge. Included in make lint-changed's quick checks. | shellcheck 0.12.0, on PATH or installed by make tools-shellcheck in GOPATH/bin. Locally, a missing binary fails with a hint to run that target; CI installs the pinned version before the gate. | no shellcheck of the pinned version is installed, tracked files cannot be enumerated, or shellcheck reports an error or warning in any tracked shell script. |
+| `make lint-repo-audit` | Run the repository source audits in internal/devtool/repoaudit: one source for shared constants and configs, safe scratch and recursive deletes in scripts and Makefile recipes, and the repository's layout rules. | The quiet threshold, custom content seed, effort vocabulary, canonical temp-dir helper and e2e providers.toml writer each have one source; projection-work test policy stays in the host; the coverage scripts count through covstmt; the e2e and UI runners isolate through the shared helpers; and no script or recipe mints scratch outside TMPDIR or deletes recursively from a variable beyond the reviewed allowlists; no TypeScript test or Vitest config lets a fake clock follow wall time (shouldAdvanceTime); only agent/internal/mcphttp builds an MCP http or sse transport; every registered knob has a consumer; the execsupport packages stay library packages covered by the revive exported rule; scenario cards cite source paths and lines that exist and declare the Go symbols they anchor to; runbooks isolate HOME through e2e_isolate_home; and every Makefile rule is .PHONY with a recipe, in a family file, with LINT_TARGETS defined once and naming every lint rule. | Required CI (via make lint); local pre-merge. | None beyond the Go toolchain and git. | Any check in internal/devtool/repoaudit reports a finding. |
+| `make lint` | Go lint, shell scripts, formatting, tagged floors, generated outputs, imports, repository source audits, and secrets. The frontend's Biome scopes run in `make test-web`, not here. | TOML naming; gofmt and goimports over every tracked .go file; the evenerfuzz and eval compile floors; the internal-type check; golangci-lint across every workspace module; generated-output freshness; the fuzz registry check; that no web import names the AppWire TypeScript package by path; that tracked shell scripts pass lint-shellcheck; that Biome, Vitest, TypeScript and React are pinned to one exact version across the npm trees; the repository source audits in internal/devtool/repoaudit; the prompt-eval harness's own tests; and the repo secret scan. | Required CI; local pre-merge. | golangci-lint, gitleaks, shellcheck, python3 with pytest, and the frontend node_modules install. `make tools` installs the first three and not pytest. | Any member of LINT_TARGETS exits nonzero. |
+| `make lint-changed` | The local lint before a push: golangci-lint's usual rules on only the Go packages that differ from the merge base with origin/main, a secret scan of everything new since then, and the checks that are quick over the whole tree. CI runs the full `make lint` set. | Packages with a changed, uncommitted or untracked .go file pass both golangci-lint configs for the host OS, as do all packages if .golangci*.yml or .tool-versions changed; goimports would change none of those .go files; no secret matches the gitleaks ruleset in any line added since the merge base, whether in a commit (even if a later one removes it), uncommitted or untracked; and lint-gofmt, lint-naming, lint-internal, lint-package-imports, lint-js-toolchain-pins, lint-shellcheck and lint-repo-audit pass. | Local, before pushing. Fetch origin first if origin/main is old. | golangci-lint, node, origin/main and shellcheck; a missing golangci-lint or shellcheck fails, while gitleaks's local absence only warns. Leaves to CI: unchanged packages that a change breaks, files for another OS, lint-evenerfuzz, lint-eval, lint-generated, lint-fuzz-registry, lint-prompt-eval, lint-go-module-consumer and secret-scan's whole-tree scan. | Any of those checks fails, or git or go cannot tell which packages changed. |
 <!-- END GENERATED -->

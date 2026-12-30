@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest/sessiontest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -73,7 +74,7 @@ func TestRoundEventsBracketEachRoundOfAnExecution(t *testing.T) {
 	s, adapter := newExecutionSession(t)
 	served := serveFailClosedSession(s)
 	args, _ := json.Marshal(map[string]any{"file_path": "missing.txt"})
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
 			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "read-1", Name: "read_file", Arguments: args, Type: "function"}},
 		}}}, nil
@@ -81,9 +82,9 @@ func TestRoundEventsBracketEachRoundOfAnExecution(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "two rounds", nil); err != nil {
 		t.Fatal(err)
 	}
-	evs := served.settle(s)
-	assistants := assistantEntries(t, s)
-	requireDistinctRoundIDs(t, assistants, 2)
+	evs := served.settle(t, s)
+	assistants := sessiontest.AssistantEntries(transcriptTurnsOf(t, s))
+	sessiontest.RequireDistinctRoundIDs(t, assistants, 2)
 	turnID := userInputTurnID(t, s)
 	r1, r2 := assistants[0].RoundID, assistants[1].RoundID
 	want := []string{
@@ -103,15 +104,15 @@ func TestRoundEventsBracketEachRoundOfAnExecution(t *testing.T) {
 func TestRoundEventsARetriedRoundStartsOnce(t *testing.T) {
 	s, adapter := newExecutionSession(t)
 	served := serveFailClosedSession(s)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 503, "overloaded", nil, nil)
 	})
 	if _, err := s.ProcessInput(context.Background(), "retry", nil); err != nil {
 		t.Fatal(err)
 	}
-	evs := served.settle(s)
-	assistants := assistantEntries(t, s)
-	requireDistinctRoundIDs(t, assistants, 1)
+	evs := served.settle(t, s)
+	assistants := sessiontest.AssistantEntries(transcriptTurnsOf(t, s))
+	sessiontest.RequireDistinctRoundIDs(t, assistants, 1)
 	turnID := userInputTurnID(t, s)
 	want := []string{
 		"EXECUTION_STARTED " + turnID,
@@ -161,13 +162,13 @@ func TestRoundEventsExecutionStartedFuncRunsBeforeTheFirstEntry(t *testing.T) {
 func TestRoundEventsATurnFailureErrorIsMarkedRecorded(t *testing.T) {
 	s, adapter := newExecutionSession(t)
 	served := serveFailClosedSession(s)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 401, "bad key", nil, nil)
 	})
 	if _, err := s.ProcessInput(context.Background(), "fail", nil); err == nil {
 		t.Fatal("the failing request succeeded")
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	failures := entriesOfKind(transcriptTurnsOf(t, s), schema.TurnFailure)
 	if len(failures) != 1 {
 		t.Fatalf("%d TURN_FAILURE entries, want 1", len(failures))
@@ -192,13 +193,13 @@ func TestRoundEventsAnUnrecordedTurnFailureErrorIsNotMarkedRecorded(t *testing.T
 	s, adapter := newExecutionSession(t)
 	served := serveFailClosedSession(s)
 	refuseEntries(t, s, schema.TurnFailure)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 401, "bad key", nil, nil)
 	})
 	if _, err := s.ProcessInput(context.Background(), "fail", nil); err == nil {
 		t.Fatal("the failing request succeeded")
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if failures := entriesOfKind(transcriptTurnsOf(t, s), schema.TurnFailure); len(failures) != 0 {
 		t.Fatalf("setup: %d TURN_FAILURE entries recorded, want none", len(failures))
 	}
@@ -218,7 +219,7 @@ func TestRoundEventsAnInterruptedExecutionEndsItsRound(t *testing.T) {
 	s, adapter := newExecutionSession(t)
 	served := serveFailClosedSession(s)
 	ctx, cancel := context.WithCancel(context.Background())
-	adapter.script(func(reqCtx context.Context) (llm.Response, error) {
+	adapter.Script(func(reqCtx context.Context) (llm.Response, error) {
 		cancel()
 		<-reqCtx.Done()
 		return llm.Response{}, reqCtx.Err()
@@ -226,7 +227,7 @@ func TestRoundEventsAnInterruptedExecutionEndsItsRound(t *testing.T) {
 	if _, err := s.ProcessInput(ctx, "interrupt me", nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("interrupted input returned %v", err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if rounds := requirePairedRounds(t, roundAndExecutionEvents(t, evs), userInputTurnID(t, s), "interrupted"); len(rounds) != 1 {
 		t.Fatalf("the interrupted execution ran rounds %v, want one", rounds)
 	}
@@ -237,13 +238,13 @@ func TestRoundEventsAnInterruptedExecutionEndsItsRound(t *testing.T) {
 func TestRoundEventsTheBareTextRetryIsARoundOfItsOwn(t *testing.T) {
 	s, adapter := newExecutionSession(t)
 	served := serveFailClosedSession(s)
-	adapter.script(respond(llm.Response{Message: llm.Assistant("thinking out loud")}))
+	adapter.Script(respond(llm.Response{Message: llm.Assistant("thinking out loud")}))
 	if _, err := s.ProcessInput(context.Background(), "bare text first", nil); err != nil {
 		t.Fatal(err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	var want []string
-	for _, assistant := range assistantEntries(t, s) {
+	for _, assistant := range sessiontest.AssistantEntries(transcriptTurnsOf(t, s)) {
 		want = append(want, assistant.RoundID)
 	}
 	if len(want) < 2 {
@@ -266,7 +267,7 @@ func TestRoundEventsTheFailClosedDiagnosticIsNotMarkedRecorded(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "hello", nil); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("input on a failed-closed session = %v, want the fail-closed refusal", err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if failClosedDiagnostics(evs) != 1 {
 		t.Fatal("no fail-closed diagnostic")
 	}

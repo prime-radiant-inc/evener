@@ -28,6 +28,14 @@ type descendantHistorySource struct {
 	pathFunc       func(threadID string) string
 }
 
+// unwrittenRoot is a served root whose transcript did not exist when its
+// identity was installed: its history starts once the session has created the
+// file (startUnwrittenRootHistory).
+type unwrittenRoot struct {
+	threadID, ref, path, bootGeneration string
+	epoch                               uint64
+}
+
 func newAppHistories() *threadHistories {
 	return newThreadHistories(transcriptindex.DefaultCacheCapacity, appoverlay.DefaultBudgetBytes)
 }
@@ -76,7 +84,26 @@ func (s *Server) transcriptPublicationHooks(threadID string) (agent.TranscriptPu
 		if h := s.appHistories.get(threadID); h != nil && h.historyPublication == publication {
 			h.recorded(rec)
 		}
-	}, Published: publication.complete}, publication
+	}, Published: func(length int64, provenance *appwire.ConversationProvenanceState) {
+		if length > 0 {
+			s.startUnwrittenRootHistory(threadID, length)
+		}
+		publication.complete(length, provenance)
+	}}, publication
+}
+
+// startUnwrittenRootHistory gives threadID its history over the transcript its
+// session has just created, with length already recorded, if it is the served
+// root and had none when it was installed. Like ensureDescendantHistory it takes
+// no lock but the registry's and does no I/O.
+func (s *Server) startUnwrittenRootHistory(threadID string, length int64) {
+	root := s.appUnwrittenRoot.Load()
+	if root == nil || root.threadID != threadID {
+		return
+	}
+	publish, resync := s.historyPublishers(threadID, root.ref, root.bootGeneration)
+	s.appHistories.ensureOwned(threadID, threadID, root.ref, root.path, length, root.epoch, root.bootGeneration, publish, resync, s.historyCost)
+	s.appUnwrittenRoot.CompareAndSwap(root, nil)
 }
 
 // ensureDescendantHistory returns threadID's history, creating it over the
@@ -101,7 +128,7 @@ func (s *Server) ensureDescendantHistory(ownerThreadID, threadID string) *thread
 	}
 	ref := appwire.Ref{SourceID: sourceIDForProjection(source.sourceID), ThreadID: threadID}.String()
 	publish, resync := s.historyPublishers(threadID, ref, source.bootGeneration)
-	return s.appHistories.ensureDescendant(ownerThreadID, threadID, ref, path, source.bootGeneration, publish, resync, s.historyCost)
+	return s.appHistories.ensureOwned(ownerThreadID, threadID, ref, path, 0, 0, source.bootGeneration, publish, resync, s.historyCost)
 }
 
 // storeDescendantHistorySourceLocked republishes the descendant hook's view of
@@ -128,11 +155,11 @@ func (s *Server) historyPublishers(threadID, ref, bootGeneration string) (func(a
 	loaded, _ := s.appHistories.publications.Load(threadID)
 	publication, _ := loaded.(*historyPublication)
 	publish := func(params appwire.HistoryUpdatedParams) error {
-		s.commitHistoryNotification(threadID, publication, appwire.NotifyHistoryUpdated, params)
+		s.commitHistoryNotification(threadID, bootGeneration, publication, appwire.NotifyHistoryUpdated, params)
 		return nil
 	}
 	resync := func(epoch uint64) {
-		s.commitHistoryNotification(threadID, publication, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{ThreadID: threadID, Ref: ref, BootGeneration: bootGeneration, Epoch: epoch})
+		s.commitHistoryNotification(threadID, bootGeneration, publication, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{ThreadID: threadID, Ref: ref, BootGeneration: bootGeneration, Epoch: epoch})
 	}
 	return publish, resync
 }
@@ -168,22 +195,20 @@ func (s *Server) descendantBootGenerationLocked() string {
 // commitHistoryNotification commits one notification from threadID's history
 // projection, if the thread is still served: a history detached by an
 // identity replacement may still be finishing a projection, and what it
-// publishes describes a thread nobody reads any more.
-func (s *Server) commitHistoryNotification(threadID string, publication *historyPublication, method string, params any) {
+// publishes describes a thread nobody reads any more, or a descendant the new
+// tree serves under its own boot generation. A released delegate is still
+// served, so whatever its closing history has left to say commits.
+func (s *Server) commitHistoryNotification(threadID, bootGeneration string, publication *historyPublication, method string, params any) {
 	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		target, served := s.historyTargetLocked(threadID)
-		if !served {
+		if !served || threadID != s.appThreadID && bootGeneration != s.descendantBootGenerationLocked() {
 			return nil
 		}
 		var notifications []appserver.SequencedNotification
 		if publication != nil {
-			h := s.appHistories.get(threadID)
-			if h == nil || h.historyPublication != publication {
-				return nil
-			}
-			next := h.conversationProvenance()
+			next := publication.conversationProvenance()
 			old := s.appEnvelope.ConversationProvenance
 			if threadID == s.appThreadID && next != nil && (old == nil || old.InstanceID != next.InstanceID || old.Revision < next.Revision) {
 				s.appEnvelope.ConversationProvenance = next

@@ -86,12 +86,11 @@ func TestWorkspaceIdentityClearKeepsReferenceAndChangesInstance(t *testing.T) {
 	if err := runServeWithDeps(resumeArgs, resume); err != nil {
 		t.Fatalf("restart cleared session: %v", err)
 	}
-	newRef := "local:" + obs.newSessionID
-	if preparedRef != newRef {
-		t.Fatalf("restart prepared boot ref = %q, want current session ref %q", preparedRef, newRef)
+	if preparedRef != wantRef {
+		t.Fatalf("restart prepared boot ref = %q, want stable %q", preparedRef, wantRef)
 	}
-	if restartedPublicRef != newRef {
-		t.Fatalf("restarted public ref = %q, want current session ref %q", restartedPublicRef, newRef)
+	if restartedPublicRef != wantRef {
+		t.Fatalf("restarted public ref = %q, want stable %q", restartedPublicRef, wantRef)
 	}
 	meta, err = schema.LoadSessionMeta(args[7], obs.newSessionID)
 	if err != nil {
@@ -102,90 +101,100 @@ func TestWorkspaceIdentityClearKeepsReferenceAndChangesInstance(t *testing.T) {
 	}
 }
 
-func TestResumeThenClearKeepsCommitProvenanceOff(t *testing.T) {
-	stateDir := t.TempDir()
-	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
-	seedResumableSession(t, stateDir, sessionID, sessionID)
-	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
-	if err != nil {
-		t.Fatalf("load seeded session: %v", err)
-	}
-	meta.Config.CommitProvenance = commitprovenance.ModeOff
-	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-		t.Fatalf("save seeded session: %v", err)
-	}
-
-	deps, state, baseArgs := newClearServeDeps(t)
-	baseArgs[7] = stateDir
-	args := append(append([]string(nil), baseArgs...), "--resume", sessionID)
-	var clearErr error
-	deps.serveHTTP = func(*http.Server, net.Listener) error {
-		read := clearThreadRead(t, state.srv)
-		clearErr = state.srv.clear(context.Background(), appwire.ThreadClearParams{
-			Ref:                read.Thread.Evener.Ref,
-			ClientMutationID:   "resume-clear-provenance",
-			ExpectedInstanceID: sessionID,
-		})
-		if clearErr == nil {
-			if got := state.session(0).Meta().Config.CommitProvenance; got != commitprovenance.ModeOff {
-				t.Errorf("cleared session commit provenance = %q, want %q", got, commitprovenance.ModeOff)
-			}
-		}
-		state.srv.shutdown()
-		return http.ErrServerClosed
-	}
-	if err := runServeWithDeps(args, deps); err != nil {
-		t.Fatalf("resume and clear: %v", err)
-	}
-	if clearErr != nil {
-		t.Fatalf("clear: %v", clearErr)
-	}
-}
-
 // A launch with --max-subagent-depth 0 records the disable choice in the
 // session's metadata, and a later resume has no such flag to re-read. Clear
 // replaces the session from the daemon's launch config, so it must take the
 // disable choice (and its resolved zero depth) from the current session's
 // metadata or the cleared thread silently regains delegation.
-func TestResumeThenClearKeepsSubagentsDisabled(t *testing.T) {
-	stateDir := t.TempDir()
-	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
-	seedResumableSession(t, stateDir, sessionID, sessionID)
-	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
-	if err != nil {
-		t.Fatalf("load seeded session: %v", err)
-	}
-	meta.Config.DisableSubagents = true
-	meta.Config.MaxSubagentDepth = 0
-	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-		t.Fatalf("save seeded session: %v", err)
-	}
-
-	deps, state, baseArgs := newClearServeDeps(t)
-	baseArgs[7] = stateDir
-	args := append(append([]string(nil), baseArgs...), "--resume", sessionID)
-	var clearErr error
-	deps.serveHTTP = func(*http.Server, net.Listener) error {
-		read := clearThreadRead(t, state.srv)
-		clearErr = state.srv.clear(context.Background(), appwire.ThreadClearParams{
-			Ref:                read.Thread.Evener.Ref,
-			ClientMutationID:   "resume-clear-subagents",
-			ExpectedInstanceID: sessionID,
-		})
-		if clearErr == nil {
-			cleared := state.session(0)
-			if got := cleared.Meta().Config; !got.DisableSubagents || got.MaxSubagentDepth != 0 {
-				t.Errorf("cleared session config = disabled %v depth %d, want disabled with depth 0", got.DisableSubagents, got.MaxSubagentDepth)
+func TestResumeThenClearKeepsSessionLaunchChoices(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configure  func(*schema.SessionMeta)
+		mutationID string
+		check      func(*testing.T, *clearTestState)
+	}{
+		{
+			name:       "commit provenance off",
+			configure:  func(meta *schema.SessionMeta) { meta.Config.CommitProvenance = commitprovenance.ModeOff },
+			mutationID: "resume-clear-provenance",
+			check: func(t *testing.T, state *clearTestState) {
+				if got := state.session(0).Meta().Config.CommitProvenance; got != commitprovenance.ModeOff {
+					t.Errorf("cleared session commit provenance = %q, want %q", got, commitprovenance.ModeOff)
+				}
+			},
+		},
+		{
+			name:       "worktree dir",
+			configure:  func(meta *schema.SessionMeta) { meta.Config.WorktreeDir = "/srv/worktrees" },
+			mutationID: "resume-clear-worktree-dir",
+			check: func(t *testing.T, state *clearTestState) {
+				if got := state.session(0).Meta().Config.WorktreeDir; got != "/srv/worktrees" {
+					t.Errorf("cleared session worktree_dir = %q, want %q", got, "/srv/worktrees")
+				}
+			},
+		},
+		{
+			name: "subagents disabled",
+			configure: func(meta *schema.SessionMeta) {
+				meta.Config.DisableSubagents = true
+				meta.Config.MaxSubagentDepth = 0
+			},
+			mutationID: "resume-clear-subagents",
+			check: func(t *testing.T, state *clearTestState) {
+				cleared := state.session(0)
+				if got := cleared.Meta().Config; !got.DisableSubagents || got.MaxSubagentDepth != 0 {
+					t.Errorf("cleared session config = disabled %v depth %d, want disabled with depth 0", got.DisableSubagents, got.MaxSubagentDepth)
+				}
+			},
+		},
+		{
+			name:       "session spawning",
+			configure:  func(meta *schema.SessionMeta) { meta.Config.SessionSpawning = true },
+			mutationID: "resume-clear-session-spawning",
+			check: func(t *testing.T, state *clearTestState) {
+				if got := state.session(0).Meta().Config.SessionSpawning; !got {
+					t.Errorf("cleared session session_spawning = %v, want true", got)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+			seedResumableSession(t, stateDir, sessionID, sessionID)
+			meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+			if err != nil {
+				t.Fatalf("load seeded session: %v", err)
 			}
-		}
-		state.srv.shutdown()
-		return http.ErrServerClosed
-	}
-	if err := runServeWithDeps(args, deps); err != nil {
-		t.Fatalf("resume and clear: %v", err)
-	}
-	if clearErr != nil {
-		t.Fatalf("clear: %v", clearErr)
+			tc.configure(&meta)
+			if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+				t.Fatalf("save seeded session: %v", err)
+			}
+
+			deps, state, baseArgs := newClearServeDeps(t)
+			baseArgs[7] = stateDir
+			args := append(append([]string(nil), baseArgs...), "--resume", sessionID)
+			var clearErr error
+			deps.serveHTTP = func(*http.Server, net.Listener) error {
+				read := clearThreadRead(t, state.srv)
+				clearErr = state.srv.clear(context.Background(), appwire.ThreadClearParams{
+					Ref:                read.Thread.Evener.Ref,
+					ClientMutationID:   tc.mutationID,
+					ExpectedInstanceID: sessionID,
+				})
+				if clearErr == nil {
+					tc.check(t, state)
+				}
+				state.srv.shutdown()
+				return http.ErrServerClosed
+			}
+			if err := runServeWithDeps(args, deps); err != nil {
+				t.Fatalf("resume and clear: %v", err)
+			}
+			if clearErr != nil {
+				t.Fatalf("clear: %v", clearErr)
+			}
+		})
 	}
 }
 
@@ -226,7 +235,7 @@ func TestLegacyMetadataResumePreparesCurrentSessionReference(t *testing.T) {
 	}
 }
 
-func TestLegacyClearKeepsLiveAliasAndRestartUsesCurrentSessionRef(t *testing.T) {
+func TestLegacyClearKeepsTheConversationRefAcrossRestart(t *testing.T) {
 	stateDir := t.TempDir()
 	const originalSessionID = "02wMz5Txv1C3Hut0M8GCeB"
 	seedResumableSession(t, stateDir, originalSessionID, originalSessionID)
@@ -321,9 +330,8 @@ func TestLegacyClearKeepsLiveAliasAndRestartUsesCurrentSessionRef(t *testing.T) 
 	if err := runServeWithDeps(restartArgs, restartDeps); err != nil {
 		t.Fatalf("restart cleared legacy session: %v", err)
 	}
-	newRef := "local:" + replacementID
-	if restartPreparedRef != newRef || restartPublicRef != newRef {
-		t.Fatalf("restarted prepared/public refs = %q/%q, want current session ref %q", restartPreparedRef, restartPublicRef, newRef)
+	if restartPreparedRef != wantRef || restartPublicRef != wantRef {
+		t.Fatalf("restarted prepared/public refs = %q/%q, want the cleared conversation's %q", restartPreparedRef, restartPublicRef, wantRef)
 	}
 	if restartPublicInstanceID != replacementID {
 		t.Fatalf("restarted public instance ID = %q, want replacement %q", restartPublicInstanceID, replacementID)

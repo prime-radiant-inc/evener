@@ -10,8 +10,10 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/sessionlog"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -91,7 +93,7 @@ func TestSessionStartDispatchIntoRestoredHistoryIsFlaggedAsReinjection(t *testin
 		Config:    schema.ConfigSnapshot{PluginDirs: []string{newResumeHookPluginDir(t)}},
 		TurnCount: 1,
 	}
-	seedTestTranscript(t, stateDir, meta,
+	transcripttest.SeedTranscript(t, stateDir, meta,
 		schema.NewTurn(schema.TurnUserInput, llm.User("prior user task")),
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("prior assistant answer")),
 	)
@@ -160,9 +162,9 @@ func TestSessionStartDispatchAfterEmptyRestoreIsNotFlaggedAsReinjection(t *testi
 	if _, err := sess.ProcessInput(t.Context(), "first user task", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
-	data, err := readTranscriptFull(context.Background(), sess.TranscriptPath(), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), sess.TranscriptPath(), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	haveEnvironment := false
 	haveResumeHookContext := false

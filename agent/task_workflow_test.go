@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"strings"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -9,29 +9,6 @@ import (
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
-
-func TestFormatTaskList(t *testing.T) {
-	t.Parallel()
-	tasks := []taskpkg.Task{
-		{ID: 1, Type: taskpkg.TaskTypeImplement, Description: "Set up parser", Status: taskpkg.TaskDone},
-		{ID: 2, Type: taskpkg.TaskTypeImplement, Description: "Wire the lexer", Status: taskpkg.TaskInProgress, DependsOn: []int{1}, ReasoningEffort: "high"},
-		{ID: 3, Type: taskpkg.TaskTypeVerify, Description: "Check output", Status: taskpkg.TaskOpen, Notes: []string{"deferred until parser lands"}},
-	}
-
-	out := formatTaskList(tasks)
-	if strings.Contains(out, "{") || strings.Contains(out, `"id"`) || strings.Contains(out, `"status"`) {
-		t.Fatalf("task list must be plain text, not JSON:\n%s", out)
-	}
-	for _, want := range []string{"1.", "Set up parser", "done", "in_progress", "Wire the lexer", "depends on: 1", "effort: high", "deferred until parser lands", "1 done, 0 cancelled, 2 remaining (3 total)"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("task list missing %q:\n%s", want, out)
-		}
-	}
-
-	if got := formatTaskList(nil); got != "No tasks." {
-		t.Fatalf("empty task list = %q, want %q", got, "No tasks.")
-	}
-}
 
 func TestTaskWorkflow_PopulateAndAutoStart(t *testing.T) {
 	t.Parallel()
@@ -183,8 +160,7 @@ func TestTaskWorkflow_AllTasksComplete(t *testing.T) {
 func TestTaskWorkflow_ImplementerGetsOwnTasks(t *testing.T) {
 	t.Parallel()
 	// When a coordinator spawns an implementer, the implementer must get
-	// its own task list (Understand, Do the work, Verify, Clean up) —
-	// NOT the coordinator's (Inventory, Plan, Delegate, Verify, Fix, Submit).
+	// its own task list, not the coordinator's.
 	agents := coordinatorWorkflowPublicAgentsForTest(t)
 
 	implAgent := agents["implementer"]
@@ -210,73 +186,43 @@ func TestTaskWorkflow_ImplementerGetsOwnTasks(t *testing.T) {
 		t.Fatal("implementer tasks should have an 'insert: parent_tasks' placeholder")
 	}
 
-	// Coordinator should NOT have "insert: parent_tasks"
-	for _, tt := range coordAgent.Tasks {
-		if tt.Insert == "parent_tasks" {
-			t.Fatal("coordinator should not have 'insert: parent_tasks'")
-		}
-	}
-
 	// Populate a store with implementer tasks
 	dir := t.TempDir()
 	store := taskpkg.NewTaskStore(dir, "impl-tasks-test")
 	store.Load()
 	store.PopulateFromTemplates(implAgent.Tasks, nil)
-	tasks := store.View()
+	checkTasksMatchTemplates(t, store.View(), implAgent.Tasks)
+}
 
-	// The first task should NOT be "Inventory" (that's the coordinator's)
-	if tasks[0].Description == "Inventory" {
-		t.Errorf("implementer got coordinator's first task 'Inventory', expected implementer's task")
+// checkTasksMatchTemplates fails unless tasks are exactly the role's own task
+// templates, in order.
+func checkTasksMatchTemplates(t *testing.T, tasks []taskpkg.Task, templates []taskpkg.TaskTemplate) {
+	t.Helper()
+	if len(tasks) != len(templates) {
+		t.Fatalf("got %d tasks, want the role's %d", len(tasks), len(templates))
 	}
-
-	// Should not contain coordinator-only tasks
-	for _, task := range tasks {
-		if task.Description == "Delegate" || task.Description == "Submit" || task.Description == "Plan" {
-			t.Errorf("implementer has coordinator task %q — wrong task list injected", task.Description)
+	for i, tt := range templates {
+		if tasks[i].Description != tt.Title || tasks[i].Prompt != tt.Prompt {
+			t.Errorf("task %d = %q, want the role's own %q", i, tasks[i].Description, tt.Title)
 		}
-	}
-
-	// Should contain implementer-specific tasks
-	foundUnderstand := false
-	for _, task := range tasks {
-		if task.Description == "Understand requirements" {
-			foundUnderstand = true
-		}
-	}
-	if !foundUnderstand {
-		var names []string
-		for _, tsk := range tasks {
-			names = append(names, tsk.Description)
-		}
-		t.Errorf("implementer missing 'Understand requirements' task. Tasks: %v", names)
 	}
 }
 
-func TestTaskWorkflow_ImplementerGetsOwnRolePrompt(t *testing.T) {
+// Every role that takes a caller's task list keeps at least one step of its own
+// after the caller's tasks replace the placeholder, so a detailed brief never
+// removes the role's closing check.
+func TestTaskWorkflow_CallerTasksKeepRoleClosingStep(t *testing.T) {
 	t.Parallel()
-	// The implementer's system prompt must say "You implement code" —
-	// NOT "You are a coordinator" or "You delegate, verify, and iterate."
-	agents := coordinatorWorkflowPublicAgentsForTest(t)
-
-	impl := agents["implementer"]
-	coord := agents["coordinator"]
-
-	// Implementer prompt should contain implementation language
-	if !strings.Contains(impl.SystemPrompt, "implement") {
-		t.Errorf("implementer prompt should mention 'implement', got: %s", impl.SystemPrompt[:200])
-	}
-
-	// Implementer prompt should NOT contain coordinator language
-	if strings.Contains(impl.SystemPrompt, "You delegate, verify, and iterate") {
-		t.Error("implementer prompt contains coordinator language 'You delegate, verify, and iterate'")
-	}
-	if strings.Contains(impl.SystemPrompt, "spawn an implementer") {
-		t.Error("implementer prompt contains 'spawn an implementer' — coordinator language")
-	}
-
-	// Coordinator prompt should contain coordinator language
-	if !strings.Contains(coord.SystemPrompt, "delegate") {
-		t.Errorf("coordinator prompt should mention 'delegate', got: %s", coord.SystemPrompt[:200])
+	caller := []taskpkg.TaskTemplate{{Title: "caller-task", Prompt: "caller-prompt"}}
+	for name, agent := range coordinatorWorkflowPublicAgentsForTest(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			takesCallerTasks := slices.ContainsFunc(agent.Tasks, func(tt taskpkg.TaskTemplate) bool { return tt.Insert == "parent_tasks" })
+			got := taskpkg.ExpandParentTasks(agent.Tasks, caller)
+			if takesCallerTasks && got[len(got)-1] == caller[0] {
+				t.Error("caller's task list replaced the role's closing step")
+			}
+		})
 	}
 }
 
@@ -344,9 +290,7 @@ func TestTaskWorkflow_RootSessionPopulatesTasks(t *testing.T) {
 	if len(tasks) == 0 {
 		t.Fatal("root session should have tasks populated")
 	}
-	if tasks[0].Description != "Plan" {
-		t.Errorf("root coordinator first task = %q, want Plan", tasks[0].Description)
-	}
+	checkTasksMatchTemplates(t, tasks, coordinatorWorkflowAgentForTest(t, "coordinator").Tasks)
 }
 
 func TestTaskWorkflow_OneShotRunWithAskResponderPopulatesTasks(t *testing.T) {
@@ -375,9 +319,7 @@ func TestTaskWorkflow_OneShotRunWithAskResponderPopulatesTasks(t *testing.T) {
 	if len(tasks) == 0 {
 		t.Fatal("one-shot run with an ask responder should have tasks populated")
 	}
-	if tasks[0].Description != "Plan" {
-		t.Errorf("first task = %q, want Plan", tasks[0].Description)
-	}
+	checkTasksMatchTemplates(t, tasks, coordinatorWorkflowAgentForTest(t, "coordinator").Tasks)
 }
 
 func TestTaskWorkflow_DefaultRootSessionDoesNotPopulateTasks(t *testing.T) {
@@ -427,25 +369,5 @@ func TestTaskWorkflow_NewSessionPopulatesCorrectTasks(t *testing.T) {
 		t.Fatal("no tasks populated for implementer session")
 	}
 
-	// Should NOT have coordinator tasks
-	for _, task := range tasks {
-		if task.Description == "Inventory" || task.Description == "Plan" || task.Description == "Delegate" {
-			t.Errorf("implementer session has coordinator task %q", task.Description)
-		}
-	}
-
-	// Should have implementer tasks
-	found := false
-	for _, task := range tasks {
-		if task.Description == "Understand requirements" {
-			found = true
-		}
-	}
-	if !found {
-		var names []string
-		for _, task := range tasks {
-			names = append(names, task.Description)
-		}
-		t.Errorf("implementer session missing 'Understand requirements'. Tasks: %v", names)
-	}
+	checkTasksMatchTemplates(t, tasks, coordinatorWorkflowAgentForTest(t, "implementer").Tasks)
 }

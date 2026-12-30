@@ -2,128 +2,17 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
-
-// skillDeliveryCommit is one final-admission transaction: the lifecycle
-// revision it was planned against, the causal outcomes it records, and the
-// invocation identities whose delivery obligations it satisfies.
-type skillDeliveryCommit struct {
-	Revision               uint64
-	Outcomes               []schema.SkillActivationOutcome
-	SatisfiedInvocationIDs []string
-
-	// appendedNotifications reports that prepare appended typed activation
-	// notification turns to the real history — restored carriers AND failure
-	// explanations alike; the caller rebuilds the request so every appended
-	// notification joins this dispatch.
-	appendedNotifications bool
-}
-
-// completeSkillContentPresent reports whether the request carries one complete
-// typed skill-context envelope whose canonical name, source, and rendered
-// digest match identity exactly. It reads only well-formed envelope carriers;
-// it never infers activation intent from arbitrary user text.
-func completeSkillContentPresent(req llm.Request, identity schema.SkillContentIdentity) bool {
-	if identity.Name == "" || identity.RenderedDigest == "" {
-		return false
-	}
-	for _, msg := range req.Messages {
-		for _, part := range msg.Content {
-			var content string
-			switch part.Kind {
-			case llm.ContentText:
-				content = part.Text
-			case llm.ContentToolResult:
-				if part.ToolResult == nil {
-					continue
-				}
-				content, _ = part.ToolResult.Content.(string)
-			default:
-				continue
-			}
-			if envelopeCarriesIdentity(content, identity) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// completeSkillContentInTurns reports whether the retained history itself
-// carries one complete typed skill-context envelope whose canonical name,
-// source, and rendered digest match identity exactly — the reuse check for
-// content that survived a fold in the retained tail or was restored by
-// another activation. Like completeSkillContentPresent it reads only
-// well-formed envelope carriers, never inferring intent from arbitrary text.
-func completeSkillContentInTurns(turns []schema.Turn, identity schema.SkillContentIdentity) bool {
-	if identity.Name == "" || identity.RenderedDigest == "" {
-		return false
-	}
-	for _, turn := range turns {
-		for _, part := range turn.Message.Content {
-			var content string
-			switch part.Kind {
-			case llm.ContentText:
-				content = part.Text
-			case llm.ContentToolResult:
-				if part.ToolResult == nil {
-					continue
-				}
-				content, _ = part.ToolResult.Content.(string)
-			default:
-				continue
-			}
-			if envelopeCarriesIdentity(content, identity) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// envelopeCarriesIdentity scans content for complete skill-context envelopes
-// and reports whether one matches identity's name, source, and rendered digest.
-func envelopeCarriesIdentity(content string, identity schema.SkillContentIdentity) bool {
-	const open, closeTag = "<skill-context>\n", "\n</skill-context>"
-	rest := content
-	for {
-		i := strings.Index(rest, open)
-		if i < 0 {
-			return false
-		}
-		rest = rest[i+len(open):]
-		j := strings.Index(rest, closeTag)
-		if j < 0 {
-			return false
-		}
-		raw := open + rest[:j] + closeTag
-		var document struct {
-			Name   string `json:"name"`
-			Source string `json:"source"`
-		}
-		if err := json.Unmarshal([]byte(rest[:j]), &document); err == nil &&
-			document.Name == identity.Name && document.Source == identity.Source {
-			digest := sha256.Sum256([]byte(raw))
-			if hex.EncodeToString(digest[:]) == identity.RenderedDigest {
-				return true
-			}
-		}
-		rest = rest[j+len(closeTag):]
-	}
-}
 
 // skillTurnStateForToolRound builds the round's typed skill state from the
 // calls' effective use_skill arguments and the results' tool-state side
@@ -227,27 +116,6 @@ func skillToolErrorCode(err error) string {
 	return skillActivationErrorCode(err)
 }
 
-// withoutObligationsByInvocationID returns obligations minus every entry whose
-// InvocationID appears in added, preserving order and reusing the backing
-// array. Every rollback path that undoes an unpersisted obligation append uses
-// it, so memory and the durable snapshot agree after a failed save.
-func withoutObligationsByInvocationID(obligations, added []schema.SkillDeliveryObligation) []schema.SkillDeliveryObligation {
-	if len(added) == 0 {
-		return obligations
-	}
-	drop := make(map[string]bool, len(added))
-	for _, obligation := range added {
-		drop[obligation.InvocationID] = true
-	}
-	kept := obligations[:0]
-	for _, obligation := range obligations {
-		if !drop[obligation.InvocationID] {
-			kept = append(kept, obligation)
-		}
-	}
-	return kept
-}
-
 // persistSkillToolObligations records the round's new delivery obligations in
 // the lifecycle snapshot and saves it before a retry or restart can lose them.
 // A save failure is surfaced to the caller AND rolled back out of the live
@@ -259,13 +127,11 @@ func (s *Session) persistSkillToolObligations(state *schema.SkillTurnState) erro
 		return nil
 	}
 	s.mu.Lock()
-	s.skillLifecycle.Obligations = append(s.skillLifecycle.Obligations, state.Obligations...)
-	s.skillLifecycle.Revision++
+	skillstate.AddObligations(&s.skillLifecycle, state.Obligations)
 	s.mu.Unlock()
 	if err := s.saveMeta(); err != nil {
 		s.mu.Lock()
-		s.skillLifecycle.Obligations = withoutObligationsByInvocationID(s.skillLifecycle.Obligations, state.Obligations)
-		s.skillLifecycle.Revision++
+		skillstate.RollbackObligations(&s.skillLifecycle, state.Obligations)
 		s.mu.Unlock()
 		s.emit(warningDataFromError("saving skill delivery obligations failed", err))
 		return err
@@ -312,7 +178,9 @@ func (s *Session) recordSkillDeliveryNotification(message llm.Message, outcome s
 		return err
 	}
 	if outcome.Status == "failed" {
-		s.finalizeSkillDeliveryFailure(obligation.InvocationID)
+		s.mu.Lock()
+		skillstate.FinalizeFailure(&s.skillLifecycle, obligation.InvocationID)
+		s.mu.Unlock()
 	}
 	return nil
 }
@@ -347,30 +215,6 @@ func skillDeliveryMessage(note, body string) llm.Message {
 	return llm.UserMachinery(note + "\n\n" + body)
 }
 
-// finalizeSkillDeliveryFailure drops the obligation for an invocation whose
-// delivery failed permanently (a capability denial, a reload failure, a budget
-// rejection). The failed outcome is already recorded on its notification turn;
-// the inventory keeps any earlier successful record.
-func (s *Session) finalizeSkillDeliveryFailure(invocationIDs ...string) {
-	if len(invocationIDs) == 0 {
-		return
-	}
-	drop := map[string]bool{}
-	for _, id := range invocationIDs {
-		drop[id] = true
-	}
-	s.mu.Lock()
-	kept := s.skillLifecycle.Obligations[:0]
-	for _, obligation := range s.skillLifecycle.Obligations {
-		if !drop[obligation.InvocationID] {
-			kept = append(kept, obligation)
-		}
-	}
-	s.skillLifecycle.Obligations = kept
-	s.skillLifecycle.Revision++
-	s.mu.Unlock()
-}
-
 // prepareSkillDelivery revalidates every pending delivery obligation against
 // the actual outgoing request. Before accepting retained content it rechecks
 // the session's current skill availability: a skill this session can no longer
@@ -381,34 +225,34 @@ func (s *Session) finalizeSkillDeliveryFailure(invocationIDs ...string) {
 // the shape (fold, projection, restore) is reloaded from its recorded source
 // under the invocation's route policy and re-admitted through a typed causal
 // activation notification appended to the real history; the caller rebuilds
-// the request when commit.appendedNotifications is set. A reload failure
+// the request when commit.AppendedNotifications is set. A reload failure
 // records an explicit failed outcome and finalizes the obligation — never a
 // false delivery — and its explanation is an appended notification too, so
 // the model hears it in the dispatch that finalizes the obligation. It never
 // starts another compact/reload cycle.
-func (s *Session) prepareSkillDelivery(ctx context.Context, profile *provider.Profile, turns []schema.Turn, req llm.Request) (llm.Request, skillDeliveryCommit, error) {
+func (s *Session) prepareSkillDelivery(ctx context.Context, profile *provider.Profile, turns []schema.Turn, req llm.Request) (llm.Request, skillstate.DeliveryCommit, error) {
 	_ = profile
 	_ = turns
 	s.mu.Lock()
 	if len(s.skillLifecycle.Obligations) == 0 {
-		commit := skillDeliveryCommit{Revision: s.skillLifecycle.Revision}
+		commit := skillstate.DeliveryCommit{Revision: s.skillLifecycle.Revision}
 		s.mu.Unlock()
 		return req, commit, nil
 	}
 	obligations := append([]schema.SkillDeliveryObligation(nil), s.skillLifecycle.Obligations...)
 	s.mu.Unlock()
 
-	commit := skillDeliveryCommit{}
+	commit := skillstate.DeliveryCommit{}
 	for _, obligation := range obligations {
 		if err := ctx.Err(); err != nil {
 			return req, commit, err
 		}
 		available := s.skillAvailableToSession(obligation.Identity.Name)
-		if available && completeSkillContentPresent(req, obligation.Identity) {
+		if available && skillstate.ContentPresent(req, obligation.Identity) {
 			continue
 		}
 		source := obligation.Identity
-		invocation := skillInvocation{
+		invocation := skillstate.Invocation{
 			Name:             obligation.Identity.Name,
 			Route:            obligation.Route,
 			InvocationID:     obligation.InvocationID,
@@ -428,25 +272,25 @@ func (s *Session) prepareSkillDelivery(ctx context.Context, profile *provider.Pr
 				skillDeliveryFailureOutcome(s.id, obligation, cause), obligation); err != nil {
 				return req, commit, err
 			}
-			commit.appendedNotifications = true
+			commit.AppendedNotifications = true
 			continue
 		}
-		batch, err := s.prepareSkillActivations(ctx, []skillInvocation{invocation})
+		batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{invocation})
 		if err != nil {
 			if err := s.recordSkillDeliveryNotification(
 				llm.UserMachinery(systemNotificationf("Skill %q is no longer available from %s: %v", obligation.Identity.Name, obligation.Identity.Source, err)),
 				skillDeliveryFailureOutcome(s.id, obligation, err), obligation); err != nil {
 				return req, commit, err
 			}
-			commit.appendedNotifications = true
+			commit.AppendedNotifications = true
 			continue
 		}
 		item := batch.Items[0]
-		newIdentity := skillContentIdentity(item)
+		newIdentity := skillstate.Identity(item)
 		s.mu.Lock()
 		prior := s.skillLifecycle.Inventory[obligation.Identity.Name].Ordinary
 		s.mu.Unlock()
-		activation := ordinaryActivationRecord(item, prior)
+		activation := skillstate.OrdinaryActivation(item, prior)
 		outcome := schema.SkillActivationOutcome{
 			SessionID:        s.id,
 			InvocationID:     obligation.InvocationID,
@@ -481,16 +325,11 @@ func (s *Session) prepareSkillDelivery(ctx context.Context, profile *provider.Pr
 		// Carry the corrected identity forward so the final admission checks
 		// the bytes this dispatch actually delivers.
 		s.mu.Lock()
-		for i := range s.skillLifecycle.Obligations {
-			if s.skillLifecycle.Obligations[i].InvocationID == obligation.InvocationID {
-				s.skillLifecycle.Obligations[i].Identity = newIdentity
-			}
-		}
-		s.skillLifecycle.Revision++
+		skillstate.CorrectIdentity(&s.skillLifecycle, corrected)
 		s.mu.Unlock()
-		commit.appendedNotifications = true
+		commit.AppendedNotifications = true
 	}
-	if commit.appendedNotifications {
+	if commit.AppendedNotifications {
 		// Obligation identity corrections and failure finalizations must be
 		// durable before a retry or restart can lose them.
 		if err := s.saveMeta(); err != nil {
@@ -504,78 +343,27 @@ func (s *Session) prepareSkillDelivery(ctx context.Context, profile *provider.Pr
 	return req, commit, nil
 }
 
-// deliveryActivationRecordLocked rebuilds the inventory record for a final
-// admission from the current catalog, falling back to the prior record's
-// metadata when the source no longer resolves (a continuation of an exact
-// recorded source). Caller holds s.mu.
-func (s *Session) deliveryActivationRecordLocked(obligation schema.SkillDeliveryObligation, prior *schema.OrdinarySkillActivation) *schema.OrdinarySkillActivation {
-	description := ""
-	controls := schema.SkillInvocationControls{}
-	if prior != nil && prior.Identity.Name == obligation.Identity.Name && prior.Identity.Source == obligation.Identity.Source {
-		description = prior.Description
-		controls = prior.Controls
-	}
-	if descriptor, err := s.skills.ResolveExact(obligation.Identity.Name); err == nil {
-		description = descriptor.Meta.Description
-		controls = schema.SkillInvocationControls{
-			DisableModelInvocation: descriptor.Controls.DisableModelInvocation,
-			UserInvocable:          descriptor.Controls.UserInvocable,
-		}
-	}
-	return &schema.OrdinarySkillActivation{
-		Identity:       obligation.Identity,
-		Description:    description,
-		Controls:       controls,
-		Route:          obligation.Route,
-		InvocationID:   obligation.InvocationID,
-		UserAuthorized: activationAuthorization(obligation.Route, prior, obligation.Identity),
-	}
-}
-
 // planSkillDeliveryCommit builds the final-admission transaction for the
 // actual dispatch shape. Every pending obligation's complete content must be
 // present; a missing body is a visible failure, never a silent truncation.
-func (s *Session) planSkillDeliveryCommit(req llm.Request) (skillDeliveryCommit, error) {
+func (s *Session) planSkillDeliveryCommit(req llm.Request) (skillstate.DeliveryCommit, error) {
 	s.mu.Lock()
 	obligations := append([]schema.SkillDeliveryObligation(nil), s.skillLifecycle.Obligations...)
 	revision := s.skillLifecycle.Revision
 	s.mu.Unlock()
-	commit := skillDeliveryCommit{Revision: revision}
+	commit := skillstate.DeliveryCommit{Revision: revision}
 	for _, obligation := range obligations {
-		if !completeSkillContentPresent(req, obligation.Identity) {
+		if !skillstate.ContentPresent(req, obligation.Identity) {
 			return commit, fmt.Errorf("skill %q complete instructions are not present in the dispatching request", obligation.Identity.Name)
 		}
 		s.mu.Lock()
 		prior := s.skillLifecycle.Inventory[obligation.Identity.Name].Ordinary
 		s.mu.Unlock()
-		status := "already_present"
-		var activation *schema.OrdinarySkillActivation
-		if prior == nil || prior.Identity != obligation.Identity {
-			// A genuinely new body joins the context.
-			status = "delivered"
+		if activation := commit.PlanDelivery(s.id, obligation, prior); activation != nil {
 			s.mu.Lock()
-			activation = s.deliveryActivationRecordLocked(obligation, prior)
-			s.mu.Unlock()
-		} else if (obligation.Route == "user_slash" || obligation.Route == "user_selection") && !prior.UserAuthorized {
-			// An explicit user invocation reusing an unchanged body suppresses
-			// the duplicate, but its source-scoped authorization must still be
-			// recorded: without it a later source that disables model invocation
-			// would deny the reload the user's own activation authorized.
-			s.mu.Lock()
-			activation = s.deliveryActivationRecordLocked(obligation, prior)
+			skillstate.RefreshMetadata(activation, s.skills)
 			s.mu.Unlock()
 		}
-		commit.Outcomes = append(commit.Outcomes, schema.SkillActivationOutcome{
-			Revision:         revision,
-			SessionID:        s.id,
-			InvocationID:     obligation.InvocationID,
-			ToolCallID:       obligation.ToolCallID,
-			ClientMutationID: obligation.ClientMutationID,
-			Identity:         obligation.Identity,
-			Activation:       activation,
-			Status:           status,
-		})
-		commit.SatisfiedInvocationIDs = append(commit.SatisfiedInvocationIDs, obligation.InvocationID)
 	}
 	return commit, nil
 }
@@ -586,83 +374,27 @@ func (s *Session) planSkillDeliveryCommit(req llm.Request) (skillDeliveryCommit,
 // genuinely new bodies. A stale revision returns false so the caller
 // revalidates; persisted delivery represents complete admission, not proof of
 // a successful network response.
-func (s *Session) commitSkillDelivery(ctx context.Context, commit skillDeliveryCommit) (bool, error) {
+func (s *Session) commitSkillDelivery(ctx context.Context, commit skillstate.DeliveryCommit) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if len(commit.Outcomes) == 0 && len(commit.SatisfiedInvocationIDs) == 0 {
+	if len(commit.Outcomes) == 0 {
 		return true, nil
 	}
-	satisfied := map[string]bool{}
-	for _, id := range commit.SatisfiedInvocationIDs {
-		satisfied[id] = true
-	}
-	var newBodies []string
 	s.mu.Lock()
-	if s.skillLifecycle.Revision != commit.Revision {
-		s.mu.Unlock()
+	admission := commit.Apply(&s.skillLifecycle)
+	s.mu.Unlock()
+	if admission == nil {
 		return false, nil
 	}
-	// Snapshot what this transaction is about to change so a failed metadata
-	// save can restore it. Without the rollback the in-memory snapshot keeps
-	// clean state while the durable one still holds the satisfied obligations,
-	// and a same-process retry sees no pending delivery and skips the
-	// revalidation those obligations exist to force.
-	priorObligations := append([]schema.SkillDeliveryObligation(nil), s.skillLifecycle.Obligations...)
-	priorInventory := make(map[string]schema.SkillInventoryEntry, len(s.skillLifecycle.Inventory))
-	maps.Copy(priorInventory, s.skillLifecycle.Inventory)
-	kept := s.skillLifecycle.Obligations[:0]
-	for _, obligation := range s.skillLifecycle.Obligations {
-		if !satisfied[obligation.InvocationID] {
-			kept = append(kept, obligation)
-		}
-	}
-	s.skillLifecycle.Obligations = kept
-	for _, outcome := range commit.Outcomes {
-		switch outcome.Status {
-		case "delivered":
-			entry := s.skillLifecycle.Inventory[outcome.Identity.Name]
-			changed := entry.Ordinary == nil || entry.Ordinary.Identity != outcome.Identity
-			if outcome.Activation != nil {
-				record := *outcome.Activation
-				entry.Ordinary = &record
-			}
-			s.skillLifecycle.Inventory[outcome.Identity.Name] = entry
-			if changed {
-				newBodies = append(newBodies, outcome.Identity.Name)
-			}
-		case "already_present":
-			// Unchanged content satisfied an outstanding obligation: the body is
-			// not re-delivered and fires no new-body event, but an explicit user
-			// invocation's provenance still joins the inventory.
-			if outcome.Activation != nil {
-				entry := s.skillLifecycle.Inventory[outcome.Identity.Name]
-				record := *outcome.Activation
-				entry.Ordinary = &record
-				s.skillLifecycle.Inventory[outcome.Identity.Name] = entry
-			}
-		case "failed":
-			// A failed reinvocation preserves the earlier successful record.
-		}
-	}
-	s.skillLifecycle.Revision++
-	committedRevision := s.skillLifecycle.Revision
-	s.mu.Unlock()
 	if err := s.saveMeta(); err != nil {
-		// Undo the whole transaction, but only when no concurrent writer touched
-		// the lifecycle since: the snapshot is the previous map wholesale, so
-		// replaying it over a newer revision would clobber that writer's work.
 		s.mu.Lock()
-		if s.skillLifecycle.Revision == committedRevision {
-			s.skillLifecycle.Obligations = priorObligations
-			s.skillLifecycle.Inventory = priorInventory
-			s.skillLifecycle.Revision = commit.Revision
-		}
+		admission.Rollback(&s.skillLifecycle)
 		s.mu.Unlock()
 		s.emit(warningDataFromError("saving skill delivery admission failed", err))
 		return true, err
 	}
-	for _, name := range newBodies {
+	for _, name := range admission.NewBodies {
 		s.emit(events.SkillActivatedData{Name: name})
 	}
 	return true, nil

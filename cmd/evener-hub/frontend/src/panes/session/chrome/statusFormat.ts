@@ -75,9 +75,7 @@ export function modelLabel(modelProvider: string, model: string): string {
 // the way modelLabel does - display copy may read an equal pair as one string,
 // but that string can never match the catalog's qualified id, so the running
 // row would draw unmarked. modelProfile is the snapshot's provider named apart
-// from the model id, and it is what makes an equal pair addressable. Same
-// rules as the phone sheet's qualifiedModelIdentity
-// (mobile-native/src/session/sessionFacts.ts).
+// from the model id, and it is what makes an equal pair addressable.
 export function modelIdentity(model: Pick<ThreadModel, "modelProvider" | "model" | "modelProfile">): string {
   const modelId = model.model || model.modelProvider;
   const provider = model.modelProfile || (model.modelProvider !== modelId ? model.modelProvider : "");

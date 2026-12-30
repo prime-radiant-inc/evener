@@ -1,15 +1,17 @@
 // Shared builders and fixtures for the reducer test files.
 
-import type { ThreadModel } from "../model";
+import type { ItemModel, ThreadModel, TurnModel } from "../model";
 import { applyNotification } from "../reducer";
 import { hydrateThread } from "../transcriptHistory";
 import type {
+  AnyNotification,
   HistoryUpdatedParams,
   InputItem,
   QueueState,
   SandboxEscalationRequested,
   Thread,
   ThreadCapabilities,
+  ThreadItem,
   Turn,
 } from "../types.gen";
 
@@ -60,6 +62,13 @@ export function testThread(overrides: TestThreadOverrides = {}): Thread {
 export function testHydrate(overrides: TestThreadOverrides = {}): ThreadModel {
   const thread = testThread(overrides);
   return hydrateThread({ thread }, thread.evener.ref, 1000);
+}
+
+// testHydrate with an olderCursor, for tests that merge a backwards page into
+// a hydrated model.
+export function testHydrateOlder(overrides: TestThreadOverrides = {}, olderCursor = "cursor_1"): ThreadModel {
+  const thread = testThread(overrides);
+  return hydrateThread({ thread, olderCursor }, thread.evener.ref, 1000);
 }
 
 // testHydrate's v6 twin: adds `snapshot`, so a fold that follows can be a
@@ -146,6 +155,38 @@ export function positionedFragmentTurn(
   };
 }
 
+// A wire turn whose default shape matches the fixture turns most merge tests
+// build: completed, full view, with the caller's items. Pass itemsView: "fragment"
+// (or any other field) in overrides for the shapes that differ.
+export function wireTurn(id: string, items: ThreadItem[], overrides: Partial<Turn> = {}): Turn {
+  return {
+    id,
+    status: "completed",
+    itemsView: "full",
+    items,
+    ...overrides,
+  };
+}
+
+// A wire turn holding one shell commandExecution tool item for callId; pass overrides for fields that differ.
+export function toolWireTurn(
+  turnId: string,
+  itemId: string,
+  callId: string,
+  overrides: Partial<ThreadItem> = {},
+): Turn {
+  return wireTurn(turnId, [
+    {
+      id: itemId,
+      turnId,
+      type: "commandExecution",
+      toolName: "shell",
+      callId,
+      ...overrides,
+    },
+  ]);
+}
+
 export function testEscalation(overrides: Partial<SandboxEscalationRequested> = {}): SandboxEscalationRequested {
   return {
     threadId: "thr_t",
@@ -156,6 +197,62 @@ export function testEscalation(overrides: Partial<SandboxEscalationRequested> = 
     kind: "file_tool",
     deniedPath: "/etc/passwd",
     ...overrides,
+  };
+}
+
+type QuotaRetryOverrides = {
+  attempt?: number;
+  maxAttempts?: number;
+  waitStartedAt?: number;
+  resumesAt?: number;
+  turnId?: string;
+  model?: string;
+  delayMs?: number;
+  errorClass?: string;
+  statusCode?: number;
+  groupElapsedMs?: number;
+  attemptCap?: number;
+  threadId?: string;
+  ref?: string;
+};
+
+export function quotaRetry(overrides: QuotaRetryOverrides): AnyNotification {
+  return {
+    method: "evener/thread/modelRetry",
+    params: {
+      threadId: overrides.threadId ?? "thr_t",
+      ref: overrides.ref ?? "ref_t",
+      attempt: overrides.attempt ?? 1,
+      maxAttempts: overrides.maxAttempts ?? 0,
+      delayMs: overrides.delayMs ?? 21_600_000,
+      errorClass: overrides.errorClass ?? "quota_exceeded",
+      groupElapsedMs: overrides.groupElapsedMs ?? 5_000,
+      attemptCap: overrides.attemptCap ?? 0,
+      ...(overrides.turnId !== undefined ? { turnId: overrides.turnId } : {}),
+      ...(overrides.model !== undefined ? { model: overrides.model } : {}),
+      ...(overrides.statusCode !== undefined ? { statusCode: overrides.statusCode } : {}),
+      ...(overrides.waitStartedAt !== undefined ? { waitStartedAt: overrides.waitStartedAt } : {}),
+      ...(overrides.resumesAt !== undefined ? { resumesAt: overrides.resumesAt } : {}),
+    },
+  };
+}
+
+export function toolModelTurn(turnId: string, item: Partial<ItemModel> & Pick<ItemModel, "id" | "callId">): TurnModel {
+  const { id, callId, ...overrides } = item;
+  return {
+    id: turnId,
+    status: "completed",
+    items: [
+      {
+        ...overrides,
+        id,
+        turnId,
+        type: overrides.type ?? "commandExecution",
+        text: overrides.text ?? "",
+        toolName: overrides.toolName ?? "shell",
+        callId,
+      },
+    ],
   };
 }
 

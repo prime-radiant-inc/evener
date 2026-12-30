@@ -256,7 +256,7 @@ func TestHubRelayStartRejectsAnUnaddressableThreadWithoutPublishing(t *testing.T
 	r := newHubRelay(nil, hubcore.WebConfig{}, nil)
 	thread := appwire.Thread{ID: "thread-1"}
 
-	err := r.startRelayOnce(context.Background(), nil, appwire.ThreadReadParams{Ref: "not-a-ref"}, thread)
+	err := r.startRelayOnce(context.Background(), nil, appwire.ThreadReadParams{Ref: "not-a-ref"}, thread, nil)
 	if err == nil {
 		t.Fatal("start with an unparseable ref succeeded")
 	}
@@ -264,7 +264,7 @@ func TestHubRelayStartRejectsAnUnaddressableThreadWithoutPublishing(t *testing.T
 		t.Fatalf("a rejected start left registrations: %v %v %v", r.relayed, r.pending, r.canonical)
 	}
 
-	if err := r.startRelayOnce(context.Background(), nil, appwire.ThreadReadParams{}, appwire.Thread{}); err != nil {
+	if err := r.startRelayOnce(context.Background(), nil, appwire.ThreadReadParams{}, appwire.Thread{}, nil); err != nil {
 		t.Fatalf("start for a thread with no ID should be a no-op, got %v", err)
 	}
 }

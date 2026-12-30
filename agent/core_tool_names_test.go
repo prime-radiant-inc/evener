@@ -1,9 +1,13 @@
 package agent
 
 import (
+	"errors"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"primeradiant.com/evener/agent/sandbox"
 )
 
 func TestCoreToolNamesAreSortedNonEmptyAndKnown(t *testing.T) {
@@ -39,11 +43,24 @@ func TestCoreToolNamesLeavesNoScratchTree(t *testing.T) {
 	if _, err := CoreToolNames(); err != nil {
 		t.Fatalf("CoreToolNames: %v", err)
 	}
-	left, err := filepath.Glob(filepath.Join(tmp, "evener-scratch-*"))
+	left, err := filepath.Glob(filepath.Join(sandbox.UserTempDir(tmp), "scratch", "*"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(left) != 0 {
 		t.Errorf("CoreToolNames left scratch trees %v", left)
+	}
+}
+
+// A temp directory that cannot be created is reported with its cause, and no
+// names are returned. Not parallel: it points TMPDIR at a missing directory.
+func TestCoreToolNamesReportsAnUnusableTempDir(t *testing.T) {
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	names, err := CoreToolNames()
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("CoreToolNames error = %v, want one wrapping fs.ErrNotExist", err)
+	}
+	if names != nil {
+		t.Fatalf("CoreToolNames returned %v alongside an error", names)
 	}
 }

@@ -1436,7 +1436,7 @@ test("an answered round renders its reply text in the thread", () => {
 // beside control appears when the scratch root arrives and retires when the
 // root is withdrawn, on the same row instance.
 test("a served root arriving after the write row mounted adds Open beside without replacing the item", () => {
-  const scratchDir = "/tmp/evener-scratch-sess/sess";
+  const scratchDir = "/tmp/evener-1000/scratch/sess/sess";
   const reportPath = `${scratchDir}/report.md`;
   const writeItem = {
     id: "item_write",

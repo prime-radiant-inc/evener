@@ -20,7 +20,7 @@ import (
 )
 
 func TestApplyAdapterTimeout_Request(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	timeout := &AdapterTimeout{
 		Connect:    1 * time.Second,
 		Request:    5 * time.Second,
@@ -41,7 +41,7 @@ func TestApplyAdapterTimeout_Request(t *testing.T) {
 }
 
 func TestApplyAdapterTimeout_Nil(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	ctx := context.Background()
 	ctx, cancel := ApplyAdapterTimeout(ctx, nil, false)
 	defer cancel()
@@ -53,7 +53,7 @@ func TestApplyAdapterTimeout_Nil(t *testing.T) {
 }
 
 func TestApplyAdapterTimeout_Streaming(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	timeout := &AdapterTimeout{
 		Request:    5 * time.Second,
 		StreamRead: 2 * time.Second,
@@ -259,7 +259,7 @@ func (rt *adapterTimeoutRoundTripper) RoundTrip(req *http.Request) (*http.Respon
 }
 
 func TestAdapterTransport_ConfiguresDefaultTransport(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	// Not parallel: inspects the shared http.DefaultTransport.
 	at := &AdapterTimeout{Connect: 5 * time.Second, Request: 7 * time.Second}
 	transport := AdapterTransport(at)
 	if transport == nil {
@@ -308,7 +308,7 @@ func TestAdapterTransport_ConfiguresDefaultTransport(t *testing.T) {
 }
 
 func TestAdapterTransport_NoTransportTimeoutReturnsNil(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	// Not parallel: inspects the shared http.DefaultTransport.
 	for _, tc := range []struct {
 		name string
 		at   *AdapterTimeout
@@ -330,8 +330,31 @@ func TestAdapterTransport_NoTransportTimeoutReturnsNil(t *testing.T) {
 	}
 }
 
+func TestStreamReadSSEOptions(t *testing.T) {
+	t.Parallel()
+	for name, at := range map[string]*AdapterTimeout{
+		"nil":      nil,
+		"zero":     {},
+		"negative": {StreamRead: -time.Second},
+	} {
+		if got := StreamReadSSEOptions(at); got != nil {
+			t.Errorf("%s: StreamReadSSEOptions = %d options, want none", name, len(got))
+		}
+	}
+
+	opts := StreamReadSSEOptions(&AdapterTimeout{StreamRead: 3 * time.Second})
+	if len(opts) != 1 {
+		t.Fatalf("StreamReadSSEOptions(positive) = %d options, want 1", len(opts))
+	}
+	var applied sseOptions
+	opts[0](&applied)
+	if applied.streamReadTimeout != 3*time.Second {
+		t.Fatalf("option sets stream read timeout %v, want 3s", applied.streamReadTimeout)
+	}
+}
+
 func TestClientWithAdapterTimeout_ConfiguresStandardTransport(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	// Not parallel: inspects the shared http.DefaultTransport.
 	originalTransport := http.DefaultTransport.(*http.Transport).Clone()
 	originalTransport.MaxIdleConnsPerHost = 23
 	originalTransport.ResponseHeaderTimeout = 3 * time.Second
@@ -370,7 +393,7 @@ func TestClientWithAdapterTimeout_ConfiguresStandardTransport(t *testing.T) {
 }
 
 func TestClientWithAdapterTimeout_WrapsDialContextWithConnectDeadline(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	// Not parallel: inspects the shared http.DefaultTransport.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -409,7 +432,7 @@ func TestClientWithAdapterTimeout_WrapsDialContextWithConnectDeadline(t *testing
 }
 
 func TestClientWithAdapterTimeout_PreservesDialAuthority(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	// Not parallel: inspects the shared http.DefaultTransport.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -448,7 +471,7 @@ func TestClientWithAdapterTimeout_PreservesDialAuthority(t *testing.T) {
 // is installed over it — the 2026-07-13 streaming-response-header-timeout
 // ruling).
 func TestConfiguredAdapterTransport_DialArms(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	// Not parallel: inspects the shared http.DefaultTransport.
 	at := &AdapterTimeout{Connect: time.Second}
 
 	preexisting := http.DefaultTransport.(*http.Transport).Clone()
@@ -476,7 +499,7 @@ func TestConfiguredAdapterTransport_DialArms(t *testing.T) {
 }
 
 func TestClientWithAdapterTimeout_WrapsDialTLSContextWithConnectDeadline(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	// Not parallel: inspects the shared http.DefaultTransport.
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -531,7 +554,7 @@ func TestClientWithAdapterTimeout_WrapsDialTLSContextWithConnectDeadline(t *test
 }
 
 func TestClientWithAdapterTimeout_PropagatesDialTLSContextError(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	// Not parallel: inspects the shared http.DefaultTransport.
 	dialErr := errors.New("caller DialTLSContext result")
 	called := make(chan struct{}, 1)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -559,7 +582,7 @@ func TestClientWithAdapterTimeout_PropagatesDialTLSContextError(t *testing.T) {
 }
 
 func TestClientWithAdapterTimeout_ClonesDefaultTransport(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	// Not parallel: inspects the shared http.DefaultTransport.
 	original := &http.Client{Timeout: 30 * time.Second}
 	client := ClientWithAdapterTimeout(original, &AdapterTimeout{Request: 7 * time.Second})
 	if client == original {
@@ -627,7 +650,7 @@ func TestClientWithAdapterTimeout_PreservesCallerDeadline(t *testing.T) {
 }
 
 func TestClientWithAdapterTimeout_PreservesOpaqueTransport(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	// Not parallel: inspects the shared http.DefaultTransport.
 	transport := &adapterTimeoutRoundTripper{}
 	original := &http.Client{Transport: transport}
 	client := ClientWithAdapterTimeout(original, &AdapterTimeout{
@@ -656,7 +679,7 @@ func TestClientWithAdapterTimeout_PreservesOpaqueTransport(t *testing.T) {
 }
 
 func TestClientWithAdapterTimeout_NoTransportTimeoutReturnsOriginal(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	// Not parallel: inspects the shared http.DefaultTransport.
 	original := &http.Client{Timeout: 30 * time.Second}
 	for _, tc := range []struct {
 		name string

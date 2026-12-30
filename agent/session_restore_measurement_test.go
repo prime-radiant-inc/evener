@@ -31,7 +31,7 @@ func TestRestoreMeasurementSeedsOnlyForTheSavedTarget(t *testing.T) {
 				resp.Usage.InputTokens = saved
 				return resp
 			}))
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter; only fires on a genuine hang.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
 				t.Fatalf("ProcessInput: %v", err)

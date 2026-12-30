@@ -4,39 +4,16 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/spf13/afero"
-
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
 
-const headlessSessionID = "02wMz5TxvEMoJEDTDGOTil"
-
-func newHeadlessStoreForTest(t *testing.T, cfg HeadlessClientMutationConfig) (*HeadlessClientMutationStore, string) {
+// newMetadataBackedStore returns a store whose metadata updates apply to the
+// returned value.
+func newMetadataBackedStore(t *testing.T) (*HeadlessClientMutationStore, string, *schema.SessionMeta) {
 	t.Helper()
-	stateDir := t.TempDir()
-	store, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, cfg)
-	if err != nil {
-		t.Fatalf("NewHeadlessClientMutationStore: %v", err)
-	}
-	return store, stateDir
-}
-
-func loadHeadlessSnapshot(t *testing.T, stateDir string) clientMutationSnapshot {
-	t.Helper()
-	snapshot, err := loadClientMutationSnapshotFS(afero.NewOsFs(), stateDir, headlessSessionID)
-	if err != nil {
-		t.Fatalf("load client mutation snapshot: %v", err)
-	}
-	return snapshot
-}
-
-// A human-note save on a headless store arms the same pending steering a
-// native note change does; the receipt stays pending until the worker consumes
-// it at a turn boundary.
-func TestHeadlessClientMutationNoteArmsSteering(t *testing.T) {
-	t.Parallel()
 	var persisted schema.SessionMeta
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
@@ -44,6 +21,15 @@ func TestHeadlessClientMutationNoteArmsSteering(t *testing.T) {
 			return nil
 		},
 	})
+	return store, stateDir, &persisted
+}
+
+// A human-note save on a headless store arms the same pending steering a
+// native note change does; the receipt stays pending until the worker consumes
+// it at a turn boundary.
+func TestHeadlessClientMutationNoteArmsSteering(t *testing.T) {
+	t.Parallel()
+	store, stateDir, _ := newMetadataBackedStore(t)
 
 	response, err := store.SetHumanNote("save", " sentinel ")
 	if err != nil {
@@ -62,7 +48,7 @@ func TestHeadlessClientMutationNoteArmsSteering(t *testing.T) {
 		t.Fatalf("headless note steering: pending=%+v order=%v", snapshot.PendingExecutions, snapshot.SteeringOrder)
 	}
 	record := snapshot.Journal["save"]
-	if record.OperationState != clientMutationOperationApplied || record.ProjectionState != appwire.MutationProjectionPending || record.SteeringKind != events.SteeringKindHumanNote {
+	if record.OperationState != mutationstore.OperationApplied || record.ProjectionState != appwire.MutationProjectionPending || record.SteeringKind != events.SteeringKindHumanNote {
 		t.Fatalf("journal record = %+v, want an applied pending note with steering kind", record)
 	}
 
@@ -76,13 +62,7 @@ func TestHeadlessClientMutationNoteArmsSteering(t *testing.T) {
 // receipt is removed and adds no steering.
 func TestHeadlessClientMutationUnchangedNoteIsRemoved(t *testing.T) {
 	t.Parallel()
-	var persisted schema.SessionMeta
-	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
-			mutate(&persisted)
-			return nil
-		},
-	})
+	store, stateDir, _ := newMetadataBackedStore(t)
 
 	first, err := store.SetHumanNote("save", "sentinel")
 	if err != nil || first.Receipt.ProjectionState != appwire.MutationProjectionPending {
@@ -132,13 +112,7 @@ func TestHeadlessClientMutationNoteReplayKeepsNewerNote(t *testing.T) {
 // the same entry, so a blind re-run would destroy the re-added work.
 func TestHeadlessClientMutationURLRemoveReplayKeepsReAddedEntry(t *testing.T) {
 	t.Parallel()
-	var persisted schema.SessionMeta
-	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
-			mutate(&persisted)
-			return nil
-		},
-	})
+	store, _, persisted := newMetadataBackedStore(t)
 	persisted.SessionURLs = []schema.SessionURL{{ID: "u1", URL: "https://example.test/a"}}
 	if _, err := store.RemoveSessionURL("urls-stale", "u1"); err != nil {
 		t.Fatalf("first RemoveSessionURL: %v", err)
@@ -195,7 +169,7 @@ func TestHeadlessClientMutationPersistenceFailureLeavesURLRemoveInFlight(t *test
 	}
 	snapshot := loadHeadlessSnapshot(t, stateDir)
 	record, ok := snapshot.Journal["rm-fail"]
-	if !ok || record.OperationState != clientMutationOperationInFlight || record.ProjectionState == appwire.MutationProjectionReflected {
+	if !ok || record.OperationState != mutationstore.OperationInFlight || record.ProjectionState == appwire.MutationProjectionReflected {
 		t.Fatalf("journal record after metadata write failure = %+v (ok=%t), want in_flight and not reflected", record, ok)
 	}
 	if len(persisted.SessionURLs) != 2 {
@@ -221,13 +195,7 @@ func TestHeadlessClientMutationPersistenceFailureLeavesURLRemoveInFlight(t *test
 // journals nothing.
 func TestHeadlessClientMutationURLRemoveIsReflectedWithoutSteering(t *testing.T) {
 	t.Parallel()
-	var persisted schema.SessionMeta
-	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
-			mutate(&persisted)
-			return nil
-		},
-	})
+	store, stateDir, persisted := newMetadataBackedStore(t)
 	urls := []schema.SessionURL{
 		{ID: "u1", URL: "https://example.test/a"},
 		{ID: "u2", URL: "https://example.test/b"},
@@ -272,13 +240,7 @@ func TestHeadlessClientMutationURLRemoveIsReflectedWithoutSteering(t *testing.T)
 // ID still owns a completed removal.
 func TestHeadlessClientMutationURLRemoveRetryReplaysSuccess(t *testing.T) {
 	t.Parallel()
-	var persisted schema.SessionMeta
-	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
-			mutate(&persisted)
-			return nil
-		},
-	})
+	store, stateDir, persisted := newMetadataBackedStore(t)
 	urls := []schema.SessionURL{
 		{ID: "u1", URL: "https://example.test/a"},
 		{ID: "u2", URL: "https://example.test/b"},
@@ -303,7 +265,7 @@ func TestHeadlessClientMutationURLRemoveRetryReplaysSuccess(t *testing.T) {
 	}
 	snapshot := loadHeadlessSnapshot(t, stateDir)
 	record := snapshot.Journal["urls-retry"]
-	if record.OperationState != clientMutationOperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
+	if record.OperationState != mutationstore.OperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
 		t.Fatalf("retry journal record = %+v, want an applied reflected removal", record)
 	}
 }
@@ -314,18 +276,22 @@ func TestHeadlessClientMutationURLRemoveRetryReplaysSuccess(t *testing.T) {
 // a snapshot read earlier.
 func TestHeadlessClientMutationURLRemoveKeepsConcurrentAddition(t *testing.T) {
 	t.Parallel()
-	var persisted schema.SessionMeta
+	persisted := schema.SessionMeta{SessionURLs: []schema.SessionURL{
+		{ID: "u1", URL: "https://example.test/a"},
+		{ID: "u2", URL: "https://example.test/b"},
+	}}
+	updates := 0
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			mutate(&persisted)
+			// The first update is the removal's read; the addition lands
+			// between it and the removal's write.
+			if updates++; updates == 1 {
+				persisted.SessionURLs = append(persisted.SessionURLs, schema.SessionURL{ID: "u3", URL: "https://example.test/added-after-read"})
+			}
 			return nil
 		},
 	})
-	persisted.SessionURLs = []schema.SessionURL{
-		{ID: "u1", URL: "https://example.test/a"},
-		{ID: "u2", URL: "https://example.test/b"},
-		{ID: "u3", URL: "https://example.test/added-after-read"},
-	}
 	removed, err := store.RemoveSessionURL("urls-concurrent-add", "u1")
 	if err != nil || !removed {
 		t.Fatalf("RemoveSessionURL = %t, %v, want removed", removed, err)
@@ -344,13 +310,7 @@ func TestHeadlessClientMutationURLRemoveKeepsConcurrentAddition(t *testing.T) {
 // native daemon's TestRemoveSessionURLReusedIDWithDifferentInputConflicts.
 func TestHeadlessClientMutationURLRemoveReusedIDWithDifferentIDConflicts(t *testing.T) {
 	t.Parallel()
-	var persisted schema.SessionMeta
-	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
-			mutate(&persisted)
-			return nil
-		},
-	})
+	store, _, persisted := newMetadataBackedStore(t)
 	urls := []schema.SessionURL{
 		{ID: "u1", URL: "https://example.test/a"},
 		{ID: "u2", URL: "https://example.test/b"},
@@ -443,7 +403,7 @@ func TestHeadlessClientMutationURLRemoveRetryFinishesAfterReceiptWriteFailure(t 
 		},
 	})
 	failReceipt := true
-	store.store.faults.BeforeEffectSnapshotRename = func() error {
+	store.store.Faults.BeforeEffectSnapshotRename = func() error {
 		if failReceipt {
 			return errors.New("injected receipt write failure")
 		}
@@ -458,7 +418,7 @@ func TestHeadlessClientMutationURLRemoveRetryFinishesAfterReceiptWriteFailure(t 
 	}
 	snapshot := loadHeadlessSnapshot(t, stateDir)
 	record := snapshot.Journal["urls-receipt-fail"]
-	if record.OperationState != clientMutationOperationInFlight {
+	if record.OperationState != mutationstore.OperationInFlight {
 		t.Fatalf("journal state after failed receipt write = %q, want in_flight", record.OperationState)
 	}
 
@@ -469,7 +429,7 @@ func TestHeadlessClientMutationURLRemoveRetryFinishesAfterReceiptWriteFailure(t 
 	}
 	snapshot = loadHeadlessSnapshot(t, stateDir)
 	record = snapshot.Journal["urls-receipt-fail"]
-	if record.OperationState != clientMutationOperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
+	if record.OperationState != mutationstore.OperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
 		t.Fatalf("journal state after retry = %+v, want applied reflected", record)
 	}
 }

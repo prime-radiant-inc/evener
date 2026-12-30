@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/llm"
 )
 
@@ -291,8 +292,7 @@ func TestDelegateResourceStop_DrainsRuntimeShellWatchAttentionAndDeliveryReceipt
 	rootRuntime := &Session{}
 	c.rootRuntime = rootRuntime
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
-	c.live["dlg_target"].runtime = rootRuntime
-	c.live["dlg_target"].binding.runtime = rootRuntime
+	c.live["dlg_target"].bindFixtureRuntime(rootRuntime)
 	seedDelegateControllerIdle(t, c, "dlg_delivery", "dlg_target")
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 
@@ -610,8 +610,6 @@ func TestDelegateResourceStop_ForegroundShellTimeoutReportsCommittedShellOnce(t 
 	var got shellResult
 	select {
 	case got = <-result:
-	// TRIPWIRE: the block timer has already fired on the fake clock, so
-	// runShell returns promptly; this only fires if the advance missed it.
 	case <-time.After(30 * time.Second):
 		t.Fatal("runShell did not return after the block timer advanced")
 	}
@@ -716,8 +714,6 @@ func TestDelegateResourceStop_TimeoutRaceCannotLeakStopMembership(t *testing.T) 
 	}
 	select {
 	case <-shellDone:
-	// TRIPWIRE: the signalled in-process shell completes immediately; this only
-	// bounds a genuine finalization hang under load.
 	case <-time.After(30 * time.Second):
 		t.Fatal("timeout-race shell did not finish")
 	}
@@ -751,11 +747,11 @@ type shellReceiptClock struct {
 }
 
 // shellReceiptBlockTimeoutMS is the foreground block request these fixtures
-// pass to runShell. The request is rounded up to minShellBlockTimeoutMS, and
+// pass to runShell. The request is rounded up to job.MinBlockTimeoutMS, and
 // that floor is the duration runShell arms.
 const shellReceiptBlockTimeoutMS = 1
 
-const shellReceiptBlockTimeout = time.Duration(minShellBlockTimeoutMS) * time.Millisecond
+const shellReceiptBlockTimeout = time.Duration(job.MinBlockTimeoutMS) * time.Millisecond
 
 func newShellReceiptClock() *shellReceiptClock {
 	return &shellReceiptClock{FakeClock: agenttest.NewFakeClock(), timers: make(chan time.Duration, 1)}
@@ -784,8 +780,6 @@ func (c *shellReceiptClock) awaitBlockTimer(t *testing.T) time.Duration {
 			t.Fatalf("shell armed timer %s, want the %s block timeout", armed, shellReceiptBlockTimeout)
 		}
 		return armed
-	// TRIPWIRE: the fake clock arms this timer synchronously during runShell
-	// setup, so 30s only fires on a genuine hang, not on host load.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("runShell never armed its %s block timeout", shellReceiptBlockTimeout)
 		return 0

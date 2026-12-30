@@ -1,6 +1,13 @@
 // Pure optimistic projection over resource-local rail slices. The authoritative
 // navigation store remains untouched; an operation is removed only after the
 // caller has reloaded the affected navigation resources.
+import type { NavigationMutation } from "@evener/appwire-client";
+import {
+  matchesTarget,
+  type NavigationStoreState,
+  type ResourceState,
+  requiredRevision,
+} from "@evener/appwire-client/state/navigation";
 import type { RailPinSection, RailProject, RailSession } from "./railNodes";
 import { isTopLevelSession } from "./sessionKind";
 
@@ -50,6 +57,30 @@ export interface PinSourceIndex {
 
 export interface ApplyPendingOptions {
   pinSources?: PinSourceIndex;
+}
+
+/** True once every loaded resource a mutation's receipt names has been read
+ * since the mutation. From then on the hub's own answer shows, and an operation
+ * still standing for that mutation would contradict it. A failed read, or a pin
+ * catalog the manifest counts sections for and nobody has read, says nothing. */
+export function mutationReflected(
+  state: Pick<NavigationStoreState, "manifest" | "resources">,
+  mutation: NavigationMutation,
+): boolean {
+  const { manifest } = state;
+  const { generation_id: generationID, targets } = mutation;
+  // Revisions compare only within the generation that issued them.
+  const reached = (resource: ResourceState) =>
+    !resource.stale &&
+    resource.loadedRevision !== null &&
+    (resource.generationID !== generationID || resource.loadedRevision >= requiredRevision(resource.key, targets));
+  if (!manifest?.data || !reached(manifest)) return false;
+  const resources = [...state.resources.values()];
+  return targets.every((target) => {
+    const named = resources.filter((resource) => matchesTarget(resource.key, target));
+    if (target.kind === "pin_catalog" && named.length === 0) return manifest.data?.sections.pin_sections.count === 0;
+    return named.every(reached);
+  });
 }
 
 const identity = (node: Pick<RailSession, "row_id" | "ref">) => `${node.row_id}\0${node.ref}`;

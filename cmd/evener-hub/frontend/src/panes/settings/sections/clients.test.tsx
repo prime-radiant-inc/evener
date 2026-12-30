@@ -120,9 +120,8 @@ test("renders HTTP observation and reusable-capability warnings for a mixed-case
   expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
   expect(screen.getByTestId("clients-http-warning")).toBeTruthy();
   expect(screen.getByTestId("clients-reuse-warning")).toBeTruthy();
-  expect(client.calls.filter(({ method }) => method !== "evener/signIn/list")).toEqual([
-    { method: "evener/mobile/pairing", params: { origin: window.location.origin } },
-  ]);
+  const pairing = { method: "evener/mobile/pairing", params: { origin: window.location.origin } };
+  expect(client.calls.filter(({ method }) => method !== "evener/signIn/list")).toEqual([pairing, pairing]);
 });
 
 test("renders the reusable-capability warning for HTTPS without the HTTP observation warning", async () => {
@@ -171,6 +170,47 @@ test("shows the key-bearing hub link in full", async () => {
 
   expect(await screen.findByText(authURL)).toBeTruthy();
   expect(screen.getByText("http://192.168.1.20:9180")).toBeTruthy();
+});
+
+// Counts up, so each pairing request answers with a different link.
+function countedLinks() {
+  let links = 0;
+  client.on("evener/mobile/pairing", () => ({ authUrl: `https://hub.example.test/auth/secret-${++links}` }));
+}
+
+function shownLink(): string {
+  const link = document.querySelector('[data-field="hub-link"]')?.textContent?.match(/https:.*/)?.[0];
+  if (link === undefined) throw new Error("no link on screen");
+  return link;
+}
+
+function qrModules(root: Element) {
+  return Array.from(root.querySelectorAll("path"), (path) => path.getAttribute("d"));
+}
+
+async function shownCode() {
+  const code = await screen.findByRole("img", { name: "Pairing QR code" });
+  await waitFor(() => expect(code.querySelector("svg")).not.toBeNull());
+  return qrModules(code);
+}
+
+test("gives the phone that scans the code a different sign-in from the copied link", async () => {
+  countedLinks();
+  renderClientsSection();
+  const code = await shownCode();
+  const { QRCodeSVG } = await import("qrcode.react");
+  const linkCode = render(<QRCodeSVG value={shownLink()} includeMargin level="M" />);
+  expect(code).not.toEqual(qrModules(linkCode.container));
+});
+
+test("replaces both the code and the copied link for the next device", async () => {
+  countedLinks();
+  renderClientsSection();
+  const code = await shownCode();
+  const link = shownLink();
+  fireEvent.click(screen.getByRole("button", { name: "New link" }));
+  await waitFor(() => expect(shownLink()).not.toEqual(link));
+  expect(await shownCode()).not.toEqual(code);
 });
 
 function installableEvent(outcome: "accepted" | "dismissed" = "accepted") {

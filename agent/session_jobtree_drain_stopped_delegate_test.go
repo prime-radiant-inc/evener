@@ -10,7 +10,9 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/llm"
 )
 
@@ -66,7 +68,7 @@ func newWedgedDelegateFixtureIn(t *testing.T, delegateID string, turnEndsProcess
 	// and the stop fence this fixture exists to demonstrate would be invisible.
 	c.live[delegateID] = &delegateLiveState{
 		runtime:              child,
-		binding:              &delegateRuntimeBinding{lease: lease, runtime: child, cancel: func() {}, ready: true},
+		binding:              readyDelegateBinding(lease, child),
 		activityAt:           clk.Now(),
 		productiveActivityAt: clk.Now(),
 	}
@@ -76,11 +78,11 @@ func newWedgedDelegateFixtureIn(t *testing.T, delegateID string, turnEndsProcess
 	}
 
 	root.subagents.mu.Lock()
-	root.subagents.subs[child.ID()] = &subagent{id: child.ID(), sess: child, running: true}
+	root.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child, running: true})
 	root.subagents.mu.Unlock()
 	t.Cleanup(func() {
 		root.subagents.mu.Lock()
-		delete(root.subagents.subs, child.ID())
+		root.subagents.children.Remove(child.ID())
 		root.subagents.mu.Unlock()
 	})
 	return &wedgedDelegateFixture{root: root, child: child, delegateID: delegateID, lease: lease, clk: clk}
@@ -89,12 +91,6 @@ func newWedgedDelegateFixtureIn(t *testing.T, delegateID string, turnEndsProcess
 func TestRetryActivityDoesNotRefreshDrainLiveness(t *testing.T) {
 	f := newWedgedDelegateFixture(t, "dlg_retry")
 	bindDelegateActivityToOwner(f.child, f.root.delegateController, f.lease, f.root)
-	f.child.mu.Lock()
-	activity := f.child.cfg.spawn.parentJobActivity
-	f.child.mu.Unlock()
-	if activity == nil {
-		t.Fatal("production binding did not install parent activity callback")
-	}
 	retry := f.child.emitModelRetry(llm.RetryPolicy{}, llm.Request{}, nil)
 	drainStartedAt := f.clk.Now()
 	f.clk.Advance(DrainStallTimeout)
@@ -110,7 +106,7 @@ func TestRetryActivityDoesNotRefreshDrainLiveness(t *testing.T) {
 		t.Fatal("retry-only callback restarted drain grace")
 	}
 	f.clk.Advance(time.Second)
-	activity("child", jobPhaseToolRunning)
+	f.child.noteParentJobActivity(jobPhaseToolRunning)
 	f.root.markDrainAbandonedDelegates(f.clk.Now(), drainStartedAt)
 	if f.root.childDrainGracePending(f.child.ID()) {
 		t.Fatal("productive progress did not rearm from the current point")
@@ -252,7 +248,7 @@ func (f *wedgedDelegateFixture) snapshot(t *testing.T) delegateSnapshot {
 // setSubagentRunning sets the parent's view of whether the child is mid-run.
 func (f *wedgedDelegateFixture) setSubagentRunning(running bool) {
 	f.root.subagents.mu.Lock()
-	sub := f.root.subagents.subs[f.child.ID()]
+	sub := f.root.subagents.children.Get(f.child.ID())
 	f.root.subagents.mu.Unlock()
 	sub.mu.Lock()
 	sub.running = running
@@ -330,9 +326,6 @@ func TestDrainAbandonsStopRequestedDelegateGoneUnresponsive(t *testing.T) {
 		t.Fatalf("a delegate whose stop was just requested must still be live, got stalled=%v err=%v", stalled, err)
 	}
 
-	// TRIPWIRE: the driver single-steps a frozen fake clock with hand-
-	// synchronized channels; nothing here waits on real I/O or a real clock.
-	// 30s only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	d := newStallDriver(ctx, f.root)
 	d.releaseKick(t)
@@ -341,7 +334,7 @@ func TestDrainAbandonsStopRequestedDelegateGoneUnresponsive(t *testing.T) {
 	// Completing the first window only arms the second continuous-stall
 	// window. It is not yet permission to abandon.
 	f.clk.Advance(DrainStallTimeout)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "first-window completion must arm, not abandon")
 	if f.root.childDrainAbandoned(f.child.ID()) {
@@ -351,27 +344,25 @@ func TestDrainAbandonsStopRequestedDelegateGoneUnresponsive(t *testing.T) {
 	// Just before the second boundary the complete second window has still
 	// not elapsed.
 	f.clk.Advance(DrainStallTimeout - time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "the drain returned before the second full window elapsed")
 
 	// At the exact second boundary the full interval has completed but the
 	// policy abandons only after the boundary, never by an inclusive shortcut.
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "the exact second boundary is not after the grace period")
 
 	// Cross the second boundary on the fake clock. No elapsed wall time is a
 	// behavior oracle: the drain's own completion signal is the positive edge.
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 
 	select {
 	case <-d.done:
-	// TRIPWIRE: awaits d.done, the drain goroutine's own completion signal.
-	// 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("drain never gave up on a stop-requested, unresponsive delegate")
 	}
@@ -411,19 +402,19 @@ func TestDrainAbandonsStopRequestedDelegateGoneUnresponsive(t *testing.T) {
 // only after the second complete continuous window.
 func TestDrainNeverStoppedDelegateNeedsTwoContinuousWindows(t *testing.T) {
 	f := newWedgedDelegateFixture(t, "dlg_never_stopped")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: fake-clock single-step driver; only a broken drain can consume wall time.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	d := newStallDriver(ctx, f.root)
 	d.releaseKick(t)
 	d.assertParked(t, "a fresh one-shot drain must wait for its first grace window")
 
 	f.clk.Advance(DrainStallTimeout - time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "a never-stopped delegate was abandoned just before window one completed")
 
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "window-one completion must not abandon a never-stopped delegate")
 	if f.root.childDrainAbandoned(f.child.ID()) {
@@ -431,17 +422,17 @@ func TestDrainNeverStoppedDelegateNeedsTwoContinuousWindows(t *testing.T) {
 	}
 
 	f.clk.Advance(DrainStallTimeout - time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "a never-stopped delegate was abandoned before window two completed")
 
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "the exact second boundary must not bypass structured abandonment")
 
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	<-d.done
 	if d.err != nil {
@@ -455,12 +446,18 @@ func TestDrainNeverStoppedDelegateNeedsTwoContinuousWindows(t *testing.T) {
 func TestDrainOldStopRequestStillGetsAFullSecondWindow(t *testing.T) {
 	f := newWedgedDelegateFixture(t, "dlg_old_stop")
 	f.requestStop(t)
-	// Window one may complete before the root reaches its terminal communicate;
-	// that historical time never consumes window two, which begins only when a
-	// drain pass observes the eligible still-open generation.
+	// An earlier pass through the live tree already armed a second window.
+	// The old Stop still qualifies on entry, so only clearing that window
+	// gives this drain its full second window.
+	priorStart := f.clk.Now()
+	f.clk.Advance(DrainStallTimeout)
+	f.root.markDrainAbandonedDelegates(f.clk.Now(), priorStart)
+	if !f.root.childDrainGracePending(f.child.ID()) {
+		t.Fatal("precondition: old Stop did not arm the second window")
+	}
 	f.clk.Advance(DrainStallTimeout * 10)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: fake-clock single-step driver; only a broken drain can consume wall time.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	d := newStallDriver(ctx, f.root)
 	d.releaseKick(t)
@@ -470,11 +467,11 @@ func TestDrainOldStopRequestStillGetsAFullSecondWindow(t *testing.T) {
 	}
 
 	f.clk.Advance(DrainStallTimeout)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "the exact end of the post-drain window abandoned early")
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	<-d.done
 	if !f.root.childDrainAbandoned(f.child.ID()) {
@@ -526,7 +523,7 @@ func TestDrainProgressRestartsSecondContinuousWindow(t *testing.T) {
 	d.assertParked(t, "fresh drain did not park")
 
 	f.clk.Advance(DrainStallTimeout)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "first window did not park in the second phase")
 	if !f.root.childDrainGracePending(f.child.ID()) {
@@ -534,7 +531,7 @@ func TestDrainProgressRestartsSecondContinuousWindow(t *testing.T) {
 	}
 
 	f.clk.Advance(DrainStallTimeout - time.Nanosecond)
-	f.root.enqueueJobNotificationAndNotify(jobNotification{JobID: "job_progress", Status: "completed"})
+	f.root.enqueueJobNotificationAndNotify(delivery.JobNotification{JobID: "job_progress", Status: "completed"})
 	d.releaseKick(t)
 	<-progressed
 	// The successful notification turn continues directly into the next pass;
@@ -543,14 +540,14 @@ func TestDrainProgressRestartsSecondContinuousWindow(t *testing.T) {
 	d.assertParked(t, "drain progress did not leave the second phase waiting")
 
 	f.clk.Advance(DrainStallTimeout)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "exact restarted boundary abandoned early")
 	if f.root.childDrainAbandoned(f.child.ID()) {
 		t.Fatal("drain progress did not restart the second continuous window")
 	}
 	f.clk.Advance(time.Nanosecond)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	<-d.done
 	if !f.root.childDrainAbandoned(f.child.ID()) {
@@ -629,7 +626,7 @@ func TestDrainKeepsWaitingOnADelegateWhoseStopCompletes(t *testing.T) {
 	// Well past the bound in absolute time; the stop is settled, so there is
 	// nothing left to abandon.
 	f.clk.Advance(DrainStallTimeout * 4)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 
 	if f.root.childDrainAbandoned(f.child.ID()) {
@@ -644,8 +641,6 @@ func TestDrainKeepsWaitingOnADelegateWhoseStopCompletes(t *testing.T) {
 	cancel()
 	select {
 	case <-d.done:
-	// TRIPWIRE: awaits d.done after cancel(); the goroutine should observe
-	// ctx.Done() and return immediately. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("drain did not exit after context cancellation")
 	}
@@ -711,14 +706,17 @@ func TestDrainNeverAbandonsADelegateWhoseRunFinished(t *testing.T) {
 	f := newWedgedDelegateFixture(t, "dlg_finished_under_stop")
 	f.requestStop(t)
 	drainStartedAt := f.clk.Now()
+	advance := func(row delegateSnapshot) children.GraceResult {
+		return f.root.delegateDrain.AdvanceGrace(f.child.ID(), row.drainRow(), f.clk.Now(), drainStartedAt, DrainStallTimeout, f.root.cfg.TurnEndsProcess)
+	}
 
 	open := f.snapshot(t)
 	if !open.currentRunOpen {
 		t.Fatal("precondition: the run must be open before the finish")
 	}
 	f.clk.Advance(DrainStallTimeout * 10)
-	if !delegateAbandonedByDrain(open, f.clk.Now(), drainStartedAt) {
-		t.Fatal("precondition: an open run under a long-unanswered stop completed window one, or this test proves nothing")
+	if got := advance(open); got != children.GracePending {
+		t.Fatalf("open run under a long-unanswered stop: grace = %v, want second window armed", got)
 	}
 
 	f.reportAndLeaveStopPending(t)
@@ -726,8 +724,8 @@ func TestDrainNeverAbandonsADelegateWhoseRunFinished(t *testing.T) {
 	if finished.currentRunOpen {
 		t.Fatal("the finish did not close the run")
 	}
-	if delegateAbandonedByDrain(finished, f.clk.Now(), drainStartedAt) {
-		t.Fatal("a delegate whose run has FINISHED was abandoned: its terminal packet is deliverable work, not a wedge")
+	if got := advance(finished); got != children.GraceWalkChild {
+		t.Fatalf("finished run: grace = %v, want its terminal packet to remain deliverable", got)
 	}
 }
 
@@ -748,7 +746,7 @@ func TestDrainDoesNotDriveAChildItHasAbandoned(t *testing.T) {
 	// drive is not blocked by the row's busy flags and the gate is what decides.
 	f.setSubagentRunning(false)
 	seedForwardedChildPending(t, f.root.jobManager, "job_child_tail", f.child.ID())
-	f.child.enqueueJobNotification(jobNotification{JobID: "job_child_tail", Status: "completed"})
+	f.child.enqueueJobNotification(delivery.JobNotification{JobID: "job_child_tail", Status: "completed"})
 
 	drainStartedAt := f.clk.Now()
 	f.clk.Advance(DrainStallTimeout)
@@ -810,16 +808,8 @@ func TestServeSessionAbandonsAStopRequestedDelegateAfterBound(t *testing.T) {
 	}
 }
 
-func TestDrainGraceDoesNotFenceSuccessorGeneration(t *testing.T) {
-	f := newWedgedDelegateFixture(t, "dlg_grace_successor")
-	f.requestStop(t)
-	drainStartedAt := f.clk.Now()
-	f.clk.Advance(DrainStallTimeout)
-	f.root.markDrainAbandonedDelegates(f.clk.Now(), drainStartedAt)
-	if !f.root.childDrainGracePending(f.child.ID()) {
-		t.Fatal("precondition: generation one must be in its second window")
-	}
-
+func (f *wedgedDelegateFixture) startSuccessor(t *testing.T) {
+	t.Helper()
 	result, err := f.root.delegateController.FinishGeneration(f.lease, delegateFinish{
 		outcome: delegatestore.OutcomeStopped,
 		reason:  "stopped_by_parent",
@@ -852,9 +842,22 @@ func TestDrainGraceDoesNotFenceSuccessorGeneration(t *testing.T) {
 	}
 
 	row := f.snapshot(t)
-	if row.generation != started.lease.generation || !row.currentRunOpen || row.pendingStopSeq != 0 {
+	if row.generation == f.lease.generation || row.generation != started.lease.generation || !row.currentRunOpen || row.pendingStopSeq != 0 {
 		t.Fatalf("successor row = %#v, want a new running generation", row)
 	}
+}
+
+func TestDrainGraceDoesNotFenceSuccessorGeneration(t *testing.T) {
+	f := newWedgedDelegateFixture(t, "dlg_grace_successor")
+	f.requestStop(t)
+	drainStartedAt := f.clk.Now()
+	f.clk.Advance(DrainStallTimeout)
+	f.root.markDrainAbandonedDelegates(f.clk.Now(), drainStartedAt)
+	if !f.root.childDrainGracePending(f.child.ID()) {
+		t.Fatal("precondition: generation one must be in its second window")
+	}
+
+	f.startSuccessor(t)
 	if f.root.childDrainGracePending(f.child.ID()) || f.root.childDrainAbandoned(f.child.ID()) {
 		t.Fatal("generation-one phase fenced the resumed generation")
 	}
@@ -879,41 +882,7 @@ func TestDrainAbandonmentDoesNotFenceSuccessorGeneration(t *testing.T) {
 		t.Fatal("precondition: generation one must be abandoned")
 	}
 
-	result, err := f.root.delegateController.FinishGeneration(f.lease, delegateFinish{
-		outcome: delegatestore.OutcomeStopped,
-		reason:  "stopped_by_parent",
-		endedAt: f.clk.Now(),
-	})
-	if err != nil {
-		t.Fatalf("FinishGeneration: %v", err)
-	}
-	if err := f.root.executeDelegateMutationPlans(result); err != nil {
-		t.Fatalf("execute finish plans: %v", err)
-	}
-	reportFinalizeTailDone(t, f.root.delegateController, f.lease, f.child)
-	if _, err := f.root.delegateController.Reconcile(emptyDelegateReconcileEvidence(f.root.delegateController)); err != nil {
-		t.Fatalf("Reconcile stop completion: %v", err)
-	}
-
-	reservation, err := f.root.delegateController.ReserveStart(rootDelegateActor(f.root.ID()), f.delegateID)
-	if err != nil {
-		t.Fatalf("ReserveStart successor: %v", err)
-	}
-	started, err := f.root.delegateController.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart successor: %v", err)
-	}
-	if err := f.root.delegateController.AttachRuntime(started.lease, f.child); err != nil {
-		t.Fatalf("AttachRuntime successor: %v", err)
-	}
-	if _, err := f.root.delegateController.BeginStartInput(started.lease); err != nil {
-		t.Fatalf("BeginStartInput successor: %v", err)
-	}
-
-	row := f.snapshot(t)
-	if row.generation != started.lease.generation || !row.currentRunOpen || row.pendingStopSeq != 0 {
-		t.Fatalf("successor row = %#v, want a new running generation", row)
-	}
+	f.startSuccessor(t)
 	if f.root.childDrainAbandoned(f.child.ID()) {
 		t.Fatal("generation-one abandonment fenced the resumed generation")
 	}
@@ -955,8 +924,8 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 	// stands in for that turn: it consumes the notification and accepts the
 	// terminal communicate the model's reply would have accepted.
 	f.root.pendingJobNotifsMu.Lock()
-	f.root.pendingJobNotifs = append(f.root.pendingJobNotifs, jobNotification{
-		Kind:   jobNotificationKindTerminal,
+	f.root.jobNotifs.Enqueue(delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job_quiet_terminal",
 		Status: "completed",
 	})
@@ -964,7 +933,7 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 	turnRan := make(chan struct{}, 1)
 	process := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
 		f.root.pendingJobNotifsMu.Lock()
-		f.root.pendingJobNotifs = nil
+		f.root.jobNotifs.Drain()
 		f.root.pendingJobNotifsMu.Unlock()
 		f.root.acceptTerminalCommunicate()
 		select {
@@ -1032,21 +1001,6 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 	}
 	if !f.root.childDrainAbandoned(f.child.ID()) {
 		t.Fatal("drain returned without recording the unstopped delegate's abandonment")
-	}
-}
-
-func TestDelegateAbandonedByDrainExplicitStopStillWorksWithoutDrainReference(t *testing.T) {
-	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
-	open := delegateSnapshot{currentRunOpen: true, pendingStopAt: base}
-	if !delegateAbandonedByDrain(open, base.Add(DrainStallTimeout), time.Time{}) {
-		t.Fatal("explicit stop did not abandon after the stall window without a drain reference")
-	}
-	if delegateAbandonedByDrain(open, base.Add(DrainStallTimeout-time.Nanosecond), time.Time{}) {
-		t.Fatal("explicit stop abandoned before the stall window")
-	}
-	unstopped := delegateSnapshot{currentRunOpen: true, latestProductiveActivityAt: base}
-	if delegateAbandonedByDrain(unstopped, base.Add(DrainStallTimeout*10), time.Time{}) {
-		t.Fatal("unstopped delegate abandoned without a terminal drain reference")
 	}
 }
 

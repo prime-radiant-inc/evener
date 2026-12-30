@@ -12,13 +12,22 @@ import { type AskDockState, type AskDockThreads, createAskDockStore, type Thread
 import { useStore } from "zustand";
 import type { BodyHydrator } from "../../../../stores/bodyHydrator";
 import { outlineHydratorFor } from "../../../../stores/outlineTranscriptSync";
-import { changedThreadRefs, threadsStore } from "../../../../stores/threads";
+import { changedThreadRefs, subscribeUnsentMessages, threadsStore } from "../../../../stores/threads";
 import { hydrateThreadModel } from "../../transcript/bodyHydration";
 
 export type { AskAnswerState, AskDockRefState, AskDockState, SendBatchOutcome } from "@evener/appwire-client";
 export { nextUnansweredKey } from "@evener/appwire-client";
 
-export const askDockStore = createAskDockStore({ send: (ref, text) => threadsStore.getState().send(ref, text) });
+export const askDockStore = createAskDockStore({
+  send: async (ref, text) => {
+    let messageId: string | undefined;
+    const enqueued = (id: string) => {
+      messageId = id;
+    };
+    await threadsStore.getState().send(ref, text, undefined, undefined, undefined, undefined, undefined, enqueued);
+    return messageId;
+  },
+});
 
 // Layer resident hydrated bodies onto pending ask_user calls so AskDock picks
 // up full option details (including recommended flags and ordering) both when
@@ -117,6 +126,16 @@ const hydratedAskThreads: AskDockThreads = {
 };
 
 askDockStore.followThreads(hydratedAskThreads);
+
+// A Retry puts a held answer in line again under a new id; the store knows it
+// by the id it was first sent under.
+const firstSentAs = new Map<string, string>();
+subscribeUnsentMessages(({ clientMutationId, requeuedAs }) => {
+  const first = firstSentAs.get(clientMutationId) ?? clientMutationId;
+  firstSentAs.delete(clientMutationId);
+  if (requeuedAs === undefined) askDockStore.takeBackAnswer(first);
+  else firstSentAs.set(requeuedAs, first);
+});
 
 export function useAskDockStore(): AskDockState;
 export function useAskDockStore<T>(selector: (state: AskDockState) => T): T;

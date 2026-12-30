@@ -1,12 +1,10 @@
 package hub
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/llm"
@@ -63,33 +61,21 @@ func seedPastThreadWithReservedTurnID(t *testing.T) (hubcore.WebConfig, string, 
 	t.Helper()
 	now := time.Unix(1700000000, 0).UTC()
 	reserved := appwire.ClientMutationTurnID(2)
-	idx, sessionID, _ := seedPastProjectState(t, "project-reserved", "02wMz5Txv47YP64RR3B9YJ", schema.SessionMeta{
+	meta := schema.SessionMeta{
 		ProfileID: "openai", Model: "gpt-5", TurnCount: 8,
 		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
-	}, func(stateDir, sessionID string) {
-		w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
-			SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
-		})
-		if err != nil {
-			t.Fatal(err)
+	}
+	entries := make([]schema.Turn, 0, 8)
+	for i := range 4 {
+		user := schema.NewTurn(schema.TurnUserInput, llm.User("in"))
+		if i == 3 {
+			user.ClientMutationID = "reply-1"
+			user.StableTurnID = reserved
 		}
-		for i := range 4 {
-			user := schema.NewTurn(schema.TurnUserInput, llm.User("in"))
-			if i == 3 {
-				user.ClientMutationID = "reply-1"
-				user.StableTurnID = reserved
-			}
-			if _, err := w.Record(user, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("out")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := w.Close(); err != nil {
-			t.Fatal(err)
-		}
-		indexPastTranscriptForTest(t, stateDir, sessionID)
+		entries = append(entries, user, schema.NewTurn(schema.TurnAssistant, llm.Assistant("out")))
+	}
+	idx, sessionID, _ := seedPastProjectState(t, "project-reserved", "02wMz5Txv47YP64RR3B9YJ", meta, func(stateDir, sessionID string) {
+		seedPastJournal(t, stateDir, sessionID, "", meta, entries...)
 	})
 	return hubcore.WebConfig{Past: idx}, "local:" + sessionID, reserved
 }

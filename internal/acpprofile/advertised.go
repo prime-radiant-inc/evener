@@ -48,7 +48,7 @@ func SaveAdvertisedOptions(root, id, fingerprint string, options []AdvertisedOpt
 		return errors.New("ACP profile registry requires an absolute host state directory")
 	}
 	dir := filepath.Join(root, advertisedOptionsDir)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := fsatomic.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	if options == nil {

@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/devtool/shardrun"
+	"primeradiant.com/evener/internal/loopbackguard"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -304,7 +305,7 @@ func TestTestMainSkipsTheWarmWhenTheWholeTestIsSkipped(t *testing.T) {
 }
 
 // probeLiveStackDirEnv marks the re-executed child of
-// TestTestMainUsesTheExportedLiveStackDirectory. It is not EVENER_* for the
+// TestTestMainExportedLiveStackDirectory. It is not EVENER_* for the
 // reason at liveStackProbeEnv.
 const probeLiveStackDirEnv = "HUB_PROBE_LIVE_STACK_DIR"
 
@@ -314,7 +315,7 @@ const probeLiveStackDirEnv = "HUB_PROBE_LIVE_STACK_DIR"
 // clear the environment the way many tests do.
 func TestLiveStackBinariesUseTheExportedDirectory(t *testing.T) {
 	if os.Getenv(probeLiveStackDirEnv) != "1" {
-		t.Skip("re-executed helper for TestTestMainUsesTheExportedLiveStackDirectory")
+		t.Skip("re-executed helper for TestTestMainExportedLiveStackDirectory")
 	}
 	want := os.Getenv(liveStackBinEnv)
 	if want == "" {
@@ -337,25 +338,35 @@ func TestLiveStackBinariesUseTheExportedDirectory(t *testing.T) {
 	}
 }
 
-func TestTestMainUsesTheExportedLiveStackDirectory(t *testing.T) {
+// TestTestMainExportedLiveStackDirectory re-executes the two child probes with
+// a directory exported by "the parent": each must see TestMain's bound copy, not
+// build its own.
+func TestTestMainExportedLiveStackDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the exported-binary probe is a POSIX shell script")
 	}
-	dir := t.TempDir()
-	probe := "#!/bin/sh\necho exported-live-stack\n"
-	if err := os.WriteFile(filepath.Join(dir, "evener"), []byte(probe), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	out, err := reexecSelf(t, "^TestLiveStackBinariesUseTheExportedDirectory$",
-		liveStackWarmEnv+"=",
-		liveStackBinEnv+"="+dir,
-		probeLiveStackDirEnv+"=1",
-		// Without the bound directory this process has no toolchain to build
-		// one with, so a regression fails fast instead of building a second copy.
-		"PATH="+t.TempDir(),
-	)
-	if err != nil {
-		t.Fatalf("the exported live-stack directory did not reach the test: %v\n%s", err, out)
+	for _, tc := range []struct{ name, child string }{
+		{"used by liveStackBinaries", "TestLiveStackBinariesUseTheExportedDirectory"},
+		{"bound before tests clear the environment", "TestLiveStackBuildIsBoundBeforeTestsClearTheEnvironment"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			probe := "#!/bin/sh\necho exported-live-stack\n"
+			if err := os.WriteFile(filepath.Join(dir, "evener"), []byte(probe), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, err := reexecSelf(t, "^"+tc.child+"$",
+				liveStackWarmEnv+"=",
+				liveStackBinEnv+"="+dir,
+				probeLiveStackDirEnv+"=1",
+				// Without the bound directory this process has no toolchain to build
+				// one with, so a regression fails fast instead of building a second copy.
+				"PATH="+t.TempDir(),
+			)
+			if err != nil {
+				t.Fatalf("the exported live-stack directory did not reach %s: %v\n%s", tc.child, err, out)
+			}
+		})
 	}
 }
 
@@ -366,7 +377,7 @@ func TestTestMainUsesTheExportedLiveStackDirectory(t *testing.T) {
 // that waited for liveStackBinaries to bind would leave the state empty.
 func TestLiveStackBuildIsBoundBeforeTestsClearTheEnvironment(t *testing.T) {
 	if os.Getenv(probeLiveStackDirEnv) != "1" {
-		t.Skip("re-executed helper for TestTestMainBindsTheExportedLiveStackDirectory")
+		t.Skip("re-executed helper for TestTestMainExportedLiveStackDirectory")
 	}
 	want := os.Getenv(liveStackBinEnv)
 	if want == "" {
@@ -386,24 +397,19 @@ func TestLiveStackBuildIsBoundBeforeTestsClearTheEnvironment(t *testing.T) {
 	}
 }
 
-func TestTestMainBindsTheExportedLiveStackDirectory(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the bound-binary probe is a POSIX shell script")
+func withoutEnv(env []string, names ...string) []string {
+	blocked := make(map[string]bool, len(names))
+	for _, name := range names {
+		blocked[name] = true
 	}
-	dir := t.TempDir()
-	probe := "#!/bin/sh\necho exported-live-stack\n"
-	if err := os.WriteFile(filepath.Join(dir, "evener"), []byte(probe), 0o755); err != nil {
-		t.Fatal(err)
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if !blocked[name] {
+			filtered = append(filtered, entry)
+		}
 	}
-	out, err := reexecSelf(t, "^TestLiveStackBuildIsBoundBeforeTestsClearTheEnvironment$",
-		liveStackWarmEnv+"=",
-		liveStackBinEnv+"="+dir,
-		probeLiveStackDirEnv+"=1",
-		"PATH="+t.TempDir(),
-	)
-	if err != nil {
-		t.Fatalf("TestMain did not bind the exported live-stack directory early: %v\n%s", err, out)
-	}
+	return filtered
 }
 
 func TestMain(m *testing.M) {
@@ -440,7 +446,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "evener-hub TestMain: %v\n", err)
 		os.Exit(2)
 	}
-	// Collects the session scratch and temp containers that sessions under test
+	// Collects the session scratch and temp directories that sessions under test
 	// retain at close; testEnv's root is created inside it.
 	hostTemp, err := sandboxtest.RedirectHostTemp("evener-hub-test-")
 	if err != nil {
@@ -520,10 +526,18 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
-	code := m.Run()
+	report := loopbackguard.ForTests()
+	code := report(m.Run())
 	root := os.Getenv(sandboxtest.RootVar)
 	if hostCleanupRootMustBeRetained(root) {
 		fmt.Fprintf(os.Stderr, "evener-hub TestMain: retaining HostTemp root after unproved SSH hub cleanup: %s\n", root)
+		// An unproved cleanup fails the test it belongs to. With none failed,
+		// the marker is a test's own child's, and the root stays behind after
+		// every run.
+		if code == 0 {
+			fmt.Fprintln(os.Stderr, "evener-hub TestMain: no test failed, so a child process that inherited "+sandboxtest.RootVar+" marked the root")
+			code = 1
+		}
 	} else {
 		if _, err := os.Stat(filepath.Join(root, retainHostCleanupRootMarker)); !os.IsNotExist(err) {
 			fmt.Fprintf(os.Stderr, "evener-hub TestMain: checking SSH cleanup retention marker: %v\n", err)
@@ -882,13 +896,6 @@ func (p fakeProber) Probe(rendezvous.Entry) hubcore.ProbeResult {
 	return hubcore.ProbeResult{SessionID: p.sessionID, Status: p.status, PendingAsk: p.pendingAsk, OK: true}
 }
 
-// evenerEnvScrubHelperVar gates the helper below, which is only meaningful in a
-// re-executed copy of this binary whose parent seeded a developer-shaped
-// environment. Like hubtestenv.RootVar it names the harness rather than the
-// product, so it is absent from envvars.All() and TestMain's scrub leaves it
-// alone -- the same property that keeps EVENER_LIVE_TESTS working.
-const evenerEnvScrubHelperVar = "EVENER_HUB_TEST_ENV_SCRUB_HELPER"
-
 // TestHostEvenerEnvNeverReachesTheTestEnvironment pins the isolation rule that
 // makes this package's results a property of its fixtures rather than of the
 // machine it runs on.
@@ -903,47 +910,15 @@ const evenerEnvScrubHelperVar = "EVENER_HUB_TEST_ENV_SCRUB_HELPER"
 // harness: fake". Fifteen e2e cases failed on one machine and passed on
 // another with the same commit.
 //
-// The assertion is on the whole EVENER_* set, not on the one variable that bit
-// us, because the failure mode is a scrub list that falls behind the product.
+// The provider variables are held to the same rule: a key alone must never make
+// a test use a real service.
+//
+// The assertion is on the whole set, not on the one variable that bit us,
+// because the failure mode is a scrub list that falls behind the product.
 func TestHostEvenerEnvNeverReachesTheTestEnvironment(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatalf("os.Executable: %v", err)
-	}
-
-	env := append([]string{}, os.Environ()...)
-	seeded := 0
-	for _, v := range hubtestenv.ProductEvenerEnvVars() {
-		env = append(env, v.Assignment("host-value-that-must-not-survive"))
-		seeded++
-	}
-	if seeded == 0 {
-		t.Fatal("envvars declares no EVENER_* variables, so this test asserts nothing")
-	}
-	env = append(env, hubtestenv.RootVar+"="+testEnv.Root, evenerEnvScrubHelperVar+"=1")
-
-	cmd := exec.Command(exe, "-test.run=^TestEvenerEnvScrubHelper$")
-	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("a host EVENER_* environment survived into the test process (%d variables seeded): %v\n%s", seeded, err, out)
-	}
-}
-
-// TestEvenerEnvScrubHelper is the re-executed half of
-// TestHostEvenerEnvNeverReachesTheTestEnvironment. It runs after this package's
-// TestMain, so what it sees is what every subprocess the tests start would see.
-func TestEvenerEnvScrubHelper(t *testing.T) {
-	if os.Getenv(evenerEnvScrubHelperVar) == "" {
-		t.Skip("re-executed helper for TestHostEvenerEnvNeverReachesTheTestEnvironment")
-	}
-	for _, v := range hubtestenv.ProductEvenerEnvVars() {
-		if sandboxtest.Redirected(v) {
-			continue // the test rig's own value, which replaced the seeded one
-		}
-		if value, ok := os.LookupEnv(v.Name); ok {
-			t.Errorf("%s=%q survived TestMain; the hub, its daemons and `evener launch-check` all inherit it", v.Name, value)
-		}
+	loopbackguard.RequireHostConfigCleared(t)
+	if got := envvars.EVENEROffline.Getenv(); got != "1" {
+		t.Errorf("%s = %q after TestMain: every evener these tests start would fetch the model catalog", envvars.EVENEROffline.Name, got)
 	}
 }
 

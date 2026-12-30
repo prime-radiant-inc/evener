@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -24,7 +25,7 @@ func TestLinuxEnforcedSandboxKeepsTrustedResourcesOutsideModelShellMask(t *testi
 	}
 	facts := sandbox.RealProber{}.Probe()
 	if !facts.BwrapCapable {
-		t.Skip("real enforced Linux sandbox is unavailable")
+		sandboxtest.SkipWithoutBwrap(t, "real enforced Linux sandbox is unavailable")
 	}
 	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, Network: new(true)}, facts, worktree)
 	if err != nil {
@@ -32,7 +33,7 @@ func TestLinuxEnforcedSandboxKeepsTrustedResourcesOutsideModelShellMask(t *testi
 	}
 	env := execenv.NewLocalExecutionEnvironment(worktree)
 	if err := env.EnableSandbox(&rp); err != nil {
-		t.Skipf("real enforced Linux sandbox is unavailable: %v", err)
+		sandboxtest.SkipWithoutBwrap(t, "real enforced Linux sandbox is unavailable: %v", err)
 	}
 	client := llm.NewClient()
 	client.Register(&fakeAdapter{name: "openai"})

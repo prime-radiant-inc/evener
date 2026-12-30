@@ -9,6 +9,7 @@ import {
   fallbackToolSummary,
   filePathArg,
   mcpToolParts,
+  stripRedundantCd,
   type ToolStep,
   taskListChanges,
   toolExitCode,
@@ -71,10 +72,60 @@ test.each<[ToolWireCall, string]>([
     "Exited worktree at /home/jesse/.local/state/evener/projects/evener/worktrees/evener/settle-fix",
   ],
   ["call_worktree_remove", "Removed worktree settle-fix"],
-  ["call_worktree_prune", "Pruned worktrees · 0 removed, 2 skipped"],
   ["call_worktree_adopt", "Adopted worktree lane"],
 ])("says %s as %s", (call, summary) => {
   expect(toolStepSummary(toolWireStep(call), { cwd: toolWireCwd() })).toBe(summary);
+});
+
+// A sweep's line carries counts read from its recorded result, so it is checked
+// by shape rather than pinned as text.
+test("says a sweep as a worktree cleanup, never as an unnamed operation", () => {
+  const step = toolWireStep("call_worktree_sweep");
+  const ctx = { cwd: toolWireCwd() };
+  const settled = toolStepSummary(step, ctx);
+  const unnamed = toolStepSummary({ ...step, argumentsJSON: JSON.stringify({ operation: "unheard-of" }) }, ctx).replace(
+    "unheard-of",
+    "sweep",
+  );
+  expect(settled).not.toBe(unnamed);
+  // A step still running has no counts to report yet.
+  const running = toolStepSummary({
+    toolName: "manage_worktree",
+    argumentsJSON: JSON.stringify({ operation: "sweep" }),
+  });
+  expect(running).not.toBe(settled);
+});
+
+// A refused sweep carries the refusal as error text in place of a result, so
+// its line must not read as a cleanup that ran, under the current name or the
+// retired one a saved transcript still carries.
+test("keeps a refused sweep from reading as a sweep that ran", () => {
+  const ctx = { cwd: toolWireCwd() };
+  const named = JSON.stringify({ operation: "sweep", name: "one-lane" });
+  const call = (extra: { error?: string; output?: string }) => ({
+    toolName: "manage_worktree",
+    argumentsJSON: named,
+    ...extra,
+  });
+  const refused = toolStepSummary(call({ error: "manage_worktree sweep: name is not accepted" }), ctx);
+  // The same call before it settled, and after a sweep that ran.
+  expect(refused).not.toBe(toolStepSummary(call({}), ctx));
+  const swept = { ...toolWireStep("call_worktree_sweep"), argumentsJSON: named };
+  expect(refused).not.toBe(toolStepSummary(swept, ctx));
+
+  const retired = JSON.stringify({ operation: "prune" });
+  const recorded = (extra: { error?: string; output?: string }) => ({
+    toolName: "manage_worktree",
+    argumentsJSON: retired,
+    ...extra,
+  });
+  expect(toolStepSummary(recorded({ error: "manage_worktree prune: name is not accepted" }), ctx)).not.toBe(
+    toolStepSummary(recorded({}), ctx),
+  );
+  // A prune that ran keeps the counts its recorded result carries.
+  expect(toolStepSummary(recorded({ output: toolWireStep("call_worktree_sweep").output }), ctx)).not.toBe(
+    toolStepSummary(recorded({}), ctx),
+  );
 });
 
 test("routes memory tool words, summaries, progress and family through the shared table", () => {
@@ -314,6 +365,42 @@ test("keeps a shell command's cd when the session is somewhere else", () => {
   );
 });
 
+// The shell summary strips a leading `cd <cwd> && ` that only repeats the
+// session's own directory; nothing else is touched.
+test.each<[string, string, string | undefined, string]>([
+  ["strips the exact cd-cwd prefix", "cd /Users/jesse/work && make test", "/Users/jesse/work", "make test"],
+  ["different directory is untouched", "cd /elsewhere && make test", "/Users/jesse/work", "cd /elsewhere && make test"],
+  [
+    "quoted cwd is untouched (literal match only)",
+    'cd "/Users/jesse/work" && make',
+    "/Users/jesse/work",
+    'cd "/Users/jesse/work" && make',
+  ],
+  [
+    "trailing slash variant is untouched",
+    "cd /Users/jesse/work/ && make",
+    "/Users/jesse/work",
+    "cd /Users/jesse/work/ && make",
+  ],
+  ["semicolon join is untouched", "cd /Users/jesse/work ; make", "/Users/jesse/work", "cd /Users/jesse/work ; make"],
+  [
+    "cd mid-command is untouched",
+    "make && cd /Users/jesse/work && ls",
+    "/Users/jesse/work",
+    "make && cd /Users/jesse/work && ls",
+  ],
+  ["undefined cwd never strips", "cd /Users/jesse/work && make", undefined, "cd /Users/jesse/work && make"],
+  ["empty cwd never strips", "cd /Users/jesse/work && make", "", "cd /Users/jesse/work && make"],
+  [
+    "prefix-only command (nothing after &&) is untouched",
+    "cd /Users/jesse/work && ",
+    "/Users/jesse/work",
+    "cd /Users/jesse/work && ",
+  ],
+])("stripRedundantCd: %s", (_, command, cwd, expected) => {
+  expect(stripRedundantCd(command, cwd)).toBe(expected);
+});
+
 test("sorts each tool into the family a run's summary counts it under", () => {
   expect(toolFamily("read_file")).toBe("read");
   for (const name of ["edit_file", "write_file", "apply_patch"]) expect(toolFamily(name)).toBe("edit");
@@ -351,6 +438,8 @@ test("toolExitCode reads the typed field first, the shell footer as the fallback
   // The typed wire field is authoritative, even when it disagrees with the
   // footer the command's own output carries.
   expect(toolExitCode({ toolName: "shell", exitCode: 0, output: "done\n[exit 5]" })).toBe(0);
+  // A typed nonzero exit with no footer text at all is still the answer.
+  expect(toolExitCode({ toolName: "shell", exitCode: 2, output: "boom" })).toBe(2);
   // No typed field (an old daemon): the shell tool's own output footer.
   expect(toolExitCode({ toolName: "shell", output: "boom\n[exit 3]" })).toBe(3);
   // The buffered environment's differently-shaped trailer, too.
@@ -404,6 +493,85 @@ test.each<[string, Record<string, unknown>, string]>([
   expect(toolStepSummary({ toolName, argumentsJSON: JSON.stringify(args), output: "" })).toBe(summary);
 });
 
+// Summary cases whose output or argument shape carries its own behavior: alias
+// fallbacks, explicit bounds, binary headers, pattern clipping, and the shell
+// command passing through whole.
+test.each<[string, string, Record<string, unknown>, string | undefined, string]>([
+  ["read_file alone reads path b.ts as Read b.ts", "read_file", { path: "b.ts" }, undefined, "Read b.ts"],
+  [
+    "read_file offset 10 and limit 5 reads a.ts as lines 10-14 despite one output line",
+    "read_file",
+    { file_path: "a.ts", offset: 10, limit: 5 },
+    "only one line",
+    "Read a.ts · lines 10-14",
+  ],
+  [
+    "read_file offset 0 reads a.ts as lines 1-1",
+    "read_file",
+    { file_path: "a.ts", offset: 0 },
+    "x",
+    "Read a.ts · lines 1-1",
+  ],
+  // A binary read's output is only the newline-free "[image: ...]" / "[document:
+  // ...]" header - one logical line of metadata, not file content. readLineRange
+  // counts logical lines and would report "lines 1-1" for it, so the summary
+  // must omit the range entirely rather than render "Read docs/shot.png ·
+  // lines 1-1".
+  [
+    "read_file image header for docs/shot.png reads without a line range",
+    "read_file",
+    { file_path: "docs/shot.png" },
+    "[image: PNG, 123 bytes, base64 data follows]",
+    "Read docs/shot.png",
+  ],
+  [
+    "read_file document header for docs/report.pdf reads without a line range",
+    "read_file",
+    { file_path: "docs/report.pdf" },
+    "[document: pdf, 90210 bytes, base64 data follows]",
+    "Read docs/report.pdf",
+  ],
+  ["grep with no path reads in .", "grep", { pattern: "x" }, "", 'Searched "x" in .'],
+  [
+    "grep clips a 60-char pattern to 50 chars in .",
+    "grep",
+    { pattern: "x".repeat(60) },
+    "",
+    `Searched "${"x".repeat(50)}…" in .`,
+  ],
+  ["list_dir with only pattern *.css reads Listed . (*.css)", "list_dir", { pattern: "*.css" }, "", "Listed . (*.css)"],
+  ["glob with only glob *.ts reads Matched *.ts", "glob", { glob: "*.ts" }, "", "Matched *.ts"],
+  ["shell with only cmd ls reads Ran ls", "shell", { cmd: "ls" }, undefined, "Ran ls"],
+  [
+    "shell command cd /Users/jesse/work && make test without context stays unstripped",
+    "shell",
+    { command: "cd /Users/jesse/work && make test" },
+    undefined,
+    "Ran cd /Users/jesse/work && make test",
+  ],
+  // Truncation is the ROW's presentation job, not the descriptor's: the row
+  // middle-truncates when collapsed, and expanded shell rows drop the summary
+  // entirely (the body renders the command pretty-printed), so the summary
+  // hands over the whole command (Jesse's review call - an 80-char descriptor
+  // clip made the full command unreachable).
+  [
+    "shell 100-char command passes through unclipped",
+    "shell",
+    { command: "x".repeat(100) },
+    undefined,
+    `Ran ${"x".repeat(100)}`,
+  ],
+  [
+    "shell sleep 10 with partial output shows no exit suffix",
+    "shell",
+    { command: "sleep 10" },
+    "partial output so far",
+    "Ran sleep 10",
+  ],
+])("summarises %s", (_, toolName, args, output, summary) => {
+  expect(toolStepSummary({ toolName, argumentsJSON: JSON.stringify(args), output })).toBe(summary);
+});
+
 // The tray says what a running step is doing, in the same words' live form.
 test.each<[string, Record<string, unknown> | undefined, string]>([
   ["read_file", { file_path: "agent/tree.go" }, "Reading agent/tree.go"],
@@ -450,6 +618,17 @@ test.each<[string, Record<string, unknown> | undefined, string]>([
   ["reindex_workspace", {}, "Using reindex workspace"],
 ])("says a running %s as %s", (toolName, args, progress) => {
   expect(toolStepProgress({ toolName, argumentsJSON: args ? JSON.stringify(args) : undefined })).toBe(progress);
+});
+
+test("says a running sweep as a worktree cleanup, never as an unnamed operation", () => {
+  const call = (operation: string) => ({
+    toolName: "manage_worktree",
+    argumentsJSON: JSON.stringify({ operation }),
+  });
+  const running = toolStepProgress(call("sweep"));
+  expect(running).not.toBe(toolStepProgress(call("unheard-of")).replace("unheard-of", "sweep"));
+  // prune is the sweep's retired name; an old call keeps a line of its own.
+  expect(running).not.toBe(toolStepProgress(call("prune")));
 });
 
 // A companion doc read is not an activation: the row names the doc it read,

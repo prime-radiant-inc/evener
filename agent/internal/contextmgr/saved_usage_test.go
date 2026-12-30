@@ -39,7 +39,7 @@ func TestSavedInputUsageRejectsAShorterPrefix(t *testing.T) {
 }
 
 // TestSavedInputUsageSurvivesReopenForTheSamePrefixAndTarget pins the calls the
-// restore path makes (agent/session_init.go seeds meta.LastInputTokens with
+// restore path makes (agent/session_restore.go seeds meta.LastInputTokens with
 // RecordInputTokens at the restored history's length): the saved count prices
 // the durable prefix, and the turns appended after it are estimated on top. A
 // manager that was never seeded must hold no count at all and price by
@@ -78,7 +78,7 @@ func TestSavedInputUsageSurvivesReopenForTheSamePrefixAndTarget(t *testing.T) {
 // manager's target changes with it, the new target must price from its own
 // estimate rather than inherit the configured recipient's count, and switching
 // back must not resurrect the discarded count. This covers SetProfile only:
-// the restore seed in agent/session_init.go calls RecordInputTokens directly
+// the restore seed in agent/session_restore.go calls RecordInputTokens directly
 // and bypasses the target check.
 func TestSavedInputUsageRejectedAfterTargetChange(t *testing.T) {
 	const saved = 600

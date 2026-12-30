@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -162,11 +163,7 @@ func TestAskUserLiveStatusFrameCarriesAskPending(t *testing.T) {
 	// the bridge goroutine has processed everything ProcessInput emitted,
 	// including the EventSessionEnd this round's ask boundary settles on.
 	sess.Close()
-	select {
-	case <-drained:
-	case <-time.After(5 * time.Second):
-		t.Fatal("event bridge never drained")
-	}
+	testwait.Receive(t, "the event bridge to drain", drained)
 
 	var awaiting *appwire.ThreadStatusChangedParams
 	for _, s := range statusNotifications(t, srv, sess.ID()) {

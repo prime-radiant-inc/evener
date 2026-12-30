@@ -62,7 +62,7 @@ public final class ThreadSubscriptionRegistry: ThreadSubscriptions {
     // MARK: Connection and notifications
 
     /// A connection generation became ready. A new one drops every wire
-    /// subscription and all metadata; holders keep their leases and the next
+    /// subscription, all metadata and what is known of the hub's methods; holders keep their leases and the next
     /// read subscribes again.
     func connectionReady(generation hubGeneration: Int) {
         let previous = self.hubGeneration
@@ -71,6 +71,7 @@ public final class ThreadSubscriptionRegistry: ThreadSubscriptions {
         // out on; only a later one drops them.
         guard let previous, previous != hubGeneration else { return }
         generation += 1
+        history.connectionChanged()
         for member in Array(members.values) {
             member.subscribed = false
             member.transition = nil

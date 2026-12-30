@@ -216,7 +216,13 @@ final class DockRoomTests: EvenerUITestCase {
             assertAboveKeyboard(control)
             XCTAssertTrue(control.isHittable, "\(control) cannot be reached")
         }
-        XCTAssertFalse(element("conversation.heading").exists)
+        let window = app.windows.firstMatch.frame
+        if window.width > window.height {
+            XCTAssertFalse(element("conversation.heading").exists)
+        } else {
+            // The Duo cover stays portrait and keeps its toolbar beside the answer.
+            XCTAssertLessThanOrEqual(waitFor("conversation.heading").frame.height, 44)
+        }
         XCTAssertFalse(element("dock.question.option.0").exists)
 
         next.tap()
@@ -305,14 +311,22 @@ final class DockRoomTests: EvenerUITestCase {
         shot("room-largest-question-no-way-back")
         XCTAssertNil(jumpPill, "the way back sits over the card")
 
-        // Read back until none of the card is left on screen.
-        let transcript = element("transcript")
+        lowerTheCardToItsHeader(element("dock.question.previous"))
+        XCTAssertNil(jumpPill, "the way back sits over the question's header")
+    }
+
+    func testTheWayBackAppearsWhenTheEntireQuestionHasLeftTheScreen() {
+        // This conversation has enough history to scroll the whole card away.
+        launchAtLargestText("question")
+        let card = waitFor("dock.question")
+        let transcript = waitFor("transcript")
         for _ in 0..<8 where jumpPill == nil {
             transcript.swipeDown()
             settle()
         }
         XCTAssertNotNil(jumpPill, "no way back from earlier history")
-        XCTAssertFalse(element("dock.question.previous").isHittable, "the way back came with the card on screen")
+        XCTAssertFalse(card.exists && card.frame.intersects(app.windows.firstMatch.frame),
+                       "the way back came with the card on screen")
     }
 
     func testSteppingBetweenQuestionsRevealsEachPrompt() {

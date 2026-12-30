@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -12,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, it } from "node:test";
 
 let root;
 let manifest;
@@ -90,7 +91,7 @@ function appFixture({ exclude, defaultManifest = false } = {}) {
 	return { moduleDir, run: (...args) => runInstaller(moduleDir, args) };
 }
 
-it.each([
+for (const [field, value] of [
 	["id", ""],
 	["id", "   "],
 	["id", null],
@@ -114,43 +115,44 @@ it.each([
 	["embeddingFrames", 0],
 	["embeddingFrames", 121],
 	["embeddingFrames", 1.5],
-])("rejects invalid %s=%j without replacing the packaged manifest", (field, value) => {
-	if (field === "id" || field === "phrase") manifest[field] = value;
-	else manifest.settings[field] = value;
-	writeFileSync(output(), priorOutput);
-	const result = install();
-	expect(result.status, result.stderr).not.toBe(0);
-	expect(result.stderr).toContain("Invalid wake manifest");
-	expect(readFileSync(output(), "utf8")).toBe(priorOutput);
-	expect(readdirSync(join(root, "resources"))).toEqual(["silero_vad.onnx", "wake-models.json"]);
-});
+])
+	it(`rejects invalid ${field}=${JSON.stringify(value)} without replacing the packaged manifest`, () => {
+		if (field === "id" || field === "phrase") manifest[field] = value;
+		else manifest.settings[field] = value;
+		writeFileSync(output(), priorOutput);
+		const result = install();
+		assert.notEqual(result.status, 0, result.stderr);
+		assert.ok(result.stderr.includes("Invalid wake manifest"), result.stderr);
+		assert.deepEqual(readFileSync(output(), "utf8"), priorOutput);
+		assert.deepEqual(readdirSync(join(root, "resources")), ["silero_vad.onnx", "wake-models.json"]);
+	});
 
 it("rejects missing settings before installing wake assets", () => {
 	delete manifest.settings;
 	const result = install();
-	expect(result.status, result.stderr).not.toBe(0);
-	expect(result.stderr).toContain("Invalid wake manifest");
-	expect(readdirSync(join(root, "resources"))).toEqual(["silero_vad.onnx"]);
+	assert.notEqual(result.status, 0, result.stderr);
+	assert.ok(result.stderr.includes("Invalid wake manifest"), result.stderr);
+	assert.deepEqual(readdirSync(join(root, "resources")), ["silero_vad.onnx"]);
 });
 
-it.each([1, 120])("accepts boundary settings with %i embedding frames", (embeddingFrames) => {
-	manifest.settings = { threshold: 1, releaseThreshold: 0, hopSamples: 15360, holdoffMs: 0, embeddingFrames };
-	const result = install();
-	expect(result.status, result.stderr).toBe(0);
-	const packaged = JSON.parse(readFileSync(output(), "utf8"));
-	expect(packaged.settings).toEqual(manifest.settings);
-	expect(packaged.classifier).toEqual({ file: "classifier.onnx", sha256: manifest.classifier.sha256 });
-	expect(packaged).not.toHaveProperty("classifier.source");
-});
+for (const embeddingFrames of [1, 120])
+	it(`accepts boundary settings with ${embeddingFrames} embedding frames`, () => {
+		manifest.settings = { threshold: 1, releaseThreshold: 0, hopSamples: 15360, holdoffMs: 0, embeddingFrames };
+		const result = install();
+		assert.equal(result.status, 0, result.stderr);
+		const packaged = JSON.parse(readFileSync(output(), "utf8"));
+		assert.deepEqual(packaged.settings, manifest.settings);
+		assert.deepEqual(packaged.classifier, { file: "classifier.onnx", sha256: manifest.classifier.sha256 });
+	});
 
 it("replaces a truncated output atomically and leaves no temporary file", () => {
 	writeFileSync(output(), '{"id":');
 	const oldInode = statSync(output()).ino;
 	const result = install();
-	expect(result.status, result.stderr).toBe(0);
-	expect(JSON.parse(readFileSync(output(), "utf8")).id).toBe(manifest.id);
-	expect(statSync(output()).ino).not.toBe(oldInode);
-	expect(readdirSync(join(root, "resources")).sort()).toEqual([
+	assert.equal(result.status, 0, result.stderr);
+	assert.deepEqual(JSON.parse(readFileSync(output(), "utf8")).id, manifest.id);
+	assert.notEqual(statSync(output()).ino, oldInode);
+	assert.deepEqual(readdirSync(join(root, "resources")).sort(), [
 		"classifier.onnx",
 		"embedding.onnx",
 		"melspectrogram.onnx",
@@ -158,16 +160,16 @@ it("replaces a truncated output atomically and leaves no temporary file", () => 
 		"wake-models.json",
 	]);
 	const repeated = install();
-	expect(repeated.status, repeated.stderr).toBe(0);
+	assert.equal(repeated.status, 0, repeated.stderr);
 });
 
 it("still refuses a corrupt cached model without replacing the build input", () => {
 	writeFileSync(output(), priorOutput);
 	writeFileSync(join(root, "resources/classifier.onnx"), "corrupt");
 	const result = install();
-	expect(result.status, result.stderr).not.toBe(0);
-	expect(result.stderr).toContain("Existing classifier.onnx checksum mismatch; refusing to replace it");
-	expect(readFileSync(output(), "utf8")).toBe(priorOutput);
+	assert.notEqual(result.status, 0, result.stderr);
+	assert.ok(result.stderr.includes("Existing classifier.onnx checksum mismatch; refusing to replace it"), result.stderr);
+	assert.deepEqual(readFileSync(output(), "utf8"), priorOutput);
 });
 
 it("skips the postinstall install while the app excludes evener-voice", () => {
@@ -175,24 +177,25 @@ it("skips the postinstall install while the app excludes evener-voice", () => {
 	for (const name of ["melspectrogram", "embedding", "classifier"]) manifest[name].source = `./missing-${name}.onnx`;
 	const app = appFixture({ exclude: ["evener-voice"], defaultManifest: true });
 	const result = app.run("--skip-if-excluded");
-	expect(result.status, result.stderr).toBe(0);
-	expect(readdirSync(join(app.moduleDir, "resources"))).toEqual(["silero_vad.onnx"]);
+	assert.equal(result.status, 0, result.stderr);
+	assert.deepEqual(readdirSync(join(app.moduleDir, "resources")), ["silero_vad.onnx"]);
 });
 
-it.each([
+for (const [label, options] of [
 	["without an exclusion entry", { exclude: [] }],
 	["without an app package", {}],
-])("still installs with --skip-if-excluded %s", (_label, options) => {
-	writeManifest();
-	const app = appFixture(options);
-	const result = app.run("--skip-if-excluded", "--wake-manifest", join(root, "wake-models.custom.json"));
-	expect(result.status, result.stderr).toBe(0);
-	expect(JSON.parse(readFileSync(join(app.moduleDir, "resources/wake-models.json"), "utf8")).id).toBe(manifest.id);
-});
+])
+	it(`still installs with --skip-if-excluded ${label}`, () => {
+		writeManifest();
+		const app = appFixture(options);
+		const result = app.run("--skip-if-excluded", "--wake-manifest", join(root, "wake-models.custom.json"));
+		assert.equal(result.status, 0, result.stderr);
+		assert.deepEqual(JSON.parse(readFileSync(join(app.moduleDir, "resources/wake-models.json"), "utf8")).id, manifest.id);
+	});
 
 it("installs the default manifest while the app excludes evener-voice when the flag is absent", () => {
 	const app = appFixture({ exclude: ["evener-voice"], defaultManifest: true });
 	const result = app.run();
-	expect(result.status, result.stderr).toBe(0);
-	expect(JSON.parse(readFileSync(join(app.moduleDir, "resources/wake-models.json"), "utf8")).id).toBe(manifest.id);
+	assert.equal(result.status, 0, result.stderr);
+	assert.deepEqual(JSON.parse(readFileSync(join(app.moduleDir, "resources/wake-models.json"), "utf8")).id, manifest.id);
 });

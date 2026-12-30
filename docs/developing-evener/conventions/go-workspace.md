@@ -36,13 +36,13 @@ versioned `replace` in `go.work` itself:
 replace primeradiant.com/evener/agent v0.0.0 => ./agent
 ```
 
-Keeping the replace in `go.work` rather than in each `go.mod` leaves the
-committed `go.mod` files clean and publishable.
+Keep local directory replacements in `go.work` so the committed module
+files carry no checkout paths.
 
-Every `go.mod` requires each sibling at `v0.0.0`, and `go.work` carries exactly
-one replace per sibling for that version. A second version string would need
-a second replace and tells a reader the modules are released independently,
-which they are not.
+Require each sibling a module uses at `v0.0.0`. For example, the root
+`go.mod` requires `primeradiant.com/evener/identifier v0.0.0`.
+The corresponding `go.work` replacement tells Go where to find that
+version. A replacement alone adds no dependency to the module graph.
 
 Before assuming a module edge does not exist, check: the root `go.mod`
 already requires `agent`, and `cmd/evener-hub/internal/hubcore` already
@@ -58,25 +58,27 @@ Tidy ignores `go.work`. Run it in a module here and it tries to download
 using the sibling directories, so it cannot be the thing that keeps a
 `go.mod` honest. Every require in them is hand-written.
 
-That matters because each module is at go 1.17+, where **module graph
-pruning makes a module's `go.mod` the complete statement of what its
-packages need**: a consumer that requires only `primeradiant.com/evener/agent`
-sees agent's requires and nothing deeper. A missing indirect is a build
-failure for that consumer even though the workspace is green — the
-workspace fills the gap from a sibling's `go.mod`, and a consumer has no
-sibling. Pin each indirect at the version the workspace itself selects
-(`go list -m <module>` from the root), so a consumer resolves the code
-evener tested.
+With module graph pruning, a sibling can supply a requirement missing
+from the module you build. A consumer outside the workspace can then
+fail to resolve an import. For an indirect requirement, use the version
+`go list -m <module>` selects from the workspace root.
 
-To check a module, run its own packages through a consumer OUTSIDE the
-workspace: a scratch module whose `go.mod` requires just that module, plus a
-directory `replace` for every evener module, and no other requires. The
-checked-in script does this for every module, or for the directories you name:
+Run `make lint-go-module-consumer` with `jq` on your `PATH`. The probe
+uses it to read replacements. Make runs `go mod download all` to
+populate the module cache, then checks each module from a scratch
+consumer. With a warm cache you can run the script directly, optionally
+naming just the module directories to check.
 
-```
+```sh
 scripts/gate/go-module-consumer-check.sh
 scripts/gate/go-module-consumer-check.sh agent
 ```
+
+Each scratch `go.mod` requires just the module under test. The script
+adds directory replacements for all workspace modules and copies the
+module's versioned replacements for external dependencies. This lets
+the probe resolve pinned forks such as the root's ACP SDK replacement.
+Go ignores replacement directives in dependencies.
 
 Each consumer runs
 
@@ -219,7 +221,7 @@ gopls ignores `//nolint` comments, so these show in an editor forever;
 each carries a comment at the site saying why it stays. The standing
 set:
 
-- **Nil-context warnings in `auth/openai/cov_tt_auth_test.go`.** Those
+- **Nil-context warnings in `auth/openai/auth_error_paths_test.go`.** Those
   tests are the only coverage of production `if ctx == nil` guard
   branches; passing a real context would make the guards dead code the
   suite never reaches.
@@ -253,19 +255,11 @@ three known failure modes:
 
 Gate every cluster with build + vet + `-race` before moving on.
 
-## Fuzz seeds are a registration list
-
-A `check*` or `fuzzScenario*` function that is never added to its seed
-table never runs. It compiles, it looks like coverage, and it tests
-nothing. `go vet` does not notice; `golangci-lint`'s `unused` does.
-
-When adding a scenario function, add it to the table in the same commit.
-
 ## Generated files are gated
 
-`make generate` regenerates the AppWire protocol reference
-(`docs/appwire-protocol.md`) and frontend TypeScript declarations
-(`appwire-client/typescript/types.gen.ts`) from the catalog in
-`appwire/protocol.go`, and `make lint-generated` fails if either committed
-output is stale.
-Change the catalog, run `make generate`, commit both.
+Run `make generate` after changing a generator or its inputs. An
+AppWire change can affect the protocol reference, TypeScript
+declarations, Swift sources, and conformance tests. Review new files
+as well as the diff and commit the outputs with the source. See
+[the generated file checks](../linting.md#why-lint-generated-runs-make-generate)
+for the paths `make lint-generated` compares with `HEAD`.

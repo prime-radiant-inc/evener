@@ -8,15 +8,16 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
 )
 
 // The delegate sandbox schema now uses a single `sandbox` enum encoding both
 // mode and network (e.g. "read-only+nonet") instead of separate `sandbox` +
-// `sandbox_net` fields with a oneOf constraint. These tests verify the new
-// behavior: a legacy `sandbox_net` field is dropped as unknown by repair (it
-// is no longer in the schema), and the handler rejects invalid combos like
+// `sandbox_net` fields with a oneOf constraint. These tests verify that a
+// legacy `sandbox_net` field is refused before validation (it is no longer in
+// the schema), and the handler rejects invalid combos like
 // "off+nonet" (off applies no network confinement) with a clear error naming
 // the `sandbox` field.
 
@@ -24,7 +25,7 @@ import (
 // repaired away — the field no longer exists on the schema, and dropping it
 // would launch the delegate with the caller's network request ignored. The
 // prevalidation layer refuses it with guidance to use the sandbox enum.
-func TestPrepareToolCall_DelegateLegacySandboxNetDropped(t *testing.T) {
+func TestPrepareToolCall_DelegateLegacySandboxNetRefused(t *testing.T) {
 	t.Parallel()
 	def := tool.DefDelegateWithSandbox([]string{"subagent"}, tool.DelegateSandboxSchema{
 		Available:   true,
@@ -43,7 +44,7 @@ func TestPrepareToolCall_DelegateLegacySandboxNetDropped(t *testing.T) {
 		Arguments: json.RawMessage(`{"prompt":"ping","agent_type":"subagent","isolation":"worktree",` +
 			`"sandbox":"off","sandbox_net":true,"reasoning_effort":"low","delegation_allowance":0}`),
 	}
-	res := prepareToolCall(call, rt, []string{"delegate"}, "delegate", "communicate", "")
+	res := toolexec.PrepareToolCall(call, rt, []string{"delegate"}, "delegate", "communicate", "")
 	// sandbox_net is not a parameter on this surface: it must be refused with
 	// enum guidance, not silently dropped by repair.
 	if res.PrevalErr == "" {

@@ -1,8 +1,8 @@
 // Package sessionlog provides a structured, append-only log of session actions.
 // It is the shared substrate beneath the session-namer (which records advisory
 // entries) and the session-log family of context strategies (which build
-// compaction checkpoints from logged actions). It depends only on the standard
-// library so both consumers can share it without a package cycle.
+// compaction checkpoints from logged actions). Its only Evener dependency is the
+// leaf runetrim package, so both consumers can share it without a package cycle.
 package sessionlog
 
 import (
@@ -16,6 +16,9 @@ import (
 	"sync"
 
 	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // maxRecordBytes is the largest single JSONL record Append will write, and the
@@ -43,7 +46,6 @@ type SessionLogEntry struct {
 type SessionLog struct {
 	path    string
 	fs      afero.Fs
-	marshal func(any) ([]byte, error)
 	mu      sync.RWMutex
 	entries []SessionLogEntry
 }
@@ -64,7 +66,6 @@ func newSessionLogFS(path string, fs afero.Fs) (*SessionLog, error) {
 	log := &SessionLog{
 		path:    path,
 		fs:      fs,
-		marshal: json.Marshal,
 		entries: []SessionLogEntry{},
 	}
 
@@ -119,7 +120,7 @@ func (l *SessionLog) Append(entry SessionLogEntry) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	data, err := marshalEntry(entry, l.marshal)
+	data, err := marshalEntry(entry)
 	if err != nil {
 		return err
 	}
@@ -139,7 +140,7 @@ func (l *SessionLog) Append(entry SessionLogEntry) error {
 // O_APPEND write without loading or parsing existing entries. It enforces the
 // same record-size bound and torn-tail separator as SessionLog.Append.
 func AppendEntry(path string, entry SessionLogEntry) error {
-	data, err := marshalEntry(entry, json.Marshal)
+	data, err := marshalEntry(entry)
 	if err != nil {
 		return err
 	}
@@ -151,7 +152,7 @@ func AppendEntry(path string, entry SessionLogEntry) error {
 // O_APPEND, inspects the final byte on that handle to separate any torn tail,
 // and writes one length-bounded record.
 func writeRecord(fs afero.Fs, path string, data []byte) error {
-	if err := fs.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := fsatomic.MkdirAllFS(fs, filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create log directory: %w", err)
 	}
 	f, err := fs.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
@@ -168,8 +169,8 @@ func writeRecord(fs afero.Fs, path string, data []byte) error {
 	return err
 }
 
-func marshalEntry(entry SessionLogEntry, marshal func(any) ([]byte, error)) ([]byte, error) {
-	data, err := marshal(entry)
+func marshalEntry(entry SessionLogEntry) ([]byte, error) {
+	data, err := json.Marshal(entry)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +252,9 @@ func (l *SessionLog) EntriesRange(start, end int) []SessionLogEntry {
 }
 
 // String returns a human-readable rendering of the log for injection into
-// context, excluding advisory entries.
+// context, excluding advisory entries. Each entry renders as exactly one line:
+// its fields are model-written, so a line break in one is flattened rather
+// than starting a line of its own in the text the log is injected into.
 func (l *SessionLog) String() string {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -272,9 +275,9 @@ func (l *SessionLog) String() string {
 		// Format: "Turn 47 [edit_file] success: Modified auth middleware..."
 		fmt.Fprintf(&sb, "Turn %d [%s] %s: %s",
 			entry.Turn,
-			entry.Action,
-			entry.Outcome,
-			entry.Summary)
+			runetrim.OneLine(entry.Action),
+			runetrim.OneLine(entry.Outcome),
+			runetrim.OneLine(entry.Summary))
 		wrote = true
 	}
 

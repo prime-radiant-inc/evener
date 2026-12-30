@@ -128,20 +128,19 @@ describe("visibility", () => {
   // The sheet is the whole screen on mobile and the only place Remove would
   // have been, so the badge explaining an environment-backed instance has to
   // be here too - not only on the row behind it.
-  test("an environment-backed instance is badged 'from environment'", () => {
-    renderSheet(instance({ name: "groq", providerId: "groq", implicit: true, activeSource: "env:GROQ_API_KEY" }));
-    expect(chipKinds()).toContain("environment");
-  });
-
-  test("an implicit instance credentialed through the UI carries no badge", () => {
-    renderSheet(
+  test.each<[string, InstanceEntry, boolean]>([
+    [
+      "an environment-backed instance is badged 'from environment'",
+      instance({ name: "groq", providerId: "groq", implicit: true, activeSource: "env:GROQ_API_KEY" }),
+      true,
+    ],
+    [
+      "an implicit instance credentialed through the UI carries no badge",
       instance({ name: "groq", providerId: "groq", implicit: true, activeSource: "store", hasStoredFile: true }),
-    );
-    expect(chipKinds()).not.toContain("environment");
-  });
-
-  test("a signed-in Codex account carries no badge", () => {
-    renderSheet(
+      false,
+    ],
+    [
+      "a signed-in Codex account carries no badge",
       instance({
         name: "openai-codex",
         providerId: "openai-codex",
@@ -150,13 +149,16 @@ describe("visibility", () => {
         activeSource: "oauth",
         hasStoredOAuth: true,
       }),
-    );
-    expect(chipKinds()).not.toContain("environment");
-  });
-
-  test("a non-implicit instance carries no such badge", () => {
-    renderSheet(instance({ name: "work", providerId: "groq", base: "groq", implicit: false }));
-    expect(chipKinds()).not.toContain("environment");
+      false,
+    ],
+    [
+      "a non-implicit instance carries no such badge",
+      instance({ name: "work", providerId: "groq", base: "groq", implicit: false }),
+      false,
+    ],
+  ])("%s", (_name, entry, badged) => {
+    renderSheet(entry);
+    expect(chipKinds().includes("environment")).toBe(badged);
   });
 
   test("the close button calls onClose", async () => {
@@ -223,48 +225,6 @@ describe("credential display", () => {
 });
 
 describe("actions are conditionally rendered", () => {
-  test("Set key only when authModes includes apiKey", () => {
-    renderSheet(instance({ name: "a", providerId: "x", authModes: ["oauth"] }));
-    expect(screen.queryByRole("button", { name: /set key|replace key/i })).toBeNull();
-  });
-
-  test("Sign in… only when authModes includes oauth", () => {
-    renderSheet(instance({ name: "a", providerId: "x", authModes: ["apiKey"] }));
-    expect(screen.queryByRole("button", { name: /sign in|refresh oauth/i })).toBeNull();
-  });
-
-  test("Clear only when activeSource is store or oauth", () => {
-    renderSheet(instance({ name: "a", providerId: "x", activeSource: "env:X_API_KEY", envVar: "X_API_KEY" }));
-    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
-  });
-
-  test("Clear once a stored key is what resolves", () => {
-    renderSheet(instance({ name: "a", providerId: "x", activeSource: "store", hasStoredFile: true }));
-    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
-  });
-
-  // #713: a stray stored key can sit shadowed behind an active oauth/adc
-  // login - Clear stored key is the sheet's narrow affordance for exactly
-  // that state, distinct from Clear (which for a signed-in Codex row would
-  // drop the login instead of the stray key).
-  test("Clear stored key when a stored key is shadowed behind an active OAuth login", () => {
-    renderSheet(
-      instance({
-        name: "a",
-        providerId: "openai-codex",
-        activeSource: "oauth",
-        hasStoredFile: true,
-        hasStoredOAuth: true,
-      }),
-    );
-    expect(screen.getByRole("button", { name: "Clear stored key" })).toBeTruthy();
-  });
-
-  test("Clear stored key when a stored key is shadowed behind ADC", () => {
-    renderSheet(instance({ name: "a", providerId: "x", activeSource: "adc", hasStoredFile: true }));
-    expect(screen.getByRole("button", { name: "Clear stored key" })).toBeTruthy();
-  });
-
   // A gcp-adc instance's stored credential is a JSON document, not an API
   // key - the danger-zone button must call it that, same as the sheet's own
   // Set/Replace credential JSON action above (roborev round 3, F3).
@@ -283,21 +243,6 @@ describe("actions are conditionally rendered", () => {
     expect(screen.queryByRole("button", { name: "Clear stored key" })).toBeNull();
   });
 
-  test("no Clear stored key when the stored key IS the active source", () => {
-    renderSheet(instance({ name: "a", providerId: "x", activeSource: "store", hasStoredFile: true }));
-    expect(screen.queryByRole("button", { name: "Clear stored key" })).toBeNull();
-  });
-
-  test("no Clear stored key when nothing is stored", () => {
-    renderSheet(instance({ name: "a", providerId: "x", activeSource: "oauth", hasStoredFile: false }));
-    expect(screen.queryByRole("button", { name: "Clear stored key" })).toBeNull();
-  });
-
-  test("Remove is offered for a non-implicit instance", () => {
-    renderSheet(instance({ name: "a", providerId: "x" }));
-    expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
-  });
-
   // Removing an environment-backed instance is refused server-side: the
   // variable that makes it exist would put it straight back. The form stays,
   // since editing it writes a shadow rather than changing the instance.
@@ -305,23 +250,6 @@ describe("actions are conditionally rendered", () => {
     renderSheet(instance({ name: "groq", providerId: "groq", implicit: true, activeSource: "env:GROQ_API_KEY" }));
     expect(screen.getByLabelText("Base URL")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
-  });
-
-  // The account a user adds through the UI is theirs to remove: the credential
-  // is a file under the instance name (auth/<name>.json, credentials.toml), so
-  // removing the instance is exactly how the account goes away.
-  test("an implicit instance credentialed through the UI offers Remove", () => {
-    renderSheet(
-      instance({
-        name: "openai-codex",
-        providerId: "openai-codex",
-        auth: "oauth-openai-codex",
-        implicit: true,
-        activeSource: "oauth",
-        hasStoredOAuth: true,
-      }),
-    );
-    expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
   });
 
   // An instance that exists without a credential is not the user's to remove,
@@ -383,14 +311,97 @@ describe("actions are conditionally rendered", () => {
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
   });
 
-  test("make default only when not already default", () => {
-    renderSheet(instance({ name: "a", providerId: "x", isDefault: false }));
-    expect(screen.getByRole("button", { name: /make default/i })).toBeTruthy();
-  });
-
-  test("make default hidden when already default", () => {
-    renderSheet(instance({ name: "a", providerId: "x", isDefault: true }));
-    expect(screen.queryByRole("button", { name: /make default/i })).toBeNull();
+  test.each<[string, InstanceEntry, string | RegExp, boolean]>([
+    [
+      "Set key only when authModes includes apiKey",
+      instance({ name: "a", providerId: "x", authModes: ["oauth"] }),
+      /set key|replace key/i,
+      false,
+    ],
+    [
+      "Sign in… only when authModes includes oauth",
+      instance({ name: "a", providerId: "x", authModes: ["apiKey"] }),
+      /sign in|refresh oauth/i,
+      false,
+    ],
+    [
+      "Clear only when activeSource is store or oauth",
+      instance({ name: "a", providerId: "x", activeSource: "env:X_API_KEY", envVar: "X_API_KEY" }),
+      "Clear",
+      false,
+    ],
+    [
+      "Clear once a stored key is what resolves",
+      instance({ name: "a", providerId: "x", activeSource: "store", hasStoredFile: true }),
+      "Clear",
+      true,
+    ],
+    // #713: a stray stored key can sit shadowed behind an active oauth/adc
+    // login - Clear stored key is the sheet's narrow affordance for exactly
+    // that state, distinct from Clear (which for a signed-in Codex row would
+    // drop the login instead of the stray key).
+    [
+      "Clear stored key when a stored key is shadowed behind an active OAuth login",
+      instance({
+        name: "a",
+        providerId: "openai-codex",
+        activeSource: "oauth",
+        hasStoredFile: true,
+        hasStoredOAuth: true,
+      }),
+      "Clear stored key",
+      true,
+    ],
+    [
+      "Clear stored key when a stored key is shadowed behind ADC",
+      instance({ name: "a", providerId: "x", activeSource: "adc", hasStoredFile: true }),
+      "Clear stored key",
+      true,
+    ],
+    [
+      "no Clear stored key when the stored key IS the active source",
+      instance({ name: "a", providerId: "x", activeSource: "store", hasStoredFile: true }),
+      "Clear stored key",
+      false,
+    ],
+    [
+      "no Clear stored key when nothing is stored",
+      instance({ name: "a", providerId: "x", activeSource: "oauth", hasStoredFile: false }),
+      "Clear stored key",
+      false,
+    ],
+    ["Remove is offered for a non-implicit instance", instance({ name: "a", providerId: "x" }), "Remove", true],
+    // The account a user adds through the UI is theirs to remove: the credential
+    // is a file under the instance name (auth/<name>.json, credentials.toml), so
+    // removing the instance is exactly how the account goes away.
+    [
+      "an implicit instance credentialed through the UI offers Remove",
+      instance({
+        name: "openai-codex",
+        providerId: "openai-codex",
+        auth: "oauth-openai-codex",
+        implicit: true,
+        activeSource: "oauth",
+        hasStoredOAuth: true,
+      }),
+      "Remove",
+      true,
+    ],
+    [
+      "make default only when not already default",
+      instance({ name: "a", providerId: "x", isDefault: false }),
+      /make default/i,
+      true,
+    ],
+    [
+      "make default hidden when already default",
+      instance({ name: "a", providerId: "x", isDefault: true }),
+      /make default/i,
+      false,
+    ],
+  ])("%s", (_name, entry, buttonName, present) => {
+    renderSheet(entry);
+    expect(screen.queryByRole("button", { name: buttonName }) !== null).toBe(present);
   });
 });
 
@@ -575,6 +586,16 @@ describe("action callbacks fire", () => {
     expect(line.getAttribute("data-state")).toBe("endpoint_failure");
     expect(line.textContent).not.toContain("raw provider prose");
   });
+
+  test("a no-usable-models result keeps its status and hides provider prose", () => {
+    renderSheet(instance({ name: "a", providerId: "x" }), {
+      testCredentialsResult: { provider: "a", status: "no_usable_models", message: "raw provider prose" },
+    });
+    const line = screen.getByRole("status");
+    expect(line.getAttribute("data-state")).toBe("no_usable_models");
+    expect(line.textContent).not.toContain(line.getAttribute("data-state"));
+    expect(line.textContent).not.toContain("raw provider prose");
+  });
 });
 
 // writesRefused is the wire's "providers.toml cannot be written" flag
@@ -693,6 +714,28 @@ describe("the form", () => {
     });
     connectionStore.getState().connect(fake);
     return { fake, finish: (list) => resolve(list), fail: (err) => reject(err) };
+  }
+  /** Opens the shared `before` instance, types `/x` into Base URL, and clicks
+   * Save, leaving the edit request in flight for a superseded-save case. */
+  async function supersededEndpointSave(): Promise<{
+    fake: FakeClient;
+    finish: (list: InstanceListResponse) => void;
+    before: InstanceEntry;
+    user: ReturnType<typeof userEvent.setup>;
+  }> {
+    const before = instance({
+      name: "work",
+      providerId: "openai",
+      protocol: "openai-responses",
+      baseUrl: "https://gw.example.test/v1",
+      endpointFingerprint: "fp-before",
+    });
+    const { fake, finish } = deferredEdit();
+    renderSheet(before, {}, [OPENAI]);
+    const user = userEvent.setup();
+    await user.type(field("Base URL"), "/x");
+    await user.click(saveButton());
+    return { fake, finish, before, user };
   }
   /** Watches the document for the removal of nodes that have to stay put, and
    * answers with the labels of the ones that were taken out. A before/after
@@ -1955,66 +1998,13 @@ describe("the form", () => {
     expect(field("Base URL").value).toBe("https://gw.example.test/v1/x");
   });
 
-  // A superseded save that edited an endpoint-affecting field lands in the
-  // store's own listing: the derived endpointFingerprint is the digest of the
-  // change this save produced, so the seeded identity anchor — taken before the
-  // save — no longer matches the entry that carries it. Without re-anchoring,
-  // the next Save refuses with the replacement error for an instance nothing
-  // replaced. The draft is the user's own landed change: re-anchoring keeps it
-  // and rebases the diff baseline to what landed, so the next Save is not
-  // refused and is not spuriously dirty either.
-  test("a superseded endpoint save re-anchors so the next save is not refused as a replacement", async () => {
-    const before = instance({
-      name: "work",
-      providerId: "openai",
-      protocol: "openai-responses",
-      baseUrl: "https://gw.example.test/v1",
-      endpointFingerprint: "fp-before",
-    });
-    const { fake, finish } = deferredEdit();
-    renderSheet(before, {}, [OPENAI]);
-    const user = userEvent.setup();
-    await user.type(field("Base URL"), "/x");
-    await user.click(saveButton());
-    expect(await sentEditParams(fake)).toEqual({
-      expectedEndpointFingerprint: "fp-before",
-      name: "work",
-      baseUrl: "https://gw.example.test/v1/x",
-      originClientId: "test-tab",
-    });
-
-    // The refresh that started after the save answers first, so the store
-    // discards the save's own response as superseded while its listing already
-    // holds the endpoint the save produced.
-    const landed = { ...before, baseUrl: "https://gw.example.test/v1/x", endpointFingerprint: "fp-after" };
-    await refreshList(fake, [landed]);
-    await act(async () => finish({ instances: [landed], availableProviders: [OPENAI] }));
-
-    // The draft now equals the landed row, so no replacement error appears and
-    // Save is clean (disabled) rather than re-sending the same edit.
-    expect(refusalShown("instance-replaced")).toBe(false);
-    expect(saveButton().disabled).toBe(true);
-    expect(fake.calls.filter((c) => c.method === "evener/instance/edit")).toHaveLength(1);
-  });
-
   // The re-anchor above turns on the listing carrying THIS save's declaration.
   // A same-name replacement that matches every untouched identity field but
   // differs in the very field the save edited is not this save's landing:
   // re-anchoring there would pin the draft to the replacement and let the next
   // Save write onto it.
   test("a superseded save is not re-anchored onto a concurrent write in the same field it touched", async () => {
-    const before = instance({
-      name: "work",
-      providerId: "openai",
-      protocol: "openai-responses",
-      baseUrl: "https://gw.example.test/v1",
-      endpointFingerprint: "fp-before",
-    });
-    const { fake, finish } = deferredEdit();
-    renderSheet(before, {}, [OPENAI]);
-    const user = userEvent.setup();
-    await user.type(field("Base URL"), "/x");
-    await user.click(saveButton());
+    const { fake, finish, before, user } = await supersededEndpointSave();
     expect(await sentEditParams(fake)).toEqual({
       expectedEndpointFingerprint: "fp-before",
       name: "work",
@@ -2090,22 +2080,19 @@ describe("the form", () => {
     });
   });
 
+  // A superseded save that edited an endpoint-affecting field lands in the
+  // store's own listing: the derived endpointFingerprint is the digest of the
+  // change this save produced, so the seeded identity anchor — taken before the
+  // save — no longer matches the entry that carries it. Without re-anchoring,
+  // the next Save refuses with the replacement error for an instance nothing
+  // replaced. The draft is the user's own landed change: re-anchoring keeps it
+  // and rebases the diff baseline to what landed, so the next Save is not
+  // refused and is not spuriously dirty either.
   // A confirmed re-anchor rebases the diff baseline to the landed row, so the
   // draft is clean; reverting the landed edit to its pre-save value must then be
   // dirty and writable rather than a Save the sheet cannot press.
   test("a confirmed superseded re-anchor lets a landed edit be reverted", async () => {
-    const before = instance({
-      name: "work",
-      providerId: "openai",
-      protocol: "openai-responses",
-      baseUrl: "https://gw.example.test/v1",
-      endpointFingerprint: "fp-before",
-    });
-    const { fake, finish } = deferredEdit();
-    renderSheet(before, {}, [OPENAI]);
-    const user = userEvent.setup();
-    await user.type(field("Base URL"), "/x");
-    await user.click(saveButton());
+    const { fake, finish, before, user } = await supersededEndpointSave();
     expect(await sentEditParams(fake)).toEqual({
       expectedEndpointFingerprint: "fp-before",
       name: "work",
@@ -2120,6 +2107,7 @@ describe("the form", () => {
     // Draft equals landed: clean, no replacement error.
     expect(refusalShown("instance-replaced")).toBe(false);
     expect(saveButton().disabled).toBe(true);
+    expect(fake.calls.filter((c) => c.method === "evener/instance/edit")).toHaveLength(1);
 
     await user.clear(field("Base URL"));
     await fill(user, field("Base URL"), "https://gw.example.test/v1");
@@ -2187,18 +2175,7 @@ describe("the form", () => {
   // the pre-save listing when the edit's await resolves, and the sheet must
   // settle a post-write read before comparing.
   test("a superseded save re-anchors when the superseding read lands after the edit response", async () => {
-    const before = instance({
-      name: "work",
-      providerId: "openai",
-      protocol: "openai-responses",
-      baseUrl: "https://gw.example.test/v1",
-      endpointFingerprint: "fp-before",
-    });
-    const { fake, finish } = deferredEdit();
-    renderSheet(before, {}, [OPENAI]);
-    const user = userEvent.setup();
-    await user.type(field("Base URL"), "/x");
-    await user.click(saveButton());
+    const { fake, finish, before } = await supersededEndpointSave();
 
     const landed = { ...before, baseUrl: "https://gw.example.test/v1/x", endpointFingerprint: "fp-after" };
     const resolvers: ((value: InstanceListResponse) => void)[] = [];
@@ -2223,18 +2200,7 @@ describe("the form", () => {
   // report a failed save: the write may have landed, and the follow-up read is
   // only a confirmation (it throws when no client is connected).
   test("a superseded save does not report a failed save when the connection is gone", async () => {
-    const before = instance({
-      name: "work",
-      providerId: "openai",
-      protocol: "openai-responses",
-      baseUrl: "https://gw.example.test/v1",
-      endpointFingerprint: "fp-before",
-    });
-    const { fake, finish } = deferredEdit();
-    renderSheet(before, {}, [OPENAI]);
-    const user = userEvent.setup();
-    await user.type(field("Base URL"), "/x");
-    await user.click(saveButton());
+    const { fake, finish, before } = await supersededEndpointSave();
 
     // A read starts after the write and supersedes its answer; the connection
     // is then torn down before the edit's response arrives.
@@ -2300,18 +2266,7 @@ describe("the form", () => {
   // then resolves without applying anything. The sheet must re-read until one
   // applies, not sample the pre-save listing.
   test("a superseded save re-reads when the store's own refetch supersedes the confirmation read", async () => {
-    const before = instance({
-      name: "work",
-      providerId: "openai",
-      protocol: "openai-responses",
-      baseUrl: "https://gw.example.test/v1",
-      endpointFingerprint: "fp-before",
-    });
-    const { fake, finish } = deferredEdit();
-    renderSheet(before, {}, [OPENAI]);
-    const user = userEvent.setup();
-    await user.type(field("Base URL"), "/x");
-    await user.click(saveButton());
+    const { fake, finish, before } = await supersededEndpointSave();
 
     const landed = { ...before, baseUrl: "https://gw.example.test/v1/x", endpointFingerprint: "fp-after" };
     const resolvers: ((value: InstanceListResponse) => void)[] = [];

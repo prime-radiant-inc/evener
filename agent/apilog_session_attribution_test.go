@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
@@ -71,14 +71,14 @@ func TestSessionAuxiliaryModelCallsAttributeToSessionAPILog(t *testing.T) {
 			name:     "initial namer",
 			response: `{"name":"Initial Session Name"}`,
 			call: func(s *Session, _ *llm.Client) error {
-				return s.nameSessionFromText(context.Background(), sessionNameSourcePrompt, "initial task")
+				return s.nameSessionFromText(context.Background(), naming.SourcePrompt, "initial task")
 			},
 		},
 		{
 			name:     "compaction namer",
 			response: `{"name":"Compacted Session Name"}`,
 			call: func(s *Session, _ *llm.Client) error {
-				return s.nameSessionFromText(context.Background(), sessionNameSourceCompaction, "compacted task summary")
+				return s.nameSessionFromText(context.Background(), naming.SourceCompaction, "compacted task summary")
 			},
 		},
 		{
@@ -628,11 +628,11 @@ func TestSessionSettlesProviderResolutionFailureBeforeTransport(t *testing.T) {
 	}))
 
 	ctx := llm.WithAPILogContext(context.Background(), s.ID())
-	_, _, attempt, _, callErr := s.callModelWithFallback(ctx, NewOpenAIProfile("model-a"), llm.Request{
+	_, _, attempt, _, callErr := s.callModelWithFallback(ctx, directPreparedModelCall(s, NewOpenAIProfile("model-a"), llm.Request{
 		Provider: "openai",
 		Model:    "model-a",
 		Messages: []llm.Message{llm.User("hello")},
-	}, nil, "", 1)
+	}, nil, ""))
 	if callErr == nil {
 		t.Fatal("callModelWithFallback succeeded without a registered provider")
 	}
@@ -850,16 +850,4 @@ func TestPluginAgentModelListingAttributionThroughTurn(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 	assertSessionAPILogAttributed(t, stateDir, sess.ID())
-}
-
-// requestToolResult returns req's tool result content for callID.
-func requestToolResult(req llm.Request, callID string) string {
-	for _, message := range req.Messages {
-		for _, part := range message.Content {
-			if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
-				return fmt.Sprint(part.ToolResult.Content)
-			}
-		}
-	}
-	return ""
 }

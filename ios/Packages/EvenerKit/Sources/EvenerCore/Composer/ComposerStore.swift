@@ -219,6 +219,12 @@ public final class ComposerStore {
     @ObservationIgnored private let source: any MutationThreadSource
     @ObservationIgnored private let persistence: any Persistence
     @ObservationIgnored private let draftKey: String
+    /// The queue can drop a promoted entry before the session names its steer.
+    /// Keep the sender for the preview only, keyed by the promotion's own id.
+    @ObservationIgnored private var promotedSenders: [String: String] = [:]
+    /// Hears the id of a message the person took back that provably never left
+    /// this phone.
+    @ObservationIgnored var onTakenBack: (@MainActor (String) -> Void)?
 
     /// The composer for `ref`, restoring the draft saved under `draftKey`
     /// (unique per hub and session). A failed read leaves its bytes in place.
@@ -452,7 +458,7 @@ public final class ComposerStore {
             statusType: thread?.status.type ?? "",
             capabilities: thread?.capabilities ?? ThreadCapabilities(),
             queueDepth: thread?.queue?.depth ?? 0,
-            hasPendingSend: runtime.hasPendingSend(to: ref),
+            hasPendingSend: runtime.hasPendingSend(to: ref, on: thread),
             connected: runtime.isConnected,
             recovery: recovery,
             policy: .native,
@@ -502,7 +508,18 @@ public final class ComposerStore {
     }
 
     /// Messages on their way, uncertain, or accepted and not yet shown.
-    public var pendingInputs: [PendingInput] { runtime.pendingInputs(for: ref) }
+    public var pendingInputs: [PendingInput] {
+        var inputs = runtime.pendingInputs(for: ref)
+        guard !promotedSenders.isEmpty else { return inputs }
+        var visible: [String: String] = [:]
+        for index in inputs.indices where inputs[index].promotedEntryId != nil {
+            let id = inputs[index].id
+            inputs[index].promotedManagerRef = promotedSenders[id]
+            visible[id] = promotedSenders[id]
+        }
+        promotedSenders = visible
+        return inputs
+    }
     private var recovery: SendQueueRecovery { source.thread?.sendRecovery ?? .none }
     /// Messages a Stop held before they left the phone.
     public var heldByStop: [MutationRecord] { runtime.heldByStop(for: ref) }
@@ -574,7 +591,7 @@ public final class ComposerStore {
     public func stop() throws -> MutationRecord {
         guard actions.stop.isAvailable else { throw ComposerSubmitError.unavailable }
         guard let thread = source.thread else { throw ComposerSubmitError.threadUnknown }
-        return try runtime.stop(MutationTarget(thread))
+        return try runtime.stop(MutationTarget(thread), runningTurnId: thread.runningTurnId)
     }
 
     /// Sends `text` as the person's own message without touching the draft:
@@ -596,14 +613,14 @@ public final class ComposerStore {
             verb = .send
         } else {
             verb = try self.verb(for: thread.sendDecision(
-                hasPendingSend: runtime.hasPendingSend(to: ref), connected: runtime.isConnected))
+                hasPendingSend: runtime.hasPendingSend(to: ref, on: thread), connected: runtime.isConnected))
         }
         let input = ComposerInput.build(text: text)
         return try runtime.submit(verb, to: MutationTarget(thread), input: input, composerText: text, barrier: barrier)
     }
 
     private func verb(for decision: SendQueueDecision) throws -> ComposerVerb {
-        guard let verb = ComposerVerb(decision) else { throw ComposerSubmitError.unavailable }
+        guard let verb = ComposerVerb(decision, recovery: recovery) else { throw ComposerSubmitError.unavailable }
         return verb
     }
 
@@ -642,6 +659,11 @@ public final class ComposerStore {
     /// with its attachments restaged, and drops the refused row.
     public func restoreRefused(_ clientMutationId: String) throws {
         guard let record = runtime.store.recovery(clientMutationId), record.targetRef == ref else { return }
+        try restore(record)
+        try runtime.store.discardRecovery(clientMutationId, targetRef: ref)
+    }
+
+    private func restore(_ record: MutationRecord) throws {
         guard record.canRestoreDraft else { throw WaitingMessageError.unavailable }
         let input = record.displayInput ?? []
         var restored: [ComposerAttachment] = []
@@ -689,7 +711,6 @@ public final class ComposerStore {
                 )
             }
         }
-        try runtime.store.discardRecovery(clientMutationId, targetRef: ref)
     }
 
     // MARK: Waiting messages
@@ -725,22 +746,29 @@ public final class ComposerStore {
 
     // Ported from mobile-native/src/session/ghosts.ts (queueGhosts,
     // whatCanActNow, ghostActionTarget) and the queued-message handlers of
-    // mobile-native/src/screens.tsx (queuedGhostAction). Left out: edit and
-    // remove of a message still in this phone's own outbox, which the
-    // mutation runtime does not offer yet.
+    // mobile-native/src/screens.tsx (queuedGhostAction). Left out: edit of a
+    // message in this phone's own outbox that has not gone out, and edit and
+    // remove of one that is on its way.
 
     /// What `row` can be asked to do now. A queued message's actions go to
-    /// the hub, so none are on offer while it is away, and none for an entry
-    /// the hub gave no id or that has left the queue. This phone's own
-    /// message can only be dropped, and only once its delivery is unknown.
+    /// the session's daemon, so none are on offer while the hub is away or the
+    /// session is shut down, and none for an entry the hub gave no id or that
+    /// has left the queue. This phone's own message can only be dropped, while
+    /// it has not gone out or once its delivery is unknown; while the hub cannot
+    /// read the session's history, it can always be taken back.
     public func actions(for row: PendingRow) -> Set<WaitingMessageAction> {
         switch row.origin {
-        case .pending:
-            return row.state == .uncertain ? [.remove] : []
-        case .queue:
-            guard runtime.isConnected, let thread = source.thread, let entry = liveEntry(of: row, in: thread) else {
-                return []
+        case .pending(let clientMutationId):
+            if runtime.historyUnreadable(ref),
+               let record = runtime.store.waitingInput(clientMutationId, targetRef: ref) {
+                return record.canRestoreDraft ? [.edit, .remove] : [.remove]
             }
+            // The row can be older than what the phone knows of its message.
+            return runtime.store.outbox(clientMutationId)?.isDiscardable == true ? [.remove] : []
+        case .queue:
+            guard runtime.isConnected, let thread = source.thread, !shutDownStatuses.contains(thread.status.type),
+                let entry = liveEntry(of: row, in: thread)
+            else { return [] }
             var actions: Set<WaitingMessageAction> = [.remove]
             let controls = SessionControls(
                 statusType: thread.status.type, capabilities: thread.capabilities, queueDepth: thread.queue?.depth ?? 0)
@@ -787,8 +815,8 @@ public final class ComposerStore {
         return (text, mentions, selections.filter { !inline.contains($0) })
     }
 
-    /// Steers a queued message into the work underway now, or sends one a
-    /// Stop parked. It goes through the outbox like any steer.
+    /// Steers a queued message into the work underway now, or sends one whose
+    /// session rests. It goes through the outbox like any steer.
     @discardableResult
     public func steerNow(_ row: PendingRow) throws -> MutationRecord {
         let barrier = runtime.stopBarrier(for: ref)
@@ -808,7 +836,7 @@ public final class ComposerStore {
         let mentions = restorable?.mentions ?? []
         let display = (text.isEmpty ? [] : [InputItem(type: InputItemTypeValue.text, text: text, mentions: mentions)]) + attachments
             + CatalogSelection.inputs((restorable?.separate ?? []) + mentions.compactMap(CatalogSelection.init))
-        return try runtime.submit(
+        let record = try runtime.submit(
             .promote(index: entry.index, entryId: entry.id),
             to: MutationTarget(thread),
             input: [],
@@ -817,17 +845,21 @@ public final class ComposerStore {
             composerMentions: restorable?.mentions,
             barrier: barrier
         )
+        promotedSenders[record.clientMutationId] = row.managerRef
+        return record
     }
 
     /// Takes a queued message out of the queue, or drops this phone's own
-    /// message whose delivery is unknown.
+    /// message that has not gone out or whose delivery is unknown.
     public func remove(_ row: PendingRow) async throws {
         guard actions(for: row).contains(.remove) else { throw WaitingMessageError.unavailable }
         switch row.origin {
         case .pending(let clientMutationId):
-            guard try runtime.discardUndelivered(clientMutationId, on: ref) else {
-                throw WaitingMessageError.unavailable
+            let removed = try takeBack(clientMutationId) {
+                try runtime.withdraw(clientMutationId, on: ref)
+                    || runtime.discardUndelivered(clientMutationId, on: ref)
             }
+            guard removed else { throw WaitingMessageError.unavailable }
         case .queue:
             guard let thread = source.thread, let entry = liveEntry(of: row, in: thread) else {
                 throw WaitingMessageError.unavailable
@@ -845,7 +877,21 @@ public final class ComposerStore {
     /// draft before the message leaves, so a removal that fails never loses
     /// it; it then throws `movedButStillQueued`.
     public func edit(_ row: PendingRow) async throws {
-        guard actions(for: row).contains(.edit), let thread = source.thread,
+        guard actions(for: row).contains(.edit) else { throw WaitingMessageError.unavailable }
+        if case .pending(let clientMutationId) = row.origin {
+            guard var record = runtime.store.waitingInput(clientMutationId, targetRef: ref) else {
+                throw WaitingMessageError.unavailable
+            }
+            record.deliveryUncertain = record.attempted || record.state != .submitting
+            try restore(record)
+            do {
+                try takeBack(clientMutationId) { try runtime.withdraw(clientMutationId, on: ref) }
+            } catch {
+                throw WaitingMessageError.movedButStillQueued
+            }
+            return
+        }
+        guard let thread = source.thread,
             let entry = liveEntry(of: row, in: thread),
             let editable = editableDraft(at: entry.index, in: thread)
         else { throw WaitingMessageError.unavailable }
@@ -880,7 +926,26 @@ public final class ComposerStore {
     /// Drops a message a Stop held before it left the phone.
     @discardableResult
     public func discardHeld(_ clientMutationId: String) throws -> Bool {
-        try runtime.discardUndelivered(clientMutationId, on: ref)
+        try takeBack(clientMutationId) { try runtime.discardUndelivered(clientMutationId, on: ref) }
+    }
+
+    /// Drops this phone's own message with `drop`, and says so when it
+    /// provably never left the phone.
+    @discardableResult
+    private func takeBack(_ clientMutationId: String, _ drop: () throws -> Bool) throws -> Bool {
+        let neverLeft = runtime.store.outbox(for: ref).contains {
+            $0.clientMutationId == clientMutationId && !$0.attempted && $0.state != .blockedUnknown
+        }
+        guard try drop() else { return false }
+        if neverLeft { onTakenBack?(clientMutationId) }
+        return true
+    }
+
+    /// "Send now" on a Clear that got no answer. False when it is no longer
+    /// waiting for the person.
+    @discardableResult
+    public func sendUnansweredClear(_ clientMutationId: String) throws -> Bool {
+        try runtime.releaseUnansweredClear(clientMutationId, on: ref)
     }
 
     /// Drops a message the hub refused.
@@ -891,8 +956,8 @@ public final class ComposerStore {
 
 /// What a message waiting to reach the agent can be asked to do.
 public enum WaitingMessageAction: Hashable, Sendable {
-    /// Steer it into the work underway now; for a queue a Stop parked, send
-    /// it now.
+    /// Steer it into the work underway now; for the queue of a session at rest,
+    /// send it now.
     case steerNow
     /// Bring its text back into the draft and take it out of the queue.
     case edit

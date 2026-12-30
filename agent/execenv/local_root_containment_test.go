@@ -7,14 +7,39 @@ import (
 	"testing"
 )
 
-// A filesystem-root workspace contains every absolute path. The containment
-// check once built the prefix "//" and so rejected every child of "/".
-func TestEnsureUnderRootFilesystemRootContainsChildren(t *testing.T) {
-	env := NewLocalExecutionEnvironment("/")
-	for _, path := range []string{"/", "/etc", "/etc/hosts"} {
-		if err := env.ensureUnderRoot(path); err != nil {
-			t.Errorf("ensureUnderRoot(%q) under root %q = %v, want nil", path, env.RootDir, err)
+func TestEnsureUnderRoot(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	sub := filepath.Join(root, "subdir")
+	sibling := filepath.Join(parent, "root-sibling")
+	for _, dir := range []string{sub, sibling} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
 		}
+	}
+	outside := t.TempDir()
+
+	tests := []struct {
+		name    string
+		root    string
+		path    string
+		wantErr bool
+	}{
+		{name: "filesystem root contains itself", root: "/", path: "/"},
+		{name: "filesystem root contains direct child", root: "/", path: "/etc"},
+		{name: "filesystem root contains nested child", root: "/", path: "/etc/hosts"},
+		{name: "workspace root contains itself", root: root, path: root},
+		{name: "workspace root contains subdirectory", root: root, path: sub},
+		{name: "workspace root rejects unrelated directory", root: root, path: outside, wantErr: true},
+		{name: "workspace root rejects sibling with root prefix", root: root, path: sibling, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := NewLocalExecutionEnvironment(tc.root).EnsureUnderRoot(tc.path)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("EnsureUnderRoot(%q) under root %q error = %v, wantErr %v", tc.path, tc.root, err, tc.wantErr)
+			}
+		})
 	}
 }
 

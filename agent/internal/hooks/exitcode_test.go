@@ -8,67 +8,43 @@ import (
 	"primeradiant.com/evener/agent/plugin"
 )
 
-// TestExitBehavior_PerEvent verifies the central exit-code table classifies exit
-// 2 as blocking only for events whose RUNNER actually enforces the block.
-// PreToolUse/Stop/SubagentStop/PostToolBatch block and are enforced. UserPromptSubmit and
-// PreCompact block in the Claude contract, but evener does not yet enforce the
-// block at their dispatch sites (a deferred parity item), so the table must not
-// claim a block nothing consumes (Fix 3).
-func TestExitBehavior_PerEvent(t *testing.T) {
-	for _, e := range []plugin.HookEvent{plugin.HookPreToolUse, plugin.HookStop, plugin.HookSubagentStop, plugin.HookPostToolBatch} {
-		if !exitBehavior(e).BlockOnExit2 {
-			t.Fatalf("%s should block on exit 2 (and is enforced)", e)
-		}
-	}
-	for _, e := range []plugin.HookEvent{
-		plugin.HookUserPromptSubmit, plugin.HookPreCompact,
-		plugin.HookPostToolUse, plugin.HookSessionStart, plugin.HookSessionEnd, plugin.HookNotification,
-		plugin.HookSubagentStart, plugin.HookPostToolUseFailure,
-		plugin.HookStopFailure, plugin.HookPostCompact,
-	} {
-		if exitBehavior(e).BlockOnExit2 {
-			t.Fatalf("%s must NOT claim block-on-exit-2 in the table: nothing enforces it", e)
-		}
-	}
-}
-
-// TestExitBehavior_BlockEntriesAreEnforced is the anti-dead-entry guard: every
-// event the table marks BlockOnExit2 must have a runner that actually denies or
-// blocks when a matched hook exits 2. A "block" entry that no runner consumes is
-// a lie the review flagged; this test fails if one is reintroduced (Fix 3).
+// The exit-code table claims a block on exit 2 for exactly the events whose
+// runner enforces one. A row that blocks must supply its runner, so the table
+// cannot claim a block nothing consumes. UserPromptSubmit and PreCompact block in
+// the Claude contract, but evener does not enforce that at their dispatch sites.
 func TestExitBehavior_BlockEntriesAreEnforced(t *testing.T) {
-	exit2 := func(_ plugin.HookEvent) plugin.RegisteredHook {
-		return plugin.RegisteredHook{
-			Matcher: "*",
-			Type:    "command",
-			Command: `echo "blocked by hook" >&2; exit 2`,
-			Timeout: 5,
-		}
-	}
-	in := func(event plugin.HookEvent) Input {
-		return Input{CWD: "/tmp", HookEventName: string(event), ToolName: "Bash"}
-	}
-
-	for _, event := range []plugin.HookEvent{plugin.HookPreToolUse, plugin.HookStop, plugin.HookSubagentStop, plugin.HookPostToolBatch} {
-		if !exitBehavior(event).BlockOnExit2 {
-			continue
-		}
-		r := newRunner(nil, "")
-		r.Add(event, exit2(event))
-		blocked := false
-		switch event {
-		case plugin.HookPreToolUse:
-			blocked = r.RunPreToolUse(context.Background(), in(event)).Denied
-		case plugin.HookStop:
-			blocked = r.RunStop(context.Background(), in(event)).Blocked
-		case plugin.HookSubagentStop:
-			blocked = r.RunSubagentStopFor(context.Background(), in(event), "subagent").Blocked
-		case plugin.HookPostToolBatch:
-			blocked = r.RunPostToolBatch(context.Background(), in(event)).Stopped
-		}
-		if !blocked {
-			t.Fatalf("%s claims BlockOnExit2 but its runner did not block/deny on exit 2", event)
-		}
+	type enforcer func(*Runner, Input) bool
+	for event, blocks := range map[plugin.HookEvent]enforcer{
+		plugin.HookPreToolUse: func(r *Runner, in Input) bool { return r.RunPreToolUse(context.Background(), in).Denied },
+		plugin.HookStop:       func(r *Runner, in Input) bool { return r.RunStop(context.Background(), in).Blocked },
+		plugin.HookSubagentStop: func(r *Runner, in Input) bool {
+			return r.RunSubagentStopFor(context.Background(), in, "subagent").Blocked
+		},
+		plugin.HookPostToolBatch:      func(r *Runner, in Input) bool { return r.RunPostToolBatch(context.Background(), in).Stopped },
+		plugin.HookUserPromptSubmit:   nil,
+		plugin.HookPreCompact:         nil,
+		plugin.HookPostToolUse:        nil,
+		plugin.HookPostToolUseFailure: nil,
+		plugin.HookSessionStart:       nil,
+		plugin.HookSessionEnd:         nil,
+		plugin.HookNotification:       nil,
+		plugin.HookSubagentStart:      nil,
+		plugin.HookStopFailure:        nil,
+		plugin.HookPostCompact:        nil,
+	} {
+		t.Run(string(event), func(t *testing.T) {
+			if got := exitBehavior(event).BlockOnExit2; got != (blocks != nil) {
+				t.Fatalf("table claims a block on exit 2 = %t, runner enforces one = %t", got, blocks != nil)
+			}
+			if blocks == nil {
+				return
+			}
+			r := newRunner(nil, "")
+			r.Add(event, plugin.RegisteredHook{Matcher: "*", Type: "command", Command: "exit 2", Timeout: 5})
+			if !blocks(r, Input{CWD: t.TempDir(), HookEventName: string(event), ToolName: "Bash"}) {
+				t.Fatal("the runner did not block on exit 2")
+			}
+		})
 	}
 }
 

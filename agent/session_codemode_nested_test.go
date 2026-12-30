@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
@@ -627,10 +628,10 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}
 		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
 		var gotIntents []string
-		sess.cfg.spawn.parentDelegateID = "dlg_parent"
-		sess.cfg.spawn.parentJobIntent = func(_, intent string) {
-			gotIntents = append(gotIntents, intent)
-		}
+		sess.parentReports.Store(&parentReportBinding{
+			activity: func(string) {},
+			intent:   func(intent string) { gotIntents = append(gotIntents, intent) },
+		})
 		collect := drainEvents(sess)
 
 		argsExplicit, _ := json.Marshal(map[string]any{"file_path": sample, "intent": "Inspecting sample file"})
@@ -769,14 +770,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}
 
 		// Drain any prior events before nested calls.
-	drainPrior:
-		for {
-			select {
-			case <-sess.Events():
-			default:
-				break drainPrior
-			}
-		}
+		drainPendingEvents(sess)
 
 		// 1. Failing nested read_file (status=error) must NOT satisfy status="ok" filter.
 		badArgs, _ := json.Marshal(map[string]any{"file_path": filepath.Join(dir, "missing.txt"), "intent": "Reading missing file"})
@@ -789,7 +783,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 			t.Fatal("expected missing read_file to fail")
 		}
 		sess.pendingJobNotifsMu.Lock()
-		beforeCount := len(sess.pendingJobNotifs)
+		beforeCount := len(pendingJobNotifications(&sess.jobNotifs))
 		sess.pendingJobNotifsMu.Unlock()
 		if beforeCount != 0 {
 			t.Fatalf("failed nested read_file unexpectedly triggered status=ok watch (%d notifications)", beforeCount)
@@ -807,34 +801,28 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}
 
 		sess.pendingJobNotifsMu.Lock()
-		gotNotifs := append([]jobNotification(nil), sess.pendingJobNotifs...)
+		gotNotifs := pendingJobNotifications(&sess.jobNotifs)
 		sess.pendingJobNotifsMu.Unlock()
 		if len(gotNotifs) != 1 || !strings.Contains(gotNotifs[0].Note, "nested-read-ok") {
 			t.Fatalf("pendingJobNotifications after nested read_file = %+v, want 1 watch notification carrying nested-read-ok", gotNotifs)
 		}
 
 		// Verify no top-level EventToolCallEnd was emitted on the session event stream.
-	checkEvents:
-		for {
-			select {
-			case ev := <-sess.Events():
-				if ev.Kind == events.EventToolCallEnd {
-					t.Fatalf("nested tool unexpectedly emitted top-level EventToolCallEnd: %+v", ev)
-				}
-			default:
-				break checkEvents
+		for _, ev := range drainPendingEvents(sess) {
+			if ev.Kind == events.EventToolCallEnd {
+				t.Fatalf("nested tool unexpectedly emitted top-level EventToolCallEnd: %+v", ev)
 			}
 		}
 
 		// 3. A 500-byte write_file call must preserve complete, valid JSON in the watch
 		// frame's arguments_json (using the 1,024-char watch bound, not the 256-byte evidence preview).
-		if _, err := sess.jobManager.configureWatch(watchArgs{
+		if _, err := sess.jobManager.configureWatch(watch.Request{
 			Operation:   "create",
 			Source:      "self",
 			Target:      "self",
 			Events:      []string{"assistant.tool"},
-			EventFilter: &watchEventFilter{ToolName: "write_file", Status: "ok"},
-			Send:        &watchSendArgs{To: "caller"},
+			EventFilter: &watch.EventFilter{ToolName: "write_file", Status: "ok"},
+			Send:        &watch.Send{To: "caller"},
 		}); err != nil {
 			t.Fatalf("configureWatch(write_file send): %v", err)
 		}
@@ -856,7 +844,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		if len(writeOut.Record.ArgsPreview) > schema.MaxCodeCallArgsPreviewBytes {
 			t.Fatalf("CodeToolCallRecord.ArgsPreview len=%d, want <= %d", len(writeOut.Record.ArgsPreview), schema.MaxCodeCallArgsPreviewBytes)
 		}
-		pendingSends := sess.jobManager.pendingWatchSendDeliveries(nil)
+		pendingSends := sess.jobManager.pendingWatchSendDeliveries()
 		var renderedFrame string
 		for _, p := range pendingSends {
 			if p.cfg.eventFilter != nil && p.cfg.eventFilter.ToolName == "write_file" {
@@ -1387,7 +1375,6 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 		if cellCancelOut.OK || cellCancelOut.ErrorCode != codeErrSandboxDenied || paused3.Load() != 0 {
 			t.Fatalf("cell cancel outcome = ok:%v code:%q paused:%d, want sandbox_denied and paused=0", cellCancelOut.OK, cellCancelOut.ErrorCode, paused3.Load())
 		}
-	// TRIPWIRE: cancelling cellCtx unblocks the in-process approval waiter immediately; 2s only fires on hang.
 	case <-time.After(2 * time.Second):
 		t.Fatal("nested escalation wait hung after cellCtx cancellation while outerTurnCtx remained live")
 	}

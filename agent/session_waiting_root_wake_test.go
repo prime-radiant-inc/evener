@@ -54,7 +54,6 @@ func TestWaitingRootIsWokenByItsDelegateReport(t *testing.T) {
 		}
 	})
 
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx, cancel := context.WithTimeout(context.Background(), stallHandshakeTimeout)
 	defer cancel()
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
@@ -87,7 +86,7 @@ func TestWaitingRootIsWokenByItsDelegateReport(t *testing.T) {
 		t.Fatal("the child's report did not wake the waiting root: a wait would have stranded the result")
 	}
 	testwait.Until(t, "the child's report attention to arm", func() bool {
-		return len(rootAttentionFold(t, root).pendingIDs()) > 0
+		return len(rootAttentionFold(t, root).PendingIDs()) > 0
 	})
 
 	// The wake starts the root's turn, which presents the report to the model.

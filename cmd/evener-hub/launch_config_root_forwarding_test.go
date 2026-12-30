@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/credentials"
 )
@@ -401,5 +402,34 @@ func TestLoadProvidersCreatesTheEndpointFingerprintKey(t *testing.T) {
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("key mode = %04o, want owner-only", info.Mode().Perm())
+	}
+}
+
+// TestHubLaunchConfigRootSet covers the path where cfg.LaunchConfigRoot is set.
+func TestHubLaunchConfigRootSet(t *testing.T) {
+	cfg := hubcore.WebConfig{LaunchConfigRoot: "/custom/config"}
+	got := hubLaunchConfigRoot(cfg)
+	if got != "/custom/config" {
+		t.Fatalf("expected '/custom/config', got %q", got)
+	}
+}
+
+// TestHubLaunchConfigRootUnset covers the fallback path.
+func TestHubLaunchConfigRootUnset(t *testing.T) {
+	cfg := hubcore.WebConfig{}
+	got := hubLaunchConfigRoot(cfg)
+	if got != userdirs.DefaultConfigRoot() {
+		t.Fatalf("expected default config root %q, got %q", userdirs.DefaultConfigRoot(), got)
+	}
+}
+
+// With only relative HOME and XDG_CONFIG_HOME no default root resolves, so
+// launchconfig applies no user-level layer rather than one under the working
+// directory.
+func TestHubLaunchConfigRootUnsetWithoutConfigRoot(t *testing.T) {
+	t.Setenv("HOME", "home")
+	t.Setenv("XDG_CONFIG_HOME", "xdg")
+	if got := hubLaunchConfigRoot(hubcore.WebConfig{}); got != "" {
+		t.Fatalf("hubLaunchConfigRoot = %q, want no root", got)
 	}
 }

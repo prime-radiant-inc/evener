@@ -3,35 +3,23 @@
 package hub
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/envvars/userdirs"
 )
 
-// An install whose state roots were created 0755 keeps starting: the hub
-// tightens both the default state root and a relocated hub_state_root before
-// it takes the hub lock.
-func TestHubStartTightensExistingStateRootsToOwnerOnly(t *testing.T) {
+// startHubWithStateRoots loads a hub whose default state root is
+// <stateHome>/evener and whose hub_state_root is hubRoot, takes its lock, and
+// returns hubRoot's mode as the lock was taken.
+func startHubWithStateRoots(t *testing.T, stateHome, hubRoot string) os.FileMode {
+	t.Helper()
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
-	defaultRoot := filepath.Join(root, "state", "evener")
-	hubRoot := filepath.Join(root, "hub-state")
-	for _, dir := range []string{defaultRoot, hubRoot} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
 	t.Setenv("HOME", root)
 	t.Setenv("XDG_CONFIG_HOME", configDir)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("XDG_STATE_HOME", stateHome)
 	writeRelFile(t, configDir, "hub.toml", fmt.Sprintf("hub_state_root = %q\nrun_dir = %q\n", hubRoot, filepath.Join(root, "run")))
 
 	var stderr strings.Builder
@@ -40,6 +28,7 @@ func TestHubStartTightensExistingStateRootsToOwnerOnly(t *testing.T) {
 		t.Fatal(err, stderr.String())
 	}
 	deps := defaultMainDeps()
+	acquireLock := deps.acquireLock
 	var lockRootMode os.FileMode
 	deps.acquireLock = func(path string) (func(), error) {
 		info, err := os.Stat(filepath.Dir(path))
@@ -47,7 +36,7 @@ func TestHubStartTightensExistingStateRootsToOwnerOnly(t *testing.T) {
 			return nil, err
 		}
 		lockRootMode = info.Mode().Perm()
-		return func() {}, nil
+		return acquireLock(path)
 	}
 	r, err := loadHubRuntime(opts, &stderr, deps)
 	if err != nil {
@@ -58,40 +47,52 @@ func TestHubStartTightensExistingStateRootsToOwnerOnly(t *testing.T) {
 		t.Fatal(err, stderr.String())
 	}
 	release()
+	return lockRootMode
+}
 
-	if lockRootMode != 0o700 {
-		t.Fatalf("hub state root mode at lock time = %#o, want 0700", lockRootMode)
+func mkdirWithMode(t *testing.T, dir string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(dir, mode); err != nil {
+		t.Fatal(err)
 	}
-	for _, dir := range []string{defaultRoot, hubRoot} {
-		info, err := os.Stat(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := info.Mode().Perm(); got != 0o700 {
-			t.Fatalf("%s mode = %#o, want 0700", dir, got)
-		}
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestHubStartRefusesStateRootOwnedByAnotherUser(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root owns the probe directory")
+// The hub tightens its default state root before it takes the hub lock.
+func TestHubStartTightensTheDefaultStateRoot(t *testing.T) {
+	stateHome := t.TempDir()
+	defaultRoot := filepath.Join(stateHome, "evener")
+	mkdirWithMode(t, defaultRoot, 0o755)
+	if got := startHubWithStateRoots(t, stateHome, defaultRoot); got != 0o700 {
+		t.Fatalf("default state root mode at lock time = %#o, want 0700", got)
 	}
-	root := t.TempDir()
-	configDir := filepath.Join(root, "config")
-	t.Setenv("HOME", root)
-	t.Setenv("XDG_CONFIG_HOME", configDir)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-	// The filesystem root is owned by uid 0 on every supported host.
-	writeRelFile(t, configDir, "hub.toml", fmt.Sprintf("hub_state_root = %q\nrun_dir = %q\n", "/", filepath.Join(root, "run")))
+}
 
-	var stderr strings.Builder
-	opts, err := parseHubOptions([]string{"--config", filepath.Join(configDir, "hub.toml")}, &stderr)
-	if err != nil {
-		t.Fatal(err, stderr.String())
+func TestHubStartKeepsTheModeOfAChosenStateRoot(t *testing.T) {
+	hubRoot := filepath.Join(t.TempDir(), "hub-state")
+	mkdirWithMode(t, hubRoot, 0o755)
+	if got := startHubWithStateRoots(t, t.TempDir(), hubRoot); got != 0o755 {
+		t.Fatalf("chosen hub state root mode = %#o, want 0755", got)
 	}
-	_, err = loadHubRuntime(opts, &stderr, defaultMainDeps())
-	if !errors.Is(err, userdirs.ErrStateRootNotOwned) {
-		t.Fatalf("loadHubRuntime error = %v, want ErrStateRootNotOwned", err)
+}
+
+func TestHubStartCreatesAMissingChosenStateRootOwnerOnly(t *testing.T) {
+	hubRoot := filepath.Join(t.TempDir(), "hub-state")
+	if got := startHubWithStateRoots(t, t.TempDir(), hubRoot); got != 0o700 {
+		t.Fatalf("created hub state root mode = %#o, want 0700", got)
 	}
+}
+
+func TestHubStartsWhenTheDefaultStateRootCannotBeTightened(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can change the probe directory's mode")
+	}
+	stateHome := t.TempDir()
+	// /usr belongs to uid 0 on every supported host.
+	if err := os.Symlink("/usr", filepath.Join(stateHome, "evener")); err != nil {
+		t.Fatal(err)
+	}
+	startHubWithStateRoots(t, stateHome, filepath.Join(t.TempDir(), "hub-state"))
 }

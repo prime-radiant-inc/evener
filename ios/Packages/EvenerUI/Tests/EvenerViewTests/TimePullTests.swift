@@ -56,6 +56,19 @@ struct TimePullTests {
         return try #require(enabled)
     }
 
+    @Test func thePullDistinguishesTheSameTimeOnDifferentDays() throws {
+        let calendar = Calendar(identifier: .gregorian)
+        func row(day: Int, reveal: CGFloat) throws -> Data {
+            let stamp = try #require(calendar.date(from: DateComponents(year: 2020, month: 1, day: day, hour: 12)))
+            let view = Color.white.frame(width: 320, height: 44)
+                .modifier(TranscriptTime(timestamp: stamp))
+                .environment(\.transcriptTimeReveal, reveal)
+            return try #require(drawnPicture(of: view).pngData())
+        }
+        #expect(try row(day: 14, reveal: 0) == row(day: 15, reveal: 0))
+        #expect(try row(day: 14, reveal: 100) != row(day: 15, reveal: 100))
+    }
+
     @Test func aScrollerOfWideContentStillScrollsDuringThePull() throws {
         #expect(try scrollerIsEnabled(contentWidth: 600, reveal: 30))
     }

@@ -135,6 +135,11 @@ extension WireMethod where Params == SessionToolsInput, Result == JSONValue {
     public static var evenerHubSessionToolsInput: WireMethod<SessionToolsInput, JSONValue> { WireMethod<SessionToolsInput, JSONValue>("evener/hub/session-tools/input") }
 }
 
+extension WireMethod where Params == SessionOperationRequest, Result == SessionOperationResponse {
+    /// Private identified bridge request for the host's own sessions, limited to the peers and message operations.
+    public static var evenerHubSessionToolsPeer: WireMethod<SessionOperationRequest, SessionOperationResponse> { WireMethod<SessionOperationRequest, SessionOperationResponse>("evener/hub/session-tools/peer") }
+}
+
 extension WireMethod where Params == ThreadListParams, Result == ThreadListResponse {
     /// Lists threads; the daemon returns its single session.
     public static var threadList: WireMethod<ThreadListParams, ThreadListResponse> { WireMethod<ThreadListParams, ThreadListResponse>("thread/list") }
@@ -186,7 +191,7 @@ extension WireMethod where Params == ThreadResumeParams, Result == ThreadResumeR
 }
 
 extension WireMethod where Params == ThreadForkParams, Result == ThreadForkResponse {
-    /// Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model.
+    /// Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model. An optional `clientMutationId` (features.threadForkIdempotency) makes the request safe to repeat: the same id with the same parameters answers with the fork it already made, and with other parameters it is refused.
     public static var threadFork: WireMethod<ThreadForkParams, ThreadForkResponse> { WireMethod<ThreadForkParams, ThreadForkResponse>("thread/fork") }
 }
 
@@ -236,7 +241,7 @@ extension WireMethod where Params == TurnStartParams, Result == TurnStartRespons
 }
 
 extension WireMethod where Params == TurnSteerParams, Result == TurnSteerResponse {
-    /// Injects a steering message into the active turn.
+    /// Sends a steering message: it joins the running turn, or opens the next one when none runs, which also wakes a stopped session.
     public static var turnSteer: WireMethod<TurnSteerParams, TurnSteerResponse> { WireMethod<TurnSteerParams, TurnSteerResponse>("turn/steer") }
 }
 
@@ -261,7 +266,7 @@ extension WireMethod where Params == TurnPromoteQueuedAsSteerParams, Result == T
 }
 
 extension WireMethod where Params == TurnCancelQueuedParams, Result == TurnCancelQueuedResponse {
-    /// Removes one queued message by index so it is never consumed (cancel; also the removal half of edit-and-recompose).
+    /// Removes one queued message, found by its entry id wherever it stands in the queue, so it is never consumed (cancel; also the removal half of edit-and-recompose).
     public static var turnCancelQueued: WireMethod<TurnCancelQueuedParams, TurnCancelQueuedResponse> { WireMethod<TurnCancelQueuedParams, TurnCancelQueuedResponse>("turn/cancelQueued") }
 }
 
@@ -296,7 +301,7 @@ extension WireMethod where Params == JobsListParams, Result == JobsListResponse 
 }
 
 extension WireMethod where Params == JobsOutputParams, Result == JobsOutputResponse {
-    /// Reads a byte tail of one job's output. Hub-served for exited sessions via the persisted jobs.jsonl fallback.
+    /// Reads a page of job output up to the exclusive byte offset beforeBytes. Omit beforeBytes for the latest page. The hub can read saved output for an exited local session.
     public static var evenerJobsOutput: WireMethod<JobsOutputParams, JobsOutputResponse> { WireMethod<JobsOutputParams, JobsOutputResponse>("evener/jobs/output") }
 }
 
@@ -396,7 +401,7 @@ extension WireMethod where Params == GitHeadParams, Result == GitHeadResponse {
 }
 
 extension WireMethod where Params == MobilePairingParams, Result == MobilePairingResponse {
-    /// Creates a validated mobile pairing URL for the authenticated web application.
+    /// Creates a pairing link that gives one phone its own revocable sign-in. An unused link stops working after 30 days.
     public static var evenerMobilePairing: WireMethod<MobilePairingParams, MobilePairingResponse> { WireMethod<MobilePairingParams, MobilePairingResponse>("evener/mobile/pairing") }
 }
 
@@ -486,7 +491,7 @@ extension WireMethod where Params == SessionSeenSetParams, Result == SessionSeen
 }
 
 extension WireMethod where Params == SearchParams, Result == SearchResponse {
-    /// Searches the hub's sessions: live and ended ones whose ID, title or prompt match, each once, and (S14) the sessions whose messages match, with each one's newest hits and snippets. A scope narrows every group; every result says whether it is archived. Each matching subagent names the top-level session it renders under, so clients group it there.
+    /// Searches live and past sessions by ID, title, prompt, or working directory. The separate inSessions group includes hits and snippets from indexed messages. Each message must contain every unquoted word as a word prefix and each quoted phrase as consecutive whole words in order. Scope filters all groups. Use sessionKind all to include subagents throughout. Group children by topLevel when present.
     public static var evenerSearch: WireMethod<SearchParams, SearchResponse> { WireMethod<SearchParams, SearchResponse>("evener/search") }
 }
 
@@ -721,12 +726,12 @@ extension WireMethod where Params == InstanceModelEditParams, Result == Instance
 }
 
 extension WireMethod where Params == NoParams, Result == PluginCheckNowResponse {
-    /// Runs one auto-upgrade daemon pass on demand; broadcasts evener/plugin/updated per plugin actually upgraded.
+    /// Runs one hub auto-upgrade pass. It refreshes registered marketplaces first and can install updates for opted-in plugins. Check both updated and errors in the result.
     public static var evenerPluginCheckNow: WireMethod<NoParams, PluginCheckNowResponse> { WireMethod<NoParams, PluginCheckNowResponse>("evener/plugin/checkNow") }
 }
 
 extension WireMethod where Params == PluginPreviewParams, Result == PluginPreviewResponse {
-    /// Previews the plugins selected for a launch without starting a session or executing plugin commands.
+    /// Lists plugin candidates, selection, contents, and diagnostics for the given launch settings. Starts no session and runs no plugin commands.
     public static var evenerPluginPreview: WireMethod<PluginPreviewParams, PluginPreviewResponse> { WireMethod<PluginPreviewParams, PluginPreviewResponse>("evener/plugin/preview") }
 }
 
@@ -741,22 +746,22 @@ extension WireMethod where Params == MarketplaceAddParams, Result == Marketplace
 }
 
 extension WireMethod where Params == MarketplaceNameParams, Result == MarketplaceListResponse {
-    /// Unregisters a plugin marketplace; returns the updated list.
+    /// Unregisters a marketplace and returns the updated list. Installed plugins stay registered. Check for an applied removal before retrying a cleanup or list error.
     public static var evenerMarketplaceRemove: WireMethod<MarketplaceNameParams, MarketplaceListResponse> { WireMethod<MarketplaceNameParams, MarketplaceListResponse>("evener/marketplace/remove") }
 }
 
 extension WireMethod where Params == MarketplaceNameParams, Result == MarketplaceListResponse {
-    /// Pulls a marketplace's latest catalog (one pinned to a tag or a commit is already current) and stamps its lastUpdated; returns the updated list. Broadcasts evener/marketplace/updated only when the refresh moved the clone to another commit or repaired it.
+    /// Refreshes the catalog and stamps lastUpdated. An intact pin stays fixed. A first fetch, a moved or repaired clone, and a directory refresh all signal a marketplace change.
     public static var evenerMarketplaceRefresh: WireMethod<MarketplaceNameParams, MarketplaceListResponse> { WireMethod<MarketplaceNameParams, MarketplaceListResponse>("evener/marketplace/refresh") }
 }
 
 extension WireMethod where Params == MarketplaceEditParams, Result == MarketplaceListResponse {
-    /// Renames a registered marketplace and/or replaces its source, re-fetching it; returns the updated list and broadcasts evener/marketplace/updated and evener/plugin/updated.
+    /// Renames a marketplace or replaces its source, or both. A source change fetches the new catalog. A rename also changes installed registry keys. Returns the updated marketplace list.
     public static var evenerMarketplaceEdit: WireMethod<MarketplaceEditParams, MarketplaceListResponse> { WireMethod<MarketplaceEditParams, MarketplaceListResponse>("evener/marketplace/edit") }
 }
 
 extension WireMethod where Params == MarketplaceBrowseParams, Result == MarketplaceBrowseResponse {
-    /// Lists a marketplace's plugin catalog for browsing/install.
+    /// Reads the catalog, fetching an unfetched source if necessary. Lists parsed plugins and omits skipped entries.
     public static var evenerMarketplaceBrowse: WireMethod<MarketplaceBrowseParams, MarketplaceBrowseResponse> { WireMethod<MarketplaceBrowseParams, MarketplaceBrowseResponse>("evener/marketplace/browse") }
 }
 
@@ -766,32 +771,32 @@ extension WireMethod where Params == NoParams, Result == PluginListResponse {
 }
 
 extension WireMethod where Params == PluginComponentsParams, Result == PluginComponentsResponse {
-    /// Returns plugins' loaded components - skills, agents, commands, hook events, and MCP server names - plus load diagnostics; one target per installed plugin by name or any directory by path, results fail-soft per target.
+    /// Loads component names, hook event counts, and warnings in target order. Provide a plugin and marketplace, or a path. An invalid target form rejects the batch. A load failure affects only its own result.
     public static var evenerPluginComponents: WireMethod<PluginComponentsParams, PluginComponentsResponse> { WireMethod<PluginComponentsParams, PluginComponentsResponse>("evener/plugin/components") }
 }
 
 extension WireMethod where Params == PluginRefParams, Result == PluginListResponse {
-    /// Installs a plugin from a marketplace; returns the updated list.
+    /// Installs the catalog entry with enabled set to true and autoUpgrade set to false. Returns the installed list.
     public static var evenerPluginInstall: WireMethod<PluginRefParams, PluginListResponse> { WireMethod<PluginRefParams, PluginListResponse>("evener/plugin/install") }
 }
 
 extension WireMethod where Params == PluginRefParams, Result == PluginListResponse {
-    /// Upgrades an installed plugin to its marketplace's latest; returns the updated list.
+    /// Resolves the plugin from its marketplace again. An unchanged revision or an in-place source leaves the installation alone. Returns the installed list.
     public static var evenerPluginUpgrade: WireMethod<PluginRefParams, PluginListResponse> { WireMethod<PluginRefParams, PluginListResponse>("evener/plugin/upgrade") }
 }
 
 extension WireMethod where Params == PluginRefParams, Result == PluginListResponse {
-    /// Removes an installed plugin; returns the updated list.
+    /// Uninstalls a plugin and returns the installed list. Cleanup of its cached copy can fail after the registry change.
     public static var evenerPluginRemove: WireMethod<PluginRefParams, PluginListResponse> { WireMethod<PluginRefParams, PluginListResponse>("evener/plugin/remove") }
 }
 
 extension WireMethod where Params == PluginRefParams, Result == PluginListResponse {
-    /// Enables an installed plugin; returns the updated list.
+    /// Enables a plugin by default for future launches and returns the installed list.
     public static var evenerPluginEnable: WireMethod<PluginRefParams, PluginListResponse> { WireMethod<PluginRefParams, PluginListResponse>("evener/plugin/enable") }
 }
 
 extension WireMethod where Params == PluginRefParams, Result == PluginListResponse {
-    /// Disables an installed plugin; returns the updated list.
+    /// Disables a plugin by default for future launches. Explicit selection can still include it. Returns the installed list.
     public static var evenerPluginDisable: WireMethod<PluginRefParams, PluginListResponse> { WireMethod<PluginRefParams, PluginListResponse>("evener/plugin/disable") }
 }
 
@@ -801,7 +806,7 @@ extension WireMethod where Params == PluginSetAutoUpgradeParams, Result == Plugi
 }
 
 extension WireMethod where Params == NoParams, Result == PluginListResponse {
-    /// Refreshes each fetched git marketplace, within a time budget (a refresh it cannot make is a warning), then asks each git-backed installed plugin's remote whether it has moved past the installed commit and checks each plugin stored in its marketplace's own repo against the refreshed clone, without installing anything; returns the list with updateAvailable set. Clients call it when their plugins view opens; the hub never runs it on a timer. It waits on every plugin's remote, each with its own timeout (internal/plugins updateCheckTimeout) and the whole check within updateCheckDeadline, so a client's timeout for it must exceed that deadline.
+    /// Checks for different revisions without installing plugins. Refreshes fetched, unpinned Git marketplaces within a budget. Compares plugin sources by remote revision, pin, or tree in the local clone. Failed lookups give no update flag. Returns the installed list with updateAvailable for detected changes. Allow more than the hub check deadline of 100 seconds.
     public static var evenerPluginCheckUpdates: WireMethod<NoParams, PluginListResponse> { WireMethod<NoParams, PluginListResponse>("evener/plugin/checkUpdates") }
 }
 
@@ -1050,6 +1055,11 @@ extension WireNotification where Params == ConversationProvenanceChangedParams {
     public static var threadConversationProvenanceChanged: WireNotification<ConversationProvenanceChangedParams> { WireNotification<ConversationProvenanceChangedParams>("thread/conversation-provenance/changed") }
 }
 
+extension WireNotification where Params == PendingMutationsChangedParams {
+    /// The accepted inputs still waiting to reach the transcript changed; carries the whole new set, as thread/read returns it but without the bytes of its images.
+    public static var threadPendingMutationsChanged: WireNotification<PendingMutationsChangedParams> { WireNotification<PendingMutationsChangedParams>("thread/pending-mutations/changed") }
+}
+
 extension WireNotification where Params == ThreadNameChangedParams {
     /// The session title changed (generated or user-renamed).
     public static var evenerThreadNameChanged: WireNotification<ThreadNameChangedParams> { WireNotification<ThreadNameChangedParams>("evener/thread/name/changed") }
@@ -1071,7 +1081,7 @@ extension WireNotification where Params == ThreadVisionModelChangedParams {
 }
 
 extension WireNotification where Params == WarningParams {
-    /// Non-fatal diagnostic. Also used for cancelled turns and relay-attach failures.
+    /// Non-fatal diagnostic. Also used for cancelled turns.
     public static var warning: WireNotification<WarningParams> { WireNotification<WarningParams>("warning") }
 }
 
@@ -1126,12 +1136,12 @@ extension WireNotification where Params == NavigationInvalidatedPayload {
 }
 
 extension WireNotification where Params == NoParams {
-    /// Broadcast after a marketplace mutation (add/edit/remove, or a refresh that moved a clone to another commit or repaired it); no payload. Clients refresh the marketplace list. A refresh that changed nothing moves only lastUpdated and does not broadcast.
+    /// Reload marketplaces and invalidate cached catalogs. The hub sends an empty object for store changes, including directory refreshes. Updating only the timestamp on an unchanged Git checkout sends nothing.
     public static var evenerMarketplaceUpdated: WireNotification<NoParams> { WireNotification<NoParams>("evener/marketplace/updated") }
 }
 
 extension WireNotification where Params == NoParams {
-    /// Broadcast after a plugin mutation (install/upgrade/remove/enable/disable/setAutoUpgrade, or a marketplace edit that can re-key installs); no payload. Clients refresh the plugin list.
+    /// Reload the installed list and component inventories. The hub sends an empty object for installation registry changes, including marketplace renames.
     public static var evenerPluginUpdated: WireNotification<NoParams> { WireNotification<NoParams>("evener/plugin/updated") }
 }
 

@@ -251,6 +251,7 @@ type hubRuntime struct {
 	sshStateInvalidatedNavigation func()
 	hostAttachedWakeup            func(host string)
 	hostManageEvents              func(sshconn.Event)
+	hubPeer                       func(host string) appwire.SessionHubClient
 
 	sessionCredentials *sessionCredentialWatch
 }
@@ -326,12 +327,8 @@ func loadHubRuntime(opts hubOptions, stderr io.Writer, deps mainDeps) (*hubRunti
 		r.logf("%v", err)
 		return nil, err
 	}
-	for _, root := range []string{defaultStateRoot, cfg.HubStateRoot} {
-		if err := userdirs.EnsurePrivateStateRoot(root); err != nil {
-			r.logf("%v", err)
-			return nil, err
-		}
-	}
+	userdirs.PrepareStateDir(defaultStateRoot)
+	userdirs.PrepareStateDir(cfg.HubStateRoot)
 	// Stamp the build User-Agent once: previously every registry-client
 	// construction rewrote this process global per request, racing
 	// in-flight Codex requests. Fetch paths now bind scoped
@@ -363,7 +360,8 @@ func loadHubRuntime(opts hubOptions, stderr io.Writer, deps mainDeps) (*hubRunti
 // acquireProcessLock takes the hub lock. Ownership is per selected root:
 // hub.lock lives beside auth-token and deletions/ under HubStateRoot, not a raw
 // home-dir join. The independently selected past index does not move with a
-// hub_state_root override.
+// hub_state_root override. The owner withdraws an endpoint record its
+// predecessor left behind, so readers wait for this hub's.
 func (r *hubRuntime) acquireProcessLock() (func(), error) {
 	lockPath := filepath.Join(r.hubStateRoot, "hub.lock")
 	var (
@@ -380,6 +378,9 @@ func (r *hubRuntime) acquireProcessLock() (func(), error) {
 	if err != nil {
 		r.logf("%v", err)
 		return nil, err
+	}
+	if err := hubendpoint.Withdraw(r.hubStateRoot); err != nil {
+		r.logf("withdraw the last hub's endpoint: %v", err)
 	}
 	return release, nil
 }
@@ -587,6 +588,18 @@ func (r *hubRuntime) openListener() (func(), error) {
 	return func() { _ = ln.Close() }, nil
 }
 
+// openLocalSocket opens the socket this machine's commands reach the hub at. A
+// hub that cannot have one serves them on its TCP listener, so a failure
+// returns nil. The returned cleanup closes it.
+func (r *hubRuntime) openLocalSocket() (net.Listener, func()) {
+	ln, err := hubendpoint.ListenSocket(context.Background(), r.hubStateRoot)
+	if err != nil {
+		r.logf("no local socket, so local commands use %s: %v", r.boundAddr, err)
+		return nil, func() {}
+	}
+	return ln, func() { _ = ln.Close() }
+}
+
 // openDurableState opens the hub's recovery, deletion, transcript display and
 // keybinding state under the hub state root. The display and keybinding stores
 // are optional: a failure is logged and the hub serves without them.
@@ -675,6 +688,7 @@ func (r *hubRuntime) connectHosts() (func(), error) {
 	r.attachedHostsPersister = newAttachedHostsPersister(r.attachedHostsStore, r.logf)
 	r.sshManager = newSSHManager(r.hostRegistry, sshconn.Options{
 		SessionToolsHubID:    r.sessionToolsHubID,
+		SessionToolsPeer:     func(host string) appwire.SessionHubClient { return r.hubPeer(host) },
 		Logger:               r.logf,
 		BuildBinary:          deploy.buildBinary,
 		BuildSource:          deploy.buildSource,
@@ -780,57 +794,58 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 	sshManager := r.sshManager
 	r.scratchReconcile = newScratchReconciler(r.past, r.archive, r.roster)
 	web := newWebServer(hubcore.WebConfig{
-		HubAddr:                   r.boundAddr,
-		LocalHostName:             localHostName,
-		HubName:                   cfg.HubName,
-		AuthToken:                 r.authToken,
-		PublicURL:                 cfg.PublicURL,
-		HubStateRoot:              cfg.HubStateRoot,
-		MCPOAuthStoreRoot:         r.mcpOAuthStoreRoot,
-		LaunchConfigRoot:          r.launchConfigRoot,
-		UserConfigRoot:            userdirs.DefaultConfigRoot(),
-		NoLaunchConfigUserLayer:   r.noLaunchConfigUserLayer,
-		MachineRoots:              cfg.Roots,
-		PluginRoot:                r.pluginRoot,
-		TranscriptDisplayStore:    r.transcriptDisplayStore,
-		TranscriptDisplayStoreErr: r.transcriptDisplayStoreErr,
-		KeybindingsStore:          r.keybindingsStore,
-		KeybindingsStoreErr:       r.keybindingsStoreErr,
-		CreationStore:             r.creationStore,
-		CreationStoreErr:          r.creationStoreErr,
-		RunDir:                    r.runDir,
-		SpawnTimeout:              cfg.SpawnTimeout,
-		DaemonIdleTimeout:         cfg.DaemonIdleTimeout,
-		PeerMessaging:             cfg.PeerMessaging,
-		PastIndexPath:             sessionSearchDBPath(r.pastIndexDB),
-		Roster:                    r.roster,
-		Past:                      r.past,
-		ProjectMapCache:           hubcore.NewProjectMapCache(),
-		Archive:                   r.archive,
-		Favorite:                  r.favorite,
-		PinSections:               r.pinSections,
-		SessionSeen:               r.sessionSeen,
-		HubID:                     r.sessionToolsHubID,
-		MessageSearch:             r.messageSearch,
-		Spawner:                   r.spawner,
-		AvailabilityProbe:         r.spawner.ProviderAvailabilitySupported,
-		APILogDefault:             cfg.APILog,
-		DeletionStore:             r.deletionStore,
-		ResumeLocks:               r.resumeLocks,
-		PastPerPage:               cfg.PastResultsPerPage,
-		NavigationCacheBytes:      cfg.NavigationCacheBytes,
-		StateDir:                  r.stateDir,
-		CredsStore:                r.credsStore,
-		Registry:                  r.hubReg,
-		ProvidersConfigPath:       r.providersConfigPath,
-		CredentialsPath:           r.credentialsPath,
-		NoUserLayer:               r.noUserLayer,
-		PokeAttention:             r.pokeAttention,
-		ScratchReconcile:          r.scratchReconcile.Kick,
-		ReapSessionJobs:           reapSessionJobs,
-		Inputs:                    r.inputs,
-		RemoteThreadCache:         r.remoteCache,
-		RemoteHosts:               r.hostEntries,
+		HubAddr:                    r.boundAddr,
+		LocalHostName:              localHostName,
+		HubName:                    cfg.HubName,
+		AuthToken:                  r.authToken,
+		PublicURL:                  cfg.PublicURL,
+		HubStateRoot:               cfg.HubStateRoot,
+		MCPOAuthStoreRoot:          r.mcpOAuthStoreRoot,
+		LaunchConfigRoot:           r.launchConfigRoot,
+		UserConfigRoot:             userdirs.DefaultConfigRoot(),
+		NoLaunchConfigUserLayer:    r.noLaunchConfigUserLayer,
+		MachineRoots:               cfg.Roots,
+		PluginRoot:                 r.pluginRoot,
+		TranscriptDisplayStore:     r.transcriptDisplayStore,
+		TranscriptDisplayStoreErr:  r.transcriptDisplayStoreErr,
+		KeybindingsStore:           r.keybindingsStore,
+		KeybindingsStoreErr:        r.keybindingsStoreErr,
+		CreationStore:              r.creationStore,
+		CreationStoreErr:           r.creationStoreErr,
+		RunDir:                     r.runDir,
+		SpawnTimeout:               cfg.SpawnTimeout,
+		DaemonIdleTimeout:          cfg.DaemonIdleTimeout,
+		PeerMessaging:              cfg.PeerMessaging,
+		ResumeKilledSessionsOnBoot: cfg.ResumeKilledSessionsOnBoot,
+		PastIndexPath:              sessionSearchDBPath(r.pastIndexDB),
+		Roster:                     r.roster,
+		Past:                       r.past,
+		ProjectMapCache:            hubcore.NewProjectMapCache(),
+		Archive:                    r.archive,
+		Favorite:                   r.favorite,
+		PinSections:                r.pinSections,
+		SessionSeen:                r.sessionSeen,
+		HubID:                      r.sessionToolsHubID,
+		MessageSearch:              r.messageSearch,
+		Spawner:                    r.spawner,
+		AvailabilityProbe:          r.spawner.ProviderAvailabilitySupported,
+		APILogDefault:              cfg.APILog,
+		DeletionStore:              r.deletionStore,
+		ResumeLocks:                r.resumeLocks,
+		PastPerPage:                cfg.PastResultsPerPage,
+		NavigationCacheBytes:       cfg.NavigationCacheBytes,
+		StateDir:                   r.stateDir,
+		CredsStore:                 r.credsStore,
+		Registry:                   r.hubReg,
+		ProvidersConfigPath:        r.providersConfigPath,
+		CredentialsPath:            r.credentialsPath,
+		NoUserLayer:                r.noUserLayer,
+		PokeAttention:              r.pokeAttention,
+		ScratchReconcile:           r.scratchReconcile.Kick,
+		ReapSessionJobs:            reapSessionJobs,
+		Inputs:                     r.inputs,
+		RemoteThreadCache:          r.remoteCache,
+		RemoteHosts:                r.hostEntries,
 		// The one live registry the SSH manager dials through, shared with the
 		// attach handler and the host-management surface, and the selected
 		// hub.toml path the host surface rewrites in place (machine-managed).
@@ -893,6 +908,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 	if web.hostAdmin != nil {
 		r.hostAttachedWakeup = web.hostAdmin.hostAttached
 	}
+	r.hubPeer = web.schedules.operations.hubPeer
 	// Bind the host-management event recorder the same way: the sshconn
 	// manager fires lifecycle events, and the host rows retain attach state
 	// from them.
@@ -1028,10 +1044,10 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	cleanup := func() {
 		cancelBackground()
 		background.Wait()
-		// The refresh group is not the background group: a request-triggered
-		// refresh is started by a handler, not by startBackground, so it is
-		// awaited here. cancelBackground has already canceled its context.
-		web.waitLaunchRefreshes()
+		// The server's own background group is not this one: a request or the
+		// roster starts that work, not startBackground, so it is awaited here.
+		// cancelBackground has already canceled its context.
+		web.waitBackground()
 		cancelSignals()
 	}
 	goBackground := func(fn func()) {
@@ -1051,22 +1067,21 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// The boot resume sweep reads the live-set first: this refresh is the
 	// first publication whose roster-change hook rewrites it, and the sweep
 	// must see the set exactly as the previous hub instance left it.
+	//
+	// It can also reclaim a dead daemon's file (superseded, or past the crash
+	// retention window), so the entries it will judge are captured before it
+	// runs.
+	leftEntries, err := rendezvous.ListStrict(r.runDir)
+	if err != nil {
+		r.logf("the rendezvous run directory could not be read; sessions that crashed while the hub was away may stay stopped: %v", err)
+	}
 	var bootResumeRows []hubcore.LiveSessionRow
-	var bootResumeEntries []rendezvous.Entry
 	if r.liveSessions != nil {
 		rows, err := r.liveSessions.Snapshot()
 		if err != nil {
 			r.logf("boot resume skipped; the live-set could not be read: %v", err)
 		}
 		bootResumeRows = rows
-		// The refresh below is the first pass that can reclaim a leftover
-		// file (superseded, or past the crash retention window), so capture
-		// the entries it will judge before it runs.
-		entries, entriesErr := rendezvous.ListStrict(r.runDir)
-		if entriesErr != nil {
-			r.logf("boot resume; the rendezvous run directory could not be read: %v", entriesErr)
-		}
-		bootResumeEntries = entries
 	}
 	roster.Refresh()
 	// With live daemons known, catch up on archived sessions' scratch: ones that
@@ -1076,15 +1091,19 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// A daemon that died while the hub was down gets no session-gone
 	// announcement: the first publication after a hub start has no earlier
 	// listing to leave. Sweep the roster's crashed entries once for background
-	// job process groups that outlived their daemon (#4843).
-	goBackground(func() { reapCrashedSessionJobs(roster.List(), sessionStillLive(roster), web.cfg.ReapSessionJobs) })
+	// job process groups that outlived their daemon (#4843), and then restart
+	// the ones that still have accepted input to run.
+	goBackground(func() {
+		reapCrashedSessionJobs(roster.List(), sessionStillLive(roster), web.cfg.ReapSessionJobs)
+		restartCrashedWhileAway(leftEntries, web.cfg.RestartCrashed)
+	})
 	// The opt-in boot resume (#8290): resume the sessions whose daemons died
 	// with the previous hub instance, through the same automatic resume path a
 	// user mutation's retry uses, so that path's fences govern these resumes
 	// too. A nil store (knob off) launches nothing.
 	if r.liveSessions != nil {
 		goBackground(func() {
-			resumeKilledBootSessions(ctx, web.cfg, web.sources, bootResumeRows, bootResumeEntries, bootDaemonGone, r.logf)
+			resumeKilledBootSessions(ctx, web.cfg, web.sources, bootResumeRows, leftEntries, bootDaemonGone, r.logf)
 		})
 	}
 	// Start the resettable navigation scheduler only after the initial roster
@@ -1115,21 +1134,12 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// attention, on-demand via attentionPoke.
 	startHubSnapshotWatchers(ctx, goBackground, r.attentionPoke, r.archive, web)
 
-	// Seed the bundled default marketplaces (best-effort, first-run-gated —
-	// see SeedDefaultMarketplaces). Every evener CLI path does this already
-	// (cmd/evener/run.go, serve.go, plugincmd.go); the hub was the one surface
-	// that never did, so a fresh install whose first interaction is the web
-	// UI (Settings → Marketplaces & Plugins) saw zero marketplaces until a
-	// session happened to spawn and seed them first.
+	// Register default marketplaces before the first refresh, even if
+	// the user opens plugin settings before launching a CLI session.
 	seedHubMarketplaces(ctx, web)
 
-	// Plugin auto-upgrade daemon (design doc §9.1): refreshes every known
-	// marketplace, then upgrades every installed, git-backed plugin with
-	// autoUpgrade enabled. Runs once immediately and then on
-	// cfg.PluginAutoUpgradeInterval; gated by cfg.PluginAutoUpgrade (on by
-	// default — see config.go). Published plugin revisions are retained for
-	// existing and resumable sessions. `evener plugin gc`, also run once here,
-	// cleans unused marketplace clones without reclaiming published packages.
+	// The optional timer starts with a pass over all marketplaces.
+	// Startup GC runs independently and keeps published plugin revisions.
 	startHubPluginMaintenance(ctx, cfg, web, goBackground)
 	goBackground(func() {
 		if err := htmlapps.Collect(ctx, r.stateGlob); err != nil && ctx.Err() == nil {

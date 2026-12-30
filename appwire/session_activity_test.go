@@ -6,28 +6,32 @@ import (
 	"testing"
 )
 
-func TestSessionActivityMethodDiscovery(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{
-		"evener/thread/activity/read",
-		"evener/thread/delegates/list",
-		"evener/thread/jobs/list",
-		"evener/thread/watches/list",
+func marshalActivity(t *testing.T, value any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// A withheld quiet time and a known quiet time of zero are distinct on the wire.
+func TestSessionActivityOmitsOnlyAWithheldQuietTime(t *testing.T) {
+	zero := int64(0)
+	for _, tc := range []struct {
+		activity SessionActivity
+		want     string
+	}{
+		{SessionActivity{Ref: "local:a", Minutes: []int{0, 1}, RunningSubagents: 2}, `{"ref":"local:a","minutes":[0,1],"runningSubagents":2}`},
+		{SessionActivity{Ref: "local:a", Minutes: []int{0, 1}, QuietForMS: &zero}, `{"ref":"local:a","minutes":[0,1],"runningSubagents":0,"quietForMs":0}`},
 	} {
-		var found *MethodSpec
-		for i := range Methods {
-			if Methods[i].Name == name {
-				found = &Methods[i]
-				break
-			}
+		raw := marshalActivity(t, tc.activity)
+		if string(raw) != tc.want {
+			t.Fatalf("marshal = %s, want %s", raw, tc.want)
 		}
-		if found == nil {
-			t.Errorf("method %s is absent from discovery", name)
-			continue
-		}
-		if found.Scope != ScopeBoth || reflect.TypeOf(found.Result).Kind() != reflect.Struct {
-			t.Errorf("method %s must expose a concrete response through daemon and hub: %+v", name, found)
-		}
+	}
+	if raw := marshalActivity(t, ActivityReadParams{}); string(raw) != `{}` {
+		t.Fatalf("empty params = %s, want {}: no refs reads every session", raw)
 	}
 }
 
@@ -45,10 +49,7 @@ func TestSessionActivityKnownEmptyArrays(t *testing.T) {
 		{"ancestors", SessionActivityContext{}, "ancestors"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			data, err := json.Marshal(tc.value)
-			if err != nil {
-				t.Fatal(err)
-			}
+			data := marshalActivity(t, tc.value)
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(data, &fields); err != nil {
 				t.Fatal(err)
@@ -192,10 +193,7 @@ func TestSessionActivityClientScopedReads(t *testing.T) {
 			if reflect.TypeOf(result.value) != tc.wantType {
 				t.Fatalf("response = %T", result.value)
 			}
-			data, err := json.Marshal(result.value)
-			if err != nil {
-				t.Fatal(err)
-			}
+			data := marshalActivity(t, result.value)
 			var decoded struct {
 				Context SessionActivityContext `json:"context"`
 			}
@@ -237,10 +235,7 @@ func TestSessionActivityCursorErrors(t *testing.T) {
 		{"malformed cursor", InvalidParams("invalid cursor"), "invalidParams", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			data, err := json.Marshal(tc.err)
-			if err != nil {
-				t.Fatal(err)
-			}
+			data := marshalActivity(t, tc.err)
 			var decoded struct {
 				Code int       `json:"code"`
 				Data ErrorData `json:"data"`
@@ -258,18 +253,12 @@ func TestSessionActivityCursorErrors(t *testing.T) {
 func TestSessionActivityAncestryCompleteness(t *testing.T) {
 	t.Parallel()
 	for _, known := range []bool{false, true} {
-		payload, err := json.Marshal(map[string]any{"ref": "local:child", "sessionId": "child", "rootRef": "local:root", "epoch": "source", "availability": "retained", "ancestors": []any{}, "ancestryKnown": known})
-		if err != nil {
-			t.Fatal(err)
-		}
+		payload := marshalActivity(t, map[string]any{"ref": "local:child", "sessionId": "child", "rootRef": "local:root", "epoch": "source", "availability": "retained", "ancestors": []any{}, "ancestryKnown": known})
 		var context SessionActivityContext
 		if err := json.Unmarshal(payload, &context); err != nil {
 			t.Fatal(err)
 		}
-		result, err := json.Marshal(context)
-		if err != nil {
-			t.Fatal(err)
-		}
+		result := marshalActivity(t, context)
 		var decoded map[string]json.RawMessage
 		if err := json.Unmarshal(result, &decoded); err != nil {
 			t.Fatal(err)
@@ -291,10 +280,7 @@ func TestSessionActivityContextDelegateNamesJSON(t *testing.T) {
 	if err := json.Unmarshal(data, &context); err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := json.Marshal(context)
-	if err != nil {
-		t.Fatal(err)
-	}
+	encoded := marshalActivity(t, context)
 	var fields struct {
 		DelegateName string           `json:"delegateName"`
 		Ancestors    []map[string]any `json:"ancestors"`
@@ -308,10 +294,7 @@ func TestSessionActivityContextDelegateNamesJSON(t *testing.T) {
 	if _, present := fields.Ancestors[0]["delegateName"]; present {
 		t.Fatal("root breadcrumb acquired a delegate name")
 	}
-	unnamed, err := json.Marshal(SessionActivityContext{Ancestors: []SessionActivityAncestor{{}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	unnamed := marshalActivity(t, SessionActivityContext{Ancestors: []SessionActivityAncestor{{}}})
 	var absent map[string]json.RawMessage
 	if err := json.Unmarshal(unnamed, &absent); err != nil {
 		t.Fatal(err)
@@ -334,10 +317,7 @@ func TestSessionDelegateFailureFactsRoundTrip(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"delegateId":"d","reason":"reason-sentinel","error":"error-sentinel"}`), &row); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := json.Marshal(row)
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := marshalActivity(t, row)
 	var fields map[string]any
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		t.Fatal(err)
@@ -345,10 +325,7 @@ func TestSessionDelegateFailureFactsRoundTrip(t *testing.T) {
 	if fields["reason"] != "reason-sentinel" || fields["error"] != "error-sentinel" {
 		t.Fatalf("failure facts lost: %+v", fields)
 	}
-	empty, err := json.Marshal(SessionDelegate{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	empty := marshalActivity(t, SessionDelegate{})
 	// Decode into a fresh object so omitted fields cannot survive from the prior row.
 	fields = nil
 	if err := json.Unmarshal(empty, &fields); err != nil {

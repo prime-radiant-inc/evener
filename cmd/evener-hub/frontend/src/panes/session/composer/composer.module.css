@@ -200,8 +200,7 @@
 /* Hover is not the only way to reach this control: a keyboard user tabs to
  * it, and an opacity:0 button under focus is a control you cannot see you
  * are standing on (kata hk8v). Keyboard focus reveals it exactly the way
- * hover does. jsdom evaluates no cascade, so the guard for this is a
- * layoutguard case (scripts/layoutguard/cases/hk8v-remove-button-focus-visible). */
+ * hover does. */
 .removeSlot:has(:focus-visible) {
   opacity: 1;
 }
@@ -213,9 +212,7 @@
  * outside the image. The tile stops clipping (each child rounds itself
  * instead) and reserves half the control in its own top/right margin, so the
  * part hanging outside stays inside the attachment row's box - no ancestor
- * clips it, and the row gap keeps it off the neighbouring tile. Guarded by
- * scripts/layoutguard/cases/attachment-remove-touch-phone (narrow) and
- * attachment-remove-touch-wide (coarse pointer above the breakpoint). */
+ * clips it, and the row gap keeps it off the neighbouring tile. */
 @media (max-width: 899px), (any-pointer: coarse) {
   .imageTile {
     overflow: visible;

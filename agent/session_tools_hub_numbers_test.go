@@ -3,33 +3,54 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strconv"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/modelavailability"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
-func TestManagerAskRevisionSurvivesJSONRepair(t *testing.T) {
-	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+func newManagerNumberSession(t *testing.T, pluginDirs []string) (*Session, *managerQuestionClient) {
+	t.Helper()
+	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
+		cfg.Manager = true
+		cfg.PluginDirs = pluginDirs
+	})
 	client := &managerQuestionClient{}
 	root.SetHubClient(client)
+	return root, client
+}
+
+func managerCallAndRevisionUpdate(t *testing.T, name string, revision any) (llm.ToolCallData, map[string]any) {
+	t.Helper()
+	call, _ := numberHookOriginalCall(t, name)
+	var args map[string]any
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		t.Fatal(err)
+	}
+	fields := args
+	if name == "job_status" {
+		fields = args["hub"].(map[string]any)
+	}
+	fields["expected_ask_revision"] = revision
+	return call, args
+}
+
+func TestManagerAskRevisionSurvivesJSONRepair(t *testing.T) {
+	t.Parallel()
+	root, client := newManagerNumberSession(t, nil)
 	for _, revision := range []uint64{0, 1<<53 + 1, ^uint64(0)} {
 		t.Run(strconv.FormatUint(revision, 10), func(t *testing.T) {
-			args := map[string]any{"hub": map[string]any{
-				"ref": "local:worker", "expected_ask_revision": revision,
-				"expected_ask_boot_generation": "boot-sentinel",
-			}}
-			raw, err := json.Marshal(args)
-			if err != nil {
-				t.Fatal(err)
-			}
+			_, args := managerCallAndRevisionUpdate(t, "job_status", revision)
+			raw := []byte(numberHookJSON(t, args))
 			call := llm.ToolCallData{ID: "repaired-revision", Name: "job_status", Arguments: raw[:len(raw)-1]}
-			prepared := prepareToolCall(call, root.reg.Get(call.Name), []string{call.Name}, call.Name, "communicate", "")
+			prepared := toolexec.PrepareToolCall(call, root.reg.Get(call.Name), []string{call.Name}, call.Name, "communicate", "")
 			if prepared.PrevalErr != "" || len(prepared.Changes) == 0 {
 				t.Fatalf("JSON repair did not produce a validated call: %+v", prepared)
 			}
@@ -53,21 +74,27 @@ func TestManagerAskRevisionSurvivesJSONRepair(t *testing.T) {
 	}
 }
 
+func newModelBoundSession(t *testing.T, manager bool) *Session {
+	t.Helper()
+	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = manager })
+	snapshot := modelavailability.Capture(t.Context(), []string{"provider"}, "provider", func(context.Context, string) ([]string, error) {
+		return []string{"a", "b"}, nil
+	}, 30*time.Second)
+	root.modelSnapshot = &snapshot
+	return root
+}
+
 func TestOrdinaryModelListKeepsFloatDependentBounds(t *testing.T) {
 	t.Parallel()
 	for _, manager := range []bool{false, true} {
 		t.Run(strconv.FormatBool(manager), func(t *testing.T) {
-			root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = manager })
-			snapshot := modelavailability.Capture(t.Context(), []string{"provider"}, "provider", func(context.Context, string) ([]string, error) {
-				return []string{"a", "b"}, nil
-			}, 30*time.Second)
-			root.modelSnapshot = &snapshot
+			root := newModelBoundSession(t, manager)
 			for _, prepare := range []bool{false, true} {
 				t.Run("prepared_"+strconv.FormatBool(prepare), func(t *testing.T) {
 					call := llm.ToolCallData{ID: "ordinary-model-bound", Name: "model_list", Arguments: []byte(`{"max_count":1}`)}
 					execute := root.reg.ExecuteCall
 					if prepare {
-						prepared := prepareToolCall(call, root.reg.Get(call.Name), []string{call.Name}, call.Name, "communicate", "")
+						prepared := toolexec.PrepareToolCall(call, root.reg.Get(call.Name), []string{call.Name}, call.Name, "communicate", "")
 						if prepared.PrevalErr != "" {
 							if manager {
 								return
@@ -144,27 +171,13 @@ func TestManagerQuestionNumberDecoderIsScoped(t *testing.T) {
 
 func TestManagerAskRevisionPreparationRefusesUnrepresentableValues(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	client := &managerQuestionClient{}
-	root.SetHubClient(client)
+	root, client := newManagerNumberSession(t, nil)
 	for _, name := range []string{"delegate_send", "job_status"} {
 		for _, revision := range []json.Number{"-1", "18446744073709551616", "1.5", "9007199254740993.5"} {
 			t.Run(name+"/"+revision.String(), func(t *testing.T) {
-				pair := map[string]any{"expected_ask_revision": revision, "expected_ask_boot_generation": "boot-sentinel"}
-				args := pair
-				if name == "job_status" {
-					pair["ref"] = "local:worker"
-					args = map[string]any{"hub": pair}
-				} else {
-					args["to"], args["input_mode"], args["content"] = "local:worker", "queue", "answer-sentinel"
-					args["client_mutation_id"], args["expected_instance_id"] = "mutation-sentinel", "instance-sentinel"
-				}
-				raw, err := json.Marshal(args)
-				if err != nil {
-					t.Fatal(err)
-				}
-				call := llm.ToolCallData{ID: "invalid-prepared-revision", Name: name, Arguments: raw}
-				prepared := prepareToolCall(call, root.reg.Get(name), []string{name}, name, "communicate", "")
+				_, args := managerCallAndRevisionUpdate(t, name, revision)
+				call := llm.ToolCallData{ID: "invalid-prepared-revision", Name: name, Arguments: []byte(numberHookJSON(t, args))}
+				prepared := toolexec.PrepareToolCall(call, root.reg.Get(name), []string{name}, name, "communicate", "")
 				if prepared.PrevalErr == "" {
 					result := root.reg.ExecutePreparedCall(t.Context(), root.currentEnv(), prepared.Call)
 					if !result.IsError {
@@ -176,5 +189,155 @@ func TestManagerAskRevisionPreparationRefusesUnrepresentableValues(t *testing.T)
 				}
 			})
 		}
+	}
+}
+
+func TestManagerQuestionSchemaExponentBoundary(t *testing.T) {
+	for _, name := range []string{"delegate_send", "job_status"} {
+		for _, number := range []json.Number{"1e1000001", "1e-1000001"} {
+			for _, route := range []string{"registered", "prepared", "repaired", "hook"} {
+				t.Run(name+"/"+number.String()+"/"+route, func(t *testing.T) {
+					call, args := managerCallAndRevisionUpdate(t, name, number)
+					var pluginDirs []string
+					if route == "hook" {
+						pluginDir, _ := numberHookPlugin(t, args)
+						pluginDirs = []string{pluginDir}
+					} else {
+						call.Arguments = []byte(numberHookJSON(t, args))
+					}
+					root, client := newManagerNumberSession(t, pluginDirs)
+					defer func() {
+						if p := recover(); p != nil {
+							t.Errorf("selected number panicked on %s: %T", route, p)
+						}
+						if len(client.requests) != 0 {
+							t.Errorf("invalid selected number forwarded: %s", numberHookJSON(t, client.requests))
+						}
+					}()
+					registered := root.reg.Get(name)
+					var result tool.ExecResult
+					switch route {
+					case "registered":
+						result = root.reg.ExecuteCall(t.Context(), root.currentEnv(), call)
+					case "prepared", "repaired":
+						if route == "repaired" {
+							call.Arguments = call.Arguments[:len(call.Arguments)-1]
+						}
+						prepared := toolexec.PrepareToolCall(call, registered, []string{name}, name, "communicate", "")
+						if prepared.PrevalErr != "" {
+							return
+						}
+						result = root.reg.ExecutePreparedCall(t.Context(), root.currentEnv(), prepared.Call)
+					case "hook":
+						result = root.execTool(t.Context(), call, "")
+					}
+					if !result.IsError {
+						t.Errorf("invalid selected number was not refused on %s", route)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestManagerQuestionPrevalidationComposition(t *testing.T) {
+	t.Parallel()
+	root := newMessagingRoot(t, newMessagingAdapter(), nil)
+	client := &managerQuestionClient{}
+	root.SetHubClient(client)
+	calls := map[string]int{}
+	priorError := errors.New("registration-prevalidator-sentinel")
+	for _, name := range []string{"delegate_send", "job_status"} {
+		base := *root.reg.Get(name)
+		base.PreValidate = func(args map[string]any) error {
+			calls[name]++
+			if args["prior_refusal"] == true {
+				return priorError
+			}
+			return nil
+		}
+		if err := root.reg.Register(base); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for round := range 3 {
+		root.mu.Lock()
+		root.hubEnabled = true
+		root.composeHubRegistry()
+		root.mu.Unlock()
+		for _, name := range []string{"delegate_send", "job_status"} {
+			t.Run(name+"/"+strconv.Itoa(round), func(t *testing.T) {
+				registered := root.reg.Get(name)
+				refused := map[string]any{"prior_refusal": true, "expected_ask_revision": json.Number("1e1000001")}
+				if err := registered.PreValidate(refused); !reflect.ValueOf(err).Equal(reflect.ValueOf(priorError)) {
+					t.Fatalf("registration replaced previous prevalidator error: %v", err)
+				}
+				calls[name] = 0
+				call, want := numberHookOriginalCall(t, name)
+				call.ID = name + "-" + strconv.Itoa(round)
+				if round == 1 {
+					call.Arguments = call.Arguments[:len(call.Arguments)-1]
+				} else if round == 2 && name == "delegate_send" {
+					var args map[string]any
+					if err := json.Unmarshal(call.Arguments, &args); err != nil {
+						t.Fatal(err)
+					}
+					args["expected_ask_revision"] = "1"
+					call.Arguments = []byte(numberHookJSON(t, args))
+				}
+				prepared := toolexec.PrepareToolCall(call, registered, []string{name}, name, "communicate", "")
+				if prepared.PrevalErr != "" || calls[name] != 1 {
+					t.Fatalf("preparation failed or repeated previous callback: %+v calls=%d", prepared, calls[name])
+				}
+				if (round == 1 || round == 2 && name == "delegate_send") && len(prepared.Changes) == 0 {
+					t.Fatal("fixture did not exercise JSON repair or scalar healing")
+				}
+				before := len(client.requests)
+				result := root.reg.ExecutePreparedCall(t.Context(), root.currentEnv(), prepared.Call)
+				if result.IsError || calls[name] != 1 || len(client.requests) != before+1 || !reflect.DeepEqual(client.requests[before], want) {
+					t.Errorf("prepared dispatch changed previous validation or forwarding: result=%+v calls=%d requests=%s", result, calls[name], numberHookJSON(t, client.requests[before:]))
+				}
+			})
+		}
+	}
+	root.mu.Lock()
+	root.hubEnabled = false
+	root.composeHubRegistry()
+	root.mu.Unlock()
+	for _, name := range []string{"delegate_send", "job_status"} {
+		registered := root.reg.Get(name)
+		calls[name] = 0
+		if err := registered.PreValidate(map[string]any{"expected_ask_revision": json.Number("1e1000001")}); err != nil || calls[name] != 1 {
+			t.Errorf("Manager-off did not restore previous prevalidator: error=%v calls=%d", err, calls[name])
+		}
+		if registered.UnmarshalArgs != nil {
+			t.Errorf("Manager-off retained opted-in decoder on %s", name)
+		}
+	}
+}
+
+func TestManagerQuestionPrevalidationOrdinaryRepair(t *testing.T) {
+	t.Parallel()
+	root := newModelBoundSession(t, false)
+	registered := root.reg.Get("model_list")
+	if registered.PreValidate != nil || registered.UnmarshalArgs != nil {
+		t.Fatal("ordinary model_list opted into Manager numeric handling")
+	}
+	call := llm.ToolCallData{ID: "ordinary-healed-model-bound", Name: "model_list", Arguments: []byte(`{"max_count":"1"}`)}
+	prepared := toolexec.PrepareToolCall(call, registered, []string{call.Name}, call.Name, "communicate", "")
+	if prepared.PrevalErr != "" || len(prepared.Changes) == 0 {
+		t.Fatalf("ordinary numeric string was not healed: %+v", prepared)
+	}
+	var args map[string]any
+	if err := registered.UnmarshalArguments(prepared.Call.Arguments, &args); err != nil || args["max_count"] != float64(1) {
+		t.Fatalf("ordinary repaired value/type changed: args=%#v error=%v", args, err)
+	}
+	result := root.reg.ExecutePreparedCall(t.Context(), root.currentEnv(), prepared.Call)
+	var page modelavailability.Page
+	if err := json.Unmarshal([]byte(result.Output), &page); err != nil || result.IsError {
+		t.Fatalf("ordinary repaired dispatch failed: result=%+v error=%v", result, err)
+	}
+	if !reflect.DeepEqual(page.Choices, []string{"provider/a"}) || page.Next == "" || page.Terminal {
+		t.Errorf("ordinary float-dependent repaired bound was not applied: %+v", page)
 	}
 }

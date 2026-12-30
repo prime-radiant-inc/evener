@@ -1,6 +1,6 @@
 // hostOps.test.ts — store-level unit tests for the deploy pipeline's Hosts UI
 // state (stores/hostOps.ts): the plan -> confirm -> deploy flow, the no-token
-// branch, the token-refusal re-plan, and the §11 refusal vocabulary's concrete
+// branch, the token-refusal re-plan, and the refusal vocabulary's concrete
 // rendering. Component-level rendering tests live in
 // panes/settings/sections/hosts.test.tsx.
 //
@@ -42,6 +42,7 @@ import {
   planNoTokenAction,
   planRefusalAction,
   restartRefusalAction,
+  retryArmResolved,
   retryOutcomeLine,
   TEARDOWN_RECOVER_STATEMENT,
   teardownRecoverRefusalAction,
@@ -85,7 +86,7 @@ beforeEach(() => {
 });
 
 describe("hostOpRefusal", () => {
-  test("the §11 vocabulary renders concrete copy, never the generic failure", () => {
+  test("the refusal vocabulary renders concrete copy, never the generic failure", () => {
     const cases: Array<{ info: string; data?: Record<string, unknown>; want: string }> = [
       { info: "token-missing", want: "This confirmation's plan token is no longer on the server." },
       { info: "token-mismatched", want: "This confirmation does not match the server's plan token." },
@@ -117,6 +118,7 @@ describe("hostOpRefusal", () => {
     expect(refusal.kind).toBe("remnant-open");
     expect(refusal.remnantId).toBe("remnant-7");
     expect(refusal.message).toContain("An open teardown remnant is blocking this host (remnant-7).");
+    expect(refusal.message).toContain('host "beta": fenced');
     expect(hostOpRefusalBlocksRetry(refusal.kind)).toBe(true);
   });
 
@@ -129,6 +131,7 @@ describe("hostOpRefusal", () => {
     expect(refusal.kind).toBe("host-busy-operation");
     expect(refusal.operationId).toBe("op-42");
     expect(refusal.message).toContain("Another operation is running on this host (op-42).");
+    expect(refusal.message).toContain("busy");
     expect(hostOpRefusalBlocksRetry(refusal.kind)).toBe(true);
   });
 
@@ -147,12 +150,14 @@ describe("hostOpRefusal", () => {
     expect(refusal.message).toContain("did not answer before the plan request timed out");
     expect(refusal.message).toContain("retry planning");
     expect(refusal.message).not.toContain("operation ID");
+    expect(refusal.operationId).toBeUndefined();
   });
 
   test("a Connect timeout names the Connect step", () => {
     const refusal = hostOpRefusal(new RequestTimeoutError("connect timed out"), "connect");
     expect(refusal.message).toContain("did not answer before the Connect request timed out");
     expect(refusal.message).not.toContain("operation ID");
+    expect(refusal.operationId).toBeUndefined();
   });
 
   test("a hub-unreachable rejection keeps the client's own sentence", () => {
@@ -211,7 +216,7 @@ describe("refusal recovery actions", () => {
     expect(planNoTokenAction("endpoint-migration", false, true)).toBe("replan");
     expect(planNoTokenAction("endpoint-migration", false, false)).toBe("connect");
     // remnant-open never re-plans and never connects: a re-plan mints nothing
-    // while the remnant is open (registry spec 08 §13).
+    // while the remnant is open.
     expect(planNoTokenAction("remnant-open", false)).toBe("none");
     expect(planNoTokenAction("controller-dirty", true)).toBe("none");
     expect(planNoTokenAction("target-unwritable", true)).toBe("none");
@@ -361,7 +366,7 @@ describe("deploy", () => {
       operationId: planned.operationId,
     });
     expect(hostOpsStore.getState().plans.beta?.phase).toBe("started");
-    // The record is retained as the seed S15's operations polling consumes.
+    // The record is retained as the seed operations polling consumes.
     expect(hostOpsStore.getState().operations.beta).toEqual({
       id: "op-1",
       clientOperationId: "client-op-1",
@@ -401,7 +406,7 @@ describe("deploy", () => {
     const pending = hostOpsStore.getState().deploy("beta");
     await Promise.resolve();
     // The record came back through a connection that has since been replaced:
-    // it describes the previous hub, so it must not seed S15's polling for
+    // it describes the previous hub, so it must not seed operations polling for
     // this host name.
     connectionStore.getState().connect(new FakeClient("ready"));
     settlements[0]!.resolve({ id: "op-old", clientOperationId: "client-op-old", state: "pending" });
@@ -418,8 +423,8 @@ describe("deploy", () => {
     const pending = hostOpsStore.getState().deploy("beta");
     await Promise.resolve();
     // The dialog closed while the request was out (a superseded sequence), but
-    // the connection is the same one: the started record is real and S15 needs
-    // its id.
+    // the connection is the same one: the started record is real and
+    // operations polling needs its id.
     hostOpsStore.getState().discardPlan("beta");
     settlements[0]!.resolve({ id: "op-keep", clientOperationId: "client-op-keep", state: "pending" });
     await pending;
@@ -452,7 +457,7 @@ describe("deploy", () => {
 
     await hostOpsStore.getState().deploy("beta");
 
-    // §13: deploy rejected the token as stale, so the UI re-plans and
+    // Deploy rejected the token as stale, so the UI re-plans and
     // re-renders the confirmation from the new response before any retry.
     expect(plans).toBe(2);
     const after = hostOpsStore.getState().plans.beta;
@@ -475,7 +480,7 @@ describe("deploy", () => {
       return { outcome: "planned", plan: plan({ targetPath: `/t${plans}` }), token: `tok-${plans}` };
     });
     fake.on("evener/host/deploy", () => {
-      // 08b §11: a manual hub.toml edit between plan and deploy is a
+      // A manual hub.toml edit between plan and deploy is a
       // stale-entry refusal with the hub.toml-fingerprint binding.
       throw new WireError('host "beta": the host entry changed', -32013, {
         evenerErrorInfo: "stale-entry",
@@ -951,10 +956,9 @@ describe("restart", () => {
   });
 });
 
-// --- S15: operations polling, progress/terminal render, replay ---------------
+// --- operations polling, progress/terminal render, replay -------------------
 
-// operationRecord is one wire record as `evener/host/operations` answers it
-// (deploy-pipeline spec 08b §10).
+// operationRecord is one wire record as `evener/host/operations` answers it.
 function operationRecord(overrides: Partial<OperationRecord> = {}): OperationRecord {
   return {
     id: "op-1",
@@ -982,7 +986,7 @@ async function startedDeploy(fake: FakeClient, operations: () => HostOperationsR
   await hostOpsStore.getState().deploy("beta");
 }
 
-describe("operations polling (S15)", () => {
+describe("operations polling", () => {
   test("polls the started operation by host name and controller-assigned id", async () => {
     const fake = connectReadyFakeClient();
     await startedDeploy(fake, () => ({
@@ -993,7 +997,7 @@ describe("operations polling (S15)", () => {
 
     await hostOpsStore.getState().pollOperation("beta");
 
-    // 08b §10: `id` is the detail filter for the controller-assigned record id,
+    // `id` is the detail filter for the controller-assigned record id,
     // and `name` pins the page to this host — the narrowest exact read, never a
     // broad unfiltered page.
     const read = fake.calls.find((c) => c.method === "evener/host/operations");
@@ -1045,7 +1049,7 @@ describe("operations polling (S15)", () => {
     const view = hostOperationView(ref);
     expect(view.label).toBe("Deploy failed");
     expect(view.tone).toBe("danger");
-    // Exact equality: §13's verbatim 04b error, never rewritten, prefixed, or
+    // Exact equality: the verbatim error, never rewritten, prefixed, or
     // generalised into a generic failure.
     expect(view.line).toBe(verbatim);
   });
@@ -1111,7 +1115,7 @@ describe("operations polling (S15)", () => {
     const ref = hostOpsStore.getState().operations.beta;
     if (ref === undefined) throw new Error("unreachable");
     expect(operationNeedsRead(ref)).toBe(false);
-    // 08b §13 item 1: the worker publishes the verified post-operation facts
+    // The worker publishes the verified post-operation facts
     // before the record reads `complete`; the terminal read refreshes the rows
     // so the row's version signal is current without waiting for the pane poll.
     await vi.waitFor(() => expect(fake.calls.filter((c) => c.method === "evener/host/list").length).toBe(1));
@@ -1254,7 +1258,7 @@ describe("operations polling (S15)", () => {
     const cleared = hostOpsStore.getState().operations.beta;
     if (cleared === undefined) throw new Error("unreachable");
     expect(cleared.gone).toBe(true);
-    // The cached outcome no longer renders as the host's current fact.
+    // The cached outcome does not render as the host's current fact.
     const view = hostOperationView(cleared);
     expect(view.line).toBeNull();
     expect(view.diagnostic).toBeNull();
@@ -1511,7 +1515,7 @@ describe("operations polling (S15)", () => {
     const deploy = hostOpsStore.getState().deploy("beta");
     await vi.waitFor(() => expect(settlements).toHaveLength(1));
     // Only the dialog closed: no newer operation exists, so the response is a
-    // real operation whose record must still seed polling (S14's rule).
+    // real operation whose record must still seed polling.
     hostOpsStore.getState().discardPlan("beta");
     settlements[0]!.resolve({ id: "op-1", clientOperationId: "client-op-1", state: "pending" });
     await deploy;
@@ -1590,9 +1594,9 @@ describe("operations polling (S15)", () => {
     const second = hostOpsStore.getState().deploy("beta");
     await vi.waitFor(() => expect(settlements).toHaveLength(2));
 
-    // S16 (S15 follow-up): publish ordering keys off the newest request that
-    // actually PUBLISHED, so a newer request still in flight must not suppress
-    // an older valid response — it seeds its operation (S14's designed case).
+    // Publish ordering keys off the newest request that actually PUBLISHED, so
+    // a newer request still in flight must not suppress an older valid
+    // response: it seeds its operation.
     settlements[0]!.resolve({ id: "op-1", clientOperationId: "client-op-1", state: "pending" });
     await first;
     expect(hostOpsStore.getState().operations.beta?.id).toBe("op-1");
@@ -1646,7 +1650,7 @@ describe("operations polling (S15)", () => {
     fake.on("evener/host/deploy", () => {
       deploys += 1;
       if (deploys === 1) throw new RequestTimeoutError("no response");
-      // The dedup hit answers the existing record (08b §10): same controller id,
+      // The dedup hit answers the existing record: same controller id,
       // the record's actual state — never a fresh operation.
       return { id: "op-1", clientOperationId: "client-op-1", state: "failed" };
     });
@@ -1660,7 +1664,7 @@ describe("operations polling (S15)", () => {
     await hostOpsStore.getState().deploy("beta");
 
     const calls = fake.calls.filter((c) => c.method === "evener/host/deploy");
-    // §13: a retry after a lost response re-submits the SAME client operation ID.
+    // A retry after a lost response re-submits the SAME client operation ID.
     expect((calls[0]!.params as { operationId: string }).operationId).toBe(
       (calls[1]!.params as { operationId: string }).operationId,
     );
@@ -1675,10 +1679,8 @@ describe("operations polling (S15)", () => {
     const verbatim = "restart failed: the post-restart probe still reports the old process instance";
     fake.on("evener/host/plan", () => ({ outcome: "planned", plan: plan(), token: "tok-1" }));
     fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "failed" }));
-    // S6's `compacted` marker is not in the generated base types yet
-    // (app_host_ops.go's operationRecordWire leaves it absent until S6 registers
-    // it); the store reads it structurally, so a tombstoned replay renders as
-    // the operation's past outcome the moment the marker lands.
+    // The store reads `compacted` structurally, so a tombstoned replay renders
+    // as the operation's past outcome.
     const tombstone = {
       ...operationRecord({ state: "failed", result: { ok: false, message: verbatim } }),
       compacted: true,
@@ -1775,7 +1777,7 @@ describe("operations polling (S15)", () => {
     for (const state of ["complete", "failed", "interrupted"]) {
       expect(operationStateSettled(state)).toBe(true);
     }
-    // S16 (S15 follow-up): `orphan-unverified` is durable but NOT settled — an
+    // `orphan-unverified` is durable but NOT settled — an
     // out-of-band transition can still move it, so the read loop must keep
     // polling until a terminal state rather than freeze the record behind a
     // settled state.
@@ -1851,10 +1853,12 @@ describe("operations polling (S15)", () => {
     // A failure with no result message renders the chip alone rather than a
     // generic sentence.
     expect(hostOperationView({ ...base, state: "failed" })).toMatchObject({ label: "Restart failed", line: null });
+    expect(hostOperationView({ ...base, state: "failed" })).toMatchObject({ tone: "danger" });
     // A blank progress message is no line either: never an empty detail span.
     expect(hostOperationView({ ...base, progress: [{ ts: "t", message: "   " }] })).toMatchObject({ line: null });
     // An unknown future state renders its raw value, never a fabricated success.
     expect(hostOperationView({ ...base, state: "paused" })).toMatchObject({ tone: "neutral", label: "Restart paused" });
+    expect(hostOperationView({ ...base, state: "paused" })).toMatchObject({ line: "reconnecting the channel" });
     // ...and still shows the record's own prose when it has any: the newest
     // progress entry first, the result message otherwise.
     expect(
@@ -1899,7 +1903,7 @@ describe("operations polling (S15)", () => {
     expect(operationShownOnHost(newer, { generation: 3, incarnationId: "inc-3" })).toBe(true);
   });
 
-  // --- S16: the S15 follow-ups, RED-first ---------------------------------------
+  // --- operations polling follow-ups -------------------------------------------
 
   test("an orphan-unverified record keeps polling until a terminal state", async () => {
     const fake = connectReadyFakeClient();
@@ -2059,10 +2063,10 @@ describe("operations polling (S15)", () => {
     expect(operationReadPending("beta", "op-1")).toBe(false);
   });
 
-  // --- S16: the remnant teardown retry/recover store ----------------------------
+  // --- the remnant teardown retry/recover store ---------------------------------
 
   /** removedRow is the tombstone-shaped arm a `hostKind: "removed"` teardown
-   * response carries (registry spec 08 §11's RemovedRow). */
+   * response carries. */
   function removedRow(name: string): RemovedRow {
     return {
       name,
@@ -2075,7 +2079,7 @@ describe("operations polling (S15)", () => {
     };
   }
 
-  describe("remnant teardown retry/recover (S16)", () => {
+  describe("remnant teardown retry/recover", () => {
     test("teardownRetry submits exactly the remnantId and projects the teardown-complete arm", async () => {
       const fake = connectReadyFakeClient();
       fake.on("evener/host/list", () => ({ hosts: [row("beta")] }));
@@ -2089,7 +2093,7 @@ describe("operations polling (S15)", () => {
 
       await hostOpsStore.getState().teardownRetry("beta", "remnant-7");
 
-      // Registry spec 08 §11: params are exactly {remnantId}.
+      // Params are exactly {remnantId}.
       const call = fake.calls.find((candidate) => candidate.method === "evener/host/teardown-retry");
       expect(call?.params).toEqual({ remnantId: "remnant-7" });
       const repair = hostOpsStore.getState().repairs.beta;
@@ -2152,7 +2156,7 @@ describe("operations polling (S15)", () => {
 
     test("a live-attempt busy refusal renders the typed busy, never a silent no-op", async () => {
       const fake = connectReadyFakeClient();
-      // 08b §6/§11: a live teardown attempt holds the gate, so the retry refuses
+      // A live teardown attempt holds the gate, so the retry refuses
       // with the typed busy error (transient here — the holder is the attempt,
       // not an operation record) and the operator may retry later.
       fake.on("evener/host/teardown-retry", () => {
@@ -2309,8 +2313,39 @@ describe("operations polling (S15)", () => {
           seam: "remove-host",
         }),
       ).toContain("still open");
+      expect(retryOutcomeLine({ ...base, outcome: "already-cleared" })).toContain("remnant-7");
+      expect(
+        retryOutcomeLine({
+          ...base,
+          hostKind: "removed",
+          hostRemoved: true,
+          outcome: "committed-with-teardown-failure",
+          seam: "remove-host",
+        }),
+      ).toContain("remnant-7");
+      expect(
+        retryOutcomeLine({
+          ...base,
+          hostKind: "removed",
+          hostRemoved: true,
+          outcome: "committed-with-teardown-failure",
+          seam: "remove-host",
+        }),
+      ).toContain("remove-host");
       // An unrecognized future arm renders its raw outcome, never a success claim.
       expect(retryOutcomeLine({ ...base, outcome: "teardown-deferred" })).toContain("teardown-deferred");
+      expect(retryArmResolved({ ...base, outcome: "teardown-complete" })).toBe(true);
+      expect(retryArmResolved({ ...base, outcome: "already-cleared" })).toBe(true);
+      expect(
+        retryArmResolved({
+          ...base,
+          hostKind: "removed",
+          hostRemoved: true,
+          outcome: "committed-with-teardown-failure",
+          seam: "remove-host",
+        }),
+      ).toBe(false);
+      expect(retryArmResolved({ ...base, outcome: "teardown-deferred" })).toBe(false);
     });
 
     test("an empty remnant id publishes a refusal instead of a silent no-op", async () => {
@@ -2465,11 +2500,11 @@ describe("the refusal vocabulary is bound to appwire/errors.go", () => {
     "utf8",
   );
 
-  // Each HostOpRefusalKind the hub still mints, keyed by the Go ErrorInfo
+  // Each HostOpRefusalKind the hub mints, keyed by the Go ErrorInfo
   // constant that mints its discriminator. A Go-side rename leaves the client
-  // reading the discriminator as "unknown" and fails here instead. The legacy
-  // "cursor-invalidated" and "cursor-too-large" kinds have no Go constant left
-  // (the hub retired them), so they are covered by their wire-value tests.
+  // reading the discriminator as "unknown" and fails here instead. The
+  // "cursor-invalidated" and "cursor-too-large" kinds have no Go constant, so
+  // they are covered by their wire-value tests.
   const GO_CONSTANT_TO_KIND = {
     ErrorTokenMissing: "token-missing",
     ErrorTokenMismatched: "token-mismatched",

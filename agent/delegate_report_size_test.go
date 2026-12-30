@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/llm"
 )
 
@@ -74,18 +75,13 @@ func runLargeDelegateReportDelivery(t *testing.T, report string) (*Session, stri
 		}
 		cfg.testOnly.delegateSendBeforePositiveWaitAdmission = func() {
 			release()
-			// The first generation's report must be held for this turn before
-			// the send starts, so the send's reply carries it as an earlier
-			// result. TRIPWIRE: every answer is scripted in process; only a
-			// hang reaches it.
 			select {
 			case <-firstReportDeferred:
-			case <-time.After(10 * time.Second): // TRIPWIRE: the scripted in-process child reports in milliseconds; only a genuine hang reaches this.
+			case <-time.After(10 * time.Second):
 			}
 		}
 	})
 
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "start", nil); err != nil {
@@ -195,12 +191,12 @@ func retainedSuffixLength(complete, delivered string) int {
 // read_transcript route.
 func requireArtifactSearch(t *testing.T, root *Session, ref, pattern string) {
 	t.Helper()
-	page := execRead(t, newToolDeps(root), map[string]any{
+	var search retainedoutput.SearchEnvelope
+	readBoundTranscript(t, root.transcriptSources(), map[string]any{
 		"transcript_ref": ref,
 		"output_match":   pattern,
-	})
-	matches, _ := page["matches"].([]any)
-	if len(matches) != 1 || page["search_complete"] != true {
-		t.Fatalf("artifact search %q = %#v, want one match and a complete search", pattern, page)
+	}, &search)
+	if len(search.Matches) != 1 || !search.SearchComplete {
+		t.Fatalf("artifact search %q = %#v, want one match and a complete search", pattern, search)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -231,29 +232,26 @@ func TestHubRPCSubscribedPastReadReceivesIndependentResume(t *testing.T) {
 		Items: []appwire.ThreadItem{{Type: "agentMessage", ID: "resumed-item", Text: "live update"}},
 	})
 
-	select {
-	case got := <-reader.Notifications():
-		if got.Method != appwire.NotifyHistoryUpdated {
-			t.Fatalf("method=%q", got.Method)
-		}
-		var history appwire.HistoryUpdatedParams
-		if err := json.Unmarshal(got.Params, &history); err != nil || len(history.Items) != 1 || history.Items[0].ID != "resumed-item" || history.Items[0].Text != "live update" {
-			t.Fatalf("resumed history=%+v err=%v", history, err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for resumed turn notification")
+	// The resume itself tells the reader to re-read, ahead of any frame.
+	got := testwait.Receive(t, "the resume's resync", reader.Notifications())
+	if got.Method != appwire.NotifyEvenerThreadResync {
+		t.Fatalf("method=%q", got.Method)
+	}
+	got = testwait.Receive(t, "the resumed turn notification", reader.Notifications())
+	if got.Method != appwire.NotifyHistoryUpdated {
+		t.Fatalf("method=%q", got.Method)
+	}
+	var history appwire.HistoryUpdatedParams
+	if err := json.Unmarshal(got.Params, &history); err != nil || len(history.Items) != 1 || history.Items[0].ID != "resumed-item" || history.Items[0].Text != "live update" {
+		t.Fatalf("resumed history=%+v err=%v", history, err)
 	}
 	daemon.Broadcast(sessionID, appwire.NotifyEvenerThreadActivityChanged, appwire.SessionActivityChangedParams{
 		ThreadID: sessionID, Ref: "local:" + sessionID, SessionID: sessionID,
 		Resources: []appwire.SessionActivityResource{appwire.SessionActivityResourceJobs, appwire.SessionActivityResourceWatches},
 	})
-	select {
-	case got := <-reader.Notifications():
-		if got.Method != appwire.NotifyEvenerThreadActivityChanged {
-			t.Fatalf("activity notification=%q", got.Method)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("saved-history subscriber missed activity invalidation after independent resume")
+	got = testwait.Receive(t, "the activity invalidation after independent resume", reader.Notifications())
+	if got.Method != appwire.NotifyEvenerThreadActivityChanged {
+		t.Fatalf("activity notification=%q", got.Method)
 	}
 }
 

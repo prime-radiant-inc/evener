@@ -71,6 +71,45 @@ func TestParseCatalog_SkipsUnsupportedSourceAndReportsIt(t *testing.T) {
 	}
 }
 
+// A skipped entry is still reported, even when no name can be read from it: an
+// entry that is not an object, or whose name is empty or absent, is listed
+// under one stand-in name that no real plugin name is mistaken for.
+func TestParseCatalog_ReportsASkippedEntryWithNoNameUnderOneStandInName(t *testing.T) {
+	root := t.TempDir()
+	mj := `{
+	  "name":"acme","owner":{"name":"o"},
+	  "plugins":[
+	    "not an object",
+	    {"name":"","source":{"source":"npm","package":"x"}},
+	    {"source":{"source":"npm","package":"y"}},
+	    {"name":"bad-npm","source":{"source":"npm","package":"z"}}
+	  ]}`
+	if err := os.MkdirAll(filepath.Join(root, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".claude-plugin", "marketplace.json"), []byte(mj), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cat, err := ParseCatalog(root)
+	if err != nil {
+		t.Fatalf("ParseCatalog: %v", err)
+	}
+	if len(cat.Plugins) != 0 || len(cat.SkippedPlugins) != 4 {
+		t.Fatalf("Plugins = %+v, SkippedPlugins = %v; want every entry skipped", cat.Plugins, cat.SkippedPlugins)
+	}
+	standIn := cat.SkippedPlugins[0]
+	if standIn == "" || standIn == "bad-npm" {
+		t.Fatalf("stand-in name = %q, want a non-empty name that is not a plugin's", standIn)
+	}
+	if cat.SkippedPlugins[1] != standIn || cat.SkippedPlugins[2] != standIn {
+		t.Fatalf("SkippedPlugins = %v, want the three unnamed entries under one stand-in name", cat.SkippedPlugins)
+	}
+	if cat.SkippedPlugins[3] != "bad-npm" {
+		t.Fatalf("SkippedPlugins = %v, want a named entry reported by its own name", cat.SkippedPlugins)
+	}
+}
+
 // TestBrowse_SkipsUnsupportedSourceAndReturnsTheRest proves the fix reaches
 // Manager.Browse (used by both the CLI's new `marketplace browse` and the
 // hub's evener/marketplace/browse RPC): a marketplace with one unsupported-source

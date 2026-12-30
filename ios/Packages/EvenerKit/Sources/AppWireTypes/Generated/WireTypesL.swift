@@ -88,6 +88,8 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
     public var providerIdleTimeout: String
     public var sandbox: String
     public var commitProvenance: String
+    public var sessionSpawning: Bool?
+    public var worktreeDir: String
     public var sandboxNet: Bool?
     public var maxRounds: Int?
     public var maxSubagentDepth: Int?
@@ -129,6 +131,8 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         providerIdleTimeout: String = "",
         sandbox: String = "",
         commitProvenance: String = "",
+        sessionSpawning: Bool? = nil,
+        worktreeDir: String = "",
         sandboxNet: Bool? = nil,
         maxRounds: Int? = nil,
         maxSubagentDepth: Int? = nil,
@@ -169,6 +173,8 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         self.providerIdleTimeout = providerIdleTimeout
         self.sandbox = sandbox
         self.commitProvenance = commitProvenance
+        self.sessionSpawning = sessionSpawning
+        self.worktreeDir = worktreeDir
         self.sandboxNet = sandboxNet
         self.maxRounds = maxRounds
         self.maxSubagentDepth = maxSubagentDepth
@@ -211,6 +217,8 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         case providerIdleTimeout
         case sandbox
         case commitProvenance
+        case sessionSpawning
+        case worktreeDir
         case sandboxNet
         case maxRounds
         case maxSubagentDepth
@@ -258,6 +266,8 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         self.providerIdleTimeout = try container.decodeIfPresent(String.self, forKey: .providerIdleTimeout) ?? ""
         self.sandbox = try container.decodeIfPresent(String.self, forKey: .sandbox) ?? ""
         self.commitProvenance = try container.decodeIfPresent(String.self, forKey: .commitProvenance) ?? ""
+        self.sessionSpawning = try container.decodeIfPresent(Bool.self, forKey: .sessionSpawning)
+        self.worktreeDir = try container.decodeIfPresent(String.self, forKey: .worktreeDir) ?? ""
         self.sandboxNet = try container.decodeIfPresent(Bool.self, forKey: .sandboxNet)
         self.maxRounds = try container.decodeIfPresent(Int.self, forKey: .maxRounds)
         self.maxSubagentDepth = try container.decodeIfPresent(Int.self, forKey: .maxSubagentDepth)
@@ -318,6 +328,10 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         }
         if !self.commitProvenance.isEmpty {
             try container.encode(self.commitProvenance, forKey: .commitProvenance)
+        }
+        try container.encodeIfPresent(self.sessionSpawning, forKey: .sessionSpawning)
+        if !self.worktreeDir.isEmpty {
+            try container.encode(self.worktreeDir, forKey: .worktreeDir)
         }
         try container.encodeIfPresent(self.sandboxNet, forKey: .sandboxNet)
         try container.encodeIfPresent(self.maxRounds, forKey: .maxRounds)
@@ -423,6 +437,7 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
     public var repo: RepoLaunchConfigStatus?
     public var local: RepoLaunchConfigStatus?
     public var mcp: RepoLaunchConfigStatus?
+    public var namedMcp: [RepoLaunchConfigStatus]
     public var diagnostics: [LaunchConfigDiagnostic]
 
     public init(
@@ -432,6 +447,7 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         repo: RepoLaunchConfigStatus? = nil,
         local: RepoLaunchConfigStatus? = nil,
         mcp: RepoLaunchConfigStatus? = nil,
+        namedMcp: [RepoLaunchConfigStatus] = [],
         diagnostics: [LaunchConfigDiagnostic] = []
     ) {
         self.effective = effective
@@ -440,6 +456,7 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         self.repo = repo
         self.local = local
         self.mcp = mcp
+        self.namedMcp = namedMcp
         self.diagnostics = diagnostics
     }
 
@@ -450,6 +467,7 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         case repo
         case local
         case mcp
+        case namedMcp
         case diagnostics
     }
 
@@ -465,6 +483,7 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         self.repo = try container.decodeIfPresent(RepoLaunchConfigStatus.self, forKey: .repo)
         self.local = try container.decodeIfPresent(RepoLaunchConfigStatus.self, forKey: .local)
         self.mcp = try container.decodeIfPresent(RepoLaunchConfigStatus.self, forKey: .mcp)
+        self.namedMcp = try container.decodeIfPresent([RepoLaunchConfigStatus].self, forKey: .namedMcp) ?? []
         self.diagnostics = try container.decodeIfPresent([LaunchConfigDiagnostic].self, forKey: .diagnostics) ?? []
     }
 
@@ -476,6 +495,9 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.repo, forKey: .repo)
         try container.encodeIfPresent(self.local, forKey: .local)
         try container.encodeIfPresent(self.mcp, forKey: .mcp)
+        if !self.namedMcp.isEmpty {
+            try container.encode(self.namedMcp, forKey: .namedMcp)
+        }
         if !self.diagnostics.isEmpty {
             try container.encode(self.diagnostics, forKey: .diagnostics)
         }

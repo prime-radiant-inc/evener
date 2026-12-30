@@ -231,7 +231,7 @@ import Testing
             }
         }
         let turn = makeTurn(calls)
-        let rows = TranscriptRows.session(TranscriptRows.timeline(turns: [turn]), turns: [turn], calendar: .current)
+        let rows = TranscriptRows.session(TranscriptRows.timeline(turns: [turn]))
         func group(_ level: TranscriptVerbosity) throws -> (id: String, open: Bool) {
             let blocks = TranscriptBlock.arrange(rows: rows, verbosity: level) { _ in nil }
             for block in blocks {

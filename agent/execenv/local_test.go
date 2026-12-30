@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -18,8 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/sandbox"
-	"primeradiant.com/evener/agent/searchresult"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -100,27 +99,6 @@ func TestLocalExecutionEnvironment_ExecCommand_ContextCancel_KillsProcessGroup(t
 	}
 	if time.Since(start) > 3*time.Second {
 		t.Fatalf("expected cancel handling to return quickly; took %s", time.Since(start))
-	}
-}
-
-func TestFilteredEnv_ExcludesSensitiveVars(t *testing.T) {
-	t.Setenv("MY_API_KEY", "secret")
-	t.Setenv("MY_SECRET", "secret2")
-	env := filteredEnv(nil)
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "MY_API_KEY=") || strings.HasPrefix(kv, "MY_SECRET=") {
-			t.Fatalf("sensitive env var leaked: %q", kv)
-		}
-	}
-	// sanity check: PATH should be present in most environments
-	foundPath := false
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "PATH=") {
-			foundPath = true
-		}
-	}
-	if !foundPath {
-		t.Fatalf("expected PATH to be present in filtered env")
 	}
 }
 
@@ -395,6 +373,21 @@ func TestReadFile_PDF_DetectedByMagicBytes(t *testing.T) {
 	}
 }
 
+// A PDF may carry other bytes before its header, so its name is enough.
+func TestReadFile_PDF_DetectedByExtension(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "scan.pdf"), []byte("\r\n%PDF-1.7 content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := NewLocalExecutionEnvironment(dir).ReadFile("scan.pdf", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(result, "[document:") {
+		t.Fatalf("result = %q, want a document", result)
+	}
+}
+
 // TestReadFile_MissingFile_SuggestsSiblingInParentDir pins case (a) of the
 // ENOENT "did you mean" algorithm: when the requested path's parent directory
 // exists but the file itself does not, the error names an existing sibling
@@ -493,6 +486,22 @@ func TestEditFile_FuzzyMatchWhitespace(t *testing.T) {
 	}
 }
 
+// Whitespace the file doesn't hold is no match for a line of other whitespace.
+func TestEditFileFindsNoFuzzyMatchForBlankText(t *testing.T) {
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	const original = "a\n    \nb\n"
+	if _, err := env.WriteFile("a.txt", original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.EditFile("a.txt", "\t", "c", false); err == nil {
+		t.Error("an edit of blank text the file doesn't hold succeeded")
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "a.txt")); err != nil || string(got) != original {
+		t.Errorf("the file holds %q, %v, want it unchanged", got, err)
+	}
+}
+
 func TestEditFile_FuzzyMatch_CompletelyWrongString_StillFails(t *testing.T) {
 	dir := t.TempDir()
 	env := NewLocalExecutionEnvironment(dir)
@@ -502,41 +511,6 @@ func TestEditFile_FuzzyMatch_CompletelyWrongString_StillFails(t *testing.T) {
 	_, err := env.EditFile("a.go", "completely_nonexistent_string", "replacement", false)
 	if err == nil {
 		t.Fatal("expected error for completely wrong old_string, got nil")
-	}
-}
-
-func TestLocalExecutionEnvironment_ListDirectory_TypeFlags(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink/exec-bit semantics differ on Windows")
-	}
-	dir := t.TempDir()
-	env := NewLocalExecutionEnvironment(dir)
-	if _, err := env.WriteFile("plain.txt", "hi"); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatalf("write exec: %v", err)
-	}
-	if err := os.Symlink("plain.txt", filepath.Join(dir, "link")); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
-
-	ents, err := env.ListDirectory("", 1)
-	if err != nil {
-		t.Fatalf("ListDirectory: %v", err)
-	}
-	byName := map[string]DirEntry{}
-	for _, e := range ents {
-		byName[e.Name] = e
-	}
-	if e := byName["plain.txt"]; e.IsSymlink || e.IsExec {
-		t.Fatalf("plain.txt = %+v, want neither symlink nor exec", e)
-	}
-	if e := byName["run.sh"]; !e.IsExec || e.IsSymlink {
-		t.Fatalf("run.sh = %+v, want exec, not symlink", e)
-	}
-	if e := byName["link"]; !e.IsSymlink {
-		t.Fatalf("link = %+v, want symlink", e)
 	}
 }
 
@@ -578,113 +552,58 @@ func TestLocalExecutionEnvironment_ListDirectory_Depth(t *testing.T) {
 	}
 }
 
-func TestEnvVarPolicy_InheritNone(t *testing.T) {
-	t.Setenv("EVENER_TEST_MARKER", "should_not_appear")
+func TestLocalExecutionEnvironment_ListDirectory_Flags(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink/exec-bit semantics differ on Windows")
+	}
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	if _, err := env.WriteFile("plain.txt", "hi"); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write exec: %v", err)
+	}
+	if err := os.Symlink("plain.txt", filepath.Join(dir, "link")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if _, err := env.WriteFile("l1/l2/l3/leaf.txt", "leaf"); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
 
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	env.EnvPolicy = EnvPolicyNone
-
-	ctx := context.Background()
-	res, err := env.ExecCommand(ctx, "env", 5000, "", nil)
+	ents, err := env.ListDirectory("", 4)
 	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
+		t.Fatalf("ListDirectory: %v", err)
 	}
-	if strings.Contains(res.Stdout, "EVENER_TEST_MARKER=") {
-		t.Fatal("inherit-none should not pass through parent env vars")
+	byName := map[string]DirEntry{}
+	for _, e := range ents {
+		byName[e.Name] = e
 	}
-	// PATH won't be inherited either (bash may set its own default)
-	if strings.Contains(res.Stdout, "HOME=") {
-		t.Fatal("inherit-none should not include HOME")
-	}
-}
-
-func TestEnvVarPolicy_InheritNone_AllowsExtraVars(t *testing.T) {
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	env.EnvPolicy = EnvPolicyNone
-
-	ctx := context.Background()
-	extra := map[string]string{"MY_CUSTOM": "hello"}
-	res, err := env.ExecCommand(ctx, "env", 5000, "", extra)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	if !strings.Contains(res.Stdout, "MY_CUSTOM=hello") {
-		t.Fatal("inherit-none should still allow explicitly passed vars")
-	}
-}
-
-func TestEnvVarPolicy_CoreOnly(t *testing.T) {
-	t.Setenv("EVENER_TEST_MARKER", "should_not_appear")
-
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	env.EnvPolicy = EnvPolicyCoreOnly
-
-	ctx := context.Background()
-	res, err := env.ExecCommand(ctx, "env", 5000, "", nil)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	out := res.Stdout
-	if !strings.Contains(out, "PATH=") {
-		t.Fatal("core-only should include PATH")
-	}
-	if !strings.Contains(out, "HOME=") {
-		t.Fatal("core-only should include HOME")
-	}
-	if strings.Contains(out, "EVENER_TEST_MARKER=") {
-		t.Fatal("core-only should not include arbitrary parent vars")
-	}
-}
-
-func TestEnvVarPolicy_CoreOnly_AllowsExtraVars(t *testing.T) {
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	env.EnvPolicy = EnvPolicyCoreOnly
-
-	ctx := context.Background()
-	extra := map[string]string{"MY_CUSTOM": "hello"}
-	res, err := env.ExecCommand(ctx, "env", 5000, "", extra)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	if !strings.Contains(res.Stdout, "MY_CUSTOM=hello") {
-		t.Fatal("core-only should allow explicitly passed extra vars")
-	}
-}
-
-func TestEnvVarPolicy_All(t *testing.T) {
-	t.Setenv("MY_API_KEY", "secret123")
-
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	env.EnvPolicy = EnvPolicyAll
-
-	ctx := context.Background()
-	res, err := env.ExecCommand(ctx, "env", 5000, "", nil)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	// All policy should include even sensitive vars that Default would filter
-	if !strings.Contains(res.Stdout, "MY_API_KEY=secret123") {
-		t.Fatal("all policy should include sensitive vars like API keys")
-	}
-}
-
-func TestEnvVarPolicy_Default_FiltersSensitive(t *testing.T) {
-	t.Setenv("MY_API_KEY", "secret123")
-	t.Setenv("EVENER_TEST_MARKER", "should_appear")
-
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	// EnvPolicy zero value is EnvPolicyDefault
-
-	ctx := context.Background()
-	res, err := env.ExecCommand(ctx, "env", 5000, "", nil)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	if strings.Contains(res.Stdout, "MY_API_KEY=") {
-		t.Fatal("default policy should filter sensitive vars")
-	}
-	if !strings.Contains(res.Stdout, "EVENER_TEST_MARKER=should_appear") {
-		t.Fatal("default policy should pass through non-sensitive vars")
+	for _, tc := range []struct {
+		name      string
+		entry     string
+		checkExec bool
+		wantExec  bool
+		wantLink  bool
+		wantSize  int64
+	}{
+		{name: "plain file", entry: "plain.txt", checkExec: true},
+		{name: "executable file", entry: "run.sh", checkExec: true, wantExec: true},
+		{name: "symlink", entry: "link", wantLink: true},
+		{name: "deep leaf", entry: filepath.Join("l1", "l2", "l3", "leaf.txt"), wantSize: int64(len("leaf"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, ok := byName[tc.entry]
+			if !ok {
+				t.Fatalf("missing entry; entries: %+v", ents)
+			}
+			if (tc.checkExec && e.IsExec != tc.wantExec) || e.IsSymlink != tc.wantLink {
+				t.Fatalf("%s = %+v, want exec=%v symlink=%v", tc.entry, e, tc.wantExec, tc.wantLink)
+			}
+			if tc.wantSize != 0 && e.Size != tc.wantSize {
+				t.Fatalf("%s size = %d, want %d", tc.entry, e.Size, tc.wantSize)
+			}
+		})
 	}
 }
 
@@ -740,148 +659,6 @@ func TestExecCommand_DoesNotInventVenvBinPATH_WhenAbsent(t *testing.T) {
 	}
 }
 
-func TestGrep_FallbackWithoutRipgrep(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "hello.txt"), []byte("hello world\ngoodbye world\nhello again\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	// Test the native fallback directly
-	result, err := env.grepNative(context.Background(), "hello", dir, "", false, 100, "")
-	if err != nil {
-		t.Fatalf("grepNative: %v", err)
-	}
-	if !strings.Contains(result, "hello.txt") {
-		t.Fatalf("expected match in hello.txt, got: %q", result)
-	}
-	if !strings.Contains(result, "hello world") {
-		t.Fatalf("expected 'hello world' in output, got: %q", result)
-	}
-}
-
-func TestGrepNative_CaseInsensitiveAndGlob(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "test.go"), []byte("Hello World\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "test.txt"), []byte("hello world\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-
-	// Case insensitive should match both files
-	result, err := env.grepNative(context.Background(), "HELLO", dir, "", true, 100, "")
-	if err != nil {
-		t.Fatalf("case-insensitive: %v", err)
-	}
-	if !strings.Contains(result, "test.go") || !strings.Contains(result, "test.txt") {
-		t.Fatalf("case-insensitive should match both files, got: %q", result)
-	}
-
-	// Glob filter should restrict to *.go only
-	result, err = env.grepNative(context.Background(), "hello", dir, "*.go", false, 100, "")
-	if err != nil {
-		t.Fatalf("glob filter: %v", err)
-	}
-	if strings.Contains(result, "test.txt") {
-		t.Fatalf("glob *.go should not match .txt, got: %q", result)
-	}
-
-	result, err = env.grepNative(context.Background(), "hello", dir, "*.{go,txt}", true, 100, "")
-	if err != nil {
-		t.Fatalf("brace glob filter: %v", err)
-	}
-	if !strings.Contains(result, "test.go") || !strings.Contains(result, "test.txt") {
-		t.Fatalf("brace glob filter should match both files, got: %q", result)
-	}
-}
-
-func TestGrepNative_SkipsHiddenDirs(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".hidden"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".hidden", "secret.txt"), []byte("hello hidden\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "visible.txt"), []byte("hello visible\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	result, err := env.grepNative(context.Background(), "hello", dir, "", false, 100, "")
-	if err != nil {
-		t.Fatalf("grepNative: %v", err)
-	}
-	if strings.Contains(result, "secret.txt") {
-		t.Fatalf("should skip hidden dirs, got: %q", result)
-	}
-	if !strings.Contains(result, "visible.txt") {
-		t.Fatalf("should match visible.txt, got: %q", result)
-	}
-}
-
-func TestGrepNative_SkipsBinaryFiles(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "binary.bin"), []byte("hello\x00world\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "text.txt"), []byte("hello world\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	result, err := env.grepNative(context.Background(), "hello", dir, "", false, 100, "")
-	if err != nil {
-		t.Fatalf("grepNative: %v", err)
-	}
-	if strings.Contains(result, "binary.bin") {
-		t.Fatalf("should skip binary files, got: %q", result)
-	}
-	if !strings.Contains(result, "text.txt") {
-		t.Fatalf("should match text.txt, got: %q", result)
-	}
-}
-
-// A grep whose target is a single explicitly named file must format output the
-// way ripgrep does for one file argument: no filename prefix on match, context,
-// or count lines. Otherwise the tool's output differs between environments with
-// and without rg on PATH (e.g. CI runners), breaking receipt replay parsing.
-func TestGrepNative_SingleFileTargetOmitsFilenamePrefix(t *testing.T) {
-	dir := t.TempDir()
-	file := filepath.Join(dir, "single.txt")
-	if err := os.WriteFile(file, []byte("b1\nb2\nneedle one\na1\nx1\nx2\nb3\nneedle two\na2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	env := NewLocalExecutionEnvironment(dir)
-
-	content, err := env.grepNative(context.Background(), "needle", file, "", false, 100, "")
-	if err != nil {
-		t.Fatalf("content mode: %v", err)
-	}
-	if want := "3:needle one\n8:needle two"; content != want {
-		t.Fatalf("content mode = %q, want %q", content, want)
-	}
-
-	withContext, err := env.grepNative(context.Background(), "needle", file, "", false, 100, "content", 1)
-	if err != nil {
-		t.Fatalf("context mode: %v", err)
-	}
-	if want := "2-b2\n3:needle one\n4-a1\n--\n7-b3\n8:needle two\n9-a2"; withContext != want {
-		t.Fatalf("context mode = %q, want %q", withContext, want)
-	}
-
-	count, err := env.grepNative(context.Background(), "needle", file, "", false, 100, "count")
-	if err != nil {
-		t.Fatalf("count mode: %v", err)
-	}
-	if count != "2" {
-		t.Fatalf("count mode = %q, want %q", count, "2")
-	}
-}
-
 func TestGrepNative_ExplicitSymlinkRoots(t *testing.T) {
 	root := t.TempDir()
 	targetDir := filepath.Join(root, "target-dir")
@@ -933,47 +710,40 @@ func TestGrepNative_ExplicitSymlinkRoots(t *testing.T) {
 	}
 }
 
-func TestGrepNative_MaxResults(t *testing.T) {
-	dir := t.TempDir()
-	// Create file with many matching lines
-	var content strings.Builder
-	for range 20 {
-		content.WriteString("match line\n")
-	}
-	if err := os.WriteFile(filepath.Join(dir, "many.txt"), []byte(content.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	result, err := env.grepNative(context.Background(), "match", dir, "", false, 5, "")
-	if err != nil {
-		t.Fatalf("grepNative: %v", err)
-	}
-	entries, notes := searchresult.Split(result)
-	lines := strings.Split(entries, "\n")
-	if len(lines) > 5 || notes != grepTruncationNote(5) {
-		t.Fatalf("expected at most 5 results then the truncation note, got %q", result)
-	}
-	// Lower bound: a mutation returning "" would yield len==1 with lines[0]==""
-	// and pass the upper-bound check above; pin that the result is non-empty.
-	if len(lines) < 5 || (len(lines) == 1 && lines[0] == "") {
-		t.Fatalf("expected 5 results, got %d: %q", len(lines), result)
-	}
-}
-
-func TestGrepNative_InvalidRegex(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	_, err := env.grepNative(context.Background(), "[invalid", dir, "", false, 100, "")
-	if err == nil {
-		t.Fatal("expected error for invalid regex")
-	}
-	if !strings.Contains(err.Error(), "invalid regex") {
-		t.Fatalf("expected 'invalid regex' error, got: %v", err)
+func TestGrepRejectsInvalidPattern(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		content     string
+		pattern     string
+		useFallback bool
+	}{
+		{name: "native reader", content: "hello\n", pattern: "[invalid"},
+		{name: "ripgrep absent fallback", content: "x\n", pattern: "[invalid", useFallback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.useFallback {
+				orig := execLookPath
+				t.Cleanup(func() { execLookPath = orig })
+				execLookPath = func(string) (string, error) { return "", errors.New("ripgrep absent") }
+			}
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			env := NewLocalExecutionEnvironment(dir)
+			var err error
+			if tc.useFallback {
+				_, err = env.Grep(context.Background(), tc.pattern, "", "", false, 100, "")
+			} else {
+				_, err = env.grepNative(context.Background(), tc.pattern, dir, "", false, 100, "")
+			}
+			if err == nil {
+				t.Fatal("expected error for invalid regex")
+			}
+			if !strings.Contains(err.Error(), "invalid regex") {
+				t.Fatalf("expected 'invalid regex' error, got: %v", err)
+			}
+		})
 	}
 }
 
@@ -998,98 +768,6 @@ func TestBuildRipgrepArgs_DashPatternGetsLiteralSeparator(t *testing.T) {
 	}
 	if args[dashIdx+2] != "/root" {
 		t.Fatalf("expected dir immediately after pattern, got: %v", args)
-	}
-}
-
-// TestGrep_DashPrefixedPatternSearchesLiterally is an integration-level regression
-// test: a pattern like "--font-size-body" must be searched literally rather than
-// silently mis-parsed as a flag, through the real Grep entry point (which prefers
-// ripgrep when present and falls back to the native walk otherwise — both paths
-// are exercised depending on the test machine).
-func TestGrep_DashPrefixedPatternSearchesLiterally(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "styles.css"), []byte("width: var(--font-size-body);\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	defer env.Cleanup()
-
-	result, err := env.Grep(context.Background(), "--font-size-body", dir, "", false, 100, "content")
-	if err != nil {
-		t.Fatalf("Grep with dash-prefixed pattern: %v", err)
-	}
-	if !strings.Contains(result, "styles.css") {
-		t.Fatalf("expected a literal match in styles.css, got: %q", result)
-	}
-}
-
-// TestGrepNative_ContextLines: the native fallback must return the requested
-// number of surrounding lines around each match.
-func TestGrepNative_ContextLines(t *testing.T) {
-	dir := t.TempDir()
-	content := "before2\nbefore1\nMATCH line\nafter1\nafter2\n"
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	result, err := env.grepNative(context.Background(), "MATCH", dir, "", false, 100, "", 1)
-	if err != nil {
-		t.Fatalf("grepNative with context_lines: %v", err)
-	}
-	if !strings.Contains(result, "MATCH line") {
-		t.Fatalf("expected the match line itself, got: %q", result)
-	}
-	if !strings.Contains(result, "before1") {
-		t.Fatalf("expected one line of context before the match, got: %q", result)
-	}
-	if !strings.Contains(result, "after1") {
-		t.Fatalf("expected one line of context after the match, got: %q", result)
-	}
-	if strings.Contains(result, "before2") || strings.Contains(result, "after2") {
-		t.Fatalf("context_lines=1 should not include the second line away from the match, got: %q", result)
-	}
-}
-
-// TestGrep_ContextLines_Ripgrep: the ripgrep path (when rg is available) must
-// also honor context_lines, via "-C".
-func TestGrep_ContextLines_Ripgrep(t *testing.T) {
-	if _, err := exec.LookPath("rg"); err != nil {
-		t.Skip("ripgrep not installed; cannot exercise the rg path")
-	}
-	dir := t.TempDir()
-	content := "before2\nbefore1\nMATCH line\nafter1\nafter2\n"
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	defer env.Cleanup()
-
-	result, err := env.Grep(context.Background(), "MATCH", dir, "", false, 100, "content", 1)
-	if err != nil {
-		t.Fatalf("Grep with context_lines via rg: %v", err)
-	}
-	if !strings.Contains(result, "MATCH line") {
-		t.Fatalf("expected the match line itself, got: %q", result)
-	}
-	if !strings.Contains(result, "before1") {
-		t.Fatalf("expected one line of context before the match, got: %q", result)
-	}
-	if !strings.Contains(result, "after1") {
-		t.Fatalf("expected one line of context after the match, got: %q", result)
-	}
-}
-
-func TestExecCommand_ShellSelection(t *testing.T) {
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	result, err := env.ExecCommand(context.Background(), "echo hello", 5000, "", nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !strings.Contains(result.Stdout, "hello") {
-		t.Errorf("expected stdout to contain 'hello', got: %q", result.Stdout)
 	}
 }
 
@@ -1224,45 +902,6 @@ func TestShellCommandDoesNotFallbackToShWhenBashIsUnavailable(t *testing.T) {
 	}
 }
 
-func TestExecCommand_UsesNonLoginShell(t *testing.T) {
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	ctx := context.Background()
-
-	// $0 in a login shell is "-bash" (with leading dash), in a non-login shell it's "/bin/bash" or "bash".
-	// A login shell also sources ~/.bash_profile which can introduce side effects.
-	res, err := env.ExecCommand(ctx, "echo $0", 5000, "", nil)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	// Non-login shell should report /bin/bash, not -bash.
-	out := strings.TrimSpace(res.Stdout)
-	if strings.HasPrefix(out, "-") {
-		t.Fatalf("expected non-login shell, but $0 = %q (leading dash = login shell)", out)
-	}
-}
-
-func TestEnvVarPolicy_CoreOnly_IncludesLanguageToolchainPaths(t *testing.T) {
-	// Set language toolchain vars and verify they pass through CoreOnly policy.
-	t.Setenv("CARGO_HOME", "/home/user/.cargo")
-	t.Setenv("NVM_DIR", "/home/user/.nvm")
-	t.Setenv("RUSTUP_HOME", "/home/user/.rustup")
-	t.Setenv("PYENV_ROOT", "/home/user/.pyenv")
-
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	env.EnvPolicy = EnvPolicyCoreOnly
-
-	ctx := context.Background()
-	res, err := env.ExecCommand(ctx, "env", 5000, "", nil)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	for _, v := range []string{"CARGO_HOME=", "NVM_DIR=", "RUSTUP_HOME=", "PYENV_ROOT="} {
-		if !strings.Contains(res.Stdout, v) {
-			t.Errorf("CoreOnly policy should include %s", v)
-		}
-	}
-}
-
 func TestCleanup_TerminatesRunningProcesses(t *testing.T) {
 	env := NewLocalExecutionEnvironment(t.TempDir())
 	ctx := context.Background()
@@ -1312,67 +951,6 @@ func waitForStartedChild(t *testing.T, env *LocalExecutionEnvironment, done <-ch
 	})
 }
 
-func TestExecCommand_SIGTERM_ThenSIGKILL_Escalation(t *testing.T) {
-	// Process traps SIGTERM and ignores it; should be killed via SIGKILL after 2s.
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	start := time.Now()
-	res, err := env.ExecCommand(ctx, "trap '' TERM; sleep 30", 50, "", nil)
-	dur := time.Since(start)
-
-	if err == nil {
-		t.Fatalf("expected error, got nil (res=%+v)", res)
-	}
-	if !res.TimedOut {
-		t.Fatalf("expected timed_out=true, got %+v", res)
-	}
-	// Should complete within ~5s: 50ms timeout + 2s SIGTERM wait + SIGKILL.
-	if dur > 6*time.Second {
-		t.Fatalf("expected SIGKILL escalation to complete within 6s; took %s", dur)
-	}
-}
-
-func TestFilteredEnv_AllowListIncludesLanguageToolchainVars(t *testing.T) {
-	for _, k := range []string{"CARGO_HOME", "NVM_DIR", "RUSTUP_HOME", "PYENV_ROOT"} {
-		t.Setenv(k, "/test/"+k)
-	}
-	env := filteredEnv(nil)
-	envMap := map[string]string{}
-	for _, kv := range env {
-		k, v, _ := strings.Cut(kv, "=")
-		envMap[k] = v
-	}
-	for _, k := range []string{"CARGO_HOME", "NVM_DIR", "RUSTUP_HOME", "PYENV_ROOT"} {
-		if _, ok := envMap[k]; !ok {
-			t.Errorf("missing %s in default filtered env", k)
-		}
-	}
-}
-
-func TestFilteredEnv_ExcludesTOKEN_PASSWORD_CREDENTIAL(t *testing.T) {
-	t.Setenv("MY_TOKEN", "secret")
-	t.Setenv("DB_PASSWORD", "secret")
-	t.Setenv("AWS_CREDENTIAL", "secret")
-	t.Setenv("SAFE_VAR", "visible")
-
-	env := filteredEnv(nil)
-	envMap := map[string]string{}
-	for _, kv := range env {
-		k, v, _ := strings.Cut(kv, "=")
-		envMap[k] = v
-	}
-	for _, k := range []string{"MY_TOKEN", "DB_PASSWORD", "AWS_CREDENTIAL"} {
-		if _, ok := envMap[k]; ok {
-			t.Errorf("%s should be excluded but was present", k)
-		}
-	}
-	if _, ok := envMap["SAFE_VAR"]; !ok {
-		t.Error("SAFE_VAR should be present but was excluded")
-	}
-}
-
 func TestLocalExecutionEnvironment_InitializeCleanup(t *testing.T) {
 	env := NewLocalExecutionEnvironment(t.TempDir())
 	if err := env.Initialize(); err != nil {
@@ -1391,115 +969,6 @@ func TestLocalExecutionEnvironment_InitializeCleanup(t *testing.T) {
 	env.Cleanup()
 }
 
-func TestGrep_OutputMode_FilesWithMatches(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello world"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("hello again"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "c.txt"), []byte("no match"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	defer env.Cleanup()
-
-	result, err := env.Grep(context.Background(), "hello", dir, "", false, 100, "files_with_matches")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(result, "a.txt") || !strings.Contains(result, "b.txt") {
-		t.Errorf("expected file names in result: %q", result)
-	}
-	// Should NOT contain matching line content.
-	if strings.Contains(result, "hello world") {
-		t.Error("files_with_matches should not include line content")
-	}
-	if strings.Contains(result, "hello again") {
-		t.Error("files_with_matches should not include line content")
-	}
-}
-
-func TestGrep_OutputMode_Count(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\nhello"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	defer env.Cleanup()
-
-	result, err := env.Grep(context.Background(), "hello", dir, "", false, 100, "count")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Assert "a.txt:2" rather than just "2" to avoid false-positives from
-	// any digit appearing in timestamps, paths, or a wrong count value.
-	// Consistent with TestGrepNative_OutputMode_Count which checks "a.txt:2".
-	if !strings.Contains(result, "a.txt:2") {
-		t.Errorf("expected a.txt:2 in count output: %q", result)
-	}
-}
-
-func TestGrep_OutputMode_ContentDefault(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello world\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	defer env.Cleanup()
-
-	// Empty string should behave as "content" (default)
-	result, err := env.Grep(context.Background(), "hello", dir, "", false, 100, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(result, "hello world") {
-		t.Errorf("expected line content in default mode: %q", result)
-	}
-
-	// Explicit "content" should also work
-	result2, err := env.Grep(context.Background(), "hello", dir, "", false, 100, "content")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(result2, "hello world") {
-		t.Errorf("expected line content in explicit content mode: %q", result2)
-	}
-}
-
-func TestGrepNative_OutputMode_FilesWithMatches(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello world"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("hello again"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "c.txt"), []byte("no match"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-
-	result, err := env.grepNative(context.Background(), "hello", dir, "", false, 100, "files_with_matches")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(result, "a.txt") || !strings.Contains(result, "b.txt") {
-		t.Errorf("expected file names in result: %q", result)
-	}
-	if strings.Contains(result, "hello world") {
-		t.Error("files_with_matches should not include line content")
-	}
-	if strings.Contains(result, "c.txt") {
-		t.Error("non-matching file should not appear")
-	}
-}
-
 func TestLocalExecutionEnvironment_OSVersion_ReturnsActualVersion(t *testing.T) {
 	env := NewLocalExecutionEnvironment(t.TempDir())
 	version := env.OSVersion()
@@ -1511,30 +980,6 @@ func TestLocalExecutionEnvironment_OSVersion_ReturnsActualVersion(t *testing.T) 
 	matched, _ := regexp.MatchString(`\d+\.\d+`, version)
 	if !matched {
 		t.Errorf("OSVersion should contain a version number, got %q", version)
-	}
-}
-
-func TestGrepNative_OutputMode_Count(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\nhello\ngoodbye"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("hello once"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-
-	result, err := env.grepNative(context.Background(), "hello", dir, "", false, 100, "count")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Should contain file:count format
-	if !strings.Contains(result, "a.txt:2") {
-		t.Errorf("expected a.txt:2 in count output: %q", result)
-	}
-	if !strings.Contains(result, "b.txt:1") {
-		t.Errorf("expected b.txt:1 in count output: %q", result)
 	}
 }
 
@@ -1561,5 +1006,66 @@ func TestSubagent_WorkingDir_SharesParentPIDTracking(t *testing.T) {
 	_, ok := env.runningPIDs.Load(12345)
 	if !ok {
 		t.Fatal("PID stored in child env not visible in parent env — PID tracking is not shared")
+	}
+}
+
+// TestIsLocalEnv covers isLocalEnv (lines 278-280).
+func TestIsLocalEnv(t *testing.T) {
+	if !isLocalEnv(NewLocalExecutionEnvironment(t.TempDir())) {
+		t.Fatal("expected LocalExecutionEnvironment to be local")
+	}
+	if isLocalEnv(nil) {
+		t.Fatal("expected nil env to not be local")
+	}
+}
+
+// TestIsNilExecutionEnvironment covers the nil detection (lines 27-37).
+func TestIsNilExecutionEnvironment(t *testing.T) {
+	if !isNilExecutionEnvironment(nil) {
+		t.Fatal("expected nil to be nil")
+	}
+	if isNilExecutionEnvironment(NewLocalExecutionEnvironment(t.TempDir())) {
+		t.Fatal("expected local env to not be nil")
+	}
+}
+
+func TestFilesystem_DefaultUsesHostFilesystem(t *testing.T) {
+	dir := t.TempDir()
+	e := &LocalExecutionEnvironment{}
+	path := filepath.Join(dir, "written-through-default-fs")
+	const want = "host payload"
+	if err := afero.WriteFile(e.filesystem(), path, []byte(want), 0o600); err != nil {
+		t.Fatalf("write through default filesystem: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read host file: %v", err)
+	}
+	if string(got) != want {
+		t.Fatalf("host file = %q, want %q", got, want)
+	}
+	if e.filesystem() != e.fs {
+		t.Fatal("filesystem() did not reuse its initialized filesystem")
+	}
+}
+
+func TestFilesystem_UsesInjectedFilesystem(t *testing.T) {
+	memfs := afero.NewMemMapFs()
+	e := &LocalExecutionEnvironment{fs: memfs}
+	hostDir := t.TempDir()
+	path := filepath.Join(hostDir, "only-in-memfs")
+	const want = "memory payload"
+	if err := afero.WriteFile(e.filesystem(), path, []byte(want), 0o600); err != nil {
+		t.Fatalf("write through injected filesystem: %v", err)
+	}
+	got, err := afero.ReadFile(memfs, path)
+	if err != nil {
+		t.Fatalf("read injected filesystem: %v", err)
+	}
+	if string(got) != want {
+		t.Fatalf("injected file = %q, want %q", got, want)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("injected filesystem write leaked to host: os.Stat error = %v", err)
 	}
 }

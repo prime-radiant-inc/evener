@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -146,5 +147,109 @@ func TestSessionLogStrategy_AttentionResolutionDoesNotDisplaceRecentContext(t *t
 	}
 	if strings.Contains(prompt, "private marker") {
 		t.Fatalf("private marker reached side provider: %s", prompt)
+	}
+}
+
+// A session log the host's state directory holds but the strategy cannot read
+// stops the strategy from being built: it never runs on a log it silently
+// dropped. A directory where the log file belongs is unreadable at any size.
+func TestStrategyConstructorsFailWhenTheSessionLogCannotBeRead(t *testing.T) {
+	profile := testOpenAIProfileWithContextWindow(1000)
+	client := llm.NewClient()
+	stateDir := t.TempDir()
+	if err := os.MkdirAll(schema.SessionLogPath(stateDir, "child"), 0o700); err != nil {
+		t.Fatalf("create unreadable session log path: %v", err)
+	}
+	host := &fakeStrategyHost{stateDir: stateDir, id: "child", profile: profile}
+
+	if _, err := NewSessionLogStrategy(NewManager(profile, client, newAuxCaller(client)), host); err == nil {
+		t.Fatal("NewSessionLogStrategy succeeded on an unreadable session log")
+	}
+	if _, err := NewOODAStrategy(NewManager(profile, client, newAuxCaller(client)), host); err == nil {
+		t.Fatal("NewOODAStrategy succeeded on an unreadable session log")
+	}
+}
+
+// The fork summary is the action's result and the log append is best effort:
+// an append that fails leaves the log unchanged and reaches the user as a
+// warning, and the turn is not failed.
+func TestSessionLogStrategy_AfterAction_AppendFailureIsAWarningNotAnError(t *testing.T) {
+	entryJSON, _ := json.Marshal(sessionlog.SessionLogEntry{Action: "shell", Summary: "ran the tests", Outcome: "success"})
+	client := llm.NewClient()
+	client.Register(&stubSummarizeAdapter{
+		name: "openai",
+		respFn: func(llm.Request) (llm.Response, error) {
+			return llm.Response{Message: llm.Assistant(string(entryJSON))}, nil
+		},
+	})
+	profile := testOpenAIProfileWithContextWindow(1000)
+	// A regular file where the state directory belongs: the log loads as empty
+	// but nothing can be written under it.
+	blockedStateDir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blockedStateDir, []byte("blocked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := &fakeStrategyHost{stateDir: blockedStateDir, id: "child", profile: profile}
+	sls, err := NewSessionLogStrategy(NewManager(profile, client, newAuxCaller(client)), host)
+	if err != nil {
+		t.Fatalf("NewSessionLogStrategy: %v", err)
+	}
+
+	turns := []schema.Turn{
+		{Kind: schema.TurnAssistant, Message: llm.Assistant("hello")},
+	}
+	if err := sls.AfterAction(context.Background(), turns, client); err != nil {
+		t.Fatalf("a failed append must not fail the turn: %v", err)
+	}
+	if got := sls.log.Len(); got != 0 {
+		t.Fatalf("log entries = %d after a failed append, want 0", got)
+	}
+	if !slices.Contains(host.emitted, events.EventWarning) {
+		t.Fatalf("emitted events = %v, want a warning for the failed append", host.emitted)
+	}
+	if !slices.Contains(host.emitted, events.EventForkSummary) {
+		t.Fatalf("emitted events = %v, want the fork summary to be announced", host.emitted)
+	}
+}
+
+// What a strategy logged survives a restart: a strategy built later over the
+// same host loads the log, and the OODA orientation it injects carries the
+// logged action.
+func TestOODAStrategy_SessionLogSurvivesARestart(t *testing.T) {
+	const loggedSummary = "RESTART_SENTINEL ran the tests"
+	entryJSON, _ := json.Marshal(sessionlog.SessionLogEntry{Action: "shell", Summary: loggedSummary, Outcome: "success"})
+	client := llm.NewClient()
+	client.Register(&stubSummarizeAdapter{
+		name: "openai",
+		respFn: func(llm.Request) (llm.Response, error) {
+			return llm.Response{Message: llm.Assistant(string(entryJSON))}, nil
+		},
+	})
+	profile := testOpenAIProfileWithContextWindow(1_000_000)
+	host := &fakeStrategyHost{stateDir: t.TempDir(), id: "restart", profile: profile}
+
+	first, err := NewOODAStrategy(NewManager(profile, client, newAuxCaller(client)), host)
+	if err != nil {
+		t.Fatalf("NewOODAStrategy: %v", err)
+	}
+	turns := []schema.Turn{{Kind: schema.TurnAssistant, Message: llm.Assistant("hello")}}
+	if err := first.AfterAction(context.Background(), turns, client); err != nil {
+		t.Fatalf("AfterAction: %v", err)
+	}
+
+	restarted, err := NewOODAStrategy(NewManager(profile, client, newAuxCaller(client)), host)
+	if err != nil {
+		t.Fatalf("restart NewOODAStrategy: %v", err)
+	}
+	if got := restarted.log.Len(); got != 1 {
+		t.Fatalf("restarted log entries = %d, want 1", got)
+	}
+	history := []schema.Turn{{Kind: schema.TurnUserInput, Message: llm.User("continue")}}
+	if err := restarted.ManageContext(context.Background(), &history, 0, func(events.EventKind, events.EventData) {}); err != nil {
+		t.Fatalf("ManageContext: %v", err)
+	}
+	orientation := markerTexts(history, "[SESSION ORIENTATION]")
+	if len(orientation) != 1 || !strings.Contains(orientation[0], loggedSummary) {
+		t.Fatalf("orientation after restart = %q, want one turn carrying the logged action", orientation)
 	}
 }

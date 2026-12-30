@@ -1,17 +1,8 @@
 package agent
 
 import (
-	"context"
-	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
-
-	"github.com/spf13/afero"
-
 	"primeradiant.com/evener/agent/internal/goal"
-	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/agent/internal/retirement"
 )
 
 // retirementEvidence reads only this Session's owners. The shared delegate
@@ -50,7 +41,7 @@ func (s *Session) retirementEvidence() ([]RetirementBlocker, error) {
 // whose owner locks cannot be held across admitted durable I/O, so a claim
 // attempt may call it while work is admitted without ever waiting on one of
 // those locks. It may do bounded filesystem I/O: the job journal is read
-// through retirementNonBlockingJournalPending's bounded scan. It is the subset
+// through retirement.BoundedPendingNotification. It is the subset
 // of retirementEvidence that omits retirementDelegateBlockers (the delivery and
 // child-manager locks) and the shared tree's durable-member validation; the
 // attention registry and the job manager's counters are read through their own
@@ -100,9 +91,9 @@ func (s *Session) retirementAttentionBlocked(parked bool) bool {
 // stableAttentionRetry is deliberately absent: the full read does not count it,
 // so counting it here would change the decision read.
 func (s *Session) retirementAttentionBlockedLocked(parked bool) bool {
-	deferred := s.rootAttentionPaused && !s.rootAttentionWake && !s.rootAttentionRetry.active
+	deferred := s.rootAttentionPaused && !s.rootAttentionWake && !s.rootAttentionRetry.Active()
 	rootAttentionPending := len(s.rootAttentionWakeIDs) != 0 && !parked && !deferred
-	return rootAttentionPending || s.rootAttentionRetry.active || s.attentionCallbacks != 0 || len(s.delegateAttentionArmIDs) != 0 || s.delegateAttentionArmRetry.active
+	return rootAttentionPending || s.rootAttentionRetry.Active() || s.attentionCallbacks != 0 || len(s.delegateAttentionArmIDs) != 0 || s.delegateAttentionArmRetry.Active()
 }
 
 // retirementNonBlockingAttention reads the attention registry without waiting
@@ -150,15 +141,16 @@ func (s *Session) retirementLocalBlockersWithNaming(includeNaming bool) []Retire
 	if len(s.envWork) != 0 || len(s.disposeRetirement) != 0 || len(s.pendingReLock) != 0 {
 		blockers = append(blockers, RetirementBlocker{Category: "environment", SessionID: s.id})
 	}
-	if len(s.askPending) != 0 || s.awaitingAnswer {
+	if s.questions.HasPendingAskOrAnswer() {
 		blockers = append(blockers, RetirementBlocker{Category: "question", SessionID: s.id})
 	}
-	if includeNaming && s.naming.pending != 0 {
+	if includeNaming && s.naming.Status().Pending != 0 {
 		blockers = append(blockers, RetirementBlocker{Category: "autonomous", SessionID: s.id})
 	}
 	s.mu.Unlock()
 	s.pendingJobNotifsMu.Lock()
-	if s.owedJobNotificationsLocked() != 0 || s.jobNotifyRetry.active || s.jobNotifyCallbacks != 0 {
+	retry := s.jobNotifs.RetryState()
+	if s.jobNotifs.Owed() != 0 || retry.Active() || s.jobNotifyCallbacks != 0 {
 		blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: s.id})
 	}
 	s.pendingJobNotifsMu.Unlock()
@@ -175,16 +167,13 @@ func (jm *jobManager) retirementEvidence(sessionID string) ([]RetirementBlocker,
 		blockers = append(blockers, RetirementBlocker{Category: "watch", SessionID: sessionID})
 	}
 	jm.mu.Unlock()
-	journal, err := retirementJobJournal(filepath.Join(jm.dir, "jobs.jsonl"))
+	pending, err := retirement.PendingNotification(jm.dir, sessionID)
 	if err != nil {
 		blockers = append(blockers, RetirementBlocker{Category: "unsupported", SessionID: sessionID})
 		return blockers, err
 	}
-	for _, record := range jobstore.Fold(journal) {
-		if record.OwnerSessionID == sessionID && record.NotifyState == jobstore.NotifyPending {
-			blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: sessionID})
-			break
-		}
+	if pending {
+		blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: sessionID})
 	}
 	return blockers, nil
 }
@@ -220,7 +209,7 @@ func (jm *jobManager) retirementNonBlockingEvidence(sessionID string, reportUnre
 	// skipped when the in-memory counters already supplied one. The diagnostic
 	// snapshot keeps every source.
 	if reportUnreadable || len(blockers) == 0 {
-		if jm.retirementNonBlockingJournalPending(sessionID) {
+		if retirement.BoundedPendingNotification(jm.dir, sessionID) {
 			blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: sessionID})
 		}
 	}
@@ -237,173 +226,5 @@ func (jm *jobManager) watchRetirementPendingLocked() bool {
 	// Claimed stable deliveries (receipts awaiting commit) and retained
 	// settlement retries are process-only owner state; the session pending-work
 	// inventory already treats them as outstanding, so evidence must too.
-	return watchPending || len(jm.stableWatchReceipts) != 0 || len(jm.stableWatchSettlementRetries) != 0 || jm.stableWatchSettlementRetrying
-}
-
-// retirementNonBlockingJournalMaxBytes bounds the manual retire's journal
-// pre-check. jobs.jsonl is append-only and never compacted, so a long-lived
-// session can exceed this; that session keeps today's namer wait rather than
-// paying unbounded I/O on the retire path. A fold through the job manager's
-// store is not an alternative: jobstore.Store.Load takes store.mu, which an
-// append holds across durable I/O.
-const retirementNonBlockingJournalMaxBytes = 4 << 20
-
-// retirementNonBlockingJournalPending reports whether this manager's journal
-// holds an owner NotifyPending record, using a bounded, lock-free read suitable
-// for the manual retire's wait pre-check. pendingJobNotifs is not a substitute:
-// rematerializeDurablePendings exists because such a record can survive only in
-// the durable store.
-//
-// The read mirrors retirementJobJournal's coherence rule at a bounded scale:
-// stat before, scan with MaxBytes, stat after, and accept the fold only when the
-// file identity, size and modification time are unchanged and the scan reached
-// the end. An empty journal is a genuine clear read. Any error or mismatch
-// contributes no evidence, so the pre-check keeps today's wait; it never treats
-// an unreadable journal as clear. The strict reader still decides the actual
-// refusal. MaxLineBytes is set to the same bound because jobstore checks
-// MaxBytes only after a whole line decodes: an append that grows one line past
-// the cap is refused instead of buffering the whole line.
-func (jm *jobManager) retirementNonBlockingJournalPending(sessionID string) bool {
-	if jm == nil || jm.dir == "" {
-		return false
-	}
-	path := filepath.Join(jm.dir, "jobs.jsonl")
-	before, err := os.Stat(path)
-	if err != nil || !before.Mode().IsRegular() || before.Size() > retirementNonBlockingJournalMaxBytes {
-		return false
-	}
-	if before.Size() == 0 {
-		return false
-	}
-	events, offset, err := jobstore.ScanEventsFrom(context.Background(), path, 0, jobstore.ScanLimits{
-		MaxBytes:     retirementNonBlockingJournalMaxBytes,
-		MaxLineBytes: retirementNonBlockingJournalMaxBytes,
-	})
-	if err != nil {
-		return false
-	}
-	after, err := os.Stat(path)
-	if err != nil || !journalUnchangedAtEOF(before, after, offset) {
-		return false
-	}
-	for _, record := range jobstore.Fold(events) {
-		if record.OwnerSessionID == sessionID && record.NotifyState == jobstore.NotifyPending {
-			return true
-		}
-	}
-	return false
-}
-
-// journalUnchangedAtEOF requires the same file, size and modification time
-// and a scan that reached the end of that file.
-func journalUnchangedAtEOF(before, after os.FileInfo, offset int64) bool {
-	return sameJournalContent(before, after) && offset == after.Size()
-}
-
-// retirementJobJournal uses the canonical read-only decoder, not Store.Load:
-// the latter repairs partial tails. Eligibility requires every byte to have
-// decoded and the required regular journal to retain its observed identity.
-// Every stat failure fails closed, including absence: a live job manager's
-// journal is created when it materializes (jobstore.Open, agent/jobs.go), so a
-// missing one is lost evidence. A cold member that never materialized a job
-// manager is the one case where absence is expected, and that call site decides
-// it in retirementColdJobJournal.
-func retirementJobJournal(path string) ([]jobstore.Event, error) {
-	before, err := os.Stat(path)
-	if err != nil {
-		return nil, fmt.Errorf("retirement job evidence: %w", err)
-	}
-	if !before.Mode().IsRegular() {
-		return nil, errors.New("retirement job evidence is not a regular journal")
-	}
-	events, offset, err := jobstore.ScanEventsFrom(context.Background(), path, 0, jobstore.ScanLimits{})
-	if err != nil {
-		return nil, fmt.Errorf("retirement job evidence: %w", err)
-	}
-	after, err := os.Stat(path)
-	if err != nil {
-		return nil, fmt.Errorf("retirement job evidence: %w", err)
-	}
-	if !journalUnchangedAtEOF(before, after, offset) {
-		return nil, errors.New("retirement job evidence is incomplete or changed during collection")
-	}
-	return events, nil
-}
-
-// retirementJobOutputDirName is the job output store's directory inside a
-// member's job directory. newJobManagerWithRestore (agent/jobs.go) creates it,
-// and the journal beside it, in the same call.
-const retirementJobOutputDirName = "jobs"
-
-// retirementColdJobJournal reads the job journal of an already-enumerated COLD
-// member, which may legitimately have none: a member that never materialized a
-// job manager has no jobs.jsonl, and its next restore resurrects no job from
-// one — jobstore.ScanEventsFrom and jobstore.Store.Load both read a missing
-// journal as no events, and the main job path reads it the same way. Eligibility
-// has to reach that verdict, or the member is classified unsupported forever and
-// can never retire.
-//
-// Absence alone is not proof of that, though. The constructor that creates the
-// journal creates the member's job output directory beside it (jobs.go:626-636),
-// so a member that still carries that directory had a journal and no longer has
-// one: its absence is lost durable evidence, not a member that never ran a job,
-// and stays unsupported. Only a member with neither is one whose restore would
-// resurrect nothing. A stat failure of any other kind, on either path, is still
-// an error — the static evidence checks below and the live job manager keep
-// their own strict readers.
-func retirementColdJobJournal(dir string) ([]jobstore.Event, error) {
-	path := filepath.Join(dir, "jobs.jsonl")
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		if _, outputErr := os.Stat(filepath.Join(dir, retirementJobOutputDirName)); errors.Is(outputErr, os.ErrNotExist) {
-			return nil, nil
-		}
-	}
-	return retirementJobJournal(path)
-}
-
-// retirementColdEvidence validates only this already-enumerated cold member.
-// It neither walks the shared tree nor opens a runtime or append-capable store.
-func retirementColdEvidence(stateDir, sessionID, delegateID string) ([]RetirementBlocker, error) {
-	events, err := retirementColdJobJournal(jobsDir(stateDir, sessionID))
-	if err != nil {
-		return []RetirementBlocker{{Category: "unsupported", SessionID: sessionID, DelegateID: delegateID}}, err
-	}
-	// Fold the same content restore would resurrect: an unreconciled
-	// nonterminal job, an armed-but-undelivered notification, an active watch,
-	// or a pending watch send all become work again when the member materializes.
-	var blockers []RetirementBlocker
-	for _, record := range jobstore.Fold(events) {
-		if record.OwnerSessionID != "" && record.OwnerSessionID != sessionID {
-			continue
-		}
-		if !record.Status.IsTerminal() {
-			blockers = append(blockers, RetirementBlocker{Category: "job", SessionID: sessionID, DelegateID: delegateID})
-			continue
-		}
-		if record.NotifyState == jobstore.NotifyPending {
-			blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: sessionID, DelegateID: delegateID})
-		}
-	}
-	watchPending := len(jobstore.FoldWatchSends(events).Pending) != 0
-	for _, watch := range jobstore.FoldWatches(events) {
-		if watch.Active && (watch.OwnerSessionID == "" || watch.OwnerSessionID == sessionID) {
-			watchPending = true
-		}
-	}
-	if watchPending {
-		blockers = append(blockers, RetirementBlocker{Category: "watch", SessionID: sessionID, DelegateID: delegateID})
-	}
-	// A cold member's next restore opens these durable stores from their primary
-	// files, so a malformed one must block retirement here rather than fail the
-	// restore later. The strict readers are the ones restore itself uses, they
-	// never repair a partial write, and a missing file is not an error: only a
-	// present-but-corrupt store is evidence the restore cannot reconstruct the
-	// member.
-	if _, err := loadClientMutationSnapshotFS(afero.NewOsFs(), stateDir, sessionID); err != nil {
-		return append(blockers, RetirementBlocker{Category: "unsupported", SessionID: sessionID, DelegateID: delegateID}), fmt.Errorf("retirement cold evidence: client mutation snapshot: %w", err)
-	}
-	if err := task.NewTaskStore(stateDir, sessionID).Load(); err != nil {
-		return append(blockers, RetirementBlocker{Category: "unsupported", SessionID: sessionID, DelegateID: delegateID}), fmt.Errorf("retirement cold evidence: task store: %w", err)
-	}
-	return blockers, nil
+	return watchPending || jm.watchSends.HasReceipts() || jm.watchSends.HasPendingRetries()
 }

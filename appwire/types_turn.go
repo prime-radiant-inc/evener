@@ -1080,11 +1080,15 @@ type ThreadResumeResponse struct {
 }
 
 type ThreadForkParams struct {
-	Ref           string `json:"ref"`
-	EditedInput   string `json:"editedInput,omitempty"`
-	Label         string `json:"label,omitempty"`
-	ModelProvider string `json:"modelProvider,omitempty"`
-	Model         string `json:"model,omitempty"`
+	Ref string `json:"ref"`
+	// ClientMutationID names this request so that asking again with the same
+	// parameters answers with the session the first request made. Only a server
+	// that announces FeatureSet.ThreadForkIdempotency accepts it.
+	ClientMutationID string `json:"clientMutationId,omitempty"`
+	EditedInput      string `json:"editedInput,omitempty"`
+	Label            string `json:"label,omitempty"`
+	ModelProvider    string `json:"modelProvider,omitempty"`
+	Model            string `json:"model,omitempty"`
 	// DeferInput forks at the source turn WITHOUT appending a replacement
 	// message: the child thread holds only the entries before the turn, and
 	// the turn's original text comes back in ThreadForkResponse.OriginalInput
@@ -1257,6 +1261,19 @@ type PendingMutation struct {
 	ProjectionState  MutationProjectionState `json:"projectionState"`
 }
 
+// PendingMutationsChangedParams is the params shape for
+// thread/pending-mutations/changed. PendingMutations is the complete set, the
+// value a thread/read answers in EvenerThread.PendingMutations but for the Data
+// of its image items, which only a read carries. It replaces what a client held,
+// except that a client keeps the image bytes it has for the same item of the
+// same ClientMutationID. It is never omitted: an empty set says nothing waits. A
+// daemon that sends no such frame reports the set only through reads.
+type PendingMutationsChangedParams struct {
+	ThreadID         string            `json:"threadId"`
+	Ref              string            `json:"ref"`
+	PendingMutations []PendingMutation `json:"pendingMutations"`
+}
+
 type TurnSteerResponse struct {
 	Receipt MutationReceipt `json:"receipt"`
 }
@@ -1290,6 +1307,13 @@ type GoalSetResponse struct {
 // 0bq1 force-steer combined action). Pops every queued message and sends
 // them to the in-flight turn as a single STEERING message. Input lets clients
 // atomically append the current composer payload before the drain.
+//
+// Fresh requests check ExpectedQueueRevision against the durable queue revision
+// and return Conflict if the queue has moved since the client's snapshot, so a
+// stale client refreshes instead of steering messages it never saw. An empty
+// queue with no Input also returns Conflict. Retries of an already-accepted
+// drain replay its receipt (including a no-op removed projection when entries
+// were consumed in flight).
 type TurnDrainAsSteerParams struct {
 	ManagerProof          *SessionActorProof `json:"managerProof,omitempty"`
 	Ref                   string             `json:"ref"`
@@ -1309,13 +1333,14 @@ type TurnDrainAsSteerResponse struct {
 // in the queue preview); the daemon removes just that entry and injects it
 // as a user-sourced steering message into the in-flight turn — or, when no
 // turn is running, as pending steering the next turn delivers — leaving the
-// other queued messages in place. ExpectedEntryID, when non-empty, must
-// match the id the daemon minted for that entry (surfaced via
-// QueueState.IDs): the queue head can be consumed mid-turn, so a bare index
-// from an older snapshot may point at a different message — a mismatch is a
-// Conflict, not a wrong-message promote (review F1). The daemon returns
-// Conflict when the index is out of range or the expected id no longer
-// matches. Unlike turn/steer, no turn needs to be in flight: a queue a Stop
+// other queued messages in place. ExpectedEntryID, when non-empty, is the id
+// the daemon minted for that entry (surfaced via QueueState.IDs) and names the
+// message by itself: the queue head can be consumed mid-turn, so an index from
+// an older snapshot may point at a different message. The daemon promotes the
+// named entry wherever it stands. One that already left the queue leaves
+// nothing to do, and the receipt then names no turn and projects as removed.
+// The daemon returns Conflict for an id it never minted, and for an index out
+// of range when no id is given. No turn needs to be in flight: a queue a Stop
 // parked is promoteable as the queue strip's "run this now".
 type TurnPromoteQueuedAsSteerParams struct {
 	ManagerProof       *SessionActorProof `json:"managerProof,omitempty"`
@@ -1330,18 +1355,18 @@ type TurnPromoteQueuedAsSteerResponse struct {
 	Receipt MutationReceipt `json:"receipt"`
 }
 
-// TurnCancelQueuedParams is the wire shape for turn/cancelQueued (issue
-// #23): removes the queued follow-up at Index so it is never consumed. It
-// is also the removal half of the web UI's edit action (edit = restore the
-// full text from QueueState.Texts into the composer, then cancel the queued
-// copy). ExpectedEntryID plays the same review-F1 role as on
-// turn/promoteQueuedAsSteer: when non-empty it must match the id the daemon
-// minted for the entry at Index, so a queue that shifted under the client's
-// snapshot is a Conflict rather than removing the wrong message. Unlike
-// promote, cancel does NOT require an in-flight turn — a queued entry is
-// cancellable whenever it is still queued. The daemon returns Conflict when
-// the index is out of range (e.g. the entry was already consumed) or the
-// expected id no longer matches.
+// TurnCancelQueuedParams is the wire shape for turn/cancelQueued: removes one
+// queued follow-up so it is never consumed. It is also the removal half of the
+// clients' edit action, which takes the full text into the composer once the
+// daemon has removed the queued copy. ExpectedEntryID is the id the daemon
+// minted for the entry, and names it wherever it stands in the queue; Index is
+// where the client saw it, and an older daemon refuses the request when
+// another entry stands there now. A repeat under the same ClientMutationID gets
+// the first answer, whatever Index it names. Unlike promote, cancel does NOT
+// require an in-flight turn — a queued entry is cancellable whenever it is
+// still queued.
+// The daemon returns Conflict, saying what became of the message, when the
+// queue no longer holds it.
 type TurnCancelQueuedParams struct {
 	Ref                string `json:"ref"`
 	Index              int    `json:"index"`

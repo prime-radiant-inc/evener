@@ -9,11 +9,14 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/apptranscript"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -57,12 +60,7 @@ func TestDelegateForkContext_OptInHistory(t *testing.T) {
 			if result.Err != nil {
 				t.Fatal(result.Err)
 			}
-			var request llm.Request
-			select {
-			case request = <-adapter.entered:
-			case <-time.After(10 * time.Second): // TRIPWIRE: the scripted provider signals the first request.
-				t.Fatal("child did not issue a request")
-			}
+			request := testwait.Receive(t, "the child's first request", adapter.entered)
 			wantHistory := option == true
 			for _, marker := range []string{"parent-context-sentinel", "current-input-sentinel"} {
 				if got := requestContainsText(request, marker); got != wantHistory {
@@ -113,7 +111,7 @@ func TestDelegateForkContext_OptInHistory(t *testing.T) {
 			if failures, measured := child.FailedToolCallsSnapshot(); !measured || failures != 0 {
 				t.Errorf("child charged for parent's tool failure: %d, measured=%v", failures, measured)
 			}
-			data, err := readTranscriptFull(context.Background(), transcriptPath(root.stateDir, child.id), "")
+			data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(root.stateDir, child.id), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -150,13 +148,9 @@ func TestDelegateForkContext_DescendantsStartClean(t *testing.T) {
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	select {
-	case req := <-grandchild.entered:
-		if requestContainsText(req, "ancestor-context-sentinel") || requestContainsText(req, "middle-assignment-sentinel") || !requestContainsText(req, "grandchild-unit-sentinel") {
-			t.Fatal("grandchild inherited context without opting in")
-		}
-	case <-time.After(10 * time.Second): // TRIPWIRE: real delegate dispatch must reach the scripted grandchild provider.
-		t.Fatal("grandchild did not issue a request")
+	req := testwait.Receive(t, "the grandchild's first request", grandchild.entered)
+	if requestContainsText(req, "ancestor-context-sentinel") || requestContainsText(req, "middle-assignment-sentinel") || !requestContainsText(req, "grandchild-unit-sentinel") {
+		t.Fatal("grandchild inherited context without opting in")
 	}
 }
 
@@ -197,11 +191,7 @@ func TestDelegateForkContext_ColdResumePreservesSnapshot(t *testing.T) {
 	sub.mu.Lock()
 	done := sub.done
 	sub.mu.Unlock()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second): // TRIPWIRE: scripted completion; synchronization is the closed run channel.
-		t.Fatal("child did not complete")
-	}
+	testwait.Receive(t, "the child to complete", done)
 	root.delegateController.mu.Lock()
 	root.delegateController.maxRetainedTerminal = 1
 	root.delegateController.mu.Unlock()
@@ -219,12 +209,7 @@ func TestDelegateForkContext_ColdResumePreservesSnapshot(t *testing.T) {
 	if outcome.result.Err != nil {
 		t.Fatal(outcome.result.Err)
 	}
-	var req llm.Request
-	select {
-	case req = <-resumedAdapter.entered:
-	case <-time.After(10 * time.Second): // TRIPWIRE: the restored runtime must reach the scripted provider.
-		t.Fatal("resumed child did not issue a request")
-	}
+	req := testwait.Receive(t, "the resumed child's first request", resumedAdapter.entered)
 	for _, marker := range []string{"parent-summary-sentinel", "recent-parent-sentinel", "child-unit-sentinel", "followup-sentinel"} {
 		if !requestContainsText(req, marker) {
 			t.Errorf("missing resumed context %s", marker)
@@ -240,7 +225,7 @@ func TestDelegateForkContext_ColdResumePreservesSnapshot(t *testing.T) {
 	if !meta.IsSubagent || meta.DivergenceTurn == 0 || meta.OriginalPrompt != "child-unit-sentinel" || child.reg.Get("ask_user") != nil {
 		t.Fatalf("restored delegate lost identity or gained permissions: %+v", meta)
 	}
-	data, err := readTranscriptFull(context.Background(), transcriptPath(root.stateDir, child.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(root.stateDir, child.id), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +356,7 @@ func TestDelegateContextPreservesQuietCompanionAndQuietYield(t *testing.T) {
 		{Format: schema.TurnFormatIdentity, TurnID: "turn_park", RoundID: "r1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnAssistant, Authorship: author.Clone(), QuietYield: true, Timestamp: ts.Add(4 * time.Second), Message: llm.Assistant(bareProse)},
 	}
 
-	inherited := delegateContextEntries(entriesOf(parent))
+	inherited := delegateConversationEntries(completedDelegateContext(transcripttest.Entries(parent)))
 	if len(inherited) != len(parent) {
 		t.Fatalf("inherited %d entries, want %d completed rounds", len(inherited), len(parent))
 	}

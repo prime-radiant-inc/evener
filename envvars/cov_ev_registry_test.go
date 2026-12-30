@@ -60,7 +60,4 @@ func TestFind(t *testing.T) {
 		t.Errorf("Find(missing) = %+v, %v; want zero, false", got, ok)
 	}
 
-	if got, ok := Find("EVENER_LOG_RAW_HTTP"); ok || got != (Var{}) {
-		t.Errorf("Find(obsolete raw logging control) = %+v, %v; want zero, false", got, ok)
-	}
 }

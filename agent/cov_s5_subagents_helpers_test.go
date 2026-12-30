@@ -52,18 +52,6 @@ func TestS5Cov_LocalEnvPolicyName(t *testing.T) {
 	}
 }
 
-func TestS5Cov_LocalEnvPolicyFromName(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"all", "none", "core_only", "default"} {
-		if _, ok := localEnvPolicyFromName(name); !ok {
-			t.Errorf("localEnvPolicyFromName(%q) should be recognized", name)
-		}
-	}
-	if _, ok := localEnvPolicyFromName("bogus"); ok {
-		t.Error("unknown policy name should not be recognized")
-	}
-}
-
 func TestS5Cov_RestoreFrozenSkillBodies(t *testing.T) {
 	t.Parallel()
 	// No names, no bodies → (nil, nil).

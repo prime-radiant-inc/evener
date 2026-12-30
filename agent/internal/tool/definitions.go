@@ -443,7 +443,7 @@ func DefDelegateWithSandbox(agentTypes []string, sandboxSchema DelegateSandboxSc
 				"isolation": map[string]any{
 					"type":        "string",
 					"enum":        []string{"worktree"},
-					"description": "Git worktree isolation.",
+					"description": "Own git worktree, for delegates that write files.",
 				},
 				"name": map[string]any{
 					"type":        "string",
@@ -536,8 +536,8 @@ func DefDelegateSendNamed(resultTool string) llm.ToolDefinition {
 }
 
 const (
-	peerSendDescription = "A session ref as `to` leaves a message for another top-level session on this hub, waking or resuming it. It is marked as coming from your session and gives no permission on its user's behalf. Message a session only when it changes what one of you does. A reply arrives later as a `<session-notification>`; answer one by sending to its `from`."
-	peerRefDescription  = "session ref (`local:...`) from `job_list` with `peers`, or a notification's `from`"
+	peerSendDescription = "A session ref as `to` leaves a message for another top-level session on this hub or a connected one, waking or resuming it. It is marked as coming from your session and gives no permission on its user's behalf. Message a session only when it changes what one of you does. A reply arrives later as a `<agent-peer-message>`; answer one by sending to its `from`."
+	peerRefDescription  = "session ref (`local:...` or `<host>:...`) from `job_list` with `peers`, or a notification's `from`"
 )
 
 // WithPeerRecipient adds the hub's other sessions as recipients of a
@@ -734,7 +734,7 @@ func DefJobListNamed(resultTool string) llm.ToolDefinition {
 // WithPeerListing adds the argument that lists the hub's other sessions to a
 // job_list definition.
 func WithPeerListing(def llm.ToolDefinition) llm.ToolDefinition {
-	def.Description += " Pass `peers` alone to list this hub's other running sessions and what each says it is working on; check it before changing shared work such as a branch, a pull request, or files outside your worktree."
+	def.Description += " Pass `peers` alone to list the other running sessions on this hub and connected ones, and what each says it is working on; check it before changing shared work such as a branch, a pull request, or files outside your worktree."
 	def.Parameters = CloneSchemaMap(def.Parameters)
 	def.Parameters["properties"].(map[string]any)["peers"] = map[string]any{
 		"type":                 "object",
@@ -1030,9 +1030,8 @@ func DefTaskList(effortLevels []string) llm.ToolDefinition {
 		// strict=true when unset and force-requires every nested property,
 		// which would force strict-mode models to emit "status": "" (enum
 		// violation) or "depends_on": [] on every update item. Opting out keeps
-		// optional fields genuinely omittable; task_list's NormalizeArgs still
-		// drops update values that mean no change (its updatePlaceholders
-		// table), since some models send them anyway.
+		// optional fields genuinely omittable. Some models send them anyway,
+		// so tasktool.NormalizeArgs drops update values that mean no change.
 		Strict: &strictFalse,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -1218,7 +1217,7 @@ func DefDoctorEvener() llm.ToolDefinition {
 // description and enforced by the handler, not the schema. Each arg's own
 // description names the operations that read it.
 func DefManageWorktree() llm.ToolDefinition {
-	desc := "Manage git worktrees for isolated, parallel, or risky work. `prune` removes lanes without unmerged work."
+	desc := "Manage git worktrees for isolated, parallel, or risky work. `sweep` removes every managed worktree in this project that has no unmerged work; `remove` with `name` and `delete_branch=true` clears one lane. `dispose` permanently ends a delegate."
 	return llm.ToolDefinition{
 		Name:        "manage_worktree",
 		Description: desc,
@@ -1229,7 +1228,7 @@ func DefManageWorktree() llm.ToolDefinition {
 				"operation": map[string]any{
 					"type":        "string",
 					"description": "Worktree operation.",
-					"enum":        []string{"create", "list", "switch", "adopt", "exit", "remove", "prune", "unlock", "dispose"},
+					"enum":        []string{"create", "list", "switch", "adopt", "exit", "remove", "sweep", "unlock", "dispose"},
 				},
 				"name": map[string]any{
 					"type":        "string",
@@ -1255,13 +1254,17 @@ func DefManageWorktree() llm.ToolDefinition {
 					"type":        "boolean",
 					"description": "Discard uncommitted changes.",
 				},
+				"keep_branch": map[string]any{
+					"type":        "boolean",
+					"description": "dispose: remove the worktree and keep its branch, merged or not.",
+				},
 				"delete_branch": map[string]any{
 					"type":        "boolean",
 					"description": "Also delete branch on remove.",
 				},
 				"orphaned_delegate_days": map[string]any{
 					"type":        "number",
-					"description": "Prune locks for parents inactive this many days (default 0; positive min ~0.00072).",
+					"description": "Sweep only: also release locked delegate lanes whose parent session is gone or inactive this many days (default 0; positive min ~0.00072).",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
@@ -1286,14 +1289,14 @@ func DefManageWorktree() llm.ToolDefinition {
 // (delegate-lane disposal spec §P1 "Availability"). It is served — under the
 // same tool name — to a worktree-isolated coordinator: a delegate spawned with
 // isolation:"worktree" that itself carries a delegation allowance. Such a
-// session lives inside its own lane; letting it create/switch/remove/prune
+// session lives inside its own lane; letting it create/switch/remove/sweep
 // worktrees would let it disturb the sibling lanes its parent created (see
 // rootOnlyWorktreeTools), so the schema exposes only the dispose operation —
 // retiring its OWN sub-delegates' lanes. The registry can add or remove only
 // whole tools, not individual operations, so the handler enforces the same
 // restriction in-line (session_tools_worktree.go).
 func DefManageWorktreeDisposeOnly() llm.ToolDefinition {
-	desc := "Dispose one of your own delegates' isolation worktree lanes by `id`: unlocks, removes worktree, deletes branch, and marks disposed."
+	desc := "Dispose one of your own delegates' isolation worktree lanes by `id`: unlocks, removes worktree, deletes branch (kept with `keep_branch`), and permanently ends the delegate."
 	return llm.ToolDefinition{
 		Name:        "manage_worktree",
 		Description: desc,
@@ -1317,6 +1320,10 @@ func DefManageWorktreeDisposeOnly() llm.ToolDefinition {
 				"force_dirty": map[string]any{
 					"type":        "boolean",
 					"description": "Discard uncommitted changes.",
+				},
+				"keep_branch": map[string]any{
+					"type":        "boolean",
+					"description": "dispose: remove the worktree and keep its branch, merged or not.",
 				},
 			},
 			"required": []string{"operation"},

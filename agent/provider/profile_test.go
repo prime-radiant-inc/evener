@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,17 @@ func fixtureRegistryWith(t *testing.T, extra map[string]registry.Provider) *regi
 		t.Fatalf("registry: %v", err)
 	}
 	return r
+}
+
+// gatewayProvider is a chat-completions gateway instance carrying the given
+// per-model rows, the providers.toml [providers.gw.models.x] table as the
+// registry sees it. Pass it to fixtureRegistryWith under the name "gw".
+func gatewayProvider(models map[string]registry.Model) registry.Provider {
+	return registry.Provider{
+		Base: "openai", Protocol: registry.ProtocolOpenAIChat, Surface: registry.SurfaceGeneric, APIKey: "k",
+		Transport: registry.Transport{BaseURL: "https://gw.example.com/v1"},
+		Models:    models,
+	}
 }
 
 func mustResolve(t *testing.T, r *registry.Registry, ref string) *Profile {
@@ -155,6 +167,9 @@ func TestProfileFactsComeFromCaps(t *testing.T) {
 	if !unknown.SupportsReasoning() {
 		t.Fatal("unknown reasoning is not disabled reasoning")
 	}
+	if levels := unknown.ReasoningEffortLevels(); len(levels) != 0 {
+		t.Fatalf("an uncatalogued model advertises no effort ladder, got %v", levels)
+	}
 }
 
 // TestProfileReasoningDisabledClearsTheLadder pins §7.4: an explicit
@@ -243,22 +258,41 @@ func TestWithModelCarriesCommunicateOverrides(t *testing.T) {
 	}
 }
 
+// An id the instance cannot resolve at all (the Codex allowlist) is kept
+// verbatim on the instance, so the allowlist's membership check reports it.
+func TestWithModelKeepsAnIDOffTheCodexAllowlistVerbatim(t *testing.T) {
+	codex := mustResolve(t, fixtureRegistry(t), "openai-codex/gpt-5.6")
+	off := codex.WithModel("not-on-the-allowlist")
+	if off.ID() != "openai-codex" || off.Model() != "not-on-the-allowlist" {
+		t.Fatalf("an id off the allowlist = %s/%s, want openai-codex/not-on-the-allowlist", off.ID(), off.Model())
+	}
+}
+
 // TestWithResolvedReplacesFacts pins the live-listing seam: the profile is
 // rebuilt from the fresh record, per-session overrides survive it.
 func TestWithResolvedReplacesFacts(t *testing.T) {
 	p := mustResolve(t, fixtureRegistry(t), "work/glm-5")
+	baseWindow, baseEfforts := p.ContextWindowSize(), p.ReasoningEffortLevels()
 	res := p.Resolved()
 	res.Caps.ContextWindow = new(272000)
 	res.Caps.EffortValues = []string{"low", "high"}
 	q := p.WithResolved(res)
-	if q.ContextWindowSize() != 272000 || strings.Join(q.ReasoningEffortLevels(), ",") != "low,high" || p.ContextWindowSize() == 272000 {
+	if q == p || q.ContextWindowSize() != 272000 || strings.Join(q.ReasoningEffortLevels(), ",") != "low,high" || p.ContextWindowSize() == 272000 {
 		t.Fatalf("WithResolved clones with the new record: %d %v", q.ContextWindowSize(), q.ReasoningEffortLevels())
 	}
 	assertTaskListEffortEnum(t, q, []string{"low", "high"})
+	if p.ContextWindowSize() != baseWindow || !slices.Equal(p.ReasoningEffortLevels(), baseEfforts) {
+		t.Fatalf("WithResolved changed its base profile: %d %v, want %d %v", p.ContextWindowSize(), p.ReasoningEffortLevels(), baseWindow, baseEfforts)
+	}
+	assertTaskListEffortEnum(t, p, baseEfforts)
 	cheap := WithCheapModel(p, "gw/tiny")
 	kept := cheap.WithResolved(res)
 	if kept.ContextWindowSize() != 272000 || kept.CheapModelRefString() != "gw/tiny" {
 		t.Fatalf("routing survives WithResolved: %d %q", kept.ContextWindowSize(), kept.CheapModelRefString())
+	}
+	decided := WithAllowedDecisions(p, []string{"ship", "hold"}).WithResolved(res)
+	if _, bound := communicateOutputProperties(t, decided)["decision"]; !bound || !decided.HasCommunicateOutputOverride() {
+		t.Fatal("WithResolved dropped the bound communicate decisions")
 	}
 	if (*Profile)(nil).WithResolved(res) != nil {
 		t.Fatal("nil profile stays nil")
@@ -429,5 +463,635 @@ func TestProfileCompactionThreshold(t *testing.T) {
 	unknownWindow := withCaps(nil, nil, new(250_000))
 	if got := unknownWindow.CompactionThreshold(); got != 250_000 {
 		t.Fatalf("unknown window CompactionThreshold() = %d, want 250000", got)
+	}
+}
+
+// instanceRegistry is fixtureRegistry plus the instance shapes the identity,
+// model-switch, and tool-list tests resolve on: curated names, renamed
+// instances backed by a base provider, and OpenRouter reached over the
+// Anthropic protocol (spec §14.1), where every model it serves is an
+// Anthropic-surface model.
+func instanceRegistry(t *testing.T) *registry.Registry {
+	return fixtureRegistryWith(t, map[string]registry.Provider{
+		"minimax":         {APIKey: "k"},
+		"kimi-for-coding": {APIKey: "k"},
+		"moonshotai":      {APIKey: "k"},
+		"kimi":            {Base: "moonshotai", APIKey: "k"},
+		"glm":             {Base: "zai", APIKey: "k"},
+		"orclaude":        {Base: "openrouter", Protocol: registry.ProtocolAnthropic, Surface: registry.SurfaceAnthropic, APIKey: "k"},
+		"work-kimi":       {Base: "moonshotai", APIKey: "k"},
+		"work-google":     {Base: "google", APIKey: "k"},
+		"work-anthropic":  {Base: "anthropic", APIKey: "k"},
+		"work-claude":     {Base: "anthropic", APIKey: "k"},
+		"work-router":     {Base: "openrouter", APIKey: "k"},
+		"plaingw": {
+			Base: "openai-compatible", APIKey: "k",
+			Transport: registry.Transport{BaseURL: "https://plaingw.example.com/v1"},
+		},
+	})
+}
+
+// instanceOf is the instance half of a "instance/model" reference.
+func instanceOf(ref string) string {
+	instance, _, _ := strings.Cut(ref, "/")
+	return instance
+}
+
+func toolNames(p *Profile) []string {
+	names := make([]string, 0, len(p.ToolDefinitions()))
+	for _, td := range p.ToolDefinitions() {
+		names = append(names, td.Name)
+	}
+	return names
+}
+
+// TestProfileToolListsPerSurface pins the exact, ordered canonical tool list
+// each surface advertises. Provider-specific renaming (shell to exec_command,
+// grep to grep_files) happens at the agent wire edge, so these are the
+// canonical names.
+func TestProfileToolListsPerSurface(t *testing.T) {
+	r := instanceRegistry(t)
+	anthropicStyle := []string{
+		"read_file", "write_file", "edit_file", "shell", "grep", "glob",
+		"job_status", "job_list", "job_stop", "delegate", "job_watch", "delegate_send",
+		"task_list", "web_fetch", "communicate", "use_skill",
+	}
+	for _, tc := range []struct {
+		ref  string
+		want []string
+	}{
+		{"openai/gpt-5.2", []string{
+			"read_file", "apply_patch", "write_file", "shell", "grep", "glob",
+			"job_status", "job_list", "job_stop", "delegate", "job_watch", "delegate_send",
+			"task_list", "web_fetch", "communicate", "use_skill",
+		}},
+		{"anthropic/claude-test", anthropicStyle},
+		// MiniMax speaks the Anthropic protocol, so it carries the Anthropic
+		// toolset: edit_file and use_skill, no apply_patch.
+		{"minimax/MiniMax-M2.7", anthropicStyle},
+		{"google/gemini-test", []string{
+			"read_file", "write_file", "edit_file", "shell", "grep", "glob", "list_dir",
+			"job_status", "job_list", "job_stop", "delegate", "job_watch", "delegate_send",
+			"task_list", "web_fetch", "communicate", "use_skill",
+		}},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			if got := toolNames(mustResolve(t, r, tc.ref)); !slices.Equal(got, tc.want) {
+				t.Fatalf("tool list mismatch:\n got: %v\nwant: %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Every instance shape, not only the three first-party surfaces, advertises
+// use_skill.
+func TestProfileAdvertisesUseSkillOnEveryInstanceShape(t *testing.T) {
+	r := instanceRegistry(t)
+	for _, ref := range []string{
+		"openai/gpt-5.2", "anthropic/claude-test", "google/gemini-test", "minimax/MiniMax-M2.7",
+		"orclaude/anthropic/claude-test", "openrouter/openai/gpt-test",
+		"kimi/kimi-test", "glm/glm-test", "ollama/llama3",
+	} {
+		t.Run(ref, func(t *testing.T) {
+			if findToolDef(mustResolve(t, r, ref), "use_skill") == nil {
+				t.Fatalf("%s does not advertise use_skill", ref)
+			}
+		})
+	}
+}
+
+// TestProfileRegistryKeys pins the surface/protocol/provider-id/instance
+// quadruple each fixture resolves to (spec §7.5).
+func TestProfileRegistryKeys(t *testing.T) {
+	r := instanceRegistry(t)
+	for _, tc := range []struct {
+		name, ref                           string
+		surface, protocol, providerID, inst string
+	}{
+		{"openai", "openai/gpt-5.2", registry.SurfaceOpenAI, registry.ProtocolOpenAIResponses, "openai", "openai"},
+		{"anthropic", "anthropic/claude-test", registry.SurfaceAnthropic, registry.ProtocolAnthropic, "anthropic", "anthropic"},
+		{"gemini", "google/gemini-test", registry.SurfaceGoogle, registry.ProtocolGoogle, "google", "google"},
+		{"minimax", "minimax/MiniMax-M2.7", registry.SurfaceAnthropic, registry.ProtocolAnthropic, "minimax", "minimax"},
+		{"openrouter over anthropic", "orclaude/anthropic/claude-test", registry.SurfaceAnthropic, registry.ProtocolAnthropic, "openrouter", "orclaude"},
+		{"kimi for coding", "kimi-for-coding/k3", registry.SurfaceAnthropic, registry.ProtocolAnthropic, "kimi-for-coding", "kimi-for-coding"},
+		{"openrouter", "openrouter/openai/gpt-test", registry.SurfaceGeneric, registry.ProtocolOpenAIChat, "openrouter", "openrouter"},
+		{"kimi", "kimi/kimi-test", registry.SurfaceGeneric, registry.ProtocolOpenAIChat, "moonshotai", "kimi"},
+		{"glm", "glm/glm-test", registry.SurfaceGeneric, registry.ProtocolOpenAIChat, "zai", "glm"},
+		{"ollama", "ollama/llama3", registry.SurfaceGeneric, registry.ProtocolOpenAIChat, "ollama", "ollama"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := mustResolve(t, r, tc.ref)
+			if p.Surface() != tc.surface || p.Protocol() != tc.protocol || p.ProviderID() != tc.providerID || p.ID() != tc.inst {
+				t.Fatalf("keys = %s/%s/%s on %s, want %s/%s/%s on %s",
+					p.Surface(), p.Protocol(), p.ProviderID(), p.ID(), tc.surface, tc.protocol, tc.providerID, tc.inst)
+			}
+		})
+	}
+}
+
+// Each first-party provider curates its own cheap_model; the exact values are
+// what side calls (naming, summarization, web fetch) route to.
+func TestProfileCheapModelIsCuratedPerProvider(t *testing.T) {
+	r := fixtureRegistry(t)
+	for _, tc := range []struct{ ref, want string }{
+		{"openai/gpt-5.2", "gpt-4.1-nano"},
+		{"anthropic/claude-opus-4-6", "claude-haiku-4-5"},
+		{"google/gemini-3-pro", "gemini-3.5-flash-lite"},
+	} {
+		if got := mustResolve(t, r, tc.ref).CheapModel(); got != tc.want {
+			t.Errorf("%s CheapModel() = %q, want %q", tc.ref, got, tc.want)
+		}
+	}
+}
+
+// An instance with no cheap_model anywhere (configured, instance row, or
+// curated base) routes auxiliary work to the active instance and model rather
+// than to nothing.
+func TestProfileCheapModelRefDefaultsToPrimary(t *testing.T) {
+	p := mustResolve(t, instanceRegistry(t), "plaingw/some-model")
+	if got := p.ConfiguredCheapModel(); got != "" {
+		t.Fatalf("fixture has a configured cheap model %q; the test needs none", got)
+	}
+	providerName, model := p.CheapModelRef()
+	if providerName != p.ID() || model != p.Model() {
+		t.Fatalf("CheapModelRef = (%q, %q), want the primary (%q, %q)", providerName, model, p.ID(), p.Model())
+	}
+	// The persistable form does not fall back: empty means "not configured".
+	if got := p.CheapModelRefString(); got != "" {
+		t.Fatalf("CheapModelRefString = %q, want empty when no cheap model is configured", got)
+	}
+}
+
+// A model switch on one instance keeps the instance, re-resolves the clone,
+// preserves its tools, and leaves the original untouched.
+func TestWithModelClonesWithinTheInstance(t *testing.T) {
+	orig := NewOpenAIProfile("gpt-5.2")
+	cloned := orig.WithModel("gpt-4.1-mini")
+	if cloned.Model() != "gpt-4.1-mini" || cloned.ID() != orig.ID() {
+		t.Fatalf("clone = %s/%s, want %s/gpt-4.1-mini", cloned.ID(), cloned.Model(), orig.ID())
+	}
+	if orig.Model() != "gpt-5.2" {
+		t.Fatalf("original model mutated: %q", orig.Model())
+	}
+	if !slices.Equal(toolNames(cloned), toolNames(orig)) {
+		t.Fatalf("tools changed across the switch: %v vs %v", toolNames(cloned), toolNames(orig))
+	}
+}
+
+// A namespaced model id the instance itself serves ("minimax/minimax-m2.7" on
+// OpenRouter) passes through verbatim: the slash is part of the id, not an
+// instance switch, so a model switch cannot silently drop the instance's
+// routing. Upstream namespaces (anthropic, openai, google, minimax, deepseek)
+// stay model namespaces.
+func TestWithModelKeepsNamespacedIDsOnTheInstance(t *testing.T) {
+	r := instanceRegistry(t)
+	for _, tc := range []struct {
+		start  string
+		inputs []string
+	}{
+		{"openrouter/anthropic/claude-3-haiku-20240307", []string{"minimax/minimax-m2.7", "anthropic/claude-3-haiku-20240307", "deepseek/deepseek-r1"}},
+		{"openrouter/x", []string{"anthropic/claude-3-haiku", "openai/gpt-5", "google/gemini-3", "minimax/minimax-m2.7", "deepseek/deepseek-r1"}},
+		{"orclaude/minimax/minimax-m2.7", []string{"minimax/minimax-m2.7", "anthropic/claude-3-5-sonnet"}},
+		{"orclaude/x", []string{"anthropic/claude-3-5-sonnet", "minimax/minimax-m2.7"}},
+	} {
+		for _, input := range tc.inputs {
+			t.Run(tc.start+"_"+input, func(t *testing.T) {
+				cloned := mustResolve(t, r, tc.start).WithModel(input)
+				if cloned.ID() != instanceOf(tc.start) || cloned.Model() != input {
+					t.Fatalf("WithModel(%q) = %s/%s, want %s/%s", input, cloned.ID(), cloned.Model(), instanceOf(tc.start), input)
+				}
+			})
+		}
+	}
+}
+
+// WithModel strips the instance's own name from a "<instance>/<model>"
+// reference, whether or not the instance is a meta-provider, so the wire
+// carries the canonical bare model.
+func TestWithModelStripsTheInstanceOwnPrefix(t *testing.T) {
+	r := instanceRegistry(t)
+	for _, tc := range []struct{ start, input, wantModel string }{
+		{"openai/gpt-5.4", "openai/gpt-5.4-mini", "gpt-5.4-mini"},
+		{"openrouter/x", "openrouter/anthropic/claude-3-haiku-20240307", "anthropic/claude-3-haiku-20240307"},
+		{"openrouter/x", "openrouter/minimax/minimax-m2.7", "minimax/minimax-m2.7"},
+		{"orclaude/x", "orclaude/anthropic/claude-3-5-sonnet", "anthropic/claude-3-5-sonnet"},
+		{"kimi/placeholder", "kimi/kimi-k2.5", "kimi-k2.5"},
+		{"glm/placeholder", "glm/glm-5", "glm-5"},
+	} {
+		t.Run(tc.start+"_"+tc.input, func(t *testing.T) {
+			cloned := mustResolve(t, r, tc.start).WithModel(tc.input)
+			if cloned.ID() != instanceOf(tc.start) || cloned.Model() != tc.wantModel {
+				t.Fatalf("WithModel(%q) = %s/%s, want %s/%s", tc.input, cloned.ID(), cloned.Model(), instanceOf(tc.start), tc.wantModel)
+			}
+		})
+	}
+}
+
+// A same-instance model switch re-resolves every fact, notably the context
+// window: a stale window is silent context truncation when a session moves
+// between OpenRouter-routed models of different sizes.
+func TestWithModelRecomputesCatalogFactsOnMetaProviders(t *testing.T) {
+	r := instanceRegistry(t)
+
+	haiku := mustResolve(t, r, "openrouter/anthropic/claude-3-haiku-20240307")
+	if haiku.ContextWindowSize() != 200_000 || haiku.Model() != "anthropic/claude-3-haiku-20240307" {
+		t.Fatalf("namespaced anthropic id on openrouter = %d, %q; want 200000 under the namespaced wire model", haiku.ContextWindowSize(), haiku.Model())
+	}
+	minimax := mustResolve(t, r, "openrouter/minimax/minimax-m2.7")
+	if minimax.ContextWindowSize() != 204_800 {
+		t.Fatalf("namespaced minimax id on openrouter = %d, want 204800 from its own row", minimax.ContextWindowSize())
+	}
+	if got := haiku.WithModel("minimax/minimax-m2.7").ContextWindowSize(); got != minimax.ContextWindowSize() {
+		t.Fatalf("WithModel kept the old window: %d, want %d", got, minimax.ContextWindowSize())
+	}
+
+	sonnet := mustResolve(t, r, "orclaude/anthropic/claude-3-5-sonnet")
+	cloned := sonnet.WithModel("anthropic/claude-3-haiku-20240307")
+	fresh := mustResolve(t, r, "orclaude/anthropic/claude-3-haiku-20240307")
+	if cloned.ID() != "orclaude" || cloned.Model() != "anthropic/claude-3-haiku-20240307" || cloned.ContextWindowSize() != fresh.ContextWindowSize() {
+		t.Fatalf("orclaude switch = %s/%s window %d, want orclaude/anthropic/claude-3-haiku-20240307 window %d",
+			cloned.ID(), cloned.Model(), cloned.ContextWindowSize(), fresh.ContextWindowSize())
+	}
+}
+
+// A model switch keeps the app layer's communicate schema whichever way it is
+// routed: re-resolved on the same instance, or kept verbatim for a reference
+// to another instance, which is the session resolver's job. A silent revert
+// would change the contract the caller bound.
+func TestWithModelCarriesCommunicateOutputSchemaAcrossSwitches(t *testing.T) {
+	r := instanceRegistry(t)
+	custom := map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{"my_field": map[string]any{"type": "string"}},
+		"required":             []any{"my_field"},
+		"additionalProperties": false,
+	}
+	for _, tc := range []struct{ name, start, model string }{
+		{"cross-instance openai to ollama", "openai/gpt-5.4", "ollama/llama3.1"},
+		{"cross-instance openrouter to ollama", "openrouter/anthropic/claude-3-haiku-20240307", "ollama/llama3.1"},
+		{"cross-instance openai to anthropic", "openai/gpt-5.4", "anthropic/claude-3-opus"},
+		{"same-instance openrouter", "openrouter/anthropic/claude-3-haiku-20240307", "anthropic/claude-3-5-sonnet"},
+		{"same-instance orclaude", "orclaude/anthropic/claude-3-5-sonnet", "anthropic/claude-3-haiku-20240307"},
+		{"same-instance kimi", "kimi/kimi-k2.5", "kimi-k2.6"},
+		{"same-instance ollama", "ollama/llama3.1", "llama3.2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := mustResolve(t, r, tc.start)
+			bound, err := WithCommunicateOutputSchema(base, custom)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if base.HasCommunicateOutputOverride() || !bound.HasCommunicateOutputOverride() {
+				t.Fatal("only the profile bound to an output schema is marked as overridden")
+			}
+			switched := bound.WithModel(tc.model)
+			if !switched.HasCommunicateOutputOverride() {
+				t.Fatalf("WithModel(%q) lost the override marker", tc.model)
+			}
+			if switched.Model() != tc.model && instanceOf(tc.model) == instanceOf(tc.start) {
+				t.Fatalf("fixture did not switch the model: %q", switched.Model())
+			}
+			if _, ok := communicateOutputProperties(t, switched)["my_field"]; !ok {
+				t.Fatalf("WithModel(%q) dropped the bound communicate output schema", tc.model)
+			}
+			if got := WithCheapModel(base, "other/tiny").WithModel(tc.model).CheapModelRefString(); got != "other/tiny" {
+				t.Fatalf("WithModel(%q) left the configured cheap model as %q, want other/tiny", tc.model, got)
+			}
+		})
+	}
+}
+
+// A renamed instance keeps the name the user gave it and inherits its base's
+// facts; both survive a model switch.
+func TestNamedInstanceKeepsItsIdentityAndInheritsBaseFacts(t *testing.T) {
+	r := instanceRegistry(t)
+	work := mustResolve(t, r, "work-kimi/kimi-k2.5")
+	if work.ID() != "work-kimi" || work.ProviderID() != "moonshotai" {
+		t.Fatalf("named instance = %s/%s, want work-kimi/moonshotai", work.ID(), work.ProviderID())
+	}
+	rebuilt := work.WithModel("kimi-k3")
+	if rebuilt.ID() != "work-kimi" || rebuilt.ProviderID() != "moonshotai" || rebuilt.Model() != "kimi-k3" {
+		t.Fatalf("after WithModel = %s/%s/%s", rebuilt.ID(), rebuilt.ProviderID(), rebuilt.Model())
+	}
+
+	// The base's curated cheap_model rides along with the name.
+	for _, tc := range []struct{ name, base, model string }{
+		{"work-kimi", "moonshotai", "kimi-k2.5"},
+		{"work-google", "google", "gemini-2.5-pro"},
+		{"work-anthropic", "anthropic", "claude-opus-4-6"},
+	} {
+		want := mustResolve(t, r, tc.base+"/"+tc.model).CheapModel()
+		if want == "" || want == tc.model {
+			t.Fatalf("%s curates no cheap model distinct from %q; the fixture proves nothing", tc.base, tc.model)
+		}
+		if got := mustResolve(t, r, tc.name+"/"+tc.model).CheapModel(); got != want {
+			t.Fatalf("%s CheapModel() = %q, want %s's curated %q", tc.name, got, tc.base, want)
+		}
+	}
+
+	// The window comes from the base provider's record, not from the name.
+	direct := mustResolve(t, r, "anthropic/claude-opus-4-6")
+	renamed := mustResolve(t, r, "work-claude/claude-opus-4-6")
+	if direct.ContextWindowSize() == 0 || renamed.ContextWindowSize() != direct.ContextWindowSize() {
+		t.Fatalf("window = %d, want the base's %d", renamed.ContextWindowSize(), direct.ContextWindowSize())
+	}
+	if rebuilt := renamed.WithModel("claude-opus-4-5"); rebuilt.ID() != "work-claude" || rebuilt.ProviderID() != "anthropic" {
+		t.Fatalf("after WithModel = %s/%s", rebuilt.ID(), rebuilt.ProviderID())
+	}
+}
+
+// A renamed OpenRouter instance keeps a namespaced upstream id verbatim: the
+// slash is part of the model id, not an instance switch.
+func TestNamedOpenRouterInstanceKeepsUpstreamNamespace(t *testing.T) {
+	orWork := mustResolve(t, instanceRegistry(t), "work-router/anthropic/claude-3-haiku-20240307")
+	cloned := orWork.WithModel("minimax/minimax-m2.7")
+	if cloned.ID() != "work-router" || cloned.Model() != "minimax/minimax-m2.7" {
+		t.Fatalf("WithModel = %s/%s, want work-router/minimax/minimax-m2.7", cloned.ID(), cloned.Model())
+	}
+	// The MiniMax-over-OpenRouter reasoning arrangement is a registry cap, not
+	// an injected provider option.
+	if cloned.ProviderOptions() != nil {
+		t.Fatalf("chat-completions sends no extras: %+v", cloned.ProviderOptions())
+	}
+	if got := registry.StringValue(cloned.Resolved().Caps.ReasoningField); got != "reasoning_details" {
+		t.Fatalf("reasoning_field = %q, want reasoning_details from the openrouter minimax glob", got)
+	}
+}
+
+// The knowledge cutoff a profile reports is the row's own, per provider.
+func TestProfileKnowledgeCutoffIsTheRows(t *testing.T) {
+	r := fixtureRegistry(t)
+	for _, ref := range []string{"openai/gpt-5.2", "anthropic/claude-opus-4-6", "google/gemini-2.5-pro"} {
+		p := mustResolve(t, r, ref)
+		want := registry.StringValue(p.Resolved().Caps.KnowledgeCutoff)
+		if want == "" {
+			t.Fatalf("the catalog carries no knowledge cutoff for %s", ref)
+		}
+		if got := p.KnowledgeCutoff(); got != want {
+			t.Errorf("%s KnowledgeCutoff() = %q, want the row's %q", ref, got, want)
+		}
+	}
+}
+
+// Gemini requests carry permissive safety settings for coding-agent use: at
+// least one, and every one at block_only_high.
+func TestProfileGeminiSafetySettingsAreBlockOnlyHigh(t *testing.T) {
+	opts := mustResolve(t, fixtureRegistry(t), "google/gemini-2.5-flash").ProviderOptions()
+	gemini, ok := opts[registry.ProtocolGoogle].(map[string]any)
+	if !ok {
+		t.Fatalf("opts[%q] = %T, want map[string]any", registry.ProtocolGoogle, opts[registry.ProtocolGoogle])
+	}
+	settings, ok := gemini["safety_settings"].([]map[string]any)
+	if !ok {
+		t.Fatalf("safety_settings = %T, want []map[string]any", gemini["safety_settings"])
+	}
+	if len(settings) == 0 {
+		t.Fatal("expected at least one safety setting")
+	}
+	for _, s := range settings {
+		if threshold, _ := s["threshold"].(string); threshold != "block_only_high" {
+			t.Errorf("safety threshold for %v = %q, want block_only_high", s["type"], threshold)
+		}
+	}
+}
+
+// ProviderOptions builds a fresh map on every call, so a caller that layers
+// its own keys onto the result cannot leak them into the profile.
+func TestProfileProviderOptionsAreNotAliased(t *testing.T) {
+	p := mustResolve(t, fixtureRegistry(t), "google/gemini-2.5-pro")
+	google, ok := p.ProviderOptions()[registry.ProtocolGoogle].(map[string]any)
+	if !ok {
+		t.Fatalf("missing %s key", registry.ProtocolGoogle)
+	}
+	google["injected"] = "bad"
+	fresh, _ := p.ProviderOptions()[registry.ProtocolGoogle].(map[string]any)
+	if _, found := fresh["injected"]; found {
+		t.Fatal("mutating a returned provider-options map affected the profile")
+	}
+}
+
+// Sonnet 4.5's 1M window is GA, and so is prompt caching: neither the base row
+// nor the [1m] spelling sends an anthropic-beta header. Any value means a
+// retired beta crept back onto every request.
+func TestAnthropicProfileSendsNoBetaHeader(t *testing.T) {
+	r := fixtureRegistry(t)
+	for _, ref := range []string{"anthropic/claude-sonnet-4-5", "anthropic/claude-sonnet-4-5[1m]"} {
+		if bh := mustResolve(t, r, ref).Resolved().Headers["anthropic-beta"]; bh != "" {
+			t.Errorf("%s carries anthropic-beta %q, want no header", ref, bh)
+		}
+	}
+}
+
+// Context windows resolve from the row: Sonnet 4.5 is 1M on its base row
+// (dated spelling included), the [1m] alias resolves to the same window and
+// keeps its suffix in the model string, and Gemini is at least 1M.
+func TestProfileContextWindowsComeFromTheRow(t *testing.T) {
+	r := fixtureRegistry(t)
+	if got := mustResolve(t, r, "anthropic/claude-sonnet-4-5-20250929").ContextWindowSize(); got != 1_000_000 {
+		t.Errorf("claude-sonnet-4-5-20250929 window = %d, want 1000000", got)
+	}
+	aliased := mustResolve(t, r, "anthropic/claude-sonnet-4-5[1m]")
+	if aliased.ContextWindowSize() != 1_000_000 || aliased.Model() != "claude-sonnet-4-5[1m]" {
+		t.Errorf("claude-sonnet-4-5[1m] = %q window %d, want the suffix kept and 1000000", aliased.Model(), aliased.ContextWindowSize())
+	}
+	if got := mustResolve(t, r, "google/gemini-2.5-flash").ContextWindowSize(); got < 1_000_000 {
+		t.Errorf("gemini-2.5-flash window = %d, want at least 1000000", got)
+	}
+}
+
+// Opus 4.5 is the pair whose [1m] alias still moves the window: switching up
+// and back down follows the row each time and never touches the original.
+func TestWithModelRoundTripsTheContextWindowOnAnthropic(t *testing.T) {
+	orig := mustResolve(t, fixtureRegistry(t), "anthropic/claude-opus-4-5")
+	if orig.ContextWindowSize() != 200_000 {
+		t.Fatalf("orig window = %d, want 200000", orig.ContextWindowSize())
+	}
+	upgraded := orig.WithModel("claude-opus-4-5[1m]")
+	if upgraded.ContextWindowSize() != 1_000_000 || upgraded.Model() != "claude-opus-4-5[1m]" {
+		t.Fatalf("upgraded = %q window %d, want claude-opus-4-5[1m] window 1000000", upgraded.Model(), upgraded.ContextWindowSize())
+	}
+	if downgraded := upgraded.WithModel("claude-opus-4-5"); downgraded.ContextWindowSize() != 200_000 {
+		t.Fatalf("downgraded window = %d, want 200000", downgraded.ContextWindowSize())
+	}
+	if orig.ContextWindowSize() != 200_000 {
+		t.Fatalf("original mutated: window = %d", orig.ContextWindowSize())
+	}
+}
+
+// MiniMax's direct platform is an Anthropic-protocol instance with its own
+// window and reasoning support.
+func TestMiniMaxProfileFacts(t *testing.T) {
+	p := mustResolve(t, instanceRegistry(t), "minimax/MiniMax-M2.7")
+	if p.ID() != "minimax" || p.Model() != "MiniMax-M2.7" || p.ContextWindowSize() != 204_800 || !p.SupportsReasoning() {
+		t.Fatalf("minimax = %s/%s window %d reasoning %v, want minimax/MiniMax-M2.7 window 204800 reasoning true",
+			p.ID(), p.Model(), p.ContextWindowSize(), p.SupportsReasoning())
+	}
+}
+
+// A profile keeps the registry it resolved on across a model switch, so the
+// clone's facts and the client's catalog stay the same one.
+func TestWithModelKeepsTheProfileRegistry(t *testing.T) {
+	r := fixtureRegistry(t)
+	p := mustResolve(t, r, "anthropic/claude-opus-5")
+	if p.Registry() != r {
+		t.Fatal("a resolved profile reports the registry it resolved on")
+	}
+	if p.WithModel("claude-sonnet-4-5").Registry() != r {
+		t.Fatal("WithModel changed the profile's registry")
+	}
+}
+
+// Every accessor that hands out a slice or map returns a copy, on each surface
+// and instance shape the agent drives: a caller that edits what it got cannot
+// change the profile. The ladder accessor is checked against the row's own
+// record, since returning that slice would alias the registry's data.
+func TestProfileAccessorsReturnCopies(t *testing.T) {
+	r := fixtureRegistry(t)
+	sliceAccessors := map[string]func(*Profile) []string{
+		"ProjectDocFiles":       (*Profile).ProjectDocFiles,
+		"ReasoningEffortLevels": (*Profile).ReasoningEffortLevels,
+		"InputModalities":       (*Profile).InputModalities,
+		"Warnings":              (*Profile).Warnings,
+	}
+	exercised := map[string]bool{}
+	for _, tc := range []struct{ ref, instance, model, surface string }{
+		{"openai/gpt-5.5", "openai", "gpt-5.5", registry.SurfaceOpenAI},
+		{"anthropic/claude-opus-5", "anthropic", "claude-opus-5", registry.SurfaceAnthropic},
+		{"google/gemini-3-pro", "google", "gemini-3-pro", registry.SurfaceGoogle},
+		{"work/glm-5", "work", "glm-5", registry.SurfaceGeneric},
+		{"orclaude/minimax/minimax-m3", "orclaude", "minimax/minimax-m3", registry.SurfaceAnthropic},
+		{"openrouter/openai/gpt-5.5", "openrouter", "openai/gpt-5.5", registry.SurfaceOpenAI},
+		{"ollama/llama3.1", "ollama", "llama3.1", registry.SurfaceGeneric},
+		{"anthropic/claude-new-thing", "anthropic", "claude-new-thing", registry.SurfaceAnthropic},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			p := mustResolve(t, r, tc.ref)
+			if p.ID() != tc.instance || p.Model() != tc.model || p.Surface() != tc.surface {
+				t.Fatalf("identity = %s/%s %s, want %s/%s %s", p.ID(), p.Model(), p.Surface(), tc.instance, tc.model, tc.surface)
+			}
+			if got := p.ConfiguredCheapModel(); got != "" {
+				t.Fatalf("a freshly resolved profile has configured cheap model %q", got)
+			}
+
+			defs := p.ToolDefinitions()
+			if len(defs) == 0 {
+				t.Fatal("profile advertises no tools")
+			}
+			defs[0].Name = "mutated"
+			if again := p.ToolDefinitions(); again[0].Name == "mutated" {
+				t.Fatal("ToolDefinitions exposed its slice")
+			}
+
+			for name, accessor := range sliceAccessors {
+				values := accessor(p)
+				if len(values) == 0 {
+					continue
+				}
+				exercised[name] = true
+				want := slices.Clone(values)
+				values[0] = "mutated"
+				if again := accessor(p); !slices.Equal(again, want) {
+					t.Fatalf("%s exposed its slice: %v, want %v", name, again, want)
+				}
+			}
+			if levels := p.ReasoningEffortLevels(); len(levels) > 0 {
+				levels[0] = "mutated"
+				if row := p.Resolved().Caps.EffortValues; row[0] == "mutated" {
+					t.Fatal("ReasoningEffortLevels aliased the row's effort ladder")
+				}
+			}
+
+			if names := p.ToolNameMap(); names != nil {
+				exercised["ToolNameMap"] = true
+				for key, value := range names {
+					names[key] = "mutated"
+					if again := p.ToolNameMap(); again[key] != value {
+						t.Fatalf("ToolNameMap exposed its map: %q -> %q, want %q", key, again[key], value)
+					}
+					break
+				}
+			}
+		})
+	}
+	for _, name := range []string{"ProjectDocFiles", "ReasoningEffortLevels", "InputModalities", "Warnings", "ToolNameMap"} {
+		if !exercised[name] {
+			t.Errorf("no resolved profile had a non-empty %s to check", name)
+		}
+	}
+}
+
+func TestCloneStringSlice(t *testing.T) {
+	if got := cloneStringSlice(nil); got != nil {
+		t.Fatalf("cloneStringSlice(nil) = %#v, want nil", got)
+	}
+	in := []string{"a", "b"}
+	got := cloneStringSlice(in)
+	if !slices.Equal(got, in) {
+		t.Fatalf("cloneStringSlice = %v, want %v", got, in)
+	}
+	got[0] = "changed"
+	if in[0] != "a" {
+		t.Fatal("cloneStringSlice aliased its input")
+	}
+}
+
+// A surface with no vendor conventions falls back to AGENTS.md and canonical
+// tool names, so a profile on a surface this build does not know is still
+// usable.
+func TestSurfaceConventionsFallBackToAgentsMD(t *testing.T) {
+	for _, surface := range []string{registry.SurfaceGeneric, "unheard-of"} {
+		docs, names := surfaceConventions(surface)
+		if !slices.Equal(docs, []string{"AGENTS.md"}) || names != nil {
+			t.Errorf("surfaceConventions(%q) = %v, %v; want [AGENTS.md] and no tool renames", surface, docs, names)
+		}
+	}
+}
+
+// The helpers that carry app-layer state across a re-resolve leave the
+// receiver alone when either side is missing.
+func TestCarryForwardHelpersTolerateNilProfiles(t *testing.T) {
+	base := NewOpenAIProfile("gpt-5.5")
+	if base.WithCommunicateOverridesFrom(nil) != base || base.withCheapModelFrom(nil) != base {
+		t.Fatal("a nil original must leave the receiver unchanged")
+	}
+	if (*Profile)(nil).WithCommunicateOverridesFrom(base) != nil || (*Profile)(nil).withCheapModelFrom(base) != nil {
+		t.Fatal("a nil receiver must stay nil")
+	}
+}
+
+// withCheapModelFrom restores the cheap-model routing a re-resolve dropped.
+func TestWithCheapModelFromCarriesTheRouting(t *testing.T) {
+	r := fixtureRegistry(t)
+	configured := WithCheapModel(mustResolve(t, r, "anthropic/claude-opus-5"), "other/tiny")
+	fresh := mustResolve(t, r, "anthropic/claude-opus-5")
+	if got := fresh.withCheapModelFrom(configured); got != fresh || got.CheapModelRefString() != "other/tiny" {
+		t.Fatalf("carried routing = %q, want other/tiny on the receiver", got.CheapModelRefString())
+	}
+}
+
+// WithCommunicateOverridesFrom appends the original's communicate tool when
+// the receiver has none, and leaves the receiver alone when the original has
+// none either.
+func TestWithCommunicateOverridesFromAppendsOrLeavesAlone(t *testing.T) {
+	original := WithAllowedDecisions(NewOpenAIProfile("gpt-5.5"), []string{"ship", "hold"})
+
+	target := &Profile{toolDefs: []llm.ToolDefinition{{Name: "shell"}}}
+	got := target.WithCommunicateOverridesFrom(original)
+	if names := toolNames(got); !slices.Equal(names, []string{"shell", "communicate"}) {
+		t.Fatalf("tools after the carry = %v, want [shell communicate]", names)
+	}
+	gb, _ := json.Marshal(findToolDef(got, "communicate"))
+	wb, _ := json.Marshal(findToolDef(original, "communicate"))
+	if !bytes.Equal(gb, wb) {
+		t.Fatalf("appended communicate differs from the original's\n got=%s\nwant=%s", gb, wb)
+	}
+	if !got.HasCommunicateOutputOverride() {
+		t.Fatal("the carry dropped the override marker")
+	}
+
+	bare := &Profile{toolDefs: []llm.ToolDefinition{{Name: "shell"}}}
+	untouched := &Profile{toolDefs: []llm.ToolDefinition{{Name: "shell"}}}
+	if got := untouched.WithCommunicateOverridesFrom(bare); got != untouched || len(got.toolDefs) != 1 || got.HasCommunicateOutputOverride() {
+		t.Fatalf("an original without communicate must change nothing: %v", toolNames(got))
 	}
 }

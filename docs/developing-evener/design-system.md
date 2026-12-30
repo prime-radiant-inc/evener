@@ -13,17 +13,17 @@ working procedure.
   and the phone, and owns the shared OKLab mix. The web
   declares those colors as custom properties in `src/styles/tokens.css`, in
   both themes; `src/styles/token-contract.test.ts` fails when that file
-  drifts from the shared source. The phone aliases the same roles in
-  `mobile-native/src/design/tokens.ts`. Non-color tokens (space, radius,
+  drifts from the shared source. Non-color tokens (space, radius,
   type size, z-index, shadow, motion duration) are declared in `tokens.css`
   alone.
 - **Widgets:** `src/widgets/`, imported only through the barrel
   `src/widgets/index.ts`. The props each widget accepts are listed in §3 of
   the design-system spec and typed in each widget's `index.tsx`.
-- **Button icons** use the existing drawing for the action. Preview icon-only
-  and labeled controls at their actual size in `/dev/widgets`. The shared
-  shapes, iOS equivalents, touch sizes and centering rules are in the
-  [action icon guide](../web-ui/design-system.md#action-icons).
+- **Icons:** use the [action icon guide](../web-ui/design-system.md#action-icons)
+  to choose the Lucide drawing, stroke and size. Use `currentColor`, keep the
+  glyph decorative (`aria-hidden="true"`, `focusable="false"`) and name the
+  control. Preview icon-only and labeled controls at their actual size in
+  `/dev/widgets`.
 - **Shared surface recipes:** `src/styles/surface.module.css` owns the grouped
   surface and its hairline-divided rows and the [transcript tool-row spacing](../web-ui/design-system.md#inline-tools-and-delegates).
   `src/styles/railseat.module.css` owns the
@@ -53,8 +53,8 @@ working procedure.
    Do not write a raw `<button>`, `<input>`, `<select>`, or `<textarea>`
    outside `src/widgets/`, and do not write a module class that re-creates a
    widget (`.chip`, `.card`, `.empty`, `.notice`, `.srOnly`, ...).
-2. **Import from the barrel.** `import { Button } from "../../widgets"`,
-   never `widgets/button` or anything under `widgets/internal/`.
+2. **Import widgets from the barrel.** Use `import { Button } from "../../widgets"`.
+   Never import a widget from `widgets/button` or `widgets/internal/`.
 3. **Never style a widget's insides.** No descendant, `:global`, or
    attribute selectors that reach into a widget's DOM, and no wrapper div
    whose only job is overriding a widget's look. If a widget needs to look

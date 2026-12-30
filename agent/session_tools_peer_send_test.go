@@ -127,3 +127,26 @@ func TestDelegateSendRetriesOnlyALostAnswer(t *testing.T) {
 		})
 	}
 }
+
+// A retry is judged by the state it finds, so refusing it says nothing about
+// whether the copy whose answer was lost had arrived.
+func TestDelegateSendStaysUncertainWhenItsRetryIsRefused(t *testing.T) {
+	lost := appwire.Unavailable("bridge closed")
+	for name, tc := range map[string]struct {
+		retry error
+	}{
+		"no route": {appwire.Unavailable("no such hub is connected").NotAccepted("m")},
+		"archived": {appwire.InvalidRequest("archived").NotAccepted("m")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := peerMessagingSession(t, nil)
+				s.SetHubClient(&peersHubClient{sendErrs: []error{lost, tc.retry}})
+				_, err := s.sendToPeer(t.Context(), map[string]any{"to": "alpha:other", "content": "hello"})
+				if err == nil || definiteRefusal(err) {
+					t.Fatalf("err = %v, want an uncertain outcome", err)
+				}
+			})
+		})
+	}
+}

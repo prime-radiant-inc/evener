@@ -15,7 +15,6 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/llm"
 )
 
@@ -34,7 +33,7 @@ func (s *rootFrontierSource) TaskAggregate() *appwire.TaskAggregate { return nil
 type rootFrontierHarness struct {
 	sess    *agent.Session
 	srv     *Server
-	conn    *appserver.Connection
+	conn    *appWireTestConn
 	ctx     context.Context
 	cancel  context.CancelFunc
 	drained chan struct{}
@@ -86,11 +85,7 @@ func newRootFrontierHarness(t *testing.T, sess *agent.Session, stateDir string) 
 	})
 	h.srv.SetThreadEnvelopeSource(&rootFrontierSource{sess: sess})
 	h.srv.RefreshThreadEnvelope()
-	h.conn = h.srv.AppServer().NewConnection("root-frontier")
-	initialized := h.conn.HandleMessage(ctx, appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if initialized.Kind() != appwire.MessageResponse {
-		t.Fatalf("initialize: %+v", initialized)
-	}
+	h.conn = newAppWireTestConnContext(ctx, t, h.srv)
 	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
 		if ev.Kind == events.EventExecutionFirstRecorded {
 			h.mu.Lock()
@@ -281,10 +276,7 @@ func (run *rootFrontierInput) await(ctx context.Context, t *testing.T) {
 // legacy methods intentionally strip some fields from their wire responses.
 func rootFrontierWire[T any](t *testing.T, h *rootFrontierHarness, method string, params any) T {
 	t.Helper()
-	response := h.conn.HandleMessage(h.ctx, appwire.RequestMessage(appwire.NewIntID(2), method, params))
-	if response.Kind() != appwire.MessageResponse {
-		t.Fatalf("%s: %+v", method, response.Error)
-	}
+	response := appWireResponse(t, h.conn, method, params)
 	data, err := json.Marshal(response.Response.Result)
 	if err != nil {
 		t.Fatal(err)

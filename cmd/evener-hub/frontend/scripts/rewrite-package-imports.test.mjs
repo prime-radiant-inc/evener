@@ -66,25 +66,25 @@ function rewrite(root) {
 
 test("rewrites a relative import of the package onto the package name", () => {
   const root = fixture({
-    "mobile-native/src/state.ts": 'import { errorText } from "../../appwire-client/typescript/errors";\nerrorText();\n',
+    "cmd/evener-hub/frontend/src/state.ts": 'import { errorText } from "../../../../appwire-client/typescript/errors";\nerrorText();\n',
   });
   try {
     assert.equal(rewrite(root).status, 0);
-    assert.match(readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8"), /from "@evener\/appwire-client"/);
+    assert.match(readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8"), /from "@evener\/appwire-client"/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("a symbol the package does not publish leaves every file untouched", () => {
-  // The refusal is in the LAST tree the sweep walks, behind a file in the
-  // first that rewrites cleanly. Writing as it went left that first file
-  // migrated and the run reporting "nothing was written".
+  // The refusal is in the last file the sweep reads, behind one that rewrites
+  // cleanly. Writing during the sweep would migrate that first file while the
+  // run reports "nothing was written".
   const clean = 'import { errorText } from "../../../../appwire-client/typescript/errors";\nerrorText();\n';
-  const refused = 'import { internalOnly } from "../../appwire-client/typescript/errors";\ninternalOnly();\n';
+  const refused = 'import { internalOnly } from "../../../../appwire-client/typescript/errors";\ninternalOnly();\n';
   const root = fixture({
     "cmd/evener-hub/frontend/src/app.ts": clean,
-    "mobile-native/src/state.ts": refused,
+    "cmd/evener-hub/frontend/src/state.ts": refused,
   });
   try {
     const run = rewrite(root);
@@ -94,46 +94,27 @@ test("a symbol the package does not publish leaves every file untouched", () => 
     // This one resolves and would have been rewritten; it is the file a
     // write-as-you-go sweep left migrated behind the refusal.
     assert.equal(readFileSync(path.join(root, "cmd/evener-hub/frontend/src/app.ts"), "utf8"), clean);
-    assert.equal(readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8"), refused);
+    assert.equal(readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8"), refused);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
-
-test("the mobile-native/scripts tools are rewritten like every other consumer", () => {
-  // They were carved out while the premise held that tsx reads no tsconfig
-  // paths. It reads mobile-native/tsconfig.json, which simply had none.
-  const root = fixture({
-    "mobile-native/scripts/check-hub.mts":
-      'import { errorText } from "../../appwire-client/typescript/errors";\nerrorText();\n',
-  });
-  try {
-    assert.equal(rewrite(root).status, 0);
-    assert.match(
-      readFileSync(path.join(root, "mobile-native/scripts/check-hub.mts"), "utf8"),
-      /from "@evener\/appwire-client"/,
-    );
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 
 test("an inline type member and a value member of the same export merge to the value form", () => {
   // Two statements that both land on the package root, naming one export two
   // ways. Keyed by rendered text these survived as `{ type Thing, Thing }` --
   // a duplicate identifier the tool itself introduced.
   const root = fixture({
-    "mobile-native/src/state.ts": [
-      'import { type Thing } from "../../appwire-client/typescript/model";',
-      'import { Thing } from "../../appwire-client/typescript/model";',
+    "cmd/evener-hub/frontend/src/state.ts": [
+      'import { type Thing } from "../../../../appwire-client/typescript/model";',
+      'import { Thing } from "../../../../appwire-client/typescript/model";',
       "export const made: Thing = new Thing();",
       "",
     ].join("\n"),
   });
   try {
     assert.equal(rewrite(root).status, 0);
-    const merged = readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8");
+    const merged = readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8");
     assert.match(merged, /^import \{ Thing \} from "@evener\/appwire-client";$/m);
     assert.doesNotMatch(merged, /type Thing/);
     assert.equal(merged.match(/@evener\/appwire-client/g).length, 1);
@@ -144,18 +125,18 @@ test("an inline type member and a value member of the same export merge to the v
 
 test("two exports behind one local alias are refused, not merged", () => {
   const before = [
-    'import { alpha as shared } from "../../appwire-client/typescript/model";',
-    'import { beta as shared } from "../../appwire-client/typescript/model";',
+    'import { alpha as shared } from "../../../../appwire-client/typescript/model";',
+    'import { beta as shared } from "../../../../appwire-client/typescript/model";',
     "shared();",
     "",
   ].join("\n");
-  const root = fixture({ "mobile-native/src/state.ts": before });
+  const root = fixture({ "cmd/evener-hub/frontend/src/state.ts": before });
   try {
     const run = rewrite(root);
     assert.equal(run.status, 2);
     assert.match(run.output, /both imported as shared/);
     assert.match(run.output, /nothing was written/);
-    assert.equal(readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8"), before);
+    assert.equal(readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8"), before);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -166,12 +147,12 @@ test("a backtick specifier is rewritten like a quoted one", () => {
   // the same string, and a reader that only knows string literals skips it in
   // silence -- leaving a path import behind the rewrite it was meant to make.
   const root = fixture({
-    "mobile-native/src/state.ts": "const doc = await import(`../../appwire-client/typescript/docContent`);\nvoid doc;\n",
+    "cmd/evener-hub/frontend/src/state.ts": "const doc = await import(`../../../../appwire-client/typescript/docContent`);\nvoid doc;\n",
   });
   try {
     assert.equal(rewrite(root).status, 0);
     assert.match(
-      readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8"),
+      readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8"),
       /import\("@evener\/appwire-client\/docContent"\)/,
     );
   } finally {
@@ -180,13 +161,13 @@ test("a backtick specifier is rewritten like a quoted one", () => {
 });
 
 test("a namespace import of a module the package does not publish is refused", () => {
-  const before = 'import * as errors from "../../appwire-client/typescript/errors";\nvoid errors;\n';
-  const root = fixture({ "mobile-native/src/state.ts": before });
+  const before = 'import * as errors from "../../../../appwire-client/typescript/errors";\nvoid errors;\n';
+  const root = fixture({ "cmd/evener-hub/frontend/src/state.ts": before });
   try {
     const run = rewrite(root);
     assert.equal(run.status, 2);
     assert.match(run.output, /import-namespace of "errors"/);
-    assert.equal(readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8"), before);
+    assert.equal(readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8"), before);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -194,12 +175,12 @@ test("a namespace import of a module the package does not publish is refused", (
 
 test("a namespace import of a published subpath is rewritten", () => {
   const root = fixture({
-    "mobile-native/src/state.ts": 'import * as doc from "../../appwire-client/typescript/docContent";\nvoid doc;\n',
+    "cmd/evener-hub/frontend/src/state.ts": 'import * as doc from "../../../../appwire-client/typescript/docContent";\nvoid doc;\n',
   });
   try {
     assert.equal(rewrite(root).status, 0);
     assert.match(
-      readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8"),
+      readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8"),
       /from "@evener\/appwire-client\/docContent"/,
     );
   } finally {
@@ -211,14 +192,14 @@ test("a state subpath added to the exports map is rewritten without a code edit"
   // A symbol only a nested subpath publishes maps onto that subpath, since the
   // subpaths are the package's exports map rather than a list in the rewriter.
   const root = fixture({
-    "mobile-native/src/route.ts":
-      'import { parseRoute } from "../../appwire-client/typescript/state/navigation";\nparseRoute();\n',
+    "cmd/evener-hub/frontend/src/route.ts":
+      'import { parseRoute } from "../../../../appwire-client/typescript/state/navigation";\nparseRoute();\n',
   });
   try {
     const run = rewrite(root);
     assert.equal(run.status, 0, run.output);
     assert.match(
-      readFileSync(path.join(root, "mobile-native/src/route.ts"), "utf8"),
+      readFileSync(path.join(root, "cmd/evener-hub/frontend/src/route.ts"), "utf8"),
       /from "@evener\/appwire-client\/state\/navigation"/,
     );
   } finally {
@@ -228,13 +209,13 @@ test("a state subpath added to the exports map is rewritten without a code edit"
 
 test("a whole-module import of a published state subpath is rewritten to that subpath", () => {
   const root = fixture({
-    "mobile-native/src/route.ts": 'import * as nav from "../../appwire-client/typescript/state/navigation";\nvoid nav;\n',
+    "cmd/evener-hub/frontend/src/route.ts": 'import * as nav from "../../../../appwire-client/typescript/state/navigation";\nvoid nav;\n',
   });
   try {
     const run = rewrite(root);
     assert.equal(run.status, 0, run.output);
     assert.match(
-      readFileSync(path.join(root, "mobile-native/src/route.ts"), "utf8"),
+      readFileSync(path.join(root, "cmd/evener-hub/frontend/src/route.ts"), "utf8"),
       /from "@evener\/appwire-client\/state\/navigation"/,
     );
   } finally {
@@ -248,14 +229,14 @@ test("a subpath the exports map gives as a string shorthand is rewritten too", (
   // as "state/mutation/index.js", the subpath read as unpublished, and the run
   // refused. Both forms have to yield the same module id.
   const root = fixture({
-    "mobile-native/src/outbox.ts":
-      'import { enqueue } from "../../appwire-client/typescript/state/mutation";\nenqueue();\n',
+    "cmd/evener-hub/frontend/src/outbox.ts":
+      'import { enqueue } from "../../../../appwire-client/typescript/state/mutation";\nenqueue();\n',
   });
   try {
     const run = rewrite(root);
     assert.equal(run.status, 0, run.output);
     assert.match(
-      readFileSync(path.join(root, "mobile-native/src/outbox.ts"), "utf8"),
+      readFileSync(path.join(root, "cmd/evener-hub/frontend/src/outbox.ts"), "utf8"),
       /from "@evener\/appwire-client\/state\/mutation"/,
     );
   } finally {
@@ -264,13 +245,13 @@ test("a subpath the exports map gives as a string shorthand is rewritten too", (
 });
 
 test("an import-equals require of the package is refused like any other whole-module site", () => {
-  const before = 'import errors = require("../../appwire-client/typescript/errors");\nvoid errors;\n';
-  const root = fixture({ "mobile-native/src/state.ts": before });
+  const before = 'import errors = require("../../../../appwire-client/typescript/errors");\nvoid errors;\n';
+  const root = fixture({ "cmd/evener-hub/frontend/src/state.ts": before });
   try {
     const run = rewrite(root);
     assert.equal(run.status, 2);
     assert.match(run.output, /require-equals of "errors"/);
-    assert.equal(readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8"), before);
+    assert.equal(readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8"), before);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -279,12 +260,12 @@ test("an import-equals require of the package is refused like any other whole-mo
 test("a whole-module site naming the package root is rewritten to the package name", () => {
   // Both spellings resolve to index.ts, and the root is published: refusing
   // them said otherwise.
-  for (const specifier of ["../../appwire-client/typescript", "../../appwire-client/typescript/index"]) {
-    const root = fixture({ "mobile-native/src/state.ts": `import * as pkg from "${specifier}";\nvoid pkg;\n` });
+  for (const specifier of ["../../../../appwire-client/typescript", "../../../../appwire-client/typescript/index"]) {
+    const root = fixture({ "cmd/evener-hub/frontend/src/state.ts": `import * as pkg from "${specifier}";\nvoid pkg;\n` });
     try {
       const run = rewrite(root);
       assert.equal(run.status, 0, `${specifier}: ${run.output}`);
-      assert.match(readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8"), /from "@evener\/appwire-client";/);
+      assert.match(readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8"), /from "@evener\/appwire-client";/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -292,26 +273,26 @@ test("a whole-module site naming the package root is rewritten to the package na
 });
 
 test("a whole-module site naming a module the package does not publish is still refused", () => {
-  const before = 'import * as errors from "../../appwire-client/typescript/errors";\nvoid errors;\n';
-  const root = fixture({ "mobile-native/src/state.ts": before });
+  const before = 'import * as errors from "../../../../appwire-client/typescript/errors";\nvoid errors;\n';
+  const root = fixture({ "cmd/evener-hub/frontend/src/state.ts": before });
   try {
     const run = rewrite(root);
     assert.equal(run.status, 2);
     assert.match(run.output, /import-namespace of "errors"/);
-    assert.equal(readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8"), before);
+    assert.equal(readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8"), before);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("an empty named import binds nothing, so it is refused", () => {
-  const before = 'import {} from "../../appwire-client/typescript/errors";\n';
-  const root = fixture({ "mobile-native/src/state.ts": before });
+  const before = 'import {} from "../../../../appwire-client/typescript/errors";\n';
+  const root = fixture({ "cmd/evener-hub/frontend/src/state.ts": before });
   try {
     const run = rewrite(root);
     assert.equal(run.status, 2);
     assert.match(run.output, /empty named import of "errors"/);
-    assert.equal(readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8"), before);
+    assert.equal(readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8"), before);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -324,7 +305,7 @@ test("export * as ns publishes the namespace, not the module's members", () => {
 
   const named = fixture({
     "appwire-client/typescript/index.ts": index,
-    "mobile-native/src/state.ts": 'import { alpha } from "../../appwire-client/typescript/model";\nalpha();\n',
+    "cmd/evener-hub/frontend/src/state.ts": 'import { alpha } from "../../../../appwire-client/typescript/model";\nalpha();\n',
   });
   try {
     const run = rewrite(named);
@@ -336,12 +317,12 @@ test("export * as ns publishes the namespace, not the module's members", () => {
 
   const namespace = fixture({
     "appwire-client/typescript/index.ts": index,
-    "mobile-native/src/state.ts": 'import { ns } from "../../appwire-client/typescript/index";\nvoid ns;\n',
+    "cmd/evener-hub/frontend/src/state.ts": 'import { ns } from "../../../../appwire-client/typescript/index";\nvoid ns;\n',
   });
   try {
     assert.equal(rewrite(namespace).status, 0);
     assert.match(
-      readFileSync(path.join(namespace, "mobile-native/src/state.ts"), "utf8"),
+      readFileSync(path.join(namespace, "cmd/evener-hub/frontend/src/state.ts"), "utf8"),
       /import \{ ns \} from "@evener\/appwire-client";/,
     );
   } finally {
@@ -351,16 +332,16 @@ test("export * as ns publishes the namespace, not the module's members", () => {
 
 test("a side-effect import of a published module is migrated, not refused", () => {
   const root = fixture({
-    "mobile-native/src/state.ts": [
-      'import "../../appwire-client/typescript/index";',
-      'import "../../appwire-client/typescript/docContent";',
+    "cmd/evener-hub/frontend/src/state.ts": [
+      'import "../../../../appwire-client/typescript/index";',
+      'import "../../../../appwire-client/typescript/docContent";',
       "",
     ].join("\n"),
   });
   try {
     const run = rewrite(root);
     assert.equal(run.status, 0, run.output);
-    const after = readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8");
+    const after = readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8");
     assert.match(after, /^import "@evener\/appwire-client";$/m);
     assert.match(after, /^import "@evener\/appwire-client\/docContent";$/m);
   } finally {
@@ -369,7 +350,7 @@ test("a side-effect import of a published module is migrated, not refused", () =
 });
 
 test("a side-effect import of a module the package does not publish is still refused", () => {
-  const root = fixture({ "mobile-native/src/state.ts": 'import "../../appwire-client/typescript/errors";\n' });
+  const root = fixture({ "cmd/evener-hub/frontend/src/state.ts": 'import "../../../../appwire-client/typescript/errors";\n' });
   try {
     const run = rewrite(root);
     assert.equal(run.status, 2);
@@ -381,10 +362,10 @@ test("a side-effect import of a module the package does not publish is still ref
 
 test("a comment above a removed duplicate goes with it", () => {
   const root = fixture({
-    "mobile-native/src/state.ts": [
-      'import { errorText } from "../../appwire-client/typescript/errors";',
+    "cmd/evener-hub/frontend/src/state.ts": [
+      'import { errorText } from "../../../../appwire-client/typescript/errors";',
       "// about the second import, which is about to be merged away",
-      'import { alpha } from "../../appwire-client/typescript/model";',
+      'import { alpha } from "../../../../appwire-client/typescript/model";',
       "// about the code below, which stays",
       "export const used = [errorText, alpha];",
       "",
@@ -392,7 +373,7 @@ test("a comment above a removed duplicate goes with it", () => {
   });
   try {
     assert.equal(rewrite(root).status, 0);
-    const after = readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8");
+    const after = readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8");
     assert.doesNotMatch(after, /about the second import/);
     assert.match(after, /\/\/ about the code below, which stays\nexport const used/);
     assert.equal(after.match(/@evener\/appwire-client/g).length, 1);
@@ -403,16 +384,16 @@ test("a comment above a removed duplicate goes with it", () => {
 
 test("a trailing comment on the statement above a removed duplicate survives", () => {
   const root = fixture({
-    "mobile-native/src/state.ts": [
-      'import { errorText } from "../../appwire-client/typescript/errors"; // keep me',
-      'import { alpha } from "../../appwire-client/typescript/model";',
+    "cmd/evener-hub/frontend/src/state.ts": [
+      'import { errorText } from "../../../../appwire-client/typescript/errors"; // keep me',
+      'import { alpha } from "../../../../appwire-client/typescript/model";',
       "export const used = [errorText, alpha];",
       "",
     ].join("\n"),
   });
   try {
     assert.equal(rewrite(root).status, 0);
-    const after = readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8");
+    const after = readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8");
     assert.match(after, /\/\/ keep me/);
     assert.equal(after.match(/@evener\/appwire-client/g).length, 1);
   } finally {
@@ -425,13 +406,13 @@ test("a trailing comment on the statement above a removed duplicate survives", (
 // the TypeScript extensions, which left such a file behind on every run.
 test("a JavaScript consumer is swept like a TypeScript one", () => {
   const root = fixture({
-    "mobile-native/src/legacyScreen.js":
-      'import { errorText } from "../../appwire-client/typescript/errors";\nerrorText();\n',
+    "cmd/evener-hub/frontend/src/legacyScreen.js":
+      'import { errorText } from "../../../../appwire-client/typescript/errors";\nerrorText();\n',
   });
   try {
     assert.equal(rewrite(root).status, 0);
     assert.match(
-      readFileSync(path.join(root, "mobile-native/src/legacyScreen.js"), "utf8"),
+      readFileSync(path.join(root, "cmd/evener-hub/frontend/src/legacyScreen.js"), "utf8"),
       /from "@evener\/appwire-client"/,
     );
   } finally {
@@ -441,13 +422,13 @@ test("a JavaScript consumer is swept like a TypeScript one", () => {
 
 test("a testing import is validated against the testing module's exports, like the root", () => {
   const root = fixture({
-    "mobile-native/src/state.ts":
-      'import { FakeClient } from "../../appwire-client/typescript/testing/fakeClient";\nnew FakeClient();\n',
+    "cmd/evener-hub/frontend/src/state.ts":
+      'import { FakeClient } from "../../../../appwire-client/typescript/testing/fakeClient";\nnew FakeClient();\n',
   });
   try {
     assert.equal(rewrite(root).status, 0);
     assert.match(
-      readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8"),
+      readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8"),
       /from "@evener\/appwire-client\/testing\/fakeClient"/,
     );
   } finally {
@@ -457,14 +438,14 @@ test("a testing import is validated against the testing module's exports, like t
 
 test("a symbol the testing module does not publish is reported, not rewritten", () => {
   const root = fixture({
-    "mobile-native/src/state.ts":
-      'import { FakeClientz } from "../../appwire-client/typescript/testing/fakeClient";\nnew FakeClientz();\n',
+    "cmd/evener-hub/frontend/src/state.ts":
+      'import { FakeClientz } from "../../../../appwire-client/typescript/testing/fakeClient";\nnew FakeClientz();\n',
   });
   try {
     const result = rewrite(root);
     assert.equal(result.status, 2);
     assert.match(result.output, /FakeClientz/);
-    assert.match(readFileSync(path.join(root, "mobile-native/src/state.ts"), "utf8"), /typescript\/testing\/fakeClient/);
+    assert.match(readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8"), /typescript\/testing\/fakeClient/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

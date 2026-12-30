@@ -133,7 +133,7 @@ func TestResolveDelegateInlineClaimOnce(t *testing.T) {
 	if !r.fallback {
 		t.Fatalf("expected fallback=true")
 	}
-	// Second resolve should be a no-op (sync.Once)
+	// Second resolve should be a no-op (single resolution)
 	resolveDelegateInlineClaim(waiter, delegateInlineResolution{fallback: false})
 	select {
 	case <-waiter.resolution:

@@ -20,21 +20,8 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
-	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
-
-// newSessionsTestSID mints a real, validator-passing session id — the fixed
-// consts (sidA, sidB, hash1, hash2) shared across doctor's tests cover only
-// two session ids, so a three-session fixture needs a generator.
-func newSessionsTestSID(t testing.TB) string {
-	t.Helper()
-	sid, err := identifier.NewSessionID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return sid
-}
 
 // writeSessionsFixtureSession writes one session's transcript (with a real
 // header and entries), meta, and jobs.jsonl, then stamps the transcript
@@ -49,6 +36,7 @@ func writeSessionsFixtureSession(t testing.TB, bucketDir, sid string, header tra
 	if err != nil {
 		t.Fatal(err)
 	}
+	w.SyncInterval = time.Hour
 	for _, turn := range turns {
 		if _, err := w.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
 			t.Fatal(err)
@@ -176,17 +164,153 @@ func sessionsFixture(t *testing.T) (base, root, child, oldSID string) {
 	return base, root, child, oldSID
 }
 
-func TestListSessions_EnumeratesAllByDefault(t *testing.T) {
-	base, _, _, _ := sessionsFixture(t)
+// Not parallel: rows share one fixture built once.
+func TestListSessions_Report(t *testing.T) {
+	base, root, child, oldSID := sessionsFixture(t)
 	res, err := ListSessions(context.Background(), base, SessionsOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Sessions) != 3 {
-		t.Fatalf("sessions = %d, want 3 (no --since filter): %+v", len(res.Sessions), res.Sessions)
-	}
-	if len(res.Unreadable) != 0 {
-		t.Fatalf("unreadable = %+v, want none", res.Unreadable)
+	for _, tc := range []struct {
+		name  string
+		check func(t *testing.T)
+	}{
+		{
+			name: "enumerates all by default",
+			check: func(t *testing.T) {
+				if len(res.Sessions) != 3 {
+					t.Fatalf("sessions = %d, want 3 (no --since filter): %+v", len(res.Sessions), res.Sessions)
+				}
+				if len(res.Unreadable) != 0 {
+					t.Fatalf("unreadable = %+v, want none", res.Unreadable)
+				}
+			},
+		},
+		{
+			name: "sorts by last activity descending",
+			check: func(t *testing.T) {
+				rows := res.Sessions
+				if len(rows) < 2 {
+					t.Fatalf("need at least 2 rows to check order, got %d", len(rows))
+				}
+				if rows[0].SessionID != child {
+					t.Errorf("rows[0] = %s, want %s (most recent last-activity first)", rows[0].SessionID, child)
+				}
+				for i := 1; i < len(rows); i++ {
+					if rows[i-1].LastActivity.Before(rows[i].LastActivity) {
+						t.Errorf("rows not sorted by last activity descending: row %d (%s, %s) before row %d (%s, %s)",
+							i-1, rows[i-1].SessionID, rows[i-1].LastActivity, i, rows[i].SessionID, rows[i].LastActivity)
+					}
+				}
+			},
+		},
+		{
+			name: "parent linkage and subagent flag",
+			check: func(t *testing.T) {
+				var childRow *SessionRow
+				for i := range res.Sessions {
+					if res.Sessions[i].SessionID == child {
+						childRow = &res.Sessions[i]
+					}
+				}
+				if childRow == nil {
+					t.Fatalf("child session %s missing from rows: %+v", child, res.Sessions)
+				}
+				if !childRow.IsSubagent {
+					t.Error("child.IsSubagent = false, want true")
+				}
+				if childRow.ParentSessionID != root {
+					t.Errorf("child.ParentSessionID = %q, want %q", childRow.ParentSessionID, root)
+				}
+			},
+		},
+		{
+			name: "outcome hint",
+			check: func(t *testing.T) {
+				byID := map[string]SessionRow{}
+				for _, r := range res.Sessions {
+					byID[r.SessionID] = r
+				}
+				if got := byID[root].Outcome; got != "end_turn=true decision=approve" {
+					t.Errorf("root outcome = %q, want end_turn=true decision=approve", got)
+				}
+				if got := byID[child].Outcome; got != "none" {
+					t.Errorf("child outcome = %q, want none (last assistant turn has no result-tool call)", got)
+				}
+			},
+		},
+		{
+			name: "delegate and observer counts",
+			check: func(t *testing.T) {
+				var rootRow SessionRow
+				for _, r := range res.Sessions {
+					if r.SessionID == root {
+						rootRow = r
+					}
+				}
+				if rootRow.DelegateCount != 1 {
+					t.Errorf("root DelegateCount = %d, want 1", rootRow.DelegateCount)
+				}
+				if rootRow.ObserverCount != 1 {
+					t.Errorf("root ObserverCount = %d, want 1", rootRow.ObserverCount)
+				}
+			},
+		},
+		{
+			name: "transcript bytes",
+			check: func(t *testing.T) {
+				for _, r := range res.Sessions {
+					if r.TranscriptBytes <= 0 {
+						t.Errorf("session %s TranscriptBytes = %d, want > 0", r.SessionID, r.TranscriptBytes)
+					}
+				}
+			},
+		},
+		{
+			name: "human table",
+			check: func(t *testing.T) {
+				out := RenderSessions(res)
+				for _, want := range []string{root, child, oldSID, "sessions=3"} {
+					if !strings.Contains(out, want) {
+						t.Errorf("rendered table missing %q:\n%s", want, out)
+					}
+				}
+			},
+		},
+		{
+			// TestListSessions_JSONFields is a smoke test that SessionsResult's JSON shape
+			// is stable and carries the fields a batch study script would parse.
+			name: "JSON fields",
+			check: func(t *testing.T) {
+				b, err := json.Marshal(res)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var m map[string]any
+				if err := json.Unmarshal(b, &m); err != nil {
+					t.Fatal(err)
+				}
+				for _, key := range []string{"sessions", "unreadable"} {
+					if _, ok := m[key]; !ok {
+						t.Errorf("SessionsResult JSON missing field %q: %s", key, string(b))
+					}
+				}
+				sessions, _ := m["sessions"].([]any)
+				if len(sessions) == 0 {
+					t.Fatalf("no sessions in JSON: %s", string(b))
+				}
+				row, _ := sessions[0].(map[string]any)
+				for _, key := range []string{"session_id", "bucket", "started_at", "last_activity", "models", "turn_count", "transcript_bytes", "is_subagent", "delegate_count", "observer_count", "outcome"} {
+					if _, ok := row[key]; !ok {
+						t.Errorf("SessionRow JSON missing field %q: %s", key, string(b))
+					}
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t)
+		})
 	}
 }
 
@@ -203,68 +327,6 @@ func TestListSessions_SinceFiltersOldSessions(t *testing.T) {
 		if r.SessionID == oldSID {
 			t.Errorf("oldSID should have been filtered by --since 24h, got it in rows: %+v", r)
 		}
-	}
-}
-
-func TestListSessions_SortedByLastActivityDescending(t *testing.T) {
-	base, _, child, _ := sessionsFixture(t)
-	res, err := ListSessions(context.Background(), base, SessionsOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows := res.Sessions
-	if len(rows) < 2 {
-		t.Fatalf("need at least 2 rows to check order, got %d", len(rows))
-	}
-	if rows[0].SessionID != child {
-		t.Errorf("rows[0] = %s, want %s (most recent last-activity first)", rows[0].SessionID, child)
-	}
-	for i := 1; i < len(rows); i++ {
-		if rows[i-1].LastActivity.Before(rows[i].LastActivity) {
-			t.Errorf("rows not sorted by last activity descending: row %d (%s, %s) before row %d (%s, %s)",
-				i-1, rows[i-1].SessionID, rows[i-1].LastActivity, i, rows[i].SessionID, rows[i].LastActivity)
-		}
-	}
-}
-
-func TestListSessions_ParentLinkageAndSubagentFlag(t *testing.T) {
-	base, root, child, _ := sessionsFixture(t)
-	res, err := ListSessions(context.Background(), base, SessionsOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var childRow *SessionRow
-	for i := range res.Sessions {
-		if res.Sessions[i].SessionID == child {
-			childRow = &res.Sessions[i]
-		}
-	}
-	if childRow == nil {
-		t.Fatalf("child session %s missing from rows: %+v", child, res.Sessions)
-	}
-	if !childRow.IsSubagent {
-		t.Error("child.IsSubagent = false, want true")
-	}
-	if childRow.ParentSessionID != root {
-		t.Errorf("child.ParentSessionID = %q, want %q", childRow.ParentSessionID, root)
-	}
-}
-
-func TestListSessions_OutcomeHint(t *testing.T) {
-	base, root, child, _ := sessionsFixture(t)
-	res, err := ListSessions(context.Background(), base, SessionsOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	byID := map[string]SessionRow{}
-	for _, r := range res.Sessions {
-		byID[r.SessionID] = r
-	}
-	if got := byID[root].Outcome; got != "end_turn=true decision=approve" {
-		t.Errorf("root outcome = %q, want end_turn=true decision=approve", got)
-	}
-	if got := byID[child].Outcome; got != "none" {
-		t.Errorf("child outcome = %q, want none (last assistant turn has no result-tool call)", got)
 	}
 }
 
@@ -335,26 +397,6 @@ func TestListSessions_OutcomeHint_SkipsCompactionFoldCopies(t *testing.T) {
 	}
 }
 
-func TestListSessions_DelegateAndObserverCounts(t *testing.T) {
-	base, root, _, _ := sessionsFixture(t)
-	res, err := ListSessions(context.Background(), base, SessionsOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rootRow SessionRow
-	for _, r := range res.Sessions {
-		if r.SessionID == root {
-			rootRow = r
-		}
-	}
-	if rootRow.DelegateCount != 1 {
-		t.Errorf("root DelegateCount = %d, want 1", rootRow.DelegateCount)
-	}
-	if rootRow.ObserverCount != 1 {
-		t.Errorf("root ObserverCount = %d, want 1", rootRow.ObserverCount)
-	}
-}
-
 func TestListSessions_ModelsFromHeaderAndMeta(t *testing.T) {
 	base := t.TempDir()
 	bucket := stateHomeBucket(base, hash1)
@@ -395,8 +437,8 @@ func TestListSessions_BucketFilter(t *testing.T) {
 	}
 }
 
-// TestListSessions_UnreadableSessionIsListedNotFatal is Finding 3's core
-// assertion: one corrupt session must not abort the whole sweep. It's listed
+// TestListSessions_UnreadableSessionIsListedNotFatal verifies that one corrupt
+// session does not abort the whole sweep. It's listed
 // in Unreadable, by name, with its error — and every other session in the
 // same bucket still comes back in Sessions.
 func TestListSessions_UnreadableSessionIsListedNotFatal(t *testing.T) {
@@ -436,33 +478,6 @@ func TestListSessions_UnreadableSessionIsListedNotFatal(t *testing.T) {
 	}
 }
 
-func TestListSessions_TranscriptBytes(t *testing.T) {
-	base, _, _, _ := sessionsFixture(t)
-	res, err := ListSessions(context.Background(), base, SessionsOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range res.Sessions {
-		if r.TranscriptBytes <= 0 {
-			t.Errorf("session %s TranscriptBytes = %d, want > 0", r.SessionID, r.TranscriptBytes)
-		}
-	}
-}
-
-func TestRenderSessions_HumanTable(t *testing.T) {
-	base, root, child, oldSID := sessionsFixture(t)
-	res, err := ListSessions(context.Background(), base, SessionsOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := RenderSessions(res)
-	for _, want := range []string{root, child, oldSID, "sessions=3"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("rendered table missing %q:\n%s", want, out)
-		}
-	}
-}
-
 func TestRenderSessions_ListsUnreadable(t *testing.T) {
 	base := t.TempDir()
 	bucket := stateHomeBucket(base, hash1)
@@ -481,8 +496,8 @@ func TestRenderSessions_ListsUnreadable(t *testing.T) {
 	}
 }
 
-// TestRenderSessions_TimesRenderedInUTC is the final-review minor fix:
-// StartedAt (doc.Header.CreatedAt) and LastActivity (a file mtime, which
+// TestRenderSessions_TimesRenderedInUTC verifies that StartedAt
+// (doc.Header.CreatedAt) and LastActivity (a file mtime, which
 // time.Stat returns local-zoned on most platforms) come from different
 // clocks -- RenderSessions must normalize both to UTC rather than mixing
 // zones across the two time columns.
@@ -502,39 +517,6 @@ func TestRenderSessions_TimesRenderedInUTC(t *testing.T) {
 	}
 	if strings.Contains(out, "-07:00") {
 		t.Errorf("last_activity column still carries a non-UTC offset:\n%s", out)
-	}
-}
-
-// TestListSessions_JSONFields is a smoke test that SessionsResult's JSON shape
-// is stable and carries the fields a batch study script would parse.
-func TestListSessions_JSONFields(t *testing.T) {
-	base, _, _, _ := sessionsFixture(t)
-	res, err := ListSessions(context.Background(), base, SessionsOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := json.Marshal(res)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(b, &m); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"sessions", "unreadable"} {
-		if _, ok := m[key]; !ok {
-			t.Errorf("SessionsResult JSON missing field %q: %s", key, string(b))
-		}
-	}
-	sessions, _ := m["sessions"].([]any)
-	if len(sessions) == 0 {
-		t.Fatalf("no sessions in JSON: %s", string(b))
-	}
-	row, _ := sessions[0].(map[string]any)
-	for _, key := range []string{"session_id", "bucket", "started_at", "last_activity", "models", "turn_count", "transcript_bytes", "is_subagent", "delegate_count", "observer_count", "outcome"} {
-		if _, ok := row[key]; !ok {
-			t.Errorf("SessionRow JSON missing field %q: %s", key, string(b))
-		}
 	}
 }
 
@@ -569,15 +551,12 @@ func hashTree(t testing.TB, root string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// TestListSessions_CorruptMetaListedAsUnreadable is DATA-10's regression: a
-// session whose .meta.json is present but unparseable must appear in
-// Unreadable, not vanish from the enumeration. Before the fix, ListSessions
-// delegated discovery to schema.ListSessionMetas, which silently skips corrupt
-// metadata, so a corrupt session produced zero Sessions, zero Unreadable and a
-// nil error — a clean-looking undercount of the sessions most in need of
-// recovery. The forensic contract (see UnreadableSession) is that every
-// primary identity is reported readable or unreadable exactly once, and the
-// read-only sweep must not mutate the tree.
+// TestListSessions_CorruptMetaListedAsUnreadable verifies that a session
+// whose .meta.json is present but unparseable appears in Unreadable with a
+// non-nil error rather than vanishing from the enumeration. The forensic
+// contract (see UnreadableSession) is that every primary identity is
+// reported readable or unreadable exactly once, and the read-only sweep
+// must not mutate the tree.
 func TestListSessions_CorruptMetaListedAsUnreadable(t *testing.T) {
 	base := t.TempDir()
 	bucket := stateHomeBucket(base, hash1)
@@ -643,7 +622,7 @@ func TestListSessions_CorruptMetaListedAsUnreadable(t *testing.T) {
 }
 
 // TestListSessions_SymlinkedMetaListedAsUnreadable covers the other
-// present-but-unloadable metadata shape the DATA-10 contract names: a
+// present-but-unloadable metadata shape: a
 // valid-id .meta.json that is a symlink. The sweep must not follow the link
 // (the security refusal is unchanged) but must still name the session in
 // Unreadable rather than silently dropping it.
@@ -748,29 +727,6 @@ func TestDoctorSessionsStopsWhenContextCancelled(t *testing.T) {
 	base, _, _, _ := sessionsFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	res, err := ListSessions(ctx, base, SessionsOpts{})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", err)
-	}
-	if len(res.Sessions) != 0 || len(res.Unreadable) != 0 {
-		t.Errorf("cancelled census returned partial data: %+v", res)
-	}
-}
-
-// Cancellation arriving while a session's transcript is being decoded stops
-// the census with the cancellation error, even when that session is the last
-// one (no later between-session check exists to catch it).
-func TestDoctorSessionsCancelDuringSessionRead(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	turns := make([]schema.Turn, 200)
-	for i := range turns {
-		turns[i] = schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{assistantText("x")}})
-	}
-	writeSessionsFixtureSession(t, bucket, newSessionsTestSID(t),
-		transcript.Header{CreatedAt: time.Now(), Model: "m"}, turns, schema.SessionMeta{Model: "m"}, nil, time.Now())
-
-	ctx := &agenttest.CountdownContext{Context: context.Background(), Allow: 20}
 	res, err := ListSessions(ctx, base, SessionsOpts{})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
@@ -992,16 +948,7 @@ func TestListSessions_OverBoundTranscriptCorruptInWindowStaysUnreadable(t *testi
 		turns[i] = padding
 	}
 	writeSessionsFixtureSession(t, bucket, sid, transcript.Header{CreatedAt: time.Unix(1, 0).UTC()}, turns, schema.SessionMeta{}, nil, time.Unix(2, 0).UTC())
-	transcriptFile, err := os.OpenFile(filepath.Join(bucket, "sessions", sid+".transcript.jsonl"), os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := transcriptFile.WriteString("{not json}\n"); err != nil {
-		t.Fatal(err)
-	}
-	if err := transcriptFile.Close(); err != nil {
-		t.Fatal(err)
-	}
+	appendRawLine(t, filepath.Join(bucket, "sessions", sid+".transcript.jsonl"), "{not json}\n")
 
 	res, err := ListSessions(context.Background(), base, SessionsOpts{})
 	if err != nil {

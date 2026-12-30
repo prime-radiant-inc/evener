@@ -18,6 +18,9 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/fuzz/promoter"
@@ -195,7 +198,7 @@ func buildResponse(kind responseKind, callSeq int) llm.Response {
 	case kindWebSearch:
 		// A response whose content carries a server-side web_search part plus text.
 		// Drives recordResponseUsage's web-search usage-suppression arm
-		// (responseHasServerWebSearch) and the bare-text no-tool-calls path.
+		// (replay.ResponseHasServerWebSearch) and the bare-text no-tool-calls path.
 		return llm.Response{
 			Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
 				{Kind: llm.ContentWebSearch, WebSearch: &llm.WebSearchData{Query: "q" + strconv.Itoa(callSeq)}},
@@ -724,8 +727,7 @@ func checkLifecycleOracles(sess *Session, m *lifecycleModel, op opRecord, art li
 	modelResp := sess.modelResponses
 	histLen := len(sess.history)
 	histCopy := append([]schema.Turn(nil), sess.history...)
-	namingSet := sess.naming.set
-	namingValue := sess.naming.value
+	title := sess.naming.Status()
 	sess.mu.Unlock()
 
 	// Oracle 4: the turns and modelResponses counters never decrease.
@@ -738,7 +740,7 @@ func checkLifecycleOracles(sess *Session, m *lifecycleModel, op opRecord, art li
 
 	// Oracle 5: history stays well-formed, and len(history) never decreases
 	// except across a compaction (the one sanctioned shrink).
-	if _, repairs := repairOrphanedToolResults(histCopy); repairs != 0 {
+	if _, repairs, _ := conversation.RepairOrphanedToolResults(histCopy); repairs != 0 {
 		return lifecycleFailure(promoter.Invariant, art, step, fmt.Sprintf("orphaned-tool-results:%d", repairs))
 	}
 	if histLen < m.prevHistLen && !op.opAllowsHistoryShrink() {
@@ -767,7 +769,7 @@ func checkLifecycleOracles(sess *Session, m *lifecycleModel, op opRecord, art li
 	// jobs are checked, so eviction is not a violation; a reappearing-changed
 	// record is.
 	if jm := sess.jobManager; jm != nil {
-		for _, rec := range jm.list(listFilter{}) {
+		for _, rec := range jm.list(jobview.Filter{}) {
 			if prev, seen := m.terminalJobs[rec.JobID]; seen {
 				if !rec.Status.IsTerminal() {
 					return lifecycleFailure(promoter.Invariant, art, step,
@@ -790,16 +792,16 @@ func checkLifecycleOracles(sess *Session, m *lifecycleModel, op opRecord, art li
 	// primary win is -race coverage of the namer's concurrent session-state
 	// access; this invariant additionally pins the state it mutates.)
 	if m.namerSeen {
-		if !namingSet {
+		if !title.Assigned {
 			return lifecycleFailure(promoter.Invariant, art, step, "session-name-unset-after-set")
 		}
-		if namingValue != m.namerValue {
+		if title.Name != m.namerValue {
 			return lifecycleFailure(promoter.Invariant, art, step,
-				fmt.Sprintf("session-name-changed:%q->%q", m.namerValue, namingValue))
+				fmt.Sprintf("session-name-changed:%q->%q", m.namerValue, title.Name))
 		}
-	} else if namingSet {
+	} else if title.Assigned {
 		m.namerSeen = true
-		m.namerValue = namingValue
+		m.namerValue = title.Name
 	}
 
 	m.prevTurns = turns
@@ -818,7 +820,7 @@ func checkJobsQuiesced(sess *Session, art lifecycleArtifact, step int) *promoter
 	if running := jm.runningJobIDs(); len(running) != 0 {
 		return lifecycleFailure(promoter.Invariant, art, step, fmt.Sprintf("background-job-not-quiesced:%d-running", len(running)))
 	}
-	for _, rec := range jm.list(listFilter{}) {
+	for _, rec := range jm.list(jobview.Filter{}) {
 		if !rec.Status.IsTerminal() {
 			return lifecycleFailure(promoter.Invariant, art, step, "job-nonterminal-after-quiesce:"+string(rec.Status))
 		}
@@ -862,7 +864,7 @@ func quiesceJobs(sess *Session, clk *agenttest.FakeClock) {
 		return
 	}
 	dones := runningJobDones(jm)
-	clk.Advance(shellFinalizeMaxRetryDelay)
+	clk.Advance(job.FinalizeMaxRetryDelay)
 	for _, d := range dones {
 		select {
 		case <-d:

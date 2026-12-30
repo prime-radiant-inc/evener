@@ -3,12 +3,15 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
 const delegateFinishReasonLimit = 512
@@ -67,26 +70,12 @@ func (c *delegateTreeController) supervisionSuppressedLocked(aggregate *delegate
 	return c.closing || aggregate.Phase == delegatestore.PhaseStopping || aggregate.PendingStopSeq != 0 || live.recoveryRequired
 }
 
-// BeginSettlement makes the final pending-steer decision and fences new work
-// while the runtime performs its last cleanup and samples terminal evidence.
-func (c *delegateTreeController) BeginSettlement(lease delegateLease) (*delegateSettlementClaim, bool, error) {
-	return c.BeginFinalization(lease, delegateSettlementOrdinary)
-}
-
-// BeginFinalization fences new runtime work and joins any quiet-attention write
-// that was already admitted for the exact generation. Only ordinary
-// finalization arbitrates pending steering.
-func (c *delegateTreeController) BeginFinalization(lease delegateLease, mode delegateSettlementMode) (*delegateSettlementClaim, bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	decision := c.reduceBeginFinalizationIntent(finishIntent{lease: lease, mode: mode})
-	return decision.claim, decision.continued, decision.err
-}
-
-// BeginRunFinalization binds the sampled run error to the exact settlement
-// claim. Packetless no-action authority requires this fact to be known and nil;
-// generic controller callers cannot obtain that authority through a claim whose
-// run result was not supplied.
+// BeginRunFinalization makes the final pending-steer decision and fences new
+// runtime work while the runtime performs its last cleanup and samples terminal
+// evidence, joining any quiet-attention write already admitted for the exact
+// generation. Only ordinary finalization arbitrates pending steering. It binds
+// the sampled run error to the exact settlement claim; packetless no-action
+// authority requires that error to be known and nil.
 func (c *delegateTreeController) BeginRunFinalization(lease delegateLease, mode delegateSettlementMode, runErr error) (*delegateSettlementClaim, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -129,12 +118,11 @@ func (c *delegateTreeController) prepareNoAction(claim *delegateSettlementClaim,
 
 func (c *delegateTreeController) noActionBaseEligibleLocked(aggregate *delegatestore.Aggregate, live *delegateLiveState) bool {
 	return aggregate.Trigger == delegatestore.TriggerAttention && aggregate.PreparedTerminal == nil &&
-		!live.recoveryRequired && live.binding.ready && len(live.attentionIDs) == 0
+		!live.recoveryRequired && live.binding.Ready() && len(live.attentionIDs) == 0
 }
 
-func noActionEvidenceEligible(evidence *delegateGenerationEvidence) bool {
-	return evidence != nil && evidence.requirement == delegateCompletionAttentionOnly &&
-		evidence.outcome == delegateCompletionOutcomeAttentionNoAction && !evidence.terminalSeen
+func noActionEvidenceEligible(evidence *children.Evidence[delegateFinish]) bool {
+	return evidence != nil && evidence.Facts().Decision() == children.FinishNoAction
 }
 
 // RequireFinalizationRecovery latches an exact finalization whose external
@@ -156,7 +144,7 @@ func (c *delegateTreeController) ReportFinalizationQuiesced(lease delegateLease,
 	defer c.mu.Unlock()
 	// The finished generation's lease is no longer exact here, so the
 	// finalizing runtime is released by identity before the lease check.
-	if live := c.live[lease.delegateID]; live != nil && live.finalizing != nil && live.finalizing.runtime == runtime && live.finalizing.generation == lease.generation {
+	if live := c.live[lease.delegateID]; live != nil && live.finalizing.Matches(lease, runtime) {
 		c.releaseFinalizationLocked(live)
 	}
 	decision := c.reduceReportQuiescedIntent(finishIntent{lease: lease, runtime: runtime, stalePolicy: finishStaleSwallow})
@@ -174,7 +162,7 @@ func (c *delegateTreeController) attentionResolutionPlansLocked(lease delegateLe
 			delegateID:    lease.delegateID,
 			transcriptRef: aggregate.Descriptor.TranscriptRef,
 			attentionID:   attentionID,
-			disposition:   delegateAttentionConsumed,
+			disposition:   attentionfold.Consumed,
 			runtime:       live.runtime,
 		})
 	}
@@ -191,7 +179,7 @@ func (c *delegateTreeController) finalizationReadyLocked(claim *delegateSettleme
 		return errDelegateTargetBusy
 	}
 	live := c.live[claim.lease.delegateID]
-	if live == nil || live.binding == nil || live.binding.lease != claim.lease {
+	if live == nil || live.binding == nil || live.binding.Lease() != claim.lease {
 		return errDelegateStaleLease
 	}
 	if live.quietClaim != nil {
@@ -248,7 +236,7 @@ func (c *delegateTreeController) hasSteeringClaimLocked(lease delegateLease) boo
 // delegate (see finalizingLocked), so its finalization is released here and
 // a send waiting on it tries again at once. The caller holds c.mu.
 func (c *delegateTreeController) setResidentRuntimeLocked(live *delegateLiveState, runtime *Session) {
-	if live.finalizing != nil && live.finalizing.runtime != runtime {
+	if live.finalizing != nil && !live.finalizing.On(runtime) {
 		c.releaseFinalizationLocked(live)
 	}
 	live.runtime = runtime
@@ -284,9 +272,11 @@ func (c *delegateTreeController) stillFinalizing(delegateID string) bool {
 
 // finalizationRecoveryHolds reports whether delegateID's last generation failed
 // its finish append and is still held behind the recovery latch
-// (finalizationRecoveryRequired). The delegate's own run flags read quiet in
-// that window — the run ended and its finalize tail cleared finalizing — yet the
-// durable generation never left PhaseRunning, so the delegate still owes drain
+// (finalizationRecoveryRequired) or in a retry of it, or whether its committed
+// start failed and still owes that to the journal. The delegate's own run
+// flags read quiet in that window — the run ended and its finalize tail cleared
+// finalizing — yet the durable generation never left PhaseRunning, so the
+// delegate still owes drain
 // work. The drain consults this so a stranded finalization is outstanding (a
 // stall the watchdog can eventually give up on) rather than invisible
 // quiescence. It deliberately does NOT make the delegate live: the runner's own
@@ -300,7 +290,71 @@ func (c *delegateTreeController) finalizationRecoveryHolds(delegateID string) bo
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	live := c.live[delegateID]
-	return live != nil && live.finalizationRecoveryRequired
+	return live != nil && (live.finalizationRecoveryRequired || live.recoveryRunnerPending || live.failedStart != nil)
+}
+
+// finalizationRetryOwed reports whether lease's generation is held behind the
+// finalization recovery latch by cause, a failure that can pass.
+func (c *delegateTreeController) finalizationRetryOwed(lease delegateLease, cause error) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	aggregate, live, err := c.exactLeaseLocked(lease)
+	return err == nil && live.finalizationRecoveryRequired && c.finalizationRetryableLocked(aggregate) && delegateJournalCanRecover(cause)
+}
+
+// finalizationRetryableLocked reports whether a retry may settle aggregate's
+// generation: no close or stop owns it. The caller holds c.mu.
+func (c *delegateTreeController) finalizationRetryableLocked(aggregate *delegatestore.Aggregate) bool {
+	return !c.closing && aggregate.PendingStopSeq == 0 &&
+		(aggregate.Phase == delegatestore.PhaseRunning || aggregate.Phase == delegatestore.PhaseSettling)
+}
+
+// delegateJournalCanRecover reports whether err leaves the journal able to take
+// a later append. Only a closed store refuses every one: a disk may take a write
+// after it refused one.
+func delegateJournalCanRecover(err error) bool {
+	return !errors.Is(err, delegatestore.ErrStoreClosed)
+}
+
+// resumeFinalization hands a generation held behind the finalization recovery
+// latch back to its runner for one retry. recoveryRunnerPending stays set for
+// the retry's length, so a stop that lands meanwhile waits for the runner. It
+// refuses once a stop, a close or another generation owns the delegate.
+func (c *delegateTreeController) resumeFinalization(lease delegateLease, runtime *Session) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	aggregate, live, err := c.exactLeaseLocked(lease)
+	if err != nil || live.binding.Runtime() != runtime || !live.finalizationRecoveryRequired ||
+		live.recoveryRunnerPending || !c.finalizationRetryableLocked(aggregate) {
+		return false
+	}
+	live.recoveryRequired = false
+	live.finalizationRecoveryRequired = false
+	live.recoveryRunnerPending = true
+	return true
+}
+
+// suspendFinalization latches a generation whose retry did not settle it, with
+// its runner quiesced so a stop can close it, and reports whether another retry
+// is due.
+func (c *delegateTreeController) suspendFinalization(lease delegateLease, cause error) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	aggregate, live, err := c.exactLeaseLocked(lease)
+	if err != nil {
+		return false
+	}
+	live.recoveryRequired = true
+	live.finalizationRecoveryRequired = true
+	live.recoveryRunnerPending = false
+	c.evidenceVersion++
+	if c.stopTracksFinalizationLocked(lease) {
+		c.signalStopProgressLocked()
+	}
+	return c.finalizationRetryableLocked(aggregate) && delegateJournalCanRecover(cause)
 }
 
 // releaseFinalizationLocked releases live's finalization, if any, waking
@@ -309,17 +363,28 @@ func (c *delegateTreeController) finalizationRecoveryHolds(delegateID string) bo
 // skipped, so a release that leaves attention owed to the delegate wakes the
 // drive here. The caller holds c.mu, and the drive re-enters the controller,
 // so the wake runs on its own goroutine.
+//
+// A job-tree drain also waits for a delegate while it finalizes (see
+// subagentActive), and the release can be the last thing it waits for. Only a
+// session above the delegate waits for it, so only those drains are woken.
 func (c *delegateTreeController) releaseFinalizationLocked(live *delegateLiveState) {
 	finalizing := live.finalizing
 	if finalizing == nil {
 		return
 	}
-	close(finalizing.released)
+	lease := finalizing.Release()
 	live.finalizing = nil
-	if aggregate := c.durable[finalizing.delegateID]; aggregate != nil && len(aggregate.PendingAttention) != 0 {
+	if aggregate := c.durable[lease.delegateID]; aggregate != nil && len(aggregate.PendingAttention) != 0 {
 		if root := c.rootRuntime; root != nil {
 			go root.notify()
 		}
+	}
+	for aggregate := c.durable[lease.delegateID]; aggregate != nil; {
+		ownerID := aggregate.Descriptor.ParentDelegateID
+		if owner, _ := c.deliveryReceiverLocked(ownerID).(*Session); owner != nil && owner.jobTreeDraining.Load() {
+			go owner.notify()
+		}
+		aggregate = c.durable[ownerID]
 	}
 }
 
@@ -328,9 +393,9 @@ func (c *delegateTreeController) releaseFinalizationLocked(live *delegateLiveSta
 // until the finalize tail releases it; nil otherwise. A finalizing runtime a
 // restore replaced, or that was released as idle, no longer holds it. The
 // caller holds c.mu.
-func (c *delegateTreeController) finalizingLocked(delegateID string) *delegateFinalization {
+func (c *delegateTreeController) finalizingLocked(delegateID string) *children.Finalization[delegateLease, *Session] {
 	live := c.live[delegateID]
-	if live == nil || live.finalizing == nil || live.finalizing.runtime != live.runtime {
+	if live == nil || !live.finalizing.On(live.runtime) {
 		return nil
 	}
 	return live.finalizing
@@ -343,20 +408,15 @@ func (c *delegateTreeController) finalizingLocked(delegateID string) *delegateFi
 // released first, so nothing waits on it forever. The caller holds c.mu.
 func (c *delegateTreeController) finishGenerationLocked(intent finishIntent) (delegateMutationPlans, context.CancelFunc, error) {
 	var runtime *Session
-	if live := c.live[intent.lease.delegateID]; live != nil && live.binding != nil && live.binding.lease == intent.lease {
-		runtime = live.binding.runtime
+	if live := c.live[intent.lease.delegateID]; live != nil && live.binding != nil && live.binding.Lease() == intent.lease {
+		runtime = live.binding.Runtime()
 	}
 	decision := c.reduceGenerationFinishIntent(intent)
 	plans, cancel, err := c.executeFinishDecisionLocked(decision)
 	if err == nil && runtime != nil && decision.releaseGeneration && decision.events != nil {
 		if live := c.live[intent.lease.delegateID]; live != nil {
 			c.releaseFinalizationLocked(live)
-			live.finalizing = &delegateFinalization{
-				delegateID: intent.lease.delegateID,
-				runtime:    runtime,
-				generation: intent.lease.generation,
-				released:   make(chan struct{}),
-			}
+			live.finalizing = children.NewFinalization(intent.lease, runtime)
 		}
 	}
 	return plans, cancel, err
@@ -403,7 +463,7 @@ func (c *delegateTreeController) FinishNoAction(claim *delegateSettlementClaim, 
 	return plans, err
 }
 
-func cloneDelegateFinish(finish delegateFinish) delegateFinish {
+func (finish delegateFinish) Clone() delegateFinish {
 	cloned := finish
 	if finish.exhaustionResumable != nil {
 		resumable := *finish.exhaustionResumable

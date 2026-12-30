@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/mdfence"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
@@ -24,7 +25,7 @@ func TurnFrameEscape(t schema.Turn) func(string) string {
 	case schema.TurnSystem:
 		return sysmsg.EscapeAnswersMarker
 	case schema.TurnUserInput:
-		if !isAgentAuthoredByRecord(t) {
+		if !conversation.IsAgentAuthoredInput(t) {
 			return nil
 		}
 		return sysmsg.EscapeModelAuthoredFrames
@@ -34,12 +35,14 @@ func TurnFrameEscape(t schema.Turn) func(string) string {
 			// Parent steers and pre-compaction note handoffs are agent prose
 			// with no harness frame opener, so escape them whole.
 			return sysmsg.EscapeModelAuthoredFrames
-		case t.SteeringKind != "":
-			// A daemon-injected steer carries the harness's own framing.
-			return sysmsg.EscapeAnswersMarker
-		default:
-			// A kindless, source-less steer is the person's own.
+		case isPartnerSteering(t) && t.SteeringKind == "":
+			// The person's own steer.
 			return nil
+		default:
+			// Every other steer is composed by the harness and may carry the
+			// harness's own framing, which stays as written; only the person
+			// answers a question, so its answers marker is escaped.
+			return sysmsg.EscapeAnswersMarker
 		}
 	}
 	return nil

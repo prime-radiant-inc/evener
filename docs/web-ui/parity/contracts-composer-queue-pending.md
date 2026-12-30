@@ -202,7 +202,7 @@ except where a line says so itself.
   select another same-spelling prose token.
 - The launcher uses the selected target's pre-session catalog, keeps plain
   Enter as newline/completion and submits only on Mod+Enter. Failed creation,
-  project navigation and remount retain unsent selections and attachments.
+  project navigation, remount and reload retain unsent selections and attachments.
 - Session commands require `commandInput` at submission/resend. Unsupported
   targets preserve the draft rather than silently sending only its prose.
 
@@ -386,6 +386,12 @@ except where a line says so itself.
 - if the browser's own form-autofill pre-fills a fresh composer with text that verbatim matches another session's stored draft, that foreign text is detected and cleared; text matching no known stored draft is treated as the user's own fresh typing and is preserved (test-drafts.js)
 
 ## Ask User
+
+> Use the [current web form](../../product/session-questions.md#answer-a-question-in-the-browser)
+> for new tests. The cases below describe the old JavaScript renderer.
+> The web app now keeps the form at the end of the transcript and
+> [recovers refused answers](../../product/session-questions.md#an-answer-that-is-taken-back)
+> through the outbox.
 
 ### test-ask-card.js
 - a completed-but-unanswered ask_user call leaves a compact transcript anchor (`[data-ask-anchor]`) in place of any interactive card — no retired `.ask-card` renders in the transcript (test-ask-card.js)

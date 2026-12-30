@@ -183,10 +183,10 @@ func FuzzWireTypes(f *testing.F) {
 	})
 }
 
-// assertRoundTripStable is the FuzzMethodParams decode→encode fixed-point oracle,
-// lifted to run over any decoded wire value: the first marshal normalizes (key
-// order, number formatting, UTF-8), and a second decode+marshal must reproduce
-// it byte-for-byte.
+// assertRoundTripStable is the decode→encode fixed-point oracle shared by the
+// wire fuzz targets: the first marshal normalizes (key order, number
+// formatting, UTF-8), and a second decode+marshal must reproduce it
+// byte-for-byte.
 func assertRoundTripStable(t *testing.T, name string, p any) {
 	t.Helper()
 	encoded, err := json.Marshal(p)

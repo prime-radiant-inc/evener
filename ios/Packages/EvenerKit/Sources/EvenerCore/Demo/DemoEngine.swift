@@ -155,8 +155,8 @@ extension DemoWorld {
         switch input {
         case .none:
             emitTurn(session, items: [])
-        case .user(let text, let images):
-            recordInput(session, text: text, images: images, clientMutationId: clientMutationId, at: ms)
+        case .user(let text, let images, let actor):
+            recordInput(session, text: text, images: images, actor: actor, clientMutationId: clientMutationId, at: ms)
         case .steering(let text, let kind):
             let items = recordEntry(session, [
                 ThreadItem(type: DemoValue.steering, text: text, status: DemoValue.completed,
@@ -166,19 +166,20 @@ extension DemoWorld {
         }
     }
 
-    /// Records the person's message as the turn's input entry.
-    func recordInput(_ session: DemoSession, text: String, images: [InputItem], clientMutationId: String, at ms: Int) {
+    /// Records the message as the turn's input entry.
+    func recordInput(_ session: DemoSession, text: String, images: [InputItem], actor: SessionActor?,
+                     clientMutationId: String, at ms: Int) {
         let items = recordEntry(session, [
-            ThreadItem(type: DemoValue.userMessage, text: text, images: images, status: DemoValue.completed,
+            ThreadItem(actor: actor, type: DemoValue.userMessage, text: text, images: images, status: DemoValue.completed,
                        clientMutationId: clientMutationId),
         ], prefix: "item_user", at: ms)
         emitTurn(session, items: items)
     }
 
-    /// Records the person's steering message into the running turn.
-    func recordSteer(_ session: DemoSession, text: String, clientMutationId: String, at ms: Int) {
+    /// Records the steering message into the running turn.
+    func recordSteer(_ session: DemoSession, text: String, actor: SessionActor?, clientMutationId: String, at ms: Int) {
         let items = recordEntry(session, [
-            ThreadItem(type: DemoValue.steering, text: text, status: DemoValue.completed,
+            ThreadItem(actor: actor, type: DemoValue.steering, text: text, status: DemoValue.completed,
                        source: DemoValue.userSource, clientMutationId: clientMutationId),
         ], prefix: "item_steering", at: ms)
         emitTurn(session, items: items)
@@ -408,11 +409,10 @@ extension DemoWorld {
         if session.status == .idle, !session.queue.isEmpty {
             let entry = session.queue.removeFirst()
             session.queueRevision += 1
-            emit(.threadQueueChanged, ThreadQueueChangedParams(
-                threadId: session.id, ref: session.ref, queue: queueState(session),
-                consumedClientMutationIds: [entry.clientMutationId]), toSubscribersOf: session.id)
-            play(replyScript(for: session, to: entry.text, input: .user(entry.text)), on: session,
-                 clientMutationId: entry.clientMutationId)
+            sendQueue(session, consumed: [entry.clientMutationId])
+            let input = DemoInput.user(entry.text, actor: entry.actor)
+            let script = replyScript(for: session, to: entry.text, input: input)
+            play(script, on: session, clientMutationId: entry.clientMutationId)
             return
         }
         if session.status == .idle, let cycle = session.cycle {
@@ -570,6 +570,20 @@ extension DemoWorld {
             threadId: session.id, ref: session.ref, status: ThreadStatus(type: session.status.threadStatus),
             askPending: session.askPending, capabilities: capabilities(session),
             activeTurnId: session.activeTurnID ?? "", endedTurnId: endedTurnID), toSubscribersOf: session.id)
+    }
+
+    /// `thread/queueChanged`, and the whole set of inputs that still wait, which
+    /// goes without the bytes of its images.
+    func sendQueue(_ session: DemoSession, consumed: [String] = []) {
+        emit(.threadQueueChanged, ThreadQueueChangedParams(
+            threadId: session.id, ref: session.ref, queue: queueState(session),
+            consumedClientMutationIds: consumed), toSubscribersOf: session.id)
+        var waiting = pendingMutations(session)
+        for index in waiting.indices {
+            for item in waiting[index].input.indices { waiting[index].input[item].data = Data() }
+        }
+        emit(.threadPendingMutationsChanged, PendingMutationsChangedParams(
+            threadId: session.id, ref: session.ref, pendingMutations: waiting), toSubscribersOf: session.id)
     }
 
     private func noteActivity(_ session: DemoSession, at ms: Int) {

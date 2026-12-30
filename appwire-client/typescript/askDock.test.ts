@@ -505,3 +505,58 @@ test("retains a pending ask_user whose arguments an outline stripped, marking it
   expect(question?.key).toBe("call_1:0");
   expect(question?.bodyOmitted).toBe(true);
 });
+
+describe("takeBackAnswer", () => {
+  /** A store that sent the one live question's answer as message m1. */
+  async function answered() {
+    const threads = fakeThreads();
+    const store = createAskDockStore({ send: async () => "m1" });
+    store.followThreads(threads);
+    const model = recordedThread([askItem("i1", "call_1", DEPLOY)]);
+    threads.publish("ref_a", model);
+    store.setAnswer("ref_a", "call_1:0", { kind: "option", labels: ["Yes"] });
+    store.setNote("ref_a", "call_1:0", "NOTE_SENTINEL");
+    const batch = store.getState().byRef.get("ref_a")?.batches[0];
+    if (!batch) throw new Error("Missing batch");
+    await store.sendBatch("ref_a", batch.id);
+    const view = () => store.getState().byRef.get("ref_a");
+    expect(view()?.batches).toEqual([]);
+    return { threads, store, model, view };
+  }
+
+  test("offers the question again, with its answer, and lets it be sent again", async () => {
+    const { store, view } = await answered();
+    const before = store.getState();
+    store.takeBackAnswer("another message");
+    expect(store.getState()).toBe(before);
+
+    store.takeBackAnswer("m1");
+    const batch = view()?.batches[0];
+    expect(batch?.questions.map((question) => question.key)).toEqual(["call_1:0"]);
+    expect(view()?.answers["call_1:0"]).toEqual({
+      resolution: { kind: "option", labels: ["Yes"] },
+      note: "NOTE_SENTINEL",
+    });
+    expect(await store.sendBatch("ref_a", batch?.id ?? "")).toEqual({ outcome: "sent" });
+    expect(view()?.batches).toEqual([]);
+  });
+
+  test("offers a question whose body a background publication omitted", async () => {
+    const { threads, store, model, view } = await answered();
+    threads.publish("ref_a", pruneBackgroundHistoryBodies(model));
+    store.takeBackAnswer("m1");
+    expect(view()?.batches[0]?.questions.map((question) => question.key)).toEqual(["call_1:0"]);
+  });
+
+  test("leaves a question alone that no longer waits, and one another message answered", async () => {
+    const { threads, store, view } = await answered();
+    threads.publish("ref_a", threadModel([askItem("i2", "call_2", DEPLOY)]));
+    const other = view()?.batches[0];
+    if (!other) throw new Error("Missing batch");
+    store.beginSend("ref_a", other.id);
+    store.finishSend("ref_a", other.id, true, "m2");
+    store.takeBackAnswer("m1");
+    expect(view()?.batches).toEqual([]);
+    expect(view()?.answers).toEqual({});
+  });
+});

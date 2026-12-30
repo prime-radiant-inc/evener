@@ -5,7 +5,10 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -21,68 +24,68 @@ func TestSelfDeliveryWatchShapesInstall(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name  string
-		build func(t *testing.T, jm *jobManager) watchArgs
+		build func(t *testing.T, jm *jobManager) watch.Request
 	}{
 		{
 			name: "notify_self_assistant_tool",
-			build: func(*testing.T, *jobManager) watchArgs {
-				return watchArgs{Target: "caller", Events: []string{"assistant.tool"}}
+			build: func(*testing.T, *jobManager) watch.Request {
+				return watch.Request{Target: "caller", Events: []string{"assistant.tool"}}
 			},
 		},
 		{
 			name: "send_to_self_incident_shape",
-			build: func(*testing.T, *jobManager) watchArgs {
-				return watchArgs{Target: "caller", Events: []string{"assistant.tool"}, Send: &watchSendArgs{To: "caller"}}
+			build: func(*testing.T, *jobManager) watch.Request {
+				return watch.Request{Target: "caller", Events: []string{"assistant.tool"}, Send: &watch.Send{To: "caller"}}
 			},
 		},
 		{
 			name: "every_derived_single_kind_to_self",
-			build: func(*testing.T, *jobManager) watchArgs {
-				return watchArgs{Target: "caller", Events: []string{"assistant.tool"}, Every: 2, Send: &watchSendArgs{To: "caller"}}
+			build: func(*testing.T, *jobManager) watch.Request {
+				return watch.Request{Target: "caller", Events: []string{"assistant.tool"}, Every: 2, Send: &watch.Send{To: "caller"}}
 			},
 		},
 		{
 			name: "job_target_self_kind_to_caller",
-			build: func(t *testing.T, jm *jobManager) watchArgs {
+			build: func(t *testing.T, jm *jobManager) watch.Request {
 				rec, err := jm.createShell(createShellOpts{Command: "x"})
 				if err != nil {
 					t.Fatalf("createShell: %v", err)
 				}
-				return watchArgs{Target: rec.JobID, Events: []string{"assistant.tool"}, Send: &watchSendArgs{To: "caller"}}
+				return watch.Request{Target: rec.JobID, Events: []string{"assistant.tool"}, Send: &watch.Send{To: "caller"}}
 			},
 		},
 		{
 			name: "wildcard_send_to_self",
-			build: func(*testing.T, *jobManager) watchArgs {
-				return watchArgs{Target: "caller", Events: []string{"*"}, Send: &watchSendArgs{To: "caller"}}
+			build: func(*testing.T, *jobManager) watch.Request {
+				return watch.Request{Target: "caller", Events: []string{"*"}, Send: &watch.Send{To: "caller"}}
 			},
 		},
 		{
 			name: "wildcard_notify_self",
-			build: func(*testing.T, *jobManager) watchArgs {
-				return watchArgs{Target: "caller", Events: []string{"*"}}
+			build: func(*testing.T, *jobManager) watch.Request {
+				return watch.Request{Target: "caller", Events: []string{"*"}}
 			},
 		},
 		{
 			name: "communicate_notify_self",
-			build: func(*testing.T, *jobManager) watchArgs {
-				return watchArgs{Target: "caller", Events: []string{"communicate"}}
+			build: func(*testing.T, *jobManager) watch.Request {
+				return watch.Request{Target: "caller", Events: []string{"communicate"}}
 			},
 		},
 		{
 			name: "job_notification_self_watch",
-			build: func(*testing.T, *jobManager) watchArgs {
-				return watchArgs{Target: "caller", Events: []string{"job.notification"}}
+			build: func(*testing.T, *jobManager) watch.Request {
+				return watch.Request{Target: "caller", Events: []string{"job.notification"}}
 			},
 		},
 		{
 			name: "output_match_only_to_caller",
-			build: func(t *testing.T, jm *jobManager) watchArgs {
+			build: func(t *testing.T, jm *jobManager) watch.Request {
 				rec, err := jm.createShell(createShellOpts{Command: "x"})
 				if err != nil {
 					t.Fatalf("createShell: %v", err)
 				}
-				return watchArgs{Target: rec.JobID, OutputMatch: "ready", Send: &watchSendArgs{To: "caller"}}
+				return watch.Request{Target: rec.JobID, OutputMatch: "ready", Send: &watch.Send{To: "caller"}}
 			},
 		},
 	}
@@ -92,7 +95,7 @@ func TestSelfDeliveryWatchShapesInstall(t *testing.T) {
 			t.Parallel()
 			jm := newTestJM(t)
 			t.Cleanup(func() { _ = jm.close() })
-			jm.enqueue = func(jobNotification) {}
+			jm.enqueue = func(delivery.JobNotification) {}
 			args := tt.build(t, jm)
 			res, err := jm.configureWatch(args)
 			if err != nil {
@@ -116,7 +119,7 @@ func TestJobWatchCreateSelfSourceFormatsSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jobWatchTool returned error: %v", err)
 	}
-	state := res.(tooldefs.StateResult).State.(jobWatchToolResult)
+	state := res.(tooldefs.StateResult).State.(watch.ToolResult)
 	if state.Source != "self" {
 		t.Fatalf("Source = %q, want self", state.Source)
 	}
@@ -136,7 +139,7 @@ func TestJobWatchSelfSourceSelfKindInstalls(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jobWatchTool: %v, want self-watch install under the breaker policy", err)
 	}
-	state := res.(tooldefs.StateResult).State.(jobWatchToolResult)
+	state := res.(tooldefs.StateResult).State.(watch.ToolResult)
 	if !state.Watching {
 		t.Fatalf("watch state = %+v, want watching", state)
 	}
@@ -151,10 +154,10 @@ func TestJobWatchSelfSourceSelfKindInstalls(t *testing.T) {
 func TestEventWatchDeliversWatchOriginatedSubagentEventsClassified(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Target: "caller",
 		Events: []string{"job.notification"},
-		Send:   &watchSendArgs{To: "dlg_obs"},
+		Send:   &watch.Send{To: "dlg_obs"},
 	})
 	cfg := onlyWatchConfigForTest(t, jm)
 
@@ -188,9 +191,9 @@ func TestEventWatchDeliversWatchOriginatedSubagentEventsClassified(t *testing.T)
 func TestNoSendWatchNotificationCarriesProvenanceForEchoClassification(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
-	if _, err := jm.configureWatch(watchArgs{
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
+	if _, err := jm.configureWatch(watch.Request{
 		Target: "caller",
 		Events: []string{"job.notification"},
 	}); err != nil {
@@ -219,8 +222,8 @@ func TestNoSendWatchNotificationCarriesProvenanceForEchoClassification(t *testin
 	if len(notified) != 2 {
 		t.Fatalf("self-echo must re-notify once (delivered + classified); notifications = %d: %+v", len(notified), notified)
 	}
-	if cfg.deliveries != 2 {
-		t.Fatalf("deliveries = %d, want both fires counted", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 2 {
+		t.Fatalf("deliveries = %d, want both fires counted", cfg.accounting.Deliveries())
 	}
 }
 
@@ -232,10 +235,10 @@ func TestNoSendWatchNotificationCarriesProvenanceForEchoClassification(t *testin
 func TestWatchOriginDeliversDelegateLifecycleWatchSendsClassified(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Target: "*",
 		Events: []string{"job.notification"},
-		Send:   &watchSendArgs{To: "dlg_obs"},
+		Send:   &watch.Send{To: "dlg_obs"},
 	})
 	cfg := onlyWatchConfigForTest(t, jm)
 	own := provenance.WithWatch(nil, cfg.watchID, cfg.generation, "wd_obs", jm.sessionID, "*")
@@ -265,11 +268,11 @@ func TestWatchOriginDeliversDelegateLifecycleWatchSendsClassified(t *testing.T) 
 func TestOutputMatchDeliversSameWatchProvenanceClassifiedSelfInfluenced(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
 	cfg := onlyWatchConfigForTest(t, jm)
@@ -281,19 +284,19 @@ func TestOutputMatchDeliversSameWatchProvenanceClassifiedSelfInfluenced(t *testi
 	if len(notified) != 1 {
 		t.Fatalf("self-echo output_match must fire once (delivered + classified); got %d notifications: %+v", len(notified), notified)
 	}
-	if cfg.deliveries != 1 {
-		t.Fatalf("deliveries = %d, want 1 for self-echo output_match", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 1 {
+		t.Fatalf("deliveries = %d, want 1 for self-echo output_match", cfg.accounting.Deliveries())
 	}
 }
 
 func TestOutputMatchAllowsDifferentWatchProvenance(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
 	cfg := onlyWatchConfigForTest(t, jm)
@@ -305,8 +308,8 @@ func TestOutputMatchAllowsDifferentWatchProvenance(t *testing.T) {
 	if len(notified) != 1 {
 		t.Fatalf("different-watch output_match must fire once; got %d notifications: %+v", len(notified), notified)
 	}
-	if cfg.deliveries != 1 {
-		t.Fatalf("deliveries = %d, want 1 for different-watch output_match", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 1 {
+		t.Fatalf("deliveries = %d, want 1 for different-watch output_match", cfg.accounting.Deliveries())
 	}
 }
 
@@ -317,11 +320,11 @@ func TestOutputMatchAllowsDifferentWatchProvenance(t *testing.T) {
 func TestOutputMatchDeliversSameWatchProvenanceAcrossSplitLineClassified(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
 	cfg := onlyWatchConfigForTest(t, jm)
@@ -333,8 +336,8 @@ func TestOutputMatchDeliversSameWatchProvenanceAcrossSplitLineClassified(t *test
 	if len(notified) != 1 {
 		t.Fatalf("split self-echo output_match must fire once (delivered + classified); got %d notifications: %+v", len(notified), notified)
 	}
-	if cfg.deliveries != 1 {
-		t.Fatalf("deliveries = %d, want 1 for self-echo split output_match", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 1 {
+		t.Fatalf("deliveries = %d, want 1 for self-echo split output_match", cfg.accounting.Deliveries())
 	}
 }
 
@@ -347,10 +350,10 @@ func TestOutputMatchDeliversSameWatchProvenanceOnTerminalFlushClassified(t *test
 	jm := newTestJM(t)
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Target:      rec.JobID,
 		OutputMatch: "ready",
-		Send:        &watchSendArgs{To: "dlg_obs"},
+		Send:        &watch.Send{To: "dlg_obs"},
 	})
 	cfg := onlyWatchConfigForTest(t, jm)
 	p := provenance.WithWatch(nil, cfg.watchID, cfg.generation, "wd_1", jm.sessionID, rec.JobID)
@@ -373,11 +376,11 @@ func TestOutputMatchDeliversSameWatchProvenanceOnTerminalFlushClassified(t *test
 func TestProgressTickDeliversSameWatchProvenanceClassified(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	cfg, err := newWatchConfig(watchArgs{Target: rec.JobID, ProgressIntervalMS: minWatchProgressIntervalMS}, jm.now(), "")
+	cfg, err := newWatchConfig(watch.Request{Target: rec.JobID, ProgressIntervalMS: watch.MinProgressIntervalMS}, jm.now(), "")
 	if err != nil {
 		t.Fatalf("newWatchConfig: %v", err)
 	}
@@ -394,8 +397,8 @@ func TestProgressTickDeliversSameWatchProvenanceClassified(t *testing.T) {
 	if len(notified) != 1 {
 		t.Fatalf("self-echo progress tick must fire once (delivered + classified); got %d notifications: %+v", len(notified), notified)
 	}
-	if cfg.deliveries != 1 {
-		t.Fatalf("deliveries = %d, want 1 for self-echo progress tick", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 1 {
+		t.Fatalf("deliveries = %d, want 1 for self-echo progress tick", cfg.accounting.Deliveries())
 	}
 }
 
@@ -406,10 +409,10 @@ func TestWatchWatchedAliasSendRejectsConcreteTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create shell target: %v", err)
 	}
-	if _, err := jm.configureWatch(watchArgs{
+	if _, err := jm.configureWatch(watch.Request{
 		Target:      target.JobID,
 		OutputMatch: "ready",
-		Send:        &watchSendArgs{To: runtimeMessageAliasWatched},
+		Send:        &watch.Send{To: watch.Watched},
 	}); err == nil || !strings.Contains(err.Error(), "watched is not a v1 delivery target") {
 		t.Fatalf("error = %v, want watched alias rejection", err)
 	}
@@ -422,12 +425,12 @@ func TestWatchWatchedAliasSendRejectsConcreteTarget(t *testing.T) {
 func TestWatchWatchedAliasSendRejectsWildcardJobNotification(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
-	if _, err := jm.configureWatch(watchArgs{
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
+	if _, err := jm.configureWatch(watch.Request{
 		Target: "*",
 		Events: []string{"job.notification"},
-		Send:   &watchSendArgs{To: runtimeMessageAliasWatched},
+		Send:   &watch.Send{To: watch.Watched},
 	}); err == nil || !strings.Contains(err.Error(), "watched is not a v1 delivery target") {
 		t.Fatalf("error = %v, want watched alias rejection", err)
 	}
@@ -458,8 +461,8 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, childJM, childRec.JobID) })
 
-	child := &Session{id: testChildSessionID, jobManager: childJM, subagents: newSubagentManager(0)}
-	root := &Session{id: testRootSessionID, jobManager: rootJM, subagents: newSubagentManager(0)}
+	child := &Session{id: testChildSessionID, jobManager: childJM, subagents: newSubagentManager(nil)}
+	root := &Session{id: testRootSessionID, jobManager: rootJM, subagents: newSubagentManager(nil)}
 	root.subagents.track(&subagent{id: testChildSessionID, sess: child, status: SubagentRunning})
 
 	out, err := jobWatchTool(root, map[string]any{
@@ -470,7 +473,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jobWatchTool create: %v", err)
 	}
-	state := out.(tooldefs.StateResult).State.(jobWatchToolResult)
+	state := out.(tooldefs.StateResult).State.(watch.ToolResult)
 	if state.Source != childRec.JobID || !state.Watching || state.Send != nil {
 		t.Fatalf("watch state = %+v, want direct child source watching without public send", state)
 	}
@@ -479,7 +482,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jobWatchTool list: %v", err)
 	}
-	list := listOut.(tooldefs.StateResult).State.(jobWatchListToolResult)
+	list := listOut.(tooldefs.StateResult).State.(watch.ListResult)
 	if list.Count != 1 || len(list.Watches) != 1 {
 		t.Fatalf("watch list = %+v, want one forwarded watch", list)
 	}
@@ -491,7 +494,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jobWatchTool inspect: %v", err)
 	}
-	inspect := inspectOut.(tooldefs.StateResult).State.(jobWatchInspectToolResult)
+	inspect := inspectOut.(tooldefs.StateResult).State.(watch.InspectResult)
 	if inspect.WatchID != state.WatchID || inspect.Source != childRec.JobID || !inspect.Watching {
 		t.Fatalf("watch inspect = %+v, want forwarded watch", inspect)
 	}
@@ -500,7 +503,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("child jobWatchTool list: %v", err)
 	}
-	childList := childListOut.(tooldefs.StateResult).State.(jobWatchListToolResult)
+	childList := childListOut.(tooldefs.StateResult).State.(watch.ListResult)
 	if childList.Count != 0 || len(childList.Watches) != 0 || len(childList.RecentWatches) != 0 {
 		t.Fatalf("child owner watch list = %+v, want no ancestor-owned watch", childList)
 	}
@@ -516,7 +519,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("child jobWatchTool inspect: %v", err)
 	}
-	childInspect := childInspectOut.(tooldefs.StateResult).State.(jobWatchInspectToolResult)
+	childInspect := childInspectOut.(tooldefs.StateResult).State.(watch.InspectResult)
 	if childInspect.Watching || childInspect.Source != "" {
 		t.Fatalf("child owner inspect = %+v, want not found", childInspect)
 	}
@@ -533,7 +536,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("root inspect after child clear: %v", err)
 	}
-	inspect = inspectOut.(tooldefs.StateResult).State.(jobWatchInspectToolResult)
+	inspect = inspectOut.(tooldefs.StateResult).State.(watch.InspectResult)
 	if inspect.WatchID != state.WatchID || inspect.Source != childRec.JobID || !inspect.Watching {
 		t.Fatalf("root inspect after child clear = %+v, want forwarded watch still active", inspect)
 	}
@@ -547,7 +550,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jobWatchTool clear: %v", err)
 	}
-	clearState := clearOut.(tooldefs.StateResult).State.(jobWatchToolResult)
+	clearState := clearOut.(tooldefs.StateResult).State.(watch.ToolResult)
 	if clearState.Watching || clearState.Source != childRec.JobID {
 		t.Fatalf("clear state = %+v, want cleared forwarded watch", clearState)
 	}
@@ -558,7 +561,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("root inspect recent: %v", err)
 	}
-	recent := recentOut.(tooldefs.StateResult).State.(jobWatchInspectToolResult)
+	recent := recentOut.(tooldefs.StateResult).State.(watch.InspectResult)
 	if recent.Watching || recent.Source != childRec.JobID || recent.EndReason != "cleared" {
 		t.Fatalf("root recent inspect = %+v, want receiver-owned cleared history", recent)
 	}
@@ -566,7 +569,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("child list after clear: %v", err)
 	}
-	childList = childListOut.(tooldefs.StateResult).State.(jobWatchListToolResult)
+	childList = childListOut.(tooldefs.StateResult).State.(watch.ListResult)
 	if childList.Count != 0 || len(childList.Watches) != 0 || len(childList.RecentWatches) != 0 {
 		t.Fatalf("child owner watch list after clear = %+v, want no receiver-owned history", childList)
 	}
@@ -582,7 +585,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("child inspect after clear: %v", err)
 	}
-	childInspect = childInspectOut.(tooldefs.StateResult).State.(jobWatchInspectToolResult)
+	childInspect = childInspectOut.(tooldefs.StateResult).State.(watch.InspectResult)
 	if childInspect.Watching || childInspect.Source != "" || childInspect.EndReason != "" {
 		t.Fatalf("child owner inspect after clear = %+v, want not found", childInspect)
 	}
@@ -615,10 +618,10 @@ func TestJobWatchAllowsDescendantConcreteJobSource(t *testing.T) {
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, workerJM, workerRec.JobID) })
 
-	worker := &Session{id: testWorkerSessionID, jobManager: workerJM, subagents: newSubagentManager(0)}
-	coordinator := &Session{id: testCoordinatorSessionID, jobManager: coordJM, subagents: newSubagentManager(0)}
+	worker := &Session{id: testWorkerSessionID, jobManager: workerJM, subagents: newSubagentManager(nil)}
+	coordinator := &Session{id: testCoordinatorSessionID, jobManager: coordJM, subagents: newSubagentManager(nil)}
 	coordinator.subagents.track(&subagent{id: testWorkerSessionID, sess: worker, status: SubagentRunning})
-	root := &Session{id: testRootSessionID, jobManager: rootJM, subagents: newSubagentManager(0)}
+	root := &Session{id: testRootSessionID, jobManager: rootJM, subagents: newSubagentManager(nil)}
 	root.subagents.track(&subagent{id: testCoordinatorSessionID, sess: coordinator, status: SubagentRunning})
 
 	out, err := jobWatchTool(root, map[string]any{
@@ -629,7 +632,7 @@ func TestJobWatchAllowsDescendantConcreteJobSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jobWatchTool: %v", err)
 	}
-	state := out.(tooldefs.StateResult).State.(jobWatchToolResult)
+	state := out.(tooldefs.StateResult).State.(watch.ToolResult)
 	if state.Source != workerRec.JobID || !state.Watching {
 		t.Fatalf("watch state = %+v, want descendant concrete source watching", state)
 	}
@@ -671,16 +674,16 @@ func TestJobWatchAllowsDescendantConcreteJobSource(t *testing.T) {
 // TestJobWatchDeliversSameWatchProvenanceClassifiedSelfInfluenced proves the
 // breaker policy on the session-event fire site: a communicate event carrying the
 // watch's own (watch_id, generation) key is delivered (not suppressed) and
-// classified self-influenced, recording one pending send. cfg.deliveries stays 0
+// classified self-influenced, recording one pending send. cfg.accounting.Deliveries() stays 0
 // because send deliveries are not pre-counted at fire time (they settle on their
 // own path). The runaway fuse, proven elsewhere, bounds a runaway.
 func TestJobWatchDeliversSameWatchProvenanceClassifiedSelfInfluenced(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: "dlg_1"},
+		Send:   &watch.Send{To: "dlg_1"},
 	})
 	cfg := onlyWatchConfigForTest(t, jm)
 
@@ -704,10 +707,10 @@ func TestJobWatchDeliversSameWatchProvenanceClassifiedSelfInfluenced(t *testing.
 func TestJobWatchDoesNotSuppressDifferentGeneration(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: "dlg_1"},
+		Send:   &watch.Send{To: "dlg_1"},
 	})
 	cfg := onlyWatchConfigForTest(t, jm)
 	oldGeneration := cfg.generation
@@ -719,7 +722,7 @@ func TestJobWatchDoesNotSuppressDifferentGeneration(t *testing.T) {
 
 	jm.onSessionEvent(ev)
 
-	if cfg.deliveries == 0 && len(cfg.pending) == 0 {
+	if cfg.accounting.Deliveries() == 0 && len(cfg.pending) == 0 {
 		t.Fatal("old generation provenance must not suppress new generation")
 	}
 }
@@ -727,10 +730,10 @@ func TestJobWatchDoesNotSuppressDifferentGeneration(t *testing.T) {
 func TestWatchSendFrameRendersTriggerProvenanceNotDeliveryProvenance(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: "dlg_1"},
+		Send:   &watch.Send{To: "dlg_1"},
 	})
 	cfg := onlyWatchConfigForTest(t, jm)
 

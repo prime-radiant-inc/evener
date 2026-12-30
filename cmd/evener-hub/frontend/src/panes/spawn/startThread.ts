@@ -55,6 +55,19 @@ export interface SpawnRequest {
   clientMutationId?: string;
 }
 
+type SpawnComposition = Pick<
+  SpawnRequest,
+  "prompt" | "attachments" | "skillNames" | "commandNames" | "mentions" | "clientMutationId"
+>;
+
+/** What a start request carries beside the message itself. */
+export type SpawnLaunch = Omit<SpawnRequest, keyof SpawnComposition>;
+
+export function splitSpawnRequest(req: SpawnRequest): { composition: SpawnComposition; launch: SpawnLaunch } {
+  const { prompt, attachments, skillNames, commandNames, mentions, clientMutationId, ...launch } = req;
+  return { composition: { prompt, attachments, skillNames, commandNames, mentions, clientMutationId }, launch };
+}
+
 export interface SpawnResult {
   ref: string;
 }
@@ -166,6 +179,9 @@ export type StartFailureKind =
 export interface StartFailureContext {
   startDispatched: boolean;
   retryablePendingStart: boolean;
+  // An earlier press under this key ended without saying whether it made the
+  // session.
+  retriesUncertainStart?: boolean;
 }
 
 export interface StartFailureOutcome {
@@ -182,7 +198,11 @@ export function classifyStartFailure(err: unknown, context: StartFailureContext)
     return { kind: "failed", clearPendingStart: false, retryable: false };
   }
   const data = mutationErrorData(err);
-  if (data?.mutationOutcome === "notAccepted" || data?.retryDisposition === "blocked") {
+  // A hub that could not reach the host speaks only for this press: it says
+  // nothing about an earlier one the host may have carried out.
+  const leavesEarlierPressInDoubt =
+    context.retriesUncertainStart === true && err instanceof WireError && err.evenerErrorInfo === "sessionUnavailable";
+  if ((data?.mutationOutcome === "notAccepted" && !leavesEarlierPressInDoubt) || data?.retryDisposition === "blocked") {
     return { kind: "failed", clearPendingStart: true, retryable: false };
   }
   if (errorKind(err) === "hub-unreachable") {

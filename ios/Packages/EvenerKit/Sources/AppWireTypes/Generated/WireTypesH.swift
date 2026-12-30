@@ -1595,10 +1595,7 @@ public struct HealthResponse: Codable, Hashable, Sendable {
     public var mobileApiVersion: Int
     public var startedAt: String
     public var hubAddr: String
-    public var runDir: String
-    public var stateGlob: String
     public var backendGitSha: String
-    public var frontendHash: String
     public var webAppBuilt: Bool
     public var capabilities: HealthCapabilities
 
@@ -1608,10 +1605,7 @@ public struct HealthResponse: Codable, Hashable, Sendable {
         mobileApiVersion: Int = 0,
         startedAt: String = "0001-01-01T00:00:00Z",
         hubAddr: String = "",
-        runDir: String = "",
-        stateGlob: String = "",
         backendGitSha: String = "",
-        frontendHash: String = "",
         webAppBuilt: Bool = false,
         capabilities: HealthCapabilities = HealthCapabilities()
     ) {
@@ -1620,10 +1614,7 @@ public struct HealthResponse: Codable, Hashable, Sendable {
         self.mobileApiVersion = mobileApiVersion
         self.startedAt = startedAt
         self.hubAddr = hubAddr
-        self.runDir = runDir
-        self.stateGlob = stateGlob
         self.backendGitSha = backendGitSha
-        self.frontendHash = frontendHash
         self.webAppBuilt = webAppBuilt
         self.capabilities = capabilities
     }
@@ -1634,10 +1625,7 @@ public struct HealthResponse: Codable, Hashable, Sendable {
         case mobileApiVersion = "mobile_api_version"
         case startedAt = "started_at"
         case hubAddr = "hub_addr"
-        case runDir = "run_dir"
-        case stateGlob = "state_glob"
         case backendGitSha = "backend_git_sha"
-        case frontendHash = "frontend_hash"
         case webAppBuilt = "web_app_built"
         case capabilities
     }
@@ -1653,10 +1641,7 @@ public struct HealthResponse: Codable, Hashable, Sendable {
         self.mobileApiVersion = try container.decodeIfPresent(Int.self, forKey: .mobileApiVersion) ?? 0
         self.startedAt = try container.decodeIfPresent(String.self, forKey: .startedAt) ?? "0001-01-01T00:00:00Z"
         self.hubAddr = try container.decodeIfPresent(String.self, forKey: .hubAddr) ?? ""
-        self.runDir = try container.decodeIfPresent(String.self, forKey: .runDir) ?? ""
-        self.stateGlob = try container.decodeIfPresent(String.self, forKey: .stateGlob) ?? ""
         self.backendGitSha = try container.decodeIfPresent(String.self, forKey: .backendGitSha) ?? ""
-        self.frontendHash = try container.decodeIfPresent(String.self, forKey: .frontendHash) ?? ""
         self.webAppBuilt = try container.decodeIfPresent(Bool.self, forKey: .webAppBuilt) ?? false
         self.capabilities = try container.decodeIfPresent(HealthCapabilities.self, forKey: .capabilities) ?? HealthCapabilities()
     }
@@ -1668,17 +1653,8 @@ public struct HealthResponse: Codable, Hashable, Sendable {
         try container.encode(self.mobileApiVersion, forKey: .mobileApiVersion)
         try container.encode(self.startedAt, forKey: .startedAt)
         try container.encode(self.hubAddr, forKey: .hubAddr)
-        if !self.runDir.isEmpty {
-            try container.encode(self.runDir, forKey: .runDir)
-        }
-        if !self.stateGlob.isEmpty {
-            try container.encode(self.stateGlob, forKey: .stateGlob)
-        }
         if !self.backendGitSha.isEmpty {
             try container.encode(self.backendGitSha, forKey: .backendGitSha)
-        }
-        if !self.frontendHash.isEmpty {
-            try container.encode(self.frontendHash, forKey: .frontendHash)
         }
         try container.encode(self.webAppBuilt, forKey: .webAppBuilt)
         try container.encode(self.capabilities, forKey: .capabilities)

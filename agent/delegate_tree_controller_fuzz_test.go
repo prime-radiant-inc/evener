@@ -104,10 +104,10 @@ func firstDelegateControllerBinding(c *delegateTreeController, requireReady bool
 	ids := delegateControllerSortedIDs(c.durable)
 	for _, id := range ids {
 		live := c.live[id]
-		if live == nil || live.binding == nil || requireReady && !live.binding.ready {
+		if live == nil || live.binding == nil || requireReady && !live.binding.Ready() {
 			continue
 		}
-		return live.binding.lease, true
+		return live.binding.Lease(), true
 	}
 	return delegateLease{}, false
 }
@@ -162,7 +162,7 @@ func assertDelegateControllerFuzzInvariants(t *testing.T, c *delegateTreeControl
 		}
 		live := c.live[id]
 		if live != nil && live.binding != nil {
-			if !aggregate.CurrentRunOpen || live.binding.lease.delegateID != id || live.binding.lease.generation != aggregate.Generation {
+			if !aggregate.CurrentRunOpen || live.binding.Lease().delegateID != id || live.binding.Lease().generation != aggregate.Generation {
 				t.Fatalf("delegate %s binding %#v does not match durable aggregate %#v", id, live.binding, aggregate)
 			}
 			if aggregate.Trigger == delegatestore.TriggerAttention {
@@ -209,28 +209,4 @@ func pendingDeliveryIDShapeError(delegateID string, delivery delegatestore.Pendi
 		return fmt.Errorf("delivery ID %q, want %q", delivery.DeliveryID, want)
 	}
 	return nil
-}
-
-func TestPendingDeliveryIDShapeError(t *testing.T) {
-	report := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported}
-	update := delegatestore.TerminalPacket{Kind: delegatestore.PacketUpdate}
-	for _, tc := range []struct {
-		id     string
-		packet delegatestore.TerminalPacket
-		ok     bool
-	}{
-		{"dlg_a/delivery/2", report, true},
-		{"dlg_a/delivery/1", report, false},
-		{"dlg_a/update/7", report, false},
-		{"dlg_a/update/7", update, true},
-		{"dlg_a/update/0", update, false},
-		{"dlg_a/update/07", update, false},
-		{"dlg_b/update/7", update, false},
-		{"dlg_a/delivery/2", update, false},
-	} {
-		err := pendingDeliveryIDShapeError("dlg_a", delegatestore.PendingDelivery{DeliveryID: tc.id, Generation: 2, Packet: tc.packet})
-		if (err == nil) != tc.ok {
-			t.Errorf("%s (%s): err = %v, want ok=%v", tc.id, tc.packet.Kind, err, tc.ok)
-		}
-	}
 }

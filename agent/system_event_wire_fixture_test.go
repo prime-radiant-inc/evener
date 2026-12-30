@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
@@ -34,6 +36,19 @@ import (
 
 // systemEventWireFixturePath is the committed corpus the phone reads.
 const systemEventWireFixturePath = "testdata/systemeventwire/events.json"
+
+// contentFilterSteering composes the steering a round whose described group
+// was blocked by the provider's content filter settles with, through the real
+// composer, so the corpus carries what a session persists rather than a copy
+// of it.
+func contentFilterSteering() string {
+	blocked := llm.ErrorFromHTTPStatus("lunarouter", 400, "the response was blocked by the content filter", nil, nil)
+	var group model.Group
+	group.Observe(model.Attempt{Phase: llm.PhaseConsume, Err: blocked}, nil)
+	rec := &model.Round{}
+	rec.Append(group)
+	return model.ComposeFailureSteering(rec, blocked, 0, "communicate")
+}
 
 type systemEventWireCase struct {
 	Case string             `json:"case"`
@@ -156,18 +171,18 @@ func TestSystemEventWireFixtures(t *testing.T) {
 		},
 		{
 			Case: "steer-no-tool-calls",
-			Note: "The retry steer after an empty response (session_tool_round.go's decideNoToolCalls first empty-response text, built from the producer as the harness reminder it is).",
-			Item: steer(t, "steer-no-tool-calls", events.SteeringKindNoToolCalls, decideNoToolCalls(true, retryTracker{}, "communicate").SteeringText),
+			Note: "The first retry reminder after an empty response, produced by turn.Rounds.DecideNoToolCalls.",
+			Item: steer(t, "steer-no-tool-calls", events.SteeringKindNoToolCalls, (&turn.Rounds{}).DecideNoToolCalls(true, "communicate").SteeringText),
 		},
 		{
 			Case: "steer-loop-detected",
 			Note: "The failure-loop intervention (failureLoopIntervention).",
-			Item: steer(t, "steer-loop-detected", events.SteeringKindLoopDetected, failureLoopIntervention([]string{"shell:a", "shell:a", "shell:a"}, 3, "exit status 1")),
+			Item: steer(t, "steer-loop-detected", events.SteeringKindLoopDetected, failureLoopIntervention(turn.FailureLoop{Window: 3, Tools: []string{"shell"}, Excerpt: "exit status 1"})),
 		},
 		{
 			Case: "steer-provider-failure",
 			Note: "The steer after a provider failure (composeFailureSteering's content-filter text).",
-			Item: steer(t, "steer-provider-failure", events.SteeringKindProviderFailure, contentFilterSteering),
+			Item: steer(t, "steer-provider-failure", events.SteeringKindProviderFailure, contentFilterSteering()),
 		},
 		{
 			Case: "steer-transcript-pointer",
@@ -208,7 +223,7 @@ func TestSystemEventWireFixtures(t *testing.T) {
 		Items:                    cases,
 		FailedTurn:               systemEventWireFailedTurn(t),
 		FailedTurnWithOtherError: systemEventWireFailedTurnWithOtherError(t),
-	}, "the mobile-native tests that read it")
+	}, "the AppWire package, frontend and iPhone tests that read it")
 }
 
 // systemEventWireFailedTurn is a user message and the TurnFailure entry

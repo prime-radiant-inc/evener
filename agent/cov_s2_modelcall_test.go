@@ -6,29 +6,37 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// TestS2Cov_RecordResponseUsage covers the server-web-search skip branch and the
-// full-history-estimate floor branch of recordResponseUsage.
+// The recorded input count is the provider's whole input, cached parts
+// included, and never less than the full history the request stood for. A
+// server-side web search inflates the provider's count, so it records nothing.
 func TestS2Cov_RecordResponseUsage(t *testing.T) {
 	t.Parallel()
-	sess := newSession(t)
-	go func() {
-		for range sess.Events() {
-		}
-	}()
-
-	// Server web search inflates usage (~2x); the token baseline update is skipped.
-	webResp := llm.Response{
-		Usage:   llm.Usage{InputTokens: 500, TotalTokens: 500},
-		Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentWebSearch}}},
+	cacheRead, cacheWrite := 10, 5
+	usage := llm.Usage{InputTokens: 100, CacheReadTokens: &cacheRead, CacheWriteTokens: &cacheWrite}
+	for _, tc := range []struct {
+		name    string
+		content llm.ContentPart
+		req     llm.Request
+		want    int
+	}{
+		{name: "server web search", content: llm.ContentPart{Kind: llm.ContentWebSearch}},
+		{name: "cached input", content: llm.ContentPart{Kind: llm.ContentText, Text: "done"}, want: 115},
+		{name: "full history estimate is larger", content: llm.ContentPart{Kind: llm.ContentText, Text: "done"}, req: llm.Request{FullHistoryInputTokensEstimate: 9000}, want: 9000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess := newSession(t)
+			sess.mu.Lock()
+			sess.history = pricedTurns(3, 40)
+			sess.mu.Unlock()
+			prepareRoundRequest(t, sess)
+			sess.recordResponseUsage(llm.Response{
+				Usage:   usage,
+				Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{tc.content}},
+			}, tc.req, sess.currentProfile())
+			if got := sess.contextMgr.LastInputTokens(); got != tc.want {
+				t.Fatalf("recorded input tokens = %d, want %d", got, tc.want)
+			}
+		})
 	}
-	sess.recordResponseUsage(webResp, llm.Request{}, sess.currentProfile())
-
-	// Normal response with a larger full-history estimate exercises the floor.
-	cacheRead := 10
-	cacheWrite := 5
-	normalResp := llm.Response{
-		Usage:   llm.Usage{InputTokens: 100, CacheReadTokens: &cacheRead, CacheWriteTokens: &cacheWrite},
-		Message: llm.Assistant("done"),
-	}
-	sess.recordResponseUsage(normalResp, llm.Request{FullHistoryInputTokensEstimate: 9000}, sess.currentProfile())
 }

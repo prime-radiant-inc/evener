@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
@@ -270,7 +271,7 @@ func buildFSHookCall(callID, class, pathKey, path, newPath string, content *stri
 
 func (s *Session) runFSPreHook(ctx context.Context, callID, class, op, pathKey, path string, content *string) (string, bool, llm.ToolCallData, error) {
 	hookCall := buildFSHookCall(callID, class, pathKey, path, "", content)
-	early, updatedInput := s.runPreToolHooksWithUpdated(ctx, &hookCall, prepareResult{Call: hookCall})
+	early, updatedInput := s.runPreToolHooksWithUpdated(ctx, &hookCall, toolexec.PrepareResult{Call: hookCall})
 	if early != nil {
 		return "", false, hookCall, fsCodeErr("EACCES", early.Output)
 	}
@@ -521,7 +522,7 @@ func (s *Session) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 			}
 			if err = nm.AppendNodeFile(path, wp.bytes, wp.perm, wp.explicitPerm, wp.exclusive); err == nil {
 				if !existed || wasRead {
-					s.recordFileState(path, true, false)
+					s.trackFileChange(path, false)
 				} else {
 					s.clearSubtreeReadStateIn(env, path)
 				}
@@ -529,7 +530,7 @@ func (s *Session) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 		} else {
 			warn = s.readBeforeWriteWarningIn(env, path)
 			if err = nm.WriteNodeFile(path, wp.bytes, wp.perm, wp.explicitPerm, wp.exclusive); err == nil {
-				s.recordFileState(path, true, false)
+				s.trackFileChange(path, false)
 			}
 		}
 	case "mkdir":
@@ -550,7 +551,7 @@ func (s *Session) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 			s.clearSubtreeReadStateIn(env, path)
 			s.clearSubtreeReadStateIn(env, req.NewPath)
 			if wasSrcRead {
-				s.recordFileState(req.NewPath, true, false)
+				s.trackFileChange(req.NewPath, false)
 			}
 		}
 	}

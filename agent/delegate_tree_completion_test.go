@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
 func TestDelegateGenerationEvidenceInitialRequirement(t *testing.T) {
@@ -16,7 +17,7 @@ func TestDelegateGenerationEvidenceInitialRequirement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("attention completionSnapshot: %v", err)
 	}
-	if attention.requirement != delegateCompletionAttentionOnly || attention.outcome != delegateCompletionOutcomeNone || attention.terminalSeen {
+	if attention.requirement != children.AttentionOnly || attention.outcome != children.NoOutcome || attention.terminalSeen {
 		t.Fatalf("attention evidence = %#v, want attention-only, empty, terminal-unseen", attention)
 	}
 
@@ -26,8 +27,29 @@ func TestDelegateGenerationEvidenceInitialRequirement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("owner completionSnapshot: %v", err)
 	}
-	if owner.requirement != delegateCompletionReportRequired || owner.outcome != delegateCompletionOutcomeNone || owner.terminalSeen {
+	if owner.requirement != children.ReportRequired || owner.outcome != children.NoOutcome || owner.terminalSeen {
 		t.Fatalf("owner evidence = %#v, want report-required, empty, terminal-unseen", owner)
+	}
+
+	c.mu.Lock()
+	before := c.evidenceVersion
+	c.mu.Unlock()
+	for range 2 {
+		if err := c.escalateCompletionRequirement(attentionLease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if recorded, err := c.recordAttentionNoAction(attentionLease); err != nil || recorded {
+		t.Fatalf("no-action after escalation: recorded=%t err=%v", recorded, err)
+	}
+	escalated, err := c.completionSnapshot(attentionLease)
+	if err != nil || escalated != owner {
+		t.Fatalf("escalated evidence = %#v, err=%v, want %#v", escalated, err, owner)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.evidenceVersion != before+1 {
+		t.Fatalf("repeated escalation moved evidence version from %d to %d", before, c.evidenceVersion)
 	}
 }
 
@@ -53,8 +75,7 @@ func TestDelegateEntryRequiresReport(t *testing.T) {
 }
 
 func TestDelegateGenerationEvidenceRejectsStaleLease(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 	first, _ := startDelegateDeliveryGeneration(t, c, "dlg_target", false)
 	finishDelegateDeliveryGeneration(t, c, first, "first")
 	second, _ := startDelegateDeliveryGeneration(t, c, "dlg_target", false)
@@ -85,32 +106,8 @@ func TestDelegateGenerationEvidenceRejectsStaleLease(t *testing.T) {
 	}
 }
 
-func TestDelegateGenerationEvidenceEscalationIsMonotonic(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	lease := startDelegateAttentionEvidenceGeneration(t, c, "dlg_target")
-
-	if err := c.escalateCompletionRequirement(lease); err != nil {
-		t.Fatalf("first escalation: %v", err)
-	}
-	if err := c.escalateCompletionRequirement(lease); err != nil {
-		t.Fatalf("second escalation: %v", err)
-	}
-	if recorded, err := c.recordAttentionNoAction(lease); err != nil || recorded {
-		t.Fatalf("no-action after escalation = recorded %t err %v, want refusal", recorded, err)
-	}
-	snapshot, err := c.completionSnapshot(lease)
-	if err != nil {
-		t.Fatalf("completionSnapshot: %v", err)
-	}
-	if snapshot.requirement != delegateCompletionReportRequired || snapshot.outcome != delegateCompletionOutcomeNone || snapshot.terminalSeen {
-		t.Fatalf("escalated evidence = %#v, want report-required with no outcome", snapshot)
-	}
-}
-
 func TestDelegateGenerationEvidenceClearsOnRelease(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 	lease, _ := startDelegateDeliveryGeneration(t, c, "dlg_target", false)
 	if err := c.recordTerminalSeen(lease); err != nil {
 		t.Fatalf("record terminal: %v", err)
@@ -129,13 +126,12 @@ func TestDelegateGenerationEvidenceClearsOnRelease(t *testing.T) {
 }
 
 func TestDelegateGenerationEvidenceSnapshotDeepClonesFallback(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 	lease, _ := startDelegateDeliveryGeneration(t, c, "dlg_target", false)
 	resumable := true
 	valid := true
 	c.mu.Lock()
-	c.live[lease.delegateID].binding.evidence.fallback = &delegateFinish{
+	c.live[lease.delegateID].binding.evidence.RetainFallback(delegateFinish{
 		outcome:             delegatestore.OutcomeExhausted,
 		disposition:         delegatestore.DispositionReported,
 		reason:              "original reason",
@@ -143,7 +139,7 @@ func TestDelegateGenerationEvidenceSnapshotDeepClonesFallback(t *testing.T) {
 		exhaustionBudget:    delegatestore.ExhaustionBudgetTurns,
 		exhaustionLimit:     3,
 		exhaustionResumable: &resumable,
-	}
+	})
 	c.mu.Unlock()
 
 	snapshot, err := c.completionSnapshot(lease)
@@ -168,37 +164,4 @@ func TestDelegateGenerationEvidenceSnapshotDeepClonesFallback(t *testing.T) {
 	if second.fallback.packet == nil || string(second.fallback.packet.Message) != `"original message"` || string(second.fallback.packet.StructuredResult) != `{"original":true}` || second.fallback.packet.StructuredResultValid == nil || !*second.fallback.packet.StructuredResultValid || second.fallback.packet.Warnings[0] != "original warning" || string(second.fallback.packet.Metadata) != `{"original":true}` {
 		t.Fatalf("controller fallback packet changed through snapshot: %#v", second.fallback.packet)
 	}
-}
-
-func startDelegateAttentionEvidenceGeneration(t *testing.T, c *delegateTreeController, delegateID string) delegateLease {
-	t.Helper()
-	return startDelegateAttentionEvidenceGenerationFor(t, c, delegateID, &Session{id: "child-" + delegateID, stateDir: c.stateDir, delegateController: c})
-}
-
-func startDelegateAttentionEvidenceGenerationFor(t *testing.T, c *delegateTreeController, delegateID string, runtime *Session) delegateLease {
-	t.Helper()
-	c.mu.Lock()
-	if _, err := c.appendLocked(delegatestore.Event{
-		Kind:       delegatestore.EventDelegateAttentionChanged,
-		DelegateID: delegateID,
-		AttentionChanged: &delegatestore.DelegateAttentionChanged{
-			NeedsAttention: true,
-		},
-	}); err != nil {
-		c.mu.Unlock()
-		t.Fatalf("append attention projection: %v", err)
-	}
-	c.live[delegateID] = &delegateLiveState{runtime: runtime}
-	c.noteDelegateAttentionLockedForTest(delegateID, "attention-"+delegateID)
-	c.mu.Unlock()
-
-	reservation, err := c.ReserveAttention(runtime, "attention-"+delegateID)
-	if err != nil {
-		t.Fatalf("ReserveAttention: %v", err)
-	}
-	started, err := c.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart attention: %v", err)
-	}
-	return started.lease
 }

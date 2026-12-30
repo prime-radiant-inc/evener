@@ -183,7 +183,7 @@ func TestDenial_UngrantableOutsideRootsHasNoGrantTarget(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newSandboxFS(rp, "")
+			s := newSandboxFS(rp)
 			t.Cleanup(s.close)
 			var d *sandbox.DeniedError
 			if err := tc.op(s, tc.abs); !asDenied(err, &d) {
@@ -261,7 +261,7 @@ func TestDenial_ApprovalCardMatchesFdCanonicalRefusal(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			canonicalPathForFd = func(int) (string, error) { return tc.canonDir, nil }
-			s := newSandboxFS(rp, "")
+			s := newSandboxFS(rp)
 			defer s.close()
 
 			var err error
@@ -300,7 +300,7 @@ func TestDenial_OutsideRootFIFONotOpenedForApproval(t *testing.T) {
 		Mode:     sandbox.ModeRestricted,
 		FileTool: sandbox.AccessScope{Read: sandbox.ReadWorktreeOnly, ReadRoots: []string{worktree}, WriteRoots: []string{worktree}},
 	}
-	s := newSandboxFS(rp, "")
+	s := newSandboxFS(rp)
 	t.Cleanup(s.close)
 
 	// A producer blocked in open(2) until a reader connects, then writing.
@@ -336,11 +336,7 @@ func TestDenial_OutsideRootFIFONotOpenedForApproval(t *testing.T) {
 		t.Fatalf("open the FIFO to release the producer: %v", err)
 	}
 	defer reader.Close()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("the producer did not finish after a reader opened the FIFO")
-	}
+	testwait.Receive(t, "the producer to finish after a reader opens the FIFO", done)
 }
 
 // blockOnFIFOOpen blocks in open(2) until a reader connects, then writes one

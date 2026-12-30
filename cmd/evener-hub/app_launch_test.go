@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 func assertHubLaunchError(t *testing.T, err error) {

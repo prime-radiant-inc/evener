@@ -16,6 +16,7 @@ import (
 
 	gitignore "github.com/sabhiram/go-gitignore"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 func TestWalkProjectFilesSecurityAndDenylist(t *testing.T) {
@@ -24,17 +25,17 @@ func TestWalkProjectFilesSecurityAndDenylist(t *testing.T) {
 	t.Run("excludes git dir and prunes gitignored subtrees before listing", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		mustWriteProjectFile(t, filepath.Join(root, ".gitignore"), "ignored_unreadable/\nignored_huge/\n*.secret\n")
-		mustWriteProjectFile(t, filepath.Join(root, "keep.go"), "package main\n")
-		mustWriteProjectFile(t, filepath.Join(root, "drop.secret"), "nope\n")
-		mustWriteProjectFile(t, filepath.Join(root, ".git", "HEAD"), "ref: refs/heads/main\n")
-		mustWriteProjectFile(t, filepath.Join(root, ".git", "objects", "pack"), "data\n")
-		mustWriteProjectFile(t, filepath.Join(root, ".github", "workflows", "ci.yml"), "name: ci\n")
+		testfs.WriteFile(t, filepath.Join(root, ".gitignore"), "ignored_unreadable/\nignored_huge/\n*.secret\n")
+		testfs.WriteFile(t, filepath.Join(root, "keep.go"), "package main\n")
+		testfs.WriteFile(t, filepath.Join(root, "drop.secret"), "nope\n")
+		testfs.WriteFile(t, filepath.Join(root, ".git", "HEAD"), "ref: refs/heads/main\n")
+		testfs.WriteFile(t, filepath.Join(root, ".git", "objects", "pack"), "data\n")
+		testfs.WriteFile(t, filepath.Join(root, ".github", "workflows", "ci.yml"), "name: ci\n")
 
 		// An ignored unreadable directory must be pruned before listing so chmod 0000
 		// does not error or leak entries. Skip chmod check when running as root.
 		ignoredUnreadable := filepath.Join(root, "ignored_unreadable")
-		mustWriteProjectFile(t, filepath.Join(ignoredUnreadable, "hidden.txt"), "secret\n")
+		testfs.WriteFile(t, filepath.Join(ignoredUnreadable, "hidden.txt"), "secret\n")
 		if os.Geteuid() != 0 {
 			if err := os.Chmod(ignoredUnreadable, 0o000); err != nil {
 				t.Fatalf("chmod ignored_unreadable: %v", err)
@@ -45,7 +46,7 @@ func TestWalkProjectFilesSecurityAndDenylist(t *testing.T) {
 		// An ignored subtree with more subdirectories than MaxDirListings must be
 		// pruned before listing so it never consumes the directory listing budget.
 		for i := range 12 {
-			mustWriteProjectFile(t, filepath.Join(root, "ignored_huge", fmt.Sprintf("sub%02d", i), "file.txt"), "x\n")
+			testfs.WriteFile(t, filepath.Join(root, "ignored_huge", fmt.Sprintf("sub%02d", i), "file.txt"), "x\n")
 		}
 
 		res, err := WalkProjectFiles(t.Context(), root, ProjectFilesOptions{
@@ -90,17 +91,17 @@ func TestWalkProjectFilesSecurityAndDenylist(t *testing.T) {
 	t.Run("nested .gitignore negation re-includes directory and selected files", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		mustWriteProjectFile(t, filepath.Join(root, ".gitignore"), "results/\n__pycache__/\n")
-		mustWriteProjectFile(t, filepath.Join(root, "results", "root_ignored.json"), "{}\n")
+		testfs.WriteFile(t, filepath.Join(root, ".gitignore"), "results/\n__pycache__/\n")
+		testfs.WriteFile(t, filepath.Join(root, "results", "root_ignored.json"), "{}\n")
 		const nestedDir = "mobile-native/modules/evener-voice/tools/wake-word"
-		mustWriteProjectFile(
+		testfs.WriteFile(
 			t,
 			filepath.Join(root, nestedDir, ".gitignore"),
 			"__pycache__/\n!results/\nresults/*\n!results/*.json\n",
 		)
-		mustWriteProjectFile(t, filepath.Join(root, nestedDir, "results", "calibration.json"), "{}\n")
-		mustWriteProjectFile(t, filepath.Join(root, nestedDir, "results", "scratch.bin"), "bin\n")
-		mustWriteProjectFile(t, filepath.Join(root, nestedDir, "__pycache__", "x.pyc"), "pyc\n")
+		testfs.WriteFile(t, filepath.Join(root, nestedDir, "results", "calibration.json"), "{}\n")
+		testfs.WriteFile(t, filepath.Join(root, nestedDir, "results", "scratch.bin"), "bin\n")
+		testfs.WriteFile(t, filepath.Join(root, nestedDir, "__pycache__", "x.pyc"), "pyc\n")
 
 		res, err := WalkProjectFiles(t.Context(), root, ProjectFilesOptions{})
 		if err != nil {
@@ -131,10 +132,10 @@ func TestWalkProjectFilesSecurityAndDenylist(t *testing.T) {
 	t.Run("double-bang and bang-hash lines re-include through the project walk", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		mustWriteProjectFile(t, filepath.Join(root, ".gitignore"), "*.log\n!!keep.log\n!#keep2.log\n")
-		mustWriteProjectFile(t, filepath.Join(root, "keep.log"), "x\n")
-		mustWriteProjectFile(t, filepath.Join(root, "keep2.log"), "x\n")
-		mustWriteProjectFile(t, filepath.Join(root, "debug.log"), "x\n")
+		testfs.WriteFile(t, filepath.Join(root, ".gitignore"), "*.log\n!!keep.log\n!#keep2.log\n")
+		testfs.WriteFile(t, filepath.Join(root, "keep.log"), "x\n")
+		testfs.WriteFile(t, filepath.Join(root, "keep2.log"), "x\n")
+		testfs.WriteFile(t, filepath.Join(root, "debug.log"), "x\n")
 
 		res, err := WalkProjectFiles(t.Context(), root, ProjectFilesOptions{})
 		if err != nil {
@@ -154,11 +155,11 @@ func TestWalkProjectFilesSecurityAndDenylist(t *testing.T) {
 	t.Run("indented comments and space-after-bang lines stay inert in the project walk", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		mustWriteProjectFile(t, filepath.Join(root, ".gitignore"), "*.log\n*.txt\n  # *.md\n  #*.json\n! *.txt\n")
-		mustWriteProjectFile(t, filepath.Join(root, "debug.log"), "x\n")
-		mustWriteProjectFile(t, filepath.Join(root, "a.txt"), "x\n")
-		mustWriteProjectFile(t, filepath.Join(root, "notes.md"), "x\n")
-		mustWriteProjectFile(t, filepath.Join(root, "data.json"), "x\n")
+		testfs.WriteFile(t, filepath.Join(root, ".gitignore"), "*.log\n*.txt\n  # *.md\n  #*.json\n! *.txt\n")
+		testfs.WriteFile(t, filepath.Join(root, "debug.log"), "x\n")
+		testfs.WriteFile(t, filepath.Join(root, "a.txt"), "x\n")
+		testfs.WriteFile(t, filepath.Join(root, "notes.md"), "x\n")
+		testfs.WriteFile(t, filepath.Join(root, "data.json"), "x\n")
 
 		res, err := WalkProjectFiles(t.Context(), root, ProjectFilesOptions{})
 		if err != nil {
@@ -181,20 +182,20 @@ func TestWalkProjectFilesSecurityAndDenylist(t *testing.T) {
 	t.Run("skips DefaultDenylist descendants and masked root even with dotfiles enabled", func(t *testing.T) {
 		t.Parallel()
 		home := t.TempDir()
-		mustWriteProjectFile(t, filepath.Join(home, "workspace", "main.go"), "package main\n")
-		mustWriteProjectFile(t, filepath.Join(home, ".config", "allowed.toml"), "ok = true\n")
-		mustWriteProjectFile(t, filepath.Join(home, ".docker", "daemon.json"), "{}\n")
+		testfs.WriteFile(t, filepath.Join(home, "workspace", "main.go"), "package main\n")
+		testfs.WriteFile(t, filepath.Join(home, ".config", "allowed.toml"), "ok = true\n")
+		testfs.WriteFile(t, filepath.Join(home, ".docker", "daemon.json"), "{}\n")
 
 		// Seed every home credential entry from sandbox.DefaultDenylist(home).
-		mustWriteProjectFile(t, filepath.Join(home, ".ssh", "id_ed25519"), "key\n")
-		mustWriteProjectFile(t, filepath.Join(home, ".aws", "credentials"), "key\n")
-		mustWriteProjectFile(t, filepath.Join(home, ".config", "gcloud", "creds.db"), "db\n")
-		mustWriteProjectFile(t, filepath.Join(home, ".netrc"), "login\n")
-		mustWriteProjectFile(t, filepath.Join(home, ".config", "evener", "credentials.toml"), "secret\n")
-		mustWriteProjectFile(t, filepath.Join(home, ".gnupg", "secring.gpg"), "gpg\n")
-		mustWriteProjectFile(t, filepath.Join(home, ".docker", "config.json"), "{}\n")
-		mustWriteProjectFile(t, filepath.Join(home, ".kube", "config"), "kube\n")
-		mustWriteProjectFile(t, filepath.Join(home, ".git-credentials"), "cred\n")
+		testfs.WriteFile(t, filepath.Join(home, ".ssh", "id_ed25519"), "key\n")
+		testfs.WriteFile(t, filepath.Join(home, ".aws", "credentials"), "key\n")
+		testfs.WriteFile(t, filepath.Join(home, ".config", "gcloud", "creds.db"), "db\n")
+		testfs.WriteFile(t, filepath.Join(home, ".netrc"), "login\n")
+		testfs.WriteFile(t, filepath.Join(home, ".config", "evener", "credentials.toml"), "secret\n")
+		testfs.WriteFile(t, filepath.Join(home, ".gnupg", "secring.gpg"), "gpg\n")
+		testfs.WriteFile(t, filepath.Join(home, ".docker", "config.json"), "{}\n")
+		testfs.WriteFile(t, filepath.Join(home, ".kube", "config"), "kube\n")
+		testfs.WriteFile(t, filepath.Join(home, ".git-credentials"), "cred\n")
 
 		// Walking $HOME itself with IncludeDotfiles=true must expose non-masked
 		// dotfiles while omitting every DefaultDenylist path and descendant.
@@ -261,12 +262,12 @@ func TestWalkProjectFilesSecurityAndDenylist(t *testing.T) {
 	t.Run("skips file symlinks directory symlinks and symlink cycles", func(t *testing.T) {
 		t.Parallel()
 		outside := t.TempDir()
-		mustWriteProjectFile(t, filepath.Join(outside, "secret.txt"), "outside\n")
-		mustWriteProjectFile(t, filepath.Join(outside, "dir", "nested.txt"), "outside\n")
+		testfs.WriteFile(t, filepath.Join(outside, "secret.txt"), "outside\n")
+		testfs.WriteFile(t, filepath.Join(outside, "dir", "nested.txt"), "outside\n")
 
 		root := t.TempDir()
-		mustWriteProjectFile(t, filepath.Join(root, "real.go"), "package real\n")
-		mustWriteProjectFile(t, filepath.Join(root, "sub", "child.go"), "package sub\n")
+		testfs.WriteFile(t, filepath.Join(root, "real.go"), "package real\n")
+		testfs.WriteFile(t, filepath.Join(root, "sub", "child.go"), "package sub\n")
 
 		if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(root, "escape_file.txt")); err != nil {
 			t.Fatalf("symlink file: %v", err)
@@ -316,24 +317,24 @@ func TestWalkProjectFilesGitWorktreeAncestorIgnores(t *testing.T) {
 	t.Run("subdirectory of .git directory repo honors root and intermediate .gitignore plus nested negations", func(t *testing.T) {
 		t.Parallel()
 		repoRoot := t.TempDir()
-		mustWriteProjectFile(t, filepath.Join(repoRoot, ".git", "HEAD"), "ref: refs/heads/main\n")
-		mustWriteProjectFile(
+		testfs.WriteFile(t, filepath.Join(repoRoot, ".git", "HEAD"), "ref: refs/heads/main\n")
+		testfs.WriteFile(
 			t,
 			filepath.Join(repoRoot, ".gitignore"),
 			"node_modules/\nresults/\n/docs-site/anchored_only/\nignored_in_root/\n",
 		)
-		mustWriteProjectFile(t, filepath.Join(repoRoot, "apps", ".gitignore"), "dist/\n")
+		testfs.WriteFile(t, filepath.Join(repoRoot, "apps", ".gitignore"), "dist/\n")
 
 		docsRoot := filepath.Join(repoRoot, "docs-site")
-		mustWriteProjectFile(t, filepath.Join(docsRoot, ".gitignore"), "!ignored_in_root/\n")
-		mustWriteProjectFile(t, filepath.Join(docsRoot, "node_modules", "pkg", "index.js"), "module.exports = {}\n")
-		mustWriteProjectFile(t, filepath.Join(docsRoot, "anchored_only", "secret.txt"), "secret\n")
-		mustWriteProjectFile(t, filepath.Join(docsRoot, "results", "dropped.txt"), "drop\n")
-		mustWriteProjectFile(t, filepath.Join(docsRoot, "ignored_in_root", "kept.txt"), "keep\n")
-		mustWriteProjectFile(t, filepath.Join(docsRoot, "src", "app.ts"), "export {};\n")
-		mustWriteProjectFile(t, filepath.Join(docsRoot, "sub", ".gitignore"), "!results/\nresults/*\n!results/*.json\n")
-		mustWriteProjectFile(t, filepath.Join(docsRoot, "sub", "results", "calibration.json"), "{}\n")
-		mustWriteProjectFile(t, filepath.Join(docsRoot, "sub", "results", "scratch.bin"), "bin\n")
+		testfs.WriteFile(t, filepath.Join(docsRoot, ".gitignore"), "!ignored_in_root/\n")
+		testfs.WriteFile(t, filepath.Join(docsRoot, "node_modules", "pkg", "index.js"), "module.exports = {}\n")
+		testfs.WriteFile(t, filepath.Join(docsRoot, "anchored_only", "secret.txt"), "secret\n")
+		testfs.WriteFile(t, filepath.Join(docsRoot, "results", "dropped.txt"), "drop\n")
+		testfs.WriteFile(t, filepath.Join(docsRoot, "ignored_in_root", "kept.txt"), "keep\n")
+		testfs.WriteFile(t, filepath.Join(docsRoot, "src", "app.ts"), "export {};\n")
+		testfs.WriteFile(t, filepath.Join(docsRoot, "sub", ".gitignore"), "!results/\nresults/*\n!results/*.json\n")
+		testfs.WriteFile(t, filepath.Join(docsRoot, "sub", "results", "calibration.json"), "{}\n")
+		testfs.WriteFile(t, filepath.Join(docsRoot, "sub", "results", "scratch.bin"), "bin\n")
 
 		res, err := WalkProjectFiles(t.Context(), docsRoot, ProjectFilesOptions{})
 		if err != nil {
@@ -371,9 +372,9 @@ func TestWalkProjectFilesGitWorktreeAncestorIgnores(t *testing.T) {
 
 		// Intermediate ancestor (.gitignore in apps/) excludes dist/ inside apps/web/.
 		webRoot := filepath.Join(repoRoot, "apps", "web")
-		mustWriteProjectFile(t, filepath.Join(webRoot, "dist", "bundle.js"), "var x;\n")
-		mustWriteProjectFile(t, filepath.Join(webRoot, "node_modules", "dep", "index.js"), "var y;\n")
-		mustWriteProjectFile(t, filepath.Join(webRoot, "src", "main.ts"), "export {};\n")
+		testfs.WriteFile(t, filepath.Join(webRoot, "dist", "bundle.js"), "var x;\n")
+		testfs.WriteFile(t, filepath.Join(webRoot, "node_modules", "dep", "index.js"), "var y;\n")
+		testfs.WriteFile(t, filepath.Join(webRoot, "src", "main.ts"), "export {};\n")
 
 		webRes, err := WalkProjectFiles(t.Context(), webRoot, ProjectFilesOptions{})
 		if err != nil {
@@ -393,11 +394,11 @@ func TestWalkProjectFilesGitWorktreeAncestorIgnores(t *testing.T) {
 	t.Run("subdirectory of linked .git pointer worktree honors root .gitignore", func(t *testing.T) {
 		t.Parallel()
 		wtRoot := t.TempDir()
-		mustWriteProjectFile(t, filepath.Join(wtRoot, ".git"), "gitdir: /tmp/main/.git/worktrees/wt\n")
-		mustWriteProjectFile(t, filepath.Join(wtRoot, ".gitignore"), "node_modules/\n")
+		testfs.WriteFile(t, filepath.Join(wtRoot, ".git"), "gitdir: /tmp/main/.git/worktrees/wt\n")
+		testfs.WriteFile(t, filepath.Join(wtRoot, ".gitignore"), "node_modules/\n")
 		subRoot := filepath.Join(wtRoot, "packages", "web")
-		mustWriteProjectFile(t, filepath.Join(subRoot, "node_modules", "dep", "a.js"), "x\n")
-		mustWriteProjectFile(t, filepath.Join(subRoot, "index.ts"), "export const ok = true;\n")
+		testfs.WriteFile(t, filepath.Join(subRoot, "node_modules", "dep", "a.js"), "x\n")
+		testfs.WriteFile(t, filepath.Join(subRoot, "index.ts"), "export const ok = true;\n")
 
 		res, err := WalkProjectFiles(t.Context(), subRoot, ProjectFilesOptions{})
 		if err != nil {
@@ -415,8 +416,8 @@ func TestWalkProjectFilesGitWorktreeAncestorIgnores(t *testing.T) {
 	t.Run("standalone non-git directory walks cleanly without ancestor gitignore", func(t *testing.T) {
 		t.Parallel()
 		standalone := t.TempDir()
-		mustWriteProjectFile(t, filepath.Join(standalone, "node_modules", "pkg", "index.js"), "x\n")
-		mustWriteProjectFile(t, filepath.Join(standalone, "main.go"), "package main\n")
+		testfs.WriteFile(t, filepath.Join(standalone, "node_modules", "pkg", "index.js"), "x\n")
+		testfs.WriteFile(t, filepath.Join(standalone, "main.go"), "package main\n")
 
 		res, err := WalkProjectFiles(t.Context(), standalone, ProjectFilesOptions{})
 		if err != nil {
@@ -435,10 +436,10 @@ func TestWalkProjectFilesDotfilesAndBFSBudgets(t *testing.T) {
 	t.Run("dotfiles excluded by default and included when requested", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		mustWriteProjectFile(t, filepath.Join(root, "src", "app.go"), "package src\n")
-		mustWriteProjectFile(t, filepath.Join(root, ".env"), "A=1\n")
-		mustWriteProjectFile(t, filepath.Join(root, ".github", "workflows", "test.yml"), "on: push\n")
-		mustWriteProjectFile(t, filepath.Join(root, ".git", "config"), "[core]\n")
+		testfs.WriteFile(t, filepath.Join(root, "src", "app.go"), "package src\n")
+		testfs.WriteFile(t, filepath.Join(root, ".env"), "A=1\n")
+		testfs.WriteFile(t, filepath.Join(root, ".github", "workflows", "test.yml"), "on: push\n")
+		testfs.WriteFile(t, filepath.Join(root, ".git", "config"), "[core]\n")
 
 		withoutDots, err := WalkProjectFiles(t.Context(), root, ProjectFilesOptions{IncludeDotfiles: false})
 		if err != nil {
@@ -474,9 +475,9 @@ func TestWalkProjectFilesDotfilesAndBFSBudgets(t *testing.T) {
 		root := t.TempDir()
 		// Alphabetically first directory has a deep subtree that would starve zzz_root.txt in DFS.
 		for i := range 6 {
-			mustWriteProjectFile(t, filepath.Join(root, "aaa", fmt.Sprintf("lvl%d", i), "deep.txt"), "d\n")
+			testfs.WriteFile(t, filepath.Join(root, "aaa", fmt.Sprintf("lvl%d", i), "deep.txt"), "d\n")
 		}
-		mustWriteProjectFile(t, filepath.Join(root, "zzz_root.txt"), "top\n")
+		testfs.WriteFile(t, filepath.Join(root, "zzz_root.txt"), "top\n")
 
 		res, err := WalkProjectFiles(t.Context(), root, ProjectFilesOptions{
 			Limits: ProjectFilesLimits{MaxPaths: 4},
@@ -500,7 +501,7 @@ func TestWalkProjectFilesDotfilesAndBFSBudgets(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		for i := range 5 {
-			mustWriteProjectFile(t, filepath.Join(root, fmt.Sprintf("d%d", i), "f.txt"), "x\n")
+			testfs.WriteFile(t, filepath.Join(root, fmt.Sprintf("d%d", i), "f.txt"), "x\n")
 		}
 
 		res, err := WalkProjectFiles(t.Context(), root, ProjectFilesOptions{
@@ -521,7 +522,7 @@ func TestWalkProjectFilesDotfilesAndBFSBudgets(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		for i := range 6 {
-			mustWriteProjectFile(t, filepath.Join(root, fmt.Sprintf("f%02d.txt", i)), "x\n")
+			testfs.WriteFile(t, filepath.Join(root, fmt.Sprintf("f%02d.txt", i)), "x\n")
 		}
 
 		res, err := WalkProjectFiles(t.Context(), root, ProjectFilesOptions{
@@ -539,7 +540,7 @@ func TestWalkProjectFilesDotfilesAndBFSBudgets(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		for i := range 6 {
-			mustWriteProjectFile(t, filepath.Join(root, fmt.Sprintf("f%02d.txt", i)), "x\n")
+			testfs.WriteFile(t, filepath.Join(root, fmt.Sprintf("f%02d.txt", i)), "x\n")
 		}
 
 		res, err := WalkProjectFiles(t.Context(), root, ProjectFilesOptions{
@@ -557,8 +558,8 @@ func TestWalkProjectFilesDotfilesAndBFSBudgets(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		// Each .gitignore incurs globIgnoreFileOverheadBytes (512) + path + source + rule*2048.
-		mustWriteProjectFile(t, filepath.Join(root, ".gitignore"), "*.tmp\n*.bak\n")
-		mustWriteProjectFile(t, filepath.Join(root, "keep.go"), "package main\n")
+		testfs.WriteFile(t, filepath.Join(root, ".gitignore"), "*.tmp\n*.bak\n")
+		testfs.WriteFile(t, filepath.Join(root, "keep.go"), "package main\n")
 
 		res, err := WalkProjectFiles(t.Context(), root, ProjectFilesOptions{
 			Limits: ProjectFilesLimits{MaxIgnoreTotalBytes: 1024},
@@ -574,7 +575,7 @@ func TestWalkProjectFilesDotfilesAndBFSBudgets(t *testing.T) {
 	t.Run("DeadlineExceeded returns Truncated=true while Canceled returns error", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		mustWriteProjectFile(t, filepath.Join(root, "a.go"), "package a\n")
+		testfs.WriteFile(t, filepath.Join(root, "a.go"), "package a\n")
 
 		expiredCtx, cancelExpired := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 		defer cancelExpired()
@@ -600,11 +601,11 @@ func TestWalkProjectFilesDotfilesAndBFSBudgets(t *testing.T) {
 // Not parallel: swaps package-level compileIgnoreLines seam to count .gitignore compilations.
 func TestWalkProjectFilesIgnoreCacheReuse(t *testing.T) {
 	root := t.TempDir()
-	mustWriteProjectFile(t, filepath.Join(root, ".gitignore"), "*.log\n")
-	mustWriteProjectFile(t, filepath.Join(root, "sub", ".gitignore"), "*.tmp\n")
-	mustWriteProjectFile(t, filepath.Join(root, "app.go"), "package app\n")
-	mustWriteProjectFile(t, filepath.Join(root, "sub", "mod.go"), "package sub\n")
-	mustWriteProjectFile(t, filepath.Join(root, "sub", "skip.tmp"), "skip\n")
+	testfs.WriteFile(t, filepath.Join(root, ".gitignore"), "*.log\n")
+	testfs.WriteFile(t, filepath.Join(root, "sub", ".gitignore"), "*.tmp\n")
+	testfs.WriteFile(t, filepath.Join(root, "app.go"), "package app\n")
+	testfs.WriteFile(t, filepath.Join(root, "sub", "mod.go"), "package sub\n")
+	testfs.WriteFile(t, filepath.Join(root, "sub", "skip.tmp"), "skip\n")
 
 	var compiles int
 	orig := compileIgnoreLines
@@ -637,7 +638,7 @@ func TestWalkProjectFilesIgnoreCacheReuse(t *testing.T) {
 
 	// Modify sub/.gitignore and advance its mtime so the cache invalidates only that file.
 	subIgnore := filepath.Join(root, "sub", ".gitignore")
-	mustWriteProjectFile(t, subIgnore, "*.tmp\n*.bak\n")
+	testfs.WriteFile(t, subIgnore, "*.tmp\n*.bak\n")
 	future := time.Now().Add(2 * time.Second)
 	if err := os.Chtimes(subIgnore, future, future); err != nil {
 		t.Fatalf("chtimes: %v", err)
@@ -655,16 +656,16 @@ func TestWalkProjectFilesIgnoreCacheReuse(t *testing.T) {
 // Not parallel: swaps package-level compileIgnoreLines seam to count ancestor .gitignore compilations.
 func TestWalkProjectFilesAncestorIgnoreCacheAndSymlink(t *testing.T) {
 	outside := t.TempDir()
-	mustWriteProjectFile(t, filepath.Join(outside, "evil.gitignore"), "*\n")
+	testfs.WriteFile(t, filepath.Join(outside, "evil.gitignore"), "*\n")
 
 	repoRoot := t.TempDir()
-	mustWriteProjectFile(t, filepath.Join(repoRoot, ".git", "HEAD"), "ref: refs/heads/main\n")
-	mustWriteProjectFile(t, filepath.Join(repoRoot, ".gitignore"), "node_modules/\n")
-	mustWriteProjectFile(t, filepath.Join(repoRoot, "apps", ".gitignore"), "dist/\n")
-	mustWriteProjectFile(t, filepath.Join(repoRoot, "docs-site", "node_modules", "a.js"), "x\n")
-	mustWriteProjectFile(t, filepath.Join(repoRoot, "docs-site", "page.md"), "# docs\n")
-	mustWriteProjectFile(t, filepath.Join(repoRoot, "apps", "web", "dist", "out.js"), "x\n")
-	mustWriteProjectFile(t, filepath.Join(repoRoot, "apps", "web", "app.ts"), "export {};\n")
+	testfs.WriteFile(t, filepath.Join(repoRoot, ".git", "HEAD"), "ref: refs/heads/main\n")
+	testfs.WriteFile(t, filepath.Join(repoRoot, ".gitignore"), "node_modules/\n")
+	testfs.WriteFile(t, filepath.Join(repoRoot, "apps", ".gitignore"), "dist/\n")
+	testfs.WriteFile(t, filepath.Join(repoRoot, "docs-site", "node_modules", "a.js"), "x\n")
+	testfs.WriteFile(t, filepath.Join(repoRoot, "docs-site", "page.md"), "# docs\n")
+	testfs.WriteFile(t, filepath.Join(repoRoot, "apps", "web", "dist", "out.js"), "x\n")
+	testfs.WriteFile(t, filepath.Join(repoRoot, "apps", "web", "app.ts"), "export {};\n")
 
 	var compiles int
 	orig := compileIgnoreLines
@@ -699,11 +700,11 @@ func TestWalkProjectFilesAncestorIgnoreCacheAndSymlink(t *testing.T) {
 
 	// Symlinked ancestor .gitignore outside repo must be ignored safely without error.
 	symRepo := t.TempDir()
-	mustWriteProjectFile(t, filepath.Join(symRepo, ".git", "HEAD"), "ref: refs/heads/main\n")
+	testfs.WriteFile(t, filepath.Join(symRepo, ".git", "HEAD"), "ref: refs/heads/main\n")
 	if err := os.Symlink(filepath.Join(outside, "evil.gitignore"), filepath.Join(symRepo, ".gitignore")); err != nil {
 		t.Fatalf("symlink .gitignore: %v", err)
 	}
-	mustWriteProjectFile(t, filepath.Join(symRepo, "sub", "keep.go"), "package sub\n")
+	testfs.WriteFile(t, filepath.Join(symRepo, "sub", "keep.go"), "package sub\n")
 	res, err := WalkProjectFiles(t.Context(), filepath.Join(symRepo, "sub"), ProjectFilesOptions{})
 	if err != nil {
 		t.Fatalf("walk under symlinked ancestor .gitignore: %v", err)
@@ -713,13 +714,54 @@ func TestWalkProjectFilesAncestorIgnoreCacheAndSymlink(t *testing.T) {
 	}
 }
 
+// An ancestor directory the listing may not read contributes no ignore rules,
+// and a cancelled listing reports its cancellation.
+func TestWalkProjectFilesAncestorLimits(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	testfs.WriteFile(t, filepath.Join(home, ".git", "HEAD"), "ref: refs/heads/main\n")
+	testfs.WriteFile(t, filepath.Join(home, ".gitignore"), "*.tmp\n")
+	masked := filepath.Join(home, ".ssh")
+	testfs.WriteFile(t, filepath.Join(masked, ".gitignore"), "*.txt\n")
+	testfs.WriteFile(t, filepath.Join(masked, "sub", "kept.txt"), "x\n")
+	testfs.WriteFile(t, filepath.Join(masked, "sub", "dropped.tmp"), "x\n")
+
+	canonical, err := filepath.EvalSymlinks(filepath.Join(masked, "sub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := func(ctx context.Context, maskedRoots []string) (*projectIgnoreSet, error) {
+		ignores := &projectIgnoreSet{}
+		_, err := loadAncestorProjectIgnores(ctx, canonical, maskedRoots, newGlobBudget("list"), nil, ignores)
+		return ignores, err
+	}
+	for _, tc := range []struct {
+		name        string
+		maskedRoots []string
+		wantLayers  int
+	}{
+		{"nothing masked", nil, 2},
+		{"parent masked", []string{filepath.Dir(canonical)}, 1},
+	} {
+		ignores, err := load(t.Context(), tc.maskedRoots)
+		if err != nil || len(ignores.dirs) != tc.wantLayers {
+			t.Errorf("%s: %d ancestor layers, err %v, want %d", tc.name, len(ignores.dirs), err, tc.wantLayers)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := load(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled ancestor load = %v, want context.Canceled", err)
+	}
+}
+
 func TestGlobPreservesIgnoredDirRuleOverNestedNegation(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	mustWriteProjectFile(t, filepath.Join(root, ".gitignore"), "dist/\n")
-	mustWriteProjectFile(t, filepath.Join(root, "dist", ".gitignore"), "!README.md\n")
-	mustWriteProjectFile(t, filepath.Join(root, "dist", "README.md"), "ignored by root\n")
-	mustWriteProjectFile(t, filepath.Join(root, "src", "README.md"), "kept\n")
+	testfs.WriteFile(t, filepath.Join(root, ".gitignore"), "dist/\n")
+	testfs.WriteFile(t, filepath.Join(root, "dist", ".gitignore"), "!README.md\n")
+	testfs.WriteFile(t, filepath.Join(root, "dist", "README.md"), "ignored by root\n")
+	testfs.WriteFile(t, filepath.Join(root, "src", "README.md"), "kept\n")
 
 	hasSuffix := func(s, suffix string) bool { return strings.HasSuffix(filepath.ToSlash(s), suffix) }
 	matches, excluded, err := NewLocalExecutionEnvironment(root).GlobWithExclusions(t.Context(), "**/*.md", root, false)
@@ -743,16 +785,6 @@ func TestGlobPreservesIgnoredDirRuleOverNestedNegation(t *testing.T) {
 	}
 	if _, ok := got["src/README.md"]; !ok {
 		t.Fatalf("WalkProjectFiles missing src/README.md: %v", walkRes.Entries)
-	}
-}
-
-func mustWriteProjectFile(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
 	}
 }
 

@@ -283,6 +283,24 @@ test("memory_edit removing a Markdown --- line renders with del class in flat an
   expect(flatLines[2]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("--");
   expect(flatLines[3]!.classList.contains(diffStyles.add)).toBe(true);
   expect(flatLines[3]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("++");
+
+  const multi = render(
+    <Body
+      item={item({
+        toolName: "memory_edit",
+        argumentsJSON: JSON.stringify({
+          scope: "project",
+          file_path: "MEMORY.md",
+          edits: [{ old_string: "--", new_string: "++" }],
+        }),
+      })}
+      live={false}
+    />,
+  );
+  const lineFor = (text: string) =>
+    diffLines(multi.container).find((line) => line.querySelector(`.${diffStyles.content}`)?.textContent === text);
+  expect(lineFor("--")?.classList.contains(diffStyles.del)).toBe(true);
+  expect(lineFor("++")?.classList.contains(diffStyles.add)).toBe(true);
 });
 
 test("memory_delete renders its output text", () => {

@@ -210,8 +210,8 @@ func TestBuildBodyImageParts(t *testing.T) {
 	emptyReq := llm.Request{Model: "gemini-x", Messages: []llm.Message{
 		{Role: llm.RoleUser, Content: []llm.ContentPart{{Kind: llm.ContentImage, Image: &llm.ImageData{}}}},
 	}}
-	if _, err := (&Protocol{}).BuildBody(emptyReq, protoRes(nil)); err == nil {
-		t.Fatalf("empty-steps request must fail with ConfigurationError, got %v", err)
+	if _, err := (&Protocol{}).BuildBody(emptyReq, protoRes(nil)); !isConfigurationError(err) {
+		t.Fatalf("empty-steps request err = %T %v, want *llm.ConfigurationError", err, err)
 	}
 
 	local := buildItem(t, &llm.ImageData{URL: localPNG})

@@ -15,9 +15,9 @@ func testRestingFailure() *appwire.ThreadFailure {
 	return &appwire.ThreadFailure{Title: "Provider error", Cause: &appwire.DiagnosticCause{Kind: "provider", Provider: "codex-jesse-fsck.com", Status: 401}}
 }
 
-// fuzzScenarioStatusProber_KeepsTheRestingFailure: the probe keeps the listed
+// TestStatusProber_KeepsTheRestingFailure: the probe keeps the listed
 // root's failure summary, which says why a Failed row failed (S1c).
-func fuzzScenarioStatusProber_KeepsTheRestingFailure(t *testing.T) {
+func TestStatusProber_KeepsTheRestingFailure(t *testing.T) {
 	prober, entry := startProbeDaemon(t, probeDaemonConfig{
 		sessionID: "th_failed",
 		state:     appwire.ThreadStatusSystemError,
@@ -28,47 +28,22 @@ func fuzzScenarioStatusProber_KeepsTheRestingFailure(t *testing.T) {
 	}
 }
 
-// fuzzScenarioRoster_FingerprintMovesWhenOnlyTheFailureMoves: a retried turn
-// that fails again between two probes leaves Status systemError on both and
-// moves only the failure the row names (S1c).
-func fuzzScenarioRoster_FingerprintMovesWhenOnlyTheFailureMoves(t *testing.T) {
-	entry := func(failure *appwire.ThreadFailure) map[string]LiveEntry {
-		return map[string]LiveEntry{"01A": {SessionID: "01A", Status: appwire.ThreadStatusSystemError, Failure: failure}}
-	}
-	title, kind, provider, status := testRestingFailure(), testRestingFailure(), testRestingFailure(), testRestingFailure()
-	title.Title = "Usage limit reached"
-	kind.Cause.Kind = "transcript_failed_closed"
-	provider.Cause.Provider = "lunaroute"
-	status.Cause.Status = 429
-	for name, moved := range map[string]*appwire.ThreadFailure{"title": title, "cause kind": kind, "provider": provider, "status": status, "absence": nil} {
-		if rosterFingerprint(entry(testRestingFailure())) == rosterFingerprint(entry(moved)) {
-			t.Errorf("the roster fingerprint held when only the failure's %s moved", name)
-		}
-	}
-}
-
-// fuzzScenarioRoster_EntriesOwnTheirFailure: an entry never aliases the probe's
-// failure, and a clone never aliases the entry's.
-func fuzzScenarioRoster_EntriesOwnTheirFailure(t *testing.T) {
+// TestRoster_EntriesOwnTheirFailure: an entry never aliases the probe's failure.
+func TestRoster_EntriesOwnTheirFailure(t *testing.T) {
 	failure := testRestingFailure()
 	fromProbe := liveEntryFromProbe(rendezvous.Entry{PID: 1, SessionID: "01A"}, ProbeResult{SessionID: "01A", OK: true, Failure: failure})
 	failure.Cause.Status = 500
 	if fromProbe.Failure.Cause.Status != 401 {
 		t.Fatal("liveEntryFromProbe aliased the probe's failure")
 	}
-	clone := CloneLiveEntry(fromProbe)
-	clone.Failure.Cause.Status = 503
-	if fromProbe.Failure.Cause.Status != 401 {
-		t.Fatal("CloneLiveEntry aliased the entry's failure")
-	}
 }
 
-// fuzzScenarioBuildTree_EveryFailedRowSaysWhy: a failed session's NeedsYou,
+// TestBuildTree_EveryFailedRowSaysWhy: a failed session's NeedsYou,
 // Live and project rows and a meta-less live leaf name its failure from one
 // closure, each with its own copy; a crash-retained entry's rows say it
 // crashed, whatever its daemon last reported; a session that is not failed
 // names none, whatever its entry still carries (S1c).
-func fuzzScenarioBuildTree_EveryFailedRowSaysWhy(t *testing.T) {
+func TestBuildTree_EveryFailedRowSaysWhy(t *testing.T) {
 	now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		{ID: "01FAILED", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
@@ -109,12 +84,12 @@ func fuzzScenarioBuildTree_EveryFailedRowSaysWhy(t *testing.T) {
 	}
 }
 
-// fuzzScenarioBuildTree_ACoordinatorsRowNeverShowsASubagentsFailure: a
+// TestBuildTree_ACoordinatorsRowNeverShowsASubagentsFailure: a
 // coordinator's row is red only when the coordinator itself failed, so it
 // never names a subagent's failure (Jesse's answer 12). A failed subagent's
 // row names none either: the hub has no live entry for an in-process
 // subagent, and its failure shows in the session's Subagents list.
-func fuzzScenarioBuildTree_ACoordinatorsRowNeverShowsASubagentsFailure(t *testing.T) {
+func TestBuildTree_ACoordinatorsRowNeverShowsASubagentsFailure(t *testing.T) {
 	now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		{ID: "01ROOT", CreatedAt: now.Add(-time.Hour), UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},

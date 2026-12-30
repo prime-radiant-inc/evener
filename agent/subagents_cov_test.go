@@ -47,42 +47,23 @@ func TestClearDisposeGate(t *testing.T) {
 	}
 }
 
-// TestNoteParentJobActivity covers noteParentJobActivity: nil session and nil callback guards, and the
-// happy path.
+// A nil session and one with no parent report nothing, and a bound one reports
+// the phase it was given.
 func TestNoteParentJobActivity(t *testing.T) {
 	t.Parallel()
-	// Nil session.
 	var s *Session
-	s.noteParentJobActivity("phase") // should not panic
+	s.noteParentJobActivity("phase") // must not panic
+	bound := newTestSession(t)
+	bound.noteParentJobActivity("before any binding") // must not panic
 
-	// Session without parentJobActivity callback.
-	s2 := newTestSession(t)
-	s2.noteParentJobActivity("phase") // should not panic
-
-	// Session with parentJobActivity callback and parentDelegateID.
-	called := false
-	s3 := newTestSession(t)
-	s3.cfg.spawn.parentDelegateID = "dlg_parent"
-	s3.cfg.spawn.parentJobActivity = func(id, phase string) {
-		if id != "dlg_parent" || phase != "running" {
-			t.Errorf("parentJobActivity called with id=%q phase=%q", id, phase)
-		}
-		called = true
-	}
-	s3.noteParentJobActivity("running")
-	if !called {
-		t.Fatal("parentJobActivity callback should have been called")
-	}
-
-	// Callback set but no parentDelegateID -> no call.
-	called = false
-	s4 := newTestSession(t)
-	s4.cfg.spawn.parentJobActivity = func(id, phase string) {
-		called = true
-	}
-	s4.noteParentJobActivity("running")
-	if called {
-		t.Fatal("parentJobActivity should not be called without parentDelegateID")
+	var got []string
+	bound.parentReports.Store(&parentReportBinding{
+		activity: func(phase string) { got = append(got, phase) },
+		intent:   func(string) { t.Error("a phase reached the intent channel") },
+	})
+	bound.noteParentJobActivity("running")
+	if len(got) != 1 || got[0] != "running" {
+		t.Fatalf("reported phases = %q, want the given one", got)
 	}
 }
 

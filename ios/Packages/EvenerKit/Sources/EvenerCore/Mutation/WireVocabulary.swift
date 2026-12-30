@@ -46,6 +46,7 @@ enum JSONRPCCode {
     static let invalidRequest = JSONRPCErrorCode.invalidRequest
     static let methodNotFound = JSONRPCErrorCode.methodNotFound
     static let invalidParams = JSONRPCErrorCode.invalidParams
+    static let unavailable = JSONRPCErrorCode.unavailable
 }
 
 /// The ask_user tool's name, its item's settled status, and the source of a

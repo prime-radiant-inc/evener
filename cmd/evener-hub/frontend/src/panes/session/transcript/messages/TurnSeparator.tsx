@@ -14,7 +14,7 @@
 // configuration change re-renders the transcript live.
 
 import type { TurnModel } from "@evener/appwire-client";
-import { Timer } from "lucide-react";
+import Timer from "lucide-react/icons/timer";
 import { Fragment, type ReactNode } from "react";
 import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import { ICON_STROKE } from "../../../../widgets/internal/iconStroke";

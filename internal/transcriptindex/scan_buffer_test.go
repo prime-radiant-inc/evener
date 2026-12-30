@@ -154,6 +154,7 @@ func TestScanSmallReaderPreservesPartialTail(t *testing.T) {
 // record appended after it is read too. Both survive a catch-up and a reopen
 // that resumes from the sidecar.
 func TestScanReaderSpanningRecord(t *testing.T) {
+	t.Parallel()
 	fx := fixture{
 		header: scanBufferHeader(),
 		lines: []fixtureLine{

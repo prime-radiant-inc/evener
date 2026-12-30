@@ -1,8 +1,5 @@
-// The mermaid sanitizer settings, owned by the package so the web sanitizer
-// (widgets/mermaid/security.ts) and the native page generator
-// (mobile-native/scripts/build-mermaid-page.mts) cannot drift. The native
-// WebView page cannot import this module: the generator serializes both
-// exports into the page bundle.
+// The mermaid sanitizer settings the web sanitizer (widgets/mermaid/security.ts)
+// applies.
 //
 // Resource-bearing and navigational tags are forbidden at BOTH sanitize layers
 // (mermaid's own dompurifyConfig, and the post-render pass): mermaid at

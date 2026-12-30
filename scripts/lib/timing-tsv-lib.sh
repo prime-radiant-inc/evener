@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # timing-tsv-lib.sh — the test-timing-budget ratchet's row contract, in one
 # place. Sourced, never executed.
 #
@@ -44,9 +45,9 @@ timing_abs() {
 timing_parse() {
 	local root="${repo_root:-$timing_tsv_lib_root}"
 	if [ -n "${EVENER_DEV_BIN:-}" ]; then
-		( cd "$root" && GOFLAGS= "$EVENER_DEV_BIN" dev timing-parse "$@" )
+		( cd "$root" && GOFLAGS='' "$EVENER_DEV_BIN" dev timing-parse "$@" )
 	else
-		( cd "$root" && GOFLAGS= go run ./cmd/evener-dev/bin dev timing-parse "$@" )
+		( cd "$root" && GOFLAGS='' go run ./cmd/evener-dev/gatebin dev timing-parse "$@" )
 	fi
 }
 

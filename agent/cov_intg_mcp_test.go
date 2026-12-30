@@ -1,5 +1,3 @@
-//go:build !short
-
 package agent
 
 import (
@@ -538,9 +536,6 @@ func TestIntg_DelegateIdleReleasesStdioMCPServer(t *testing.T) {
 		<-drainDone
 	}()
 
-	// TRIPWIRE: scripted adapters plus an in-process MCP subprocess; the
-	// markers and completion normally settle in well under a second. 30s only
-	// fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -588,13 +583,6 @@ func TestIntg_DelegateIdleReleasesStdioMCPServer(t *testing.T) {
 		t.Errorf("parent MCP echo = %q, want %q", out, "echo: parent-alive")
 	}
 
-	// Resumability: a send to the idle delegate must restore it cold (a fresh
-	// child client) and complete another generation.
-	// A fresh bound for the restore phase: the release-wait context's 30s is
-	// mostly spent by the marker poll, and the send must not inherit a
-	// nearly-expired context under load.
-	// TRIPWIRE: the scripted send and restore complete in well under a
-	// second; 30s only bounds a genuine hang.
 	restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer restoreCancel()
 	send := (delegateRuntime{owner: sess}).send(restoreCtx, delegateID, "run again", 0).result

@@ -301,17 +301,17 @@ func FuzzCtxmgrCheckpointData(f *testing.F) {
 		// pointer (when there is one) is kept.
 		if truncated := strings.Contains(cp, checkpointMetadataTruncated); !truncated {
 			for fpath := range got.fileWrites {
-				if !strings.Contains(cp, fpath) {
+				if !strings.Contains(cp, checkpointMetadataValue(fpath)) {
 					t.Fatalf("modified file %q missing from checkpoint", fpath)
 				}
 			}
 			for name := range got.toolCounts {
-				if !strings.Contains(cp, name) {
+				if !strings.Contains(cp, checkpointMetadataValue(name)) {
 					t.Fatalf("tool name %q missing from checkpoint", name)
 				}
 			}
 			for s := range got.activatedSkills {
-				if !strings.Contains(cp, s) {
+				if !strings.Contains(cp, checkpointMetadataValue(s)) {
 					t.Fatalf("activated skill %q missing from checkpoint", s)
 				}
 			}

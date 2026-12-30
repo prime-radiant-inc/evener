@@ -182,6 +182,33 @@ func SubscribeWithAdmission(ctx context.Context, threadID string, replace bool, 
 	return nil
 }
 
+// Subscribed reports whether the calling connection receives the thread's
+// frames as they are sent. A subscription still held back for its response does
+// not count: another capture may discard what it holds.
+func Subscribed(ctx context.Context, threadID string) bool {
+	conn, _ := ctx.Value(connectionContextKey{}).(*Connection)
+	return conn != nil && conn.server.subs.live(conn.id, threadID)
+}
+
+// LeadSubscription puts a notification ahead of every frame held back for the
+// subscription the calling history read has captured, so it is the first frame
+// after the response. Quietly a no-op when nothing is held back.
+func LeadSubscription(ctx context.Context, threadID, method string, params any) {
+	conn, _ := ctx.Value(connectionContextKey{}).(*Connection)
+	if conn == nil {
+		return
+	}
+	server := conn.server
+	server.projectionMu.Lock()
+	defer server.projectionMu.Unlock()
+	server.routedSeq++
+	server.subs.leadBuffered(conn.id, SequencedNotification{
+		Seq:          server.routedSeq,
+		ThreadID:     threadID,
+		Notification: *appwire.NotificationMessage(method, params).Notification,
+	})
+}
+
 // SubscriptionTarget is one resolved delivery/lifecycle pair. Capture resolves
 // it under the projection and delivery gates, before taking admissionMu.
 // LifecycleKey is compared with ingress admission ownership, never substituted

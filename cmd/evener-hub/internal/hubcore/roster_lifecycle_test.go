@@ -201,45 +201,9 @@ func TestRosterLifecycleSnapshotCloneIsolation(t *testing.T) {
 }
 
 // TestRosterLifecycleTransitionsBumpFingerprint pins plan line 920's roster
-// property: lifecycle phase and blocker transitions hash into
-// rosterFingerprint, so Refresh fires onChange exactly on a transition and
-// never on a no-op probe.
+// property: Refresh fires onChange exactly on a lifecycle phase or blocker
+// transition and never on a no-op probe.
 func TestRosterLifecycleTransitionsBumpFingerprint(t *testing.T) {
-	base := func() map[string]LiveEntry {
-		return map[string]LiveEntry{"01PARENT": {
-			SessionID:      "01PARENT",
-			Status:         "idle",
-			LifecycleFresh: true,
-			Lifecycle: &appwire.DaemonLifecycle{
-				Phase:    "resident",
-				Blockers: []appwire.DaemonBlocker{},
-			},
-		}}
-	}
-	fpBase := rosterFingerprint(base())
-
-	phaseChanged := base()
-	phaseChanged["01PARENT"].Lifecycle.Phase = "preparing"
-	if rosterFingerprint(phaseChanged) == fpBase {
-		t.Fatal("phase transition did not bump rosterFingerprint")
-	}
-
-	blockerChanged := base()
-	blockerChanged["01PARENT"].Lifecycle.Blockers = []appwire.DaemonBlocker{{Category: "delegate", DelegateID: "dlg_a"}}
-	if rosterFingerprint(blockerChanged) == fpBase {
-		t.Fatal("blocker transition did not bump rosterFingerprint")
-	}
-
-	freshnessChanged := base()
-	stale := freshnessChanged["01PARENT"]
-	stale.LifecycleFresh = false
-	freshnessChanged["01PARENT"] = stale
-	if rosterFingerprint(freshnessChanged) == fpBase {
-		t.Fatal("losing lifecycle freshness did not bump rosterFingerprint")
-	}
-
-	// The observable half: onChange fires on each transition and stays silent
-	// on a no-op refresh.
 	dir := t.TempDir()
 	writeRendezvous(t, dir, rendezvous.Entry{PID: 1001, Address: "127.0.0.1:50001"})
 	prober := &runningSubagentProber{result: ProbeResult{

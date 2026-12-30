@@ -17,6 +17,8 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -181,7 +183,7 @@ func TestDelegateResourceBootstrap_LegacyWatchFramesAreNotRestored(t *testing.T)
 					WatchID:                 "watch_" + target,
 					WatchTarget:             target,
 					ResolvedWatchedIdentity: target,
-					ResolvedSendTo:          runtimeMessageAliasCaller,
+					ResolvedSendTo:          watch.Caller,
 					WatchGeneration:         "wg_" + target,
 				},
 				DeliveryID:        deliveryID,
@@ -206,7 +208,7 @@ func TestDelegateResourceBootstrap_LegacyWatchFramesAreNotRestored(t *testing.T)
 	}
 	defer restored.Close()
 	var restoredFrames []string
-	for _, delivery := range restored.jobManager.pendingWatchSendDeliveries(nil) {
+	for _, delivery := range restored.jobManager.pendingWatchSendDeliveries() {
 		restoredFrames = append(restoredFrames, delivery.state.DeliveryID)
 	}
 	if !reflect.DeepEqual(restoredFrames, []string{"delivery_shell"}) {
@@ -412,14 +414,14 @@ func TestDelegateResourceBootstrap_MetadataEACCESPreservesResumability(t *testin
 
 func TestDelegateResourceBootstrap_TranscriptEIOPreservesResumability(t *testing.T) {
 	fixture := newIdleDelegateRestoreInputFixture(t)
-	previousOpen := openTranscriptFile
-	openTranscriptFile = func(path, root string) (io.ReadCloser, error) {
+	previousOpen := transcriptview.OpenTranscriptFile
+	transcriptview.OpenTranscriptFile = func(path, root string) (io.ReadCloser, error) {
 		if filepath.Clean(path) == filepath.Clean(fixture.transcriptPath) {
 			return nil, &os.PathError{Op: "open", Path: path, Err: syscall.EIO}
 		}
 		return previousOpen(path, root)
 	}
-	t.Cleanup(func() { openTranscriptFile = previousOpen })
+	t.Cleanup(func() { transcriptview.OpenTranscriptFile = previousOpen })
 
 	assertOperationalRestoreInputErrorPreservesDelegate(t, fixture, testConfig{}, syscall.EIO)
 }

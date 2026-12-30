@@ -73,7 +73,7 @@ func failingThenRecoveringSession(t *testing.T, dir string) *Session {
 // failed at the provider: a failed turn with a question still pending.
 func failedCarrierWithPendingQuestion(t *testing.T, dir string, cfg SessionConfig) *Session {
 	t.Helper()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	c := llm.NewClient()
 	c.Register(newFakeErrAdapter("openai", []func(llm.Request) (llm.Response, error){
 		func(llm.Request) (llm.Response, error) { return agenttest.ToolCallResponse(ask), nil },
@@ -85,7 +85,6 @@ func failedCarrierWithPendingQuestion(t *testing.T, dir string, cfg SessionConfi
 	if err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
@@ -135,7 +134,6 @@ func TestWireState_InterruptIsNotAFailedTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sess.Close()
-	// TRIPWIRE: blockingAdapter is an in-process fake; only fires on a genuine hang.
 	outer, outerCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer outerCancel()
 	turnCtx, stop := context.WithCancel(outer)

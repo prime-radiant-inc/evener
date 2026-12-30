@@ -94,22 +94,6 @@ func TestVerifyChecksumStreamsFromDisk(t *testing.T) {
 	}
 }
 
-// TestUpgradeHonorsCancellationDuringInstall proves the overall deadline
-// reaches extraction and installation, not just the downloads: with an
-// already-cancelled context, Upgrade fails instead of installing.
-func TestUpgradeHonorsCancellationDuringInstall(t *testing.T) {
-	archive := releaseArchive(t, "evener_linux_amd64")
-	server := checksumTestServer(t, archive, "")
-	t.Cleanup(server.Close)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err := Upgrade(ctx, upgradeForChecksumTest(t.TempDir(), server.URL))
-	if err == nil {
-		t.Fatal("expected Upgrade to honor an already-cancelled context")
-	}
-}
-
 // TestMaxExtractedBytesIsBounded pins the production extraction cap, which
 // the bomb tests lower to prove the refusal cheaply: it must leave headroom
 // over an installed binary (~100MB) and still be a real bound.

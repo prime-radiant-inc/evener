@@ -23,7 +23,7 @@ The installer verifies the download's SHA-256, puts `evener` in `~/.local/share/
 evener --version
 ```
 
-If you see `command not found`, add `~/.local/bin` to your `PATH` and open a new terminal.
+If you see `command not found`, run `export PATH="$HOME/.local/bin:$PATH"` in this terminal and try again. Add the same line to your shell's startup file to keep it for new terminals.
 
 <details>
 <summary>Read the script first, or install a different build</summary>
@@ -48,7 +48,7 @@ EVENER_INSTALL_VERSION=snapshot sh evener-install.sh
 
 ## 2. Start the hub
 
-The **hub** is the small service behind the browser workspace. Start it, and leave the terminal open:
+The **hub** serves the browser workspace. Start it, and leave the terminal open:
 
 ```sh
 evener hub
@@ -60,14 +60,16 @@ It prints a private sign-in link:
 http://127.0.0.1:9180/auth/code/<code>
 ```
 
-Open it and press **Sign in**. The link signs in one browser and lasts ten minutes, so keep it private until you use it. After that, `http://127.0.0.1:9180` works. If the link has expired, or to sign in another browser, run `evener hub login-url`.
+Open it and press **Sign in**. The link works once, signs in one browser, and lasts ten minutes, so keep it private until you use it. After that, `http://127.0.0.1:9180` works in that browser. For another browser, or if the link has expired, run `~/.local/bin/evener hub login-url` in another terminal while the hub is running to print a fresh private link.
 
-Only this computer can reach the hub. Closing the browser tab doesn't stop an agent. If the page won't open, see [troubleshooting](troubleshooting.md).
+Only this computer can reach the hub at its default address. Closing the browser tab doesn't stop an agent. If the page won't open, see [troubleshooting](troubleshooting.md).
 
 <a id="connect-a-provider-before-starting-work"></a>
 <a id="connect-a-provider-in-new-session"></a>
 
 ## 3. Connect a model
+
+This exercise uses Evener's own agent and its **Workspace write** sandbox. If you want to use Claude Code or Google Antigravity instead, follow [External harnesses](external-harnesses.md). Those agents use their own sign-ins and run outside Evener's sandbox. Antigravity requires an eligible Google account.
 
 Open **New session** and select **Connect provider**. If the button isn't there, Evener has already found a provider, such as a key in your environment. Use that one, or add another under **Settings → Providers & credentials**. Then pick the route that matches what you have:
 
@@ -111,7 +113,7 @@ FAIL: mixed: expected 490, got 205
 FAIL: zero quantity: expected 100, got 1049
 ```
 
-The line before the failures is the project's full path. Copy it.
+Copy the full path ending in `evener-first-task` just above the failures. You'll send the task in that folder in step 5.
 
 <a id="ask-evener-to-repair-it"></a>
 
@@ -119,10 +121,10 @@ The line before the failures is the project's full path. Copy it.
 
 Back in **New session**:
 
-1. Open **Directory** (**Working directory** on a phone), paste the path, press Enter, and choose **Use this folder**.
+1. Open **Directory** (**Working directory** on a phone), paste the `evener-first-task` path from step 4, press Enter, and choose **Use this folder**. Check that **Directory** shows that path before you start.
 2. Choose a model.
 3. Open **Access** and select **Workspace write**. The agent can edit this project, plus temporary files and build caches.
-4. Paste this task and select **Start**:
+4. Paste this task and select **Start**, or press Cmd+Enter on macOS or Ctrl+Enter:
 
 ```text
 Fix total_cents in receipt.py so each item's price is multiplied by its
@@ -172,16 +174,21 @@ You can delete `evener-first-task` and `evener-docs` once the session has finish
 <details>
 <summary>Do the same thing from the command line</summary>
 
-The command line doesn't need the hub. From `evener-first-task`, with `provider/model` replaced by a model you have connected (`evener models list` shows them):
+The command line doesn't need the hub. From inside `evener-first-task`, put Evener on this terminal's path and list your connections:
 
 ```sh
-evener --model provider/model --timeout 2m --max-rounds 8 --sandbox workspace-write "$(cat <<'PROMPT'
-Fix total_cents in receipt.py so each item's price is multiplied by its
+export PATH="$HOME/.local/bin:$PATH"
+evener providers list
+```
+
+Run `evener models list --provider <instance>` with a name from that list. Replace `provider/model` below with a model from that connection:
+
+```sh
+prompt="Fix total_cents in receipt.py so each item's price is multiplied by its
 quantity. Read README.md and check.py first. Run python3 check.py to reproduce
 the bug, then make the smallest repair in receipt.py and rerun the check. Do not
-change check.py or README.md. Do not commit. Report the diff and check result.
-PROMPT
-)"
+change check.py or README.md. Do not commit. Report the diff and check result."
+evener --model provider/model --timeout 2m --max-rounds 8 --sandbox workspace-write "$prompt"
 ```
 
 The answer goes to stdout and progress to stderr. Exit status 0 only means the run finished, so still do step 6. See [automation](automation.md).

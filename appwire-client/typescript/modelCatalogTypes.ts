@@ -1,7 +1,6 @@
-// The model catalog's view-model shapes: the model/list envelope both apps'
-// pickers render from, shared by the web widget
-// (cmd/evener-hub/frontend/src/widgets/modelCatalog) and native's launch
-// catalog (mobile-native/src/hubModels.ts). Types only, no runtime.
+// The model catalog's view-model shapes: the model/list envelope the
+// web widget (cmd/evener-hub/frontend/src/widgets/modelCatalog) renders its
+// pickers from. Types only, no runtime.
 import type { ModelDescriptor, ModelListDiagnostic } from "./types.gen";
 
 // The pickers require a display label, while the generated AppWire descriptor

@@ -28,7 +28,7 @@ import { closePalette, paletteStore } from "../../../shell/palette/paletteContro
 import { registerPaneForTests } from "../../../shell/paneRegistry";
 import { setSessionArchived } from "../../../shell/rail/actions";
 import { LANDSCAPE_PHONE_QUERY, resetMobileViewportForTests } from "../../../shell/useIsMobile";
-import { resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
+import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { selectSessionArchived } from "../../../stores/navigation/selectors";
 import { navigationStore, resetNavigationStoreForTests } from "../../../stores/navigation/store";
@@ -194,7 +194,7 @@ afterEach(() => {
   resetActivitySidebarStoreForTests();
   resetFocusedActivityScopeForTests();
   resetOutlineTranscriptSyncForTests();
-  // @ts-expect-error jsdom has no matchMedia by default; individual mobile
+  // @ts-expect-error no test's viewport outlives it; individual mobile
   // tests install the narrow viewport explicitly.
   delete window.matchMedia;
 });
@@ -779,34 +779,30 @@ test("desktop Verbosity keeps Edit hub defaults wired to Settings Transcript", a
 });
 
 test("mobile Session actions opens the full Verbosity bottom Sheet", async () => {
-  const restoreViewport = installMobileViewport();
+  installMobileViewport();
   const user = userEvent.setup();
   const fake = connectFakeClient();
   fake.on("thread/read", () => readResponse("ref_verbosity_mobile"));
   await threadsStore.getState().ensureThread("ref_verbosity_mobile");
 
-  try {
-    render(<SessionChrome ref="ref_verbosity_mobile" />);
-    const actions = screen.getByRole("button", { name: "Session actions" });
-    await user.click(actions);
-    await user.click(screen.getByRole("menuitem", { name: "Verbosity…" }));
+  render(<SessionChrome ref="ref_verbosity_mobile" />);
+  const actions = screen.getByRole("button", { name: "Session actions" });
+  await user.click(actions);
+  await user.click(screen.getByRole("menuitem", { name: "Verbosity…" }));
 
-    const sheet = screen.getByRole("dialog", { name: "Verbosity" });
-    expect(sheet.className).toContain("bottom");
-    const detailEditor = within(sheet).getByRole("region", { name: "Transcript detail editor" });
-    expect(within(detailEditor).getAllByRole("radio")).toHaveLength(6);
-    expect(detailEditor.querySelector("summary")).not.toBeNull();
+  const sheet = screen.getByRole("dialog", { name: "Verbosity" });
+  expect(sheet.className).toContain("bottom");
+  const detailEditor = within(sheet).getByRole("region", { name: "Transcript detail editor" });
+  expect(within(detailEditor).getAllByRole("radio")).toHaveLength(6);
+  expect(detailEditor.querySelector("summary")).not.toBeNull();
 
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Verbosity" })).toBeNull();
-    expect(document.activeElement).toBe(actions);
-  } finally {
-    restoreViewport();
-  }
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "Verbosity" })).toBeNull();
+  expect(document.activeElement).toBe(actions);
 });
 
 test("mobile Overview focuses and scopes a background session", async () => {
-  const restoreViewport = installMobileViewport();
+  installMobileViewport();
   const user = userEvent.setup();
   const fake = connectFakeClient();
   const backgroundRef = "ref_background_activity";
@@ -822,31 +818,27 @@ test("mobile Overview focuses and scopes a background session", async () => {
     focusedPaneId: "pane_focused_activity",
   });
 
-  try {
-    render(
-      <>
-        <SessionChromeView ref={backgroundRef} />
-        <SessionChromeView ref={focusedRef} />
-      </>,
-    );
-    const actions = screen.getAllByRole("button", { name: "Session actions" });
-    const backgroundActions = actions[0];
-    if (!backgroundActions) throw new Error("background SessionChrome action is missing");
-    await user.click(backgroundActions);
-    await user.click(screen.getByRole("menuitem", { name: "Overview" }));
+  render(
+    <>
+      <SessionChromeView ref={backgroundRef} />
+      <SessionChromeView ref={focusedRef} />
+    </>,
+  );
+  const actions = screen.getAllByRole("button", { name: "Session actions" });
+  const backgroundActions = actions[0];
+  if (!backgroundActions) throw new Error("background SessionChrome action is missing");
+  await user.click(backgroundActions);
+  await user.click(screen.getByRole("menuitem", { name: "Overview" }));
 
-    expect(workspaceStore.getState().focusedPaneId).toBe(
-      workspaceStore.getState().panes.find((pane) => (pane.params as { ref?: string }).ref === backgroundRef)?.id,
-    );
-    expect(activitySidebarStore.getState().ref).toBe(backgroundRef);
-    expect(activitySidebarStore.getState().open).toBe(true);
-  } finally {
-    restoreViewport();
-  }
+  expect(workspaceStore.getState().focusedPaneId).toBe(
+    workspaceStore.getState().panes.find((pane) => (pane.params as { ref?: string }).ref === backgroundRef)?.id,
+  );
+  expect(activitySidebarStore.getState().ref).toBe(backgroundRef);
+  expect(activitySidebarStore.getState().open).toBe(true);
 });
 
 test("mobile Overview menu marks the sidebar open for its session", async () => {
-  const restoreViewport = installMobileViewport();
+  installMobileViewport();
   const user = userEvent.setup();
   const fake = connectFakeClient();
   const ref = "ref_mobile_activity_check";
@@ -858,13 +850,9 @@ test("mobile Overview menu marks the sidebar open for its session", async () => 
   });
   activitySidebarStore.getState().openWith();
 
-  try {
-    render(<SessionChromeView ref={ref} />);
-    await user.click(screen.getByRole("button", { name: "Session actions" }));
-    expect(screen.getByRole("menuitem", { name: "Overview ✓" })).toBeTruthy();
-  } finally {
-    restoreViewport();
-  }
+  render(<SessionChromeView ref={ref} />);
+  await user.click(screen.getByRole("button", { name: "Session actions" }));
+  expect(screen.getByRole("menuitem", { name: "Overview ✓" })).toBeTruthy();
 });
 
 test("Tasks is absent from the desktop session menu", async () => {
@@ -1132,7 +1120,7 @@ test("menu Shut down is gated on capabilities.shutdown", async () => {
 });
 
 test("Overview About reads the work time of the SAME ref passed to SessionChrome", async () => {
-  const restoreViewport = installMobileViewport();
+  installMobileViewport();
   const user = userEvent.setup();
   const fake = connectFakeClient();
   fake.on("thread/read", () =>
@@ -1157,7 +1145,6 @@ test("Overview About reads the work time of the SAME ref passed to SessionChrome
   await user.click(await screen.findByRole("tab", { name: "About" }));
 
   expect((await screen.findByTestId("session-details-work-time")).textContent).toContain("2m");
-  restoreViewport();
 });
 
 test("every composed piece acts on the SAME ref passed to SessionChrome", async () => {
@@ -1186,7 +1173,7 @@ test("every composed piece acts on the SAME ref passed to SessionChrome", async 
 });
 
 test("the session menu does not expose the tasks panel", async () => {
-  const restoreViewport = installMobileViewport();
+  installMobileViewport();
   const user = userEvent.setup();
   const fake = connectFakeClient();
   fake.on("thread/read", () => readResponse("ref_c"));
@@ -1194,92 +1181,47 @@ test("the session menu does not expose the tasks panel", async () => {
   render(<SessionChrome ref="ref_c" />);
   await user.click(screen.getByRole("button", { name: /session actions/i }));
   expect(screen.queryByRole("menuitem", { name: "Tasks" })).toBeNull();
-  restoreViewport();
 });
 
-test("mobile Overview opens the shared sidebar for the SessionChrome ref", async () => {
-  const restoreViewport = installMobileViewport();
-  const user = userEvent.setup();
-  const fake = connectFakeClient();
-  fake.on("thread/read", () => readResponse("ref_e"));
-  await threadsStore.getState().ensureThread("ref_e");
-
-  try {
-    render(<SessionChrome ref="ref_e" />);
-    await user.click(screen.getByRole("button", { name: /session actions/i }));
-    await user.click(screen.getByRole("menuitem", { name: "Overview" }));
-
-    expect(activitySidebarStore.getState().open).toBe(true);
-    expect(workspaceStore.getState().panes.filter((pane) => pane.type !== "session")).toEqual([]);
-  } finally {
-    restoreViewport();
-  }
-});
-
-test("desktop Overview toggles the sidebar without changing a saved Details pane", async () => {
-  const user = userEvent.setup();
-  const fake = connectFakeClient();
-  fake.on("thread/read", () => readResponse("ref_inline"));
-  fake.on("evener/jobs/list", () => ({ data: emptyActivityTree() }));
-  await threadsStore.getState().ensureThread("ref_inline");
-  workspaceStore.setState({
+const desktopOverviewPaneStates: { name: string; panes: OpenPaneRecord[] }[] = [
+  {
+    name: "with a saved Details pane",
     panes: [
       { id: "session-inline", type: "session", params: { ref: "ref_inline" }, slot: "main" },
       { id: "saved-details", type: "sessionDetails", params: { ref: "ref_inline" }, slot: "secondary" },
     ],
-    focusedPaneId: "session-inline",
-  });
-  const panes = workspaceStore.getState().panes;
+  },
+  {
+    name: "without a saved Details pane",
+    panes: [{ id: "session-inline", type: "session", params: { ref: "ref_inline" }, slot: "main" }],
+  },
+];
 
-  render(<SessionChrome ref="ref_inline" />);
-  await user.click(screen.getByRole("button", { name: /session actions/i }));
-  await user.click(screen.getByRole("menuitem", { name: "Overview" }));
-  expect(activitySidebarStore.getState().open).toBe(true);
-  expect(workspaceStore.getState().panes).toEqual(panes);
+test.each(desktopOverviewPaneStates)(
+  "desktop Overview toggles the sidebar without changing workspace panes: $name",
+  async ({ panes: initialPanes }) => {
+    const user = userEvent.setup();
+    const fake = connectFakeClient();
+    fake.on("thread/read", () => readResponse("ref_inline"));
+    fake.on("evener/jobs/list", () => ({ data: emptyActivityTree() }));
+    await threadsStore.getState().ensureThread("ref_inline");
+    workspaceStore.setState({ panes: initialPanes, focusedPaneId: "session-inline" });
+    const panes = workspaceStore.getState().panes;
 
-  // The checked adornment is a live toggle, not a label: selecting a checked
-  // item must CLOSE the sidebar.
-  await user.click(screen.getByRole("button", { name: /session actions/i }));
-  await user.click(screen.getByRole("menuitem", { name: "Overview ✓" }));
-  expect(activitySidebarStore.getState().open).toBe(false);
-  expect(workspaceStore.getState().panes).toEqual(panes);
-});
-
-// Desktop Activity opens the activity sidebar (the zoom system's triage
-// surface), not a workspace pane; its checked adornment is the sidebar's own
-// open state. Mobile still opens the Sheet (the mobile test below keeps that).
-test("desktop Overview menu item toggles the activity sidebar", async () => {
-  const user = userEvent.setup();
-  const fake = connectFakeClient();
-  fake.on("thread/read", () => readResponse("ref_inline"));
-  fake.on("evener/jobs/list", () => ({ data: emptyActivityTree() }));
-  await threadsStore.getState().ensureThread("ref_inline");
-
-  render(<SessionChrome ref="ref_inline" />);
-  // The chrome's Overview ✓ reads the sidebar scoped to THIS session, which
-  // production guarantees by the pane being focused while its menu is used;
-  // the bare test render focuses it explicitly through a fixture pane.
-  const restoreSession = registerPaneForTests({
-    id: "session",
-    title: () => "session",
-    component: lazy(() => Promise.resolve({ default: () => null })),
-  });
-  try {
-    act(() => {
-      workspaceStore.getState().openPane("session", { ref: "ref_inline" });
-    });
+    render(<SessionChrome ref="ref_inline" />);
     await user.click(screen.getByRole("button", { name: /session actions/i }));
     await user.click(screen.getByRole("menuitem", { name: "Overview" }));
     expect(activitySidebarStore.getState().open).toBe(true);
-    expect(workspaceStore.getState().panes.filter((pane) => pane.type !== "session")).toEqual([]);
+    expect(workspaceStore.getState().panes).toEqual(panes);
 
+    // The checked adornment is a live toggle, not a label: selecting a checked
+    // item must CLOSE the sidebar.
     await user.click(screen.getByRole("button", { name: /session actions/i }));
     await user.click(screen.getByRole("menuitem", { name: "Overview ✓" }));
     expect(activitySidebarStore.getState().open).toBe(false);
-  } finally {
-    restoreSession();
-  }
-});
+    expect(workspaceStore.getState().panes).toEqual(panes);
+  },
+);
 
 test("the menu marks Overview checked without exposing a pre-opened Details pane", async () => {
   const user = userEvent.setup();
@@ -1343,40 +1285,8 @@ test("desktop Overview toggles closed only when the sidebar is scoped to this se
   }
 });
 
-test("desktop Overview preserves a retained Details placement when it opens the sidebar", async () => {
-  const user = userEvent.setup();
-  const fake = connectFakeClient();
-  fake.on("thread/read", () => readResponse("ref_orphan"));
-  fake.on("evener/jobs/list", () => ({ data: emptyActivityTree() }));
-  await threadsStore.getState().ensureThread("ref_orphan");
-  const restoreSession = registerPaneForTests({
-    id: "session",
-    title: () => "session",
-    component: lazy(() => Promise.resolve({ default: () => null })),
-  });
-  const restoreDetailsPane = registerPaneForTests({
-    id: "sessionDetails",
-    title: () => "details",
-    component: lazy(() => Promise.resolve({ default: () => null })),
-  });
-  try {
-    workspaceStore.getState().openPane("session", { ref: "ref_orphan" });
-    const details = workspaceStore.getState().openPane("sessionDetails", { ref: "ref_orphan" });
-    const panes = workspaceStore.getState().panes;
-    render(<SessionChrome ref="ref_orphan" />);
-    await user.click(screen.getByRole("button", { name: /session actions/i }));
-    await user.click(screen.getByRole("menuitem", { name: "Overview" }));
-    expect(activitySidebarStore.getState().open).toBe(true);
-    expect(workspaceStore.getState().panes).toEqual(panes);
-    expect(workspaceStore.getState().panes.find((pane) => pane.id === details)?.type).toBe("sessionDetails");
-  } finally {
-    restoreSession();
-    restoreDetailsPane();
-  }
-});
-
 test("mobile chrome opens Overview without changing workspace panes", async () => {
-  const restoreViewport = installMobileViewport();
+  installMobileViewport();
   const user = userEvent.setup();
   const fake = connectFakeClient();
   fake.on("thread/read", () => readResponse("ref_mobile"));
@@ -1387,26 +1297,23 @@ test("mobile chrome opens Overview without changing workspace panes", async () =
     focusedPaneId: "session-mobile",
   });
   const panes = workspaceStore.getState().panes;
-  try {
-    render(
-      <MotionProvider>
-        <SessionChrome ref="ref_mobile" />
-        <ActivitySidebar mobile />
-      </MotionProvider>,
-    );
-    expect(workspaceStore.getState().panes).toEqual(panes);
-    await user.click(screen.getByRole("button", { name: /session actions/i }));
-    await user.click(screen.getByRole("menuitem", { name: "Overview" }));
-    const sidebar = await screen.findByTestId("activity-sidebar");
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    await waitFor(() => expect(sidebar.contains(document.activeElement)).toBe(true));
-    await user.click(screen.getByRole("tab", { name: "About" }));
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Session actions" })));
-    expect(workspaceStore.getState().panes).toEqual(panes);
-  } finally {
-    restoreViewport();
-  }
+  render(
+    <MotionProvider>
+      <SessionChrome ref="ref_mobile" />
+      <ActivitySidebar mobile />
+    </MotionProvider>,
+  );
+  expect(workspaceStore.getState().panes).toEqual(panes);
+  await user.click(screen.getByRole("button", { name: /session actions/i }));
+  await user.click(screen.getByRole("menuitem", { name: "Overview" }));
+  expect(activitySidebarStore.getState().open).toBe(true);
+  const sidebar = await screen.findByTestId("activity-sidebar");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await waitFor(() => expect(sidebar.contains(document.activeElement)).toBe(true));
+  await user.click(screen.getByRole("tab", { name: "About" }));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Session actions" })));
+  expect(workspaceStore.getState().panes).toEqual(panes);
 });
 
 test("session action markers name their owning ref and pane instead of the focused session", async () => {
@@ -1431,7 +1338,7 @@ test("session action markers name their owning ref and pane instead of the focus
 test.each(["removed", "hidden ancestor"])(
   "phone Overview returns to a visible session action when its original trigger is %s",
   async (condition) => {
-    const restoreViewport = installMobileViewport();
+    installMobileViewport();
     const user = userEvent.setup();
     const fake = connectFakeClient();
     fake.on("thread/read", () => readResponse("ref_return"));
@@ -1440,29 +1347,25 @@ test.each(["removed", "hidden ancestor"])(
       panes: [{ id: "return-pane", type: "session", params: { ref: "ref_return" }, slot: "main" }],
       focusedPaneId: "return-pane",
     });
-    try {
-      const original = render(<SessionChrome ref="ref_return" />);
-      const replacement = render(<SessionChrome ref="ref_return" placement="menu" />);
-      render(
-        <MotionProvider>
-          <ActivitySidebar mobile />
-        </MotionProvider>,
-      );
-      await user.click(within(original.container).getByRole("button", { name: "Session actions" }));
-      await user.click(screen.getByRole("menuitem", { name: "Overview" }));
-      const sidebar = await screen.findByTestId("activity-sidebar");
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-      await waitFor(() => expect(sidebar.contains(document.activeElement)).toBe(true));
-      if (condition === "removed") original.unmount();
-      else original.container.style.display = "none";
-      await user.click(screen.getByRole("tab", { name: "About" }));
-      await user.keyboard("{Escape}");
-      const trigger = within(replacement.container).getByRole("button", { name: "Session actions" });
-      await waitFor(() => expect(document.activeElement).toBe(trigger));
-      expect(trigger.querySelector<HTMLElement>("[data-session-actions-ref]")?.dataset.paneId).toBe("return-pane");
-    } finally {
-      restoreViewport();
-    }
+    const original = render(<SessionChrome ref="ref_return" />);
+    const replacement = render(<SessionChrome ref="ref_return" placement="menu" />);
+    render(
+      <MotionProvider>
+        <ActivitySidebar mobile />
+      </MotionProvider>,
+    );
+    await user.click(within(original.container).getByRole("button", { name: "Session actions" }));
+    await user.click(screen.getByRole("menuitem", { name: "Overview" }));
+    const sidebar = await screen.findByTestId("activity-sidebar");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(sidebar.contains(document.activeElement)).toBe(true));
+    if (condition === "removed") original.unmount();
+    else original.container.style.display = "none";
+    await user.click(screen.getByRole("tab", { name: "About" }));
+    await user.keyboard("{Escape}");
+    const trigger = within(replacement.container).getByRole("button", { name: "Session actions" });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(trigger.querySelector<HTMLElement>("[data-session-actions-ref]")?.dataset.paneId).toBe("return-pane");
   },
 );
 

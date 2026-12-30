@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -169,24 +170,45 @@ func resolveBuckets(stateBase string) ([]bucket, string, error) {
 // entry beside them. A caller whose reads are confined checks these first,
 // since the commands follow symlinks (globBuckets).
 func ReadPaths(stateBase string) ([]string, error) {
-	buckets, _, err := resolveBuckets(stateBase)
+	buckets, stateRoot, err := resolveBuckets(stateBase)
 	if err != nil {
 		return nil, err
 	}
 	var paths []string
+	projects := filepath.Join(stateRoot, "evener", "projects")
+	if isDir(projects) {
+		paths = append(paths, projects)
+		if _, err := os.ReadDir(projects); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
 	for _, b := range buckets {
+		paths = append(paths, b.dir)
 		mutations := filepath.Join(b.dir, "mutations")
-		stores, _ := os.ReadDir(mutations)
+		paths = append(paths, mutations)
+		stores, err := os.ReadDir(mutations)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 		for _, store := range stores {
 			paths = append(paths, filepath.Join(mutations, store.Name()))
 		}
-		entries, _ := os.ReadDir(schema.SessionsDir(b.dir))
+		sessionsDir := schema.SessionsDir(b.dir)
+		paths = append(paths, sessionsDir)
+		entries, err := os.ReadDir(sessionsDir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 		for _, entry := range entries {
-			paths = append(paths, filepath.Join(schema.SessionsDir(b.dir), entry.Name()))
-			inside := pathsFor(b, entry.Name())
-			for _, journal := range []string{inside.JobsPath, inside.DelegatesPath} {
-				if fileExists(journal) {
-					paths = append(paths, journal)
+			entryPath := filepath.Join(sessionsDir, entry.Name())
+			paths = append(paths, entryPath)
+			if isDir(entryPath) {
+				subEntries, err := os.ReadDir(entryPath)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return nil, err
+				}
+				for _, sub := range subEntries {
+					paths = append(paths, filepath.Join(entryPath, sub.Name()))
 				}
 			}
 		}
@@ -206,7 +228,7 @@ func ReadPaths(stateBase string) ([]string, error) {
 // helper's os.Stat, which follows), so it is enumerated like any other. The
 // doctor is a user-facing diagnostic tool and must see symlinked state layouts
 // an operator has wired up; the agent's model-facing transcript read paths
-// (agent/transcript_lookup.go's enumerateBuckets) call the same shared
+// (transcriptsearch.enumerateBuckets) call the same shared
 // enumeration with RefuseSymlinks as a security boundary (#2205). That
 // divergence is by owner ruling, recorded in issue #2275 ("this is a user
 // tool. allow symlinked buckets.") — do not "harmonize" the two without the
@@ -248,7 +270,7 @@ func pathsFor(b bucket, sid string) Paths {
 // or local:<sid> for an override / scratch root. A bucket whose directory
 // name the shared agent ref grammar cannot consume gets NO ref —
 // identifier.ValidateProjectID is exactly the token the agent-side
-// transcript tools' parsers admit (agent/transcript_ref.go's validIDToken
+// transcript tools' parsers admit (transcriptsearch.ValidIDToken
 // rules out the separators and dots ValidateProjectID's alphabet already
 // excludes), so a ref emitted for any other name would hand the model a
 // handle read_transcript and find_session_transcripts reject. Such sessions

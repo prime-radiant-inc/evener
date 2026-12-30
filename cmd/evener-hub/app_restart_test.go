@@ -20,14 +20,13 @@ import (
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/internal/selfupdate"
+	"primeradiant.com/evener/internal/testperm"
+	"primeradiant.com/evener/internal/testswap"
 )
 
 func TestHubRestartRefusesUnsupportedPlatform(t *testing.T) {
-	previous := hubRestartSupported
-	hubRestartSupported = func() bool { return false }
-	t.Cleanup(func() { hubRestartSupported = previous })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return false })
 
 	_, err := hubRestart(context.Background(), appwire.HubRestartParams{})
 	if !errors.Is(err, errInPlaceRestartUnsupported) {
@@ -37,16 +36,9 @@ func TestHubRestartRefusesUnsupportedPlatform(t *testing.T) {
 }
 
 func TestHubRestartRefusesMissingLaunchPath(t *testing.T) {
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
-
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = ""
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousLaunchErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
+	testswap.Swap(t, &hubLaunchEntrypoint, "")
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 
 	_, err := hubRestart(context.Background(), appwire.HubRestartParams{})
 	if !errors.Is(err, errHubRestartLaunchPath) {
@@ -56,13 +48,8 @@ func TestHubRestartRefusesMissingLaunchPath(t *testing.T) {
 }
 
 func TestHubRestartRefusesNonEvenerTarget(t *testing.T) {
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
-
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = writeProbeScript(t, "echo 'git version 2.43.0'")
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
+	testswap.Swap(t, &hubLaunchEntrypoint, writeProbeScript(t, "echo 'git version 2.43.0'"))
 
 	if _, err := hubRestart(context.Background(), appwire.HubRestartParams{}); err == nil {
 		t.Fatal("hubRestart accepted a non-Evener binary")
@@ -73,9 +60,7 @@ func TestHubRestartRefusesRepointedMalformedConfigSymlink(t *testing.T) {
 	setBuild(t, "abc1234", "release")
 	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
 
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
 	dir := t.TempDir()
 	goodCfg := filepath.Join(dir, "good.toml")
@@ -99,24 +84,16 @@ func TestHubRestartRefusesRepointedMalformedConfigSymlink(t *testing.T) {
 		t.Fatalf("abs repo root: %v", err)
 	}
 	bin := filepath.Join(liveStackBinaries(t, repoRoot), "evener")
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = bin
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousLaunchErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
+	testswap.Swap(t, &hubLaunchEntrypoint, bin)
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 
 	// Launch through the relative config symlink from dir to prove cwd + symlink
 	// + env resolution match what syscall.Exec inherits.
 	t.Chdir(dir)
-	previousArgs := hubProcessArgs
-	hubProcessArgs = func() []string { return []string{bin, "hub", "--config", "./hub.toml"} }
-	t.Cleanup(func() { hubProcessArgs = previousArgs })
+	testswap.Swap(t, &hubProcessArgs, func() []string { return []string{bin, "hub", "--config", "./hub.toml"} })
 
 	scheduled := 0
-	previousSchedule := scheduleHubRestartOnly
-	scheduleHubRestartOnly = func(context.Context, restartPin, string, []string) { scheduled++ }
-	t.Cleanup(func() { scheduleHubRestartOnly = previousSchedule })
+	testswap.Swap(t, &scheduleHubRestartOnly, func(context.Context, restartPin, string, []string) { scheduled++ })
 
 	_, err = hubRestart(context.Background(), appwire.HubRestartParams{})
 	if err == nil {
@@ -147,9 +124,7 @@ func TestHubRestartRefusesMovedStateRootOrRepointedConfig(t *testing.T) {
 	setBuild(t, "abc1234", "release")
 	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
 
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
 	dir := t.TempDir()
 	stateA := filepath.Join(dir, "state-a")
@@ -181,22 +156,14 @@ func TestHubRestartRefusesMovedStateRootOrRepointedConfig(t *testing.T) {
 		t.Fatalf("abs repo root: %v", err)
 	}
 	bin := filepath.Join(liveStackBinaries(t, repoRoot), "evener")
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = bin
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousLaunchErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
+	testswap.Swap(t, &hubLaunchEntrypoint, bin)
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 
 	t.Chdir(dir)
-	previousArgs := hubProcessArgs
-	hubProcessArgs = func() []string { return []string{bin, "hub", "--config", "./hub.toml"} }
-	t.Cleanup(func() { hubProcessArgs = previousArgs })
+	testswap.Swap(t, &hubProcessArgs, func() []string { return []string{bin, "hub", "--config", "./hub.toml"} })
 
 	scheduled := 0
-	previousSchedule := scheduleHubRestartOnly
-	scheduleHubRestartOnly = func(context.Context, restartPin, string, []string) { scheduled++ }
-	t.Cleanup(func() { scheduleHubRestartOnly = previousSchedule })
+	testswap.Swap(t, &scheduleHubRestartOnly, func(context.Context, restartPin, string, []string) { scheduled++ })
 
 	// 1. Repointing the config symlink to another valid TOML with a different
 	// hub_state_root must refuse with RestartConfigInvalid while staying attached.
@@ -247,9 +214,7 @@ func TestHubRestartForwardsAddrOverrideToEndpointValidation(t *testing.T) {
 	setBuild(t, "abc1234", "release")
 	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
 
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "hub.toml")
@@ -261,12 +226,8 @@ func TestHubRestartForwardsAddrOverrideToEndpointValidation(t *testing.T) {
 		t.Fatalf("abs repo root: %v", err)
 	}
 	bin := filepath.Join(liveStackBinaries(t, repoRoot), "evener")
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = bin
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousLaunchErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
+	testswap.Swap(t, &hubLaunchEntrypoint, bin)
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 
 	// Empty EVENER_HUB_LISTEN_ADDR is invalid when no --addr flag overrides it,
 	// but startup accepts a valid --addr override under flag > env > config
@@ -334,19 +295,14 @@ func TestHubRestartForwardsAddrOverrideToEndpointValidation(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			hubUpdateMu = sync.Mutex{}
-			prevArgs := hubProcessArgs
-			hubProcessArgs = func() []string { return tc.procArgs }
-			t.Cleanup(func() { hubProcessArgs = prevArgs })
-			prevBound, prevEph := hubBoundAddr, hubBindWasEphemeral
-			hubBoundAddr, hubBindWasEphemeral = tc.boundAddr, tc.bindEphemeral
-			t.Cleanup(func() { hubBoundAddr, hubBindWasEphemeral = prevBound, prevEph })
+			testswap.Swap(t, &hubProcessArgs, func() []string { return tc.procArgs })
+			testswap.Swap(t, &hubBoundAddr, tc.boundAddr)
+			testswap.Swap(t, &hubBindWasEphemeral, tc.bindEphemeral)
 
 			var scheduledArgs []string
-			prevSchedule := scheduleHubRestartOnly
-			scheduleHubRestartOnly = func(_ context.Context, _ restartPin, _ string, args []string) {
+			testswap.Swap(t, &scheduleHubRestartOnly, func(_ context.Context, _ restartPin, _ string, args []string) {
 				scheduledArgs = append([]string(nil), args...)
-			}
-			t.Cleanup(func() { scheduleHubRestartOnly = prevSchedule })
+			})
 
 			resp, err := hubRestart(tc.ctx, appwire.HubRestartParams{})
 			if err != nil {
@@ -371,17 +327,9 @@ func TestHubRestartForwardsAddrOverrideToEndpointValidation(t *testing.T) {
 }
 
 func TestHubRestartRefusesHangingTarget(t *testing.T) {
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
-
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = writeProbeScript(t, "sleep 5")
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-
-	previousTimeout := hubProbeTimeout
-	hubProbeTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { hubProbeTimeout = previousTimeout })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
+	testswap.Swap(t, &hubLaunchEntrypoint, writeProbeScript(t, "sleep 5"))
+	testswap.Swap(t, &hubProbeTimeout, 50*time.Millisecond)
 
 	if _, err := hubRestart(context.Background(), appwire.HubRestartParams{}); !errors.Is(err, errHubProbeTimeout) {
 		t.Fatalf("hubRestart error = %v, want the probe timeout", err)
@@ -392,28 +340,18 @@ func TestHubRestartSchedulesAtLaunchPath(t *testing.T) {
 	setBuild(t, "abc1234", "release")
 	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
 
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
 	path := writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'")
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = path
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
+	testswap.Swap(t, &hubLaunchEntrypoint, path)
 
-	previousArgs := hubProcessArgs
-	hubProcessArgs = func() []string { return []string{path, "hub", "-addr", "127.0.0.1:9180"} }
-	t.Cleanup(func() { hubProcessArgs = previousArgs })
+	testswap.Swap(t, &hubProcessArgs, func() []string { return []string{path, "hub", "-addr", "127.0.0.1:9180"} })
 
 	startedAt := time.Date(2026, 10, 21, 12, 0, 0, 123, time.UTC)
-	previousStarted := hubProcessStartedAt
-	hubProcessStartedAt = startedAt
-	t.Cleanup(func() { hubProcessStartedAt = previousStarted })
+	testswap.Swap(t, &hubProcessStartedAt, startedAt)
 
 	shareDir := t.TempDir()
-	previousShare := hubLaunchShareBinDir
-	hubLaunchShareBinDir = shareDir
-	t.Cleanup(func() { hubLaunchShareBinDir = previousShare })
+	testswap.Swap(t, &hubLaunchShareBinDir, shareDir)
 
 	type scheduleCall struct {
 		pin    restartPin
@@ -421,11 +359,9 @@ func TestHubRestartSchedulesAtLaunchPath(t *testing.T) {
 		args   []string
 	}
 	var calls []scheduleCall
-	previousSchedule := scheduleHubRestartOnly
-	scheduleHubRestartOnly = func(_ context.Context, pin restartPin, binary string, args []string) {
+	testswap.Swap(t, &scheduleHubRestartOnly, func(_ context.Context, pin restartPin, binary string, args []string) {
 		calls = append(calls, scheduleCall{pin: pin, binary: binary, args: args})
-	}
-	t.Cleanup(func() { scheduleHubRestartOnly = previousSchedule })
+	})
 
 	resp, err := hubRestart(context.Background(), appwire.HubRestartParams{})
 	if err != nil {
@@ -458,13 +394,9 @@ func TestHubRestartRefusesWhenUpdateInProgress(t *testing.T) {
 	setBuild(t, "abc1234", "release")
 	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
 
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'")
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
+	testswap.Swap(t, &hubLaunchEntrypoint, writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'"))
 
 	hubUpdateMu.Lock()
 	_, err := hubRestart(context.Background(), appwire.HubRestartParams{})
@@ -478,26 +410,18 @@ func TestHubRestartAbortsWhenTargetChangesDuringProbe(t *testing.T) {
 	setBuild(t, "abc1234", "release")
 	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
 
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
 	path := writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'")
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = path
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousErr })
+	testswap.Swap(t, &hubLaunchEntrypoint, path)
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 
-	previousProbe := probeHubBinaryFn
-	probeHubBinaryFn = func(path string) (string, error) {
+	testswap.Swap(t, &probeHubBinaryFn, func(path string) (string, error) {
 		if err := os.WriteFile(path, []byte("changed"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		return "abc1234", nil
-	}
-	t.Cleanup(func() { probeHubBinaryFn = previousProbe })
+	})
 
 	if _, err := hubRestart(context.Background(), appwire.HubRestartParams{}); err == nil {
 		t.Fatal("hubRestart accepted a target that changed during its probe")
@@ -505,18 +429,12 @@ func TestHubRestartAbortsWhenTargetChangesDuringProbe(t *testing.T) {
 }
 
 func TestHubRestartOnlyExecFailureReleasesLock(t *testing.T) {
-	previousDelay := hubRestartDelay
-	hubRestartDelay = 0
-	t.Cleanup(func() { hubRestartDelay = previousDelay })
+	testswap.Swap(t, &hubRestartDelay, 0)
 
-	previousExec := execHubBinary
-	execHubBinary = func(string, []string) error { return errors.New("exec failed") }
-	t.Cleanup(func() { execHubBinary = previousExec })
+	testswap.Swap(t, &execHubBinary, func(string, []string) error { return errors.New("exec failed") })
 
 	stderr := newSyncWriter("restart failed")
-	previousStderr := hubUpdateStderr
-	hubUpdateStderr = stderr
-	t.Cleanup(func() { hubUpdateStderr = previousStderr })
+	testswap.Swap(t, &hubUpdateStderr, io.Writer(stderr))
 
 	hubUpdateMu = sync.Mutex{}
 	hubUpdateMu.Lock()
@@ -537,18 +455,12 @@ func TestHubRestartOnlyExecFailureReleasesLock(t *testing.T) {
 }
 
 func TestHubRestartOnlyUsesManagedInstallLock(t *testing.T) {
-	previousDelay := hubRestartDelay
-	hubRestartDelay = 0
-	t.Cleanup(func() { hubRestartDelay = previousDelay })
+	testswap.Swap(t, &hubRestartDelay, 0)
 
-	previousExec := execHubBinary
-	execHubBinary = func(string, []string) error { return errors.New("exec failed") }
-	t.Cleanup(func() { execHubBinary = previousExec })
+	testswap.Swap(t, &execHubBinary, func(string, []string) error { return errors.New("exec failed") })
 
 	stderr := newSyncWriter("restart failed")
-	previousStderr := hubUpdateStderr
-	hubUpdateStderr = stderr
-	t.Cleanup(func() { hubUpdateStderr = previousStderr })
+	testswap.Swap(t, &hubUpdateStderr, io.Writer(stderr))
 
 	hubUpdateMu = sync.Mutex{}
 	hubUpdateMu.Lock()
@@ -570,24 +482,18 @@ func TestHubRestartOnlyUsesManagedInstallLock(t *testing.T) {
 }
 
 func TestHubRestartOnlyHoldsManagedInstallLockAcrossExec(t *testing.T) {
-	previousDelay := hubRestartDelay
-	hubRestartDelay = 0
-	t.Cleanup(func() { hubRestartDelay = previousDelay })
+	testswap.Swap(t, &hubRestartDelay, 0)
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	previousExec := execHubBinary
-	execHubBinary = func(string, []string) error {
+	testswap.Swap(t, &execHubBinary, func(string, []string) error {
 		close(entered)
 		<-release
 		return errors.New("exec failed")
-	}
-	t.Cleanup(func() { execHubBinary = previousExec })
+	})
 
 	stderr := newSyncWriter("restart failed")
-	previousStderr := hubUpdateStderr
-	hubUpdateStderr = stderr
-	t.Cleanup(func() { hubUpdateStderr = previousStderr })
+	testswap.Swap(t, &hubUpdateStderr, io.Writer(stderr))
 
 	hubUpdateMu = sync.Mutex{}
 	hubUpdateMu.Lock()
@@ -614,22 +520,16 @@ func TestHubRestartOnlyHoldsManagedInstallLockAcrossExec(t *testing.T) {
 }
 
 func TestHubRestartOnlyContinuesWhenInstallDirIsNotWritable(t *testing.T) {
-	previousDelay := hubRestartDelay
-	hubRestartDelay = 0
-	t.Cleanup(func() { hubRestartDelay = previousDelay })
+	testswap.Swap(t, &hubRestartDelay, 0)
 
 	executed := false
-	previousExec := execHubBinary
-	execHubBinary = func(string, []string) error {
+	testswap.Swap(t, &execHubBinary, func(string, []string) error {
 		executed = true
 		return errors.New("exec failed")
-	}
-	t.Cleanup(func() { execHubBinary = previousExec })
+	})
 
 	stderr := newSyncWriter("restart failed")
-	previousStderr := hubUpdateStderr
-	hubUpdateStderr = stderr
-	t.Cleanup(func() { hubUpdateStderr = previousStderr })
+	testswap.Swap(t, &hubUpdateStderr, io.Writer(stderr))
 
 	hubUpdateMu = sync.Mutex{}
 	hubUpdateMu.Lock()
@@ -660,25 +560,17 @@ func TestHubRestartOnlyContinuesWhenInstallDirIsNotWritable(t *testing.T) {
 }
 
 func TestHubRestartOnlyAbortsWhileAnotherInstallerHoldsTheLock(t *testing.T) {
-	previousDelay := hubRestartDelay
-	hubRestartDelay = 0
-	t.Cleanup(func() { hubRestartDelay = previousDelay })
-	previousLockTimeout := hubRestartLockTimeout
-	hubRestartLockTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { hubRestartLockTimeout = previousLockTimeout })
+	testswap.Swap(t, &hubRestartDelay, 0)
+	testswap.Swap(t, &hubRestartLockTimeout, 100*time.Millisecond)
 
 	executed := false
-	previousExec := execHubBinary
-	execHubBinary = func(string, []string) error {
+	testswap.Swap(t, &execHubBinary, func(string, []string) error {
 		executed = true
 		return errors.New("exec failed")
-	}
-	t.Cleanup(func() { execHubBinary = previousExec })
+	})
 
 	stderr := newSyncWriter("restart aborted")
-	previousStderr := hubUpdateStderr
-	hubUpdateStderr = stderr
-	t.Cleanup(func() { hubUpdateStderr = previousStderr })
+	testswap.Swap(t, &hubUpdateStderr, io.Writer(stderr))
 
 	hubUpdateMu = sync.Mutex{}
 	hubUpdateMu.Lock()
@@ -752,22 +644,16 @@ func TestLaunchBinaryDigestInvalidatesOnSameSizeReplacement(t *testing.T) {
 }
 
 func TestHubRestartOnlyAbortsWhenBinarySwapped(t *testing.T) {
-	previousDelay := hubRestartDelay
-	hubRestartDelay = 0
-	t.Cleanup(func() { hubRestartDelay = previousDelay })
+	testswap.Swap(t, &hubRestartDelay, 0)
 
 	execCalled := false
-	previousExec := execHubBinary
-	execHubBinary = func(string, []string) error {
+	testswap.Swap(t, &execHubBinary, func(string, []string) error {
 		execCalled = true
 		return nil
-	}
-	t.Cleanup(func() { execHubBinary = previousExec })
+	})
 
 	stderr := newSyncWriter("restart aborted")
-	previousStderr := hubUpdateStderr
-	hubUpdateStderr = stderr
-	t.Cleanup(func() { hubUpdateStderr = previousStderr })
+	testswap.Swap(t, &hubUpdateStderr, io.Writer(stderr))
 
 	hubUpdateMu = sync.Mutex{}
 	hubUpdateMu.Lock()
@@ -838,9 +724,7 @@ func TestProbeHubBinaryAcceptsVersionWithStderrDiagnostics(t *testing.T) {
 
 func TestProbeHubBinaryBoundsForkedChild(t *testing.T) {
 	path := writeProbeScript(t, "(sleep 5) & sleep 5")
-	previousTimeout := hubProbeTimeout
-	hubProbeTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { hubProbeTimeout = previousTimeout })
+	testswap.Swap(t, &hubProbeTimeout, 50*time.Millisecond)
 
 	done := make(chan error, 1)
 	go func() {
@@ -914,20 +798,12 @@ func TestHubRestartRPCIsRegistered(t *testing.T) {
 	setBuild(t, "abc1234", "release")
 	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
 
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'")
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
+	testswap.Swap(t, &hubLaunchEntrypoint, writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'"))
 
-	previousSchedule := scheduleHubRestartOnly
-	scheduleHubRestartOnly = func(context.Context, restartPin, string, []string) {}
-	t.Cleanup(func() { scheduleHubRestartOnly = previousSchedule })
-	previousErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousErr })
+	testswap.Swap(t, &scheduleHubRestartOnly, func(context.Context, restartPin, string, []string) {})
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 
 	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), appsource.NewRegistry())
 	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
@@ -973,14 +849,9 @@ func assertEvenerErrorInfo(t *testing.T, err error, want appwire.ErrorInfo) {
 // discriminator for a controller whose launch entrypoint could not be resolved:
 // the remote must read it as the in-place-restart arm it falls back from.
 func TestHubRestartEntrypointFailureCarriesItsInPlaceRefusal(t *testing.T) {
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	previousEntrypoint, previousErr := hubLaunchEntrypoint, errHubLaunchEntrypoint
-	hubLaunchEntrypoint, errHubLaunchEntrypoint = "/opt/evener/bin/evener", errors.New("entrypoint resolution failed")
-	t.Cleanup(func() {
-		hubRestartSupported = previousSupported
-		hubLaunchEntrypoint, errHubLaunchEntrypoint = previousEntrypoint, previousErr
-	})
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
+	testswap.Swap(t, &hubLaunchEntrypoint, "/opt/evener/bin/evener")
+	testswap.Swap(t, &errHubLaunchEntrypoint, errors.New("entrypoint resolution failed"))
 	_, err := hubRestart(context.Background(), appwire.HubRestartParams{})
 	if !errors.Is(err, errHubLaunchEntrypoint) {
 		t.Fatalf("hubRestart err = %v, want the entrypoint failure preserved", err)
@@ -992,9 +863,7 @@ func TestHubRestartEntrypointFailureCarriesItsInPlaceRefusal(t *testing.T) {
 // controller actually reads: the in-place-restart refusal crosses JSON-RPC with
 // its evenerErrorInfo discriminator intact.
 func TestHubRestartRefusalCarriesItsDiscriminatorOverRPC(t *testing.T) {
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return false }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return false })
 
 	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), appsource.NewRegistry())
 	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))

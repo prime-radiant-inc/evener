@@ -23,7 +23,7 @@ const (
 )
 
 // hubSearch answers evener/search: the live sessions and the ended ones whose
-// ID, title or prompt match (each session once, live when it is live), and,
+// ID, title, prompt, or working directory match (live takes priority), and,
 // with a message index, the sessions whose messages match (S14). Every group
 // keeps only the sessions params.Scope admits, and every result says whether
 // the rail files it as archived.
@@ -87,12 +87,14 @@ func hubSearch(ctx context.Context, cfg hubcore.WebConfig, params appwire.Search
 	// anchor.
 	var live []appwire.SearchResult
 	isLive := map[string]bool{}
+	liveRefs := map[string]bool{}
 	liveResultByID := map[string]appwire.SearchResult{}
 	for _, le := range entries {
 		if le.SessionID == "" {
 			continue
 		}
 		isLive[le.SessionID] = true
+		liveRefs[hubcore.LiveRowRef(le)] = true
 		result := liveSearchResult(cfg, le, decisions, now)
 		live = append(live, result)
 		liveResultByID[le.SessionID] = result
@@ -123,6 +125,12 @@ func hubSearch(ctx context.Context, cfg hubcore.WebConfig, params appwire.Search
 			resp.Live = append(resp.Live, result)
 		}
 	}
+	// A conversation is one result, under the session that answers for it now:
+	// an ended session it left has nowhere of its own to open, and a daemon that
+	// serves the conversation already shows it.
+	admitPast := func(row hubcore.PastRow) bool {
+		return admitSessionKind(row.ID) && !isLive[row.ID] && !liveRefs[row.Ref().String()] && roots.CurrentSession(row.ID) == row.ID
+	}
 	roster := searchRoster{isLive: isLive, liveResultByID: liveResultByID, running: running, parentOf: rosterParents}
 	// The Past group's fetch filters before the limit cuts, so the scope still
 	// applies over the whole index and newer out-of-scope or live matches cannot
@@ -133,14 +141,13 @@ func hubSearch(ctx context.Context, cfg hubcore.WebConfig, params appwire.Search
 	// fetch's width.
 	if cfg.Past != nil {
 		pastMatches := cfg.Past.SearchAdmitted(q, searchPastLimit, func(e hubcore.PastEntry) bool {
-			row := e.Row()
-			return admitSessionKind(row.ID) && !isLive[row.ID] && searchScopeAdmits(scope, pastArchived(e, decisions, now), false)
+			return admitPast(e.Row()) && searchScopeAdmits(scope, pastArchived(e, decisions, now), false)
 		})
 		for _, e := range pastMatches {
 			resp.Past = append(resp.Past, pastSearchResult(e, decisions, now))
 		}
 	}
-	resp.InSessions, err = searchInSessions(ctx, cfg, params.Query, scope, live, decisions, now, admitSessionKind)
+	resp.InSessions, err = searchInSessions(ctx, cfg, params.Query, scope, live, decisions, now, admitSessionKind, admitPast)
 	if err != nil {
 		// Same reasoning as the archive store above: a flaky message index
 		// costs the In sessions group, not the whole query.
@@ -278,7 +285,7 @@ func pastSearchResult(e hubcore.PastEntry, decisions map[hubcore.ArchiveKey]bool
 		State:    "ended",
 		Project:  filepath.Base(row.WorkingDir),
 		Age:      hubcore.AgeString(row.UpdatedAt),
-		Ref:      hubRefFromTreeNodeID(row.ID).String(),
+		Ref:      row.Ref().String(),
 		Archived: pastArchived(e, decisions, now),
 	}
 }
@@ -293,7 +300,7 @@ func pastArchived(e hubcore.PastEntry, decisions map[hubcore.ArchiveKey]bool, no
 	// applying one the tree would not (#2775).
 	projectID, _ := stateDirProjectID(e.StateDir)
 	row := e.Row()
-	return hubcore.SessionArchived(decisions, row.ID, projectID, "", hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt), now)
+	return hubcore.SessionArchived(decisions, hubcore.SessionDecisionID(decisions, row.ID, row.Ref().String()), projectID, "", hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt), now)
 }
 
 // searchRoster is the live roster's view of session lineage, the data
@@ -390,7 +397,7 @@ func topLevelFromResult(result appwire.SearchResult) *appwire.SearchTopLevel {
 // match query and scope admits, live ones first in the Live order, then ended
 // ones newest first, at most searchInSessionsLimit, each with its newest hits
 // and their snippets. Without a message index there is no group.
-func searchInSessions(ctx context.Context, cfg hubcore.WebConfig, query, scope string, live []appwire.SearchResult, decisions map[hubcore.ArchiveKey]bool, now time.Time, admitSessionKind func(string) bool) ([]appwire.SearchResult, error) {
+func searchInSessions(ctx context.Context, cfg hubcore.WebConfig, query, scope string, live []appwire.SearchResult, decisions map[hubcore.ArchiveKey]bool, now time.Time, admitSessionKind func(string) bool, admitPast func(hubcore.PastRow) bool) ([]appwire.SearchResult, error) {
 	if cfg.MessageSearch == nil {
 		return nil, nil
 	}
@@ -421,8 +428,8 @@ func searchInSessions(ctx context.Context, cfg hubcore.WebConfig, query, scope s
 			if len(chosen) == searchInSessionsLimit {
 				break
 			}
-			id := e.Row().ID
-			if _, ok := matches[id]; !ok || seen[id] {
+			row := e.Row()
+			if _, ok := matches[row.ID]; !ok || seen[row.ID] || !admitPast(row) {
 				continue
 			}
 			take(pastSearchResult(e, decisions, now), false)
@@ -437,13 +444,14 @@ func searchInSessions(ctx context.Context, cfg hubcore.WebConfig, query, scope s
 		return nil, err
 	}
 	tokens := hubcore.SearchTokens(query)
+	phrase := hubcore.SearchPhrase(query)
 	next := 0
 	for i := range chosen {
 		for _, hit := range matches[chosen[i].ID].Hits {
 			chosen[i].Hits = append(chosen[i].Hits, appwire.SearchHit{
 				TranscriptKey: hit.TranscriptKey,
 				Position:      hit.Position,
-				Snippet:       searchSnippet(texts[next], tokens),
+				Snippet:       searchSnippet(texts[next], tokens, phrase),
 			})
 			next++
 		}

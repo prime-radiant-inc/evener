@@ -57,11 +57,19 @@ extension DemoWorld {
             depth: session.queue.count, revision: session.queueRevision,
             preview: session.queue.map { String($0.text.prefix(80)) }, ids: session.queue.map(\.id),
             clientMutationIds: session.queue.map(\.clientMutationId), texts: session.queue.map(\.text),
+            actors: session.queue.map(\.actor),
             skillNames: session.queue.map { $0.input.filter { $0.type == "skill" }.map(\.name) },
             commandNames: session.queue.map { $0.input.filter { $0.type == "command" }.map(\.name) },
             mentions: session.queue.map { $0.input.flatMap(\.mentions) },
             imageCounts: session.queue.map { $0.input.count { $0.type == "image" } },
             fileCounts: session.queue.map { $0.input.count { $0.type == "file" } })
+    }
+
+    func pendingMutations(_ session: DemoSession) -> [PendingMutation] {
+        session.pendingSteers + session.queue.map {
+            PendingMutation(actor: $0.actor, clientMutationId: $0.clientMutationId, method: WireMethod.turnQueue.name,
+                            input: $0.input, queueEntryIds: [$0.id])
+        }
     }
 
     /// The thread as a live daemon projects it
@@ -82,7 +90,7 @@ extension DemoWorld {
         return WireThread(
             id: session.id, sessionId: session.id, preview: String((preview ?? session.id).prefix(200)),
             modelProvider: session.model.model, status: ThreadStatus(type: session.status.threadStatus),
-            path: (session.cwd as NSString).lastPathComponent, cwd: session.cwd, source: DemoValue.localSource,
+            path: (session.cwd as NSString).lastPathComponent, cwd: session.cwd, source: session.source,
             name: session.title, turns: turns,
             evener: EvenerThread(
                 pendingAsk: session.askPending
@@ -98,10 +106,8 @@ extension DemoWorld {
                 contextWindow: 200_000, contextRemaining: 200_000 - session.contextUsed,
                 compactionThreshold: 160_000, capabilities: capabilities(session),
                 diagnostics: demoCatalog(session), queue: queueState(session),
-                pendingMutations: session.queue.map {
-                    PendingMutation(clientMutationId: $0.clientMutationId, method: WireMethod.turnQueue.name,
-                                    input: $0.input, queueEntryIds: [$0.id])
-                }, mutationStateAuthoritative: true, tasks: tasks, goal: session.goal,
+                pendingMutations: pendingMutations(session), mutationStateAuthoritative: true,
+                tasks: tasks, goal: session.goal,
                 humanNote: session.humanNote, agentNote: session.agentNote, sessionUrls: session.urls,
                 workMillis: session.workMillis, activeTurnStartedAt: activeTurn?.startedAt ?? 0,
                 failedToolCalls: 0, askPending: session.askPending, pendingQuestion: session.pendingQuestion,

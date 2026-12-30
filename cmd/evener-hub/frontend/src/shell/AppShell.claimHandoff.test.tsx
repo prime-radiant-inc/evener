@@ -78,7 +78,7 @@ async function mountHost(mobile: boolean, configure?: (client: FakeClient, pane:
   setMobile(mobile);
   initTranscriptDisplay();
   const client = new FakeClient("ready");
-  client.on("thread/read", (params) => ({ ...response(params.ref), requestGeneration: params.requestGeneration }));
+  client.on("thread/read", (params) => ({ ...response(params.ref) }));
   client.on("thread/unsubscribe", () => ({}));
   connectionStore.getState().connect(client);
   installFailedLocation(ref);
@@ -314,11 +314,10 @@ test("held desktop cancels an established logical session replacement", async ()
   const fixture = await heldDestination();
   const previousIdentity = threadsStore.getState().threads.get(ref)?.imageSessionId;
   expect(previousIdentity).toBeDefined();
-  fixture.client.on("thread/read", (params) => {
+  fixture.client.on("thread/read", () => {
     const next = response();
     return {
       ...next,
-      requestGeneration: params.requestGeneration,
       thread: { ...next.thread, sessionId: "replacement-session" },
     };
   });

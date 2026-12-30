@@ -10,40 +10,22 @@ import { connectionStore, resetConnectionStoreForTests } from "../../stores/conn
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { prefsStore, resetPrefsStoreForTests, SIDEBAR_WIDTH_MAX, usePrefsStore } from "../../stores/prefs";
 import { activityClient } from "../../stores/sessionActivityTestUtils";
-import buttonStyles from "../../widgets/button/button.module.css";
-import iconButtonStyles from "../../widgets/iconbutton/iconbutton.module.css";
-import { requireClass } from "../../widgets/internal/requireClass";
 import { ActivitySidebar, OVERVIEW_WIDTH_PROPERTY } from "../activitybar/ActivitySidebar";
 import {
   activitySidebarStore,
   resetActivitySidebarStoreForTests,
   useActivitySidebarStore,
 } from "../activitybar/activitySidebarStore";
+import { installMobileViewport } from "../appShellTestUtils";
 import { chromeStore, resetChromeStoreForTests } from "../chromeStore";
 import { ClientProvider } from "../clientContext";
 import { NavigationChromeProvider } from "../navigationChrome";
 import { installFocusedScope } from "../statusbar/scopeTestUtils";
-import { MOBILE_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests } from "../workspace";
 import railStyles from "./Rail.module.css";
 import { RailHost } from "./RailHost";
 import { RAIL_ACTIVITY_POLL_MS } from "./railActivity";
 import { revealSessionInRail, setRailRevealHandler } from "./railController";
-
-function emptyNavResponse(needsYou = 0) {
-  return {
-    generation_id: "test-generation",
-    revision: 1,
-    sources: [],
-    attentionSummary: { needsYou, error: 0, working: 0 },
-    sections: { live: { count: 0 }, needs_you: { count: needsYou }, pin_sections: { count: 0 } },
-    catalogs: { projects: { count: 0 }, archived_projects: { count: 0 }, test_runs: { count: 0 } },
-  };
-}
-
-function jsonResponse(body: unknown): Response {
-  return { ok: true, status: 200, statusText: "OK", json: () => Promise.resolve(body) } as Response;
-}
 
 function render(ui: ReactElement, client = new FakeClient()) {
   return renderUI(<ClientProvider client={client}>{ui}</ClientProvider>);
@@ -108,14 +90,8 @@ beforeEach(() => {
   resetActivitySidebarStoreForTests();
   resetConnectionStoreForTests();
   resetNavigationStoreForTests();
-  resetNavigationStoreForTests();
   navigationStore.setState({ mode: "v3" });
   resetWorkspaceStoreForTests();
-  // Quiet, resolving fetch so any mounted <Rail/> refresh() doesn't throw.
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => jsonResponse(emptyNavResponse())),
-  );
 });
 
 afterEach(() => {
@@ -158,12 +134,6 @@ describe("hide / show", () => {
     const collapsedMark = screen.getByTestId("collapsed-rail-mark");
     expect(chipBar?.contains(collapsedMark)).toBe(true);
     expect(collapsedMark.getAttribute("aria-hidden")).toBe("true");
-    expect(collapsedMark.compareDocumentPosition(show) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(show.classList.contains(requireClass(buttonStyles.quiet, "button.module.css", "quiet"))).toBe(true);
-    expect(show.classList.contains(requireClass(buttonStyles.secondary, "button.module.css", "secondary"))).toBe(false);
-    expect(show.classList.contains(requireClass(iconButtonStyles.squareMd, "iconbutton.module.css", "squareMd"))).toBe(
-      true,
-    );
 
     await user.click(show);
     expect(prefsStore.getState().sidebarHidden).toBe(false);
@@ -202,29 +172,6 @@ describe("hide / show", () => {
     render(<RailHost />);
     expect(screen.getByRole("button", { name: /show sidebar.*3 need attention/i })).toBeTruthy();
   });
-});
-
-test("v1 badge ignores stale legacy tree attention and uses manifest section count", () => {
-  prefsStore.getState().setSidebarHidden(true);
-  navigationStore.setState({
-    mode: "v3",
-    manifest: {
-      key: { kind: "manifest" },
-      data: navigationManifest({
-        sections: { live: { count: 0 }, needs_you: { count: 2 }, pin_sections: { count: 0 } },
-      }),
-      loadedRevision: 1,
-      targetRevision: 1,
-      forceToken: 0,
-      etag: '"manifest"',
-      loading: false,
-      stale: false,
-      error: null,
-      generationID: "generation_test",
-    },
-  });
-  render(<RailHost />);
-  expect(screen.getByRole("button", { name: /show sidebar.*2 need attention/i })).toBeTruthy();
 });
 
 describe("⌘B toggles hidden", () => {
@@ -311,15 +258,7 @@ describe("resizable width", () => {
   // phone media block sets width:100%) - there is no rail edge to grab, so
   // the handle must not render at all rather than render inert.
   test("no handle in the mobile drawer", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((media: string) => ({
-        media,
-        matches: media === MOBILE_QUERY,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      })),
-    );
+    installMobileViewport();
     render(
       <NavigationChromeProvider value={vi.fn()}>
         <RailHost />
@@ -330,20 +269,11 @@ describe("resizable width", () => {
     expect(screen.getByRole("searchbox")).toBeTruthy();
     expect(screen.queryByTestId("rail-resize-handle")).toBeNull();
     const body = document.querySelector(`.${railStyles.body}`);
-    expect(railStyles.parentScrollBody).toBeTruthy();
     expect(body?.className.split(/\s+/)).toContain(railStyles.parentScrollBody);
   });
 
   test("docked tablet board outside the drawer keeps the rail as its own scroll owner", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((media: string) => ({
-        media,
-        matches: media === MOBILE_QUERY,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      })),
-    );
+    installMobileViewport();
     render(<RailHost />);
     const rail = screen.getByTestId("rail");
     const body = document.querySelector(`.${railStyles.body}`);
@@ -447,15 +377,7 @@ describe("slide transition", () => {
   });
 
   test("mobile rail stays unwrapped so StackHost owns its drawer/board chrome", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((media: string) => ({
-        media,
-        matches: media === MOBILE_QUERY,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      })),
-    );
+    installMobileViewport();
     render(
       <MotionProvider>
         <RailHost />

@@ -2,6 +2,7 @@ package main
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
@@ -33,6 +34,9 @@ type liveSession struct {
 	// retirement consumer reserves it. First writer wins; the loser joins the
 	// winner's exit instead of making a second closing pass.
 	exitPolicy string
+	// claimLeft records that an abandoned thread/clear replacement's claim on
+	// the conversation could not be withdrawn from disk.
+	claimLeft atomic.Bool
 }
 
 func newLiveSession(sess *agent.Session, env *execenv.LocalExecutionEnvironment) *liveSession {

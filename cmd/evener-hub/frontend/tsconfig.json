@@ -33,9 +33,7 @@
       // The package's own test files import these bare, and node resolution
       // from appwire-client/typescript walks up to a repo root with no
       // node_modules, so it finds nothing. Naming them here points at the
-      // same declarations the files under src/ already resolve to, which is
-      // the same shape mobile-native/tsconfig.check.json uses for the shared
-      // sources it typechecks from outside its own tree. A bare specifier the
+      // same declarations the files under src/ already resolve to. A bare specifier the
       // package starts importing and this list does not name fails loudly in
       // `npm run typecheck` rather than silently leaving the program.
       "react": ["./node_modules/@types/react"],

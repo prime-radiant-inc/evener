@@ -24,7 +24,7 @@ func TestHookCommandWaitsForAnUnconfirmedSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	w, err := sandbox.NewWrapper(rp, host.BwrapPath, t.TempDir())
+	w, err := sandbox.NewWrapper(rp, host.BwrapPath, sandbox.SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestUnconfirmedSandboxDeniesTheToolAGuardHookCouldNotCheck(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Resolve: %v", err)
 			}
-			w, err := sandbox.NewWrapper(rp, host.BwrapPath, t.TempDir())
+			w, err := sandbox.NewWrapper(rp, host.BwrapPath, sandbox.SessionDirs{Scratch: t.TempDir()})
 			if err != nil {
 				t.Fatalf("NewWrapper: %v", err)
 			}

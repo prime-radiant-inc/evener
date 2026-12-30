@@ -32,7 +32,21 @@ type PastEntry struct {
 	row      PastRow
 	StateDir string            // the project's state-dir root (parent of `sessions/`)
 	promptID [sha256.Size]byte // distinguish prompt tails even when a publisher skips its turn
+	derived  *schema.SessionMeta
 }
+
+// NewDerivedPastEntry builds the entry of a session whose own metadata file
+// cannot be read, from metadata another record proves. It serves the read that
+// made it: it is never indexed, and nothing acts on the session through it.
+func NewDerivedPastEntry(meta schema.SessionMeta, stateDir string) PastEntry {
+	entry := NewPastEntryFromMeta(meta, stateDir)
+	entry.derived = &meta
+	return entry
+}
+
+// Derived reports an entry whose metadata was not read from the session's own
+// file, so what it leaves empty is unknown rather than unset.
+func (e PastEntry) Derived() bool { return e.derived != nil }
 
 // NewPastEntryFromMeta builds an entry from a session's full metadata. A caller
 // that already holds a meta the index has not folded (a session found by an
@@ -1362,9 +1376,11 @@ func (i *PastIndex) rewriteFTSDelta(ctx context.Context, prev, next []PastEntry,
 // Both the full rewrite and the incremental delta go through it so they share
 // the prepare/open/schema/commit/close discipline.
 //
-// The transaction takes ctx, so ending that lifetime rolls the write back
-// wherever it has got to: at a statement, between rows, or after the last row
-// but before the commit.
+// Every statement in the transaction, fn's included, must take ctx. Ending that
+// lifetime interrupts the running statement or fails the next one, and the
+// write rolls back before it returns. SQLite itself rolls back when it
+// interrupts a write, so a later statement without ctx would commit on its own.
+// Once the last statement has run, the write commits.
 func (i *PastIndex) writeFTSTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1398,7 +1414,10 @@ func (i *PastIndex) writeFTSTx(ctx context.Context, fn func(*sql.Tx) error) erro
 	if _, err := db.Exec(createPastSessionsFTSState); err != nil { //nolint:noctx
 		return err
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	// database/sql rolls a transaction back on a goroutine of its own when the
+	// context that began it ends, and db.Close does not wait for that: the
+	// connection and its write-ahead log would outlive this write.
+	tx, err := db.BeginTx(context.WithoutCancel(ctx), nil)
 	if err != nil {
 		return err
 	}
@@ -1645,6 +1664,31 @@ func SearchTokens(q string) []string {
 	})
 }
 
+// quotedSpans are q's spans between paired double quotes, in order: the text
+// between the first and second quote, the third and fourth, and so on.
+func quotedSpans(q string) []string {
+	var spans []string
+	for i, span := range strings.Split(q, `"`) {
+		if i%2 == 1 {
+			spans = append(spans, span)
+		}
+	}
+	return spans
+}
+
+// SearchPhrase is the words of q's first quoted span, as SearchTokens reads
+// them, or nil when q quotes no word. ftsQuery matches them as one phrase, so
+// a hit's snippet anchors on them rather than on an earlier word that merely
+// shares a prefix with one of them.
+func SearchPhrase(q string) []string {
+	for _, span := range quotedSpans(q) {
+		if tokens := SearchTokens(span); len(tokens) > 0 {
+			return tokens
+		}
+	}
+	return nil
+}
+
 // pastSearchTokens splits a past-session search into words the way the trigram
 // mirror indexes them: SearchTokens' letter/digit runs, with every Unicode mark
 // — nonspacing and spacing alike — kept attached to the letter it modifies.
@@ -1816,15 +1860,25 @@ func pastSearchKeepsLiteral(term string, tokens []string) bool {
 }
 
 // ftsQuery is q as an FTS5 match for a unicode61-tokenized index (the messages
-// mirror): every word of it as a prefix, all required.
+// mirror): every word of it, all required. A word outside quotes matches as a
+// prefix. Words inside quotes match as one phrase: whole words, together, in
+// order. A quote left open runs to the end of q.
 func ftsQuery(q string) string {
-	tokens := SearchTokens(q)
-	if len(tokens) == 0 {
-		return ""
-	}
-	parts := make([]string, 0, len(tokens))
-	for _, token := range tokens {
-		parts = append(parts, token+"*")
+	var parts []string
+	// Split hands the quoted spans odd indexes: text between the first and
+	// second quote, the third and fourth, and so on.
+	for i, span := range strings.Split(q, `"`) {
+		tokens := SearchTokens(span)
+		if len(tokens) == 0 {
+			continue
+		}
+		if i%2 == 1 {
+			parts = append(parts, `"`+strings.Join(tokens, " ")+`"`)
+			continue
+		}
+		for _, token := range tokens {
+			parts = append(parts, token+"*")
+		}
 	}
 	return strings.Join(parts, " AND ")
 }
@@ -2201,6 +2255,30 @@ func (i *PastIndex) RootIndex() *RootIndex {
 	return built
 }
 
+// CurrentSession names the session that answers for the conversation id belongs
+// to, from the saved record alone (see RootIndex.CurrentSession).
+func (i *PastIndex) CurrentSession(id string) string {
+	return i.RootIndex().CurrentSession(id)
+}
+
+// RefSession names the session a ref with the thread ID id stands for. The ID
+// that opened a conversation stands for whichever session answers for it now; a
+// replacement's ID is no conversation's ref and names that session, whose
+// history stays readable under it after the next thread/clear.
+func (i *PastIndex) RefSession(id string) string {
+	if entry, ok := i.Lookup(id); ok {
+		if _, replacement := takenOverRef(id, entry.row.WorkspaceRef); replacement {
+			return id
+		}
+	}
+	return i.CurrentSession(id)
+}
+
+// FindConversation is Find for a ref's thread ID (see RefSession).
+func (i *PastIndex) FindConversation(id string) (PastEntry, bool) {
+	return i.Find(i.RefSession(id))
+}
+
 // ConfirmAbsent reports whether a fresh disk probe establishes that no project
 // holds this session's metadata. A Find miss alone cannot establish absence:
 // unreadable or corrupt metadata also produces a miss.
@@ -2366,6 +2444,20 @@ func (i *PastIndex) findCached(sessionID string) (PastEntry, bool) {
 	defer i.mu.RUnlock()
 	e, ok := i.byID[sessionID]
 	return e, ok
+}
+
+// StateDirs returns the project state directories the indexed sessions live in,
+// without listing any directory.
+func (i *PastIndex) StateDirs() []string {
+	seen := map[string]bool{}
+	var dirs []string
+	for _, entry := range i.All() {
+		if !seen[entry.StateDir] {
+			seen[entry.StateDir] = true
+			dirs = append(dirs, entry.StateDir)
+		}
+	}
+	return dirs
 }
 
 // globBaseDir returns the directory portion of pattern before its first

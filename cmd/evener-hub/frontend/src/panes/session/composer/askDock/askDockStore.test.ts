@@ -2,17 +2,18 @@
 
 import type {
   AnyNotification,
-  Thread,
+  AskBatch,
   ThreadHistoryItemsFetchResponse,
   ThreadReadResponse,
 } from "@evener/appwire-client";
-import { hydrateThread } from "@evener/appwire-client";
+import { hydrateThread, WireError } from "@evener/appwire-client";
 import { askUserArgs } from "@evener/appwire-client/testing/askUserFixtures";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../../../mutationReceiptTestUtils";
 import { resetConnectionStoreForTests } from "../../../../stores/connection";
+import { MutationOutboxIndexedDB } from "../../../../stores/mutationOutboxIndexedDB";
 import {
   outlineHydratorFor,
   resetOutlineTranscriptSyncForTests,
@@ -21,47 +22,20 @@ import {
 } from "../../../../stores/outlineTranscriptSync";
 import {
   acquireBackgroundThread,
+  editQueuedMutation,
   putThreadModel,
   readMutationPersistence,
+  removeQueuedMutation,
   resetThreadsStoreForTests,
+  retryBlockedMutation,
+  setMutationStorageForTests,
   threadsStore,
 } from "../../../../stores/threads";
 import { MemoryTranscriptCachePort } from "../../../../stores/transcriptCachePort";
 import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
-import { ALL_CAPABILITIES as CAPABILITIES } from "../../../../threadTestUtils";
+import { ALL_CAPABILITIES as CAPABILITIES, testThread } from "../../../../threadTestUtils";
 import { askDockStore, resetAskDockStoreForTests } from "./askDockStore";
-import { ackAskUserCall, askPendingStatusChanged, ONE_QUESTION } from "./askDockTestUtils";
-
-// --- fixtures (mirrors stores/threads.test.ts's own harness) -------------
-
-function testThread(ref: string, overrides: Partial<Thread> = {}): Thread {
-  return {
-    id: `thr_${ref}`,
-    sessionId: `sess_${ref}`,
-    preview: "test",
-    ephemeral: false,
-    modelProvider: "anthropic/claude-sonnet-4-5",
-    createdAt: 1000,
-    updatedAt: 1000,
-    status: { type: "idle" },
-    cwd: "/tmp/project",
-    cliVersion: "1.0.0",
-    source: "evener",
-    evener: { ref, capabilities: CAPABILITIES, queue: { revision: 0 } },
-    ...overrides,
-  };
-}
-
-function readResponse(ref: string): ThreadReadResponse {
-  // Establishes the versioned-history baseline (bootGeneration/epoch/
-  // snapshot.incarnation) every history/updated push in this file's fixtures
-  // carries ("1"/1/"inc-1"): a read that omits `snapshot` hydrates a
-  // pre-v6, unversioned model instead, and the first live push then reads as
-  // an incarnation CHANGE from the (unset) baseline — classifySignal calls
-  // that "invalidate", not "apply", so the pushed item never merges and no
-  // batch is ever seen.
-  return { thread: testThread(ref), bootGeneration: "1", epoch: 1, snapshot: { incarnation: "inc-1", length: 0 } };
-}
+import { ackAskUserCall, ONE_QUESTION, readResponse, startTurn } from "./askDockTestUtils";
 
 const TWO_QUESTIONS = [
   { header: "First", question: "q1", options: [{ label: "a", description: "b" }] },
@@ -86,25 +60,6 @@ const MULTI_THEN_SINGLE = [
   { header: "Second", question: "q2", options: [{ label: "e", description: "f" }] },
 ];
 
-// startTurn emits turn/started - every item/started|completed notification
-// below requires its turn to already exist in the model
-// (reducer.ts's resolveInsertTurnId), exactly like the real wire: a turn
-// always starts before any of its items do. Each distinct turnId used by a
-// test must be started exactly once.
-function startTurn(fake: FakeClient, ref: string, turnId: string): void {
-  fake.emitNotification({
-    method: "history/updated",
-    params: {
-      threadId: `thr_${ref}`,
-      ref,
-      bootGeneration: "1",
-      epoch: 1,
-      snapshot: { incarnation: "inc-1", length: 1 },
-      turns: [{ id: turnId, status: "inProgress", itemsView: "" }],
-    },
-  });
-}
-
 function userMessageNotification(ref: string, turnId: string, itemId: string, text: string): AnyNotification {
   return {
     method: "history/updated",
@@ -117,43 +72,6 @@ function userMessageNotification(ref: string, turnId: string, itemId: string, te
       items: [{ type: "userMessage", id: itemId, turnId, text, status: "completed" }],
     },
   };
-}
-
-// ackAskUserCallWith is askDockTestUtils's ackAskUserCall with a
-// parameterized question set, generalized for the multi-question batches the
-// kata-99yf active-tab tests need.
-function ackAskUserCallWith(
-  fake: FakeClient,
-  ref: string,
-  turnId: string,
-  itemId: string,
-  callId: string,
-  questions: readonly unknown[],
-): void {
-  for (const status of ["inProgress", "completed"] as const) {
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: `thr_${ref}`,
-        ref,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        items: [
-          {
-            type: "commandExecution",
-            id: itemId,
-            turnId,
-            toolName: "ask_user",
-            callId,
-            status,
-            argumentsJson: askUserArgs(questions),
-          },
-        ],
-      },
-    });
-  }
-  fake.emitNotification(askPendingStatusChanged(ref));
 }
 
 beforeEach(() => {
@@ -368,13 +286,13 @@ describe("sendBatch", () => {
   });
 });
 
-describe("active tab (kata 99yf)", () => {
+describe("active tab", () => {
   // setupBatch hydrates one batch holding `questions` and returns its id.
   async function setupBatch(fake: FakeClient, questions: Array<Record<string, unknown>>): Promise<string> {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", questions);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", questions);
     const batchId = askDockStore.getState().byRef.get("ref_a")?.batches[0]?.id;
     if (!batchId) throw new Error("test setup: expected one batch to exist");
     return batchId;
@@ -507,7 +425,7 @@ describe("recommended default seeding", () => {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_QUESTION);
 
     expect(askDockStore.getState().byRef.get("ref_a")?.answers["call_1:0"]).toEqual({
       resolution: { kind: "option", labels: ["Approve"] },
@@ -520,7 +438,7 @@ describe("recommended default seeding", () => {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_MULTI);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_MULTI);
 
     expect(askDockStore.getState().byRef.get("ref_a")?.answers["call_1:0"]).toEqual({
       resolution: { kind: "option", labels: ["a"] },
@@ -533,7 +451,7 @@ describe("recommended default seeding", () => {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", ONE_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", ONE_QUESTION);
 
     expect(askDockStore.getState().byRef.get("ref_a")?.answers["call_1:0"]).toBeUndefined();
   });
@@ -543,10 +461,10 @@ describe("recommended default seeding", () => {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", ONE_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", ONE_QUESTION);
     askDockStore.setAnswer("ref_a", "call_1:0", { kind: "free", text: "partial" });
 
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_2", "call_2", RECOMMENDED_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_2", "call_2", RECOMMENDED_QUESTION);
 
     const answers = askDockStore.getState().byRef.get("ref_a")?.answers;
     expect(answers?.["call_1:0"]).toEqual({ resolution: { kind: "free", text: "partial" }, note: "" });
@@ -558,10 +476,10 @@ describe("recommended default seeding", () => {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_QUESTION);
     askDockStore.setAnswer("ref_a", "call_1:0", null);
 
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_2", "call_2", ONE_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_2", "call_2", ONE_QUESTION);
 
     expect(askDockStore.getState().byRef.get("ref_a")?.answers["call_1:0"]).toEqual({
       resolution: null,
@@ -574,7 +492,7 @@ describe("recommended default seeding", () => {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_QUESTION);
     const batchId = askDockStore.getState().byRef.get("ref_a")?.batches[0]?.id;
     if (!batchId) throw new Error("test setup: expected one batch to exist");
     fake.on("turn/start", () => new Promise(() => {}));
@@ -590,13 +508,144 @@ describe("recommended default seeding", () => {
   });
 });
 
+describe("an answer taken back from the outbox", () => {
+  // Answers the one live question. Its session's messages wait and nothing
+  // leaves the outbox, unless `answered` says how the hub takes them.
+  async function answerThatWaits(answered?: (params: { clientMutationId: string }) => unknown) {
+    const storage = new MutationOutboxIndexedDB();
+    setMutationStorageForTests(storage);
+    const line = vi.spyOn(storage, "nextDispatchable");
+    if (answered === undefined) line.mockResolvedValue(undefined);
+    const fake = connectReadyFakeClient();
+    if (answered !== undefined) fake.on("turn/start", (params) => answered(params as never) as never);
+    // Retry acts only on a session whose read settles its messages.
+    fake.on("thread/read", () => {
+      const response = readResponse("ref_a");
+      return {
+        ...response,
+        thread: { ...response.thread, evener: { ...response.thread.evener, mutationStateAuthoritative: true } },
+      };
+    });
+    await threadsStore.getState().ensureThread("ref_a");
+    startTurn(fake, "ref_a", "turn_1");
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1");
+    askDockStore.setAnswer("ref_a", "call_1:0", { kind: "option", labels: ["Yes"] });
+    const batches = () => askDockStore.getState().byRef.get("ref_a")?.batches ?? [];
+    expect(await askDockStore.sendBatch("ref_a", batches()[0]?.id ?? "")).toEqual({ outcome: "sent" });
+    expect(batches()).toEqual([]);
+    const row = async () => {
+      const [record] = (await readMutationPersistence("ref_a")).outbox.filter((r) => r.method === "turn/start");
+      if (!record) throw new Error("no waiting answer");
+      return record;
+    };
+    return { fake, storage, batches, row, line };
+  }
+  const offered = (batches: AskBatch[]) => batches.flatMap((batch) => batch.questions.map((question) => question.key));
+
+  test.each([
+    ["Edit", editQueuedMutation],
+    ["Remove", removeQueuedMutation],
+  ])("%s offers the question again with its answer", async (_name, takeBack) => {
+    const { batches, row } = await answerThatWaits();
+    expect(await takeBack((await row()).clientMutationId, "ref_a")).toBeTruthy();
+    expect(offered(batches())).toEqual(["call_1:0"]);
+    expect(askDockStore.getState().byRef.get("ref_a")?.answers["call_1:0"]?.resolution).toEqual({
+      kind: "option",
+      labels: ["Yes"],
+    });
+  });
+
+  test("a Stop keeps it as the answer, and removing what its Retry queued offers the question again", async () => {
+    const { storage, batches, row } = await answerThatWaits();
+    await storage.cancelUnattempted("ref_a");
+    const held = await row();
+    expect(held.state).toBe("canceled");
+    expect(batches()).toEqual([]);
+    await retryBlockedMutation(held.clientMutationId);
+    const retried = await row();
+    expect(retried.clientMutationId).not.toBe(held.clientMutationId);
+    expect(batches()).toEqual([]);
+    expect(await removeQueuedMutation(retried.clientMutationId, "ref_a")).toBe(true);
+    expect(offered(batches())).toEqual(["call_1:0"]);
+  });
+
+  test("one that may have gone out stays the answer", async () => {
+    const { storage, batches, row } = await answerThatWaits();
+    const { clientMutationId } = await row();
+    await storage.markAttempted(clientMutationId);
+    await storage.markUnknown(clientMutationId, "blockedUnknown", { onlyAttempted: true });
+    expect(await removeQueuedMutation(clientMutationId, "ref_a")).toBe(true);
+    expect(batches()).toEqual([]);
+  });
+
+  /** The hub's answer to a turn/start it refuses for good. */
+  function refusal(params: { clientMutationId: string }, cause?: string) {
+    return new WireError("refused", -32011, {
+      evenerErrorInfo: "conflict",
+      clientMutationId: params.clientMutationId,
+      mutationOutcome: "notAccepted",
+      retryDisposition: "none",
+      ...(cause === undefined ? {} : { cause }),
+    });
+  }
+  const refusedIds = async () =>
+    (await readMutationPersistence("ref_a")).recovery.map((record) => record.clientMutationId);
+
+  test.each([undefined, "journaledRejection"])(
+    "a refusal for good (cause %s) offers the question again, and each answer goes out once",
+    async (cause) => {
+      const sent: string[] = [];
+      const { batches } = await answerThatWaits((params) => {
+        sent.push(params.clientMutationId);
+        if (sent.length === 1) throw refusal(params, cause);
+        return { receipt: appliedReceipt(params.clientMutationId, "thr_ref_a") };
+      });
+      await vi.waitFor(() => expect(offered(batches())).toEqual(["call_1:0"]));
+      expect(askDockStore.getState().byRef.get("ref_a")?.answers["call_1:0"]?.resolution).toEqual({
+        kind: "option",
+        labels: ["Yes"],
+      });
+      expect(await askDockStore.sendBatch("ref_a", batches()[0]?.id ?? "")).toEqual({ outcome: "sent" });
+      await vi.waitFor(async () => {
+        expect(sent).toHaveLength(2);
+        expect((await readMutationPersistence("ref_a")).outbox).toEqual([]);
+      });
+      expect(new Set(sent).size).toBe(2);
+      expect(await refusedIds()).toEqual([sent[0]]);
+      expect(batches()).toEqual([]);
+    },
+  );
+
+  test("a refusal stays the answer while an earlier attempt may have landed", async () => {
+    const { fake, storage, batches, row, line } = await answerThatWaits();
+    const { clientMutationId } = await row();
+    await storage.markAttempted(clientMutationId);
+    fake.on("turn/start", (params) => {
+      throw refusal(params as { clientMutationId: string });
+    });
+    line.mockRestore();
+    await threadsStore.getState().send("ref_a", "next");
+    await vi.waitFor(async () => expect(await refusedIds()).toContain(clientMutationId));
+    expect(batches()).toEqual([]);
+  });
+
+  test("a refusal does not bring back a question that somebody else answered", async () => {
+    const { batches } = await answerThatWaits((params) => {
+      putThreadModel("ref_a", hydrateThread(readResponse("ref_a"), "ref_a", Date.now()));
+      throw refusal(params);
+    });
+    await vi.waitFor(async () => expect(await refusedIds()).toHaveLength(1));
+    expect(batches()).toEqual([]);
+  });
+});
+
 // A pending set can be REPLACED atomically: a snapshot resync (reconnect,
 // pane reopen) can land a model where the previously pending ask was
 // answered by another client AND a new ask is pending, in one reconcile.
 // Batch ids are disjoint, but the set never reads empty - so an
 // empty-only greeting reset would leave the new questions treated as
-// already-announced: no focus activation, no new-content pill (roborev PR
-// #854). Same-set additions (a sibling batch while one is sending) must
+// already-announced: no focus activation, no new-content pill. Same-set
+// additions (a sibling batch while one is sending) must
 // NOT re-arm - that no-steal contract stands.
 describe("activation epochs", () => {
   function pendingModel(ref: string, items: Array<Record<string, unknown>>) {

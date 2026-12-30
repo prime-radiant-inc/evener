@@ -23,7 +23,9 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/llm"
@@ -124,6 +126,9 @@ func TestToolMode_HybridDisclosesRunCodeAndGuideAtLaunchWhileDirectMatchesBase(t
 		ToolMode:       ToolModeDirect,
 		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
 	})
+	// The prompt names the day its session started, and midnight may pass
+	// between the two starts.
+	directSess.envInfo.Today = baseSess.envInfo.Today
 	basePrompt, _, _ := baseSess.renderSystemPrompt(baseSess.currentEnv())
 	directPrompt, _, _ := directSess.renderSystemPrompt(directSess.currentEnv())
 	if stripScratchLine(basePrompt) != stripScratchLine(directPrompt) {
@@ -400,7 +405,9 @@ func TestToolMode_CodeModeOnlyEnforcesDirectDispatchAllowsGoalAndImageAndSuppres
 	sess.mcpTools = append(sess.mcpTools, lateTool)
 	sess.rebuildToolDefsCache()
 	sess.mu.Unlock()
-	if _, _, _, lateReq, _, _, err := sess.prepareModelRequestWithError(tripwireCtx(t), 2, new(events.RoundTimings)); err != nil {
+	prepared, err := sess.prepareModelRequestWithError(tripwireCtx(t), 2, new(events.RoundTimings))
+	lateReq := prepared.request
+	if err != nil {
 		t.Fatalf("prepareModelRequestWithError after late MCP: %v", err)
 	} else if toolNameSetFromDefinitions(lateReq.Tools)["mcp_late__ping"] {
 		t.Fatal("code_mode_only must not expose late MCP tool directly on req.Tools")
@@ -620,9 +627,9 @@ func TestCompactionAndRestore_RecoversWorkspaceGenIDFromRawTranscript(t *testing
 	sess.mu.Unlock()
 	// Check raw transcript entries for the TurnCheckpoint specifically (since Compact may also run L4 summary).
 	if !foundCheckpoint {
-		data, err := readTranscriptFull(tripwireCtx(t), transcriptPath(stateDir, sess.id), stateDir)
+		data, err := transcriptview.ReadTranscriptFull(tripwireCtx(t), transcriptPath(stateDir, sess.id), stateDir)
 		if err != nil {
-			t.Fatalf("readTranscriptFull: %v", err)
+			t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 		}
 		for _, entry := range data.Entries {
 			if entry.Turn.Kind == schema.TurnCheckpoint {
@@ -652,7 +659,7 @@ func TestCompactionAndRestore_RecoversWorkspaceGenIDFromRawTranscript(t *testing
 			ToolCall: &llm.ToolCallData{ID: "call-interrupted", Name: "run_code", Type: "function", Arguments: json.RawMessage(`{"code":"x=999"}`)},
 		}},
 	})
-	repairTurn := syntheticToolResultsTurn([]llm.ToolCallData{{ID: "call-interrupted", Name: "run_code"}})
+	repairTurn := conversation.SyntheticToolResultsTurn([]llm.ToolCallData{{ID: "call-interrupted", Name: "run_code"}})
 	sess.recordTurn(repairTurn, repairTurn)
 
 	sessID := sess.ID()
@@ -743,6 +750,38 @@ func TestAutoDisclosure_UsingCodeModeTriggersOnLargeArtifactAnd15MCPTools(t *tes
 			t.Fatal(">100 KiB artifact must still disclose reading-transcripts")
 		}
 	})
+}
+
+// The code_mode_only direct surface is served only by a code_mode_only session
+// that registered run_code; other modes never serve it even with run_code
+// registered, and a code_mode_only session without run_code falls back.
+func TestIsCodeModeOnlySurfaceDependsOnModeAndRunCodeRegistration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, mode string
+		codeMode   bool
+		want       bool
+	}{
+		{name: "hybrid", mode: ToolModeHybrid, codeMode: true},
+		{name: "direct", mode: ToolModeDirect, codeMode: true},
+		{name: "code_mode_only_without_run_code", mode: ToolModeCodeModeOnly},
+		{name: "code_mode_only_with_run_code", mode: ToolModeCodeModeOnly, codeMode: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess := newSession(t, withConfig(SessionConfig{
+				ToolMode:       tc.mode,
+				CodeMode:       tc.codeMode,
+				codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+			}))
+			sess.mu.Lock()
+			got := sess.isCodeModeOnlySurfaceLocked()
+			sess.mu.Unlock()
+			if got != tc.want {
+				t.Fatalf("isCodeModeOnlySurfaceLocked() = %v in %s, want %v", got, tc.mode, tc.want)
+			}
+		})
+	}
 }
 
 func TestToolMode_CodeModeOnlyOverridesGooglePinnedNativeSearchOnWire(t *testing.T) {

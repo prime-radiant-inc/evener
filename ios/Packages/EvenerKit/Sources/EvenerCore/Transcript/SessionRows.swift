@@ -1,19 +1,11 @@
-import AppWireTypes
-import Foundation
-
 // The conversation's rows as the screen shows them. Ported from
-// mobile-native/src/session/transcriptRows.ts (sessionRows, timeMarker),
+// mobile-native/src/session/transcriptRows.ts (sessionRows),
 // transcriptPresentation.ts's member unrolling, and
 // timeline.ts's run row:
 // - consecutive steps fold into one run, never across a turn change;
 // - a live thought and an unknown item in progress are left to the liveness
 //   line; a call in progress is listed from its start;
-// - a question still waiting is left to the question dock;
-// - a time marker introduces the first turn (once no older history is left
-//   to load), a turn that starts after ten quiet minutes, and a new day.
-
-/// A turn that starts this long after the one before it gets a time marker.
-public let timeMarkerGap: TimeInterval = 10 * 60
+// - a question still waiting is left to the question dock.
 
 /// A subagent and a question are rows of their own, never steps or ordinary
 /// actions.
@@ -48,14 +40,10 @@ extension TranscriptRows {
     /// The rows the conversation shows, from `timeline`'s rows: clustered
     /// activities unrolled with each member's images beside it, then steps
     /// folded into runs, the liveness line's rows and open questions left
-    /// out, and time markers added. `olderToLoad` says older history is still
-    /// to load above, so the first loaded turn gets no marker yet.
-    /// `calendar` decides where a day starts.
+    /// out. Each step keeps its own timestamp.
     public static func session(
-        _ rows: [TranscriptRow], turns: [TurnModel], olderToLoad: Bool = false, calendar: Calendar,
-        verbosity: TranscriptVerbosity = .tools
+        _ rows: [TranscriptRow], verbosity: TranscriptVerbosity = .tools
     ) -> [TranscriptRow] {
-        let byId = Dictionary(turns.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         var out: [TranscriptRow] = []
         // The run still growing, held apart from `out` so each step appends
         // in place; it is written to `out` when something else follows.
@@ -67,7 +55,6 @@ extension TranscriptRows {
             open = nil
         }
         var lastTurn: String?
-        var marked = Set<String>()
         // A step the liveness line holds that will open the next run: parallel
         // calls can finish out of order, and the run must already carry the
         // key it keeps once that step joins it.
@@ -84,21 +71,7 @@ extension TranscriptRows {
                 continue
             }
             if let turnId = row.turnId, turnId != lastTurn {
-                // A run never spans a turn change, marked or not.
-                let previous = open?.run.steps.last ?? out.last
                 closeRun()
-                // One turn can own rows another turn's row sits between, so a
-                // turn is marked at most once.
-                if marked.insert(turnId).inserted {
-                    let firstLoadedTurn = lastTurn == nil
-                    if !(olderToLoad && firstLoadedTurn),
-                        let marker = timeMarker(
-                            byId: byId, turnId: turnId, previousId: lastTurn, calendar: calendar,
-                            withinActions: verbosity.hidesClockBetweenWork && previous?.joinsActionStretch == true && row.joinsActionStretch)
-                    {
-                        out.append(marker)
-                    }
-                }
                 lastTurn = turnId
             }
             if isStep(row) {
@@ -175,22 +148,4 @@ extension TranscriptRows {
 private func runKey(_ lead: TranscriptRow) -> String {
     if case .activity(let step) = lead.content, let key = step.key { return key }
     return lead.transcriptKey ?? "run:\(lead.id)"
-}
-
-func timeMarkerKey(_ turnId: String) -> String { "time:\(turnId)" }
-
-private func timeMarker(
-    byId: [String: TurnModel], turnId: String, previousId: String?, calendar: Calendar, withinActions: Bool
-) -> TranscriptRow? {
-    guard let start = byId[turnId]?.startedAt else { return nil }
-    let previous = previousId.flatMap { byId[$0] }
-    let previousEnd = previous?.completedAt ?? previous?.startedAt
-    var startsDay = false
-    if let end = previousEnd {
-        startsDay = !calendar.isDate(start, inSameDayAs: previous?.startedAt ?? end)
-        if !startsDay, withinActions || start.timeIntervalSince(end) < timeMarkerGap { return nil }
-    }
-    return TranscriptRow(
-        id: timeMarkerKey(turnId), content: .time(start, startsDay: startsDay), transcriptKey: nil, position: nil,
-        turnId: turnId)
 }

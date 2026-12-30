@@ -12,8 +12,11 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -93,7 +96,7 @@ type WatchCadenceInfo struct {
 // WatchStatusInfo describes one live watch with structured fields, so a
 // consumer can render its note and cadence without parsing the
 // watchConditionSummary prose that job_list hands the model. It is the
-// structured sibling of watchListEntry; liveWatchStatuses builds it from the
+// structured sibling of watchListEntry; liveWatchStatusesForSession builds it from the
 // same live registry under the same lock and visibility predicate.
 type WatchStatusInfo struct {
 	ID             string             `json:"id"`
@@ -235,8 +238,6 @@ type DetailedStatus struct {
 	TurnSlots *turnSlotOccupancy `json:"turn_slots,omitempty"`
 }
 
-const detailedStatusTerminalJobsLimit = 50
-
 func (s *Session) mcpServerInfos() []mcpconfig.ServerInfo {
 	if s.mcpMgr == nil {
 		return nil
@@ -252,14 +253,14 @@ func (s *Session) availableToolNamesLocked() map[string]bool {
 	if s == nil || s.reg == nil {
 		return map[string]bool{}
 	}
-	if len(s.cachedToolDefs) == 0 {
+	if len(s.toolAdvert.Advertised) == 0 {
 		return s.reg.RegisteredNames()
 	}
 	nameMap := s.toolNameMap()
-	available := make(map[string]bool, len(s.cachedToolDefs))
+	available := make(map[string]bool, len(s.toolAdvert.Advertised))
 	runCodeAdvertised := false
-	for _, def := range s.cachedToolDefs {
-		canonical := canonicalToolName(def.Name, nameMap)
+	for _, def := range s.toolAdvert.Advertised {
+		canonical := toolcatalog.CanonicalName(def.Name, nameMap)
 		if canonical == "" {
 			continue
 		}
@@ -500,11 +501,11 @@ func SessionOwnedDelegateIDs(ctx context.Context, stateDir, sessionID string) ([
 			rootOwned[delegateID] = aggregate
 		}
 	}
-	owners := sessionSubtreeOwners(rootOwned, sessionID)
+	owners := activityquery.SubtreeOwners(rootOwned, sessionID)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// sessionSubtreeOwners seeds the walk with sessionID; the caller asks only
+	// activityquery.SubtreeOwners seeds the walk with sessionID; the caller asks only
 	// for the sessions below it.
 	delete(owners, sessionID)
 	out := make([]string, 0, len(owners))
@@ -600,6 +601,7 @@ func delegateStatusInfo(now time.Time, rootID string, row delegateSnapshot, boun
 		DurationMS:          appwire.ClonePointer(timing.DurationMS),
 		DelegationAllowance: descriptor.DelegationAllowance,
 		ParentWatchGranted:  descriptor.ParentWatchGranted,
+		Diagnostics:         row.diagnostics,
 	}
 	if row.lastOutcome != nil {
 		out.Outcome = string(row.lastOutcome.Status)
@@ -681,32 +683,18 @@ func delegateUpdatedDataFromStatus(info DelegateStatusInfo) events.DelegateUpdat
 	return out
 }
 
-// statusJobs returns the job rows a status snapshot shows, and none when the
-// store cannot be read.
+// statusJobs returns the job rows a status snapshot shows, preserving live
+// running jobs from memory when the store cannot be read.
 func (jm *jobManager) statusJobs() []*jobstore.JobRecord {
-	jobs, err := jm.selectListedJobs(listFilter{}, detailedStatusJobRecords)
-	if err != nil {
+	jobs, err := jm.selectListedJobs(jobview.Filter{}, jobview.DetailedStatus)
+	if err == nil {
+		return jobs
+	}
+	liveMap := jm.liveJobRecords()
+	if len(liveMap) == 0 {
 		return nil
 	}
-	return jobs
-}
-
-func detailedStatusJobRecords(records []*jobstore.JobRecord) []*jobstore.JobRecord {
-	jobs := make([]*jobstore.JobRecord, 0, len(records))
-	terminal := 0
-	for _, rec := range records {
-		if rec == nil || rec.Type != jobstore.JobShell {
-			continue
-		}
-		if rec.Status.IsTerminal() {
-			if terminal >= detailedStatusTerminalJobsLimit {
-				continue
-			}
-			terminal++
-		}
-		jobs = append(jobs, rec)
-	}
-	return jobs
+	return jobview.DetailedStatus(jobview.Filter{}.Records(nil, liveMap, jm.sessionID))
 }
 
 func projectJobStatusInfos(records []*jobstore.JobRecord) []JobStatusInfo {
@@ -719,7 +707,7 @@ func projectJobStatusInfos(records []*jobstore.JobRecord) []JobStatusInfo {
 			Reason:           rec.Reason,
 			ExhaustionBudget: rec.ExhaustionBudget,
 			ExhaustionLimit:  rec.ExhaustionLimit,
-			TranscriptRef:    jobTranscriptRef(rec),
+			TranscriptRef:    jobstore.JobTranscriptRef(rec),
 			OutputBytes:      rec.OutputBytes,
 			ExitCode:         rec.ExitCode,
 			Command:          rec.Command,

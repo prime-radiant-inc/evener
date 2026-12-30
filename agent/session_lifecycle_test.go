@@ -5,16 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appprojector"
@@ -262,8 +265,6 @@ func TestSession_GenuineTurnFailureEmitsSessionEndWithFailedStatus(t *testing.T)
 	}
 	eventsPtr, mu, doneCh := collectEvents(sess)
 
-	// TRIPWIRE: streamingAdapter returns its scripted error in-process, no
-	// real I/O; only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected genuine provider failure")
@@ -322,8 +323,6 @@ func TestSession_GenuineTurnFailureNotifiesLiveSubscriberOfFailedStatus(t *testi
 	}
 	eventsPtr, mu, doneCh := collectEvents(sess)
 
-	// TRIPWIRE: streamingAdapter returns its scripted error in-process, no
-	// real I/O; only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected genuine provider failure")
@@ -391,11 +390,6 @@ func TestSession_InterruptedTurnStillEmitsExactlyOneSessionEnd(t *testing.T) {
 	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test-model")), withDir(dir), withConfig(SessionConfig{}))
 	eventsPtr, mu, doneCh := collectEvents(sess)
 
-	// Per-turn cancel modeled on cmd/evener/serve.go: outer ctx stays alive,
-	// only the turn ctx is cancelled (same pattern as
-	// TestSession_AbortSignal_KeepsSessionAliveAndEmitsInterruptedSessionEnd).
-	// TRIPWIRE: blockingAdapter is an in-process fake, no real I/O; only fires
-	// on a genuine hang.
 	outerCtx, outerCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer outerCancel()
 	turnCtx, cancelTurn := context.WithCancel(outerCtx)
@@ -411,9 +405,6 @@ func TestSession_InterruptedTurnStillEmitsExactlyOneSessionEnd(t *testing.T) {
 
 	select {
 	case <-done:
-	// TRIPWIRE: awaits done, ProcessInput's own return signal, after
-	// cancelTurn(); it should observe the cancel and return immediately. 30s
-	// only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("ProcessInput did not return after per-turn cancel")
 	}
@@ -520,10 +511,6 @@ func TestSession_Close_CancelsInFlightLLMCall(t *testing.T) {
 
 	select {
 	case <-done:
-		// ProcessInput returned -- Close() successfully cancelled it.
-	// TRIPWIRE: awaits done, ProcessInput's own return signal, after Close();
-	// blockingAdapter is in-process, so it should return immediately. 30s
-	// only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("ProcessInput did not return after Close() -- in-flight LLM call not cancelled")
 	}
@@ -552,9 +539,6 @@ func TestSession_CloseCannotBeReopenedByLateTurnCompletion(t *testing.T) {
 	var processErr error
 	select {
 	case processErr = <-processDone:
-	// TRIPWIRE: awaits processDone, ProcessInput's own return signal, after
-	// close(release) frees the closeRaceAdapter; the adapter is in-process,
-	// so it should return immediately. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("ProcessInput did not return after releasing adapter")
 	}
@@ -642,8 +626,6 @@ func TestSession_ExecToolEmitsEndWhenCloseBeginsAfterStart(t *testing.T) {
 
 	select {
 	case <-toolStarted:
-	// TRIPWIRE: awaits toolStarted, closed synchronously at the top of the
-	// registered tool func above. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("tool did not start")
 	}
@@ -654,9 +636,6 @@ func TestSession_ExecToolEmitsEndWhenCloseBeginsAfterStart(t *testing.T) {
 	}()
 	select {
 	case <-env.started:
-	// TRIPWIRE: awaits env.started, blockingCleanupEnv's own signal that
-	// Close() reached cleanup; all in-process. 30s only fires on a genuine
-	// hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("Close did not reach cleanup")
 	}
@@ -665,9 +644,6 @@ func TestSession_ExecToolEmitsEndWhenCloseBeginsAfterStart(t *testing.T) {
 	var res tool.ExecResult
 	select {
 	case res = <-resultDone:
-	// TRIPWIRE: awaits resultDone, execTool's own return signal, after
-	// releaseTool is closed; the tool func returns immediately. 30s only
-	// fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("execTool did not return after close began")
 	}
@@ -678,17 +654,12 @@ func TestSession_ExecToolEmitsEndWhenCloseBeginsAfterStart(t *testing.T) {
 	close(env.release)
 	select {
 	case <-closeDone:
-	// TRIPWIRE: awaits closeDone, Close()'s own return signal, after
-	// env.release is closed; all in-process. 30s only fires on a genuine
-	// hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("Close did not finish")
 	}
 	var evs []events.SessionEvent
 	select {
 	case evs = <-eventsDone:
-	// TRIPWIRE: awaits eventsDone, closed once the events channel drains and
-	// closes; all in-process. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("events channel did not close")
 	}
@@ -838,9 +809,6 @@ func TestSession_CloseCancelsInFlightWithoutInterruptMarker(t *testing.T) {
 
 	select {
 	case <-processDone:
-	// TRIPWIRE: awaits processDone, ProcessInput's own return signal, after
-	// Close(); blockingAdapter is in-process. 30s only fires on a genuine
-	// hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("ProcessInput did not return after Close()")
 	}
@@ -848,8 +816,6 @@ func TestSession_CloseCancelsInFlightWithoutInterruptMarker(t *testing.T) {
 	var evs []events.SessionEvent
 	select {
 	case evs = <-eventsDone:
-	// TRIPWIRE: awaits eventsDone, closed once the events channel drains and
-	// closes; all in-process. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("events channel did not close")
 	}
@@ -871,17 +837,32 @@ func TestSession_CloseCancelsInFlightWithoutInterruptMarker(t *testing.T) {
 	}
 }
 
-// checkpointTrackingEnv wraps cleanupTrackingEnv and replaces the sleep-based
-// ordering check with a synchronous checkpoint handshake. When Cleanup() is
-// done with the actual environment teardown it closes checkpointCh to ask the
-// consumer goroutine to drain all currently-buffered events; the consumer closes
-// checkpointAck once done. This ensures that in the wrong ordering (SESSION_END
-// emitted before Cleanup), "session_end_received" appears before "cleanup_end"
-// in the shared log without any wall-clock dependency.
+// checkpointTrackingEnv wraps an execenv.ExecutionEnvironment and records the
+// order of operations during shutdown, using a synchronous checkpoint handshake
+// instead of a sleep. When Cleanup() is done with the actual environment
+// teardown it closes checkpointCh to ask the consumer goroutine to drain all
+// currently-buffered events; the consumer closes checkpointAck once done. This
+// ensures that in the wrong ordering (SESSION_END emitted before Cleanup),
+// "session_end_received" appears before "cleanup_end" in the shared log without
+// any wall-clock dependency.
 type checkpointTrackingEnv struct {
-	cleanupTrackingEnv
+	execenv.ExecutionEnvironment
+	mu            sync.Mutex
+	log           []string
 	checkpointCh  chan struct{} // closed by Cleanup() to trigger consumer drain
 	checkpointAck chan struct{} // closed by consumer after draining buffered events
+}
+
+func (e *checkpointTrackingEnv) Log() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string{}, e.log...)
+}
+
+func (e *checkpointTrackingEnv) Append(op string) {
+	e.mu.Lock()
+	e.log = append(e.log, op)
+	e.mu.Unlock()
 }
 
 func (e *checkpointTrackingEnv) Cleanup() {
@@ -891,7 +872,7 @@ func (e *checkpointTrackingEnv) Cleanup() {
 	// "cleanup_end". In the correct ordering, no events are buffered yet
 	// (SESSION_END hasn't been emitted), so the consumer acks immediately.
 	// In the wrong ordering, the consumer drains SESSION_END first and records
-	// "session_end_received" before acking — placing it before "cleanup_end"
+	// "session_end_received" before acking, placing it before "cleanup_end"
 	// in the log so the ordering assertion detects the violation.
 	close(e.checkpointCh)
 	<-e.checkpointAck
@@ -1322,15 +1303,15 @@ func TestSession_QueueMutationWaitsForQueuePublicationSlot(t *testing.T) {
 	defer sess.Close()
 
 	sess.queueEventsMu.Lock()
-	started := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		close(started) // goroutine has started; Enqueue is about to try the mutex
 		done <- sess.Enqueue(context.Background(), "queued while publisher busy")
 	}()
 
-	<-started         // goroutine has started
-	runtime.Gosched() // yield so the goroutine can advance into Enqueue and block on queueEventsMu
+	if !awaitParkedOnAMutexIn(t, "agent.(*Session).Enqueue") {
+		sess.queueEventsMu.Unlock()
+		return
+	}
 	select {
 	case err := <-done:
 		t.Fatalf("Enqueue completed while queue publication slot was held: %v", err)
@@ -1346,8 +1327,6 @@ func TestSession_QueueMutationWaitsForQueuePublicationSlot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Enqueue: %v", err)
 		}
-	// TRIPWIRE: awaits done, Enqueue's own return signal, after the mutex is
-	// released above; all in-process. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("Enqueue did not complete after queue publication slot was released")
 	}
@@ -1394,47 +1373,14 @@ func TestSession_DrainAsSteer_JoinsWithDoubleNewline(t *testing.T) {
 	// The combined message must have landed on the steeringQueue with the
 	// expected join.
 	sess.mu.Lock()
-	steering := make([]string, 0, len(sess.steeringQueue))
-	for _, m := range sess.steeringQueue {
+	steering := make([]string, 0, len(sess.inbox.SteeringSnapshot()))
+	for _, m := range sess.inbox.SteeringSnapshot() {
 		steering = append(steering, m.Text)
 	}
 	sess.mu.Unlock()
 	want := "alpha\n\nbravo\n\ncharlie"
 	if len(steering) != 1 || steering[0] != want {
 		t.Fatalf("steeringQueue: got %#v, want [%q]", steering, want)
-	}
-}
-
-func TestSession_DrainAsSteer_RejectsIdleWithoutMutatingQueue(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
-
-	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Enqueue alpha: %v", err)
-	}
-	err := sess.DrainAsSteerWithInput(context.Background(), "bravo", nil)
-	if err == nil || !strings.Contains(err.Error(), "no active turn") {
-		t.Fatalf("DrainAsSteerWithInput idle err=%v, want no active turn", err)
-	}
-	if depth := sess.queueDepth(); depth != 1 {
-		t.Fatalf("QueueDepth after rejected drain: got %d, want 1", depth)
-	}
-	sess.mu.Lock()
-	steeringDepth := len(sess.steeringQueue)
-	queuedText := ""
-	if len(sess.inputQueue) == 1 {
-		queuedText = sess.inputQueue[0].Text
-	}
-	sess.mu.Unlock()
-	if steeringDepth != 0 {
-		t.Fatalf("steeringQueue after rejected drain: got %d, want 0", steeringDepth)
-	}
-	if queuedText != "alpha" {
-		t.Fatalf("queue after rejected drain: got %q, want original alpha only", queuedText)
 	}
 }
 
@@ -1448,8 +1394,10 @@ func TestSession_Enqueue_OnEmptyText_ReturnsError(t *testing.T) {
 	c.Register(f)
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
-	if err := sess.Enqueue(context.Background(), "   "); err == nil {
-		t.Fatalf("Enqueue blank text: want error, got nil")
+	err := sess.Enqueue(context.Background(), "   ")
+	var wireErr appwire.WireError
+	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
+		t.Fatalf("Enqueue blank text error = %v, want an invalid-params refusal", err)
 	}
 	if depth := sess.queueDepth(); depth != 0 {
 		t.Fatalf("QueueDepth after blank: got %d, want 0", depth)
@@ -1465,12 +1413,7 @@ func TestSession_DrainAsSteer_Empty_ReturnsError(t *testing.T) {
 	c.Register(f)
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
-	sess.mu.Lock()
-	sess.state = SessionProcessing
-	sess.mu.Unlock()
-	if err := sess.DrainAsSteer(context.Background()); err == nil {
-		t.Fatalf("DrainAsSteer empty queue: want error, got nil")
-	}
+	assertClientMutationConflict(t, sess.DrainAsSteer(context.Background()))
 }
 
 // TestSession_QueuePreview_ReturnsCopy verifies preview is a defensive copy.
@@ -1620,7 +1563,7 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	if jm == nil {
 		t.Fatal("session has no job manager; this test would prove nothing")
 	}
-	if _, err := jm.configureWatch(watchArgs{Target: "*", Events: []string{"*"}}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: "*", Events: []string{"*"}}); err != nil {
 		t.Fatalf("configureWatch: %v", err)
 	}
 	jm.mu.Lock()
@@ -1630,7 +1573,7 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	}
 	firesBefore := 0
 	if watched != nil {
-		firesBefore = watched.conditionFires
+		firesBefore = watched.accounting.Matches()
 	}
 	jm.mu.Unlock()
 	if watched == nil {
@@ -1641,14 +1584,14 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	// below cannot be delivered and takes exactly the path the asymmetry is
 	// about. Emitting past the buffer is what proves it is full: a session with
 	// no authoritative consumer drops rather than waiting.
-	emitN(sess, cap(sess.events)*2)
-	if got := len(sess.events); got != cap(sess.events) {
-		t.Fatalf("buffered %d events, want the buffer full at %d", got, cap(sess.events))
+	emitN(sess, cap(sess.Events())*2)
+	if got := len(sess.Events()); got != cap(sess.Events()) {
+		t.Fatalf("buffered %d events, want the buffer full at %d", got, cap(sess.Events()))
 	}
 	sess.CloseForShutdown()
 
 	terminal := 0
-	for ev := range sess.events {
+	for ev := range sess.Events() {
 		if ev.Kind != events.EventSessionEnd {
 			continue
 		}
@@ -1668,36 +1611,8 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	if len(jm.watches) != 0 {
 		t.Fatalf("job manager still holds %d watch(es) after close; the terminal boundary's fan-out would have had a registry to reach", len(jm.watches))
 	}
-	if watched.conditionFires != firesBefore {
-		t.Fatalf("watch fires = %d, want %d unchanged: the terminal boundary reached job-tree projection after all", watched.conditionFires, firesBefore)
-	}
-}
-
-// TestSelectDrainNextActionRunsASkillOnlyQueuedEntry: a queued entry that
-// carries only skill selections -- no text, no images -- is queued input like
-// any other. popQueueHead has already claimed it durably, so a ladder that
-// read it as "nothing queued" would fall through to the goal gate or idle and
-// strand an entry no wake will ever run again. It runs, awaiting or not, and
-// outranks a pending notification the way a text entry does.
-func TestSelectDrainNextActionRunsASkillOnlyQueuedEntry(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		in   drainInputs
-		want drainAction
-		skip bool
-	}{
-		{"skill-only entry runs", drainInputs{QueuedSkills: 1}, runQueued, false},
-		{"skill-only entry runs while awaiting", drainInputs{Awaiting: true, QueuedSkills: 1}, runQueued, true},
-		{"skill-only entry outranks a notification", drainInputs{NotificationsPending: true, QueuedSkills: 2}, runQueued, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, skip := selectDrainNextAction(tc.in)
-			if got != tc.want || skip != tc.skip {
-				t.Fatalf("selectDrainNextAction(%+v) = (%v,%v), want (%v,%v)", tc.in, got, skip, tc.want, tc.skip)
-			}
-		})
+	if watched.accounting.Matches() != firesBefore {
+		t.Fatalf("watch fires = %d, want %d unchanged: the terminal boundary reached job-tree projection after all", watched.accounting.Matches(), firesBefore)
 	}
 }
 
@@ -1762,5 +1677,106 @@ func TestEnvWorkJoinWaitsAfterSignallingUntilItsBudgetEnds(t *testing.T) {
 	warnings := fenceWarnings(drainBufferedWarnings(s))
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "held work") {
 		t.Fatalf("fence warnings = %q, want one naming the held work", warnings)
+	}
+}
+
+// An input that cannot start, because the caller's context is already
+// cancelled or the session is closed, ends with an error before any model
+// request is sent.
+func TestProcessInputKindDoesNotStartWhenCancelledOrClosed(t *testing.T) {
+	t.Parallel()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		closed  bool
+		wantErr error
+	}{
+		{name: "cancelled context", ctx: cancelled, wantErr: context.Canceled},
+		{name: "closed session", ctx: context.Background(), closed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }}
+			s := newSession(t, withAdapter(adapter))
+			if tc.closed {
+				s.Close()
+			}
+			if _, err := s.ProcessInputKind(tc.ctx, "scripted input", nil, EntryUserInput); err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
+				t.Fatalf("ProcessInputKind error = %v, want %v", err, tc.wantErr)
+			}
+			if got := len(adapter.Requests()); got != 0 {
+				t.Fatalf("model requests = %d, want none", got)
+			}
+		})
+	}
+}
+
+// processOneInput refuses a session that is closing, without running a turn.
+func TestProcessOneInputRefusesAClosingSession(t *testing.T) {
+	t.Parallel()
+	adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }}
+	s := newSession(t, withAdapter(adapter))
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
+	if _, _, err := s.processOneInput(context.Background(), "closed", nil, EntryUserInput, nil); err == nil {
+		t.Fatal("processOneInput on a closing session returned no error")
+	}
+	if got := len(adapter.Requests()); got != 0 {
+		t.Fatalf("model requests = %d, want none", got)
+	}
+}
+
+// An autonomous wake that arrives while a question is pending does not run a
+// turn: the session keeps waiting for the answer.
+func TestProcessInputKindContinuationWakeWaitsForAPendingQuestion(t *testing.T) {
+	t.Parallel()
+	adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }}
+	s := newSession(t, withAdapter(adapter))
+	s.mu.Lock()
+	s.questions.Replace([]admission.AskQuestion{{Header: "question", Question: "pending"}})
+	s.syncIdleBlockedLocked()
+	s.mu.Unlock()
+	out, err := s.ProcessInputKind(context.Background(), "wake", nil, EntryContinuation)
+	if err != nil || out != "" {
+		t.Fatalf("wake while awaiting = (%q, %v), want no output and no error", out, err)
+	}
+	if got := len(adapter.Requests()); got != 0 {
+		t.Fatalf("model requests = %d, want none", got)
+	}
+}
+
+// A notification turn that reaches the model with deliverable steering and
+// answers with a quiet yield ends on its first model response; it is not asked
+// again.
+func TestQuietYieldEndsANotificationTurnOnItsFirstModelResponse(t *testing.T) {
+	t.Parallel()
+	adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
+		return quietYieldResponse("quiet-ack", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+	}}
+	s := newSession(t, withAdapter(adapter))
+	s.mu.Lock()
+	s.inbox.AppendSteering(steeringMessage{Text: "quiet steering"})
+	s.mu.Unlock()
+	if _, err := s.ProcessInputKind(tripwireCtx(t), "scripted input", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind: %v", err)
+	}
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("model requests = %d, want 1: the quiet yield should end the notification turn on its first round", got)
+	}
+}
+
+// The empty-response exhaustion error is the empty-response sentinel and no
+// other.
+func TestEmptyResponseExhaustedErrorMatchesOnlyItsSentinel(t *testing.T) {
+	t.Parallel()
+	err := &emptyResponseExhaustedError{retries: turn.MaxEmptyRetries}
+	if !errors.Is(err, errEmptyResponseExhausted) {
+		t.Fatal("empty-response exhaustion lost sentinel identity")
+	}
+	if errors.Is(err, errBareTextWithoutResultTool) {
+		t.Fatal("empty-response exhaustion matched an unrelated sentinel")
 	}
 }

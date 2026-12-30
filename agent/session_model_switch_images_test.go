@@ -17,9 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -49,7 +52,6 @@ func runOneTurn(t *testing.T, sess *Session, adapter *fakeAdapter) llm.Request {
 	adapter.setSteps([]func(req llm.Request) llm.Response{
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c1", "ok")) },
 	})
-	// TRIPWIRE: scripted in-process adapters; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
@@ -123,7 +125,7 @@ func TestAnthropicTargetRequestKeepsSeenToolResultImages(t *testing.T) {
 func TestExpandHistory_LegacyTurnToolDropsUnseenImage(t *testing.T) {
 	t.Parallel()
 	turns := []schema.Turn{{Kind: schema.TurnTool, Message: imageToolResultMessage()}}
-	out := expandHistory(turns, replayScope{dropsToolResultMedia: func(string) bool { return true }})
+	out := replay.Expand(turns, replay.Scope{DropsToolResultMedia: func(string) bool { return true }})
 	for _, m := range out {
 		for _, p := range m.Content {
 			if p.Kind == llm.ContentToolResult && p.ToolResult != nil && len(p.ToolResult.ImageData) > 0 {
@@ -182,64 +184,44 @@ func TestModelSwitchMarkerCarriesTheOrphanCount(t *testing.T) {
 	}
 }
 
-// TestSetModel_ImageBlindSwitchCountsOrphanedMedia drives the switch and
-// asserts the count the marker is built from, not the warning's wording.
-func TestSetModel_ImageBlindSwitchCountsOrphanedMedia(t *testing.T) {
+// The marker a switch records counts only the media the departing model saw and
+// the new one cannot: an image neither could see was already out of view.
+func TestSetModel_MarkerReportsNewlyOrphanedMedia(t *testing.T) {
 	t.Parallel()
-	profile := newAnthropicProfile("claude-opus-4-6")
-	if !profile.SeesToolResultMedia("image/png") {
-		t.Fatal("test premise: the Anthropic fixture row must see tool-result images")
-	}
-	sess := newSession(t,
-		withProfile(profile),
-		withAdapter(&fakeAdapter{name: "anthropic"}),
-		withAdapter(&fakeAdapter{name: "glm"}),
-		withConfig(SessionConfig{ResolveProfile: testResolver, testOnly: testConfig{skipGitSnapshot: true}}),
-	)
-	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
-
-	before := sess.currentProfile()
-	if err := sess.SetModel("", "glm/glm-4.6"); err != nil {
-		t.Fatalf("SetModel: %v", err)
-	}
-	after := sess.currentProfile()
-	if after.SeesToolResultMedia("image/png") {
-		t.Fatal("test premise: the target must be image-blind")
-	}
-	sess.mu.Lock()
-	history := append([]schema.Turn(nil), sess.history...)
-	sess.mu.Unlock()
-	if got := orphanedToolResultMediaCount(history, before, after); got != 1 {
-		t.Fatalf("switch orphan count = %d, want 1", got)
-	}
-}
-
-// TestSetModel_BlindToBlindSwitchReportsNoNewOrphans pins the transition
-// arithmetic: an image neither model could see was already out of view, so the
-// second switch must not claim it orphaned anything.
-func TestSetModel_BlindToBlindSwitchReportsNoNewOrphans(t *testing.T) {
-	t.Parallel()
-	profile := newOpenAICompatProfile("glm", "glm-4.6", 0)
-	if profile.SeesToolResultMedia("image/png") {
-		t.Fatal("test premise: the text-only chat fixture row must be image-blind")
-	}
-	sess := newSession(t,
-		withProfile(profile),
-		withAdapter(&fakeAdapter{name: "glm"}),
-		withAdapter(&fakeAdapter{name: "minimax"}),
-		withConfig(SessionConfig{ResolveProfile: testResolver, testOnly: testConfig{skipGitSnapshot: true}}),
-	)
-	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
-
-	before := sess.currentProfile()
-	if err := sess.SetModel("", "minimax/MiniMax-M2.7"); err != nil {
-		t.Fatalf("SetModel: %v", err)
-	}
-	sess.mu.Lock()
-	history := append([]schema.Turn(nil), sess.history...)
-	sess.mu.Unlock()
-	if got := orphanedToolResultMediaCount(history, before, sess.currentProfile()); got != 0 {
-		t.Fatalf("blind-to-blind orphan count = %d, want 0", got)
+	for _, tc := range []struct {
+		name        string
+		from        *provider.Profile
+		fromAdapter string
+		sees        bool
+		to          string
+		toAdapter   string
+		want        int
+	}{
+		{"seeing to blind", newAnthropicProfile("claude-opus-4-6"), "anthropic", true, "glm/glm-4.6", "glm", 1},
+		{"blind to blind", newOpenAICompatProfile("glm", "glm-4.6", 0), "glm", false, "minimax/MiniMax-M2.7", "minimax", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess := newSession(t,
+				withProfile(tc.from),
+				withAdapter(&fakeAdapter{name: tc.fromAdapter}),
+				withAdapter(&fakeAdapter{name: tc.toAdapter}),
+				withConfig(SessionConfig{ResolveProfile: testResolver, testOnly: testConfig{skipGitSnapshot: true}}),
+			)
+			sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
+			before := sess.currentProfile()
+			if err := sess.SetModel("", tc.to); err != nil {
+				t.Fatalf("SetModel: %v", err)
+			}
+			after := sess.currentProfile()
+			if before.SeesToolResultMedia("image/png") != tc.sees || after.SeesToolResultMedia("image/png") {
+				t.Fatal("test premise: the profiles must see tool-result images as the row says")
+			}
+			want := buildModelSwitchMarkerText(modelSwitchMarkerParams{oldProfile: before, nextProfile: after, orphanedToolResultMedia: tc.want})
+			if got := lastMarkerTurn(t, sess).Message.Text(); got != want {
+				t.Fatalf("marker = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -317,7 +299,6 @@ func TestFallbackRequestDropsMediaTheFallbackCannotSee(t *testing.T) {
 	)
 	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
 
-	// TRIPWIRE: scripted in-process adapters; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
@@ -372,7 +353,6 @@ func TestFallbackRetainsImagesThePrimaryCannotSee(t *testing.T) {
 	)
 	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
 
-	// TRIPWIRE: scripted in-process adapters; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
@@ -469,7 +449,7 @@ func TestRejectedUserImageDoesNotStrandSession(t *testing.T) {
 			dir := t.TempDir()
 			sess := newSession(t, withProfile(newOpenAICompatProfile("gw", "blind-unknown", 0)), withAdapter(adapter), withStateDir(dir))
 			ctx := t.Context()
-			first := []ImageAttachment{{MediaType: "image/png", Data: validPNGFixture(t)}}
+			first := []ImageAttachment{{MediaType: "image/png", Data: agenttest.PNG(t)}}
 			var err error
 			if start == "promoted steer" || start == "notification" {
 				if err := sess.EnqueueWithImages(ctx, "look", first); err != nil {
@@ -582,7 +562,7 @@ func testSteerDuringToolRecovery(t *testing.T, fallbacks []string) {
 	t.Helper()
 	refusal := llm.ErrorFromHTTPStatus("gw", 400, "unsupported image input", nil, nil)
 	var sess *Session
-	images := []ImageAttachment{{MediaType: "image/png", Data: validPNGFixture(t)}}
+	images := []ImageAttachment{{MediaType: "image/png", Data: agenttest.PNG(t)}}
 	adapter := &agenttest.ScriptedAdapter{
 		Provider: "gw",
 		FaultResponder: func(req llm.Request) error {
@@ -751,7 +731,6 @@ func TestImageBlindTargetKeepsNewUserImage(t *testing.T) {
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c1", "ok")) },
 	})
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "look at this", []ImageAttachment{{MediaType: "image/png", Data: []byte("new-png")}}); err != nil {
@@ -829,7 +808,6 @@ func TestImageBlindTargetKeepsSteeringImageAdmittedAfterTurnStart(t *testing.T) 
 		},
 	})
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "keep going", nil); err != nil {
@@ -841,7 +819,7 @@ func TestImageBlindTargetKeepsSteeringImageAdmittedAfterTurnStart(t *testing.T) 
 
 	sess.mu.Lock()
 	history := append([]schema.Turn(nil), sess.history...)
-	baseline := sess.turnBoundaries.inFlight
+	baseline := sess.turnBoundaries.InFlight
 	sess.mu.Unlock()
 	if got := userImagesInHistory(history); len(got) != 2 {
 		t.Fatalf("live history carries %d user image(s), want the original plus the steering one: the request projection must not mutate stored turns", len(got))
@@ -898,7 +876,6 @@ func TestImageBlindTargetKeepsOpeningPromptAndSteeringImages(t *testing.T) {
 		},
 	})
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "look at this", []ImageAttachment{{MediaType: "image/png", Data: promptImage}}); err != nil {
@@ -988,8 +965,6 @@ func TestImageBlindTargetKeepsImageSteeredDuringOpeningPromptHook(t *testing.T) 
 				},
 			})
 
-			// TRIPWIRE: the hook blocks on a marker file this test controls; the
-			// 30s context and testwait's budget only catch a genuine hang.
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			done := make(chan error, 1)
@@ -1020,9 +995,9 @@ func TestImageBlindTargetKeepsImageSteeredDuringOpeningPromptHook(t *testing.T) 
 			if got := userImagesInHistory(history); len(got) != tc.wantHistory {
 				t.Fatalf("live history carries %d user image(s), want %d: the request projection must not mutate stored turns", len(got), tc.wantHistory)
 			}
-			data, err := readTranscriptFull(context.Background(), sess.TranscriptPath(), "")
+			data, err := transcriptview.ReadTranscriptFull(context.Background(), sess.TranscriptPath(), "")
 			if err != nil {
-				t.Fatalf("readTranscriptFull: %v", err)
+				t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 			}
 			if got := userImagesInHistory(ResumeHistory(data.Entries)); len(got) != tc.wantHistory {
 				t.Fatalf("reloaded history carries %d user image(s), want %d", len(got), tc.wantHistory)
@@ -1098,7 +1073,6 @@ func TestImageBlindFallbackKeepsSteeringImageAdmittedAfterTurnStart(t *testing.T
 	)
 	sess.appendTurn(schema.TurnUserInput, userImageMessage("what was in the old image?"))
 
-	// TRIPWIRE: scripted in-process adapters; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "keep going", nil); err != nil {
@@ -1139,8 +1113,8 @@ func TestImageBlindSkillRebuildKeepsSteeringImageAdmittedMidTurn(t *testing.T) {
 		t.Fatalf("consumeSteeringMessage = %v, want steeringDelivered", got)
 	}
 	sess.mu.Lock()
-	sess.turnBoundaries.inFlight = len(sess.history) - 1
-	sess.turnBoundaries.image = len(sess.history) - 1
+	sess.turnBoundaries.InFlight = len(sess.history) - 1
+	sess.turnBoundaries.Image = len(sess.history) - 1
 	// One pending delivery obligation whose skill this session cannot follow
 	// appends a typed failure notification, so the round rebuilds through
 	// rebuildForAppendedSkillTurns.
@@ -1155,11 +1129,11 @@ func TestImageBlindSkillRebuildKeepsSteeringImageAdmittedMidTurn(t *testing.T) {
 		func(req llm.Request) llm.Response { return agenttest.FinalResponse("ok") },
 	})
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var timings events.RoundTimings
-	_, _, _, req, _, _, err := sess.prepareModelRequestWithError(ctx, 1, &timings)
+	prepared, err := sess.prepareModelRequestWithError(ctx, 1, &timings)
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -1274,7 +1248,7 @@ func runQuotaWaitImageSwitch(t *testing.T, withOODA bool) quotaWaitImageSwitchRe
 	if withOODA {
 		sess.mu.Lock()
 		history := append([]schema.Turn(nil), sess.history...)
-		imageBaseline := sess.turnBoundaries.image
+		imageBaseline := sess.turnBoundaries.Image
 		sess.mu.Unlock()
 		markerIdx := indexOfSteeringMarker(history, "[SESSION ORIENTATION]")
 		if markerIdx < 0 {
@@ -1330,9 +1304,9 @@ func TestQuotaWaitModelSwitchKeepsCurrentTurnUserImages(t *testing.T) {
 	if live := userImagesInHistory(history); len(live) != 3 {
 		t.Fatalf("live history carries %d user image(s), want the older historical, opening prompt, and steering images", len(live))
 	}
-	data, err := readTranscriptFull(context.Background(), res.sess.TranscriptPath(), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), res.sess.TranscriptPath(), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	if persisted := userImagesInHistory(ResumeHistory(data.Entries)); len(persisted) != 3 {
 		t.Fatalf("persisted history carries %d user image(s), want the older historical, opening prompt, and steering images", len(persisted))

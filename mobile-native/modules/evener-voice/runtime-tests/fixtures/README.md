@@ -24,10 +24,9 @@ detector, controller and ledger observations from `check-apple.sh` on m5max,
 2026-11-06, projected into the bridge shape. They do not run VoiceService or the
 microphone. The six runtime tests write new receipts
 under the check's `macos/` output; copy them here when deliberately refreshing
-the JS bridge replay inputs. They include a positive attempt, a negative attempt
+the recorded evidence. They include a positive attempt, a negative attempt
 interrupted by reconstruction, and a completed negative attempt. UUIDs identify
-test attempts only. The JS tests change manual labels/cohort metadata to exercise
-counter rules, not the recorded detector scores or counts.
+test attempts only.
 
 ## Custom Hey Evener fixture
 

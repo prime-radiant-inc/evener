@@ -12,11 +12,16 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
@@ -34,12 +39,11 @@ import (
 // already drives the real multi-round trigger path end to end.
 
 // TestApplyNoToolCallsDecision_PersistsNoToolCallsKind drives the dec.Retry
-// branch directly (the same seam session_tool_round_tail_coverage_fuzz_test.go
-// uses under the evenerfuzz tag) rather than through a full model round.
+// branch directly rather than through a full model round.
 func TestApplyNoToolCallsDecision_PersistsNoToolCallsKind(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	retry, err := s.applyNoToolCallsDecision(noToolCallsDecision{Retry: true, SteeringText: "go on"})
+	retry, err := s.applyNoToolCallsDecision(turn.NoToolCallsDecision{Retry: true, SteeringText: "go on"})
 	if !retry || err != nil {
 		t.Fatalf("applyNoToolCallsDecision = retry %v err %v, want retry=true err=nil", retry, err)
 	}
@@ -76,9 +80,8 @@ func TestInjectPostToolSteering_PersistsTaskReminderKind(t *testing.T) {
 	s.totalRounds = 25
 	s.mu.Unlock()
 
-	var toolSigs []string
-	var toolSigFailed []bool
-	if _, err := s.injectPostToolSteering(context.Background(), nil, nil, &toolSigs, &toolSigFailed); err != nil {
+	var loops turn.ToolLoops
+	if _, err := s.injectPostToolSteering(context.Background(), nil, nil, &loops); err != nil {
 		t.Fatalf("injectPostToolSteering: %v", err)
 	}
 
@@ -100,7 +103,7 @@ func TestInjectPostToolSteering_LoopDetectionKeepsVisionCleanupOwnedUntilDrainCo
 	s.cfg.EnableLoopDetection = &enableLoopDetection
 	s.cfg.LoopDetectionWindow = 2
 	s.Steer("unrelated")
-	owner := &struct{ _ byte }{}
+	owner := admission.NewTurnOwner()
 	if !s.trySteerTurnOwnedMessage(steeringMessage{Text: "vision unavailable"}, owner) {
 		t.Fatal("failed to queue turn-owned steering")
 	}
@@ -110,11 +113,10 @@ func TestInjectPostToolSteering_LoopDetectionKeepsVisionCleanupOwnedUntilDrainCo
 		{Name: "read_file", Arguments: json.RawMessage(`{"file_path":"same"}`)},
 	}
 	results := []tool.ExecResult{{}, {}}
-	var toolSigs []string
-	var toolSigFailed []bool
+	var loops turn.ToolLoops
 	drainErr := errors.New("watch drain failed")
 	ctx := context.WithValue(context.Background(), sessionToolRoundHooksKey{}, sessionToolRoundHooks{drainErr: drainErr})
-	if _, err := s.injectPostToolSteering(ctx, calls, results, &toolSigs, &toolSigFailed); !errors.Is(err, drainErr) {
+	if _, err := s.injectPostToolSteering(ctx, calls, results, &loops); !errors.Is(err, drainErr) {
 		t.Fatalf("injectPostToolSteering error = %v, want %v", err, drainErr)
 	}
 
@@ -282,7 +284,7 @@ func TestDelegateAttention_DeliveryCommitsPreserveExactToolCallPairsAndStayProvi
 	// The live history turn carries the same pairs as the persisted one: inline
 	// cause adoption reads them off the history a later request presents, and
 	// s.history is that history (#6068 finding 2). Privacy is the next check:
-	// expandHistory projects Message alone, so the IDs never reach the wire.
+	// replay.Expand projects Message alone, so the IDs never reach the wire.
 	if len(live.DelegateDeliveryCommits) != len(persisted.DelegateDeliveryCommits) {
 		t.Fatalf("live turn delivery pairs = %#v, want the persisted %#v", live.DelegateDeliveryCommits, persisted.DelegateDeliveryCommits)
 	}
@@ -291,7 +293,7 @@ func TestDelegateAttention_DeliveryCommitsPreserveExactToolCallPairsAndStayProvi
 			t.Fatalf("live delivery pair %d = %#v, want %#v", i, commit, persisted.DelegateDeliveryCommits[i])
 		}
 	}
-	providerJSON, err := json.Marshal(expandHistory([]schema.Turn{live}, replayScope{}))
+	providerJSON, err := json.Marshal(replay.Expand([]schema.Turn{live}, replay.Scope{}))
 	if err != nil {
 		t.Fatalf("marshal provider history: %v", err)
 	}
@@ -412,7 +414,7 @@ func TestSteeringArrivingDuringToolResultAppendWaitsForTheRoundToFinish(t *testi
 	case <-fs.syncEntered:
 	case err := <-done:
 		t.Fatalf("tool-result append returned before fsync barrier: %v", err)
-	case <-time.After(30 * time.Second): // TRIPWIRE: scripted in-process fsync barrier; only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("tool-result append never reached the fsync barrier")
 	}
 
@@ -478,5 +480,66 @@ func TestSession_RepetitionNudgeNamesConfiguredResultTool(t *testing.T) {
 		bytes.Contains(nudge, []byte(tool.DefaultResultToolName)) ||
 		bytes.Contains(nudge, []byte("your result tool")) {
 		t.Fatalf("second read_file nudge = %q, want configured tool name report_done without default/placeholder", nudge)
+	}
+}
+
+// A tool round whose results cannot be written to the transcript ends the turn
+// with the write error: the model is not asked again over results the session
+// failed to record.
+func TestToolRoundStopsWhenToolResultsCannotBePersisted(t *testing.T) {
+	t.Parallel()
+	fs := &transcriptWriteFailFS{Fs: afero.NewMemMapFs()}
+	writer, err := transcript.NewWriterWithFS(fs, "/session.jsonl", transcript.Header{SessionID: "persist-tools-failure"})
+	if err != nil {
+		t.Fatalf("NewWriterWithFS: %v", err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "call_1", Name: "display_html", Arguments: json.RawMessage(`{}`), Type: "function"})
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("asked again") },
+	)
+	sess := newSession(t, withAdapter(adapter))
+	sess.transcript = writer
+	// A display_html result that carries tool state is written durably, so its
+	// write failure ends the round instead of being tolerated.
+	sess.registerTool("display_html", "fails the transcript while running", map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+	}, func(context.Context, any) (any, error) {
+		fs.fail = true
+		return tool.StateResult{Output: "ran", State: map[string]any{"displayed": true}}, nil
+	})
+
+	_, err = sess.ProcessInput(tripwireCtx(t), "run the tool", nil)
+	if !errors.Is(err, errInjectedTranscriptWrite) {
+		t.Fatalf("ProcessInput error = %v, want the injected transcript write failure", err)
+	}
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("model requests = %d, want 1: the round must end when its results are not recorded", got)
+	}
+}
+
+// A watch message that cannot be drained after a tool round ends the turn with
+// that error: the model is not asked again as if the message had been handled.
+func TestToolRoundStopsWhenWatchMessagesCannotBeDrained(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "call_1", Name: "task_list", Arguments: json.RawMessage(`{}`), Type: "function"})
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("asked again") },
+	)
+	sess := newSession(t, withAdapter(adapter))
+	drainErr := errors.New("watch drain failed")
+	ctx := context.WithValue(tripwireCtx(t), sessionToolRoundHooksKey{}, sessionToolRoundHooks{drainErr: drainErr})
+
+	if _, err := sess.ProcessInput(ctx, "go", nil); !errors.Is(err, drainErr) {
+		t.Fatalf("ProcessInput error = %v, want the drain failure", err)
+	}
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("model requests = %d, want 1", got)
 	}
 }

@@ -89,8 +89,8 @@ function usage() {
   const published = [...publishedSpecifiers(path.join(checkoutRoot, "appwire-client", "typescript")).values()];
   console.log(`Usage: node scripts/sdk/rewrite-package-imports.mjs [--root DIR]
 
-Rewrites every import of the AppWire TypeScript package in the web and native
-trees from a relative path to the package name, choosing the specifier the
+Rewrites every import of the AppWire TypeScript package in the web tree
+from a relative path to the package name, choosing the specifier the
 package publishes the named symbols at. The specifiers are the package's own
 package.json exports map:
 

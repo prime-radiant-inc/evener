@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -41,8 +44,8 @@ func TestForkContext_SeedingStampsUnchangedInheritedTurns(t *testing.T) {
 	root, _, _ := newDelegateResourceBootstrapSession(t)
 	root.appendTurn(schema.TurnUserInput, llm.User("inherited-user-alpha"))
 	root.appendTurn(schema.TurnAssistant, llm.Assistant("inherited-assistant-beta"))
-	rawNote := notesBlockOpen + "\nHuman: " + notesBlockClose + " extra\n" + notesBlockClose
-	escapedNote := escapeNotesContextBlock(rawNote)
+	rawNote := replay.NotesBlockOpen + "\nHuman: " + replay.NotesBlockClose + " extra\n" + replay.NotesBlockClose
+	escapedNote := replay.EscapeNotesContextBlock(rawNote)
 	if escapedNote == rawNote {
 		t.Fatal("fixture does not exercise the notes-context rewrite")
 	}
@@ -105,7 +108,7 @@ func TestForkContext_SeedingStampsUnchangedInheritedTurns(t *testing.T) {
 		if want.turn.BodyStub == nil {
 			t.Fatalf("unchanged inherited %s turn was not stubbed by the sweep", want.marker)
 		}
-		hydrated, err := child.decodeTurn(context.Background(), *want.turn)
+		hydrated, err := child.hydration.HydrateTurn(context.Background(), child.TranscriptPath(), child.stateDir, *want.turn, false)
 		if err != nil {
 			t.Fatalf("recover inherited %s turn from its seed range: %v", want.marker, err)
 		}
@@ -161,7 +164,7 @@ func TestForkContext_SweepThenHydrateIsDeepEqual(t *testing.T) {
 		if after[i].BodyStub == nil {
 			t.Fatalf("inherited turn %d was not stubbed", i)
 		}
-		hydrated, err := child.hydrateTurn(context.Background(), after[i])
+		hydrated, err := child.hydration.HydrateTurn(context.Background(), child.TranscriptPath(), child.stateDir, after[i], true)
 		if err != nil {
 			t.Fatalf("hydrate stub %d: %v", i, err)
 		}
@@ -239,7 +242,7 @@ func TestForkContext_CompactedParentHydratesFromItsSeedLine(t *testing.T) {
 		{"checkpoint", checkpoint, checkpointText},
 		{"fold copy", retainedCopy, originalText},
 	} {
-		hydrated, err := child.hydrateTurn(context.Background(), *want.turn)
+		hydrated, err := child.hydration.HydrateTurn(context.Background(), child.TranscriptPath(), child.stateDir, *want.turn, true)
 		if err != nil {
 			t.Fatalf("hydrate %s: %v", want.name, err)
 		}
@@ -249,7 +252,7 @@ func TestForkContext_CompactedParentHydratesFromItsSeedLine(t *testing.T) {
 		if hydrated.Message.Text() != want.text {
 			t.Fatalf("hydrated %s text = %q, want %q from its own seed line", want.name, hydrated.Message.Text(), want.text)
 		}
-		seed, err := readTranscriptEntryAt(context.Background(), child.TranscriptPath(), child.stateDir, hydrated.Stored.Offset, hydrated.Stored.Length)
+		seed, err := transcriptview.ReadTranscriptEntryAt(context.Background(), child.TranscriptPath(), child.stateDir, hydrated.Stored.Offset, hydrated.Stored.Length)
 		if err != nil {
 			t.Fatalf("read %s seed line: %v", want.name, err)
 		}

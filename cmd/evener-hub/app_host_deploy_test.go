@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -33,6 +32,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // deployTestHost is the configured host the operation tests act on.
@@ -104,11 +104,21 @@ func deployWireInfo(t *testing.T, err error) (appwire.ErrorInfo, map[string]json
 // returns its path: the fixture every operation test's handler fingerprints.
 func deployTestConfigPath(t *testing.T, entries ...hostreg.Host) string {
 	t.Helper()
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML(entries)), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML(entries))
 	return configPath
+}
+
+// restartAttachFixture builds the restart-attach fixture: the entry at the
+// next generation and incarnation with its hub.toml written, and the before
+// and after probe times.
+func restartAttachFixture(t *testing.T, entry hostreg.Host) (hostreg.Host, string, time.Time, time.Time) {
+	t.Helper()
+	entry.Generation = 2
+	entry.IncarnationID = "inc-new"
+	configPath := deployTestConfigPath(t, entry)
+	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+	after := before.Add(time.Minute)
+	return entry, configPath, before, after
 }
 
 // restartProbeScript scripts the two probes a restart-follows operation makes:
@@ -341,14 +351,8 @@ func TestHostDeployRunsTheFixedOrderAndCompletes(t *testing.T) {
 	entry := deployTestHost()
 	configPath := deployTestConfigPath(t, entry)
 	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{probe: deployProbeScript(t)})
-	token := mintDeployToken(t, store, m, entry, "v0.9.0", true, "v1.2.3")
 
-	response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-		Name: entry.Name, Token: token.Value, OperationID: "op-1",
-	})
-	if err != nil {
-		t.Fatalf("Deploy: %v", err)
-	}
+	response := runDeploy(t, m, store, entry, "op-1")
 	if response.State != appwire.OperationStatePending || response.ClientOperationID != "op-1" || response.ID == "" {
 		t.Fatalf("deploy response = %+v, want a fresh pending record echoing op-1", response)
 	}
@@ -729,21 +733,12 @@ func TestHostDeployRefusesAConcurrentTerminalOperation(t *testing.T) {
 // post-operation probe proves the new process, and the record completes.
 func TestHostRestartRunsTheOperationAndCompletes(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 		restartVersion: "v1.2.3",
 		probe:          restartProbeScript(t, "v1.2.3", "v1.2.3", before, after),
 	})
-	response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-		Name: entry.Name, OperationID: "op-1", Generation: 2, IncarnationID: "inc-new",
-	})
-	if err != nil {
-		t.Fatalf("Restart: %v", err)
-	}
+	response := runRestart(t, m, entry, "op-1")
 	if response.State != appwire.OperationStatePending {
 		t.Fatalf("restart response = %+v, want pending", response)
 	}
@@ -780,12 +775,7 @@ func TestHostRestartPostVerifyUnhealthyClassifiesAsRestartFailed(t *testing.T) {
 				return hubcore.HostRuntimeProbe{Version: "v1.2.3", RunningHealthy: false, ProcessStartTime: &after}, nil
 			},
 		})
-		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-			Name: entry.Name, OperationID: "op-unhealthy", Generation: 2, IncarnationID: "inc-unhealthy",
-		})
-		if err != nil {
-			t.Fatalf("Restart: %v", err)
-		}
+		response := runRestart(t, m, entry, "op-unhealthy")
 		record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 		if record.Result == nil || record.Result.Diagnostic == nil {
 			t.Fatalf("failed restart record = %+v, want structured diagnostic", record)
@@ -813,12 +803,7 @@ func TestHostRestartPostVerifyUnhealthyClassifiesAsRestartFailed(t *testing.T) {
 				return hubcore.HostPlanFacts{}, fmt.Errorf("%w: bad json", sshconn.ErrPreflightDecode)
 			},
 		})
-		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-			Name: entry.Name, OperationID: "op-preflight-decode", Generation: 2, IncarnationID: "inc-preflight-decode",
-		})
-		if err != nil {
-			t.Fatalf("Restart: %v", err)
-		}
+		response := runRestart(t, m, entry, "op-preflight-decode")
 		record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 		if record.Result == nil || record.Result.Diagnostic == nil {
 			t.Fatalf("failed restart record = %+v, want structured diagnostic", record)
@@ -835,11 +820,7 @@ func TestHostRestartPostVerifyUnhealthyClassifiesAsRestartFailed(t *testing.T) {
 // new pair opens fresh.
 func TestHostRestartIncarnationPair(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 		restartVersion: "v1.2.3",
 		probe:          restartProbeScript(t, "v1.2.3", "v1.2.3", before, after),
@@ -949,13 +930,7 @@ func TestHostOperationShutdownInterruptsAndReleasesTheGate(t *testing.T) {
 			return "", f, ctx.Err()
 		},
 	})
-	token := mintDeployToken(t, store, m, entry, "v0.9.0", true, "v1.2.3")
-	response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-		Name: entry.Name, Token: token.Value, OperationID: "op-1",
-	})
-	if err != nil {
-		t.Fatalf("Deploy: %v", err)
-	}
+	response := runDeploy(t, m, store, entry, "op-1")
 	<-entered
 	if moved := m.ShutdownHostOperations(2 * time.Second); moved != 0 {
 		// The worker settles its own record; the pass is the belt-and-braces
@@ -1076,11 +1051,7 @@ func TestHostDeployPlannedRestartReattachesUnderTheHeldGate(t *testing.T) {
 // reattaches after the restart drops that channel.
 func TestHostRestartUnattachedAttachFirstsUnderTheHeldGate(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachedState atomic.Bool
 	var attachCalls, attachFirstCalls, restartCalls atomic.Int64
 	var attachGateFree atomic.Bool
@@ -1151,11 +1122,7 @@ func TestHostRestartUnattachedAttachFirstsUnderTheHeldGate(t *testing.T) {
 // trusted from the earlier check.
 func TestHostRestartDroppedChannelAttachFirstsUnderTheHeldGate(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachState atomic.Bool
 	var clientChecks, attachCalls, attachFirstCalls atomic.Int64
 	var m *hubHostManager
@@ -1188,12 +1155,7 @@ func TestHostRestartDroppedChannelAttachFirstsUnderTheHeldGate(t *testing.T) {
 			return func() bool { return true }, nil
 		},
 	})
-	response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-		Name: entry.Name, OperationID: "op-1", Generation: 2, IncarnationID: "inc-new",
-	})
-	if err != nil {
-		t.Fatalf("Restart: %v", err)
-	}
+	response := runRestart(t, m, entry, "op-1")
 	record := waitOperationState(t, store, response.ID, hostops.StateComplete)
 	if got := attachFirstCalls.Load(); got != 1 {
 		t.Fatalf("attach-first calls = %d, want 1 for the channel that dropped before the worker", got)
@@ -1215,11 +1177,7 @@ func TestHostRestartDroppedChannelAttachFirstsUnderTheHeldGate(t *testing.T) {
 // releasing — a failed restart must never strand a live attached channel.
 func TestHostRestartAttachFirstHandsOffWhenTheRestartFails(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachedState atomic.Bool
 	var handoffCalls atomic.Int64
 	var handoffSawGateHeld atomic.Bool
@@ -1247,12 +1205,7 @@ func TestHostRestartAttachFirstHandsOffWhenTheRestartFails(t *testing.T) {
 			}, nil
 		},
 	})
-	response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-		Name: entry.Name, OperationID: "op-1", Generation: 2, IncarnationID: "inc-new",
-	})
-	if err != nil {
-		t.Fatalf("Restart: %v", err)
-	}
+	response := runRestart(t, m, entry, "op-1")
 	record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 	if record.Result == nil || record.Result.OK {
 		t.Fatalf("failed restart record result = %+v, want a failure", record.Result)
@@ -1262,11 +1215,7 @@ func TestHostRestartAttachFirstHandsOffWhenTheRestartFails(t *testing.T) {
 	// handoff has run by the time the record reads failed; the worker's
 	// deferred finish is only the backstop for exits that return without a
 	// failure. Wait on the handoff signal rather than assuming it already ran.
-	select {
-	case <-handedOffCh:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("handoff calls = %d, want the attach-first channel handed off despite the failed restart", handoffCalls.Load())
-	}
+	testwait.Receive(t, "the attach-first channel handoff", handedOffCh)
 	if got := handoffCalls.Load(); got != 1 {
 		t.Fatalf("handoff calls = %d, want the attach-first channel handed off despite the failed restart", got)
 	}
@@ -1284,11 +1233,7 @@ func TestHostRestartAttachFirstHandsOffWhenTheRestartFails(t *testing.T) {
 // not many.
 func TestHostRestartReattachRetriesATransientAttachFailure(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachCalls, handedOff atomic.Int64
 	var m *hubHostManager
 	var store *hostops.Store
@@ -1310,12 +1255,7 @@ func TestHostRestartReattachRetriesATransientAttachFailure(t *testing.T) {
 		},
 	})
 	m.cfg.probeTimeout = 300 * time.Millisecond // refreshWindow = 1.2s: two retries fit
-	response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-		Name: entry.Name, OperationID: "op-1", Generation: 2, IncarnationID: "inc-new",
-	})
-	if err != nil {
-		t.Fatalf("Restart: %v", err)
-	}
+	response := runRestart(t, m, entry, "op-1")
 	record := waitOperationState(t, store, response.ID, hostops.StateComplete)
 	if record.Result == nil || !record.Result.OK {
 		t.Fatalf("transient-reattach restart record result = %+v, want ok", record.Result)
@@ -1341,11 +1281,7 @@ func TestHostRestartReattachFailsFastOnATerminalAttachFailure(t *testing.T) {
 	const terminalDetail = "fixture: host speaks another protocol"
 	terminalCause := fmt.Errorf("%w: %s", sshconn.ErrProtocolIncompatible, terminalDetail)
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachCalls atomic.Int64
 	var m *hubHostManager
 	var store *hostops.Store
@@ -1361,12 +1297,7 @@ func TestHostRestartReattachFailsFastOnATerminalAttachFailure(t *testing.T) {
 		},
 	})
 	m.cfg.probeTimeout = 300 * time.Millisecond
-	response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-		Name: entry.Name, OperationID: "op-1", Generation: 2, IncarnationID: "inc-new",
-	})
-	if err != nil {
-		t.Fatalf("Restart: %v", err)
-	}
+	response := runRestart(t, m, entry, "op-1")
 	record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 	if got := attachCalls.Load(); got != 1 {
 		t.Fatalf("attach calls = %d, want 1: a terminal cause must not be retried", got)
@@ -1390,11 +1321,7 @@ func TestHostRestartReattachFailsFastOnATerminalAttachFailure(t *testing.T) {
 // window, and the last cause travels with it — never a claim of success.
 func TestHostRestartReattachReportsAnExhaustedRefreshWindow(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachCalls atomic.Int64
 	var m *hubHostManager
 	var store *hostops.Store
@@ -1410,12 +1337,7 @@ func TestHostRestartReattachReportsAnExhaustedRefreshWindow(t *testing.T) {
 		},
 	})
 	m.cfg.probeTimeout = 100 * time.Millisecond // refreshWindow = 400ms
-	response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-		Name: entry.Name, OperationID: "op-1", Generation: 2, IncarnationID: "inc-new",
-	})
-	if err != nil {
-		t.Fatalf("Restart: %v", err)
-	}
+	response := runRestart(t, m, entry, "op-1")
 	record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 	if got := attachCalls.Load(); got < 2 || got > 3 {
 		t.Fatalf("attach calls = %d, want the retry bounded by the window (2 or 3)", got)
@@ -1525,11 +1447,7 @@ func (g *holderTrackingGate) effectiveHolder() hostops.Holder {
 // published channel is left unsupervised with the operation recorded failed.
 func TestHostRestartRestoresTheHolderAfterANestedEnsureDeploy(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var gate *holderTrackingGate
 	var handoffRefused atomic.Bool
 	var m *hubHostManager
@@ -1560,12 +1478,7 @@ func TestHostRestartRestoresTheHolderAfterANestedEnsureDeploy(t *testing.T) {
 	gate = &holderTrackingGate{inner: m.cfg.gate}
 	m.cfg.gate = gate
 
-	response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-		Name: entry.Name, OperationID: "op-1", Generation: 2, IncarnationID: "inc-new",
-	})
-	if err != nil {
-		t.Fatalf("Restart: %v", err)
-	}
+	response := runRestart(t, m, entry, "op-1")
 	record := waitOperationState(t, store, response.ID, hostops.StateComplete)
 	if handoffRefused.Load() {
 		t.Fatal("the handoff's own-hold precondition refused after the nested Ensure deploy")
@@ -1584,11 +1497,7 @@ func TestHostRestartRestoresTheHolderAfterANestedEnsureDeploy(t *testing.T) {
 // the worker presenting a holder the gate does not carry.
 func TestHostRestartRestoresTheOperationHolderBeforeTheAttach(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var gate *promotionFailingGate
 	var m *hubHostManager
 	var store *hostops.Store
@@ -1661,11 +1570,7 @@ func (g *nthHoldAsFailingGate) HoldAs(host string, holder hostops.Holder) error 
 // without the supervisor start its handoff owns.
 func TestHostRestartKeepsThePublishedChannelsHandoffWhenTheHolderRestoreFails(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var handoffCalls atomic.Int64
 	var m *hubHostManager
 	var store *hostops.Store
@@ -1687,12 +1592,7 @@ func TestHostRestartKeepsThePublishedChannelsHandoffWhenTheHolderRestoreFails(t 
 	// operation holder, so the handoff itself can still run.
 	m.cfg.gate = &nthHoldAsFailingGate{inner: m.cfg.gate, failAt: 3}
 
-	response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-		Name: entry.Name, OperationID: "op-1", Generation: 2, IncarnationID: "inc-new",
-	})
-	if err != nil {
-		t.Fatalf("Restart: %v", err)
-	}
+	response := runRestart(t, m, entry, "op-1")
 	record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 	if record.Result == nil || record.Result.OK {
 		t.Fatalf("failure = %+v, want the restore failure recorded", record.Result)
@@ -1709,11 +1609,7 @@ func TestHostRestartKeepsThePublishedChannelsHandoffWhenTheHolderRestoreFails(t 
 // still decides completion.
 func TestHostRestartWithoutAnAttachSeamPreservesTheNoManagerArm(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 		restartVersion: "dev",
 		probe:          restartProbeScript(t, "dev", "dev", before, after),
@@ -1739,11 +1635,7 @@ func TestHostRestartWithoutAnAttachSeamPreservesTheNoManagerArm(t *testing.T) {
 // nil and not the dropped predecessor.
 func TestHostRestartAttachFirstProbesTheFreshlyAttachedClient(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachState atomic.Bool
 	var published atomic.Pointer[appwire.Client]
 	var probeSawStaleClient atomic.Bool
@@ -1775,12 +1667,7 @@ func TestHostRestartAttachFirstProbesTheFreshlyAttachedClient(t *testing.T) {
 			return func() bool { return true }, nil
 		},
 	})
-	response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-		Name: entry.Name, OperationID: "op-1", Generation: 2, IncarnationID: "inc-new",
-	})
-	if err != nil {
-		t.Fatalf("Restart: %v", err)
-	}
+	response := runRestart(t, m, entry, "op-1")
 	record := waitOperationState(t, store, response.ID, hostops.StateComplete)
 	if record.Result == nil || !record.Result.OK {
 		t.Fatalf("restart record result = %+v, want ok", record.Result)
@@ -1970,13 +1857,7 @@ func TestHostDeployPostRefreshRefusesAVersionMismatch(t *testing.T) {
 	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 		probe: restartProbeScript(t, "v0.9.0", "v9.9.9", before, after),
 	})
-	token := mintDeployToken(t, store, m, entry, "v0.9.0", true, "v1.2.3")
-	response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-		Name: entry.Name, Token: token.Value, OperationID: "op-1",
-	})
-	if err != nil {
-		t.Fatalf("Deploy: %v", err)
-	}
+	response := runDeploy(t, m, store, entry, "op-1")
 	record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 	if record.Result == nil || !strings.Contains(record.Result.Message, `want the deploy build "v1.2.3"`) {
 		t.Fatalf("failure message %q does not name the deployed revision the token bound", record.Result.Message)
@@ -2090,12 +1971,7 @@ func TestHostRestartRefusesFingerprintDriftBeforeTheRestart(t *testing.T) {
 			}
 		},
 	}
-	response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-		Name: entry.Name, OperationID: "op-1", Generation: live.Generation, IncarnationID: live.IncarnationID,
-	})
-	if err != nil {
-		t.Fatalf("Restart: %v", err)
-	}
+	response := runRestart(t, m, live, "op-1")
 	record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 	if record.Result == nil || record.Result.Diagnostic == nil {
 		t.Fatalf("failure = %+v, want the stale-entry hub.toml-fingerprint classification", record.Result)
@@ -2194,12 +2070,7 @@ func TestHostRestartInWriteDedupClosesTheRace(t *testing.T) {
 			racer = createPairRecordForTest(t, store, live, hostops.KindRestart, "op-1")
 		},
 	}
-	response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-		Name: entry.Name, OperationID: "op-1", Generation: live.Generation, IncarnationID: live.IncarnationID,
-	})
-	if err != nil {
-		t.Fatalf("Restart: %v", err)
-	}
+	response := runRestart(t, m, live, "op-1")
 	if racer.ID == "" {
 		t.Fatal("the fixture never created the racing record")
 	}
@@ -2222,13 +2093,7 @@ func TestHostOperationWorkerFailsWithoutASeam(t *testing.T) {
 	configPath := deployTestConfigPath(t, entry)
 	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{probe: deployProbeScript(t)})
 	m.cfg.deployHost = nil
-	token := mintDeployToken(t, store, m, entry, "v0.9.0", true, "v1.2.3")
-	response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-		Name: entry.Name, Token: token.Value, OperationID: "op-1",
-	})
-	if err != nil {
-		t.Fatalf("Deploy: %v", err)
-	}
+	response := runDeploy(t, m, store, entry, "op-1")
 	record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 	if record.Result == nil || record.Result.OK {
 		t.Fatalf("failure = %+v, want the missing-seam refusal recorded", record.Result)
@@ -2352,23 +2217,59 @@ func operationDiagnosticCode(t *testing.T, record hostops.Record) string {
 	return record.Result.Diagnostic.Code
 }
 
+// hubAssistedFixture builds the manager, store, client and script the
+// hub-assisted deploy and restart tests share: a scripted hub RPC client
+// answering reply and dropping the methods drop matches, attached through the
+// client seam, with channelLost wired to the script's lost channel.
+func hubAssistedFixture(t *testing.T, configPath string, entry hostreg.Host, reply func(method string, params json.RawMessage) (any, error), drop func(method string) bool, seams deploySeams) (*hubHostManager, *hostops.Store, *appwire.Client, *hubRPCScript) {
+	t.Helper()
+	script := &hubRPCScript{lost: make(chan struct{}), respond: reply, drop: drop}
+	client := newScriptedHubClient(t, script)
+	seams.clientAttached = func(string) (*appwire.Client, bool) { return client, true }
+	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, seams)
+	m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
+	return m, store, client, script
+}
+
+// runDeploy mints the standard upgrade token for entry and runs the deploy
+// operation, failing the test when the handler refuses the call.
+func runDeploy(t *testing.T, m *hubHostManager, store *hostops.Store, entry hostreg.Host, operationID string) appwire.HostDeployResponse {
+	t.Helper()
+	token := mintDeployToken(t, store, m, entry, "v0.9.0", true, "v1.2.3")
+	response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+		Name: entry.Name, Token: token.Value, OperationID: operationID,
+	})
+	if err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	return response
+}
+
+// runRestart runs the restart operation against host, binding the request to
+// host's generation and incarnation pair, failing the test when the handler
+// refuses the call.
+func runRestart(t *testing.T, m *hubHostManager, host hostreg.Host, operationID string) appwire.HostRestartResponse {
+	t.Helper()
+	response, err := m.Restart(context.Background(), appwire.HostRestartParams{
+		Name: host.Name, OperationID: operationID, Generation: host.Generation, IncarnationID: host.IncarnationID,
+	})
+	if err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	return response
+}
+
 func TestHubAssistedPushRestartCompletesWithoutSSHProbes(t *testing.T) {
 	entry := deployTestHost()
 	configPath := deployTestConfigPath(t, entry)
 	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 	after := before.Add(time.Minute)
 	counters := &deployCounters{}
-	script := &hubRPCScript{
-		lost: make(chan struct{}),
-		respond: func(string, json.RawMessage) (any, error) {
-			return appwire.HubRestartResponse{Restarting: true, CurrentVersion: "v0.9.0", TargetVersion: "v1.2.3"}, nil
-		},
-	}
-	client := newScriptedHubClient(t, script)
-	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
-		probe:          restartProbeScript(t, "v0.9.0", "v1.2.3", before, after),
-		clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-		counters:       counters,
+	m, store, _, script := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+		return appwire.HubRestartResponse{Restarting: true, CurrentVersion: "v0.9.0", TargetVersion: "v1.2.3"}, nil
+	}, nil, deploySeams{
+		probe:    restartProbeScript(t, "v0.9.0", "v1.2.3", before, after),
+		counters: counters,
 	})
 	var spec sshconn.DeployTargetSpec
 	var marked, cleared, retained atomic.Int64
@@ -2378,8 +2279,6 @@ func TestHubAssistedPushRestartCompletesWithoutSSHProbes(t *testing.T) {
 		afterFacts.Version = "v1.2.3"
 		return deployTestTarget(t, host), afterFacts, nil
 	}
-	m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-	m.cfg.restartHub = hubRestartWireRequest
 	m.cfg.markInPlaceDispatched = func(string, hostops.Holder) error { marked.Add(1); return nil }
 	m.cfg.clearPendingRestart = func(string, hostops.Holder) error { cleared.Add(1); return nil }
 	m.cfg.retainStartupRecovery = func(hostreg.Host, hostops.Holder, string, func() error) error { retained.Add(1); return nil }
@@ -2415,28 +2314,13 @@ func TestHubAssistedRestartTransportDropAndUnsupportedAndNoStompAndRetain(t *tes
 		configPath := deployTestConfigPath(t, entry)
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 		after := before.Add(time.Minute)
-		script := &hubRPCScript{
-			lost:    make(chan struct{}),
-			drop:    func(method string) bool { return method == appwire.MethodEvenerHubRestart },
-			respond: func(string, json.RawMessage) (any, error) { return nil, nil },
-		}
-		client := newScriptedHubClient(t, script)
-		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
-			probe:          restartProbeScript(t, "v0.9.0", "v1.2.3", before, after),
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
+		m, store, _, _ := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) { return nil, nil }, func(method string) bool { return method == appwire.MethodEvenerHubRestart }, deploySeams{
+			probe: restartProbeScript(t, "v0.9.0", "v1.2.3", before, after),
 		})
 		var marked, cleared atomic.Int64
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
 		m.cfg.markInPlaceDispatched = func(string, hostops.Holder) error { marked.Add(1); return nil }
 		m.cfg.clearPendingRestart = func(string, hostops.Holder) error { cleared.Add(1); return nil }
-		token := mintDeployToken(t, store, m, entry, "v0.9.0", true, "v1.2.3")
-		response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: entry.Name, Token: token.Value, OperationID: "op-drop",
-		})
-		if err != nil {
-			t.Fatalf("Deploy: %v", err)
-		}
+		response := runDeploy(t, m, store, entry, "op-drop")
 		waitOperationState(t, store, response.ID, hostops.StateComplete)
 		if marked.Load() != 1 || cleared.Load() != 1 {
 			t.Fatalf("marked=%d cleared=%d, want 1/1", marked.Load(), cleared.Load())
@@ -2448,28 +2332,14 @@ func TestHubAssistedRestartTransportDropAndUnsupportedAndNoStompAndRetain(t *tes
 		configPath := deployTestConfigPath(t, entry)
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 		after := before.Add(time.Minute)
-		script := &hubRPCScript{
-			lost: make(chan struct{}),
-			respond: func(string, json.RawMessage) (any, error) {
-				return nil, appwire.InPlaceRestartUnsupported("not supported")
-			},
-		}
-		client := newScriptedHubClient(t, script)
 		counters := &deployCounters{}
-		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
-			probe:          restartProbeScript(t, "v0.9.0", "v1.2.3", before, after),
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-			counters:       counters,
+		m, store, _, _ := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+			return nil, appwire.InPlaceRestartUnsupported("not supported")
+		}, nil, deploySeams{
+			probe:    restartProbeScript(t, "v0.9.0", "v1.2.3", before, after),
+			counters: counters,
 		})
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
-		token := mintDeployToken(t, store, m, entry, "v0.9.0", true, "v1.2.3")
-		response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: entry.Name, Token: token.Value, OperationID: "op-unsupported",
-		})
-		if err != nil {
-			t.Fatalf("Deploy: %v", err)
-		}
+		response := runDeploy(t, m, store, entry, "op-unsupported")
 		waitOperationState(t, store, response.ID, hostops.StateComplete)
 		if counters.restarts.Load() != 1 {
 			t.Fatalf("SSH restarts = %d, want 1", counters.restarts.Load())
@@ -2479,27 +2349,11 @@ func TestHubAssistedRestartTransportDropAndUnsupportedAndNoStompAndRetain(t *tes
 	t.Run("update-in-progress fails without SSH stomp", func(t *testing.T) {
 		entry := deployTestHost()
 		configPath := deployTestConfigPath(t, entry)
-		script := &hubRPCScript{
-			lost: make(chan struct{}),
-			respond: func(string, json.RawMessage) (any, error) {
-				return nil, appwire.UpdateInProgress("another update is running")
-			},
-		}
-		client := newScriptedHubClient(t, script)
 		counters := &deployCounters{}
-		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-			counters:       counters,
-		})
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
-		token := mintDeployToken(t, store, m, entry, "v0.9.0", true, "v1.2.3")
-		response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: entry.Name, Token: token.Value, OperationID: "op-busy",
-		})
-		if err != nil {
-			t.Fatalf("Deploy: %v", err)
-		}
+		m, store, _, _ := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+			return nil, appwire.UpdateInProgress("another update is running")
+		}, nil, deploySeams{counters: counters})
+		response := runDeploy(t, m, store, entry, "op-busy")
 		record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 		if code := operationDiagnosticCode(t, record); code != appwire.HostDiagnosticCodeRestartFailed {
 			t.Fatalf("diagnostic = %q, want %q", code, appwire.HostDiagnosticCodeRestartFailed)
@@ -2513,33 +2367,19 @@ func TestHubAssistedRestartTransportDropAndUnsupportedAndNoStompAndRetain(t *tes
 		entry := deployTestHost()
 		configPath := deployTestConfigPath(t, entry)
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-		script := &hubRPCScript{
-			lost: make(chan struct{}),
-			respond: func(string, json.RawMessage) (any, error) {
-				return appwire.HubRestartResponse{Restarting: true}, nil
-			},
-		}
-		client := newScriptedHubClient(t, script)
-		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		m, store, _, _ := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+			return appwire.HubRestartResponse{Restarting: true}, nil
+		}, nil, deploySeams{
 			probe: probeScript(t,
 				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
 				hubcore.HostRuntimeProbe{Version: "v1.2.3", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
 			),
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
 		})
 		var marked, cleared, retained atomic.Int64
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
 		m.cfg.markInPlaceDispatched = func(string, hostops.Holder) error { marked.Add(1); return nil }
 		m.cfg.clearPendingRestart = func(string, hostops.Holder) error { cleared.Add(1); return nil }
 		m.cfg.retainStartupRecovery = func(hostreg.Host, hostops.Holder, string, func() error) error { retained.Add(1); return nil }
-		token := mintDeployToken(t, store, m, entry, "v0.9.0", true, "v1.2.3")
-		response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-			Name: entry.Name, Token: token.Value, OperationID: "op-retain",
-		})
-		if err != nil {
-			t.Fatalf("Deploy: %v", err)
-		}
+		response := runDeploy(t, m, store, entry, "op-retain")
 		waitOperationState(t, store, response.ID, hostops.StateFailed)
 		if marked.Load() != 1 || cleared.Load() != 0 || retained.Load() != 1 {
 			t.Fatalf("marked=%d cleared=%d retained=%d, want 1/0/1", marked.Load(), cleared.Load(), retained.Load())
@@ -2553,13 +2393,7 @@ func TestDeployRefusedWhenDeployDisabled(t *testing.T) {
 	counters := &deployCounters{}
 	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{counters: counters})
 	m.cfg.deployDisabled = func() bool { return true }
-	token := mintDeployToken(t, store, m, entry, "v0.9.0", true, "v1.2.3")
-	response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-		Name: entry.Name, Token: token.Value, OperationID: "op-disabled",
-	})
-	if err != nil {
-		t.Fatalf("Deploy: %v", err)
-	}
+	response := runDeploy(t, m, store, entry, "op-disabled")
 	record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 	if code := operationDiagnosticCode(t, record); code != appwire.HostDiagnosticCodeDeployDisabled {
 		t.Fatalf("diagnostic = %q, want %q", code, appwire.HostDiagnosticCodeDeployDisabled)
@@ -2576,19 +2410,14 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 	after := before.Add(time.Minute)
 	const observedLaunch = "/opt/evener/evener"
-	script := &hubRPCScript{
-		lost: make(chan struct{}),
-		respond: func(method string, _ json.RawMessage) (any, error) {
-			if method == appwire.MethodEvenerHubRestart {
-				return appwire.HubRestartResponse{Restarting: true}, nil
-			}
-			return nil, appwire.MethodNotFound(method)
-		},
-	}
-	client := newScriptedHubClient(t, script)
 	var probes atomic.Int32
 	var gotSpec sshconn.DeployTargetSpec
-	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+	m, store, _, _ := hubAssistedFixture(t, configPath, entry, func(method string, _ json.RawMessage) (any, error) {
+		if method == appwire.MethodEvenerHubRestart {
+			return appwire.HubRestartResponse{Restarting: true}, nil
+		}
+		return nil, appwire.MethodNotFound(method)
+	}, nil, deploySeams{
 		probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
 			if probes.Add(1) <= 2 {
 				return hubcore.HostRuntimeProbe{
@@ -2601,10 +2430,7 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 				LaunchPath: observedLaunch, RestartSupported: true,
 			}, nil
 		},
-		clientAttached: func(string) (*appwire.Client, bool) { return client, true },
 	})
-	m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-	m.cfg.restartHub = hubRestartWireRequest
 	m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
 		gotSpec = spec
 		facts.Version = buildinfo.Version()
@@ -2636,25 +2462,17 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 		const nonInstallableLaunch = "/opt/evener/current/evener-hub"
 		var deploys atomic.Int32
 		counters := &deployCounters{}
-		script := &hubRPCScript{
-			lost: make(chan struct{}),
-			respond: func(string, json.RawMessage) (any, error) {
-				return appwire.HubRestartResponse{Restarting: true}, nil
-			},
-		}
-		client := newScriptedHubClient(t, script)
-		m, _, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		m, _, _, script := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+			return appwire.HubRestartResponse{Restarting: true}, nil
+		}, nil, deploySeams{
 			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
 				return hubcore.HostRuntimeProbe{
 					Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before,
 					LaunchPath: nonInstallableLaunch, RestartSupported: true,
 				}, nil
 			},
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-			counters:       counters,
+			counters: counters,
 		})
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
 		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
 			deploys.Add(1)
 			facts.Version = buildinfo.Version()
@@ -2785,25 +2603,17 @@ func TestDeployInPlaceRestartMatchesTargetPath(t *testing.T) {
 			configPath := deployTestConfigPath(t, entry)
 			before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 			after := before.Add(time.Minute)
-			script := &hubRPCScript{
-				lost: make(chan struct{}),
-				respond: func(string, json.RawMessage) (any, error) {
-					return appwire.HubRestartResponse{Restarting: true}, nil
-				},
-			}
-			client := newScriptedHubClient(t, script)
 			counters := &deployCounters{}
-			m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			m, store, _, script := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+				return appwire.HubRestartResponse{Restarting: true}, nil
+			}, nil, deploySeams{
 				restartVersion: buildinfo.Version(),
 				probe: probeScript(t,
 					hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: tc.launchPath, ResolvedLaunchPath: tc.resolvedLaunchPath, RestartSupported: true},
 					hubcore.HostRuntimeProbe{Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after, LaunchPath: tc.launchPath, ResolvedLaunchPath: tc.resolvedLaunchPath, RestartSupported: true},
 				),
-				clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-				counters:       counters,
+				counters: counters,
 			})
-			m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-			m.cfg.restartHub = hubRestartWireRequest
 			if tc.installerFallback {
 				m.cfg.willPush = func(sshconn.Preflight) bool { return false }
 			}
@@ -2861,34 +2671,20 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 			configPath := deployTestConfigPath(t, entry)
 			before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 			after := before.Add(time.Minute)
-			script := &hubRPCScript{
-				lost: make(chan struct{}),
-				drop: func(string) bool { return dropPipe },
-				respond: func(string, json.RawMessage) (any, error) {
-					return appwire.HubRestartResponse{Restarting: true, TargetVersion: "v1.2.3"}, nil
-				},
-			}
-			client := newScriptedHubClient(t, script)
 			counters := &deployCounters{}
-			m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			m, store, _, _ := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+				return appwire.HubRestartResponse{Restarting: true, TargetVersion: "v1.2.3"}, nil
+			}, func(string) bool { return dropPipe }, deploySeams{
 				facts: func(_ context.Context, host hostreg.Host) (hubcore.HostPlanFacts, error) {
 					f := deployTestFacts(host)
 					f.Version = "v1.2.3"
 					return hostPlanFactsFromPreflight(host, f, after), nil
 				},
-				probe:          restartProbeScript(t, "v0.9.0", "v1.2.3", before, after),
-				clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-				counters:       counters,
+				probe:    restartProbeScript(t, "v0.9.0", "v1.2.3", before, after),
+				counters: counters,
 			})
-			m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-			m.cfg.restartHub = hubRestartWireRequest
-			live, _ := registry.Get(entry.Name)
-			response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-				Name: entry.Name, OperationID: fmt.Sprintf("op-disk-%t", dropPipe), Generation: live.Generation, IncarnationID: live.IncarnationID,
-			})
-			if err != nil {
-				t.Fatalf("Restart: %v", err)
-			}
+			live, _ := m.cfg.hosts.Get(entry.Name)
+			response := runRestart(t, m, live, fmt.Sprintf("op-disk-%t", dropPipe))
 			waitOperationState(t, store, response.ID, hostops.StateComplete)
 			if counters.restarts.Load() != 0 {
 				t.Fatalf("SSH restarts = %d, want 0", counters.restarts.Load())
@@ -2903,34 +2699,21 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 		after := before.Add(time.Minute)
 		const recordedLaunch = "/opt/custom/bin/evener"
-		script := &hubRPCScript{
-			lost: make(chan struct{}),
-			respond: func(string, json.RawMessage) (any, error) {
-				return appwire.HubRestartResponse{Restarting: true}, nil
-			},
-		}
-		client := newScriptedHubClient(t, script)
-		m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		m, store, _, script := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+			return appwire.HubRestartResponse{Restarting: true}, nil
+		}, nil, deploySeams{
 			probe: probeScript(t,
 				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: recordedLaunch, RestartSupported: true},
 				hubcore.HostRuntimeProbe{Version: "v2.0.0", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: recordedLaunch, RestartSupported: true},
 			),
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
 		})
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
 		var checkedPath string
 		m.cfg.checkInstalledProtocol = func(_ context.Context, host hostreg.Host, _ sshconn.Preflight) (string, error) {
 			checkedPath = host.EvenerPath
 			return "", fmt.Errorf("%w: %s speaks newer protocol", sshconn.ErrHostProtocolNewer, host.EvenerPath)
 		}
-		live, _ := registry.Get(entry.Name)
-		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-			Name: entry.Name, OperationID: "op-newer-proto", Generation: live.Generation, IncarnationID: live.IncarnationID,
-		})
-		if err != nil {
-			t.Fatalf("Restart: %v", err)
-		}
+		live, _ := m.cfg.hosts.Get(entry.Name)
+		response := runRestart(t, m, live, "op-newer-proto")
 		record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 		if checkedPath != recordedLaunch {
 			t.Fatalf("checkedPath = %q, want %q", checkedPath, recordedLaunch)
@@ -2949,32 +2732,19 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		configPath := deployTestConfigPath(t, entry)
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 		after := before.Add(time.Minute)
-		script := &hubRPCScript{
-			lost: make(chan struct{}),
-			respond: func(string, json.RawMessage) (any, error) {
-				return appwire.HubRestartResponse{Restarting: true}, nil
-			},
-		}
-		client := newScriptedHubClient(t, script)
 		counters := &deployCounters{}
-		m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		m, store, _, script := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+			return appwire.HubRestartResponse{Restarting: true}, nil
+		}, nil, deploySeams{
 			restartVersion: "v1.0.0",
 			probe: probeScript(t,
 				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: "/opt/evener/bin/evener", RestartSupported: false},
 				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: "/opt/evener/bin/evener", RestartSupported: false},
 			),
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-			counters:       counters,
+			counters: counters,
 		})
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
-		live, _ := registry.Get(entry.Name)
-		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-			Name: entry.Name, OperationID: "op-no-launch", Generation: live.Generation, IncarnationID: live.IncarnationID,
-		})
-		if err != nil {
-			t.Fatalf("Restart: %v", err)
-		}
+		live, _ := m.cfg.hosts.Get(entry.Name)
+		response := runRestart(t, m, live, "op-no-launch")
 		waitOperationState(t, store, response.ID, hostops.StateComplete)
 		if script.called(appwire.MethodEvenerHubRestart) {
 			t.Fatal("evener/hub/restart ran when modern probe reported restartSupported=false")
@@ -2990,32 +2760,19 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		configPath := deployTestConfigPath(t, entry)
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 		after := before.Add(time.Minute)
-		script := &hubRPCScript{
-			lost: make(chan struct{}),
-			respond: func(method string, _ json.RawMessage) (any, error) {
-				return nil, appwire.MethodNotFound(method)
-			},
-		}
-		client := newScriptedHubClient(t, script)
 		counters := &deployCounters{}
-		m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		m, store, _, script := hubAssistedFixture(t, configPath, entry, func(method string, _ json.RawMessage) (any, error) {
+			return nil, appwire.MethodNotFound(method)
+		}, nil, deploySeams{
 			restartVersion: "v1.0.0",
 			probe: probeScript(t,
 				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before},
 				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &after},
 			),
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-			counters:       counters,
+			counters: counters,
 		})
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
-		live, _ := registry.Get(entry.Name)
-		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-			Name: entry.Name, OperationID: "op-no-launch-method-not-found", Generation: live.Generation, IncarnationID: live.IncarnationID,
-		})
-		if err != nil {
-			t.Fatalf("Restart: %v", err)
-		}
+		live, _ := m.cfg.hosts.Get(entry.Name)
+		response := runRestart(t, m, live, "op-no-launch-method-not-found")
 		waitOperationState(t, store, response.ID, hostops.StateComplete)
 		if !script.called(appwire.MethodEvenerHubRestart) {
 			t.Fatal("evener/hub/restart was not attempted when probe omitted metadata on unset evener_path")
@@ -3028,24 +2785,16 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		entry := deployTestHost()
 		configPath := deployTestConfigPath(t, entry)
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-		script := &hubRPCScript{
-			lost: make(chan struct{}),
-			respond: func(string, json.RawMessage) (any, error) {
-				return appwire.HubRestartResponse{Restarting: true, CurrentVersion: "v1.0.0", TargetVersion: "v2.0.0"}, nil
-			},
-		}
-		client := newScriptedHubClient(t, script)
-		m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		m, store, _, _ := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+			return appwire.HubRestartResponse{Restarting: true, CurrentVersion: "v1.0.0", TargetVersion: "v2.0.0"}, nil
+		}, nil, deploySeams{
 			probe: probeScript(t,
 				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
 				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
 			),
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
 		})
 		var retainedVersion string
 		var retainedHasValidator bool
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
 		m.cfg.checkInstalledProtocol = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) (string, error) {
 			return "v2.0.0", nil
 		}
@@ -3054,13 +2803,8 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 			retainedHasValidator = validate != nil
 			return nil
 		}
-		live, _ := registry.Get(entry.Name)
-		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-			Name: entry.Name, OperationID: "op-standalone-retain", Generation: live.Generation, IncarnationID: live.IncarnationID,
-		})
-		if err != nil {
-			t.Fatalf("Restart: %v", err)
-		}
+		live, _ := m.cfg.hosts.Get(entry.Name)
+		response := runRestart(t, m, live, "op-standalone-retain")
 		waitOperationState(t, store, response.ID, hostops.StateFailed)
 		if retainedVersion != "v2.0.0" || !retainedHasValidator {
 			t.Fatalf("retainStartupRecovery got version=%q hasValidator=%v, want \"v2.0.0\" and true", retainedVersion, retainedHasValidator)
@@ -3071,35 +2815,22 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		entry := deployTestHost()
 		configPath := deployTestConfigPath(t, entry)
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-		script := &hubRPCScript{
-			lost: make(chan struct{}),
-			respond: func(string, json.RawMessage) (any, error) {
-				return appwire.HubRestartResponse{Restarting: true}, nil
-			},
-		}
-		client := newScriptedHubClient(t, script)
 		counters := &deployCounters{}
-		m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		m, store, _, script := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+			return appwire.HubRestartResponse{Restarting: true}, nil
+		}, nil, deploySeams{
 			probe: probeScript(t,
 				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
 			),
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-			counters:       counters,
+			counters: counters,
 		})
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
 		var validatedHost hostreg.Host
 		m.cfg.validateEndpointConfig = func(_ context.Context, host hostreg.Host, _ sshconn.Preflight) error {
 			validatedHost = host
 			return fmt.Errorf("%w: host %q endpoint inspection: toml: line 1: malformed config", sshconn.ErrSSHStart, host.Name)
 		}
-		live, _ := registry.Get(entry.Name)
-		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-			Name: entry.Name, OperationID: "op-bad-toml", Generation: live.Generation, IncarnationID: live.IncarnationID,
-		})
-		if err != nil {
-			t.Fatalf("Restart: %v", err)
-		}
+		live, _ := m.cfg.hosts.Get(entry.Name)
+		response := runRestart(t, m, live, "op-bad-toml")
 		record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 		if validatedHost.EvenerPath != entry.EvenerPath {
 			t.Fatalf("validatedHost.EvenerPath = %q, want %q", validatedHost.EvenerPath, entry.EvenerPath)
@@ -3116,30 +2847,17 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		entry := deployTestHost()
 		configPath := deployTestConfigPath(t, entry)
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-		script := &hubRPCScript{
-			lost: make(chan struct{}),
-			respond: func(string, json.RawMessage) (any, error) {
-				return nil, appwire.RestartConfigInvalid("restart config validation: toml syntax error")
-			},
-		}
-		client := newScriptedHubClient(t, script)
 		counters := &deployCounters{}
-		m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		m, store, _, script := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+			return nil, appwire.RestartConfigInvalid("restart config validation: toml syntax error")
+		}, nil, deploySeams{
 			probe: probeScript(t,
 				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
 			),
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-			counters:       counters,
+			counters: counters,
 		})
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
-		live, _ := registry.Get(entry.Name)
-		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-			Name: entry.Name, OperationID: "op-remote-bad-symlink", Generation: live.Generation, IncarnationID: live.IncarnationID,
-		})
-		if err != nil {
-			t.Fatalf("Restart: %v", err)
-		}
+		live, _ := m.cfg.hosts.Get(entry.Name)
+		response := runRestart(t, m, live, "op-remote-bad-symlink")
 		record := waitOperationState(t, store, response.ID, hostops.StateFailed)
 		if !script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
 			t.Fatalf("hub/restart called=%t sshRestarts=%d, want true and 0 on remote restart-config-invalid", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
@@ -3182,14 +2900,8 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 			return func() bool { return true }, nil
 		}
 		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
 		live, _ := registry.Get(entry.Name)
-		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-			Name: entry.Name, OperationID: "op-attach-first-inplace", Generation: live.Generation, IncarnationID: live.IncarnationID,
-		})
-		if err != nil {
-			t.Fatalf("Restart: %v", err)
-		}
+		response := runRestart(t, m, live, "op-attach-first-inplace")
 		waitOperationState(t, store, response.ID, hostops.StateComplete)
 		if !script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
 			t.Fatalf("hub/restart called=%t sshRestarts=%d, want true and 0 for attach-first standalone restart", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
@@ -3267,12 +2979,7 @@ func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 				}
 			}
 			live, _ := registry.Get(entry.Name)
-			response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-				Name: entry.Name, OperationID: "op-timeout-" + tc.mode, Generation: live.Generation, IncarnationID: live.IncarnationID,
-			})
-			if err != nil {
-				t.Fatalf("Restart: %v", err)
-			}
+			response := runRestart(t, m, live, "op-timeout-"+tc.mode)
 			waitOperationState(t, store, response.ID, tc.wantState)
 			m.cfg.opsWG.Wait()
 			if counters.restarts.Load() != tc.wantSSHRestarts {
@@ -3295,21 +3002,15 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 		after := before.Add(time.Minute)
 		counters := &deployCounters{}
-		script := &hubRPCScript{
-			lost: make(chan struct{}),
-			respond: func(string, json.RawMessage) (any, error) {
-				return appwire.HubRestartResponse{Restarting: true, CurrentVersion: "v0.9.0", TargetVersion: "eeeeeee"}, nil
-			},
-		}
-		client := newScriptedHubClient(t, script)
-		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		m, store, _, script := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+			return appwire.HubRestartResponse{Restarting: true, CurrentVersion: "v0.9.0", TargetVersion: "eeeeeee"}, nil
+		}, nil, deploySeams{
 			probe: probeScript(t,
 				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
 				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
 				hubcore.HostRuntimeProbe{Version: "eeeeeee", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: entry.EvenerPath, RestartSupported: true},
 			),
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-			counters:       counters,
+			counters: counters,
 		})
 		origChannel := buildinfo.Channel
 		t.Cleanup(func() { buildinfo.Channel = origChannel })
@@ -3329,9 +3030,6 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 			afterFacts.Version = "eeeeeee"
 			return deployTestTarget(t, host), afterFacts, nil
 		}
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
-
 		planResult, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
 		if err != nil || planResult.HostPlanPlanned == nil {
 			t.Fatalf("Plan = (%+v, %v), want planned", planResult, err)
@@ -3448,27 +3146,19 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 		after := before.Add(time.Minute)
 		counters := &deployCounters{}
-		script := &hubRPCScript{
-			lost: make(chan struct{}),
-			respond: func(string, json.RawMessage) (any, error) {
-				return appwire.HubRestartResponse{Restarting: true}, nil
-			},
-		}
-		client := newScriptedHubClient(t, script)
-		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		m, store, _, script := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+			return appwire.HubRestartResponse{Restarting: true}, nil
+		}, nil, deploySeams{
 			restartVersion: "abcdef1",
 			probe: probeScript(t,
 				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: "/Users/jesse/.local/bin/evener", ResolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener", RestartSupported: true},
 				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: "/Users/jesse/.local/bin/evener", ResolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener", RestartSupported: true},
 				hubcore.HostRuntimeProbe{Version: "abcdef1", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: "/Users/jesse/.local/bin/evener", ResolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener", RestartSupported: true},
 			),
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-			counters:       counters,
+			counters: counters,
 		})
 		m.cfg.willPush = func(sshconn.Preflight) bool { return false }
 		m.cfg.checkChannelTip = func(context.Context, string) (string, error) { return "abcdef1234567890", nil }
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
 		m.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
 			switch p {
 			case "/usr/local/bin/evener", "/Users/jesse/.local/bin/evener", "/Users/jesse/.local/share/evener/bin/evener":
@@ -3510,26 +3200,18 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 		after := before.Add(time.Minute)
 		const customServing = "/opt/custom/bin/evener"
 		counters := &deployCounters{}
-		script := &hubRPCScript{
-			lost: make(chan struct{}),
-			respond: func(string, json.RawMessage) (any, error) {
-				return appwire.HubRestartResponse{Restarting: true, CurrentVersion: "v0.9.0", TargetVersion: "abcdef1"}, nil
-			},
-		}
-		client := newScriptedHubClient(t, script)
-		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		m, store, _, script := hubAssistedFixture(t, configPath, entry, func(string, json.RawMessage) (any, error) {
+			return appwire.HubRestartResponse{Restarting: true, CurrentVersion: "v0.9.0", TargetVersion: "abcdef1"}, nil
+		}, nil, deploySeams{
 			probe: probeScript(t,
 				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: customServing, RestartSupported: true},
 				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: customServing, RestartSupported: true},
 				hubcore.HostRuntimeProbe{Version: "abcdef1", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: customServing, RestartSupported: true},
 			),
-			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
-			counters:       counters,
+			counters: counters,
 		})
 		m.cfg.willPush = func(sshconn.Preflight) bool { return false }
 		m.cfg.checkChannelTip = func(context.Context, string) (string, error) { return "abcdef1234567890", nil }
-		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
-		m.cfg.restartHub = hubRestartWireRequest
 		var gotSpec sshconn.DeployTargetSpec
 		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
 			gotSpec = spec

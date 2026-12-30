@@ -24,7 +24,8 @@ func EventSeqCompare(a, b Event) int { return cmp.Compare(a.Seq, b.Seq) }
 
 // Fold reconstructs the current JobRecord for each job by applying events in
 // seq order. The first job_finished for a job fixes its terminal_generation and
-// terminal status; later terminal writes do not overwrite them.
+// terminal status; later terminal writes do not overwrite them, unless the first
+// one is runtime_lost and a later one says how the job really ended.
 func Fold(events []Event) map[string]*JobRecord {
 	return foldOrderedEvents(orderedBySeq(events))
 }
@@ -343,19 +344,21 @@ func (f *watchSendFold) apply(e Event) {
 
 func applyEvent(r *JobRecord, e Event) {
 	// A job's lifecycle only advances: once its status is terminal the first
-	// terminal write is final (no later event reopens it), and the
-	// notification state climbs not_armed -> pending -> delivered and never
-	// falls back. These are the reducer's load-bearing monotonicity guarantees;
-	// asserting them at the mutation point traps a regression here rather than at
-	// some distant reader. The condition re-reads r after the switch, so it is
-	// guarded out of production builds along with the no-op Hold.
+	// terminal write is final (no later event reopens it, and only an end that
+	// was seen replaces one that nobody saw), and within one terminal
+	// generation the notification state climbs not_armed -> pending ->
+	// delivered and never falls back. These are the reducer's load-bearing
+	// monotonicity guarantees; asserting them at the mutation point traps a
+	// regression here rather than at some distant reader. The condition re-reads
+	// r after the switch, so it is guarded out of production builds along with
+	// the no-op Hold.
 	if invariant.Enabled {
-		prevStatus := r.Status
+		prevStatus, prevLost, prevGen := r.Status, r.Reason == reasonRuntimeLost, r.TerminalGen
 		prevNotify := notifyRank(r.NotifyState)
 		defer func() {
-			invariant.Hold(!prevStatus.IsTerminal() || r.Status == prevStatus,
+			invariant.Hold(!prevStatus.IsTerminal() || r.Status == prevStatus || (prevLost && r.Status.IsTerminal()),
 				"job %s terminal status regressed: %s -> %s", r.JobID, prevStatus, r.Status)
-			invariant.Hold(notifyRank(r.NotifyState) >= prevNotify,
+			invariant.Hold(notifyRank(r.NotifyState) >= prevNotify || (prevLost && r.TerminalGen != prevGen),
 				"job %s notification state regressed: rank %d -> %d", r.JobID, prevNotify, notifyRank(r.NotifyState))
 		}()
 	}
@@ -393,8 +396,14 @@ func applyEvent(r *JobRecord, e Event) {
 		}
 	case EventJobFinished:
 		// First terminal write wins; later ones are duplicates/reconstructions.
+		// runtime_lost only says that nobody saw the end, so an end that was seen
+		// replaces it, and its own notice is then the one that is due.
 		if r.Status.IsTerminal() {
-			return
+			if r.Reason != reasonRuntimeLost || e.Reason == reasonRuntimeLost || !e.Status.IsTerminal() {
+				return
+			}
+			r.NotifyState = NotifyNotArmed
+			r.NotificationProvenance = nil
 		}
 		// The event says the run is over, so the status it carries must state what
 		// the end was. A nonterminal status here is a malformed finish: the record

@@ -12,22 +12,18 @@ import {
   serializeChord,
   WireError,
 } from "@evener/appwire-client";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { parseKeybinding } from "tinykeys";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { keybindingsRegistry } from "../../../keybindings/appRegistry";
 import { createKeybindingDispatcher } from "../../../keybindings/dispatcher";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { connectionStore } from "../../../stores/connection";
 import { keybindingsStore, resetKeybindingsStoreForTests } from "../../../stores/keybindings";
 import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
 import { KeybindingsSection } from "./keybindings";
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 function resetRegistryToDefaults(): void {
   for (const binding of keybindingsRegistry.getState().bindings) {
@@ -40,11 +36,18 @@ function overridesPayload(revision: number, rules: KeybindingsRule[]): Keybindin
   return { version: 1, revision, rules };
 }
 
+/** Sets the hub's `keybindingsSettings` feature on the connected client. */
+async function setSupport(client: FakeClient, supported: boolean): Promise<void> {
+  await act(async () => {
+    connectionStore.setState({
+      features: { ...(await client.connect()).features, keybindingsSettings: supported },
+    });
+  });
+}
+
 async function wireClient(client: FakeClient, supported: boolean): Promise<void> {
   connectionStore.getState().connect(client);
-  connectionStore.setState({
-    features: { ...(await client.connect()).features, keybindingsSettings: supported },
-  });
+  await setSupport(client, supported);
   await keybindingsStore.getState().refreshOverrides();
 }
 
@@ -188,14 +191,8 @@ test("a folded capture survives changing another setting", async () => {
 
 test("a retained capture save does not steal focus from shortcut search", async () => {
   const client = await wireEditableClient();
-  let resolvePatch: ((value: KeybindingsOverrides) => void) | undefined;
-  client.on(
-    "evener/settings/keybindings/patch",
-    () =>
-      new Promise<KeybindingsOverrides>((resolve) => {
-        resolvePatch = resolve;
-      }),
-  );
+  const patch = deferred<KeybindingsOverrides>();
+  client.on("evener/settings/keybindings/patch", () => patch.promise);
   renderEditor();
   const box = await enterCapture("Open the command palette");
   fireEvent.keyDown(box, { key: "y", ctrlKey: true });
@@ -203,7 +200,7 @@ test("a retained capture save does not steal focus from shortcut search", async 
   await waitFor(() => expect(patchCallsOf(client)).toHaveLength(1));
   const search = screen.getByRole("textbox", { name: "Search shortcuts" });
   await userEvent.setup().click(search);
-  resolvePatch?.(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+Y" }]));
+  patch.resolve(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+Y" }]));
   await waitFor(() => expect(screen.queryByRole("textbox", { name: /Press the new shortcut/ })).toBeNull());
   expect(document.activeElement).toBe(search);
 });
@@ -240,8 +237,7 @@ test("the cheatsheet row shows the platform $mod chord (its ? trigger is a secon
 test("the character-key toggle persists through the prefs store", async () => {
   renderEditor();
   const toggle = screen.getByRole("switch", { name: "Character-key shortcuts" });
-  // Default ON (the WCAG 2.1.4 turn-off exists, per the p4 plan's Design
-  // decision 3).
+  // Default ON (the WCAG 2.1.4 turn-off exists).
   expect(toggle.getAttribute("aria-checked")).toBe("true");
 
   await userEvent.setup().click(toggle);
@@ -333,7 +329,7 @@ test("validation warnings from the applied payload are listed quietly", async ()
   expect(customizedActions()).toEqual([]);
 });
 
-// --- Phase 4b: the capture-based editor ------------------------------------
+// --- the capture-based editor ----------------------------------------------
 
 /** A supported hub whose patch echoes the requested rules back at the next
  * revision - the hub's real apply-and-confirm behavior, minimal. */
@@ -347,6 +343,18 @@ async function wireEditableClient(initial: KeybindingsRule[] = []): Promise<Fake
   });
   await wireClient(client, true);
   return client;
+}
+
+/** Squats palette.open's default chord with a foreign binding, so a support
+ * drop's un-apply restore exact-matches, throws, and rolls back. */
+function squatPaletteDefault(): void {
+  act(() => {
+    keybindingsRegistry.getState().registerBinding({
+      id: "foreign.squatter",
+      actionId: "foreign.action",
+      chord: "Control+[Meta]+K",
+    });
+  });
 }
 
 function patchCallsOf(client: FakeClient) {
@@ -588,9 +596,7 @@ test("the section is read-only while the hub's overrides are still loading, then
   );
   client.on("evener/settings/keybindings/patch", (params) => overridesPayload(2, params.config.rules));
   connectionStore.getState().connect(client);
-  connectionStore.setState({
-    features: { ...(await client.connect()).features, keybindingsSettings: true },
-  });
+  await setSupport(client, true);
   renderEditor();
 
   // hubSupport is "supported" but nothing is loaded for THIS hub yet: no
@@ -1137,14 +1143,8 @@ test("a keydown reported only via keyCode 229 records nothing and does not save"
 test("a save resolving after a click-away cancel does not clobber a reopened capture", async () => {
   const client = new FakeClient("ready");
   client.on("evener/settings/keybindings/get", () => overridesPayload(1, []));
-  let resolvePatch: ((value: KeybindingsOverrides) => void) | undefined;
-  client.on(
-    "evener/settings/keybindings/patch",
-    () =>
-      new Promise<KeybindingsOverrides>((resolve) => {
-        resolvePatch = resolve;
-      }),
-  );
+  const patch = deferred<KeybindingsOverrides>();
+  client.on("evener/settings/keybindings/patch", () => patch.promise);
   await wireClient(client, true);
   renderEditor();
 
@@ -1163,7 +1163,7 @@ test("a save resolving after a click-away cancel does not clobber a reopened cap
   expect(captureState(reopened)).toBe("idle");
 
   // The stale save resolves: the reopened capture stays open and untouched.
-  resolvePatch?.(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
+  patch.resolve(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
   await waitFor(() => expect(keybindingsStore.getState().revision).toBe(2));
   expect(captureBox()).toBe(reopened);
   expect(captureState(reopened)).toBe("idle");
@@ -1172,11 +1172,8 @@ test("a save resolving after a click-away cancel does not clobber a reopened cap
 test("a stale save's error does not surface into a reopened capture", async () => {
   const client = new FakeClient("ready");
   client.on("evener/settings/keybindings/get", () => overridesPayload(1, []));
-  let rejectPatch: ((error: Error) => void) | undefined;
-  const pendingPatch = new Promise<KeybindingsOverrides>((_resolve, reject) => {
-    rejectPatch = reject;
-  });
-  client.on("evener/settings/keybindings/patch", () => pendingPatch);
+  const pendingPatch = deferred<KeybindingsOverrides>();
+  client.on("evener/settings/keybindings/patch", () => pendingPatch.promise);
   await wireClient(client, true);
   renderEditor();
 
@@ -1195,8 +1192,8 @@ test("a stale save's error does not surface into a reopened capture", async () =
   // failed patch, capture or not; what the generation token guards is the
   // row/capture continuation.)
   await act(async () => {
-    rejectPatch?.(new Error("hub exploded"));
-    await expect(pendingPatch).rejects.toThrow("hub exploded");
+    pendingPatch.reject(new Error("hub exploded"));
+    await expect(pendingPatch.promise).rejects.toThrow("hub exploded");
   });
   expect(within(rowFor("Open the command palette")).queryByRole("alert")).toBeNull();
   // The current capture survives the old write's failure without inheriting
@@ -1208,21 +1205,19 @@ test("a stale save's error does not surface into a reopened capture", async () =
 // Writes serialize at the store: an edit made while ANOTHER row's write is
 // in flight queues behind it (no controls are disabled - the queue absorbs
 // the concurrency), composes its expectedRevision and payload from the
-// first write's confirmed state, and - via the finding-13 generation token
-// - still cannot touch a capture that was cancelled while it queued.
+// first write's confirmed state, and still cannot touch a capture that was
+// cancelled while it queued.
 test("a save queued behind another row's in-flight write lands in order and ignores its cancelled capture", async () => {
   const client = new FakeClient("ready");
   client.on("evener/settings/keybindings/get", () =>
     overridesPayload(1, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]),
   );
   let firstExpectedRevision: number | undefined;
-  let resolveFirstPatch: ((value: KeybindingsOverrides) => void) | undefined;
+  const firstPatch = deferred<KeybindingsOverrides>();
   client.on("evener/settings/keybindings/patch", (params) => {
     if (firstExpectedRevision === undefined) {
       firstExpectedRevision = params.expectedRevision;
-      return new Promise<KeybindingsOverrides>((resolve) => {
-        resolveFirstPatch = resolve;
-      });
+      return firstPatch.promise;
     }
     return overridesPayload(params.expectedRevision + 1, params.config.rules);
   });
@@ -1252,7 +1247,7 @@ test("a save queued behind another row's in-flight write lands in order and igno
   // PATCH #1 lands: the queued save composes against the post-Reset state
   // (expectedRevision 2, rules WITHOUT the dropped palette override) and
   // applies to the store...
-  resolveFirstPatch?.(overridesPayload((firstExpectedRevision ?? 0) + 1, []));
+  firstPatch.resolve(overridesPayload((firstExpectedRevision ?? 0) + 1, []));
   await waitFor(() => expect(patchCallsOf(client)).toHaveLength(2));
   expect(patchCallsOf(client)[1]?.params).toEqual({
     expectedRevision: 2,
@@ -1338,9 +1333,9 @@ test("a conflicting chord is rejected pre-flight: inline message, no hub write, 
       .bindings.filter((b) => b.actionId === ACTIONS.composerFocus)
       .map((b) => b.id),
   ).toEqual([ACTIONS.composerFocus, `${ACTIONS.composerFocus}#mod-twin`]);
-  // The recorded (conflicting) chord stands while this capture lives
-  // (finding 30): the way to another chord is cancel and RE-CAPTURE, and
-  // the fresh capture then saves clean.
+  // The recorded (conflicting) chord stands while this capture lives: the
+  // way to another chord is cancel and RE-CAPTURE, and the fresh capture
+  // then saves clean.
   fireEvent.keyDown(captureBox(), { key: "m", ctrlKey: true });
   expect(within(captureBox()).getByText("P")).toBeTruthy();
   fireEvent.keyDown(captureBox(), { key: "Escape" });
@@ -1584,11 +1579,8 @@ test("Escape cancels the capture and does NOT fire settings.close; outside captu
 test("support loss retains the proposal and an old in-flight save cannot close it", async () => {
   const client = new FakeClient("ready");
   client.on("evener/settings/keybindings/get", () => overridesPayload(1, []));
-  let resolvePatch: ((value: KeybindingsOverrides) => void) | undefined;
-  const pendingPatch = new Promise<KeybindingsOverrides>((resolve) => {
-    resolvePatch = resolve;
-  });
-  client.on("evener/settings/keybindings/patch", () => pendingPatch);
+  const pendingPatch = deferred<KeybindingsOverrides>();
+  client.on("evener/settings/keybindings/patch", () => pendingPatch.promise);
   await wireClient(client, true);
   renderEditor();
 
@@ -1599,19 +1591,15 @@ test("support loss retains the proposal and an old in-flight save cannot close i
   await waitFor(() => expect(patchCallsOf(client)).toHaveLength(1));
 
   // Support drops while the save is in flight: retain intent, not authority.
-  await act(async () => {
-    connectionStore.setState({
-      features: { ...(await client.connect()).features, keybindingsSettings: false },
-    });
-  });
+  await setSupport(client, false);
   expect(captureBox()).toBe(box);
   expect(keysOf(box)).toEqual(["Ctrl", "P"]);
   expect(screen.queryByRole("button", { name: /shortcut for Open the command palette/ })).toBeNull();
 
   // The stale save resolves: it cannot mark the retained proposal saved.
   await act(async () => {
-    resolvePatch?.(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
-    await pendingPatch;
+    pendingPatch.resolve(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
+    await pendingPatch.promise;
   });
   expect(captureBox()).toBe(box);
   fireEvent.keyDown(box, { key: "Enter" });
@@ -1627,22 +1615,14 @@ test("support recovery retains the proposal and Escape cancels it with focus res
   fireEvent.keyDown(box, { key: "y", ctrlKey: true });
 
   // Support drops: saving is unavailable, not the proposal itself.
-  await act(async () => {
-    connectionStore.setState({
-      features: { ...(await client.connect()).features, keybindingsSettings: false },
-    });
-  });
+  await setSupport(client, false);
   expect(captureBox()).toBe(box);
   fireEvent.keyDown(box, { key: "Enter" });
   expect(patchCallsOf(client)).toHaveLength(0);
   expect(screen.queryByRole("button", { name: /shortcut for Open the command palette/ })).toBeNull();
 
   // Support returns and the store reads canonical state without a write.
-  await act(async () => {
-    connectionStore.setState({
-      features: { ...(await client.connect()).features, keybindingsSettings: true },
-    });
-  });
+  await setSupport(client, true);
   await waitFor(() => expect(keybindingsStore.getState().loaded).toBe(true));
   expect(captureBox()).toBe(box);
   expect(keysOf(box)).toEqual(["Ctrl", "Y"]);
@@ -1679,7 +1659,7 @@ test("a persisted rule skipped by validation shows Reset, and clicking it drops 
 
   const row = rowFor("Toggle the sidebar");
   const reset = within(row).getByRole("button", { name: "Reset" });
-  // An action with no raw rule shows no Reset (regression).
+  // An action with no raw rule shows no Reset.
   expect(within(rowFor("Open the command palette")).queryByRole("button", { name: "Reset" })).toBeNull();
   // The Customized marker stays on the effective bindings: the skipped rule
   // changed nothing, so no marker.
@@ -1695,11 +1675,11 @@ test("a persisted rule skipped by validation shows Reset, and clicking it drops 
   await waitFor(() => expect(within(rowFor("Toggle the sidebar")).queryByRole("button", { name: "Reset" })).toBeNull());
 });
 
-// Finding 33: a preflight rejection (a Reset that would re-conflict a
-// restored default) sets ONLY the row error - hubError stays null by design,
-// so the hubError transition cannot clear it. The next confirmed hub payload
-// (here a `changed` notification from an edit made elsewhere) supersedes the
-// bindings the error described, and the apply-serial bump clears the row error.
+// A preflight rejection (a Reset that would re-conflict a restored default)
+// sets ONLY the row error - hubError stays null by design, so the hubError
+// transition cannot clear it. The next confirmed hub payload (here a `changed`
+// notification from an edit made elsewhere) supersedes the bindings the error
+// described, and the apply-serial bump clears the row error.
 test("a Reset preflight rejection's row error clears on the next confirmed payload", async () => {
   const client = await wireEditableClient([
     { action: ACTIONS.composerFocus, chord: "Control+K" },
@@ -1729,23 +1709,17 @@ test("a Reset preflight rejection's row error clears on the next confirmed paylo
   expect(keybindingsStore.getState().hubError).toBeNull();
 });
 
-// Finding 33, fence half: a write QUEUED in a ready generation that a
-// support flap ends rejects at the call-time fence - throw-only, hubError
-// stays null by design (finding 22) - leaving a row error no hubError
-// transition can clear. The next confirmed payload clears it.
+// A write QUEUED in a ready generation that a support flap ends rejects at
+// the call-time fence - throw-only, hubError stays null by design - leaving
+// a row error no hubError transition can clear. The next confirmed payload
+// clears it.
 test("a generation-fenced queued write's row error clears on the next confirmed payload", async () => {
   const client = new FakeClient("ready");
   client.on("evener/settings/keybindings/get", () =>
     overridesPayload(3, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]),
   );
-  let resolvePatch: ((value: KeybindingsOverrides) => void) | undefined;
-  client.on(
-    "evener/settings/keybindings/patch",
-    () =>
-      new Promise<KeybindingsOverrides>((resolve) => {
-        resolvePatch = resolve;
-      }),
-  );
+  const patch = deferred<KeybindingsOverrides>();
+  client.on("evener/settings/keybindings/patch", () => patch.promise);
   await wireClient(client, true);
   renderEditor();
 
@@ -1758,22 +1732,14 @@ test("a generation-fenced queued write's row error clears on the next confirmed 
   // A support flap ends the ready generation: the flap-back begins a NEW
   // generation and re-refreshes (revision 3 again), confirming state - that
   // apply-serial bump happens BEFORE either row error exists.
-  await act(async () => {
-    connectionStore.setState({
-      features: { ...(await client.connect()).features, keybindingsSettings: false },
-    });
-  });
-  await act(async () => {
-    connectionStore.setState({
-      features: { ...(await client.connect()).features, keybindingsSettings: true },
-    });
-  });
+  await setSupport(client, false);
+  await setSupport(client, true);
   await waitFor(() => expect(keybindingsStore.getState().loaded).toBe(true));
 
   // Write 1's response lands in the DEAD generation (dropped, synthesized
   // resolution); write 2 then executes and the call-time fence throws - the
   // composer row shows the error while hubError stays null.
-  resolvePatch?.(overridesPayload(4, []));
+  patch.resolve(overridesPayload(4, []));
   const composerRow = rowFor("Focus the composer");
   await within(composerRow).findByRole("alert");
   expect(keybindingsStore.getState().hubError).toBeNull();
@@ -1790,11 +1756,11 @@ test("a generation-fenced queued write's row error clears on the next confirmed 
   await waitFor(() => expect(within(composerRow).queryByRole("alert")).toBeNull());
 });
 
-// Finding 35: after an un-apply ROLLBACK on support loss the hubError alert
-// reports the old overrides still in effect; the status line must not
-// contradict it by claiming the built-in defaults. (Clean unsupported keeps
-// the defaults wording - pinned by the pre-existing "does not support synced
-// keybinding overrides" test.)
+// After an un-apply ROLLBACK on support loss the hubError alert reports the
+// old overrides still in effect; the status line must not contradict it by
+// claiming the built-in defaults. (Clean unsupported keeps the defaults
+// wording - pinned by the "a hub that predates the feature shows a quiet
+// unsupported status and the defaults" test.)
 test("a wedged support loss keeps the overrides firing and the status does not claim the defaults are in effect", async () => {
   const client = await wireEditableClient([{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
   renderEditor();
@@ -1803,18 +1769,8 @@ test("a wedged support loss keeps the overrides firing and the status does not c
   // the support drop's un-apply restore exact-matches, throws, and rolls
   // back. palette.open's default is $mod+K with legacyEitherMod, so the
   // restored base serializes "Control+[Meta]+K" (Meta OPTIONAL).
-  act(() => {
-    keybindingsRegistry.getState().registerBinding({
-      id: "foreign.squatter",
-      actionId: "foreign.action",
-      chord: "Control+[Meta]+K",
-    });
-  });
-  await act(async () => {
-    connectionStore.setState({
-      features: { ...(await client.connect()).features, keybindingsSettings: false },
-    });
-  });
+  squatPaletteDefault();
+  await setSupport(client, false);
 
   await screen.findByRole("alert");
   expect(readOnlyReason()).toBe("unsupported-overrides-retained");
@@ -1825,13 +1781,13 @@ test("a wedged support loss keeps the overrides firing and the status does not c
   expect(within(row).getByText("P")).toBeTruthy();
 });
 
-// Finding 37: the round-3 gate locks editing while hubError is set, and a
-// successful refresh clears it - the error block offers a Retry control that
-// re-drives the refresh. The control unmounts the moment the refresh starts
-// (refreshFor's entry clears hubError), so a double-click has no second
-// target; the in-flight window with a PRESERVED rollback error disables it
-// instead (separate test).
-test("a failed patch locks editing and shows a Retry that re-drives the refresh and restores editability (finding 37)", async () => {
+// The gate locks editing while hubError is set, and a successful refresh
+// clears it - the error block offers a Retry control that re-drives the
+// refresh. The control unmounts the moment the refresh starts (refreshFor's
+// entry clears hubError), so a double-click has no second target; the
+// in-flight window with a PRESERVED rollback error disables it instead
+// (separate test).
+test("a failed patch locks editing and shows a Retry that re-drives the refresh and restores editability", async () => {
   const client = new FakeClient("ready");
   let pending: Promise<KeybindingsOverrides> | undefined;
   client.on("evener/settings/keybindings/get", () => pending ?? overridesPayload(1, []));
@@ -1844,7 +1800,7 @@ test("a failed patch locks editing and shows a Retry that re-drives the refresh 
   renderEditor();
 
   // A transient server error: the PATCH rejects on the live generation, so
-  // hubError surfaces and editing locks behind the round-3 gate.
+  // hubError surfaces and editing locks behind the gate.
   await userEvent.setup().click(within(rowFor("Open the command palette")).getByRole("button", { name: "Unbind" }));
   await waitFor(() =>
     expect(keybindingsStore.getState().hubError).toBe(friendlyErrorMessage(new Error("hub exploded"))),
@@ -1874,37 +1830,27 @@ test("a failed patch locks editing and shows a Retry that re-drives the refresh 
   await screen.findByRole("button", { name: "Change the shortcut for Open the command palette" });
 });
 
-// Finding 37: on an unsupported hub a refresh cannot help (refreshFor's
-// entry guard refuses it) - no Retry, even when the rollback alert is
-// showing (that state's retry is connection-change-driven, findings 31/35).
-test("Retry does not appear on an unsupported hub, even with the rollback alert (finding 37)", async () => {
+// On an unsupported hub a refresh cannot help (refreshFor's entry guard
+// refuses it) - no Retry, even when the rollback alert is showing (that
+// state's retry is connection-change-driven).
+test("Retry does not appear on an unsupported hub, even with the rollback alert", async () => {
   const client = await wireEditableClient([{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
   renderEditor();
-  // The wedge rolls the support drop's un-apply back (finding-35 staging):
-  // the rollback alert shows, but the hub is unsupported - no Retry.
-  act(() => {
-    keybindingsRegistry.getState().registerBinding({
-      id: "foreign.squatter",
-      actionId: "foreign.action",
-      chord: "Control+[Meta]+K",
-    });
-  });
-  await act(async () => {
-    connectionStore.setState({
-      features: { ...(await client.connect()).features, keybindingsSettings: false },
-    });
-  });
+  // The wedge rolls the support drop's un-apply back: the rollback alert
+  // shows, but the hub is unsupported - no Retry.
+  squatPaletteDefault();
+  await setSupport(client, false);
   await screen.findByRole("alert");
   expect(readOnlyReason()).toBe("unsupported-overrides-retained");
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
 
-// Finding 37, in-flight window: through a rewire rollback the hubError is
+// In the in-flight window, through a rewire rollback the hubError is
 // PRESERVED while the new hub's refresh is in flight (unapplyRolledBack), so
 // the Retry control stays mounted - disabled while hubLoading, making a
 // double-click a no-op. When the refresh lands and clears the error, the
 // control unmounts.
-test("Retry is disabled while a refresh is in flight through the rollback window (finding 37)", async () => {
+test("Retry is disabled while a refresh is in flight through the rollback window", async () => {
   const clientA = new FakeClient("ready");
   clientA.on("evener/settings/keybindings/get", () =>
     overridesPayload(3, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]),
@@ -1914,13 +1860,7 @@ test("Retry is disabled while a refresh is in flight through the rollback window
 
   // The wedge: a foreign binding squatting palette.open's default chord, so
   // the rewire's un-apply restore throws and rolls back.
-  act(() => {
-    keybindingsRegistry.getState().registerBinding({
-      id: "foreign.squatter",
-      actionId: "foreign.action",
-      chord: "Control+[Meta]+K",
-    });
-  });
+  squatPaletteDefault();
   const clientB = new FakeClient("ready");
   let resolveGet: ((p: KeybindingsOverrides) => void) | undefined;
   clientB.on(
@@ -1931,11 +1871,7 @@ test("Retry is disabled while a refresh is in flight through the rollback window
       }),
   );
   act(() => connectionStore.getState().connect(clientB));
-  await act(async () => {
-    connectionStore.setState({
-      features: { ...(await clientB.connect()).features, keybindingsSettings: true },
-    });
-  });
+  await setSupport(clientB, true);
   await waitFor(() => expect(keybindingsStore.getState().hubLoading).toBe(true));
   expect(keybindingsStore.getState().hubError).not.toBeNull();
 

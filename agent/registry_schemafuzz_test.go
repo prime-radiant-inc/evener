@@ -81,14 +81,6 @@ func TestToolArgsSchemaFuzz(t *testing.T) {
 	}
 	emitDir, bucketsPath, _ := promoter.PersistPaths(pkgDir, t.TempDir(), filepath.Join(t.TempDir(), "buckets.json"))
 	adapter := &toolArgsAdapter{schemas: schemas, emitDir: emitDir}
-	validGenerators := make(map[string]*rapid.Generator[any], len(tools))
-	for _, td := range tools {
-		generator, err := projectedToolGenerator(td.params)
-		if err != nil {
-			t.Fatalf("tool %q schema projection: %v", td.name, err)
-		}
-		validGenerators[td.name] = generator
-	}
 	store, err := promoter.OpenBucketStore(bucketsPath)
 	if err != nil {
 		t.Fatalf("OpenBucketStore: %v", err)
@@ -111,12 +103,7 @@ func TestToolArgsSchemaFuzz(t *testing.T) {
 		if rapid.Bool().Draw(rt, "adjacent") {
 			mode = schemagen.Adjacent
 		}
-		var value any
-		if mode == schemagen.Valid {
-			value = validGenerators[td.name].Draw(rt, "args")
-		} else {
-			value = schemagen.Generator(td.params, mode).Draw(rt, "args")
-		}
+		value := schemagen.Generator(td.params, mode).Draw(rt, "args")
 
 		// Mirror ExecuteCall's real decode path exactly: marshal the generated
 		// value and json.Unmarshal it into map[string]any (numbers become

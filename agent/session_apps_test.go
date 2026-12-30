@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/htmlapps"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
@@ -413,7 +414,7 @@ func TestSessionAppsRestore(t *testing.T) {
 		t.Fatalf("bundled guide discovery: %v", err)
 	}
 	for _, route := range []string{"model_tool", "user_slash"} {
-		batch, err := s.prepareSkillActivations(t.Context(), []skillInvocation{{Name: "building-html-apps", Route: route, InvocationID: "html-guide"}})
+		batch, err := s.prepareSkillActivations(t.Context(), []skillstate.Invocation{{Name: "building-html-apps", Route: route, InvocationID: "html-guide"}})
 		if err != nil || len(batch.Items) != 1 || batch.Items[0].Loaded.Descriptor.CatalogName != "building-html-apps" || batch.Items[0].Loaded.Body == "" {
 			t.Fatalf("HTML guide activation via %s: %v", route, err)
 		}
@@ -429,7 +430,7 @@ func TestSessionAppsRestore(t *testing.T) {
 	if _, _, err := tool.ApplyPatch(context.Background(), e, "*** Begin Patch\n*** Add File: "+path+"\n+saved\n*** End Patch"); err != nil {
 		t.Fatal(err)
 	}
-	child, owns, err := s.prepareSubagentEnvironmentFor("", nil, "child")
+	child, owns, err := s.prepareSubagentEnvironmentFor("", nil, "child", "")
 	if err != nil || !owns || child.(*execenv.LocalExecutionEnvironment).AppsDir() != "" {
 		t.Fatalf("child inherited root: %v", err)
 	}

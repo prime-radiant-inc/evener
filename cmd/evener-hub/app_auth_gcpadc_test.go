@@ -10,31 +10,9 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/auth/openai/oaitest"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm/registry"
 )
-
-// vertexInstanceToml is one gcp-adc instance under a custom name with its
-// project and location as instance vars, the shape the hub's add dialog writes.
-const vertexInstanceToml = `[providers.vertex]
-base = "google-vertex"
-[providers.vertex.vars]
-"GOOGLE_VERTEX_PROJECT" = "my-project"
-"GOOGLE_VERTEX_LOCATION" = "global"
-`
-
-// authorizedUserJSON is a syntactically valid Google credential with no real
-// secret in it; google.CredentialsFromJSON accepts the shape without any
-// network or key parsing.
-const authorizedUserJSON = `{"type":"authorized_user","client_id":"cid","client_secret":"csecret","refresh_token":"rtoken"}`
-
-func newVertexController(t *testing.T) (*hubAuthController, string) {
-	t.Helper()
-	oaitest.IsolateOpenAIAuth(t)
-	dir := t.TempDir()
-	// HOME points at an empty directory so no ADC file resolves.
-	ctrl := newTestAuthController(t, dir, t.TempDir(), writeProvidersToml(t, dir, vertexInstanceToml), map[string]string{"HOME": t.TempDir()})
-	return ctrl, dir
-}
 
 func TestAuth_CredentialJsonSet_StoresForGCPADCInstance(t *testing.T) {
 	ctrl, dir := newVertexController(t)
@@ -159,13 +137,9 @@ func TestAuth_CredentialJsonSetRechecksTheInstanceUnderTheCredentialLock(t *test
 	renameProvidersEntry(t, ctrl, tomlPath, strings.ReplaceAll(vertexInstanceToml, "providers.vertex", "providers.vertex2"))
 	ctrl.credMu.Unlock()
 
-	select {
-	case err := <-done:
-		if !errors.Is(err, errNotGCPADCInstance) {
-			t.Fatalf("CredentialJsonSet = %v, want the refusal for the name the rename left behind", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("CredentialJsonSet never returned after the rename released the lock")
+	err := testwait.Receive(t, "the CredentialJsonSet return", done)
+	if !errors.Is(err, errNotGCPADCInstance) {
+		t.Fatalf("CredentialJsonSet = %v, want the refusal for the name the rename left behind", err)
 	}
 	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
 	if v, ok := store.Get("vertex"); ok {

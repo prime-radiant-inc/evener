@@ -4,13 +4,11 @@ import { cp, mkdir, readFile, readdir, readlink, writeFile, rm, symlink } from '
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { candidateFixture, independentPNG, chunk } from './artifact-test-support.mjs';
+import { candidateFixture, chunk, hash, independentPNG, required } from './artifact-test-support.mjs';
 import { fileURLToPath } from 'node:url';
 import { reviewCandidate } from './review.mjs';
 import { gitEnvironment } from './artifacts.mjs';
 
-const required = ['receipt','daily','configuration','extensions'].flatMap(scenario => ['cli','web'].flatMap(surface => ['entry','action','verified'].map(checkpoint => ({scenario,surface,checkpoint}))));
-const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 async function snapshot(root) {
  const result = {};
  for (const entry of await readdir(root,{withFileTypes:true})) {
@@ -66,7 +64,18 @@ test('revision-only and unrelated documentation commits need no replacement',asy
  assert.deepEqual(JSON.parse(await readFile(join(f.out,'summary.json'))),{status:'unchanged',sourceChanged:false,changedFiles:[]});
  assert.deepEqual((await readdir(f.out)).sort(),['refresh.patch','review.md','summary.json']);
 });
-for(const hostile of [false,true]) for(const change of ['source','text','image','evidence']) test(`review and exact binary patch roundtrip: ${change}${hostile?' with hostile Git environment':''}`,async t=>{
+// A repository of the caller's own, and a Git environment that points every command
+// at it.
+async function hostileCaller(f) {
+ const root=join(f.base,'caller');await mkdir(root);
+ const template=join(f.base,'caller-template');await mkdir(template);
+ execFileSync('git',['init','-q',`--template=${template}`],{cwd:root,env:gitEnvironment(root)});
+ await cp(f.published,join(root,'docs/assets/tutorials'),{recursive:true});
+ const config=join(root,'ambient.config');await writeFile(config,'[apply]\n\twhitespace = error\n');
+ return {root,env:{GIT_DIR:join(root,'.git'),GIT_WORK_TREE:root,GIT_CONFIG_GLOBAL:config,GIT_CONFIG_SYSTEM:config,
+  GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'core.worktree',GIT_CONFIG_VALUE_0:root}};
+}
+for(const [change,hostile] of [['source'],['text'],['image'],['evidence'],['image',true]]) test(`review and exact binary patch roundtrip: ${change}${hostile?' with hostile Git environment':''}`,async t=>{
  const f=await fixture(t);const row=f.manifest.rows[0];
  if(change==='source') {
   await writeFile(join(f.repo,'go.mod'),'module changed\n');
@@ -85,37 +94,29 @@ for(const hostile of [false,true]) for(const change of ['source','text','image',
  await f.save();
  // Valid JSON whitespace must roundtrip even when caller Git rejects it.
  if(hostile)await writeFile(join(f.root,'manifest.json'),Buffer.concat([await readFile(join(f.root,'manifest.json')),Buffer.from(' \n')]));
- const before=await snapshot(f.base);const summary=await review(f);
+ const disposable=join(f.base,'disposable');await mkdir(disposable);
+ await cp(f.published,join(disposable,'docs/assets/tutorials'),{recursive:true});
+ const caller=hostile?await hostileCaller(f):undefined;
+ const before=await snapshot(f.base);
+ const ambient=process.env;let summary;
+ try {
+  // Process-wide until the review and the patch are done. Every hostile target is
+  // owned, even when the isolation regresses.
+  if(caller) {
+   process.env={...ambient,...caller.env};
+   assert.equal(execFileSync('git',['rev-parse','--show-toplevel'],{cwd:disposable,encoding:'utf8'}).trim(),caller.root);
+  }
+  summary=await review(f);
+  const after=await snapshot(f.base);delete after.review;assert.deepEqual(after,before);
+  // Real Git applies the binary patch to an owned copy, never the inputs.
+  execFileSync('git',['apply','--check',join(f.out,'refresh.patch')],{cwd:disposable,env:gitEnvironment(disposable),stdio:'pipe'});
+  execFileSync('git',['apply',join(f.out,'refresh.patch')],{cwd:disposable,env:gitEnvironment(disposable),stdio:'pipe'});
+ } finally {process.env=ambient;}
+ if(caller)assert.deepEqual(await snapshot(caller.root),before.caller);
  const expected=['docs/assets/tutorials/manifest.json'];
  if(change==='text')expected.push('docs/assets/tutorials/'+row.text.file);
  if(change==='image')expected.push('docs/assets/tutorials/'+row.file);
  assert.deepEqual(summary,{status:'review-required',sourceChanged:change==='source',changedFiles:expected.sort()});
- const after=await snapshot(f.base);delete after.review;assert.deepEqual(after,before);
- const disposable=join(f.base,'disposable');await mkdir(disposable);
- await cp(f.published,join(disposable,'docs/assets/tutorials'),{recursive:true});
- const ambient=process.env;let caller,callerBefore;
- try {
-  if(hostile) {
-   caller=join(f.base,'caller');await mkdir(caller);
-   const template=join(f.base,'caller-template');await mkdir(template);
-   execFileSync('git',['init','-q',`--template=${template}`],{cwd:caller,env:gitEnvironment(caller)});
-   await cp(f.published,join(caller,'docs/assets/tutorials'),{recursive:true});
-   const config=join(caller,'ambient.config');await writeFile(config,'[apply]\n\twhitespace = error\n');
-   callerBefore=await snapshot(caller);
-   // Process-wide only during these synchronous Git calls, restored on failure.
-   // Every hostile target is owned, even when the isolation below regresses.
-   process.env={...ambient,GIT_DIR:join(caller,'.git'),GIT_WORK_TREE:caller,
-    GIT_CONFIG_GLOBAL:config,GIT_CONFIG_SYSTEM:config,GIT_CONFIG_COUNT:'1',
-    GIT_CONFIG_KEY_0:'core.worktree',GIT_CONFIG_VALUE_0:caller};
-   assert.equal(execFileSync('git',['rev-parse','--show-toplevel'],{cwd:disposable,encoding:'utf8'}).trim(),caller);
-  }
-  // Real Git applies the binary patch to an owned copy, never the inputs.
-  execFileSync('git',['apply','--check',join(f.out,'refresh.patch')],{cwd:disposable,env:gitEnvironment(disposable),stdio:'pipe'});
-  execFileSync('git',['apply',join(f.out,'refresh.patch')],{cwd:disposable,env:gitEnvironment(disposable),stdio:'pipe'});
- } finally {
-  process.env=ambient;
-  if(hostile)assert.deepEqual(await snapshot(caller),callerBefore);
- }
  assert.deepEqual(await snapshot(join(disposable,'docs/assets/tutorials')),await snapshot(f.root));
 });
 for(const mode of ['existing','source-child','candidate-child','published-child','ancestor','relative','symlink-output','symlink-candidate','symlink-published','symlink-source']) test(`review refuses unsafe paths: ${mode}`,async t=>{
@@ -133,20 +134,13 @@ for(const mode of ['existing','source-child','candidate-child','published-child'
  await refusesCLI(f,mode==='existing'?'output-unavailable':'unsafe-path');
  if(mode==='existing')assert.equal(await readFile(join(f.out,'keep'),'utf8'),'sentinel');
 });
-for(const mode of ['revision','source','failed','incomplete','malformed','private-text','private-manifest','extra','traversal','image-symlink']) test(`review rejects invalid candidate before output: ${mode}`,async t=>{
+// One per code the command can report. The validator's rules are in artifacts.test.mjs.
+for(const [mode,code] of [['revision','stale-source'],['private-text','private-data'],['failed','invalid-candidate']]) test(`review rejects invalid candidate before output: ${mode}`,async t=>{
  const f=await fixture(t);const row=f.manifest.rows[0];
  if(mode==='revision')f.git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','later');
- if(mode==='source')await writeFile(join(f.repo,'go.mod'),'module drift\n');
  if(mode==='failed')row.assertions[0].passed=false;
- if(mode==='incomplete')f.manifest.complete=false;
- if(mode==='malformed'){await writeFile(join(f.root,row.file),'invalid');row.sha256=hash('invalid');}
  if(mode==='private-text'){await writeFile(join(f.root,row.text.file),'credential-canary');row.text.sha256=hash('credential-canary');}
- if(mode==='private-manifest')f.manifest.note='/Users/private/path';
- if(mode==='extra')await writeFile(join(f.root,'raw.log'),'private');
- if(mode==='traversal')row.file='../escape.png';
- if(mode==='image-symlink'){await rm(join(f.root,row.file));await symlink(join(f.published,row.file),join(f.root,row.file));}
  await f.save();
- const code=['revision','source'].includes(mode)?'stale-source':mode.startsWith('private-')?'private-data':'invalid-candidate';
  await refusesCLI(f,code);await assert.rejects(readFile(join(f.out,'refresh.patch')));
 });
 test('review distinguishes invalid published evidence',async t=>{

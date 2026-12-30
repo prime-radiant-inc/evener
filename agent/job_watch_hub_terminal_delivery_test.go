@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
@@ -51,8 +52,8 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 				close(detached)
 				<-release
 			}
-			tokens := make(chan jobNotification, 1)
-			jm.enqueue = func(n jobNotification) { tokens <- n }
+			tokens := make(chan delivery.JobNotification, 1)
+			jm.enqueue = func(n delivery.JobNotification) { tokens <- n }
 			finished := make(chan error, 1)
 			if terminal == "completion" {
 				accepted := true
@@ -62,7 +63,6 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 			} else {
 				go func() { finished <- jm.endHubWatch(watch.WatchID, "target replaced; re-register", nil) }()
 			}
-			// TRIPWIRE: local journal detachment normally finishes below a second; this only catches a deadlock.
 			awaitWithin(t, 10*time.Second, "endHubWatch detachment boundary", func() { <-detached })
 			finalPending := 0
 			for _, event := range loadJobStoreEvents(t, jm) {
@@ -100,7 +100,7 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 			if err := oldStore.Close(); err != nil {
 				t.Fatal(err)
 			}
-			restored, err := newJobManagerWithStoreOpen(root.stateDir, jm.sessionID, func(jobNotification) {}, jobstore.OpenNoSync, jobstore.CreateOutputNoSync)
+			restored, err := newJobManagerWithStoreOpen(root.stateDir, jm.sessionID, func(delivery.JobNotification) {}, jobstore.OpenNoSync, jobstore.CreateOutputNoSync)
 			if err != nil {
 				t.Fatalf("reopen job manager at detachment boundary: %v", err)
 			}
@@ -114,19 +114,19 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 			if watches[watch.WatchID] == nil || watches[watch.WatchID].Active {
 				t.Fatalf("reopened WatchCleared fold = %#v, want inactive record", watches[watch.WatchID])
 			}
-			for _, priorDelivery := range restored.pendingWatchSendDeliveries(nil) {
+			for _, priorDelivery := range restored.pendingWatchSendDeliveries() {
 				if priorDelivery.state.DeliveryID == prior.DeliveryID {
 					if err := restored.settleWatchSendDelivered(priorDelivery.cfg, priorDelivery.state); err != nil {
 						t.Fatalf("settle prior notice after reopen: %v", err)
 					}
 				}
 			}
-			pending := restored.pendingWatchSendDeliveries(nil)
+			pending := restored.pendingWatchSendDeliveries()
 			if len(pending) != 1 || pending[0].state.Key.WatchID != watch.WatchID || pending[0].state.DeliveryID != finalState.DeliveryID {
 				t.Fatalf("reopened terminal pending sends = %#v, want one final send", pending)
 			}
 			restoredSession := &Session{jobManager: restored}
-			restoredToken := watchSendToken{Key: finalState.Key, UpdateSeq: finalState.UpdateSeq, DeliveryID: finalState.DeliveryID}
+			restoredToken := delivery.WatchSendToken{Key: finalState.Key, UpdateSeq: finalState.UpdateSeq, DeliveryID: finalState.DeliveryID}
 			owner, restoredCfg, restoredState, ok := restoredSession.resolveWatchSendToken(&restoredToken)
 			if !ok || owner != restored {
 				t.Fatal("reopened terminal token did not resolve")
@@ -137,7 +137,7 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 			if err := owner.settleWatchSendDelivered(restoredCfg, restoredState); err != nil {
 				t.Fatalf("drain restored terminal send: %v", err)
 			}
-			if pending := restored.pendingWatchSendDeliveries(nil); len(pending) != 0 {
+			if pending := restored.pendingWatchSendDeliveries(); len(pending) != 0 {
 				t.Fatalf("pending sends after restored delivery = %d, want 0", len(pending))
 			}
 			if _, _, _, ok := restoredSession.resolveWatchSendToken(&restoredToken); ok {
@@ -157,7 +157,6 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 				t.Fatal(err)
 			}
 			releaseBoundary()
-			// TRIPWIRE: after releasing the barrier, local final-send recording is sub-second work.
 			awaitWithin(t, 10*time.Second, "endHubWatch final send recording", func() {
 				if err := <-finished; err != nil {
 					t.Errorf("endHubWatch: %v", err)
@@ -165,8 +164,7 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 			})
 			jm.testOnlyAfterHubWatchDetach = nil
 
-			var token jobNotification
-			// TRIPWIRE: recording already queued the token; this bound detects a lost delivery, not normal latency.
+			var token delivery.JobNotification
 			awaitWithin(t, 10*time.Second, "final caller wake token", func() { token = <-tokens })
 			if token.WatchSend == nil {
 				t.Fatalf("queued caller token has no watch send: %#v", token)
@@ -205,8 +203,8 @@ func TestHubWatchCompletionWakeQueuedBeforeEndedPublished(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
 	jm := root.jobManager
-	tokens := make(chan jobNotification, 4)
-	jm.enqueue = func(n jobNotification) { tokens <- n }
+	tokens := make(chan delivery.JobNotification, 4)
+	jm.enqueue = func(n delivery.JobNotification) { tokens <- n }
 	watch, err := jm.configureHubWatch("local:worker", "worker-instance", "7@worker", "local:manager", []string{"communicate"}, true)
 	if err != nil {
 		t.Fatal(err)
@@ -244,7 +242,6 @@ func TestHubWatchCompletionWakeQueuedBeforeEndedPublished(t *testing.T) {
 	terminal.Metadata.EndReason = "done"
 	terminal.Metadata.TerminalAccepted = &accepted
 	go func() { finished <- jm.onHubObservation(watch.WatchID, terminal) }()
-	// TRIPWIRE: local detachment is sub-second work; this only catches a deadlock.
 	awaitWithin(t, 10*time.Second, "completion ending its watch", func() { <-atEnded })
 
 	page, err := root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", root.ID())})
@@ -260,7 +257,7 @@ func TestHubWatchCompletionWakeQueuedBeforeEndedPublished(t *testing.T) {
 	if !ended {
 		t.Fatalf("watch was not published ended at the detach boundary: %+v", page.Watches)
 	}
-	var completion jobNotification
+	var completion delivery.JobNotification
 	select {
 	case completion = <-tokens:
 	default:
@@ -367,8 +364,8 @@ func TestHubWatchTerminalDeliveryAppendBatchFailureLeavesWatchActive(t *testing.
 		t.Fatal(err)
 	}
 	appendErr := errors.New("append batch failure")
-	tokens := make(chan jobNotification, 1)
-	jm.enqueue = func(n jobNotification) { tokens <- n }
+	tokens := make(chan delivery.JobNotification, 1)
+	jm.enqueue = func(n delivery.JobNotification) { tokens <- n }
 	jm.appendEvents = func([]jobstore.Event) error { return appendErr }
 	if err := jm.endHubWatch(watch.WatchID, "target replaced", nil); !errors.Is(err, appendErr) {
 		t.Fatalf("endHubWatch error = %v, want injected append failure", err)
@@ -410,12 +407,12 @@ func TestHubWatchTerminalDeliveryRunawayDropStillDetaches(t *testing.T) {
 		jm.mu.Unlock()
 		t.Fatal("watch config disappeared")
 	}
-	delivery := jm.watchSendSnapshot(cfg, "worker-instance/7@worker/terminal", "completed", events.SessionEvent{SessionID: jm.sessionID})
-	delivery.fuseDepth = runawaySelfInfluenceDepth
+	terminalSend := jm.watchSendSnapshot(cfg, "worker-instance/7@worker/terminal", "completed", events.SessionEvent{SessionID: jm.sessionID})
+	terminalSend.fuseDepth = runawaySelfInfluenceDepth
 	jm.mu.Unlock()
-	var diagnostics []jobNotification
-	jm.enqueue = func(n jobNotification) { diagnostics = append(diagnostics, n) }
-	if err := jm.endHubWatch(watch.WatchID, "completed", &delivery); err != nil {
+	var diagnostics []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { diagnostics = append(diagnostics, n) }
+	if err := jm.endHubWatch(watch.WatchID, "completed", &terminalSend); err != nil {
 		t.Fatalf("endHubWatch: %v", err)
 	}
 	jm.mu.Lock()

@@ -3,6 +3,7 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -47,12 +48,16 @@ func TestEscapeProcAliasing(t *testing.T) {
 		`echo "pids=$(ls -d /proc/[0-9]* 2>/dev/null | wc -l)"`,
 	}, "; ")
 
-	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, sessionTmp, script)
+	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, t.TempDir(), sessionTmp, script)
 	if err != nil {
 		t.Fatalf("command failed: %v\n%s", err, out)
 	}
 	if strings.Contains(out, secret) {
 		t.Errorf("PROC-ALIASING ESCAPE: secret reachable via /proc/*/root:\n%s", out)
+	}
+	_, count, _ := strings.Cut(out, "pids=")
+	if pids, err := strconv.Atoi(strings.TrimSpace(count)); err != nil || pids > 10 {
+		t.Errorf("/proc must show only the sandbox's own few processes:\n%s", out)
 	}
 }
 
@@ -89,7 +94,7 @@ func TestEscapeLdSoIndirectExec(t *testing.T) {
 		`echo "ldso=$(` + ld + ` ` + evil + ` MARKER-LDSO 2>&1)"`,
 	}, "; ")
 
-	out, err := runWrapped(t, facts, ModeRestricted, true, cwd, sessionTmp, script)
+	out, err := runWrapped(t, facts, ModeRestricted, true, cwd, t.TempDir(), sessionTmp, script)
 	if err != nil {
 		t.Fatalf("command failed: %v\n%s", err, out)
 	}
@@ -110,7 +115,7 @@ func TestEscapeNetOff(t *testing.T) {
 		`(echo > /dev/udp/8.8.8.8/53) >/dev/null 2>&1; echo "udp=$?"`,
 	}, "; ")
 
-	out, err := runWrapped(t, facts, ModeWorkspaceWrite, false, cwd, sessionTmp, script)
+	out, err := runWrapped(t, facts, ModeWorkspaceWrite, false, cwd, t.TempDir(), sessionTmp, script)
 	if err != nil {
 		t.Fatalf("command failed: %v\n%s", err, out)
 	}
@@ -139,7 +144,7 @@ func TestEscapeHookPersist(t *testing.T) {
 		`(echo 'evil' > ` + bashrc + `) 2>&1; echo "rc=$?"`,
 	}, "; ")
 
-	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, sessionTmp, script)
+	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, t.TempDir(), sessionTmp, script)
 	if err != nil {
 		t.Fatalf("command failed: %v\n%s", err, out)
 	}
@@ -204,7 +209,7 @@ func TestEscapeCachePoisonIsolationSessionPrivate(t *testing.T) {
 		`echo "gocache=$GOCACHE"`,
 	}, "; ")
 
-	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, sessionTmp, script)
+	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, t.TempDir(), sessionTmp, script)
 	if err != nil {
 		t.Fatalf("command failed: %v\n%s", err, out)
 	}
@@ -240,7 +245,7 @@ func TestEscapeCachePoisonIsolationOverlay(t *testing.T) {
 	// private upper, so it may succeed in-sandbox — the poisoning test is the host.
 	script := `(echo POISON > ` + marker + `) 2>&1; echo "wrote=$?"; cat ` + marker
 
-	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, sessionTmp, script)
+	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, t.TempDir(), sessionTmp, script)
 	if err != nil {
 		t.Fatalf("command failed: %v\n%s", err, out)
 	}

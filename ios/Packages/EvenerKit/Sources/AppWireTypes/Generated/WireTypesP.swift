@@ -388,6 +388,46 @@ public struct PendingMutation: Codable, Hashable, Sendable {
     }
 }
 
+public struct PendingMutationsChangedParams: Codable, Hashable, Sendable {
+    public var threadId: String
+    public var ref: String
+    public var pendingMutations: [PendingMutation]
+
+    public init(
+        threadId: String = "",
+        ref: String = "",
+        pendingMutations: [PendingMutation] = []
+    ) {
+        self.threadId = threadId
+        self.ref = ref
+        self.pendingMutations = pendingMutations
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case threadId
+        case ref
+        case pendingMutations
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = PendingMutationsChangedParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.threadId = try container.decodeIfPresent(String.self, forKey: .threadId) ?? ""
+        self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
+        self.pendingMutations = try container.decodeIfPresent([PendingMutation].self, forKey: .pendingMutations) ?? []
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.threadId, forKey: .threadId)
+        try container.encode(self.ref, forKey: .ref)
+        try container.encode(self.pendingMutations, forKey: .pendingMutations)
+    }
+}
+
 public struct PendingQuestion: Codable, Hashable, Sendable {
     public var question: String
     public var options: [String]
@@ -988,13 +1028,9 @@ public struct PluginEntry: Codable, Hashable, Sendable {
     public var gitCommitSha: String
     public var installedAt: Int
     public var lastUpdated: Int
-    /// UpdateAvailable is true when the last evener/plugin/checkUpdates found a
-    /// newer version: a newer remote commit for a git-backed plugin, or new
-    /// contents in its marketplace, which the check refreshes first, for one
-    /// stored in its marketplace's own repo. Absent means no known update: no check has run,
-    /// the check found the plugin current or could not read its source, or the
-    /// plugin is used in place from a directory. Clients offer Upgrade only when
-    /// it is true.
+    /// UpdateAvailable means a check found a different revision for this
+    /// installation. A missing flag also covers unknown revisions, failed
+    /// checks, and sources used in place. Offer Upgrade only when true.
     public var updateAvailable: Bool
 
     public init(

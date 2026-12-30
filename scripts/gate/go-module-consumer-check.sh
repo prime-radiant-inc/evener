@@ -139,7 +139,7 @@ paths=()
 i=0
 while [ "$i" -lt "${#dirs[@]}" ]; do
 	dir="${dirs[$i]}"
-	path="$(cd "$dir" && GOWORK=off GOFLAGS= go list -m -f '{{.Path}}' 2>/dev/null)" || die "$dir: cannot read the module path from go.mod"
+	path="$(cd "$dir" && GOWORK=off GOFLAGS='' go list -m -f '{{.Path}}' 2>/dev/null)" || die "$dir: cannot read the module path from go.mod"
 	[ -n "$path" ] || die "$dir: go.mod names no module path"
 	j=0
 	while [ "$j" -lt "$i" ]; do
@@ -170,6 +170,7 @@ find_dir_index() {
 # The consumer's sum must cover every external module its graph can select. The
 # per-module sums are incomplete alone (a workspace fills the gaps from its
 # siblings), so use the union, plus go.work.sum when a workspace file is known.
+# shellcheck disable=SC2154 # tmp is assigned by scratch_dir
 sums="$tmp/go.sum"
 sums_raw="$tmp/go.sum.raw"
 : >"$sums_raw"
@@ -214,26 +215,22 @@ while [ "$i" -lt "${#resolved_targets[@]}" ]; do
 	# the main module, so without these lines the offline probe judges the
 	# module cache instead of the requirement — the replaced requirement
 	# resolves at its upstream version, which `go mod download all` under the
-	# same replaces never fetched. Directory replaces stay out (the consumer
-	# already replaces every workspace module, and a relative path would not
-	# resolve from the scratch directory), as does a replace onto a workspace
-	# module. The replaces are read through go's own parser (`go mod edit -json`),
-	# so every syntax it accepts is carried; a directory replace (no version on
-	# the new module) stays out because the consumer already replaces every
-	# workspace module and a relative path would not resolve from the scratch
-	# directory, as does a replace onto a workspace module.
+	# same replaces never fetched. Use Go's parser (`go mod edit -json`) to
+	# handle all valid forms. Skip directory targets (no new version) since
+	# relative paths would resolve from scratch, and skip workspace targets
+	# because the consumer already replaces them.
 	while IFS='|' read -r old oldver new newver; do
 		case "$new" in
 		./* | ../*) continue ;;
 		esac
-		if printf '%s\n' "${paths[@]}" | grep -qxF -- "$new"; then
+		if grep -qxF -- "$new" < <(printf '%s\n' "${paths[@]}"); then
 			continue
 		fi
 		if [ -n "$oldver" ]; then
 			old="$old@$oldver"
 		fi
 		edit_args+=(-replace="$old=$new@$newver")
-	done < <(GOWORK=off GOFLAGS= go mod edit -json "$dir/go.mod" | jq -r '
+	done < <(GOWORK=off GOFLAGS='' go mod edit -json "$dir/go.mod" | jq -r '
 		.Replace[]?
 		| select(.New.Version != null and .New.Version != "")
 		| [.Old.Path, (.Old.Version // ""), .New.Path, .New.Version]
@@ -241,14 +238,14 @@ while [ "$i" -lt "${#resolved_targets[@]}" ]; do
 	')
 	(
 		cd "$consumer" || exit 2
-		GOWORK=off GOFLAGS= go mod edit "${edit_args[@]}"
+		GOWORK=off GOFLAGS='' go mod edit "${edit_args[@]}"
 	) || die "cannot write $consumer/go.mod"
 	cp "$sums" "$consumer/go.sum" || die "cannot write $consumer/go.sum"
 
 	packages=()
 	while IFS= read -r pkg; do
 		[ -n "$pkg" ] && packages+=("$pkg")
-	done < <(cd "$dir" && GOFLAGS= go list -e -f '{{.ImportPath}}' ./... 2>"$consumer/enum.err")
+	done < <(cd "$dir" && GOFLAGS='' go list -e -f '{{.ImportPath}}' ./... 2>"$consumer/enum.err")
 	# With -e, a pattern that matches no package lists the pattern itself
 	# (./...), which a directory outside the workspace does; only the module's
 	# own import paths may reach the probe.
@@ -272,7 +269,7 @@ while [ "$i" -lt "${#resolved_targets[@]}" ]; do
 
 	(
 		cd "$consumer" || exit 2
-		GOWORK=off GOFLAGS= GOPROXY=off go list -mod=readonly -deps "${packages[@]}"
+		GOWORK=off GOFLAGS='' GOPROXY=off go list -mod=readonly -deps "${packages[@]}"
 	) >"$consumer/out" 2>"$consumer/err"
 	status=$?
 	if [ "$status" -eq 0 ]; then

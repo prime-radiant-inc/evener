@@ -197,6 +197,10 @@ Each job has at most one `active_run` (always `running` when present):
      - **Other transient busy/unavailable target states:** persist `pending`
        (`target_busy` or `target_unavailable`) and retry each tick inside
        grace rather than recording a silent skip.
+     - **Stopped session with unfinished input:** input that a stopped session
+       still holds does not hold the fire. The start resumes the session, its
+       daemon runs that input first and refuses the start as busy, and the
+       fire persists `pending` (`target_busy`) and follows on a later tick.
      - **Permanent blockers:** an explicit target that is missing
        (`interrupted`, `target_missing`), a target requiring explicit resume
        (`failed`, `resume_required`), and launch rejection finish immediately
@@ -243,6 +247,8 @@ Needs-you or attention focus.
   scheduled pending attempt is waiting, or with `target_busy` /
   `target_missing` / launch rejection when the target cannot accept a turn,
   and never modifies `last_slot` or re-enables a paused job.
+  A stopped session with unfinished input resumes and refuses with
+  `target_busy` while that input runs.
 - **Delete (`Service.Delete` / `Loop.Cancel`):** Removes `<id>.toml` (returning
   `ErrNotFound` when absent), then cancels any `active_run` (interrupting only
   when `sameActiveTurn` matches, and polling to preserve an already-terminal
@@ -285,7 +291,9 @@ turn-start, history-read, and interrupt paths:
     clearing it; all other waiting states (approval decisions, queued or
     claimed input, unincorporated starts, steering, and notes mutations) block
     transiently inside grace without interrupting, and a running turn with no
-    waiting input is interrupted and started after its fence clears. Other
+    waiting input is interrupted and started after its fence clears. Waiting
+    input counts only while a daemon runs the session; a `notLoaded` or `closed`
+    target is started, because only that start runs its input. Other
     `RequireIdle` refusals become retried pending attempts inside grace rather
     than terminal `target_busy` skips. The hub refreshes the queue projection
     when a notes mutation event commits so pending `notes/human/set` reaches

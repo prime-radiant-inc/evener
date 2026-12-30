@@ -10,52 +10,11 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
-
-// TestCovClearDescendantReceiverWatchByID covers clearDescendantReceiverWatchByID: a thin wrapper around
-// clearStableReceiverWatchByID.
-func TestCovClearDescendantReceiverWatchByID(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	// No delegate controller, no subagents — should return (zero, false, nil).
-	res, found, err := s.clearDescendantReceiverWatchByID("watch_nonexistent")
-	if err != nil {
-		t.Fatalf("clearDescendantReceiverWatchByID: %v", err)
-	}
-	if found {
-		t.Fatal("should not find watch with no controller")
-	}
-	if res.Watching {
-		t.Fatal("result should not be watching")
-	}
-}
-
-// TestCovWatchInspectFound covers watchInspectFound.
-func TestCovWatchInspectFound(t *testing.T) {
-	t.Parallel()
-	// Empty result — not found.
-	if watchInspectFound(jobWatchInspectToolResult{}) {
-		t.Fatal("empty result should not be found")
-	}
-
-	// Watching=true — found.
-	if !watchInspectFound(jobWatchInspectToolResult{Watching: true}) {
-		t.Fatal("watching=true should be found")
-	}
-
-	// Source non-empty — found.
-	if !watchInspectFound(jobWatchInspectToolResult{Source: "job_1"}) {
-		t.Fatal("source non-empty should be found")
-	}
-
-	// EndReason non-empty — found.
-	if !watchInspectFound(jobWatchInspectToolResult{EndReason: "cleared"}) {
-		t.Fatal("end_reason non-empty should be found")
-	}
-}
 
 // TestCovMarshalBoundedJSON covers marshalBoundedJSON.
 func TestCovMarshalBoundedJSON2(t *testing.T) {
@@ -275,349 +234,7 @@ func TestCovJobTypeArrayArg2(t *testing.T) {
 	}
 }
 
-// TestCovWatchArgsFromToolArgs covers watchArgsFromToolArgs: validation branches.
-func TestCovWatchArgsFromToolArgs2(t *testing.T) {
-	t.Parallel()
-	// Missing operation.
-	_, err := watchArgsFromToolArgs(map[string]any{})
-	if err == nil || !strings.Contains(err.Error(), "operation is required") {
-		t.Fatalf("missing op: %v", err)
-	}
-
-	// Using "target" instead of "source".
-	_, err = watchArgsFromToolArgs(map[string]any{"operation": "create", "target": "job_1"})
-	if err == nil || !strings.Contains(err.Error(), "uses source, not target") {
-		t.Fatalf("target arg: %v", err)
-	}
-
-	// Using "job_id" instead of "source": the same refusal, because the
-	// job-status family spells its identifier job_id and a transferred call
-	// must name the watch source.
-	_, err = watchArgsFromToolArgs(map[string]any{"operation": "create", "job_id": "job_1"})
-	if err == nil || !strings.Contains(err.Error(), "uses source, not target or job_id") {
-		t.Fatalf("job_id arg: %v", err)
-	}
-
-	// Using "send" as public arg.
-	_, err = watchArgsFromToolArgs(map[string]any{"operation": "create", "source": "job_1", "send": map[string]any{}})
-	if err == nil || !strings.Contains(err.Error(), "send is not a public argument") {
-		t.Fatalf("send arg: %v", err)
-	}
-
-	// Using "receiver_session_id".
-	_, err = watchArgsFromToolArgs(map[string]any{"operation": "create", "source": "job_1", "receiver_session_id": "x"})
-	if err == nil || !strings.Contains(err.Error(), "derives its receiver") {
-		t.Fatalf("receiver_session_id: %v", err)
-	}
-
-	// Using "receiver_delegate_id".
-	_, err = watchArgsFromToolArgs(map[string]any{"operation": "create", "source": "job_1", "receiver_delegate_id": "x"})
-	if err == nil || !strings.Contains(err.Error(), "derives its receiver") {
-		t.Fatalf("receiver_delegate_id: %v", err)
-	}
-
-	// Create without source.
-	_, err = watchArgsFromToolArgs(map[string]any{"operation": "create"})
-	if err == nil || !strings.Contains(err.Error(), "source is required") {
-		t.Fatalf("create without source: %v", err)
-	}
-
-	// List with source — error.
-	_, err = watchArgsFromToolArgs(map[string]any{"operation": "list", "source": "job_1"})
-	if err == nil || !strings.Contains(err.Error(), "list requires no source") {
-		t.Fatalf("list with source: %v", err)
-	}
-
-	// List with watch_id — error.
-	_, err = watchArgsFromToolArgs(map[string]any{"operation": "list", "watch_id": "w1"})
-	if err == nil || !strings.Contains(err.Error(), "list requires no") {
-		t.Fatalf("list with watch_id: %v", err)
-	}
-
-	// Inspect without watch_id.
-	_, err = watchArgsFromToolArgs(map[string]any{"operation": "inspect"})
-	if err == nil || !strings.Contains(err.Error(), "watch_id is required") {
-		t.Fatalf("inspect without watch_id: %v", err)
-	}
-
-	// Clear without watch_id.
-	_, err = watchArgsFromToolArgs(map[string]any{"operation": "clear"})
-	if err == nil || !strings.Contains(err.Error(), "watch_id is required") {
-		t.Fatalf("clear without watch_id: %v", err)
-	}
-
-	// Unsupported operation.
-	_, err = watchArgsFromToolArgs(map[string]any{"operation": "delete", "watch_id": "w1"})
-	if err == nil || !strings.Contains(err.Error(), "unsupported operation") {
-		t.Fatalf("unsupported op: %v", err)
-	}
-
-	// Wildcard source.
-	_, err = watchArgsFromToolArgs(map[string]any{"operation": "create", "source": "*"})
-	if err == nil || !strings.Contains(err.Error(), "wildcard") {
-		t.Fatalf("wildcard: %v", err)
-	}
-
-	// Valid create.
-	args, err := watchArgsFromToolArgs(map[string]any{
-		"operation":            "create",
-		"source":               "job_1",
-		"output_match":         "ready",
-		"progress_interval_ms": 5000,
-		"events":               []any{"communicate"},
-		"event_filter":         map[string]any{"tool_name": "communicate", "status": "ok"},
-		"every":                2,
-	})
-	if err != nil {
-		t.Fatalf("valid create: %v", err)
-	}
-	if args.Operation != "create" || args.Source != "job_1" || args.OutputMatch != "ready" {
-		t.Fatalf("args mismatch: %+v", args)
-	}
-	if args.ProgressIntervalMS != 5000 {
-		t.Fatalf("progress interval = %d, want 5000", args.ProgressIntervalMS)
-	}
-	if args.Every != 2 {
-		t.Fatalf("every = %d, want 2", args.Every)
-	}
-	if !reflect.DeepEqual(args.Events, []string{"communicate"}) || args.EventFilter == nil || args.EventFilter.ToolName != "communicate" || args.EventFilter.Status != "ok" {
-		t.Fatalf("event arguments mismatch: %+v", args)
-	}
-
-	// Valid list.
-	args, err = watchArgsFromToolArgs(map[string]any{"operation": "list"})
-	if err != nil {
-		t.Fatalf("valid list: %v", err)
-	}
-	if args.Operation != "list" {
-		t.Fatalf("operation = %q, want list", args.Operation)
-	}
-
-	// Valid inspect.
-	args, err = watchArgsFromToolArgs(map[string]any{"operation": "inspect", "watch_id": "w_123"})
-	if err != nil {
-		t.Fatalf("valid inspect: %v", err)
-	}
-	if args.WatchID != "w_123" {
-		t.Fatalf("watch_id = %q, want w_123", args.WatchID)
-	}
-}
-
-// TestCovWatchEventFilterArg covers watchEventFilterArg.
-func TestCovWatchEventFilterArg2(t *testing.T) {
-	t.Parallel()
-	// Not present — nil.
-	f, err := watchEventFilterArg(map[string]any{})
-	if err != nil || f != nil {
-		t.Fatalf("not present: f=%v err=%v", f, err)
-	}
-
-	// Wrong type — error.
-	_, err = watchEventFilterArg(map[string]any{"event_filter": "not-object"})
-	if err == nil || !strings.Contains(err.Error(), "must be an object") {
-		t.Fatalf("wrong type: %v", err)
-	}
-
-	// Non-string value — error.
-	_, err = watchEventFilterArg(map[string]any{"event_filter": map[string]any{"tool_name": 123}})
-	if err == nil || !strings.Contains(err.Error(), "must be a string") {
-		t.Fatalf("non-string: %v", err)
-	}
-
-	// Unknown field — error.
-	_, err = watchEventFilterArg(map[string]any{"event_filter": map[string]any{"unknown": "val"}})
-	if err == nil || !strings.Contains(err.Error(), "unknown event_filter field") {
-		t.Fatalf("unknown field: %v", err)
-	}
-
-	// Both empty — nil filter.
-	f, err = watchEventFilterArg(map[string]any{"event_filter": map[string]any{"tool_name": "", "status": ""}})
-	if err != nil || f != nil {
-		t.Fatalf("both empty: f=%v err=%v", f, err)
-	}
-
-	// Valid filter with tool_name only.
-	f, err = watchEventFilterArg(map[string]any{"event_filter": map[string]any{"tool_name": "exec_command"}})
-	if err != nil {
-		t.Fatalf("tool_name only: %v", err)
-	}
-	if f == nil || f.ToolName != "exec_command" {
-		t.Fatalf("filter: %+v", f)
-	}
-
-	// Valid filter with status only.
-	f, err = watchEventFilterArg(map[string]any{"event_filter": map[string]any{"status": "ok"}})
-	if err != nil {
-		t.Fatalf("status only: %v", err)
-	}
-	if f == nil || f.Status != "ok" {
-		t.Fatalf("filter: %+v", f)
-	}
-
-	// Valid filter with both.
-	f, err = watchEventFilterArg(map[string]any{"event_filter": map[string]any{"tool_name": "read_file", "status": "error"}})
-	if err != nil {
-		t.Fatalf("both: %v", err)
-	}
-	if f == nil || f.ToolName != "read_file" || f.Status != "error" {
-		t.Fatalf("filter: %+v", f)
-	}
-}
-
-// TestCovStringArrayArg covers stringArrayArg.
-func TestCovStringArrayArg2(t *testing.T) {
-	t.Parallel()
-	// Not present — nil.
-	arr, err := stringArrayArg(map[string]any{}, "events")
-	if err != nil || arr != nil {
-		t.Fatalf("not present: arr=%v err=%v", arr, err)
-	}
-
-	// Wrong type — error.
-	_, err = stringArrayArg(map[string]any{"events": "not-array"}, "events")
-	if err == nil || !strings.Contains(err.Error(), "must be an array") {
-		t.Fatalf("wrong type: %v", err)
-	}
-
-	// Non-string element — error.
-	_, err = stringArrayArg(map[string]any{"events": []any{123}}, "events")
-	if err == nil || !strings.Contains(err.Error(), "must be strings") {
-		t.Fatalf("non-string: %v", err)
-	}
-
-	// Valid.
-	arr, err = stringArrayArg(map[string]any{"events": []any{"a", "b"}}, "events")
-	if err != nil || !reflect.DeepEqual(arr, []string{"a", "b"}) {
-		t.Fatalf("valid: arr=%v err=%v", arr, err)
-	}
-}
-
-// TestCovWatchSendArg covers watchSendArg.
-func TestCovWatchSendArg(t *testing.T) {
-	t.Parallel()
-	// Not present — nil.
-	s, err := watchSendArg(map[string]any{})
-	if err != nil || s != nil {
-		t.Fatalf("not present: s=%v err=%v", s, err)
-	}
-
-	// Wrong type — error.
-	_, err = watchSendArg(map[string]any{"send": "not-object"})
-	if err == nil || !strings.Contains(err.Error(), "must be an object") {
-		t.Fatalf("wrong type: %v", err)
-	}
-
-	// Empty send — nil (isEmptyWatchSend).
-	s, err = watchSendArg(map[string]any{"send": map[string]any{}})
-	if err != nil || s != nil {
-		t.Fatalf("empty send: s=%v err=%v", s, err)
-	}
-
-	// Send with "to" — valid.
-	s, err = watchSendArg(map[string]any{"send": map[string]any{"to": "caller"}})
-	if err != nil {
-		t.Fatalf("valid send: %v", err)
-	}
-	if s == nil || s.To != "caller" {
-		t.Fatalf("send: %+v", s)
-	}
-
-	// Send without "to" — error.
-	_, err = watchSendArg(map[string]any{"send": map[string]any{"to": "   "}})
-	if err == nil || !strings.Contains(err.Error(), "to is required") {
-		t.Fatalf("no to: %v", err)
-	}
-}
-
-// TestCovIsEmptyWatchSend covers isEmptyWatchSend.
-func TestCovIsEmptyWatchSend(t *testing.T) {
-	t.Parallel()
-	// All empty — true.
-	if !isEmptyWatchSend(map[string]any{}) {
-		t.Fatal("empty map should be true")
-	}
-
-	// With "to" — false.
-	if isEmptyWatchSend(map[string]any{"to": "caller"}) {
-		t.Fatal("with to should be false")
-	}
-}
-
 // ---- session_queue.go pure functions ----
-
-// TestCovFirstQueueLine covers firstQueueLine.
-func TestCovFirstQueueLine(t *testing.T) {
-	t.Parallel()
-	// No newline — returns full string with trailing CR trimmed.
-	if got := firstQueueLine("hello"); got != "hello" {
-		t.Fatalf("no newline: got %q", got)
-	}
-
-	// With newline — returns first line.
-	if got := firstQueueLine("line1\nline2\nline3"); got != "line1" {
-		t.Fatalf("with newline: got %q", got)
-	}
-
-	// Trailing CR trimmed.
-	if got := firstQueueLine("hello\r"); got != "hello" {
-		t.Fatalf("trailing CR: got %q", got)
-	}
-
-	// Newline + trailing CR on first line.
-	if got := firstQueueLine("hello\r\nworld"); got != "hello" {
-		t.Fatalf("CR+newline: got %q", got)
-	}
-
-	// Empty string.
-	if got := firstQueueLine(""); got != "" {
-		t.Fatalf("empty: got %q", got)
-	}
-
-	// Only newline.
-	if got := firstQueueLine("\nrest"); got != "" {
-		t.Fatalf("only newline: got %q", got)
-	}
-}
-
-// TestCovQueuedEntryPreviewLine covers queuedEntryPreviewLine.
-func TestCovQueuedEntryPreviewLine(t *testing.T) {
-	t.Parallel()
-	// Text present — returns first line.
-	got := queuedEntryPreviewLine(queuedInput{Text: "hello world"})
-	if got != "hello world" {
-		t.Fatalf("text present: got %q", got)
-	}
-
-	// Text with newline — first line only.
-	got = queuedEntryPreviewLine(queuedInput{Text: "line1\nline2"})
-	if got != "line1" {
-		t.Fatalf("multiline text: got %q", got)
-	}
-
-	// Empty text, one image — [image].
-	got = queuedEntryPreviewLine(queuedInput{Images: []ImageAttachment{{}}})
-	if got != "[image]" {
-		t.Fatalf("one image: got %q", got)
-	}
-
-	// Empty text, multiple images — [N images].
-	got = queuedEntryPreviewLine(queuedInput{Images: []ImageAttachment{{}, {}, {}}})
-	if got != "[3 images]" {
-		t.Fatalf("3 images: got %q", got)
-	}
-
-	// Empty text, no images — empty.
-	got = queuedEntryPreviewLine(queuedInput{})
-	if got != "" {
-		t.Fatalf("empty entry: got %q", got)
-	}
-
-	// Whitespace-only text, one image — [image].
-	got = queuedEntryPreviewLine(queuedInput{Text: "  \n  ", Images: []ImageAttachment{{}}})
-	if got != "[image]" {
-		t.Fatalf("whitespace text + image: got %q", got)
-	}
-}
 
 // TestCovSteeringMessageToLLM covers steeringMessageToLLM.
 func TestCovSteeringMessageToLLM(t *testing.T) {
@@ -790,7 +407,7 @@ func TestCovHasPendingSteering(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.steeringQueue = []steeringMessage{{Text: "msg"}}
+	s.inbox.ReplaceSteering([]steeringMessage{{Text: "msg"}})
 	s.mu.Unlock()
 
 	if !s.hasPendingSteering() {
@@ -809,7 +426,7 @@ func TestCovHasPendingUserSteering(t *testing.T) {
 
 	// Only daemon steering — false.
 	s.mu.Lock()
-	s.steeringQueue = []steeringMessage{{Text: "daemon msg"}}
+	s.inbox.ReplaceSteering([]steeringMessage{{Text: "daemon msg"}})
 	s.mu.Unlock()
 	if s.hasPendingUserSteering() {
 		t.Fatal("daemon-only steering should be false")
@@ -817,7 +434,7 @@ func TestCovHasPendingUserSteering(t *testing.T) {
 
 	// With user steering — true.
 	s.mu.Lock()
-	s.steeringQueue = append(s.steeringQueue, steeringMessage{Text: "user msg", Source: events.SteeringSourceUser})
+	s.inbox.AppendSteering(steeringMessage{Text: "user msg", Source: events.SteeringSourceUser})
 	s.mu.Unlock()
 	if !s.hasPendingUserSteering() {
 		t.Fatal("user steering should be true")
@@ -838,11 +455,11 @@ func TestCovPrependSteering(t *testing.T) {
 	entries := []steeringMessage{{Text: "first"}, {Text: "second"}}
 	s.prependSteering(entries)
 	s.mu.Lock()
-	if len(s.steeringQueue) != 2 {
-		t.Fatalf("want 2 entries, got %d", len(s.steeringQueue))
+	if len(s.inbox.SteeringSnapshot()) != 2 {
+		t.Fatalf("want 2 entries, got %d", len(s.inbox.SteeringSnapshot()))
 	}
-	if s.steeringQueue[0].Text != "first" || s.steeringQueue[1].Text != "second" {
-		t.Fatalf("order mismatch: %+v", s.steeringQueue)
+	if s.inbox.SteeringSnapshot()[0].Text != "first" || s.inbox.SteeringSnapshot()[1].Text != "second" {
+		t.Fatalf("order mismatch: %+v", s.inbox.SteeringSnapshot())
 	}
 	s.mu.Unlock()
 }
@@ -858,10 +475,7 @@ func TestCovSteeringQueueSnapshot(t *testing.T) {
 
 	// With entries.
 	s.mu.Lock()
-	s.steeringQueue = []steeringMessage{
-		{Text: "msg1", Images: []ImageAttachment{{MediaType: "image/png"}}},
-		{Text: "msg2"},
-	}
+	s.inbox.ReplaceSteering([]steeringMessage{{Text: "msg1", Images: []ImageAttachment{{MediaType: "image/png"}}}, {Text: "msg2"}})
 	s.mu.Unlock()
 
 	entries := s.SteeringQueueSnapshot()
@@ -878,7 +492,7 @@ func TestCovSteeringQueueSnapshot(t *testing.T) {
 	// Verify it's a copy — mutating should not affect original.
 	entries[0].Text = "modified"
 	s.mu.Lock()
-	if s.steeringQueue[0].Text == "modified" {
+	if s.inbox.SteeringSnapshot()[0].Text == "modified" {
 		t.Fatal("snapshot should be a copy")
 	}
 	s.mu.Unlock()
@@ -895,7 +509,7 @@ func TestCovPendingQueueDepth(t *testing.T) {
 
 	// With input queue but no held queue.
 	s.mu.Lock()
-	s.inputQueue = []queuedInput{{ID: "q1", Text: "msg1"}}
+	s.inbox.ReflectClientInput([]queuedInput{{ID: "q1", Text: "msg1"}})
 	s.mu.Unlock()
 	if got := s.pendingQueueDepth(); got != 1 {
 		t.Fatalf("with queue: got %d, want 1", got)
@@ -911,7 +525,7 @@ func TestCovQueueDepth(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.inputQueue = []queuedInput{{ID: "q1"}, {ID: "q2"}}
+	s.inbox.ReflectClientInput([]queuedInput{{ID: "q1"}, {ID: "q2"}})
 	s.mu.Unlock()
 	if got := s.queueDepth(); got != 2 {
 		t.Fatalf("with 2: got %d", got)
@@ -1112,7 +726,7 @@ func TestCovConsumeTerminalJobNotification(t *testing.T) {
 	rec := records[jobID]
 	var consumedID string
 	jm.consume = func(id string) { consumedID = id }
-	s = &Session{id: jm.sessionID, events: make(chan events.SessionEvent, 1)}
+	s = &Session{id: jm.sessionID, stream: newEventStream(1)}
 	consumeTerminalJobNotification(s, jm, rec)
 	if rec.NotifyState != jobstore.NotifyConsumed || consumedID != jobID {
 		t.Fatalf("consumed state/callback = (%q, %q), want (%q, %q)", rec.NotifyState, consumedID, jobstore.NotifyConsumed, jobID)
@@ -1207,11 +821,11 @@ func TestCovDeliverHookContext(t *testing.T) {
 	// with no mu set will work since sync.Mutex zero value is usable).
 	s.deliverHookContext("additional model context")
 	s.mu.Lock()
-	if len(s.steeringQueue) != 1 {
-		t.Fatalf("should have 1 steering entry, got %d", len(s.steeringQueue))
+	if len(s.inbox.SteeringSnapshot()) != 1 {
+		t.Fatalf("should have 1 steering entry, got %d", len(s.inbox.SteeringSnapshot()))
 	}
-	if s.steeringQueue[0].Kind != events.SteeringKindHookContext {
-		t.Fatalf("kind = %q, want %q", s.steeringQueue[0].Kind, events.SteeringKindHookContext)
+	if s.inbox.SteeringSnapshot()[0].Kind != events.SteeringKindHookContext {
+		t.Fatalf("kind = %q, want %q", s.inbox.SteeringSnapshot()[0].Kind, events.SteeringKindHookContext)
 	}
 	s.mu.Unlock()
 }
@@ -1219,23 +833,26 @@ func TestCovDeliverHookContext(t *testing.T) {
 // TestCovAppendSteeringTurn covers appendSteeringTurn.
 func TestCovAppendSteeringTurn(t *testing.T) {
 	t.Parallel()
-	s := &Session{id: "session_1", events: make(chan events.SessionEvent, 2)}
+	s := &Session{id: "session_1", stream: newEventStream(2)}
 	s.appendSteeringTurn("steer now", events.SteeringKindHookContext)
 	if len(s.history) != 1 || s.history[0].Kind != schema.TurnSteering || s.history[0].SteeringKind != events.SteeringKindHookContext || s.history[0].Message.Text() != "steer now" {
 		t.Fatalf("steering history = %+v", s.history)
 	}
-	if len(s.pendingTranscriptTurns) != 1 || s.pendingTranscriptTurns[0].SteeringKind != events.SteeringKindHookContext || s.pendingTranscriptTurns[0].Message.Text() != "steer now" {
-		t.Fatalf("persisted steering queue = %+v", s.pendingTranscriptTurns)
+	// The turns recorded before the transcript attaches are the ones Attach
+	// releases.
+	held := s.recorder.Attach()
+	if len(held) != 1 || held[0].SteeringKind != events.SteeringKindHookContext || held[0].Message.Text() != "steer now" {
+		t.Fatalf("persisted steering queue = %+v", held)
 	}
-	event := <-s.events
+	event := <-s.Events()
 	data, ok := event.Data.(events.SteeringInjectedData)
 	if !ok || event.Kind != events.EventSteeringInjected || event.SessionID != "session_1" || data.Text != "steer now" || data.Kind != events.SteeringKindHookContext {
 		t.Fatalf("steering event = %#v with data %#v", event, event.Data)
 	}
 }
 
-// TestCovAppendSteeringTurnDurably covers appendSteeringTurnDurably: durable persistence and failure ordering.
-func TestCovAppendSteeringTurnDurably(t *testing.T) {
+// TestCovAppendSteeringTurnDurablyForOwner covers appendSteeringTurnDurablyForOwner: durable persistence, the owning turn, and failure ordering.
+func TestCovAppendSteeringTurnDurablyForOwner(t *testing.T) {
 	t.Run("persists before history", func(t *testing.T) {
 		path := t.TempDir() + "/session.transcript.jsonl"
 		writer, err := transcript.NewWriter(path, transcript.Header{SessionID: "session_1"})
@@ -1243,14 +860,15 @@ func TestCovAppendSteeringTurnDurably(t *testing.T) {
 			t.Fatalf("NewWriter: %v", err)
 		}
 		t.Cleanup(func() { _ = writer.Close() })
-		s := &Session{id: "session_1", transcript: writer, transcriptReady: true, events: make(chan events.SessionEvent, 1)}
-		if err := s.appendSteeringTurnDurably("durable steer", events.SteeringKindNotification); err != nil {
-			t.Fatalf("appendSteeringTurnDurably: %v", err)
+		s := &Session{id: "session_1", transcript: writer, stream: newEventStream(1)}
+		s.recorder.Attach()
+		if err := s.appendSteeringTurnDurablyForOwner("durable steer", events.SteeringKindNotification, "turn_owner"); err != nil {
+			t.Fatalf("appendSteeringTurnDurablyForOwner: %v", err)
 		}
-		if len(s.history) != 1 || s.history[0].Kind != schema.TurnSteering || s.history[0].SteeringKind != events.SteeringKindNotification || s.history[0].Message.Text() != "durable steer" {
+		if len(s.history) != 1 || s.history[0].Kind != schema.TurnSteering || s.history[0].SteeringKind != events.SteeringKindNotification || s.history[0].OwningTurnID != "turn_owner" || s.history[0].Message.Text() != "durable steer" {
 			t.Fatalf("durable steering history = %+v", s.history)
 		}
-		loaded, err := readTranscriptFull(context.Background(), path, "")
+		loaded, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 		if err != nil {
 			t.Fatalf("read persisted transcript: %v", err)
 		}
@@ -1258,7 +876,7 @@ func TestCovAppendSteeringTurnDurably(t *testing.T) {
 			t.Fatalf("persisted entries = %d, want 1", len(loaded.Entries))
 		}
 		turn := loaded.Entries[0].Turn
-		if turn.Kind != schema.TurnSteering || turn.SteeringKind != events.SteeringKindNotification || turn.Message.Role != llm.RoleUser || turn.Message.Text() != "durable steer" {
+		if turn.Kind != schema.TurnSteering || turn.SteeringKind != events.SteeringKindNotification || turn.OwningTurnID != "turn_owner" || turn.Message.Role != llm.RoleUser || turn.Message.Text() != "durable steer" {
 			t.Fatalf("persisted durable turn = %+v", turn)
 		}
 	})
@@ -1272,15 +890,16 @@ func TestCovAppendSteeringTurnDurably(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = writer.Close() })
 		fs.failNextSync()
-		s := &Session{id: "session_fail", transcript: writer, transcriptReady: true, events: make(chan events.SessionEvent, 1)}
-		err = s.appendSteeringTurnDurably("must not enter history", events.SteeringKindNotification)
+		s := &Session{id: "session_fail", transcript: writer, stream: newEventStream(1)}
+		s.recorder.Attach()
+		err = s.appendSteeringTurnDurablyForOwner("must not enter history", events.SteeringKindNotification, "turn_owner")
 		if err == nil || !strings.Contains(err.Error(), "injected attention resolution sync failure") {
 			t.Fatalf("durable append error = %v", err)
 		}
 		if len(s.history) != 0 {
 			t.Fatalf("failed durable append changed history: %+v", s.history)
 		}
-		event := <-s.events
+		event := <-s.Events()
 		warning, ok := event.Data.(events.WarningData)
 		wantWarning := events.WarningData{
 			Message: "transcript write failed: sync transcript entry: injected attention resolution sync failure",

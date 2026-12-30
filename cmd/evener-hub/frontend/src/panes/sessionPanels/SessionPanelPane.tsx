@@ -2,11 +2,13 @@ import type { ThreadModel } from "@evener/appwire-client";
 import { useClient } from "../../shell/clientContext";
 import { useLocalSessionGit } from "../../shell/gitLocation";
 import type { PaneProps } from "../../shell/paneRegistry";
+import { useNavigationStore } from "../../stores/navigation/store";
 import { useThreadModel } from "../../stores/useThreadModel";
 import { Loader, PaneScaffold } from "../../widgets";
 import { DetailsPanelBody } from "../session/chrome/DetailsPanel";
 import { TasksPanelBody } from "../session/chrome/TasksPanel";
 import { useNowTick, WORK_TICK_MS } from "../session/liveness";
+import { resolveThreadName } from "../session/threadTitle";
 import { type SessionPanelKind, type SessionPanelParams, sessionPanelTitle } from "./index";
 
 export interface SessionPanelPaneProps extends PaneProps<SessionPanelParams> {
@@ -30,7 +32,8 @@ export function SessionPanelPane({ params, paneId, focused, kind }: SessionPanel
   const { ref } = params;
   const model = useThreadModel(ref);
 
-  const title = sessionPanelTitle(kind, ref, model?.name);
+  const name = useNavigationStore((state) => resolveThreadName(ref, model?.name, state));
+  const title = sessionPanelTitle(kind, ref, name);
 
   if (!model) {
     return (

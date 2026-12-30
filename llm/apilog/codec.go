@@ -64,7 +64,7 @@ func NewDecoder(r io.Reader, maxLineBytes int, opts ...DecoderOption) *Decoder {
 }
 
 func (d *Decoder) Next() (APILogRecord, error) {
-	line, err := d.nextLine(true)
+	line, err := d.nextLine()
 	if err != nil {
 		return nil, err
 	}
@@ -75,23 +75,10 @@ func (d *Decoder) Next() (APILogRecord, error) {
 	return record, nil
 }
 
-// SkipRecord advances past one record without decoding it, for a caller that
-// needs a record's position but not its contents: decoding parses and
-// validates every field and provider body a record carries. Framing failures
-// -- a reader error, an over-length line, an unterminated final fragment --
-// surface exactly as Next reports them, at the same line and offset.
-// Record content is never parsed, so a corrupt record is not reported by a
-// skip: only a caller that decodes the record can reject it.
-func (d *Decoder) SkipRecord() error {
-	_, err := d.nextLine(false)
-	return err
-}
-
 // nextLine reads the next record line, or reports the framing condition that
 // ends the scan: io.EOF at a clean end, ErrPartialTail on an unterminated final
-// fragment, and the over-length error for a line past maxLineBytes. keep=false
-// discards the line's bytes as they arrive instead of accumulating them.
-func (d *Decoder) nextLine(keep bool) ([]byte, error) {
+// fragment, and the over-length error for a line past maxLineBytes.
+func (d *Decoder) nextLine() ([]byte, error) {
 	if d.done {
 		return nil, io.EOF
 	}
@@ -99,7 +86,7 @@ func (d *Decoder) nextLine(keep bool) ([]byte, error) {
 	lineOffset := d.offset
 	d.recordLine = lineNumber
 	d.recordOffset = lineOffset
-	line, size, complete, tooLong, err := d.readLine(keep)
+	line, size, complete, tooLong, err := d.readLine()
 	if err != nil {
 		return nil, fmt.Errorf("API log line %d at offset %d: %w", lineNumber, lineOffset, err)
 	}
@@ -118,16 +105,15 @@ func (d *Decoder) nextLine(keep bool) ([]byte, error) {
 }
 
 // RecordOffset returns the byte offset of the record most recently returned
-// or failed by Next, or most recently skipped by SkipRecord: the start of a
-// successfully decoded record, or the start of the record that failed (a
-// rejected complete record, or a partial final fragment). It is meaningless
-// before the first call to Next or SkipRecord.
+// or failed by Next: the start of a successfully decoded record, or the start
+// of the record that failed (a rejected complete record, or a partial final
+// fragment). It is meaningless before the first call to Next.
 func (d *Decoder) RecordOffset() int64 { return d.recordOffset }
 
 // RecordLine returns the 1-based record number matching RecordOffset.
 func (d *Decoder) RecordLine() int { return d.recordLine }
 
-func (d *Decoder) readLine(keep bool) (line []byte, size int, complete, tooLong bool, err error) {
+func (d *Decoder) readLine() (line []byte, size int, complete, tooLong bool, err error) {
 	if d.maxLineBytes <= 0 {
 		return nil, 0, false, false, errors.New("maximum line bytes must be positive")
 	}
@@ -141,7 +127,7 @@ func (d *Decoder) readLine(keep bool) (line []byte, size int, complete, tooLong 
 		if !tooLong {
 			if size+len(content) > d.maxLineBytes {
 				tooLong = true
-			} else if keep {
+			} else {
 				line = append(line, content...)
 			}
 		}

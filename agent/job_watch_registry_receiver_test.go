@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // The durable registry row names who RECEIVES a watch, not just who owns it. A
@@ -21,12 +23,12 @@ func TestWatchRegistryRowCarriesReceiverIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
-	if _, err := jm.configureWatch(watchArgs{
+	if _, err := jm.configureWatch(watch.Request{
 		Target:             rec.JobID,
 		OutputMatch:        "(FAIL|ok  |PASS)",
 		ReceiverSessionID:  "S-observer",
 		ReceiverDelegateID: "dlg_obs",
-		ReceiverNotify:     func(jobNotification) {},
+		ReceiverNotify:     func(delivery.JobNotification) {},
 	}); err != nil {
 		t.Fatalf("install receiver watch: %v", err)
 	}
@@ -52,11 +54,11 @@ func TestFoldedWatchRecordCarriesReceiverIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
-	res, err := jm.configureWatch(watchArgs{
+	res, err := jm.configureWatch(watch.Request{
 		Target:            rec.JobID,
 		OutputMatch:       "(FAIL|ok  |PASS)",
 		ReceiverSessionID: "S-observer",
-		ReceiverNotify:    func(jobNotification) {},
+		ReceiverNotify:    func(delivery.JobNotification) {},
 	})
 	if err != nil {
 		t.Fatalf("install receiver watch: %v", err)
@@ -87,7 +89,7 @@ func TestWatchRegistryRowOmitsReceiverForOwnerWatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
-	res, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "(FAIL|ok  |PASS)"})
+	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "(FAIL|ok  |PASS)"})
 	if err != nil {
 		t.Fatalf("install watch: %v", err)
 	}

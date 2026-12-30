@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
@@ -463,7 +464,7 @@ func (s *Session) applyPendingForceCompact(ctx context.Context) {
 	s.forceRequested = false
 	s.pendingInstructions = ""
 	var captured *schema.SkillCompactionOperation
-	if op := s.skillLifecycle.PendingCompaction; op != nil && op.Origin == skillCompactionOriginForced && op.Phase == skillCompactionPhasePending {
+	if op := s.skillLifecycle.PendingCompaction; op != nil && op.Origin == skillstate.OriginForced && op.Phase == skillstate.PhasePending {
 		// The persisted owner snapshot wins over the transient copy.
 		instructions = op.Instructions
 		captured = &schema.SkillCompactionOperation{

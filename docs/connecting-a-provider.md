@@ -8,6 +8,7 @@ Connect on the host that will run your session. In a browser connected to a remo
 | --- | --- |
 | An API key (Anthropic, OpenAI, Gemini, OpenRouter and others) | [API key](#api-key) |
 | A ChatGPT/Codex or GitHub Copilot subscription | [Subscription](#subscriptions) |
+| Claude Code or an eligible Google Antigravity account | [External harnesses](external-harnesses.md) |
 | Azure, Google Vertex or Amazon Bedrock | [Cloud providers](#cloud) |
 | A local model server or your own gateway | [Local and custom endpoints](#custom) |
 | A machine with no browser | [Command line](#cli) |
@@ -24,18 +25,24 @@ You need a running [hub](getting-started.md) and a key from your provider.
 3. Paste the key itself into **API key** (the key, not an environment variable's name). **Get an API key** takes you to the provider's key page.
 4. Select **Save and test**.
 
-Evener saves the key on the host and asks the provider for its model list. When that works, the dialog closes and your draft is still there. Check the model and **Effective access**, then select **Start**. The access setting limits what tools can do; instructions in your task don't.
+Evener saves the key on the host and asks the provider for its model list. When that works, the dialog closes and your draft is still there. Choose your working directory, check the model and **Access** (**Access mode** on a phone), then select **Start**. The access setting limits what tools can do; instructions in your task don't.
 
 <a id="subscriptions"></a>
 
 ## Sign in with a subscription
 
-Claude, ChatGPT, Gemini and GitHub Copilot subscriptions don't include separately billed API access. Claude and Gemini connect with an API key. For ChatGPT/Codex and GitHub Copilot, sign in:
+Evener offers two native subscription sign-ins. Direct Anthropic, OpenAI and Gemini API connections use separately billed API keys.
 
 - **ChatGPT/Codex:** choose **OpenAI Codex**. It's a separate connection from **OpenAI**, which takes an API key.
 - **GitHub Copilot:** choose **GitHub Copilot**. It takes no API key.
 
-Select **Sign in**, then follow the code and link the dialog shows. What you can use depends on your account and the provider's terms. Copilot setup completes only if your plan includes at least one model Evener can use.
+Select **Sign in** and follow the prompts. Copilot setup requires at least one supported model enabled in Evener and available to your account.
+
+To use **Claude Code** or **Google Antigravity**, connect the agent as an [external harness](external-harnesses.md):
+
+1. Install the vendor's CLI on the session host. Make sure it's on the hub service's `PATH`.
+2. Open **Settings → Agent setup → External harnesses**, choose the host and agent, and install the connector if offered. Claude Code needs a connector. Antigravity connects directly. Select **Enable** if needed.
+3. On that host, sign in as the user who runs the hub: `claude auth login` for Claude Code or `agy acp --login` for Antigravity. Antigravity requires an eligible Google account. A Gemini API key or subscription alone doesn't grant access.
 
 <a id="other-access-routes"></a>
 <a id="cloud"></a>
@@ -88,7 +95,7 @@ EVENER_OFFLINE=1 evener providers list
 EVENER_OFFLINE=1 evener models inspect openai/gpt-5.6
 ```
 
-Neither makes a model request. `evener providers list --check` asks each provider for its model list.
+`EVENER_OFFLINE=1` stops the models.dev catalog refresh. `evener models inspect` still asks a configured instance for its live model list when it can; neither command sends a model prompt. `evener providers list --check` asks each provider for its model list.
 
 ### Custom gateway
 
@@ -102,15 +109,20 @@ Use your gateway's URL, and set `WORK_API_KEY` through your secret manager. A co
 
 ## What a passed test proves
 
-**Save and test** and **Test again** ask the provider for its model list. Nothing is generated. A pass shows the endpoint accepted the request. It doesn't show that your account can generate, that your quota or billing is in order, or that a model can use tools.
+**Save and test**, **Test again**, and **Test credentials** (in a connection's settings) ask the provider for its model list. Nothing is generated. A pass shows the endpoint accepted the request. It doesn't show that your account can generate, that your quota or billing is in order, or that a model can use tools.
 
-To find out, run a small read-only task in a project with a README. This calls the model, so it may cost money:
+If Copilot accepts your credentials but no models are available, guided setup stays open. Open your connection under **Settings → Providers & credentials** and check **Models**.
+
+- If you turned off every model, turn one back on. Supported models your account offers stay visible after a refresh.
+- If the list is empty, check which models your Copilot account can access, then select **Refresh live models**.
+
+Test the connection again. **Continue without verification** is for providers that can't run a check. Copilot has no such option.
+
+To find out whether a model can generate, run a small read-only task in a project with a README. This calls the model, so it may cost money:
 
 ```sh
 evener --sandbox read-only --model provider/model "summarize the README"
 ```
-
-If a provider can't list models, the dialog offers **Continue without verification**, which saves the connection untested. GitHub Copilot has no such option.
 
 <a id="repair-or-return"></a>
 
@@ -120,6 +132,14 @@ A failed save keeps what you typed. A failed test keeps the saved access: read t
 
 If the endpoint or key changes while you're setting up, the dialog asks you to review the new destination before contacting it.
 
-Cancelling doesn't undo what's already saved, and a sign-in you cancel can still complete. To discard it, remove it under **Settings → Providers & credentials**. That screen is also where you edit, rename, sign out, replace a key or set the default.
+Cancelling doesn't undo what's already saved, and a sign-in you cancel can still complete. To discard it, remove it under **Settings → Providers & credentials**. That screen is also where you edit, rename, sign out or replace a key.
+
+## Defaults, model switches and refresh
+
+Open a connection in **Settings → Providers & credentials**.
+
+- **Save** applies edits to connection fields such as the name and endpoint. It stays disabled if you only switch models on or off. Each switch saves immediately. If it fails, the switch shows the saved state and the error appears next to it.
+- **Refresh live models** asks the provider for its current list. For example, Codex may show a cached list or the bundled catalog before a new model appears. Evener doesn't poll the account. A failed refresh shows an error next to the control and leaves connection edits alone.
+- **★ make default** chooses the provider instance for model names without a provider. To [change models in one session](llm-providers.md#choose-a-model), use its composer instead.
 
 Keys are stored in `~/.config/evener/credentials.toml`. For which source wins, see [credential resolution](llm-providers.md#credential-resolution-order). Next: [daily work](daily-work.md).

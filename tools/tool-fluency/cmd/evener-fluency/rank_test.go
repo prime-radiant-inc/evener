@@ -338,8 +338,9 @@ func TestRenderRankScoreTable(t *testing.T) {
 	}
 }
 
+// TestRunRankScoreEndToEnd runs rank-score through run and reads what it
+// prints. It swaps os.Stdout, so it cannot run in parallel.
 func TestRunRankScoreEndToEnd(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	keyPath := filepath.Join(dir, "key.json")
 	key := []rankKeyEntry{

@@ -67,6 +67,9 @@ func TestHubBearerOriginIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := Publish(record.HubStateRoot, record); err != nil {
+		t.Fatal(err)
+	}
 	base := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}
 	client, err := HTTPClientWithBearer(base, token, origin, &record)
 	if err != nil {
@@ -175,6 +178,9 @@ func TestHubBearerVerifiesEveryConnectionAndRejectsPortReplacement(t *testing.T)
 	go func() { done <- original.Serve(ln) }()
 	origin, err := ParseOrigin(record.LocalURL)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Publish(record.HubStateRoot, record); err != nil {
 		t.Fatal(err)
 	}
 	client, err := HTTPClientWithBearer(&http.Client{}, token, origin, &record)

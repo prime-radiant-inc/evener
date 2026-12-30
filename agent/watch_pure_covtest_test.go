@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -9,7 +8,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -76,204 +77,6 @@ func TestCovFormatQuietDuration(t *testing.T) {
 	}
 	if got := formatQuietDuration(50 * time.Millisecond); got != "50ms" {
 		t.Fatalf("50ms = %q", got)
-	}
-}
-
-// TestCovWatchArgsHasCondition covers watchArgsHasCondition.
-func TestCovWatchArgsHasCondition(t *testing.T) {
-	t.Parallel()
-	// No condition → false.
-	if watchArgsHasCondition(watchArgs{}) {
-		t.Fatal("empty args should not have condition")
-	}
-
-	// OutputMatch → true.
-	if !watchArgsHasCondition(watchArgs{OutputMatch: "READY"}) {
-		t.Fatal("output_match should be a condition")
-	}
-
-	// ProgressIntervalMS → true.
-	if !watchArgsHasCondition(watchArgs{ProgressIntervalMS: 1000}) {
-		t.Fatal("progress_interval_ms should be a condition")
-	}
-
-	// Events → true.
-	if !watchArgsHasCondition(watchArgs{Events: []string{"assistant.tool"}}) {
-		t.Fatal("events should be a condition")
-	}
-
-	// Receiver session target → true (target must be a session target).
-	if !watchArgsHasCondition(watchArgs{ReceiverSessionID: "sess1", Target: "caller"}) {
-		t.Fatal("receiver session target should be a condition")
-	}
-}
-
-// TestCovNormalizeWatchArgs covers normalizeWatchArgs.
-func TestCovNormalizeWatchArgs(t *testing.T) {
-	t.Parallel()
-	// Negative progress → error.
-	err := normalizeWatchArgs(&watchArgs{ProgressIntervalMS: -1})
-	if err == nil || !strings.Contains(err.Error(), "progress_interval_ms must be non-negative") {
-		t.Fatalf("negative progress: %v", err)
-	}
-
-	// Below minimum → clamped.
-	a := watchArgs{ProgressIntervalMS: 100}
-	if err := normalizeWatchArgs(&a); err != nil {
-		t.Fatalf("below-minimum normalization: %v", err)
-	}
-	if a.ProgressIntervalMS != minWatchProgressIntervalMS {
-		t.Fatalf("clamped to min = %d, want %d", a.ProgressIntervalMS, minWatchProgressIntervalMS)
-	}
-
-	// Above maximum → clamped.
-	a = watchArgs{ProgressIntervalMS: maxWatchProgressIntervalMS + 100}
-	if err := normalizeWatchArgs(&a); err != nil {
-		t.Fatalf("above-maximum normalization: %v", err)
-	}
-	if a.ProgressIntervalMS != maxWatchProgressIntervalMS {
-		t.Fatalf("clamped to max = %d, want %d", a.ProgressIntervalMS, maxWatchProgressIntervalMS)
-	}
-
-	// Every:1 → 0.
-	a = watchArgs{Every: 1}
-	if err := normalizeWatchArgs(&a); err != nil {
-		t.Fatalf("every normalization: %v", err)
-	}
-	if a.Every != 0 {
-		t.Fatalf("Every:1 should normalize to 0, got %d", a.Every)
-	}
-
-	// EventFilter with whitespace → trimmed and lowercased, empty → nil.
-	a = watchArgs{EventFilter: &watchEventFilter{ToolName: "  read_file  ", Status: "  OK  "}}
-	if err := normalizeWatchArgs(&a); err != nil {
-		t.Fatalf("filter normalization: %v", err)
-	}
-	if a.EventFilter.ToolName != "read_file" || a.EventFilter.Status != "ok" {
-		t.Fatalf("filter not trimmed: %+v", a.EventFilter)
-	}
-
-	// EventFilter both empty after trim → nil.
-	a = watchArgs{EventFilter: &watchEventFilter{ToolName: "  ", Status: ""}}
-	if err := normalizeWatchArgs(&a); err != nil {
-		t.Fatalf("empty-filter normalization: %v", err)
-	}
-	if a.EventFilter != nil {
-		t.Fatalf("empty filter should be nil: %+v", a.EventFilter)
-	}
-
-	// Nil EventFilter → stays nil.
-	a = watchArgs{}
-	if err := normalizeWatchArgs(&a); err != nil {
-		t.Fatalf("empty normalization: %v", err)
-	}
-	if a.EventFilter != nil {
-		t.Fatal("nil filter should stay nil")
-	}
-}
-
-// TestCovCloneWatchSendArgs covers cloneWatchSendArgs.
-func TestCovCloneWatchSendArgs(t *testing.T) {
-	t.Parallel()
-	// Nil → nil.
-	if got := cloneWatchSendArgs(nil); got != nil {
-		t.Fatal("nil should return nil")
-	}
-
-	orig := &watchSendArgs{To: "caller"}
-	clone := cloneWatchSendArgs(orig)
-	if clone.To != "caller" {
-		t.Fatalf("clone = %+v", clone)
-	}
-	clone.To = "modified"
-	if orig.To == "modified" {
-		t.Fatal("clone should be independent")
-	}
-}
-
-// TestCovWatchEventFilterSummary covers watchEventFilterSummary.
-func TestCovWatchEventFilterSummary(t *testing.T) {
-	t.Parallel()
-	// Nil → "".
-	if got := watchEventFilterSummary(nil); got != "" {
-		t.Fatalf("nil = %q", got)
-	}
-
-	// Empty → "".
-	if got := watchEventFilterSummary(&watchEventFilter{}); got != "" {
-		t.Fatalf("empty = %q", got)
-	}
-
-	// ToolName only.
-	got := watchEventFilterSummary(&watchEventFilter{ToolName: "exec"})
-	if got != "tool_name=exec" {
-		t.Fatalf("tool_name = %q", got)
-	}
-
-	// Status only.
-	got = watchEventFilterSummary(&watchEventFilter{Status: "ok"})
-	if got != "status=ok" {
-		t.Fatalf("status = %q", got)
-	}
-
-	// Both.
-	got = watchEventFilterSummary(&watchEventFilter{ToolName: "exec", Status: "ok"})
-	if !strings.Contains(got, "tool_name=exec") || !strings.Contains(got, "status=ok") {
-		t.Fatalf("both = %q", got)
-	}
-}
-
-// TestCovWatchConditionSummary covers watchConditionSummary.
-func TestCovWatchConditionSummary(t *testing.T) {
-	t.Parallel()
-	// Empty → "".
-	if got := watchConditionSummary(&watchConfig{}); got != "" {
-		t.Fatalf("empty = %q", got)
-	}
-
-	// OutputMatch only.
-	cfg := &watchConfig{outputMatch: "READY"}
-	if got := watchConditionSummary(cfg); !strings.Contains(got, "output_match: READY") {
-		t.Fatalf("output_match = %q", got)
-	}
-
-	// Progress only.
-	cfg = &watchConfig{progressIntervalMS: 5000}
-	if got := watchConditionSummary(cfg); !strings.Contains(got, "progress_interval_ms: 5000") {
-		t.Fatalf("progress = %q", got)
-	}
-
-	// Wildcard events.
-	cfg = &watchConfig{wildcardEvents: true}
-	if got := watchConditionSummary(cfg); !strings.Contains(got, "events: [*]") {
-		t.Fatalf("wildcard = %q", got)
-	}
-
-	// Named events.
-	cfg = &watchConfig{events: []string{"assistant.tool"}}
-	if got := watchConditionSummary(cfg); !strings.Contains(got, "events: [assistant.tool]") {
-		t.Fatalf("named events = %q", got)
-	}
-
-	// Named events with every.
-	cfg = &watchConfig{events: []string{"assistant.tool"}, triggerEvery: 3}
-	got := watchConditionSummary(cfg)
-	if !strings.Contains(got, "every 3") {
-		t.Fatalf("every = %q", got)
-	}
-
-	// Named events with filter.
-	cfg = &watchConfig{events: []string{"assistant.tool"}, eventFilter: &watchEventFilter{ToolName: "exec"}}
-	got = watchConditionSummary(cfg)
-	if !strings.Contains(got, "where tool_name=exec") {
-		t.Fatalf("filter = %q", got)
-	}
-
-	// Multiple conditions.
-	cfg = &watchConfig{outputMatch: "READY", progressIntervalMS: 5000}
-	got = watchConditionSummary(cfg)
-	if !strings.Contains(got, "output_match: READY") || !strings.Contains(got, "progress_interval_ms: 5000") {
-		t.Fatalf("multi = %q", got)
 	}
 }
 
@@ -398,7 +201,7 @@ func TestCovWatchSendKeyMatchesWatchKey(t *testing.T) {
 
 	// runtimeMessageAliasWatched → matches via ResolvedWatchedIdentity.
 	pending.ResolvedSendTo = pending.ResolvedWatchedIdentity
-	key.SendTo = runtimeMessageAliasWatched
+	key.SendTo = watch.Watched
 	if !watchSendKeyMatchesWatchKey(pending, key) {
 		t.Fatal("watched alias should match")
 	}
@@ -438,58 +241,36 @@ func TestCovWatchConfigReceiverMatchesWatchKey(t *testing.T) {
 	}
 }
 
-// TestCovLimitWatchText covers limitWatchText.
+// TestCovLimitWatchText covers delivery.LimitWatchText.
 func TestCovLimitWatchText(t *testing.T) {
 	t.Parallel()
 	// No limit → unchanged.
-	if got := limitWatchText("hello", 0); got != "hello" {
+	if got := delivery.LimitWatchText("hello", 0); got != "hello" {
 		t.Fatalf("no limit = %q", got)
 	}
 
 	// Within limit → unchanged.
-	if got := limitWatchText("hello", 10); got != "hello" {
+	if got := delivery.LimitWatchText("hello", 10); got != "hello" {
 		t.Fatalf("within limit = %q", got)
 	}
 
 	// Exceeds limit → truncated with indicator.
 	long := strings.Repeat("x", 100)
-	got := limitWatchText(long, 20)
+	got := delivery.LimitWatchText(long, 20)
 	if got != "xxxxxxxx\n[truncated]" || len([]rune(got)) != 20 {
 		t.Fatalf("20-rune truncation = %q (%d runes), want exact retained prefix and indicator", got, len([]rune(got)))
 	}
 
 	// Limit smaller than indicator → hard truncation.
-	got = limitWatchText(long, 3)
+	got = delivery.LimitWatchText(long, 3)
 	if got != "xxx" || len([]rune(got)) != 3 {
 		t.Fatalf("hard truncation = %q (%d runes), want xxx", got, len([]rune(got)))
 	}
 
 	// Multibyte input retains whole runes before the same indicator.
-	got = limitWatchText("αβγδεζηθικλμνξοπρστυφχψω", 15)
+	got = delivery.LimitWatchText("αβγδεζηθικλμνξοπρστυφχψω", 15)
 	if got != "αβγ\n[truncated]" || len([]rune(got)) != 15 {
 		t.Fatalf("multibyte truncation = %q (%d runes)", got, len([]rune(got)))
-	}
-}
-
-// TestCovWatchFrameJob covers watchFrameJob.
-func TestCovWatchFrameJob(t *testing.T) {
-	t.Parallel()
-	// JobFinishedData value.
-	jobID, delegateID, ok := watchFrameJob(events.JobFinishedData{JobID: "job_1", DelegateID: "dlg_1"})
-	if !ok || jobID != "job_1" || delegateID != "dlg_1" {
-		t.Fatalf("value: jobID=%q delegateID=%q ok=%v", jobID, delegateID, ok)
-	}
-
-	// Empty JobID → ok=false.
-	_, _, ok = watchFrameJob(events.JobFinishedData{JobID: ""})
-	if ok {
-		t.Fatal("empty JobID should be false")
-	}
-
-	// Other event type → false.
-	_, _, ok = watchFrameJob(events.WarningData{})
-	if ok {
-		t.Fatal("non-JobFinished should be false")
 	}
 }
 
@@ -510,23 +291,6 @@ func TestCovJobFinishedEventData(t *testing.T) {
 }
 
 // ---- jobs.go pure functions ----
-
-// TestCovStringOutputResult covers stringOutputResult.
-func TestCovStringOutputResult(t *testing.T) {
-	t.Parallel()
-	// With error.
-	wantErr := errors.New("read error")
-	out, total, truncated, err := stringOutputResult(nil, 100, true, wantErr)
-	if !errors.Is(err, wantErr) || out != "" || total != 100 || !truncated {
-		t.Fatalf("error result = (%q, %d, %v, %v)", out, total, truncated, err)
-	}
-
-	// Without error.
-	got, total, truncated, err := stringOutputResult([]byte("hello"), 5, false, nil)
-	if err != nil || got != "hello" || total != 5 || truncated {
-		t.Fatalf("got=%q total=%d truncated=%v err=%v", got, total, truncated, err)
-	}
-}
 
 // TestCovAppendJobEvents covers appendJobEvents.
 func TestCovAppendJobEvents(t *testing.T) {
@@ -585,29 +349,6 @@ func TestCovRunningJobIDs(t *testing.T) {
 	got := jm.runningJobIDs()
 	if len(got) != 1 || got[0] != "job_1" {
 		t.Fatalf("durable only = %v", got)
-	}
-}
-
-// TestCovLiveWorkHandles covers liveWorkHandles.
-func TestCovLiveWorkHandles(t *testing.T) {
-	t.Parallel()
-	jm := &jobManager{running: map[string]*runningJob{}}
-	// No running jobs.
-	if got := jm.liveWorkHandles(); len(got) != 0 {
-		t.Fatalf("empty = %v", got)
-	}
-
-	// With a shell job that has a working dir.
-	jm.running["job_1"] = &runningJob{
-		rec: &jobstore.JobRecord{Type: jobstore.JobShell, WorkingDir: "/work"},
-	}
-	jm.running["job_2"] = &runningJob{
-		rec: &jobstore.JobRecord{Type: jobstore.JobType(delegateResourceType)},
-	}
-	jm.running["job_3"] = &runningJob{}
-	got := jm.liveWorkHandles()
-	if len(got) != 1 || got[0].dir != "/work" {
-		t.Fatalf("shell only = %v", got)
 	}
 }
 
@@ -687,7 +428,7 @@ func TestCovChildFatalRunGated(t *testing.T) {
 		t.Fatal("empty child should return false")
 	}
 
-	s.subagents = newSubagentManager(1)
+	s.subagents = newSubagentManager(nil)
 	child := &subagent{id: "child1", fatalRunGated: true}
 	s.subagents.track(child)
 	if !s.childFatalRunGated("child1") {
@@ -724,39 +465,8 @@ func TestCovDelegateTranscriptPathFromRef(t *testing.T) {
 	}
 
 	// Ref with non-empty projectID → error.
-	_, _, err = delegateTranscriptPathFromRef(stateDir, "project1:SESS123")
+	_, _, err = delegateTranscriptPathFromRef(stateDir, encodeRef("project1", "SESS123"))
 	if err == nil {
 		t.Fatal("non-empty projectID should error")
-	}
-}
-
-// ---- jobs_nested.go pure functions ----
-
-// TestCovKeepIncomingDescendantRow covers keepIncomingDescendantRow.
-func TestCovKeepIncomingDescendantRow(t *testing.T) {
-	t.Parallel()
-	// Not seen → always keep.
-	if !keepIncomingDescendantRow(false, false, false) {
-		t.Fatal("not seen should keep")
-	}
-
-	// Seen, existing is owner, incoming is not → don't keep.
-	if keepIncomingDescendantRow(true, true, false) {
-		t.Fatal("existing owner should not keep non-owner")
-	}
-
-	// Seen, existing is owner, incoming IS owner → don't keep (keep shallower).
-	if keepIncomingDescendantRow(true, true, true) {
-		t.Fatal("existing owner should keep over incoming owner")
-	}
-
-	// Seen, existing is not owner, incoming IS owner → keep.
-	if !keepIncomingDescendantRow(true, false, true) {
-		t.Fatal("incoming owner should replace non-owner")
-	}
-
-	// Seen, neither is owner → don't keep (keep shallower).
-	if keepIncomingDescendantRow(true, false, false) {
-		t.Fatal("non-owner vs non-owner should not keep")
 	}
 }

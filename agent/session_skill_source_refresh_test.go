@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -154,11 +155,11 @@ func TestSkillActivation_UpdatedPluginGuards(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			invocation := skillInvocation{Name: "scope:alpha", Route: tc.route}
+			invocation := skillstate.Invocation{Name: "scope:alpha", Route: tc.route}
 			if tc.continuation {
 				invocation.Source = &prior.Identity
 			}
-			batch, err := s.prepareSkillActivations(context.Background(), []skillInvocation{invocation})
+			batch, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{invocation})
 			if tc.code != "" {
 				requireActivationError(t, err, tc.code)
 			} else if err != nil || len(batch.Items) != 1 || batch.Items[0].Loaded.Body != "opaque-old" {
@@ -207,7 +208,7 @@ func TestSkillActivation_UpdatedPluginUnavailable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			batch, err := s.prepareSkillActivations(context.Background(), []skillInvocation{{Name: "alpha", Route: "user_selection"}})
+			batch, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Route: "user_selection"}})
 			if change == "unrelated broken hooks" {
 				if err != nil || len(batch.Items) != 1 || batch.Items[0].Loaded.Descriptor.Meta.SkillFile != newSource {
 					t.Fatalf("skill-only recovery: batch=%+v err=%v", batch, err)

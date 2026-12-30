@@ -776,7 +776,7 @@ test("opening an artifacts link records a reference that keeps the artifacts roo
 // screenshot a browser tool saved — become document-pane requests instead of
 // inert text, whether the message shows them in code, in prose, or as a file
 // URL.
-const scratchDir = "/tmp/evener-scratch-034MXwo6BpPH0QQCgdICSf/034MXwo6BpPH0QQCgdICSf";
+const scratchDir = "/tmp/evener-1000/scratch/034MXwo6BpPH0QQCgdICSf/034MXwo6BpPH0QQCgdICSf";
 const scratchThread: ThreadModel = { ...thread, scratchDir };
 const shotPath = `${scratchDir}/shot-6-message-link-fixed.png`;
 
@@ -829,7 +829,7 @@ test("a scratch path without an advertised directory stays plain text", () => {
 });
 
 test("another session's scratch path stays plain text", () => {
-  const other = "/tmp/evener-scratch-OTHER/OTHER/shot.png";
+  const other = "/tmp/evener-1000/scratch/OTHER/OTHER/shot.png";
   render(message(`- \`${other}\` — a sibling session's scratch`, false, scratchThread));
   expect(screen.queryByRole("link")).toBeNull();
   expect(workspaceStore.getState().panes).toEqual([]);

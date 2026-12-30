@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/execsupport/orphanpipe"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpdiag"
@@ -85,7 +86,7 @@ func acpStartRefusalExitCode(code int) bool {
 }
 
 var (
-	spawnMkdirAll                   = os.MkdirAll
+	spawnMkdirAll                   = fsatomic.MkdirAll
 	spawnMkdirTemp                  = os.MkdirTemp
 	spawnWriteFile                  = os.WriteFile
 	spawnRemoveAll                  = os.RemoveAll
@@ -627,6 +628,10 @@ func buildResumeArgs(req hubcore.ResumeRequest) []string {
 	// already exists; rendering it here would let a resume re-decide a start-time
 	// property the session already owns.
 	resumeResolved.Manager = false
+	// Session spawning is a fresh-launch capability. The resumed daemon restores
+	// the persisted state of an existing session, so a resume never re-decides it
+	// or forwards the startup flag.
+	resumeResolved.Effective.SessionSpawning = nil
 	if resumeResolved.Provenance[launchconfig.CommitProvenanceField] != launchconfig.LayerLaunch {
 		// A resume keeps the mode saved with the session. Only an explicit
 		// launch-layer override replaces it.
@@ -1381,16 +1386,6 @@ func (e *launchCredentialError) Error() string {
 // launchRefusal is the hub-launch refusal for err, keeping err in the chain.
 func launchRefusal(err error) error {
 	return wireRefusal(appwire.HubLaunchError, err)
-}
-
-func envLookup(env []string, key string) (string, bool) {
-	prefix := key + "="
-	for _, entry := range slices.Backward(env) {
-		if rest, ok := strings.CutPrefix(entry, prefix); ok {
-			return rest, true
-		}
-	}
-	return "", false
 }
 
 func envToMap(env []string) map[string]string {

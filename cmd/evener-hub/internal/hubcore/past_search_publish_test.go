@@ -3,9 +3,13 @@ package hubcore
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
@@ -38,7 +42,7 @@ func oneSearchableSession(t *testing.T) (*PastIndex, string) {
 	t.Helper()
 	root, _ := searchableRoot(t)
 	dbPath := filepath.Join(root, ".evener", "index.db")
-	return closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath)), dbPath
+	return newPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath), dbPath
 }
 
 // searchableRoot lays out a project holding one session whose name and prompt a
@@ -46,11 +50,7 @@ func oneSearchableSession(t *testing.T) (*PastIndex, string) {
 // project's directory.
 func searchableRoot(t *testing.T) (root, proj string) {
 	t.Helper()
-	root = t.TempDir()
-	proj = filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatalf("create project dir: %v", err)
-	}
+	root, proj = newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:             "02wMz5Txv47YP64RR3B9YJ",
 		Name:           "Launch Config Cheap Model",
@@ -102,9 +102,7 @@ func matchIDsWithin(t *testing.T, idx *PastIndex, ids []string, query string) ma
 // window must answer from the resident rows instead of queueing on the lock.
 func TestSearchDoesNotWaitBehindInFlightMirrorPublish(t *testing.T) {
 	idx, _ := oneSearchableSession(t)
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	rebuildPastIndex(t, idx)
 
 	// The state publishFTS leaves behind for the duration of its write: the
 	// mirror is marked stale while its writer holds ftsMu.
@@ -127,7 +125,7 @@ func TestSearchDoesNotWaitBehindInFlightMirrorPublish(t *testing.T) {
 func TestMatchIDsDuringWarmupDoesNotWaitForTheMirror(t *testing.T) {
 	root, proj := searchableRoot(t)
 	dbPath := filepath.Join(root, ".evener", "index.db")
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
+	idx := newPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 	if _, err := idx.RebuildResident(); err != nil {
 		t.Fatalf("RebuildResident: %v", err)
 	}
@@ -165,9 +163,7 @@ func TestRebuildResidentDefersTheMirrorToALaterRebuild(t *testing.T) {
 		t.Fatalf("startup rebuild wrote %d mirror rows; that write belongs to a later rebuild", n)
 	}
 
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("RebuildContext: %v", err)
-	}
+	rebuildPastIndex(t, idx)
 	if n := mirrorRowCount(t, dbPath); n != 1 {
 		t.Fatalf("the publishing rebuild mirrored %d rows, want 1", n)
 	}
@@ -189,7 +185,7 @@ func TestRebuildResidentDefersTheMirrorToALaterRebuild(t *testing.T) {
 func TestRebuildContextCancelsTheMirrorWrite(t *testing.T) {
 	root, proj := searchableRoot(t)
 	dbPath := filepath.Join(root, ".evener", "index.db")
-	baseline := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
+	baseline := newPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 	if _, err := baseline.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
@@ -204,7 +200,7 @@ func TestRebuildContextCancelsTheMirrorWrite(t *testing.T) {
 	}
 	// A fresh index has no published baseline, so this rebuild is the whole
 	// rewrite a hub runs at startup.
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
+	idx := newPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 
 	// End the write after its first row has landed inside the transaction: the
 	// next row boundary is where a writer notices its lifetime is over.
@@ -225,12 +221,60 @@ func TestRebuildContextCancelsTheMirrorWrite(t *testing.T) {
 	}
 	// The same rebuild with a live lifetime publishes every session it found.
 	pastAfterFTSRow = nil
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("RebuildContext: %v", err)
-	}
+	rebuildPastIndex(t, idx)
 	if n := mirrorRowCount(t, dbPath); n != 3 {
 		t.Fatalf("uncanceled rebuild left %d mirror rows, want 3", n)
 	}
+}
+
+// TestCanceledMirrorWriteLeavesNoConnection pins what a hub's shutdown relies
+// on: a mirror write whose lifetime ends returns with its connection closed, so
+// no write-ahead log is left behind it.
+func TestCanceledMirrorWriteLeavesNoConnection(t *testing.T) {
+	idx, dbPath := oneSearchableSession(t)
+	initLockedDriver()
+	synctest.Test(t, func(t *testing.T) {
+		var db *sql.DB
+		idx.openDB = func(_, dataSourceName string) (_ *sql.DB, err error) {
+			db, err = sql.Open(lockedDriverName, dataSourceName)
+			return db, err
+		}
+		var began atomic.Bool
+		letGo := make(chan struct{})
+		lockedTxRollback = func() {
+			began.Store(true)
+			<-letGo
+		}
+		defer func() { lockedTxRollback = nil }()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		var early bool
+		err := idx.writeFTSTx(ctx, func(*sql.Tx) error {
+			cancel()
+			// A rollback that the end of ctx starts by itself is held from here
+			// until the write has returned. The write's own rollback is not.
+			synctest.Wait()
+			if early = began.Load(); !early {
+				close(letGo)
+			}
+			return ctx.Err()
+		})
+		open := db.Stats().OpenConnections
+		_, walErr := os.Stat(dbPath + "-wal")
+		if early {
+			close(letGo)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("writeFTSTx = %v, want the canceled lifetime", err)
+		}
+		if open != 0 {
+			t.Errorf("%d connections open after the write returned, want none", open)
+		}
+		if !errors.Is(walErr, fs.ErrNotExist) {
+			t.Errorf("stat write-ahead log after the write returned: %v, want no such file", walErr)
+		}
+	})
 }
 
 // TestSearchInThePublishGapLeavesTheMirrorToTheWriter pins the gap between a
@@ -256,9 +300,7 @@ func TestSearchInThePublishGapLeavesTheMirrorToTheWriter(t *testing.T) {
 	}
 	t.Cleanup(func() { pastBeforePublishFTS = nil })
 
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("RebuildContext: %v", err)
-	}
+	rebuildPastIndex(t, idx)
 	if !answered {
 		t.Fatal("a search in the gap before the writer took its lock did not answer from the resident rows")
 	}
@@ -294,9 +336,7 @@ func TestSupersededPublisherKeepsTheMirrorOwed(t *testing.T) {
 	}
 	t.Cleanup(func() { pastBeforePublishFTS = nil })
 
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("RebuildContext: %v", err)
-	}
+	rebuildPastIndex(t, idx)
 	if idx.SearchMirrorCurrent() {
 		t.Fatal("the superseded publish reported a mirror it never wrote as current")
 	}
@@ -313,10 +353,7 @@ func TestSupersededPublisherKeepsTheMirrorOwed(t *testing.T) {
 func TestCancelingAfterTheLastInsertRollsBackTheDelta(t *testing.T) {
 	root, proj := searchableRoot(t)
 	dbPath := filepath.Join(root, ".evener", "index.db")
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("RebuildContext: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 	const lateID = "02wMz5Txv47YP64RR3B9YP"
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:             lateID,
@@ -362,10 +399,7 @@ func TestCancelingADeleteOnlyDeltaRollsBack(t *testing.T) {
 		UpdatedAt:      time.Now(),
 	})
 	dbPath := filepath.Join(root, ".evener", "index.db")
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("RebuildContext: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 	if n := mirrorRowCount(t, dbPath); n != 2 {
 		t.Fatalf("baseline holds %d mirror rows, want 2", n)
 	}
@@ -477,9 +511,7 @@ func TestRequestRebuildDuringWarmupDoesNotWaitForTheMirror(t *testing.T) {
 	if n := mirrorRowCount(t, dbPath); n != 0 {
 		t.Fatalf("a request-side rebuild wrote %d mirror rows while startup's write was owed, want 0", n)
 	}
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("RebuildContext: %v", err)
-	}
+	rebuildPastIndex(t, idx)
 	if !idx.SearchMirrorCurrent() {
 		t.Fatal("the publishing rebuild did not settle the owed mirror write")
 	}

@@ -92,14 +92,14 @@ test("an open picker refreshes selectable models when provider configuration cha
 
 // --- closed state (unchanged: the chip IS the trigger) ---------------------
 
-// kata xgk8: a caller whose harness genuinely has no resolvable default
+// A caller whose harness genuinely has no resolvable default
 // (the spawn form's top-level Model field, when the daemon's own launch
 // config resolves to no model at all) must be able to say so instead of
 // "(default)" - which looks exactly like Effort's own working default and
 // invites a submit that the daemon will refuse. emptyLabel overrides the
 // empty-value text; every other caller (Advanced options, Settings) keeps
 // the "(default)" default, since their fields always have a real fallback.
-test("emptyLabel overrides the empty-value trigger text (kata xgk8)", () => {
+test("emptyLabel overrides the empty-value trigger text", () => {
   render(
     <ModelCatalog
       value=""
@@ -133,9 +133,9 @@ test("the closed state has no separate Change-model button - the chip itself is 
 });
 
 // The panel's search field drives a listbox popup, so the trigger has to say
-// so and report whether the popup is open. ModelCatalog rendered neither
-// attribute before the shared trigger owned them; PathField's directory
-// trigger had both for its dialog, which is how the drift went unnoticed.
+// so and report whether the popup is open. ModelCatalog renders both
+// attributes through the shared trigger; PathField's directory trigger has
+// both for its dialog.
 test("the trigger announces a listbox popup and whether it is open", async () => {
   const user = userEvent.setup();
   renderPicker({ value: "openai/gpt-5" });
@@ -236,7 +236,7 @@ describe("open state", () => {
     expect(await screen.findByText("Couldn't load models: no providers configured")).toBeTruthy();
   });
 
-  // T3: the first-run worst moment - the hub answered, but no agent daemon
+  // The first-run worst moment - the hub answered, but no agent daemon
   // could be reached for the scoped harness/cwd (loadCatalog rejects with
   // the hubLaunch WireError family). The raw launch-check text is replaced
   // with copy a person can act on.
@@ -413,7 +413,7 @@ describe("unavailable providers", () => {
     // The wire's `hint` is generic boilerplate, so it stays out of the list.
     const line = await screen.findByText("ollama — connection refused");
     expect(line.closest("li")?.getAttribute("role")).toBe("presentation");
-    // No toggle button gating them anymore.
+    // No toggle button gates them.
     expect(screen.queryByRole("button", { name: /unavailable/i })).toBeNull();
   });
 
@@ -678,12 +678,11 @@ test("a scroll does not dismiss the open picker", async () => {
   expect(screen.getAllByRole("option")).toHaveLength(3);
 });
 
-// --- Beautiful UI chrome pass (design doc §6): hover-1 resting, hover-2 active ---
+// --- hover-1 resting, hover-2 active ---
 
 // --- sheet variant (mobile bottom Sheet) -------------------------------------
 // The variant contract: same grouped list and option semantics as the default
-// combobox, but no search input and rows built for a 48px tap floor
-// (docs/web-ui/design-system.md §11).
+// combobox, but no search input and rows built for a 48px tap floor.
 
 function renderSheetPanel(props: Partial<Parameters<typeof ModelCatalogPanel>[0]> = {}) {
   render(

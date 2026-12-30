@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/frontmatter"
+	"primeradiant.com/evener/agent/internal/memoryview"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/memorypages"
 )
@@ -39,11 +41,11 @@ func registerMemoryTools(reg *tool.Registry, s *Session) error {
 
 // memoryFileArgs changes only path authority; shared executors own file semantics.
 func (s *Session) memoryFileArgs(args map[string]any, key, operation string) (*execenv.LocalExecutionEnvironment, map[string]any, func(), error) {
-	scope := stringArg(args, "scope")
+	scope := tool.StringArg(args, "scope")
 	if _, err := s.memoryScopeBinding(scope); err != nil {
 		return nil, nil, nil, err
 	}
-	path := stringArg(args, key)
+	path := tool.StringArg(args, key)
 	if key == "path" && path == "" {
 		path = "."
 	}
@@ -146,7 +148,7 @@ func (s *Session) scopeRelativeMemoryErrors(exec func(context.Context, execenv.E
 		if err == nil {
 			return out, nil
 		}
-		root := s.memoryScopeRoot(stringArg(args, "scope"))
+		root := s.memoryScopeRoot(tool.StringArg(args, "scope"))
 		if text, ok := out.(string); ok {
 			out = scopeRelativeText(root, text)
 		}
@@ -235,7 +237,7 @@ func MemoryReadIsMedia(path, content string) bool {
 // into its index baseline, and a page it read gets its new record, so
 // neither is echoed back.
 func (s *Session) execOwnMemoryWrite(args map[string]any, operation string, write func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error)) (any, error) {
-	scope, file := stringArg(args, "scope"), filepath.Clean(stringArg(args, "file_path"))
+	scope, file := tool.StringArg(args, "scope"), filepath.Clean(tool.StringArg(args, "file_path"))
 	if memorypages.IsIndexPath(file) {
 		return nil, ErrMemoryIndexGenerated
 	}
@@ -283,13 +285,13 @@ func (s *Session) execOwnMemoryWrite(args map[string]any, operation string, writ
 }
 
 func (s *Session) execMemoryWrite(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-	page, err := memorypages.PageFromFields(stringArg(args, "when"), stringArg(args, "content"))
+	page, err := memorypages.PageFromFields(tool.StringArg(args, "when"), tool.StringArg(args, "content"))
 	if err != nil {
 		return nil, err
 	}
 	return s.execOwnMemoryWrite(args, "write", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error) {
 		forwarded["content"] = string(stamp([]byte(page)))
-		return execFileWrite(ctx, env, forwarded, s.fileReadGuard(env))
+		return filetool.Write(ctx, env, forwarded, s.fileToolTracker(env))
 	})
 }
 
@@ -365,14 +367,14 @@ func (s *Session) memoryGardeningSkillAvailable() bool {
 }
 
 func (s *Session) execMemoryRead(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-	scope, file := stringArg(args, "scope"), filepath.Clean(stringArg(args, "file_path"))
+	scope, file := tool.StringArg(args, "scope"), filepath.Clean(tool.StringArg(args, "file_path"))
 	env, forwarded, release, err := s.memoryFileArgs(args, "file_path", "read")
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 	if memorypages.IsIndexPath(file) {
-		var rendered memoryProjection
+		var rendered memoryview.Projection
 		if err := s.renderMemoryScope(ctx, env, &rendered); err != nil {
 			return nil, err
 		}
@@ -380,7 +382,7 @@ func (s *Session) execMemoryRead(ctx context.Context, _ execenv.ExecutionEnviron
 			return "This scope has no pages yet.", nil
 		}
 		body := strings.TrimSuffix(rendered.Index, "\n")
-		offset, limit := optionalIntArg(args, "offset"), optionalIntArg(args, "limit")
+		offset, limit := tool.OptionalIntArg(args, "offset"), tool.OptionalIntArg(args, "limit")
 		out := execenv.NumberLines(body, offset, limit)
 		return out + MemoryIndexSliceFooter(body, out, scope, s.providerVisibleToolName("memory_read")), nil
 	}
@@ -388,7 +390,7 @@ func (s *Session) execMemoryRead(ctx context.Context, _ execenv.ExecutionEnviron
 	// the session saw. They are the whole page even for an offset or limit
 	// read, which therefore records the whole page as of that read.
 	var raw []byte
-	out, err := execFileReadWith(ctx, forwarded, s.fileReadGuard(env), func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
+	out, err := filetool.ReadWith(ctx, forwarded, s.fileToolTracker(env), func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
 		text, loaded, meta, err := env.ReadFileRichAndBytesCtx(ctx, path, offset, limit)
 		raw = loaded
 		return text, meta, err
@@ -405,7 +407,9 @@ func (s *Session) execMemoryRead(ctx context.Context, _ execenv.ExecutionEnviron
 		// Keyed as the scope lists the page, so a write naming it in another
 		// case finds this record.
 		listed := filepath.FromSlash(memorypages.ListedPagePath(env, filepath.ToSlash(file)))
-		s.recordMemoryContent(scope, listed, raw, recordErr, true)
+		s.memoryMu.Lock()
+		s.memoryView.RecordContent(scope, listed, raw, recordErr, true)
+		s.memoryMu.Unlock()
 		// A long page gets a note pointing at what a page should be.
 		if size > memoryPageSizeLimit {
 			note := memoryPageSizeNote(size, s.memoryGardeningSkillAvailable())
@@ -425,7 +429,7 @@ func (s *Session) execMemoryRead(ctx context.Context, _ execenv.ExecutionEnviron
 }
 func (s *Session) execMemoryEdit(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	return s.execOwnMemoryWrite(args, "edit", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error) {
-		return execFileEditWith(forwarded, s.fileReadGuard(env), func(path string, edits []execenv.FileEdit) (string, error) {
+		return filetool.EditWith(forwarded, s.fileToolTracker(env), func(path string, edits []execenv.FileEdit) (string, error) {
 			return env.EditFileBatchWithCtx(ctx, path, edits, stamp)
 		})
 	})
@@ -441,7 +445,7 @@ func (s *Session) execMemorySearch(ctx context.Context, _ execenv.ExecutionEnvir
 		return nil, err
 	}
 	defer release()
-	return MemorySearch(ctx, env, filepath.Clean(stringArg(args, "path")), forwarded)
+	return MemorySearch(ctx, env, filepath.Clean(tool.StringArg(args, "path")), forwarded)
 }
 
 // MemorySearch runs the shared memory_search semantics over env's scope.
@@ -451,30 +455,30 @@ func (s *Session) execMemorySearch(ctx context.Context, _ execenv.ExecutionEnvir
 // which memory_read answers with the generated index instead, so the search
 // never searches that file.
 func MemorySearch(ctx context.Context, env *execenv.LocalExecutionEnvironment, pagePath string, args map[string]any) (string, error) {
-	g := parseFileGrepArgs(args)
+	g := filetool.ParseFileGrepArgs(args)
 	target := filepath.Clean(pagePath)
 	if memorypages.IsIndexPath(target) {
 		// A search of the index itself finds nothing, but bad arguments are
 		// still an error.
-		return "", execenv.CheckGrepArgs(g.pattern, g.glob, g.caseInsensitive)
+		return "", execenv.CheckGrepArgs(g.Pattern, g.Glob, g.CaseInsensitive)
 	}
 	var skip func(rel string) bool
 	if target == "." {
 		skip = memorypages.IsIndexPath
 	}
-	return env.GrepConfinedFiles(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines, skip)
+	return env.GrepConfinedFiles(ctx, g.Pattern, g.Path, g.Glob, g.CaseInsensitive, g.MaxResults, g.OutputMode, g.ContextLines, skip)
 }
 
 // DecodeMemoryEdits decodes a memory_edit call's edits array into the file
 // edits the shared executors apply.
 func DecodeMemoryEdits(args map[string]any) ([]execenv.FileEdit, error) {
-	return parseFileEdits(args)
+	return filetool.ParseFileEdits(args)
 }
 
 func (s *Session) execMemoryDelete(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	return s.execOwnMemoryWrite(args, "delete", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, _ func([]byte) []byte) (any, error) {
-		path := stringArg(forwarded, "file_path")
-		guard := s.fileReadGuard(env)
+		path := tool.StringArg(forwarded, "file_path")
+		guard := s.fileToolTracker(env)
 		warn := guard.ReadBeforeWriteWarning(path)
 		// Only a removal can leave a directory empty; deleting a missing
 		// file stays a no-op.

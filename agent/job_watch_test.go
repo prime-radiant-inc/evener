@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -55,7 +56,7 @@ func drainAndAccept(t *testing.T, s *Session) {
 // validation. The install sequence mirrors configureWatch: build cfg, lock,
 // initProgressStop, assign, unlock, startProgressTimer (the timer no-ops for
 // events-only configs where progressIntervalMS == 0).
-func installWatchBelowValidation(t *testing.T, jm *jobManager, a watchArgs) {
+func installWatchBelowValidation(t *testing.T, jm *jobManager, a watch.Request) {
 	t.Helper()
 	if a.Send != nil {
 		a.Send.To = strings.TrimSpace(a.Send.To)
@@ -77,22 +78,9 @@ func installWatchBelowValidation(t *testing.T, jm *jobManager, a watchArgs) {
 }
 
 // waitForTestSignal waits for ch to close, failing with label if it does not.
-//
-// The guard's length comes from testwait.Budget, not a fixed 30s: when the test
-// binary's own deadline is nearer than that budget, a fixed guard would lose to
-// the deadline and the failure would arrive as a goroutine dump instead of this
-// labelled report. Budget keeps the guard short of the deadline, using the same
-// rule testwait.Until polls under, so the two waits cannot disagree about how
-// much of the binary's time a hang guard may spend.
 func waitForTestSignal(t *testing.T, ch <-chan struct{}, label string) {
 	t.Helper()
-	// TRIPWIRE: callers signal in-process with no real I/O; the guard only
-	// fires on a genuine hang.
-	select {
-	case <-ch:
-	case <-time.After(testwait.Budget(t)):
-		t.Fatalf("timed out waiting for %s", label)
-	}
+	testwait.Receive(t, label, ch)
 }
 
 // Regression for #6788. The guard must report its own label before the test
@@ -226,16 +214,16 @@ func installCallerSendWatchWithPending(t *testing.T, jm *jobManager) *watchConfi
 	// send.to=caller) that configureWatch now rejects (TestValidateWatchDeliveryLoop
 	// asserts the rejection). Install below validation to exercise the caller-send
 	// pending/busy-delivery mechanics this helper's callers depend on.
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
 	onSessionEventKD(jm, events.EventCommunicate, nil)
 	key := watchKey{
 		VisibleSessionID: jm.sessionID,
-		Target:           runtimeMessageAliasCaller,
-		SendTo:           runtimeMessageAliasCaller,
+		Target:           watch.Caller,
+		SendTo:           watch.Caller,
 	}
 	cfg := jm.watches[key]
 	if cfg == nil {
@@ -282,7 +270,7 @@ func installCallerSendWatchWithCurrentFrame(t *testing.T, jm *jobManager, frame 
 // terminalShellWithOutput creates a shell job, writes output to it, finalizes it
 // completed, and returns the (now store-only) job_id. After finalize the job has
 // been removed from jm.running, so a watch attached afterward must resolve its
-// terminal status from the store and scan retained output via grepOutput.
+// terminal status from the store and scan retained output via readOutput.
 func terminalShellWithOutput(t *testing.T, jm *jobManager, output string) string {
 	t.Helper()
 	rec, err := jm.createShell(createShellOpts{Command: "x"})

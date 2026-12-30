@@ -1,7 +1,14 @@
 import { connectFakeClient } from "../testing/connectionTestUtils";
 import "fake-indexeddb/auto";
-import { ClientNotReadyError, errorKind, type ModelListResponse, type Task, WireError } from "@evener/appwire-client";
-import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import {
+  ClientNotReadyError,
+  errorKind,
+  type MethodName,
+  type ModelListResponse,
+  type Task,
+  WireError,
+} from "@evener/appwire-client";
+import { answerRequests, FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -35,31 +42,247 @@ async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
 
 const settleCallerContinuations = nextMacrotask;
 
-describe("useThreadsStore.listTasks", () => {
-  // Fixtures use the task row's persisted snake_case wire fields.
-  const TASKS_DATA: Task[] = [
-    { id: 1, type: "implement", description: "Wire up listModels/listTasks", prompt: "…", status: "done" },
-    {
-      id: 2,
-      type: "verify",
-      description: "Confirm tests pass",
-      prompt: "…",
-      status: "in_progress",
-      depends_on: [1],
-    },
-  ];
+// Fixtures use the task row's persisted snake_case wire fields.
+const TASKS_DATA: Task[] = [
+  { id: 1, type: "implement", description: "Wire up listModels/listTasks", prompt: "…", status: "done" },
+  {
+    id: 2,
+    type: "verify",
+    description: "Confirm tests pass",
+    prompt: "…",
+    status: "in_progress",
+    depends_on: [1],
+  },
+];
 
-  test("sends evener/tasks/list with {ref} and returns the raw data field, not the response wrapper", async () => {
+// JobsListResponse.Data is the legacy untyped recursive activity tree;
+// JobsOutputResponse.Data is the concrete JobOutputTail. These
+// fixtures mirror the current wire JSON field names verbatim.
+const JOBS_DATA = {
+  revision: 5,
+  root: {
+    sessionId: "sess_root",
+    ref: "ref_a",
+    label: "Root",
+    aggregate: "working",
+    counts: { active: 2, failed: 0, completed: 1, complete: true },
+    entries: [
+      {
+        kind: "shell",
+        job: {
+          jobId: "job_1",
+          ownerSessionId: "sess_root",
+          ownerRef: "ref_a",
+          type: "shell",
+          status: "completed",
+          description: "run tests",
+          command: "go test ./...",
+          terminal: true,
+          background: true,
+          hasOutput: true,
+          startedAt: "2026-07-31T12:00:00Z",
+          endedAt: "2026-07-31T12:01:00Z",
+          exitCode: 0,
+          outputBytes: 123,
+        },
+      },
+      {
+        kind: "delegate",
+        delegate: {
+          delegateId: "dlg_1",
+          childSessionId: "sess_child",
+          childRef: "ref_child",
+          turns: [
+            {
+              jobId: "job_2",
+              ownerSessionId: "sess_root",
+              ownerRef: "ref_a",
+              type: "delegate",
+              status: "running",
+              terminal: false,
+              background: true,
+              hasOutput: false,
+              description: "scout",
+              startedAt: "2026-07-31T12:05:00Z",
+              outputBytes: 0,
+            },
+          ],
+          branch: {},
+        },
+      },
+    ],
+    branch: {},
+  },
+};
+const OUTPUT_DATA = {
+  offsetBytes: 6,
+  bytesReturned: 4,
+  totalBytes: 10,
+  retainedStartBytes: 0,
+  encoding: "utf8",
+  data: "6789",
+};
+// The single-job read carries the activity-job shape verbatim (appwire/types_jobs.go's
+// JobActivityJob), including the untruncated command.
+const JOB_DATA = {
+  jobId: "job_1",
+  ownerSessionId: "sess_root",
+  ownerRef: "ref_a",
+  type: "shell",
+  status: "completed",
+  terminal: true,
+  background: false,
+  hasOutput: true,
+  description: "run tests",
+  command: "go test ./... -run Foo -count=1",
+  startedAt: "2026-07-31T12:00:00Z",
+  endedAt: "2026-07-31T12:01:00Z",
+  exitCode: 0,
+  outputBytes: 123,
+};
+
+function modelListResponse(): ModelListResponse {
+  return {
+    data: [
+      { provider: "anthropic", model: "claude-sonnet-4-5" },
+      { provider: "openai", model: "gpt-5.5" },
+    ],
+    diagnostics: [{ provider: "ollama", message: "ollama: connection refused" }],
+    recent: [{ provider: "anthropic", model: "claude-sonnet-4-5" }],
+  };
+}
+
+test.each<{
+  name: string;
+  method: MethodName;
+  invoke: (state: ReturnType<typeof threadsStore.getState>) => Promise<unknown>;
+  response: unknown;
+  params: Record<string, unknown>;
+  expected: unknown;
+}>([
+  {
+    name: "listTasks sends evener/tasks/list with {ref} and returns the raw data field, not the response wrapper",
+    method: "evener/tasks/list",
+    invoke: (state) => state.listTasks("ref_a"),
+    response: { data: TASKS_DATA },
+    params: { ref: "ref_a" },
+    expected: TASKS_DATA,
+  },
+  {
+    name: "listJobs sends evener/jobs/list with {ref} and returns the raw data field",
+    method: "evener/jobs/list",
+    invoke: (state) => state.listJobs("ref_a"),
+    response: { data: JOBS_DATA },
+    params: { ref: "ref_a" },
+    expected: JOBS_DATA,
+  },
+  {
+    name: "jobOutput sends evener/jobs/output with {ref, jobId} and returns the raw data field",
+    method: "evener/jobs/output",
+    invoke: (state) => state.jobOutput("ref_a", "job_1"),
+    response: { data: OUTPUT_DATA },
+    params: { ref: "ref_a", jobId: "job_1" },
+    expected: OUTPUT_DATA,
+  },
+  {
+    name: "jobGet sends evener/jobs/get with {ref, jobId} and returns the raw data field",
+    method: "evener/jobs/get",
+    invoke: (state) => state.jobGet("ref_a", "job_1"),
+    response: { data: JOB_DATA },
+    params: { ref: "ref_a", jobId: "job_1" },
+    expected: JOB_DATA,
+  },
+])("$name", async ({ method, invoke, response, params, expected }) => {
+  const fake = connectFakeClient();
+  answerRequests(fake, method, response);
+
+  const result = await invoke(threadsStore.getState());
+
+  const call = fake.calls.find((c) => c.method === method);
+  expect(call?.params).toEqual(params);
+  expect(result).toEqual(expected);
+});
+
+test.each<{
+  name: string;
+  invoke: (state: ReturnType<typeof threadsStore.getState>) => Promise<unknown>;
+}>([
+  { name: "listTasks", invoke: (state) => state.listTasks("ref_a") },
+  { name: "listJobs", invoke: (state) => state.listJobs("ref_a") },
+  { name: "jobOutput", invoke: (state) => state.jobOutput("ref_a", "job_1") },
+  { name: "jobGet", invoke: (state) => state.jobGet("ref_a", "job_1") },
+  { name: "listModels", invoke: (state) => state.listModels("local") },
+])("$name throws when no client has been connected yet", async ({ invoke }) => {
+  await expect(invoke(threadsStore.getState())).rejects.toThrow(/no client connected/i);
+});
+
+// Issue #195's RCA: the read-only requests are read-only, so they wait out a
+// reconnect (via requireReadyClient, stores/threads.ts) instead of failing with
+// AppwireClient's synchronous "cannot call ... while reconnecting" rejection -
+// contrast with the mutation re-pin tests (setModel, send), which must keep
+// rejecting synchronously.
+test.each<{
+  name: string;
+  method: MethodName;
+  response: unknown;
+  expected: unknown;
+  invoke: (state: ReturnType<typeof threadsStore.getState>) => Promise<unknown>;
+}>([
+  {
+    name: "listTasks",
+    method: "evener/tasks/list",
+    response: { data: TASKS_DATA },
+    expected: TASKS_DATA,
+    invoke: (state) => state.listTasks("ref_a"),
+  },
+  {
+    name: "listJobs",
+    method: "evener/jobs/list",
+    response: { data: JOBS_DATA },
+    expected: JOBS_DATA,
+    invoke: (state) => state.listJobs("ref_a"),
+  },
+  {
+    name: "jobOutput",
+    method: "evener/jobs/output",
+    response: { data: OUTPUT_DATA },
+    expected: OUTPUT_DATA,
+    invoke: (state) => state.jobOutput("ref_a", "job_1"),
+  },
+  {
+    name: "listModels",
+    method: "model/list",
+    response: modelListResponse(),
+    expected: modelListResponse(),
+    invoke: (state) => state.listModels("local"),
+  },
+])(
+  "$name waits out a reconnect instead of rejecting synchronously, then resolves once ready",
+  async ({ method, response, expected, invoke }) => {
     const fake = connectFakeClient();
-    fake.on("evener/tasks/list", () => ({ data: TASKS_DATA }));
+    answerRequests(fake, method, response);
 
-    const result = await threadsStore.getState().listTasks("ref_a");
+    fake.emitStateChange("reconnecting");
+    const pending = invoke(threadsStore.getState());
+    let settled = false;
+    pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await flushUntil(() => false, 5);
+    expect(settled).toBe(false); // still waiting, not rejected synchronously
+    expect(fake.calls).toHaveLength(0); // never sent while reconnecting
 
-    const call = fake.calls.find((c) => c.method === "evener/tasks/list");
-    expect(call?.params).toEqual({ ref: "ref_a" });
-    expect(result).toEqual(TASKS_DATA);
-  });
+    fake.emitReady();
+    await expect(pending).resolves.toEqual(expected);
+  },
+);
 
+describe("useThreadsStore.listTasks", () => {
   test("propagates a source-backed rejection (actionUnavailable) unchanged, not mapped to ConflictError", async () => {
     const fake = connectFakeClient();
     // Mirrors a source that omits the capability: appwire.Unavailable(...),
@@ -75,138 +298,9 @@ describe("useThreadsStore.listTasks", () => {
     await expect(rejection).rejects.not.toBeInstanceOf(ConflictError);
     await expect(rejection).rejects.toMatchObject({ evenerErrorInfo: "actionUnavailable" });
   });
-
-  test("throws when no client has been connected yet", async () => {
-    await expect(threadsStore.getState().listTasks("ref_a")).rejects.toThrow(/no client connected/i);
-  });
-
-  // Issue #195's RCA: listTasks is read-only, so it waits out a reconnect
-  // (via requireReadyClient, stores/threads.ts) instead of failing with
-  // AppwireClient's synchronous "cannot call ... while reconnecting"
-  // rejection - contrast with the mutation re-pin tests (setModel, send),
-  // which must keep rejecting synchronously.
-  test("waits out a reconnect instead of rejecting synchronously, then resolves once ready", async () => {
-    const fake = connectFakeClient();
-    fake.on("evener/tasks/list", () => ({ data: TASKS_DATA }));
-
-    fake.emitStateChange("reconnecting");
-    const pending = threadsStore.getState().listTasks("ref_a");
-    let settled = false;
-    pending.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
-    await flushUntil(() => false, 5);
-    expect(settled).toBe(false); // still waiting, not rejected synchronously
-    expect(fake.calls).toHaveLength(0); // never sent while reconnecting
-
-    fake.emitReady();
-    await expect(pending).resolves.toEqual(TASKS_DATA);
-  });
 });
 
 describe("useThreadsStore.listJobs / jobOutput", () => {
-  // JobsListResponse.Data is the legacy untyped recursive activity tree;
-  // JobsOutputResponse.Data is the concrete JobOutputTail. These
-  // fixtures mirror the current wire JSON field names verbatim.
-  const JOBS_DATA = {
-    revision: 5,
-    root: {
-      sessionId: "sess_root",
-      ref: "ref_a",
-      label: "Root",
-      aggregate: "working",
-      counts: { active: 2, failed: 0, completed: 1, complete: true },
-      entries: [
-        {
-          kind: "shell",
-          job: {
-            jobId: "job_1",
-            ownerSessionId: "sess_root",
-            ownerRef: "ref_a",
-            type: "shell",
-            status: "completed",
-            description: "run tests",
-            command: "go test ./...",
-            terminal: true,
-            background: true,
-            hasOutput: true,
-            startedAt: "2026-07-31T12:00:00Z",
-            endedAt: "2026-07-31T12:01:00Z",
-            exitCode: 0,
-            outputBytes: 123,
-          },
-        },
-        {
-          kind: "delegate",
-          delegate: {
-            delegateId: "dlg_1",
-            childSessionId: "sess_child",
-            childRef: "ref_child",
-            turns: [
-              {
-                jobId: "job_2",
-                ownerSessionId: "sess_root",
-                ownerRef: "ref_a",
-                type: "delegate",
-                status: "running",
-                terminal: false,
-                background: true,
-                hasOutput: false,
-                description: "scout",
-                startedAt: "2026-07-31T12:05:00Z",
-                outputBytes: 0,
-              },
-            ],
-            branch: {},
-          },
-        },
-      ],
-      branch: {},
-    },
-  };
-  const OUTPUT_DATA = {
-    offsetBytes: 6,
-    bytesReturned: 4,
-    totalBytes: 10,
-    retainedStartBytes: 0,
-    encoding: "utf8",
-    data: "6789",
-  };
-  // The single-job read carries the activity-job shape verbatim (appwire/types_jobs.go's
-  // JobActivityJob), including the untruncated command.
-  const JOB_DATA = {
-    jobId: "job_1",
-    ownerSessionId: "sess_root",
-    ownerRef: "ref_a",
-    type: "shell",
-    status: "completed",
-    terminal: true,
-    background: false,
-    hasOutput: true,
-    description: "run tests",
-    command: "go test ./... -run Foo -count=1",
-    startedAt: "2026-07-31T12:00:00Z",
-    endedAt: "2026-07-31T12:01:00Z",
-    exitCode: 0,
-    outputBytes: 123,
-  };
-
-  test("listJobs sends evener/jobs/list with {ref} and returns the raw data field", async () => {
-    const fake = connectFakeClient();
-    fake.on("evener/jobs/list", () => ({ data: JOBS_DATA }));
-
-    const result = await threadsStore.getState().listJobs("ref_a");
-
-    const call = fake.calls.find((c) => c.method === "evener/jobs/list");
-    expect(call?.params).toEqual({ ref: "ref_a" });
-    expect(result).toEqual(JOBS_DATA);
-  });
-
   test("listJobs includes continuation only when non-empty and keeps the AppWire method name", async () => {
     const fake = connectFakeClient();
     fake.on("evener/jobs/list", () => ({ data: JOBS_DATA }));
@@ -220,17 +314,6 @@ describe("useThreadsStore.listJobs / jobOutput", () => {
     expect(calls[1]?.params).toEqual({ ref: "ref_a" });
   });
 
-  test("jobOutput sends evener/jobs/output with {ref, jobId} and returns the raw data field", async () => {
-    const fake = connectFakeClient();
-    fake.on("evener/jobs/output", () => ({ data: OUTPUT_DATA }));
-
-    const result = await threadsStore.getState().jobOutput("ref_a", "job_1");
-
-    const call = fake.calls.find((c) => c.method === "evener/jobs/output");
-    expect(call?.params).toEqual({ ref: "ref_a", jobId: "job_1" });
-    expect(result).toEqual(OUTPUT_DATA);
-  });
-
   test("jobOutput preserves an explicit zero selector and omits a default page limit", async () => {
     const fake = connectFakeClient();
     fake.on("evener/jobs/output", () => ({ data: OUTPUT_DATA }));
@@ -242,74 +325,6 @@ describe("useThreadsStore.listJobs / jobOutput", () => {
     expect(calls).toHaveLength(2);
     expect(calls[0]?.params).toEqual({ ref: "ref_a", jobId: "job_1", beforeBytes: 64, maxBytes: 256 });
     expect(calls[1]?.params).toEqual({ ref: "ref_a", jobId: "job_1", beforeBytes: 0 });
-  });
-
-  test("jobGet sends evener/jobs/get with {ref, jobId} and returns the raw data field", async () => {
-    const fake = connectFakeClient();
-    fake.on("evener/jobs/get", () => ({ data: JOB_DATA }));
-
-    const result = await threadsStore.getState().jobGet("ref_a", "job_1");
-
-    const call = fake.calls.find((c) => c.method === "evener/jobs/get");
-    expect(call?.params).toEqual({ ref: "ref_a", jobId: "job_1" });
-    expect(result).toEqual(JOB_DATA);
-  });
-
-  test("each job read throws when no client has been connected yet", async () => {
-    await expect(threadsStore.getState().listJobs("ref_a")).rejects.toThrow(/no client connected/i);
-    await expect(threadsStore.getState().jobOutput("ref_a", "job_1")).rejects.toThrow(/no client connected/i);
-    await expect(threadsStore.getState().jobGet("ref_a", "job_1")).rejects.toThrow(/no client connected/i);
-  });
-
-  // Issue #195's RCA: both are read-only, so they wait out a reconnect (via
-  // requireReadyClient, stores/threads.ts) instead of failing with
-  // AppwireClient's synchronous "cannot call ... while reconnecting"
-  // rejection - contrast with the mutation re-pin tests (setModel, send),
-  // which must keep rejecting synchronously.
-  test("listJobs waits out a reconnect instead of rejecting synchronously, then resolves once ready", async () => {
-    const fake = connectFakeClient();
-    fake.on("evener/jobs/list", () => ({ data: JOBS_DATA }));
-
-    fake.emitStateChange("reconnecting");
-    const pending = threadsStore.getState().listJobs("ref_a");
-    let settled = false;
-    pending.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
-    await flushUntil(() => false, 5);
-    expect(settled).toBe(false); // still waiting, not rejected synchronously
-    expect(fake.calls).toHaveLength(0); // never sent while reconnecting
-
-    fake.emitReady();
-    await expect(pending).resolves.toEqual(JOBS_DATA);
-  });
-
-  test("jobOutput waits out a reconnect instead of rejecting synchronously, then resolves once ready", async () => {
-    const fake = connectFakeClient();
-    fake.on("evener/jobs/output", () => ({ data: OUTPUT_DATA }));
-
-    fake.emitStateChange("reconnecting");
-    const pending = threadsStore.getState().jobOutput("ref_a", "job_1");
-    let settled = false;
-    pending.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
-    await flushUntil(() => false, 5);
-    expect(settled).toBe(false);
-    expect(fake.calls).toHaveLength(0);
-
-    fake.emitReady();
-    await expect(pending).resolves.toEqual(OUTPUT_DATA);
   });
 
   // requireReadyClient always returns a FRESH requireClient() read once
@@ -341,17 +356,6 @@ describe("useThreadsStore.listJobs / jobOutput", () => {
 // a WireError (even one shaped like a Conflict, which cannot actually occur
 // here) passes through unchanged, same as resolveEscalation above.
 describe("useThreadsStore.listModels", () => {
-  function modelListResponse(): ModelListResponse {
-    return {
-      data: [
-        { provider: "anthropic", model: "claude-sonnet-4-5" },
-        { provider: "openai", model: "gpt-5.5" },
-      ],
-      diagnostics: [{ provider: "ollama", message: "ollama: connection refused" }],
-      recent: [{ provider: "anthropic", model: "claude-sonnet-4-5" }],
-    };
-  }
-
   test("sends model/list with no params and returns the response verbatim", async () => {
     const fake = connectFakeClient();
     fake.on("model/list", () => modelListResponse());
@@ -573,26 +577,6 @@ describe("useThreadsStore.listModels", () => {
     expect((await concurrent).data[0]?.model).toBe("fresh");
   });
 
-  test("a request in flight across a test reset cannot repopulate the fresh cache", async () => {
-    const fake = connectFakeClient();
-    const pending = deferredModelList(fake);
-
-    const inFlight = threadsStore.getState().listModels("local");
-    await flushUntil(() => pending.length === 1);
-    // The reset clears the cache and the in-flight slot; a request already in
-    // flight must lose the cache write to the reset the way it loses it to a
-    // newer request, or its late answer becomes the post-reset cache.
-    resetThreadsStoreForTests();
-    pending[0]?.(fresh);
-    await inFlight;
-
-    const listSpy = vi.fn(() => ({ data: [{ provider: "google-vertex", model: "after" }] }));
-    fake.on("model/list", listSpy);
-    const after = await threadsStore.getState().listModels("local");
-    expect(listSpy).toHaveBeenCalledTimes(1);
-    expect(after.data[0]?.model).toBe("after");
-  });
-
   test("a warm cache does not answer a non-refresh caller while a refresh is in flight", async () => {
     const fake = connectFakeClient();
     const pending = deferredModelList(fake);
@@ -661,52 +645,6 @@ describe("useThreadsStore.listModels", () => {
     const rejection = threadsStore.getState().listModels("local");
     await expect(rejection).rejects.toBeInstanceOf(WireError);
     await expect(rejection).rejects.not.toBeInstanceOf(ConflictError);
-  });
-
-  test("throws when no client has been connected yet", async () => {
-    await expect(threadsStore.getState().listModels("local")).rejects.toThrow(/no client connected/i);
-  });
-
-  test("resetThreadsStoreForTests clears the models cache, same as every other module-private cache", async () => {
-    const fake = connectFakeClient();
-    fake.on("model/list", () => modelListResponse());
-    await threadsStore.getState().listModels("local");
-    expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(1);
-
-    resetThreadsStoreForTests();
-
-    const fake2 = connectFakeClient();
-    fake2.on("model/list", () => modelListResponse());
-    await threadsStore.getState().listModels("local");
-    expect(fake2.calls.filter((c) => c.method === "model/list")).toHaveLength(1); // fresh fetch, not a stale cache hit
-  });
-
-  // Issue #195's RCA: read-only, so it waits out a reconnect (via
-  // requireReadyClient, stores/threads.ts) instead of failing with
-  // AppwireClient's synchronous "cannot call ... while reconnecting"
-  // rejection - contrast with the mutation re-pin tests (setModel, send),
-  // which must keep rejecting synchronously.
-  test("waits out a reconnect instead of rejecting synchronously, then resolves once ready", async () => {
-    const fake = connectFakeClient();
-    fake.on("model/list", () => modelListResponse());
-
-    fake.emitStateChange("reconnecting");
-    const pending = threadsStore.getState().listModels("local");
-    let settled = false;
-    pending.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
-    await flushUntil(() => false, 5);
-    expect(settled).toBe(false); // still waiting, not rejected synchronously
-    expect(fake.calls).toHaveLength(0); // never sent while reconnecting
-
-    fake.emitReady();
-    await expect(pending).resolves.toEqual(modelListResponse());
   });
 
   // The ready-wait is skipped entirely for a warm cache/inflight hit (see

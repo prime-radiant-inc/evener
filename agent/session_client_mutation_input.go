@@ -1,315 +1,15 @@
 package agent
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
-
-// This file holds the input-mutation semantics shared by a native Session
-// and a HeadlessClientMutationStore (an ACP worker). Both own one
-// clientMutationStore snapshot, so the queue, steering, hold and replay
-// transitions live here once.
-
-func prepareQueueInput(
-	snapshot *clientMutationSnapshot,
-	record *clientMutationRecord,
-	params *appwire.TurnQueueParams,
-	maxTurns int,
-) error {
-	if len(params.Input) == 0 {
-		rejectClientMutation(record, appwire.InvalidParams("input is required"))
-		return nil
-	}
-	if maxTurns > 0 && snapshot.AcceptedTurns+reservedClientMutationTurns(snapshot) >= uint64(maxTurns) {
-		rejectClientMutation(record, appwire.Conflict((&budgetExhaustionError{
-			Budget: exhaustedBudgetTurns, Limit: maxTurns, Resumable: true,
-		}).Error()))
-		return nil
-	}
-	snapshot.NextQueueEntrySequence++
-	entryID := fmt.Sprintf("queue_%d", snapshot.NextQueueEntrySequence)
-	record.StableQueueEntryIDs = []string{entryID}
-	record.ExecutionState = "accepted"
-	snapshot.BudgetReservations[params.ClientMutationID] = clientMutationBudgetReservation{Slots: 1}
-	return nil
-}
-
-func applyQueueInput(
-	threadID string,
-	snapshot *clientMutationSnapshot,
-	record *clientMutationRecord,
-	params *appwire.TurnQueueParams,
-	response *appwire.TurnQueueResponse,
-) error {
-	*response = appwire.TurnQueueResponse{Receipt: mutationReceipt(threadID, *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method))}
-	result, marshalErr := json.Marshal(response)
-	if marshalErr != nil {
-		return marshalErr
-	}
-	// Queueing another message is re-engaging: release the wait.
-	snapshot.QueueHeld = false
-	// Re-engaging releases the parked steer too (issue #174).
-	snapshot.SteeringHeld = false
-	snapshot.InputQueue = append(snapshot.InputQueue, clientMutationQueueEntry{
-		Actor:            record.Actor,
-		ID:               record.StableQueueEntryIDs[0],
-		ClientMutationID: record.ClientMutationID,
-		Input:            cloneClientMutationInput(params.Input),
-		Files:            cloneAttachedFiles(record.Files),
-	})
-	snapshot.QueueRevision++
-	applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
-	return nil
-}
-
-func prepareSteerInput(
-	snapshot *clientMutationSnapshot,
-	record *clientMutationRecord,
-	params *appwire.TurnSteerParams,
-) error {
-	if len(params.Input) == 0 {
-		rejectClientMutation(record, appwire.InvalidParams("input is required"))
-		return nil
-	}
-	// Steering is the user speaking again, so it re-engages a turn a Stop
-	// parked: both holds release (lifecycle ruling 2026-11-09, issue #191).
-	// Clearing SteeringHeld is what lets the carrier run the steer at all;
-	// clearing QueueHeld is what unparks the messages the Stop left behind.
-	// A second steer while held therefore releases the first too: new user
-	// activity re-engages the parked rail rather than inheriting its hold.
-	snapshot.QueueHeld = false
-	snapshot.SteeringHeld = false
-	reserveClientMutationTurnID(snapshot, record)
-	record.ExecutionState = "accepted"
-	return nil
-}
-
-func applySteerInput(
-	threadID string,
-	snapshot *clientMutationSnapshot,
-	record *clientMutationRecord,
-	params *appwire.TurnSteerParams,
-	response *appwire.TurnSteerResponse,
-) error {
-	*response = appwire.TurnSteerResponse{Receipt: mutationReceipt(threadID, *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method))}
-	result, marshalErr := json.Marshal(response)
-	if marshalErr != nil {
-		return marshalErr
-	}
-	addPendingSteering(snapshot, record, params.Input)
-	applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
-	return nil
-}
-
-func prepareDrainAsSteerInput(
-	snapshot *clientMutationSnapshot,
-	record *clientMutationRecord,
-	params *appwire.TurnDrainAsSteerParams,
-) error {
-	if snapshot.QueueRevision != params.ExpectedQueueRevision {
-		rejectClientMutation(record, appwire.Conflict("queue revision changed"))
-		return nil
-	}
-	if len(snapshot.InputQueue) == 0 && len(params.Input) == 0 {
-		rejectClientMutation(record, appwire.Conflict("queue is empty"))
-		return nil
-	}
-	for _, entry := range snapshot.InputQueue {
-		if clientMutationQueueEntryReserved(snapshot, entry.ID) {
-			rejectClientMutation(record, appwire.Conflict("queue contains an entry reserved by another mutation"))
-			return nil
-		}
-	}
-	reserveClientMutationTurnID(snapshot, record)
-	record.StableQueueEntryIDs = clientMutationQueueIDs(snapshot.InputQueue)
-	record.ExecutionState = "accepted"
-	return nil
-}
-
-func applyDrainAsSteerInput(
-	threadID string,
-	snapshot *clientMutationSnapshot,
-	record *clientMutationRecord,
-	params *appwire.TurnDrainAsSteerParams,
-	response *appwire.TurnDrainAsSteerResponse,
-	consumed *[]string,
-) error {
-	entries, remaining, foundAll := takeClientMutationQueueEntries(snapshot.InputQueue, record.StableQueueEntryIDs)
-	if !foundAll {
-		rejectClientMutation(record, appwire.Conflict("reserved queue entries are no longer available"))
-		return nil
-	}
-	// Draining IS the user asking for the queue to run. Below the effect
-	// rejection so a refused drain cannot unpark it.
-	snapshot.QueueHeld = false
-	// Draining is a user-initiated run, so the parked steer is released too
-	// (issue #174).
-	snapshot.SteeringHeld = false
-	carrySelectedCommandPreparations(snapshot, record, entries)
-	carryAskCaptures(snapshot, record, entries, len(params.Input) > 0)
-	for _, entry := range entries {
-		removeQueuedMutationSource(snapshot, entry, "transformed")
-	}
-	consumedIDs := clientMutationQueueClientMutationIDs(entries)
-	if consumed != nil {
-		*consumed = consumedIDs
-	}
-	steeringInput, combinedFiles := combineClientMutationInputsWithFiles(entries, params.Input, record.Files)
-	snapshot.InputQueue = remaining
-	snapshot.QueueRevision++
-	*response = appwire.TurnDrainAsSteerResponse{Receipt: mutationReceipt(threadID, *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method))}
-	// Durable, so a replay reports it too: replayClientMutationResult
-	// unmarshals this same JSON, and the replay branch never calls
-	// reflectDurableInputQueue to re-announce it any other way.
-	response.Receipt.ConsumedClientMutationIDs = consumedIDs
-	result, marshalErr := json.Marshal(response)
-	if marshalErr != nil {
-		return marshalErr
-	}
-	// Drain combines entries from potentially different authors into one
-	// message, so attribute it to the draining actor. The drained entries'
-	// attachments keep their original order ahead of any files the drain
-	// itself carried in params.Input, with colliding markers renumbered
-	// consistently across prose, pending items, and Files.
-	record.Files = combinedFiles
-	addPendingSteering(snapshot, record, steeringInput)
-	applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
-	return nil
-}
-
-func preparePromoteQueuedInput(
-	snapshot *clientMutationSnapshot,
-	record *clientMutationRecord,
-	params *appwire.TurnPromoteQueuedAsSteerParams,
-) error {
-	if params.Index < 0 || params.Index >= len(snapshot.InputQueue) {
-		rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("promote: queue index %d out of range (depth %d)", params.Index, len(snapshot.InputQueue))))
-		return nil
-	}
-	entry := snapshot.InputQueue[params.Index]
-	if params.ExpectedEntryID != "" && entry.ID != params.ExpectedEntryID {
-		rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("promote: queue entry at index %d no longer matches the snapshot (queue changed)", params.Index)))
-		return nil
-	}
-	if clientMutationQueueEntryReserved(snapshot, entry.ID) {
-		rejectClientMutation(record, appwire.Conflict("queue entry is reserved by another mutation"))
-		return nil
-	}
-	reserveClientMutationTurnID(snapshot, record)
-	record.StableQueueEntryIDs = []string{entry.ID}
-	record.ExecutionState = "accepted"
-	return nil
-}
-
-func applyPromoteQueuedInput(
-	threadID string,
-	snapshot *clientMutationSnapshot,
-	record *clientMutationRecord,
-	params *appwire.TurnPromoteQueuedAsSteerParams,
-	response *appwire.TurnPromoteQueuedAsSteerResponse,
-	consumed *[]string,
-) error {
-	index := clientMutationQueueEntryIndex(snapshot.InputQueue, record.StableQueueEntryIDs[0])
-	if index < 0 {
-		rejectClientMutation(record, appwire.Conflict("reserved queue entry is no longer available"))
-		return nil
-	}
-	// Promoting is the user picking one to run now. Below the effect
-	// rejection so a refused promote cannot unpark it.
-	snapshot.QueueHeld = false
-	// Promoting is a user-initiated run, so the parked steer is released too
-	// (issue #174).
-	snapshot.SteeringHeld = false
-	entry := snapshot.InputQueue[index]
-	carrySelectedCommandPreparations(snapshot, record, []clientMutationQueueEntry{entry})
-	carryAskCaptures(snapshot, record, []clientMutationQueueEntry{entry}, false)
-	snapshot.InputQueue = append(snapshot.InputQueue[:index], snapshot.InputQueue[index+1:]...)
-	snapshot.QueueRevision++
-	removeQueuedMutationSource(snapshot, entry, "transformed")
-	*response = appwire.TurnPromoteQueuedAsSteerResponse{Receipt: mutationReceipt(threadID, *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method))}
-	if entry.ClientMutationID != "" {
-		response.Receipt.ConsumedClientMutationIDs = []string{entry.ClientMutationID}
-		if consumed != nil {
-			*consumed = []string{entry.ClientMutationID}
-		}
-	}
-	result, marshalErr := json.Marshal(response)
-	if marshalErr != nil {
-		return marshalErr
-	}
-	record.Files = cloneAttachedFiles(entry.Files)
-	addPendingSteeringAs(snapshot, record, entry.Input, entry.Actor)
-	applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
-	return nil
-}
-
-func prepareCancelQueuedInput(
-	snapshot *clientMutationSnapshot,
-	record *clientMutationRecord,
-	params *appwire.TurnCancelQueuedParams,
-) error {
-	if params.Index < 0 || params.Index >= len(snapshot.InputQueue) {
-		rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("cancel: queue index %d out of range (depth %d)", params.Index, len(snapshot.InputQueue))))
-		return nil
-	}
-	entry := snapshot.InputQueue[params.Index]
-	if params.ExpectedEntryID != "" && entry.ID != params.ExpectedEntryID {
-		rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("cancel: queue entry at index %d no longer matches the snapshot (queue changed)", params.Index)))
-		return nil
-	}
-	if clientMutationQueueEntryReserved(snapshot, entry.ID) {
-		rejectClientMutation(record, appwire.Conflict("queue entry is reserved by another mutation"))
-		return nil
-	}
-	record.StableQueueEntryIDs = []string{entry.ID}
-	record.ExecutionState = "accepted"
-	return nil
-}
-
-func applyCancelQueuedInput(
-	threadID string,
-	snapshot *clientMutationSnapshot,
-	record *clientMutationRecord,
-	response *appwire.TurnCancelQueuedResponse,
-	consumed *[]string,
-) error {
-	index := clientMutationQueueEntryIndex(snapshot.InputQueue, record.StableQueueEntryIDs[0])
-	if index < 0 {
-		rejectClientMutation(record, appwire.Conflict("reserved queue entry is no longer available"))
-		return nil
-	}
-	entry := snapshot.InputQueue[index]
-	queued := queuedInputFromClientMutation(entry)
-	*response = appwire.TurnCancelQueuedResponse{
-		RemovedText:   queued.Text,
-		RemovedImages: len(queued.Images),
-		Receipt:       mutationReceipt(threadID, *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method)),
-	}
-	if entry.ClientMutationID != "" {
-		response.Receipt.ConsumedClientMutationIDs = []string{entry.ClientMutationID}
-		if consumed != nil {
-			*consumed = []string{entry.ClientMutationID}
-		}
-	}
-	result, marshalErr := json.Marshal(response)
-	if marshalErr != nil {
-		return marshalErr
-	}
-	snapshot.InputQueue = append(snapshot.InputQueue[:index], snapshot.InputQueue[index+1:]...)
-	snapshot.QueueRevision++
-	removeQueuedMutationSource(snapshot, entry, "canceled")
-	record.OperationState = clientMutationOperationTerminal
-	record.ExecutionState = "canceled"
-	record.ProjectionState = appwire.MutationProjectionRemoved
-	record.Payload = nil
-	record.Result = append(json.RawMessage(nil), result...)
-	return nil
-}
 
 // headlessInputSpec is what a headless input mutation needs from the wire
 // layer. The ACP worker rejects non-text input before calling it, so there is
@@ -320,7 +20,7 @@ type headlessInputSpec struct {
 	id                   string
 	payload              any
 	input                *[]appwire.InputItem
-	preconditions        clientMutationPreconditions
+	preconditions        mutationstore.Preconditions
 	allowDuringInterrupt bool
 	requireIdle          bool
 	// idleBlocked is the caller's live sample of a non-snapshot idle blocker
@@ -330,33 +30,33 @@ type headlessInputSpec struct {
 
 func (s *HeadlessClientMutationStore) acceptInput(
 	spec headlessInputSpec,
-	prepare clientMutationPrepare,
-	effect clientMutationEffect,
-) (clientMutationLookup, error) {
+	prepare mutationstore.Prepare,
+	effect mutationstore.Effect,
+) (mutationstore.Lookup, error) {
 	if spec.input != nil {
-		input, err := appwire.NormalizeVoicePresentationInput(*spec.input, spec.method, spec.actor.Kind, s.store.sessionID)
+		input, err := appwire.NormalizeVoicePresentationInput(*spec.input, spec.method, spec.actor.Kind, s.store.SessionID())
 		if err != nil {
-			return clientMutationLookup{}, appwire.InvalidParams(err.Error())
+			return mutationstore.Lookup{}, appwire.InvalidParams(err.Error())
 		}
 		*spec.input = input.Items
 	}
-	request, err := newClientMutationRequest(spec.method, spec.id, spec.payload)
+	request, err := mutationstore.NewRequest(spec.method, spec.id, spec.payload)
 	if err != nil {
-		return clientMutationLookup{}, err
+		return mutationstore.Lookup{}, err
 	}
 	if spec.actor.Kind != "" {
-		if err := validateSessionActor(spec.actor); err != nil {
-			return clientMutationLookup{}, err
+		if err := validateSessionActor(spec.actor, spec.method); err != nil {
+			return mutationstore.Lookup{}, err
 		}
 		request.Actor = spec.actor
 	}
 	request.Preconditions = spec.preconditions
-	lookup, err := s.store.executeAtomic(request, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
+	lookup, err := s.store.ExecuteAtomic(request, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
 		if snapshot.InterruptFence != nil && !spec.allowDuringInterrupt {
 			if spec.requireIdle {
 				return appwire.TargetBusy("turn interrupt is pending").NotAccepted(spec.id)
 			}
-			rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
+			mutationstore.Reject(record, appwire.Conflict("turn interrupt is pending"))
 			return nil
 		}
 		if spec.requireIdle && spec.idleBlocked {
@@ -365,27 +65,16 @@ func (s *HeadlessClientMutationStore) acceptInput(
 		if err := prepare(snapshot, record); err != nil {
 			return err
 		}
-		if record.OperationState != clientMutationOperationRejected {
-			if spec.input != nil && len(*spec.input) > 0 {
-				record.ConversationInputIDs = append(record.ConversationInputIDs, "client:"+record.ClientMutationID)
-			}
-			if record.Method == clientMutationMethodDrain || record.Method == clientMutationMethodPromote {
-				for _, entry := range snapshot.InputQueue {
-					if slices.Contains(record.StableQueueEntryIDs, entry.ID) {
-						record.ConversationInputIDs = append(record.ConversationInputIDs, snapshot.Journal[entry.ClientMutationID].ConversationInputIDs...)
-					}
-				}
-			}
-			slices.Sort(record.ConversationInputIDs)
-			record.ConversationInputIDs = slices.Compact(record.ConversationInputIDs)
+		if record.OperationState != mutationstore.OperationRejected {
+			admission.NameConversationInputs(snapshot, record, spec.input != nil && len(*spec.input) > 0)
 		}
 		return nil
 	}, effect)
 	if err != nil {
-		return clientMutationLookup{}, err
+		return mutationstore.Lookup{}, err
 	}
-	if lookup.Record.OperationState == clientMutationOperationRejected {
-		return clientMutationLookup{}, clientMutationRejectionError(lookup.Record)
+	if lookup.Record.OperationState == mutationstore.OperationRejected {
+		return mutationstore.Lookup{}, mutationstore.RejectionError(lookup.Record)
 	}
 	return lookup, nil
 }
@@ -406,22 +95,22 @@ func (s *HeadlessClientMutationStore) AcceptTurnQueue(params appwire.TurnQueuePa
 	var response appwire.TurnQueueResponse
 	lookup, err := s.acceptInput(headlessInputSpec{
 		actor:         actor,
-		method:        clientMutationMethodQueue,
+		method:        mutationstore.MethodQueue,
 		id:            params.ClientMutationID,
 		payload:       &params,
 		input:         &params.Input,
-		preconditions: clientMutationPreconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
-	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return prepareQueueInput(snapshot, record, &params, 0)
-	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return applyQueueInput(s.store.sessionID, snapshot, record, &params, &response)
+		preconditions: mutationstore.Preconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
+	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+		return admission.PrepareQueue(snapshot, record, &params, nil)
+	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+		return admission.ApplyQueue(s.store.SessionID(), snapshot, record, &params, &response)
 	})
 	if err != nil {
 		return appwire.TurnQueueResponse{}, err
 	}
-	if lookup.Disposition == clientMutationDispositionReplayed {
+	if lookup.Disposition == mutationstore.DispositionReplayed {
 		var replayed appwire.TurnQueueResponse
-		if err := replayClientMutation(lookup.Record, &replayed, &replayed.Receipt); err != nil {
+		if err := mutationstore.Replay(lookup.Record, &replayed, &replayed.Receipt); err != nil {
 			return replayed, err
 		}
 		return replayed, nil
@@ -439,13 +128,13 @@ func (s *HeadlessClientMutationStore) AcceptDaemonSteer(text, kind string, repla
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.store.mutate(func(snapshot *clientMutationSnapshot) error {
+	return s.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		if len(replaceKinds) > 0 {
 			replace := make(map[string]bool, len(replaceKinds))
 			for _, replaceKind := range replaceKinds {
 				replace[replaceKind] = true
 			}
-			snapshot.DaemonSteering = slices.DeleteFunc(snapshot.DaemonSteering, func(entry headlessDaemonSteering) bool {
+			snapshot.DaemonSteering = slices.DeleteFunc(snapshot.DaemonSteering, func(entry mutationstore.DaemonSteering) bool {
 				return replace[entry.Kind]
 			})
 		}
@@ -460,7 +149,7 @@ func (s *HeadlessClientMutationStore) AcceptDaemonSteer(text, kind string, repla
 			turnID = appwire.ClientMutationTurnID(seq)
 			break
 		}
-		snapshot.DaemonSteering = append(snapshot.DaemonSteering, headlessDaemonSteering{
+		snapshot.DaemonSteering = append(snapshot.DaemonSteering, mutationstore.DaemonSteering{
 			ID:     id,
 			TurnID: turnID,
 			Text:   text,
@@ -479,22 +168,22 @@ func (s *HeadlessClientMutationStore) AcceptTurnSteer(params appwire.TurnSteerPa
 	var response appwire.TurnSteerResponse
 	lookup, err := s.acceptInput(headlessInputSpec{
 		actor:         actor,
-		method:        clientMutationMethodSteer,
+		method:        mutationstore.MethodSteer,
 		id:            params.ClientMutationID,
 		payload:       &params,
 		input:         &params.Input,
-		preconditions: clientMutationPreconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
-	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return prepareSteerInput(snapshot, record, &params)
-	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return applySteerInput(s.store.sessionID, snapshot, record, &params, &response)
+		preconditions: mutationstore.Preconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
+	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+		return admission.PrepareSteer(snapshot, record, &params)
+	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+		return admission.ApplySteer(s.store.SessionID(), snapshot, record, &params, &response)
 	})
 	if err != nil {
 		return appwire.TurnSteerResponse{}, err
 	}
-	if lookup.Disposition == clientMutationDispositionReplayed {
+	if lookup.Disposition == mutationstore.DispositionReplayed {
 		var replayed appwire.TurnSteerResponse
-		if err := replayClientMutation(lookup.Record, &replayed, &replayed.Receipt); err != nil {
+		if err := mutationstore.Replay(lookup.Record, &replayed, &replayed.Receipt); err != nil {
 			return replayed, err
 		}
 		return replayed, nil
@@ -507,22 +196,22 @@ func (s *HeadlessClientMutationStore) AcceptTurnDrainAsSteer(params appwire.Turn
 	var response appwire.TurnDrainAsSteerResponse
 	lookup, err := s.acceptInput(headlessInputSpec{
 		actor:         actor,
-		method:        clientMutationMethodDrain,
+		method:        mutationstore.MethodDrain,
 		id:            params.ClientMutationID,
 		payload:       &params,
 		input:         &params.Input,
-		preconditions: clientMutationPreconditions{ExpectedQueueRevision: &params.ExpectedQueueRevision},
-	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return prepareDrainAsSteerInput(snapshot, record, &params)
-	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return applyDrainAsSteerInput(s.store.sessionID, snapshot, record, &params, &response, nil)
+		preconditions: mutationstore.Preconditions{ExpectedQueueRevision: &params.ExpectedQueueRevision},
+	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+		return admission.PrepareDrainAsSteer(snapshot, record, &params)
+	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+		return admission.ApplyDrainAsSteer(s.store.SessionID(), snapshot, record, &params, &response, nil, combineClientMutationInputsWithFiles)
 	})
 	if err != nil {
 		return appwire.TurnDrainAsSteerResponse{}, err
 	}
-	if lookup.Disposition == clientMutationDispositionReplayed {
+	if lookup.Disposition == mutationstore.DispositionReplayed {
 		var replayed appwire.TurnDrainAsSteerResponse
-		if err := replayClientMutation(lookup.Record, &replayed, &replayed.Receipt); err != nil {
+		if err := mutationstore.Replay(lookup.Record, &replayed, &replayed.Receipt); err != nil {
 			return replayed, err
 		}
 		return replayed, nil
@@ -535,21 +224,21 @@ func (s *HeadlessClientMutationStore) AcceptTurnPromoteQueuedAsSteer(params appw
 	var response appwire.TurnPromoteQueuedAsSteerResponse
 	lookup, err := s.acceptInput(headlessInputSpec{
 		actor:         actor,
-		method:        clientMutationMethodPromote,
+		method:        mutationstore.MethodPromote,
 		id:            params.ClientMutationID,
 		payload:       &params,
-		preconditions: clientMutationPreconditions{ExpectedEntryID: params.ExpectedEntryID},
-	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return preparePromoteQueuedInput(snapshot, record, &params)
-	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return applyPromoteQueuedInput(s.store.sessionID, snapshot, record, &params, &response, nil)
+		preconditions: mutationstore.Preconditions{ExpectedEntryID: params.ExpectedEntryID},
+	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+		return admission.PreparePromoteQueued(snapshot, record, &params)
+	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+		return admission.ApplyPromoteQueued(s.store.SessionID(), snapshot, record, &params, &response, nil)
 	})
 	if err != nil {
 		return appwire.TurnPromoteQueuedAsSteerResponse{}, err
 	}
-	if lookup.Disposition == clientMutationDispositionReplayed {
+	if lookup.Disposition == mutationstore.DispositionReplayed {
 		var replayed appwire.TurnPromoteQueuedAsSteerResponse
-		if err := replayClientMutation(lookup.Record, &replayed, &replayed.Receipt); err != nil {
+		if err := mutationstore.Replay(lookup.Record, &replayed, &replayed.Receipt); err != nil {
 			return replayed, err
 		}
 		return replayed, nil
@@ -561,22 +250,22 @@ func (s *HeadlessClientMutationStore) AcceptTurnPromoteQueuedAsSteer(params appw
 func (s *HeadlessClientMutationStore) AcceptTurnCancelQueued(params appwire.TurnCancelQueuedParams) (appwire.TurnCancelQueuedResponse, error) {
 	var response appwire.TurnCancelQueuedResponse
 	lookup, err := s.acceptInput(headlessInputSpec{
-		method:               clientMutationMethodCancel,
+		method:               mutationstore.MethodCancel,
 		id:                   params.ClientMutationID,
 		payload:              &params,
-		preconditions:        clientMutationPreconditions{ExpectedEntryID: params.ExpectedEntryID},
+		preconditions:        mutationstore.Preconditions{ExpectedEntryID: params.ExpectedEntryID},
 		allowDuringInterrupt: true,
-	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return prepareCancelQueuedInput(snapshot, record, &params)
-	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return applyCancelQueuedInput(s.store.sessionID, snapshot, record, &response, nil)
+	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+		return admission.PrepareCancelQueued(snapshot, record, &params)
+	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+		return mutationstore.ApplyCancelQueued(s.store.SessionID(), snapshot, record, &response, nil)
 	})
 	if err != nil {
 		return appwire.TurnCancelQueuedResponse{}, err
 	}
-	if lookup.Disposition == clientMutationDispositionReplayed {
+	if lookup.Disposition == mutationstore.DispositionReplayed {
 		var replayed appwire.TurnCancelQueuedResponse
-		if err := replayClientMutation(lookup.Record, &replayed, &replayed.Receipt); err != nil {
+		if err := mutationstore.Replay(lookup.Record, &replayed, &replayed.Receipt); err != nil {
 			return replayed, err
 		}
 		return replayed, nil
@@ -588,11 +277,11 @@ func (s *HeadlessClientMutationStore) AcceptTurnCancelQueued(params appwire.Turn
 // owner with no native Session (an ACP root): admitted input IDs from journal
 // records and retired IDs for queue entries canceled before history.
 func (s *HeadlessClientMutationStore) ConversationProvenance() *appwire.ConversationProvenanceState {
-	snapshot := s.store.committed()
+	snapshot := s.store.Committed()
 	state := &appwire.ConversationProvenanceState{
 		Version:        1,
 		Authoritative:  true,
-		InstanceID:     s.store.sessionID,
+		InstanceID:     s.store.SessionID(),
 		Revision:       snapshot.ConversationRevision,
 		AdmittedInputs: []string{},
 		RetiredInputs:  []string{},
@@ -606,12 +295,12 @@ func (s *HeadlessClientMutationStore) ConversationProvenance() *appwire.Conversa
 		}
 	}
 	for id, pending := range snapshot.PendingExecutions {
-		if pending.Method != clientMutationMethodSessionMessage && len(pending.Input) > 0 && len(snapshot.Journal[id].ConversationInputIDs) == 0 {
+		if pending.Method != mutationstore.MethodSessionMessage && len(pending.Input) > 0 && len(snapshot.Journal[id].ConversationInputIDs) == 0 {
 			state.Authoritative = false
 		}
 	}
 	for _, record := range snapshot.Journal {
-		if record.OperationState == clientMutationOperationRejected || record.OperationState == clientMutationOperationInFlight {
+		if record.OperationState == mutationstore.OperationRejected || record.OperationState == mutationstore.OperationInFlight {
 			continue
 		}
 		for _, id := range record.ConversationInputIDs {
@@ -642,7 +331,7 @@ func (s *HeadlessClientMutationStore) QueueProjection() (appwire.QueueState, []a
 // QueueProjectionSnapshot returns the queue and pending-input view together
 // with the mutation-store revision it was read at, from one committed snapshot.
 func (s *HeadlessClientMutationStore) QueueProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
-	snapshot := s.store.committed()
+	snapshot := s.store.Committed()
 	queue, pending := clientMutationProjection(snapshot)
 	return queue, pending, snapshot.ConversationRevision
 }
@@ -654,7 +343,7 @@ func (s *HeadlessClientMutationStore) MutationStatus(ids []string) []appwire.Mut
 	if len(ids) == 0 {
 		return []appwire.MutationReceipt{}
 	}
-	snapshot := s.store.committed()
+	snapshot := s.store.Committed()
 	receipts := make([]appwire.MutationReceipt, 0, len(ids))
 	for _, id := range ids {
 		record, ok := snapshot.Journal[id]
@@ -662,17 +351,28 @@ func (s *HeadlessClientMutationStore) MutationStatus(ids []string) []appwire.Mut
 			continue
 		}
 		switch record.OperationState {
-		case clientMutationOperationApplied, clientMutationOperationTerminal:
-			receipt := mutationReceipt(s.store.sessionID, record, appwire.MutationDispositionApplied, record.ProjectionState)
+		case mutationstore.OperationApplied, mutationstore.OperationTerminal:
+			receipt := mutationstore.Receipt(s.store.SessionID(), record, appwire.MutationDispositionApplied, record.ProjectionState)
 			if consumed := consumedMutationIDsFromResult(record.Result); len(consumed) > 0 {
 				receipt.ConsumedClientMutationIDs = consumed
 			}
 			receipts = append(receipts, receipt)
-		case clientMutationOperationInFlight:
-			if record.Method == clientMutationMethodInterrupt {
-				receipts = append(receipts, mutationReceipt(s.store.sessionID, record, appwire.MutationDispositionApplied, appwire.MutationProjectionReflected))
+		case mutationstore.OperationInFlight:
+			if record.Method == mutationstore.MethodInterrupt {
+				receipts = append(receipts, mutationstore.Receipt(s.store.SessionID(), record, appwire.MutationDispositionApplied, appwire.MutationProjectionReflected))
 			}
 		}
 	}
 	return receipts
+}
+
+// MutationActor returns the actor recorded with a client mutation, or the
+// human actor when the journal holds none for it.
+func (s *HeadlessClientMutationStore) MutationActor(clientMutationID string) schema.SessionActor {
+	if clientMutationID != "" {
+		if record, ok := s.store.Committed().Journal[clientMutationID]; ok && record.Actor.Kind != "" {
+			return record.Actor
+		}
+	}
+	return schema.SessionActor{Kind: "human"}
 }

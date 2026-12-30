@@ -54,6 +54,35 @@ func TestSource_UnmarshalRejectsUnknownKind(t *testing.T) {
 	}
 }
 
+func TestSource_UnmarshalRejectsMalformedJSON(t *testing.T) {
+	for _, in := range []string{`"unterminated`, `{`, `{"source":`, `{"source":"github","repo":123}`} {
+		var s Source
+		if err := s.UnmarshalJSON([]byte(in)); err == nil {
+			t.Fatalf("UnmarshalJSON(%s) accepted malformed input; want error", in)
+		}
+	}
+}
+
+// The remote a source is cloned from: github names a repository, url and
+// git-subdir carry their own, and a directory or relative source has none.
+func TestGitRemoteURL(t *testing.T) {
+	cases := []struct {
+		src  Source
+		want string
+	}{
+		{Source{Kind: SourceGitHub, Repo: "acme/widget"}, "https://github.com/acme/widget.git"},
+		{Source{Kind: SourceURL, URL: "https://example.com/w.git"}, "https://example.com/w.git"},
+		{Source{Kind: SourceGitSubdir, URL: "https://example.com/m.git", Path: "p"}, "https://example.com/m.git"},
+		{Source{Kind: SourceDirectory, Path: "/abs"}, ""},
+		{Source{Kind: SourceDirectory, Path: "./rel", Rel: true}, ""},
+	}
+	for _, c := range cases {
+		if got := gitRemoteURL(c.src); got != c.want {
+			t.Errorf("gitRemoteURL(%+v) = %q, want %q", c.src, got, c.want)
+		}
+	}
+}
+
 func TestSource_RelSurvivesRoundTrip(t *testing.T) {
 	in := Source{Kind: SourceDirectory, Path: "./plugins/widget", Rel: true}
 	b, err := json.Marshal(in)

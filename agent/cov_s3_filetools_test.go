@@ -37,22 +37,3 @@ func TestS3Cov_FileTools_ReadWriteEdit(t *testing.T) {
 		t.Fatalf("edit did not apply: %q", string(got))
 	}
 }
-
-func TestS3Cov_FileTools_ReadBeforeWriteWarning(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	// Pre-create a file the session never read, so write_file warns.
-	if err := os.WriteFile(filepath.Join(dir, "pre.txt"), []byte("old\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	s := newSession(t, withDir(dir))
-
-	res := s3cov_exec(t, s, "write_file", `{"file_path":"pre.txt","content":"new content\n"}`)
-	if res.IsError {
-		t.Fatalf("write_file error: %s", res.Output)
-	}
-	// The read-before-write guard prepends a WARNING to the success output.
-	if !strings.Contains(res.Output, "WARNING: Writing to file that has not been read") {
-		t.Fatalf("expected read-before-write warning, got: %q", res.Output)
-	}
-}

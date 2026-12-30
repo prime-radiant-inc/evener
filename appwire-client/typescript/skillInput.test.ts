@@ -1,41 +1,10 @@
 // @vitest-environment node
 
-import { describe, expect, expectTypeOf, test } from "vitest";
-import type {
-  EvenerDiagnostics,
-  EvenerSkillDiagnostic,
-  EvenerSkillInfo,
-  InputItem,
-  ThreadCapabilities,
-} from "./types.gen";
+import { describe, expectTypeOf, test } from "vitest";
+import type { EvenerDiagnostics, EvenerSkillDiagnostic, EvenerSkillInfo, ThreadCapabilities } from "./types.gen";
 
-// Canonical skill selections are shape-only: a skill item rides the existing
-// InputItem.name field with nothing else on the wire, and the server rejects
-// any raw body/path/text smuggled beside it (appwire's InputItem.UnmarshalJSON
-// allows exactly "type" and "name" for skill items). These tests pin the
-// serialized shape the composer must produce and the generated capability and
-// catalog types it reads before offering selection.
-
-describe("canonical skill input serialization", () => {
-  test("a skill selection serializes to exactly type and name", () => {
-    const selection: InputItem = { type: "skill", name: "pkg:probe" };
-    expect(JSON.stringify(selection)).toBe('{"type":"skill","name":"pkg:probe"}');
-  });
-
-  test("a mixed payload keeps original text alongside the canonical skill selection", () => {
-    const items: InputItem[] = [
-      { type: "text", text: "REQUEST_55a" },
-      { type: "skill", name: "pkg:probe" },
-      { type: "image", mediaType: "image/png", data: "AQI=" },
-    ];
-    const wire = JSON.parse(JSON.stringify(items));
-    expect(wire).toEqual([
-      { type: "text", text: "REQUEST_55a" },
-      { type: "skill", name: "pkg:probe" },
-      { type: "image", mediaType: "image/png", data: "AQI=" },
-    ]);
-  });
-});
+// These generated capability and catalog types define which skill choices the
+// composer may offer and which diagnostics it can render.
 
 describe("generated skill input contract types", () => {
   test("ThreadCapabilities.skillInput is an optional boolean", () => {

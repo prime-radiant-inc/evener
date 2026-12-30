@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/devtool/shardrun"
+	"primeradiant.com/evener/internal/loopbackguard"
 	"primeradiant.com/evener/test/e2e/fakellm"
 )
 
@@ -55,30 +58,10 @@ func TestE2E_TurnControlReachesTheSession(t *testing.T) {
 		queuedText    = "EVENER-E2E-QUEUED-TEXT"
 	)
 
-	started, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, appwire.ThreadStartParams{
-		Harness:         "evener",
-		CWD:             stack.workDir,
-		Input:           []appwire.InputItem{{Type: "text", Text: openingPrompt}},
-		Model:           stack.model,
-		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: "off"},
-	})
-	if err != nil {
-		t.Fatalf("thread/start: %v", err)
-	}
-	ref := started.Thread.Evener.Ref
-	if ref == "" {
-		t.Fatalf("thread/start returned no evener ref: %+v", started.Thread)
-	}
 	// The daemon is a grandchild process that deliberately outlives the hub,
 	// so killing the hub alone leaks it. Shut the thread down first —
 	// t.Cleanup is LIFO, so this runs before startHubStack's hub kill.
-	t.Cleanup(func() {
-		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancelShutdown()
-		if _, err := clientRequest[appwire.EmptyResponse](shutdownCtx, client, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: ref}); err != nil {
-			t.Errorf("thread/shutdown left the daemon running: %v", err)
-		}
-	})
+	ref := startLiveThread(ctx, t, client, stack, openingPrompt)
 
 	// Round 1: held open, so the turn is genuinely in flight while the three
 	// controls fire. This is the state the composer calls "busy".
@@ -190,24 +173,7 @@ func TestE2E_TurnControlReachesAnAgentStartedTurn(t *testing.T) {
 		steerText     = "EVENER-E2E-GOAL-STEER"
 	)
 
-	started, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, appwire.ThreadStartParams{
-		Harness:         "evener",
-		CWD:             stack.workDir,
-		Input:           []appwire.InputItem{{Type: "text", Text: openingPrompt}},
-		Model:           stack.model,
-		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: "off"},
-	})
-	if err != nil {
-		t.Fatalf("thread/start: %v", err)
-	}
-	ref := started.Thread.Evener.Ref
-	t.Cleanup(func() {
-		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancelShutdown()
-		if _, err := clientRequest[appwire.EmptyResponse](shutdownCtx, client, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: ref}); err != nil {
-			t.Errorf("thread/shutdown left the daemon running: %v", err)
-		}
-	})
+	ref := startLiveThread(ctx, t, client, stack, openingPrompt)
 
 	// Settle the opening turn, so what starts the next one is the goal's own
 	// idle kick and not a client mutation.
@@ -304,24 +270,7 @@ func TestE2E_TurnControlReachesANotificationTurn(t *testing.T) {
 	const releaseName = "release-the-job"
 	releasePath := filepath.Join(stack.workDir, releaseName)
 
-	started, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, appwire.ThreadStartParams{
-		Harness:         "evener",
-		CWD:             stack.workDir,
-		Input:           []appwire.InputItem{{Type: "text", Text: "EVENER-E2E-NOTIFICATION-OPENING"}},
-		Model:           stack.model,
-		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: "off"},
-	})
-	if err != nil {
-		t.Fatalf("thread/start: %v", err)
-	}
-	ref := started.Thread.Evener.Ref
-	t.Cleanup(func() {
-		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancelShutdown()
-		if _, err := clientRequest[appwire.EmptyResponse](shutdownCtx, client, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: ref}); err != nil {
-			t.Errorf("thread/shutdown left the daemon running: %v", err)
-		}
-	})
+	ref := startLiveThread(ctx, t, client, stack, "EVENER-E2E-NOTIFICATION-OPENING")
 
 	// Round 1: launch a background job that waits on a file that does not exist
 	// yet. Round 2: end the turn, so the session is idle when the job finishes.
@@ -682,6 +631,39 @@ func startE2EHubStack(t *testing.T) (hubStack, *fakellm.Server) {
 	return startHubStack(t, provider), provider
 }
 
+// outsideProxy stands where a hub's requests leave this machine: it refuses
+// them and records the hosts they asked for. Loopback requests never go through
+// a proxy, so what a stack test runs itself is unaffected.
+type outsideProxy struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	hosts  []string
+}
+
+func startOutsideProxy(t *testing.T) *outsideProxy {
+	t.Helper()
+	p := &outsideProxy{}
+	p.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		p.hosts = append(p.hosts, r.Host)
+		p.mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(p.server.Close)
+	return p
+}
+
+// env points a hub, and the daemons that inherit its environment, at the proxy.
+func (p *outsideProxy) env() []string {
+	return []string{"HTTP_PROXY=" + p.server.URL, "HTTPS_PROXY=" + p.server.URL, "NO_PROXY=127.0.0.1"}
+}
+
+func (p *outsideProxy) asked() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.hosts)
+}
+
 // startHubStackOnProvider is startHubStack with the provider left to the
 // caller, so a live-model test can point the same stack at a real instance
 // whose credential comes from the environment.
@@ -709,7 +691,12 @@ func startHubStackOnProviderWithEvener(t *testing.T, providersTOML, model, evene
 	return startHubStackWithOptions(t, providersTOML, model, evenerBin, hubStackOptions{}, extraHubArgs...)
 }
 
-type hubStackOptions struct{ ChildEnv []string }
+type hubStackOptions struct {
+	ChildEnv []string
+	// Outside receives the stack's outside requests, for a test that expects
+	// some. Without it the stack fails the test that makes one.
+	Outside *outsideProxy
+}
 
 func startHubStackWithOptions(t *testing.T, providersTOML, model, evenerBin string, opts hubStackOptions, extraHubArgs ...string) hubStack {
 	t.Helper()
@@ -775,6 +762,20 @@ func startHubStackWithOptions(t *testing.T, providersTOML, model, evenerBin stri
 		"XDG_STATE_HOME="+stateDir,
 		"XDG_CACHE_HOME="+filepath.Join(home, "cache"),
 	)
+	// A stack test may reach only what it runs itself, unless the run opts in to
+	// real services.
+	outside := opts.Outside
+	if outside == nil && !loopbackguard.OptedIn(os.Environ()) {
+		outside = startOutsideProxy(t)
+		t.Cleanup(func() {
+			if hosts := outside.asked(); len(hosts) > 0 {
+				t.Errorf("the hub or a daemon under test asked for outside hosts: %v", hosts)
+			}
+		})
+	}
+	if outside != nil {
+		hub.Env = append(hub.Env, outside.env()...)
+	}
 	hubLog, err := os.Create(filepath.Join(home, "hub.log"))
 	if err != nil {
 		t.Fatalf("create hub log: %v", err)

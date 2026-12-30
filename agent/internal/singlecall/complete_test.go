@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -69,33 +70,6 @@ func completeAux(t *testing.T, caller *singlecall.Caller, profile *provider.Prof
 	return completion.Response, err
 }
 
-func TestCallerFallsBackAndRemembersObservedRefusals(t *testing.T) {
-	tests := []struct {
-		name    string
-		message string
-	}{
-		{"codex", "The 'gpt-4.1-nano' model is not supported when using Codex with a ChatGPT account"},
-		{"bedrock", "The provided model identifier is invalid."},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			adapter := servesOnly("openai", "main", refusal(400, test.message))
-			caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
-			profile := provider.NewOpenAIProfile("main")
-
-			for range 2 {
-				resp, err := completeAux(t, caller, profile)
-				if err != nil || strings.TrimSpace(resp.Text()) != "answered" {
-					t.Fatalf("Complete = (%q, %v), want answered", resp.Text(), err)
-				}
-			}
-			if got, want := adapter.Models(), []string{"gpt-4.1-nano", "main", "main"}; !slices.Equal(got, want) {
-				t.Fatalf("models = %v, want %v", got, want)
-			}
-		})
-	}
-}
-
 func TestCallerDeduplicatesConcurrentCheapRefusalProbes(t *testing.T) {
 	const callers = 16
 	adapter := servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid."))
@@ -136,104 +110,139 @@ func TestCallerDeduplicatesConcurrentCheapRefusalProbes(t *testing.T) {
 	}
 }
 
-// TestCallerRunsConcurrentSuccessfulCheapRequestsIndependently pins that a
-// healthy cheap route is never serialized behind one shared probe: every
-// caller issues its own cheap request, gets its own answer back, and none is
-// pushed onto the session model. Only a refusal is a route property worth
-// sharing.
+// TestCallerRunsConcurrentSuccessfulCheapRequestsIndependently pins that callers
+// who waited on a probe that succeeded then issue their own cheap requests at the
+// same time, each getting its own answer, rather than probing one after another.
+// Only a refusal is a route property worth sharing.
 func TestCallerRunsConcurrentSuccessfulCheapRequestsIndependently(t *testing.T) {
-	const callers = 8
-	// TRIPWIRE: in-process scripted adapter with no I/O; only fires on a
-	// genuine deadlock in the probe machinery.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	adapter := &contextTrackingAdapter{Provider: "openai"}
-	adapter.Respond = func(_ context.Context, req llm.Request) (llm.Response, error) {
-		return llm.Response{Message: llm.Assistant(req.Messages[0].Text())}, nil
-	}
-
-	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
-	profile := provider.NewOpenAIProfile("main")
-	start := make(chan struct{})
-	ready := make(chan struct{}, callers)
-	responses := make(chan string, callers)
-	errs := make(chan error, callers)
-	var wg sync.WaitGroup
-	expected := make(map[string]struct{}, callers)
-	for i := range callers {
-		prompt := fmt.Sprintf("request-%d", i)
-		expected[prompt] = struct{}{}
-		wg.Go(func() {
-			ready <- struct{}{}
-			<-start
-			completion, err := caller.Complete(ctx, profile, singlecall.CompleteRequest{
-				Messages: []llm.Message{llm.User(prompt)},
-			})
-			if err != nil {
-				errs <- err
-				return
+	synctest.Test(t, func(t *testing.T) {
+		const waiters = 7
+		probing, answerProbe := make(chan struct{}), make(chan struct{})
+		var together sync.WaitGroup
+		together.Add(waiters)
+		adapter := &contextTrackingAdapter{Provider: "openai"}
+		adapter.Respond = func(_ context.Context, req llm.Request) (llm.Response, error) {
+			prompt := req.Messages[0].Text()
+			if prompt == "probe" {
+				close(probing)
+				<-answerProbe
+			} else {
+				// Every waiter's request is held until all of them are in flight.
+				together.Done()
+				together.Wait()
 			}
-			responses <- completion.Response.Text()
-		})
-	}
-	for range callers {
-		<-ready
-	}
-	close(start)
-	wg.Wait()
-	close(errs)
-	close(responses)
+			return llm.Response{Message: llm.Assistant(prompt)}, nil
+		}
+		caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
+		profile := provider.NewOpenAIProfile("main")
+		var calls sync.WaitGroup
+		complete := func(prompt string) {
+			calls.Go(func() {
+				completion, err := caller.Complete(t.Context(), profile, singlecall.CompleteRequest{
+					Messages: []llm.Message{llm.User(prompt)},
+				})
+				if err != nil || completion.Response.Text() != prompt {
+					t.Errorf("Complete(%q) = (%q, %v), want its own answer", prompt, completion.Response.Text(), err)
+				}
+			})
+		}
+		complete("probe")
+		<-probing
+		for i := range waiters {
+			complete(fmt.Sprintf("request-%d", i))
+		}
+		synctest.Wait()
+		if got := adapter.Models(); len(got) != 1 {
+			t.Fatalf("models while the probe is unanswered = %v, want only the probe", got)
+		}
+		close(answerProbe)
+		calls.Wait()
 
-	for err := range errs {
-		t.Errorf("concurrent Complete: %v", err)
-	}
-	models := adapter.Models()
-	if len(models) != callers {
-		t.Fatalf("provider calls = %d, want one cheap call per caller (%d): %v", len(models), callers, models)
-	}
-	for _, model := range models {
-		if model != "gpt-4.1-nano" {
-			t.Fatalf("provider calls = %v, want every one on the cheap model", models)
+		models := adapter.Models()
+		if len(models) != waiters+1 {
+			t.Fatalf("provider calls = %d, want one cheap call per caller (%d): %v", len(models), waiters+1, models)
 		}
-	}
-	for response := range responses {
-		if _, ok := expected[response]; !ok {
-			t.Errorf("unexpected response text = %q", response)
+		for _, model := range models {
+			if model != "gpt-4.1-nano" {
+				t.Fatalf("provider calls = %v, want every one on the cheap model", models)
+			}
 		}
-		delete(expected, response)
+	})
+}
+
+func TestCallerCheapRefusalClassification(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		status     int
+		message    string
+		wantAnswer bool
+		wantModels []string
+	}{
+		{
+			name:       "codex refusal falls back and latches",
+			status:     400,
+			message:    "The 'gpt-4.1-nano' model is not supported when using Codex with a ChatGPT account",
+			wantAnswer: true,
+			wantModels: []string{"gpt-4.1-nano", "main", "main"},
+		},
+		{
+			name:       "bedrock refusal falls back and latches",
+			status:     400,
+			message:    "The provided model identifier is invalid.",
+			wantAnswer: true,
+			wantModels: []string{"gpt-4.1-nano", "main", "main"},
+		},
+		{
+			name:       "invalid request is not a model refusal",
+			status:     400,
+			message:    "invalid field: response_format",
+			wantModels: []string{"gpt-4.1-nano", "gpt-4.1-nano"},
+		},
+		{
+			name:       "access denied is not a model refusal",
+			status:     403,
+			message:    "request forbidden by organization policy",
+			wantModels: []string{"gpt-4.1-nano", "gpt-4.1-nano"},
+		},
+		{
+			name:       "not found is not a model refusal",
+			status:     404,
+			message:    "requested resource not found",
+			wantModels: []string{"gpt-4.1-nano", "gpt-4.1-nano"},
+		},
 	}
-	if len(expected) != 0 {
-		t.Errorf("missing responses for prompts: %v", expected)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adapter := servesOnly("openai", "main", refusal(tc.status, tc.message))
+			caller := newCaller(nil, adapter)
+			profile := provider.NewOpenAIProfile("main")
+
+			for attempt := range 2 {
+				resp, err := completeAux(t, caller, profile)
+				if tc.wantAnswer {
+					if err != nil || strings.TrimSpace(resp.Text()) != "answered" {
+						t.Fatalf("call %d Complete = (%q, %v), want answered", attempt+1, resp.Text(), err)
+					}
+				} else if err == nil {
+					t.Fatalf("call %d Complete succeeded, want request error", attempt+1)
+				}
+			}
+			if got := adapter.Models(); !slices.Equal(got, tc.wantModels) {
+				t.Fatalf("models = %v, want %v", got, tc.wantModels)
+			}
+		})
 	}
 }
 
-func TestCallerDoesNotGeneralizeRequestErrorsIntoModelRefusals(t *testing.T) {
-	tests := []struct {
-		name    string
-		status  int
-		message string
-	}{
-		{"invalid request", 400, "invalid field: response_format"},
-		{"access denied", 403, "request forbidden by organization policy"},
-		{"not found", 404, "requested resource not found"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			adapter := servesOnly("openai", "main", refusal(test.status, test.message))
-			caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
-			profile := provider.NewOpenAIProfile("main")
-
-			for range 2 {
-				if _, err := completeAux(t, caller, profile); err == nil {
-					t.Fatal("Complete succeeded, want request error")
-				}
-			}
-			if got, want := adapter.Models(), []string{"gpt-4.1-nano", "gpt-4.1-nano"}; !slices.Equal(got, want) {
-				t.Fatalf("models = %v, want %v", got, want)
-			}
-		})
-	}
+func newAttemptRecordingCaller(inner *agenttest.ModelTrackingAdapter) (*singlecall.Caller, *recordingSink) {
+	adapter := &completeAttemptAdapter{ModelTrackingAdapter: inner}
+	sink := &recordingSink{}
+	client := llm.NewClient()
+	client.Register(adapter)
+	client.Use(sink)
+	return singlecall.New(singlecall.Config{Client: client}), sink
 }
 
 // TestCallerIgnoresRefusalWordingOnARetryableError pins the permanence gate in
@@ -267,12 +276,13 @@ func TestCallerIgnoresRefusalWordingOnARetryableError(t *testing.T) {
 // nothing to fall back to, so a refusal must surface after a single request
 // rather than repeating the identical call.
 func TestCallerDoesNotRetryWhenTheCheapModelIsTheSessionModel(t *testing.T) {
-	adapter := servesOnly("openai", "unreachable", refusal(400, "The provided model identifier is invalid."))
+	refusalErr := llm.ErrorFromHTTPStatus("openai", 400, "The provided model identifier is invalid.", nil, nil)
+	adapter := servesOnly("openai", "unreachable", func(string, string) error { return refusalErr })
 	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.WithCheapModel(provider.NewOpenAIProfile("main"), "main")
 
 	_, err := completeAux(t, caller, profile)
-	if err == nil || !strings.Contains(err.Error(), "model identifier") {
+	if !errors.Is(err, refusalErr) {
 		t.Fatalf("Complete error = %v, want the refusal", err)
 	}
 	if got, want := adapter.Models(), []string{"main"}; !slices.Equal(got, want) {
@@ -298,18 +308,19 @@ func TestCallerSkipsARouteTheClientCannotServe(t *testing.T) {
 }
 
 func TestCallerReturnsBothErrorsWhenFallbackFails(t *testing.T) {
+	refusalErr := llm.ErrorFromHTTPStatus("openai", 400,
+		"The provided model identifier is invalid.", nil, nil)
 	adapter := &agenttest.ModelTrackingAdapter{Provider: "openai"}
 	adapter.Respond = func(req llm.Request) (llm.Response, error) {
 		if req.Model == "gpt-4.1-nano" {
-			return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 400,
-				"The provided model identifier is invalid.", nil, nil)
+			return llm.Response{}, refusalErr
 		}
 		return llm.Response{}, context.DeadlineExceeded
 	}
 	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 
 	_, err := completeAux(t, caller, provider.NewOpenAIProfile("main"))
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "model identifier") {
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, refusalErr) {
 		t.Fatalf("Complete error = %v, want refusal and deadline", err)
 	}
 	if got := llm.Kind(err); got != llm.KindTimeout {
@@ -445,54 +456,57 @@ func (a *contextTrackingAdapter) Models() []string {
 	return slices.Clone(a.models)
 }
 
+// A caller cancelled while it waits on another caller's probe returns at once,
+// and the probe goes on for the caller that started it.
 func TestCallerWaiterHonorsItsOwnContext(t *testing.T) {
-	cheapStarted := make(chan struct{})
-	releaseCheap := make(chan struct{})
-	var started sync.Once
-	adapter := &contextTrackingAdapter{Provider: "openai"}
-	adapter.Respond = func(ctx context.Context, req llm.Request) (llm.Response, error) {
-		if req.Model == "gpt-4.1-nano" {
-			started.Do(func() { close(cheapStarted) })
-			select {
-			case <-releaseCheap:
+	synctest.Test(t, func(t *testing.T) {
+		releaseCheap := make(chan struct{})
+		adapter := &contextTrackingAdapter{Provider: "openai"}
+		adapter.Respond = func(_ context.Context, req llm.Request) (llm.Response, error) {
+			if req.Model == "gpt-4.1-nano" {
+				<-releaseCheap
 				return llm.Response{}, refusal(400, "The provided model identifier is invalid.")("openai", req.Model)
-			case <-ctx.Done():
-				return llm.Response{}, ctx.Err()
 			}
+			return llm.Response{Message: llm.Assistant("answered")}, nil
 		}
-		return llm.Response{Message: llm.Assistant("answered")}, nil
-	}
-	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
-	profile := provider.NewOpenAIProfile("main")
-	leaderDone := make(chan error, 1)
-	go func() {
-		_, err := caller.Complete(context.Background(), profile, singlecall.CompleteRequest{
-			Messages: []llm.Message{llm.User("leader")},
-		})
-		leaderDone <- err
-	}()
-	<-cheapStarted
+		caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
+		profile := provider.NewOpenAIProfile("main")
+		complete := func(ctx context.Context, prompt string) <-chan error {
+			done := make(chan error, 1)
+			go func() {
+				_, err := caller.Complete(ctx, profile, singlecall.CompleteRequest{
+					Messages: []llm.Message{llm.User(prompt)},
+				})
+				done <- err
+			}()
+			// Both callers end up blocked: the leader in its request, the waiter
+			// on the leader's probe.
+			synctest.Wait()
+			return done
+		}
+		leaderDone := complete(t.Context(), "leader")
+		waiterCtx, cancelWaiter := context.WithCancel(t.Context())
+		waiterDone := complete(waiterCtx, "waiter")
 
-	waiterCtx, cancelWaiter := context.WithCancel(context.Background())
-	waiterDone := make(chan error, 1)
-	go func() {
-		_, err := caller.Complete(waiterCtx, profile, singlecall.CompleteRequest{
-			Messages: []llm.Message{llm.User("waiter")},
-		})
-		waiterDone <- err
-	}()
-	cancelWaiter()
-	if err := <-waiterDone; !errors.Is(err, context.Canceled) {
-		t.Fatalf("waiter error = %v, want context.Canceled", err)
-	}
+		cancelWaiter()
+		synctest.Wait()
+		select {
+		case err := <-waiterDone:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("waiter error = %v, want context.Canceled", err)
+			}
+		default:
+			t.Error("the canceled waiter is still waiting on the probe")
+		}
 
-	close(releaseCheap)
-	if err := <-leaderDone; err != nil {
-		t.Fatalf("leader error = %v", err)
-	}
-	if got, want := adapter.Models(), []string{"gpt-4.1-nano", "main"}; !slices.Equal(got, want) {
-		t.Fatalf("models = %v, want one shared cheap probe and leader fallback", got)
-	}
+		close(releaseCheap)
+		if err := <-leaderDone; err != nil {
+			t.Fatalf("leader error = %v", err)
+		}
+		if got, want := adapter.Models(), []string{"gpt-4.1-nano", "main"}; !slices.Equal(got, want) {
+			t.Fatalf("models = %v, want one shared cheap probe and leader fallback", got)
+		}
+	})
 }
 
 func TestCallerRetriesAfterCanceledProbe(t *testing.T) {
@@ -632,19 +646,20 @@ func TestCallerKeepsRefusalFlightUntilAllFallbacksSettle(t *testing.T) {
 
 func TestCallerRetriesAfterFallbackFailure(t *testing.T) {
 	var fallbackCalls atomic.Int32
+	fallbackErr := errors.New("fallback unavailable")
 	adapter := &contextTrackingAdapter{Provider: "openai"}
 	adapter.Respond = func(_ context.Context, req llm.Request) (llm.Response, error) {
 		if req.Model == "gpt-4.1-nano" {
 			return llm.Response{}, refusal(400, "The provided model identifier is invalid.")("openai", req.Model)
 		}
 		if fallbackCalls.Add(1) == 1 {
-			return llm.Response{}, errors.New("fallback unavailable")
+			return llm.Response{}, fallbackErr
 		}
 		return llm.Response{Message: llm.Assistant("answered")}, nil
 	}
 	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("main")
-	if _, err := completeAux(t, caller, profile); err == nil || !strings.Contains(err.Error(), "fallback unavailable") {
+	if _, err := completeAux(t, caller, profile); !errors.Is(err, fallbackErr) {
 		t.Fatalf("first Complete error = %v, want fallback failure", err)
 	}
 	resp, err := completeAux(t, caller, profile)
@@ -681,47 +696,6 @@ func TestCallerDoesNotShareSuccessfulResponsesAcrossRequests(t *testing.T) {
 	if got, want := adapter.Models(), []string{"cheap", "cheap"}; !slices.Equal(got, want) {
 		t.Fatalf("models = %v, want two independent successful requests", got)
 	}
-}
-
-// completeAttemptSink is an APIAttemptSink that also satisfies Middleware so it
-// can be registered on a client. It records attempts and settlements without
-// durable storage so tests can assert group/attempt/settlement counts.
-type completeAttemptSink struct {
-	mu          sync.Mutex
-	attempts    []apilog.APIAttemptRecord
-	settlements []apilog.APIAttemptGroupSettlement
-}
-
-func (s *completeAttemptSink) AppendAttempt(_ context.Context, rec apilog.APIAttemptRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.attempts = append(s.attempts, rec)
-	return nil
-}
-
-func (s *completeAttemptSink) AppendSettlement(_ context.Context, rec apilog.APIAttemptGroupSettlement) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.settlements = append(s.settlements, rec)
-	return nil
-}
-
-func (s *completeAttemptSink) WrapComplete(next llm.CompleteFunc) llm.CompleteFunc {
-	return func(ctx context.Context, req llm.Request) (llm.Response, error) {
-		return next(ctx, req)
-	}
-}
-
-func (s *completeAttemptSink) WrapStream(next llm.StreamFunc) llm.StreamFunc {
-	return func(ctx context.Context, req llm.Request) (llm.Stream, error) {
-		return next(ctx, req)
-	}
-}
-
-func (s *completeAttemptSink) snapshot() ([]apilog.APIAttemptRecord, []apilog.APIAttemptGroupSettlement) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.attempts), slices.Clone(s.settlements)
 }
 
 // completeAttemptAdapter wraps ModelTrackingAdapter and emits a canonical API
@@ -765,13 +739,7 @@ func (a *completeAttemptAdapter) Complete(ctx context.Context, req llm.Request) 
 // resolution produces one shared API-attempt group: two attempts (cheap then
 // fallback) with the same group ID, and exactly one settlement.
 func TestCallerEmitsOneAttemptGroupForCheapAndFallback(t *testing.T) {
-	inner := servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid."))
-	adapter := &completeAttemptAdapter{ModelTrackingAdapter: inner}
-	sink := &completeAttemptSink{}
-	client := llm.NewClient()
-	client.Register(adapter)
-	client.Use(sink)
-	caller := singlecall.New(singlecall.Config{Client: client})
+	caller, sink := newAttemptRecordingCaller(servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid.")))
 
 	resp, err := completeAux(t, caller, provider.NewOpenAIProfile("main"))
 	if err != nil || strings.TrimSpace(resp.Text()) != "answered" {
@@ -803,13 +771,7 @@ func TestCallerEmitsOneAttemptGroupForCheapAndFallback(t *testing.T) {
 // opened a logical group (the summarizer's whole-resolution group) keeps it:
 // Complete adds attempts without settling a second group.
 func TestCompleteReusesCallerOwnedAttemptGroup(t *testing.T) {
-	inner := servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid."))
-	adapter := &completeAttemptAdapter{ModelTrackingAdapter: inner}
-	sink := &completeAttemptSink{}
-	client := llm.NewClient()
-	client.Register(adapter)
-	client.Use(sink)
-	caller := singlecall.New(singlecall.Config{Client: client})
+	caller, sink := newAttemptRecordingCaller(servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid.")))
 
 	ctx, scope := llm.BeginAPIAttemptGroupScope(llm.WithAPIAttemptSink(context.Background(), sink))
 	_, err := caller.Complete(ctx, provider.NewOpenAIProfile("main"), singlecall.CompleteRequest{
@@ -855,208 +817,152 @@ func TestCompleteRoutedUsesTheExplicitRoute(t *testing.T) {
 	}
 }
 
-// A media-bearing request never reaches a session model that cannot see
-// media, whichever refusal path would put it there: the live refusal
-// fallback, or the reroute of a latched refusal. The caller's own choice of
-// the session route stays ungated — that is the "always try the session
-// model" default, not a fallback.
-func TestCompleteRoutedMediaRequestNeverFallsBackToABlindSessionModel(t *testing.T) {
+func TestCompleteRouted(t *testing.T) {
 	t.Parallel()
-	adapter := servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid."))
-	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
-	profile := provider.NewOpenAIProfile("m")
-	req := singlecall.CompleteRequest{
-		Route: "openai/gpt-4.1-nano",
-		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
-			{Kind: llm.ContentText, Text: "describe"},
-			{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("png"), MediaType: "image/png"}},
-		}}},
+	imageMessages := []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
+		{Kind: llm.ContentText, Text: "describe"},
+		{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("png"), MediaType: "image/png"}},
+	}}}
+	documentMessages := []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
+		{Kind: llm.ContentText, Text: "describe"},
+		{Kind: llm.ContentDocument, Document: &llm.DocumentData{Data: []byte("%PDF-1.4"), MediaType: "application/pdf"}},
+	}}}
+	invalidModel := refusal(400, "The provided model identifier is invalid.")
+	cases := []struct {
+		name            string
+		profile         func(t *testing.T) *provider.Profile
+		adapterProvider string
+		servedModel     string
+		reject          func(string, string) error
+		route           string
+		messages        []llm.Message
+		wantMediaErr    bool
+		wantModels      []string
+		repeat          bool
+	}{
+		{
+			name:            "media request never falls back to a blind session model",
+			profile:         func(*testing.T) *provider.Profile { return provider.NewOpenAIProfile("m") },
+			adapterProvider: "openai",
+			servedModel:     "main",
+			reject:          invalidModel,
+			route:           "openai/gpt-4.1-nano",
+			messages:        imageMessages,
+			wantMediaErr:    true,
+			wantModels:      []string{"gpt-4.1-nano"},
+			repeat:          true,
+		},
+		{
+			name:            "document stays blocked for an image-only session model",
+			profile:         func(*testing.T) *provider.Profile { return provider.NewOpenAIProfile("gpt-5.2") },
+			adapterProvider: "openai",
+			servedModel:     "main",
+			reject:          invalidModel,
+			route:           "openai/gpt-4.1-nano",
+			messages:        documentMessages,
+			wantMediaErr:    true,
+			wantModels:      []string{"gpt-4.1-nano"},
+		},
+		{
+			name:            "document falls back to a document capable session model",
+			profile:         func(*testing.T) *provider.Profile { return provider.NewOpenAIProfile("gpt-5.4") },
+			adapterProvider: "openai",
+			servedModel:     "gpt-5.4",
+			reject:          invalidModel,
+			route:           "openai/gpt-4.1-nano",
+			messages:        documentMessages,
+			wantModels:      []string{"gpt-4.1-nano", "gpt-5.4"},
+		},
+		{
+			name: "document falls back to a document capable anthropic session model",
+			profile: func(t *testing.T) *provider.Profile {
+				p, err := provider.Resolve(provider.EmbeddedRegistry(), "anthropic/claude-mythos-preview")
+				if err != nil {
+					t.Fatalf("resolve anthropic pdf row: %v", err)
+				}
+				return p
+			},
+			adapterProvider: "anthropic",
+			servedModel:     "claude-mythos-preview",
+			reject:          invalidModel,
+			route:           "anthropic/claude-x",
+			messages:        documentMessages,
+			wantModels:      []string{"claude-x", "claude-mythos-preview"},
+		},
+		{
+			name:            "unservable route never reroutes media onto a blind session model",
+			profile:         func(*testing.T) *provider.Profile { return provider.NewOpenAIProfile("m") },
+			adapterProvider: "openai",
+			servedModel:     "main",
+			reject:          refusal(400, "unexpected model"),
+			route:           "nosuchprov/vision-missing",
+			messages:        imageMessages,
+			wantMediaErr:    true,
+			wantModels:      []string{},
+		},
+		{
+			name:            "case variant of the session route is the session route",
+			profile:         func(*testing.T) *provider.Profile { return provider.NewOpenAIProfile("gpt-5.2") },
+			adapterProvider: "openai",
+			servedModel:     "gpt-5.2",
+			reject:          refusal(400, "unexpected model"),
+			route:           "OPENAI/gpt-5.2",
+			messages:        []llm.Message{llm.User("hi")},
+			wantModels:      []string{"gpt-5.2"},
+		},
+		{
+			name: "media never falls back to an inherited row profile",
+			profile: func(*testing.T) *provider.Profile {
+				return provider.NewOpenAIProfile("gpt-5.2").WithModel("anthropic/claude-x")
+			},
+			adapterProvider: "openai",
+			servedModel:     "main",
+			reject:          invalidModel,
+			route:           "openai/gpt-4.1-nano",
+			messages:        imageMessages,
+			wantMediaErr:    true,
+			wantModels:      []string{"gpt-4.1-nano"},
+		},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adapter := servesOnly(tc.adapterProvider, tc.servedModel, tc.reject)
+			caller := newCaller(nil, adapter)
+			profile := tc.profile(t)
+			req := singlecall.CompleteRequest{Route: tc.route, Messages: tc.messages}
 
-	completion, err := caller.Complete(context.Background(), profile, req)
-	if !errors.Is(err, singlecall.ErrSessionModelCannotTakeMedia) {
-		t.Fatalf("first call error = %v, want ErrSessionModelCannotTakeMedia", err)
-	}
-	if completion.RanSessionModel {
-		t.Fatal("first call reported a session-model run that must not have happened")
-	}
-	// The refusal is learned, so the second call must not re-probe either.
-	if _, err := caller.Complete(context.Background(), profile, req); !errors.Is(err, singlecall.ErrSessionModelCannotTakeMedia) {
-		t.Fatalf("second (latched) call error = %v, want ErrSessionModelCannotTakeMedia", err)
-	}
-	if got, want := adapter.Models(), []string{"gpt-4.1-nano"}; !slices.Equal(got, want) {
-		t.Fatalf("models = %v, want exactly one routed probe and no session call", got)
-	}
-}
-
-// An image-only row never receives a document through a fallback: pdf input
-// is not declared on the row, so the gate blocks the fallback regardless of
-// what the protocol could represent.
-func TestCompleteRoutedDocumentStaysBlockedForAnImageOnlySessionModel(t *testing.T) {
-	t.Parallel()
-	adapter := servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid."))
-	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
-	profile := provider.NewOpenAIProfile("gpt-5.2") // image-capable row
-	req := singlecall.CompleteRequest{
-		Route: "openai/gpt-4.1-nano",
-		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
-			{Kind: llm.ContentText, Text: "describe"},
-			{Kind: llm.ContentDocument, Document: &llm.DocumentData{Data: []byte("%PDF-1.4"), MediaType: "application/pdf"}},
-		}}},
-	}
-
-	if _, err := caller.Complete(context.Background(), profile, req); !errors.Is(err, singlecall.ErrSessionModelCannotTakeMedia) {
-		t.Fatalf("document fallback error = %v, want ErrSessionModelCannotTakeMedia", err)
-	}
-	if got, want := adapter.Models(), []string{"gpt-4.1-nano"}; !slices.Equal(got, want) {
-		t.Fatalf("models = %v, want exactly the routed probe and no session call", got)
-	}
-}
-
-// A document falls back to a session model that can actually see it: the row
-// declares pdf input and the Responses builder represents a user-message
-// document as input_file. The routed model refused, so the session model is
-// the description's remaining chance.
-func TestCompleteRoutedDocumentFallsBackToADocumentCapableSessionModel(t *testing.T) {
-	t.Parallel()
-	adapter := servesOnly("openai", "gpt-5.4", refusal(400, "The provided model identifier is invalid."))
-	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
-	profile := provider.NewOpenAIProfile("gpt-5.4") // pdf input on the Responses protocol
-	req := singlecall.CompleteRequest{
-		Route: "openai/gpt-4.1-nano",
-		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
-			{Kind: llm.ContentText, Text: "describe"},
-			{Kind: llm.ContentDocument, Document: &llm.DocumentData{Data: []byte("%PDF-1.4"), MediaType: "application/pdf"}},
-		}}},
-	}
-
-	completion, err := caller.Complete(context.Background(), profile, req)
-	if err != nil {
-		t.Fatalf("document fallback error = %v, want success", err)
-	}
-	if !completion.RanSessionModel {
-		t.Fatal("document fallback was not reported as a session-model run")
-	}
-	if got := completion.Response.Text(); got != "answered" {
-		t.Fatalf("document fallback response = %q, want the session model's answer", got)
-	}
-	if got, want := adapter.Models(), []string{"gpt-4.1-nano", "gpt-5.4"}; !slices.Equal(got, want) {
-		t.Fatalf("models = %v, want the routed probe then the session call", got)
-	}
-}
-
-// Declaring pdf input is not enough: the row's protocol must also represent a
-// user-message document. Once the row's protocol represents one — the
-// Anthropic builder writes a document content block — a document falls back to
-// the pdf-declaring session model instead of reporting the request unservable.
-func TestCompleteRoutedDocumentFallsBackToADocumentCapableAnthropicSessionModel(t *testing.T) {
-	t.Parallel()
-	adapter := servesOnly("anthropic", "claude-mythos-preview", refusal(400, "The provided model identifier is invalid."))
-	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
-	profile, err := provider.Resolve(provider.EmbeddedRegistry(), "anthropic/claude-mythos-preview")
-	if err != nil {
-		t.Fatalf("resolve anthropic pdf row: %v", err)
-	}
-	req := singlecall.CompleteRequest{
-		Route: "anthropic/claude-x",
-		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
-			{Kind: llm.ContentText, Text: "describe"},
-			{Kind: llm.ContentDocument, Document: &llm.DocumentData{Data: []byte("%PDF-1.4"), MediaType: "application/pdf"}},
-		}}},
-	}
-
-	completion, err := caller.Complete(context.Background(), profile, req)
-	if err != nil {
-		t.Fatalf("document fallback error = %v, want success", err)
-	}
-	if !completion.RanSessionModel {
-		t.Fatal("document fallback was not reported as a session-model run")
-	}
-	if got := completion.Response.Text(); got != "answered" {
-		t.Fatalf("document fallback response = %q, want the session model's answer", got)
-	}
-	if got, want := adapter.Models(), []string{"claude-x", "claude-mythos-preview"}; !slices.Equal(got, want) {
-		t.Fatalf("models = %v, want the routed probe then the session call", got)
-	}
-}
-
-// An unservable route with a media-blind session model never reroutes the
-// request there: the early gate reports the session model cannot take the
-// media before any adapter is asked.
-func TestCompleteRoutedUnservableRouteNeverReroutesMediaOntoABlindSessionModel(t *testing.T) {
-	t.Parallel()
-	adapter := servesOnly("openai", "main", refusal(400, "unexpected model"))
-	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
-	profile := provider.NewOpenAIProfile("m") // text-only row
-	req := singlecall.CompleteRequest{
-		Route: "nosuchprov/vision-missing",
-		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
-			{Kind: llm.ContentText, Text: "describe"},
-			{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("png"), MediaType: "image/png"}},
-		}}},
-	}
-
-	completion, err := caller.Complete(context.Background(), profile, req)
-	if !errors.Is(err, singlecall.ErrSessionModelCannotTakeMedia) {
-		t.Fatalf("unservable-route media error = %v, want ErrSessionModelCannotTakeMedia", err)
-	}
-	if completion.RanSessionModel {
-		t.Fatal("unservable-route reroute reported a session-model run")
-	}
-	if got := len(adapter.Requests()); got != 0 {
-		t.Fatalf("adapter calls = %d, want none", got)
-	}
-}
-
-// The client dispatches provider names case-insensitively, so a route naming
-// the session's own provider and model in different case is the session route:
-// it must be reported as the session model, not probed as a separate route
-// that would duplicate the caller's retry and split the refusal cache.
-func TestCompleteRoutedCaseVariantOfTheSessionRouteIsTheSessionRoute(t *testing.T) {
-	t.Parallel()
-	adapter := servesOnly("openai", "gpt-5.2", refusal(400, "unexpected model"))
-	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
-	profile := provider.NewOpenAIProfile("gpt-5.2")
-
-	completion, err := caller.Complete(context.Background(), profile, singlecall.CompleteRequest{
-		Route:    "OPENAI/gpt-5.2",
-		Messages: []llm.Message{llm.User("hi")},
-	})
-	if err != nil {
-		t.Fatalf("case-variant route error = %v, want success", err)
-	}
-	if !completion.RanSessionModel {
-		t.Fatal("case-variant session route was not reported as the session model")
-	}
-	if got := completion.Response.Text(); got != "answered" {
-		t.Fatalf("case-variant route response = %q, want the session model's answer", got)
-	}
-	if got, want := adapter.Models(), []string{"gpt-5.2"}; !slices.Equal(got, want) {
-		t.Fatalf("models = %v, want exactly the session call", got)
-	}
-}
-
-// A profile renamed through WithModel inherits its source row's input
-// modalities; inherited image input is not evidence the named model sees
-// media, so the refusal fallback never hands it the image.
-func TestCompleteRoutedMediaNeverFallsBackToAnInheritedRowProfile(t *testing.T) {
-	t.Parallel()
-	adapter := servesOnly("openai", "main", refusal(400, "The provided model identifier is invalid."))
-	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
-	profile := provider.NewOpenAIProfile("gpt-5.2").WithModel("anthropic/claude-x")
-	req := singlecall.CompleteRequest{
-		Route: "openai/gpt-4.1-nano",
-		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
-			{Kind: llm.ContentText, Text: "describe"},
-			{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("png"), MediaType: "image/png"}},
-		}}},
-	}
-
-	if _, err := caller.Complete(context.Background(), profile, req); !errors.Is(err, singlecall.ErrSessionModelCannotTakeMedia) {
-		t.Fatalf("inherited-row media fallback error = %v, want ErrSessionModelCannotTakeMedia", err)
-	}
-	if got, want := adapter.Models(), []string{"gpt-4.1-nano"}; !slices.Equal(got, want) {
-		t.Fatalf("models = %v, want exactly the routed probe and no session call", got)
+			completion, err := caller.Complete(context.Background(), profile, req)
+			if tc.wantMediaErr {
+				if !errors.Is(err, singlecall.ErrSessionModelCannotTakeMedia) {
+					t.Fatalf("Complete error = %v, want ErrSessionModelCannotTakeMedia", err)
+				}
+				if completion.RanSessionModel {
+					t.Fatal("Complete reported a session-model run that must not have happened")
+				}
+				if tc.repeat {
+					if _, err := caller.Complete(context.Background(), profile, req); !errors.Is(err, singlecall.ErrSessionModelCannotTakeMedia) {
+						t.Fatalf("latched call error = %v, want ErrSessionModelCannotTakeMedia", err)
+					}
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("Complete error = %v, want success", err)
+				}
+				if !completion.RanSessionModel {
+					t.Fatal("Complete did not report a session-model run")
+				}
+				if got := completion.Response.Text(); got != "answered" {
+					t.Fatalf("response = %q, want answered", got)
+				}
+			}
+			if got := len(adapter.Requests()); got != len(tc.wantModels) {
+				t.Fatalf("adapter calls = %d, want %d", got, len(tc.wantModels))
+			}
+			if got := adapter.Models(); !slices.Equal(got, tc.wantModels) {
+				t.Fatalf("models = %v, want %v", got, tc.wantModels)
+			}
+		})
 	}
 }
 

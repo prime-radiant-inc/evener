@@ -1,6 +1,5 @@
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
+import { beforeEach, expect, test, vi } from "vitest";
 
 // The adapter module evaluates AFTER the handshake when the settings chunk
 // loads lazily (or under HMR): connectionStore already holds a ready client
@@ -9,10 +8,6 @@ import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
 // twice (the wiring and a re-detected transition both refreshing). The store
 // module is imported fresh per test so its module-level wiring runs against
 // the pre-seeded connection.
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 beforeEach(() => {
   vi.resetModules();

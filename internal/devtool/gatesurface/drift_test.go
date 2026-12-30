@@ -21,22 +21,6 @@ import (
 
 const shellGateSurfaceLib = "../../../scripts/lib/gate-surface-lib.sh"
 
-// shellSingleQuotedVar extracts VAR='value' from the shell lib, failing the
-// test when the assignment is missing or not single-quoted.
-func shellSingleQuotedVar(t *testing.T, name string) string {
-	t.Helper()
-	content, err := os.ReadFile(shellGateSurfaceLib)
-	if err != nil {
-		t.Fatalf("reading %s: %v", shellGateSurfaceLib, err)
-	}
-	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + `='([^']*)'$`)
-	m := re.FindSubmatch(content)
-	if m == nil {
-		t.Fatalf("%s: no single-quoted assignment of %s found", shellGateSurfaceLib, name)
-	}
-	return string(m[1])
-}
-
 // TestShellLibMatchesGeneration pins the shell lib byte-for-byte to ShellLib,
 // so a hand edit to the artifact (or a generator change without regenerating
 // it) fails here instead of silently changing the surface the shell gate runs.
@@ -47,30 +31,6 @@ func TestShellLibMatchesGeneration(t *testing.T) {
 	}
 	if want := ShellLib(); string(got) != want {
 		t.Errorf("%s is stale; run make generate (the Go package is the one authored home)", shellGateSurfaceLib)
-	}
-}
-
-// TestShellTestRunMatchesGoConstant pins the shell lib's GATE_TEST_RUN
-// byte-equal to gatesurface.TestRun.
-func TestShellTestRunMatchesGoConstant(t *testing.T) {
-	if shell := shellSingleQuotedVar(t, "GATE_TEST_RUN"); shell != TestRun {
-		t.Errorf("gate surface drift: shell GATE_TEST_RUN=%q, Go gatesurface.TestRun=%q — update both homes together", shell, TestRun)
-	}
-}
-
-// TestShellFuzzTestSkipMatchesGoConstant pins the shell lib's
-// GATE_FUZZ_TEST_SKIP byte-equal to gatesurface.FuzzTestSkip.
-func TestShellFuzzTestSkipMatchesGoConstant(t *testing.T) {
-	if shell := shellSingleQuotedVar(t, "GATE_FUZZ_TEST_SKIP"); shell != FuzzTestSkip {
-		t.Errorf("gate surface drift: shell GATE_FUZZ_TEST_SKIP=%q, Go gatesurface.FuzzTestSkip=%q — update both homes together", shell, FuzzTestSkip)
-	}
-}
-
-// TestShellHubIntegrationRunMatchesGoConstant pins the shell lib's
-// GATE_HUB_INTEGRATION_RUN byte-equal to gatesurface.HubIntegrationRun.
-func TestShellHubIntegrationRunMatchesGoConstant(t *testing.T) {
-	if shell := shellSingleQuotedVar(t, "GATE_HUB_INTEGRATION_RUN"); shell != HubIntegrationRun {
-		t.Errorf("gate surface drift: shell GATE_HUB_INTEGRATION_RUN=%q, Go gatesurface.HubIntegrationRun=%q — update both homes together", shell, HubIntegrationRun)
 	}
 }
 
@@ -104,7 +64,6 @@ func TestHubIntegrationRunMatchesBudget(t *testing.T) {
 		"TestValidateDeployBinaryAcceptsAGenuineEvenerArtifact":              30,
 		"TestDaemonRetirementProcessAdmittedWorkResetsInterval":              30,
 		"TestDaemonRetirementProcessDirectPositiveExits":                     30,
-		"TestDaemonRetirementProcessDirectZeroStaysResident":                 30,
 		"TestDaemonRetirementProcessHelperExitsWithItsFixture":               30,
 		"TestDaemonRetirementProcessHubZeroStaysResident":                    30,
 		"TestDaemonRetirementProcessReadsDoNotResetInterval":                 30,
@@ -173,7 +132,7 @@ func TestFuzzTestSkipCompilesAndSkipsOnlyFuzzFamilies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FuzzTestSkip %q does not compile as RE2: %v", FuzzTestSkip, err)
 	}
-	for _, name := range []string{"TestDelegateSeqFuzz", "TestToolArgsSchemaFuzz", "TestFuzzBuildEnforcesInvariants"} {
+	for _, name := range []string{"TestDelegateSeqFuzz", "TestToolArgsSchemaFuzz"} {
 		if !re.MatchString(name) {
 			t.Errorf("FuzzTestSkip %q fails to match fuzz-designated name %q", FuzzTestSkip, name)
 		}

@@ -27,9 +27,10 @@ import (
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testperm"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -213,6 +214,34 @@ func newFlakyReloadFixture(t *testing.T, storedKeyFor string, fail func(load int
 		stateDir:  stateDir,
 		credsPath: filepath.Join(credsDir, "credentials.toml"),
 		store:     ctl.auth.creds,
+	}
+}
+
+// newWorkInstancesFixture is a fresh fixture carrying the openai-codex
+// instance "work", the starting state of the removal tests.
+func newWorkInstancesFixture(t *testing.T) *instancesFixture {
+	t.Helper()
+	f := newInstancesFixture(t, nil)
+	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	return f
+}
+
+// breakProvidersConfigWrite makes the removal's config write fail by replacing
+// providers.toml with a directory from inside the deleteAuth seam, so the
+// rename-based write fails without depending on permissions or uid.
+func breakProvidersConfigWrite(t *testing.T, f *instancesFixture) {
+	t.Helper()
+	originalDelete := f.ctl.auth.deleteAuth
+	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
+		if err := os.Remove(f.tomlPath); err != nil {
+			t.Errorf("Remove(%s): %v", f.tomlPath, err)
+		}
+		if err := os.Mkdir(f.tomlPath, 0o700); err != nil {
+			t.Errorf("Mkdir(%s): %v", f.tomlPath, err)
+		}
+		return originalDelete(dir, name)
 	}
 }
 
@@ -1283,10 +1312,7 @@ func TestInstances_RemoveRejectsAnInvalidName(t *testing.T) {
 }
 
 func TestInstances_RemoveDeletesEntryStoreKeyAndOAuthRecord(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := f.store.Set("work", "sk-stored"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
@@ -1332,18 +1358,16 @@ func TestInstances_RemoveDeletesEntryStoreKeyAndOAuthRecord(t *testing.T) {
 // failed cleanup also has to leave the removal itself undone, so the caller
 // can retry it rather than being told a deletion happened that did not.
 func TestInstances_RemoveFailsWhenTheStoredCredentialCannotBeCleared(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := f.store.Set("work", "sk-stored"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
-	f.ctl.auth.clearCredential = func(string) error { return errors.New("clear refused") }
+	clearErr := errors.New("clear refused")
+	f.ctl.auth.clearCredential = func(string) error { return clearErr }
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
 
-	if err == nil || !strings.Contains(err.Error(), "clear refused") {
+	if !errors.Is(err, clearErr) {
 		t.Fatalf("Remove = %v, want the stored-key cleanup failure", err)
 	}
 	if v, _ := f.store.Get("work"); v != "sk-stored" {
@@ -1362,18 +1386,16 @@ func TestInstances_RemoveFailsWhenTheStoredCredentialCannotBeCleared(t *testing.
 }
 
 func TestInstances_RemoveFailsWhenTheOAuthRecordCannotBeDeleted(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := authopenai.SaveAuth(f.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
-	f.ctl.auth.deleteAuth = func(string, string) (bool, error) { return false, errors.New("delete refused") }
+	deleteErr := errors.New("delete refused")
+	f.ctl.auth.deleteAuth = func(string, string) (bool, error) { return false, deleteErr }
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
 
-	if err == nil || !strings.Contains(err.Error(), "delete refused") {
+	if !errors.Is(err, deleteErr) {
 		t.Fatalf("Remove = %v, want the OAuth-record cleanup failure", err)
 	}
 	if _, loadErr := authopenai.LoadAuth(f.stateDir, "work"); loadErr != nil {
@@ -1394,10 +1416,7 @@ func TestInstances_RemoveFailsWhenTheOAuthRecordCannotBeDeleted(t *testing.T) {
 // told the removal failed would otherwise be holding an instance that quietly
 // lost its key.
 func TestInstances_RemoveKeepsCredentialsWhenTheConfigCannotBeRead(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := f.store.Set("work", "sk-stored"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
@@ -1428,26 +1447,14 @@ func TestInstances_RemoveKeepsCredentialsWhenTheConfigCannotBeRead(t *testing.T)
 // rename-based write fail without depending on permissions or uid; it stands
 // in for any write that cannot land (a full disk, a read-only config root).
 func TestInstances_RemoveRestoresCredentialsWhenTheConfigWriteFails(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := f.store.Set("work", "sk-stored"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 	if err := authopenai.SaveAuth(f.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
-	originalDelete := f.ctl.auth.deleteAuth
-	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
-		if err := os.Remove(f.tomlPath); err != nil {
-			t.Errorf("Remove(%s): %v", f.tomlPath, err)
-		}
-		if err := os.Mkdir(f.tomlPath, 0o700); err != nil {
-			t.Errorf("Mkdir(%s): %v", f.tomlPath, err)
-		}
-		return originalDelete(dir, name)
-	}
+	breakProvidersConfigWrite(t, f)
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
 
@@ -1471,10 +1478,7 @@ func TestInstances_RemoveRestoresCredentialsWhenTheConfigWriteFails(t *testing.T
 // would leave the instance reporting signed-in and healthy even though its
 // refresh token is still permanently refused.
 func TestInstances_RemoveRestoresARefreshRefusalMarkerWhenTheConfigWriteFails(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	record := makeOAuthRecord("work", "")
 	if err := authopenai.SaveAuth(f.stateDir, "work", record); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
@@ -1482,16 +1486,7 @@ func TestInstances_RemoveRestoresARefreshRefusalMarkerWhenTheConfigWriteFails(t 
 	if err := authopenai.RecordRefreshRejection(f.stateDir, "work", record, time.Now()); err != nil {
 		t.Fatalf("RecordRefreshRejection: %v", err)
 	}
-	originalDelete := f.ctl.auth.deleteAuth
-	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
-		if err := os.Remove(f.tomlPath); err != nil {
-			t.Errorf("Remove(%s): %v", f.tomlPath, err)
-		}
-		if err := os.Mkdir(f.tomlPath, 0o700); err != nil {
-			t.Errorf("Mkdir(%s): %v", f.tomlPath, err)
-		}
-		return originalDelete(dir, name)
-	}
+	breakProvidersConfigWrite(t, f)
 
 	if err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"}); err == nil {
 		t.Fatal("Remove = nil, want the config write failure")
@@ -1510,10 +1505,7 @@ func TestInstances_RemoveRestoresARefreshRefusalMarkerWhenTheConfigWriteFails(t 
 // re-notes it), unlike the OAuth record itself, so an unreadable marker must
 // not block a removal the way an unreadable record does.
 func TestInstances_RemoveIgnoresAnUnreadableRefreshRefusalMarker(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := authopenai.SaveAuth(f.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
@@ -1537,21 +1529,19 @@ func TestInstances_RemoveIgnoresAnUnreadableRefreshRefusalMarker(t *testing.T) {
 // instance authored with the key already durable-gone. A retry cannot recover
 // it - creds.Get is empty by then - so the failed removal has to put it back.
 func TestInstances_RemoveRestoresTheStoredKeyWhenTheOAuthRecordCannotBeDeleted(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := f.store.Set("work", "sk-stored"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 	if err := authopenai.SaveAuth(f.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
-	f.ctl.auth.deleteAuth = func(string, string) (bool, error) { return false, errors.New("delete refused") }
+	deleteErr := errors.New("delete refused")
+	f.ctl.auth.deleteAuth = func(string, string) (bool, error) { return false, deleteErr }
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
 
-	if err == nil || !strings.Contains(err.Error(), "delete refused") {
+	if !errors.Is(err, deleteErr) {
 		t.Fatalf("Remove = %v, want the OAuth-record cleanup failure", err)
 	}
 	if v, _ := f.store.Get("work"); v != "sk-stored" {
@@ -1750,10 +1740,7 @@ func TestInstances_RemoveDoesNotNeedACredentialsPathWithNothingToClear(t *testin
 // path, so a rollback that re-encoded a parsed record could not put it back.
 // The capture is the file's bytes, which is what makes this case restorable.
 func TestInstances_RemoveRestoresACorruptOAuthRecordWhenTheConfigWriteFails(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	authPath := authopenai.AuthFilePath(f.stateDir, "work")
 	corrupt := []byte("this is not an auth record\n")
 	if err := os.MkdirAll(filepath.Dir(authPath), 0o755); err != nil {
@@ -1762,16 +1749,7 @@ func TestInstances_RemoveRestoresACorruptOAuthRecordWhenTheConfigWriteFails(t *t
 	if err := os.WriteFile(authPath, corrupt, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	originalDelete := f.ctl.auth.deleteAuth
-	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
-		if err := os.Remove(f.tomlPath); err != nil {
-			t.Errorf("Remove(%s): %v", f.tomlPath, err)
-		}
-		if err := os.Mkdir(f.tomlPath, 0o700); err != nil {
-			t.Errorf("Mkdir(%s): %v", f.tomlPath, err)
-		}
-		return originalDelete(dir, name)
-	}
+	breakProvidersConfigWrite(t, f)
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
 
@@ -1848,10 +1826,7 @@ func TestInstances_CreateRollsBackWhenTheReloadFails(t *testing.T) {
 // instance only some of them still have - with nothing but hand-editing the
 // file to get back. The removal rolls back instead.
 func TestInstances_RemoveRollsBackWhenTheReloadFails(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := f.store.Set("work", "sk-stored"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
@@ -2246,15 +2221,11 @@ base = "anthropic"
 `)
 	f.ctl.mu.Unlock()
 
-	select {
-	case err := <-done:
-		// Errorf, not Fatalf: the credential check below is the other half of
-		// the finding and is worth reporting in the same run.
-		if _, refused := errors.AsType[*environmentBackedError](err); !refused {
-			t.Errorf("Remove = %v, want the refusal for the instance the name holds now", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Remove never returned after the rename released the lock")
+	err := testwait.Receive(t, "the Remove return", done)
+	// Errorf, not Fatalf: the credential check below is the other half of
+	// the finding and is worth reporting in the same run.
+	if _, refused := errors.AsType[*environmentBackedError](err); !refused {
+		t.Errorf("Remove = %v, want the refusal for the instance the name holds now", err)
 	}
 	if v, _ := f.store.Get("work"); v != "sk-neighbour" {
 		t.Fatalf("a removal that refused deleted a credential anyway: work = %q", v)
@@ -2287,13 +2258,9 @@ func TestInstances_RemoveWaitsForAnInFlightCredentialWrite(t *testing.T) {
 	}
 	f.ctl.auth.credMu.RUnlock()
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Remove: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the removal never finished after the credential write released the lock")
+	err := testwait.Receive(t, "the Remove completion", done)
+	if err != nil {
+		t.Fatalf("Remove: %v", err)
 	}
 	if v, ok := f.store.Get("work"); ok || v != "" {
 		t.Fatalf("credential remains after Remove: value=%q present=%v", v, ok)
@@ -2342,13 +2309,9 @@ func TestInstances_MutationsWaitForAnInFlightCredentialWrite(t *testing.T) {
 			}
 			f.ctl.auth.credMu.RUnlock()
 
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatalf("mutation: %v", err)
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatal("the mutation never finished after the credential write released the lock")
+			err := testwait.Receive(t, "the mutation completion", done)
+			if err != nil {
+				t.Fatalf("mutation: %v", err)
 			}
 		})
 	}
@@ -2390,13 +2353,9 @@ func TestInstances_RemoveClearsACredentialItsRacerWrote(t *testing.T) {
 	if err := <-writeDone; err != nil {
 		t.Fatalf("ApiKeySet: %v", err)
 	}
-	select {
-	case err := <-removeDone:
-		if err != nil {
-			t.Fatalf("Remove: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Remove never finished after the credential write completed")
+	err := testwait.Receive(t, "the Remove completion", removeDone)
+	if err != nil {
+		t.Fatalf("Remove: %v", err)
 	}
 	if v, ok := f.store.Get("work"); ok || v != "" {
 		t.Fatalf("a credential written across the removal survived it: value=%q present=%v", v, ok)
@@ -2456,32 +2415,24 @@ func TestInstances_RemoveRefusesWhenARacerMadeItEnvironmentBacked(t *testing.T) 
 	// The removal is now past the classification that read the row as the
 	// user's; the clear's own reload runs inside credMu, so the removal's
 	// locked re-check is guaranteed to read the registry the clear produced.
-	select {
-	case <-removeAtLock:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Remove never reached the credential lock")
-	}
+	testwait.Receive(t, "the Remove reaching the credential lock", removeAtLock)
 	close(releaseClear)
 
 	if err := <-clearDone; err != nil {
 		t.Fatalf("ApiKeyClear: %v", err)
 	}
-	select {
-	case err := <-removeDone:
-		if _, refused := errors.AsType[*environmentBackedError](err); !refused {
-			t.Fatalf("Remove = %v, want the refusal for the instance the environment supplies once its stored key was cleared", err)
-		}
-		// The locked re-check answers with the same wire class the pre-lock
-		// classification uses: a caller-fixable condition is InvalidParams
-		// whichever race loses, not an internal fault when a concurrent clear
-		// makes the environment supply the row (mirrors
-		// TestInstances_RemoveRefusesImplicitInstance).
-		var wire appwire.WireError
-		if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
-			t.Fatalf("Remove = %v, want an InvalidParams wire error", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Remove never finished after the credential clear completed")
+	err := testwait.Receive(t, "the Remove completion", removeDone)
+	if _, refused := errors.AsType[*environmentBackedError](err); !refused {
+		t.Fatalf("Remove = %v, want the refusal for the instance the environment supplies once its stored key was cleared", err)
+	}
+	// The locked re-check answers with the same wire class the pre-lock
+	// classification uses: a caller-fixable condition is InvalidParams
+	// whichever race loses, not an internal fault when a concurrent clear
+	// makes the environment supply the row (mirrors
+	// TestInstances_RemoveRefusesImplicitInstance).
+	var wire appwire.WireError
+	if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
+		t.Fatalf("Remove = %v, want an InvalidParams wire error", err)
 	}
 	after := entry(t, f.ctl.List(), "openai")
 	if !after.Implicit || after.ActiveSource != "env:OPENAI_API_KEY" {
@@ -2708,24 +2659,6 @@ func TestInstances_EndpointFingerprintIsKeyedWithTheHubSecret(t *testing.T) {
 		t.Fatalf("Stat(%s): %v", endpointFingerprintKeyFile, err)
 	}
 	hubtest.AssertFileMode0600(t, info, "the key file")
-}
-
-// A state root the hub cannot key under omits the fingerprint rather than
-// serving a digest anyone can recompute.
-func TestInstances_EndpointFingerprintIsOmittedWithoutAKey(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	if err := os.Remove(filepath.Join(f.stateDir, endpointFingerprintKeyFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Remove fingerprint key: %v", err)
-	}
-	// A directory where the key file belongs: neither reading nor creating it
-	// can succeed, which is the shape of a state root the hub cannot key under.
-	unkeyableStateRoot(t, f.stateDir)
-	if got := entry(t, f.ctl.List(), "work").EndpointFingerprint; got != "" {
-		t.Fatalf("EndpointFingerprint = %q, want it omitted when no key is available", got)
-	}
 }
 
 // An edit lands no secret, so an edit that asserts nothing must not consult a
@@ -3365,13 +3298,9 @@ base = "anthropic"
 `)
 	f.ctl.mu.Unlock()
 
-	select {
-	case err := <-done:
-		if !errors.Is(err, errInstanceNotFound) {
-			t.Fatalf("SetDefault = %v, want the not-found refusal for the name the rename left behind", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("SetDefault never returned after the rename released the lock")
+	err := testwait.Receive(t, "the SetDefault return", done)
+	if !errors.Is(err, errInstanceNotFound) {
+		t.Fatalf("SetDefault = %v, want the not-found refusal for the name the rename left behind", err)
 	}
 	l, _, err := registry.ReadConfigFile(f.tomlPath)
 	if err != nil {
@@ -3448,6 +3377,174 @@ func TestSanitizeEndpointURL(t *testing.T) {
 	} {
 		if got := sanitizeEndpointURL(tt.in); got != tt.want {
 			t.Errorf("sanitizeEndpointURL(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// TestInstances_RefusedWritesLeaveCredentialsAlone: whatever stops a write
+// from landing, whether the config directory cannot take a new file, the
+// config path cannot be read, the file is one the registry cannot load, or
+// the registry's last reload failed, every mutation refuses and the instance
+// keeps its stored key and its OAuth record. The rename and the removal are
+// the two mutations that move or delete credentials, so they run against an
+// instance that holds both.
+func TestInstances_RefusedWritesLeaveCredentialsAlone(t *testing.T) {
+	const oldSchema = "default = \"openai\"\n[instances.openai]\ntype = \"openai\"\n"
+	for _, tc := range []struct {
+		name string
+		// damage puts the fixture into the failing state after the registry has
+		// loaded. wantErr is the error every mutation must carry, if typed.
+		damage  func(t *testing.T, f *instancesFixture, marker string)
+		wantErr error
+		// newFixture builds the pane; marker is a path the test creates to make
+		// a reload fail. Nil means a plain fixture.
+		newFixture func(t *testing.T, marker string) *instancesFixture
+		// wantFile is whether providers.toml must be byte-for-byte unchanged.
+		wantFile bool
+	}{
+		{
+			name: "config directory cannot take a new file",
+			damage: func(t *testing.T, f *instancesFixture, _ string) {
+				testperm.RequireUnwritableDirEnforced(t)
+				dir := filepath.Dir(f.tomlPath)
+				if err := os.Chmod(dir, 0o555); err != nil {
+					t.Fatalf("seal %s: %v", dir, err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+			},
+			wantErr:  fs.ErrPermission,
+			wantFile: true,
+		},
+		{
+			name: "config path cannot be read",
+			damage: func(t *testing.T, f *instancesFixture, _ string) {
+				if err := os.Remove(f.tomlPath); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(f.tomlPath, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			// The file on disk reads fine, so only the registry's own refusal
+			// stands between the mutation and a write.
+			name: "registry failed its last reload",
+			newFixture: func(t *testing.T, marker string) *instancesFixture {
+				return newFlakyReloadFixture(t, "", func(int) bool {
+					_, err := os.Stat(marker)
+					return err == nil
+				})
+			},
+			damage: func(t *testing.T, f *instancesFixture, marker string) {
+				if err := os.WriteFile(marker, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.ctl.reg.Reload(); err == nil {
+					t.Fatal("the reload was meant to fail")
+				}
+			},
+			wantFile: true,
+		},
+		{
+			name: "registry cannot load the config",
+			damage: func(t *testing.T, f *instancesFixture, _ string) {
+				if err := os.WriteFile(f.tomlPath, []byte(oldSchema), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.ctl.reg.Reload(); err == nil {
+					t.Fatal("the registry accepted an old-schema file")
+				}
+			},
+			wantErr:  registry.ErrOldSchema,
+			wantFile: true,
+		},
+	} {
+		for _, mutation := range []struct {
+			name string
+			call func(f *instancesFixture) error
+		}{
+			{"Create", func(f *instancesFixture) error {
+				_, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "third", Base: "openai-codex"})
+				return err
+			}},
+			{"Edit", func(f *instancesFixture) error {
+				_, err := f.ctl.Edit(appwire.InstanceEditParams{Name: "work", Protocol: "openai-responses"})
+				return err
+			}},
+			{"Rename", func(f *instancesFixture) error {
+				_, err := f.ctl.Edit(appwire.InstanceEditParams{Name: "work", NewName: "renamed"})
+				return err
+			}},
+			{"Remove", func(f *instancesFixture) error {
+				return f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
+			}},
+			{"SetDefault", func(f *instancesFixture) error {
+				return f.ctl.SetDefault(appwire.InstanceSetDefaultParams{Name: "other"})
+			}},
+		} {
+			t.Run(tc.name+"/"+mutation.name, func(t *testing.T) {
+				marker := filepath.Join(t.TempDir(), "reload-fails")
+				newFixture := tc.newFixture
+				if newFixture == nil {
+					newFixture = func(t *testing.T, _ string) *instancesFixture { return newInstancesFixture(t, nil) }
+				}
+				f := newFixture(t, marker)
+				for _, name := range []string{"work", "other"} {
+					if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: name, Base: "openai-codex"}); err != nil {
+						t.Fatalf("Create(%s): %v", name, err)
+					}
+				}
+				if err := f.store.Set("work", "stored-key-placeholder"); err != nil {
+					t.Fatalf("Set: %v", err)
+				}
+				record := makeOAuthRecord("work", "")
+				if err := authopenai.SaveAuth(f.stateDir, "work", record); err != nil {
+					t.Fatalf("SaveAuth: %v", err)
+				}
+				tc.damage(t, f, marker)
+				var before []byte
+				if tc.wantFile {
+					var err error
+					if before, err = os.ReadFile(f.tomlPath); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				err := mutation.call(f)
+
+				if err == nil {
+					t.Fatalf("%s = nil, want a refusal", mutation.name)
+				}
+				if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+					t.Fatalf("%s = %v, want it to carry %v", mutation.name, err, tc.wantErr)
+				}
+				if v, ok := f.store.Get("work"); !ok || v != "stored-key-placeholder" {
+					t.Fatalf("stored key = %q, %v, want it untouched", v, ok)
+				}
+				if _, ok := f.store.Get("renamed"); ok {
+					t.Fatal("the refused rename left a stored key under the new name")
+				}
+				got, err := authopenai.LoadAuth(f.stateDir, "work")
+				if err != nil {
+					t.Fatalf("the OAuth record is gone after a refused %s: %v", mutation.name, err)
+				}
+				if got.AccessToken != record.AccessToken || got.RefreshToken != record.RefreshToken {
+					t.Fatal("the OAuth record changed under a refused write")
+				}
+				if _, err := authopenai.LoadAuth(f.stateDir, "renamed"); !errors.Is(err, authopenai.ErrAuthNotFound) {
+					t.Fatalf("LoadAuth(renamed) err = %v, want ErrAuthNotFound", err)
+				}
+				if tc.wantFile {
+					after, err := os.ReadFile(f.tomlPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !bytes.Equal(before, after) {
+						t.Fatalf("providers.toml changed under a refused write:\n%s", after)
+					}
+				}
+			})
 		}
 	}
 }
@@ -4126,6 +4223,19 @@ func TestInstances_EditClearsProtocolAndSurface(t *testing.T) {
 	}
 }
 
+func TestInstances_EditSetsProtocolAndSurface(t *testing.T) {
+	f := newInstancesFixture(t, map[string]string{"GROQ_API_KEY": "gk"})
+	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := f.ctl.Edit(appwire.InstanceEditParams{Name: "work", Protocol: "openai-responses", Surface: "generic"}); err != nil {
+		t.Fatalf("Edit: %v", err)
+	}
+	if p := authoredEntry(t, f.tomlPath, "work"); p.Protocol != "openai-responses" || p.Surface != "generic" {
+		t.Fatalf("authored = protocol %q surface %q, want the edit", p.Protocol, p.Surface)
+	}
+}
+
 func TestInstances_EditDeletesAVarGivenAnEmptyValue(t *testing.T) {
 	f := newInstancesFixture(t, map[string]string{"GROQ_API_KEY": "gk"})
 	if _, err := f.ctl.Create(appwire.InstanceCreateParams{
@@ -4479,13 +4589,9 @@ func TestInstances_EditRenameWaitsForAnInFlightCredentialWrite(t *testing.T) {
 	}
 	f.ctl.auth.credMu.RUnlock()
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Edit(rename): %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the rename never finished after the credential write released the lock")
+	err := testwait.Receive(t, "the rename completion", done)
+	if err != nil {
+		t.Fatalf("Edit(rename): %v", err)
 	}
 	if v, _ := f.store.Get("personal"); v != "sk-stored" {
 		t.Fatalf("stored key did not move: personal = %q", v)
@@ -4515,13 +4621,9 @@ func TestAuth_ApiKeySetWaitsForARenameHoldingTheCredentialLock(t *testing.T) {
 	}
 	f.ctl.auth.credMu.Unlock()
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("ApiKeySet: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("ApiKeySet never finished after the rename released the lock")
+	err := testwait.Receive(t, "the ApiKeySet completion", done)
+	if err != nil {
+		t.Fatalf("ApiKeySet: %v", err)
 	}
 	if v, _ := f.store.Get("work"); v != "sk-new" {
 		t.Fatalf("stored key = %q, want the one ApiKeySet wrote", v)
@@ -5108,11 +5210,7 @@ func TestInstances_ListWaitsForAMutationHoldingTheLock(t *testing.T) {
 		editDone <- err
 	}()
 
-	select {
-	case <-loadEntered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Edit never reached its reload, so the loader was not paused")
-	}
+	testwait.Receive(t, "the edit reload seam", loadEntered)
 
 	listDone := make(chan appwire.InstanceListResponse, 1)
 	listFinished := make(chan struct{})
@@ -5146,12 +5244,7 @@ func TestInstances_ListWaitsForAMutationHoldingTheLock(t *testing.T) {
 		t.Fatalf("Edit: %v", err)
 	}
 
-	var resp appwire.InstanceListResponse
-	select {
-	case resp = <-listDone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("List never returned after the mutation completed")
-	}
+	resp := testwait.Receive(t, "the List response", listDone)
 
 	// The generations in question, read from the settled pane after the edit.
 	settledB := entry(t, f.ctl.List(), "work")
@@ -5218,11 +5311,7 @@ func TestInstances_ListWaitsForACredentialWriteHoldingTheLock(t *testing.T) {
 		_, err := f.ctl.auth.Logout(appwire.AuthLogoutParams{Provider: "work"})
 		logoutDone <- err
 	}()
-	select {
-	case <-clearEntered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Logout never reached the credential clear, so its exclusive section was not held")
-	}
+	testwait.Receive(t, "the Logout credential clear entry", clearEntered)
 
 	listDone := make(chan appwire.InstanceListResponse, 1)
 	listFinished := make(chan struct{})
@@ -5253,13 +5342,9 @@ func TestInstances_ListWaitsForACredentialWriteHoldingTheLock(t *testing.T) {
 	}
 
 	release()
-	select {
-	case err := <-logoutDone:
-		if err != nil {
-			t.Fatalf("Logout: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Logout never finished after its section was released")
+	err := testwait.Receive(t, "the Logout completion", logoutDone)
+	if err != nil {
+		t.Fatalf("Logout: %v", err)
 	}
 
 	// The listing afterwards is one generation: the cleared credential state

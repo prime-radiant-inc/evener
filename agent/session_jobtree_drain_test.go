@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -109,8 +111,6 @@ func TestDrainJobTreeNoJobsReturnsImmediately(t *testing.T) {
 
 	select {
 	case <-done:
-	// TRIPWIRE: awaits done, DrainJobTree's own return signal; with no jobs in
-	// flight it should return at once. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("DrainJobTree blocked with no jobs in flight; expected immediate return")
 	}
@@ -256,9 +256,6 @@ func TestDrainJobTreeWaitsWhilePendingDelegateDeliveryUnflushed(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("drainJobTreeWith error = %v, want context.Canceled: a pending delegate delivery must keep the drain open, not let it quiesce", err)
 		}
-	// TRIPWIRE: awaits done, drainJobTreeWith's own return signal, after
-	// cancel(); a correctly blocked drain observes ctx.Err() and returns as
-	// soon as it reaches waitDrainWake. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("drainJobTreeWith did not return after context cancellation")
 	}
@@ -325,7 +322,7 @@ func TestKickDriveTreeDoesNotFlushBusyChildsPendingDelegateDeliveries(t *testing
 	child := newSession(t)
 	sub := &subagent{id: child.ID(), sess: child, running: true}
 	root.subagents.mu.Lock()
-	root.subagents.subs[child.ID()] = sub
+	root.subagents.children.Track(child.ID(), sub)
 	root.subagents.mu.Unlock()
 
 	child.delegateDeliveryMu.Lock()
@@ -357,39 +354,6 @@ func TestKickDriveTreeDoesNotFlushBusyChildsPendingDelegateDeliveries(t *testing
 	}
 	if child.hasPendingDelegateDeliveries() {
 		t.Fatal("kickDriveTree did not flush the child's pending delegate delivery once it stopped running")
-	}
-}
-
-// TestOutstandingDrainJobCountIncludesRunningManagedJobs verifies every owned
-// managed job keeps the drain open while it remains in the running map. Shell
-// execution mode is not part of that durable drain contract.
-func TestOutstandingDrainJobCountIncludesRunningManagedJobs(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		rec  *jobstore.JobRecord
-	}{
-		{name: "explicit background shell", rec: &jobstore.JobRecord{JobID: "sh-bg", Type: jobstore.JobShell, Status: jobstore.StatusRunning, Background: true}},
-		{name: "foreground-promoted shell", rec: &jobstore.JobRecord{JobID: "sh-promoted", Type: jobstore.JobShell, Status: jobstore.StatusRunning, Background: false}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			sess := newSession(t)
-			jm := sess.jobManager
-			tt.rec.OwnerSessionID = sess.ID()
-			jm.mu.Lock()
-			jm.running[tt.rec.JobID] = &runningJob{rec: tt.rec}
-			jm.mu.Unlock()
-			defer func() {
-				jm.mu.Lock()
-				delete(jm.running, tt.rec.JobID)
-				jm.mu.Unlock()
-			}()
-
-			if n, err := jm.outstandingDrainJobCount(); err != nil || n != 1 {
-				t.Fatalf("owned running managed job count = %d (err %v), want 1", n, err)
-			}
-		})
 	}
 }
 
@@ -433,9 +397,6 @@ func TestDrainJobTreeReturnsOnContextCancel(t *testing.T) {
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("DrainJobTree error = %v, want context.Canceled", err)
 				}
-			// TRIPWIRE: awaits done, DrainJobTree's own return signal, after
-			// cancel(); it should observe ctx.Err() and return immediately.
-			// 30s only fires on a genuine hang.
 			case <-time.After(30 * time.Second):
 				t.Fatal("DrainJobTree did not return after context cancellation; hang-safety backstop failed")
 			}
@@ -493,9 +454,6 @@ func TestCancelledManagedShellDrainStopsOnSessionClose(t *testing.T) {
 		if kick != 1 {
 			t.Fatalf("first drain kick = %d, want 1", kick)
 		}
-	// TRIPWIRE: awaits kickEntered, the drain loop's own per-iteration signal;
-	// the goroutine above sends on it synchronously as soon as it enters the
-	// kick. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("managed-job drain did not enter its first cycle")
 	}
@@ -509,8 +467,6 @@ func TestCancelledManagedShellDrainStopsOnSessionClose(t *testing.T) {
 	}()
 	select {
 	case <-tickConsumed:
-	// TRIPWIRE: awaits tickConsumed, closed once the drain loop reads the
-	// controlled recheck tick above. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("managed-job drain did not consume the controlled recheck")
 	}
@@ -519,8 +475,6 @@ func TestCancelledManagedShellDrainStopsOnSessionClose(t *testing.T) {
 		if kick != 2 {
 			t.Fatalf("second drain kick = %d, want 2", kick)
 		}
-	// TRIPWIRE: awaits kickEntered again for the second iteration. 30s only
-	// fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("managed-job drain did not re-enter after consuming its wait")
 	}
@@ -536,9 +490,6 @@ func TestCancelledManagedShellDrainStopsOnSessionClose(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("DrainJobTree error = %v, want context.Canceled", err)
 		}
-	// TRIPWIRE: awaits drainDone, the drain goroutine's own exit signal, after
-	// cancel(); it should observe ctx.Err() and return immediately. 30s only
-	// fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("DrainJobTree did not return after caller cancellation")
 	}
@@ -551,72 +502,6 @@ func TestCancelledManagedShellDrainStopsOnSessionClose(t *testing.T) {
 	case <-executor.done:
 	default:
 		t.Fatal("managed shell remained running after session shutdown")
-	}
-}
-
-// TestOutstandingJobCountCoversPendingNotifyWindow verifies a terminal shell
-// remains outstanding between its durable pending marker and in-memory enqueue.
-func TestOutstandingJobCountCoversPendingNotifyWindow(t *testing.T) {
-	t.Parallel()
-	sess := newSession(t)
-	jm := sess.jobManager
-
-	// Reproduce the post-delete/pre-enqueue state durably: the shell finished
-	// and its notification-pending event is recorded, but it is not in the running
-	// map and not yet in the in-memory notification queue.
-	started := frozenTestTime.Add(-time.Second)
-	ended := frozenTestTime
-	code := 0
-	for _, ev := range []jobstore.Event{
-		{Kind: jobstore.EventJobStarted, TS: started, JobID: "shell-window", Type: jobstore.JobShell, OwnerSessionID: sess.ID(), VisibleToSession: sess.ID(), StartedAt: &started},
-		{Kind: jobstore.EventJobFinished, TS: ended, JobID: "shell-window", Status: jobstore.StatusCompleted, Reason: "exit_zero", ExitCode: &code, EndedAt: &ended, TerminalGen: "gen-window"},
-		{Kind: jobstore.EventJobNotificationPending, TS: ended, JobID: "shell-window", TerminalGen: "gen-window"},
-	} {
-		if err := jm.appendEvent(ev); err != nil {
-			t.Fatalf("append %s: %v", ev.Kind, err)
-		}
-	}
-
-	if p := sess.peekNotifications(); p != 0 {
-		t.Fatalf("precondition: expected empty in-memory queue, got %d", p)
-	}
-	if n, err := jm.outstandingDrainJobCount(); err != nil || n != 1 {
-		t.Fatalf("a pending shell absent from the running map must still count as outstanding, got %d (err %v)", n, err)
-	}
-}
-
-// TestOutstandingDrainJobCountIgnoresForwardedDescendantPending verifies the
-// count only holds the drain open for THIS session's own managed-job notifications.
-// A forwarded descendant pending copy (a drive signal owned by a child session)
-// must not count here — the descendant is covered by the recursive tree walk,
-// and counting the forwarded copy would hang the drain when that child is
-// stop-gated and nothing settles the copy.
-func TestOutstandingDrainJobCountIgnoresForwardedDescendantPending(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name string
-		typ  jobstore.JobType
-	}{
-		{name: "shell", typ: jobstore.JobShell},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			sess := newSession(t)
-			jm := sess.jobManager
-			started := frozenTestTime.Add(-time.Second)
-			ended := frozenTestTime
-			for _, ev := range []jobstore.Event{
-				{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_fwd", Type: tt.typ, OwnerSessionID: "CHILD-SESSION", VisibleToSession: sess.ID(), StartedAt: &started},
-				{Kind: jobstore.EventJobFinished, TS: ended, JobID: "job_fwd", Status: jobstore.StatusCompleted, Reason: "communicated", EndedAt: &ended, TerminalGen: "gen_fwd"},
-				{Kind: jobstore.EventJobNotificationPending, TS: ended, JobID: "job_fwd", TerminalGen: "gen_fwd"},
-			} {
-				if err := jm.appendEvent(ev); err != nil {
-					t.Fatalf("append %s: %v", ev.Kind, err)
-				}
-			}
-			if n, err := jm.outstandingDrainJobCount(); err != nil || n != 0 {
-				t.Fatalf("a forwarded descendant pending copy must not count as this session's own outstanding managed job, got %d (err %v)", n, err)
-			}
-		})
 	}
 }
 
@@ -642,11 +527,14 @@ func TestRematerializeOwnedDrainJobPendings(t *testing.T) {
 		}
 	}
 
+	if n, err := jm.outstandingDrainJobCount(); err != nil || n != 1 {
+		t.Fatalf("drain count with an owned and a forwarded shell = %d (err %v), want 1", n, err)
+	}
 	if err := sess.rematerializeDurablePendings(); err != nil {
 		t.Fatalf("rematerializeDurablePendings: %v", err)
 	}
 	sess.pendingJobNotifsMu.Lock()
-	got := append([]jobNotification(nil), sess.pendingJobNotifs...)
+	got := pendingJobNotifications(&sess.jobNotifs)
 	sess.pendingJobNotifsMu.Unlock()
 	if len(got) != 1 {
 		t.Fatalf("rematerialized notifications = %+v, want one owned shell", got)
@@ -689,10 +577,10 @@ func TestDrainSettlesRootDurableOnlyPending(t *testing.T) {
 			if p := sess.peekNotifications(); p != 0 {
 				t.Fatalf("precondition: expected empty in-memory queue, got %d", p)
 			}
+			if n, err := jm.outstandingDrainJobCount(); err != nil || n != 1 {
+				t.Fatalf("drain count before enqueue = %d (err %v), want 1", n, err)
+			}
 
-			// TRIPWIRE: scripted in-process adapter steps plus fully in-memory
-			// job-manager fixtures, no real I/O; only fires on a genuine hang
-			// (a wedged drain, the regression this test guards against).
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.DrainJobTree(ctx); err != nil {
@@ -709,7 +597,7 @@ func TestDrainSettlesRootDurableOnlyPending(t *testing.T) {
 // TestDrainSettlesAlreadyInjectedDurablePending is the adversarial-review
 // regression for kata h8mq: an owned NotifyPending managed job whose
 // <job-notification> block is ALREADY in history (a crash between
-// appendSteeringTurnDurably and markJobNotificationsDelivered left it injected but
+// appendSteeringTurnDurablyForOwner and markJobNotificationsDelivered left it injected but
 // unmarked) with an empty in-memory queue is still counted outstanding, so the
 // drain must re-materialize it. The already-injected record settles through the
 // injectedJobNotifs path, which marks it Delivered WITHOUT re-appending to
@@ -739,9 +627,6 @@ func TestDrainSettlesAlreadyInjectedDurablePending(t *testing.T) {
 			}
 			blocksBefore := countHistoryNeedle(sess, `job_id="`+tt.jobID+`"`)
 
-			// TRIPWIRE: scripted in-process adapter steps plus fully in-memory
-			// job-manager fixtures, no real I/O; only fires on a genuine hang
-			// (a wedged drain, the regression this test guards against).
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.DrainJobTree(ctx); err != nil {
@@ -811,11 +696,11 @@ func TestDrainSettlesChildDurableOnlyPending(t *testing.T) {
 			childID := child.ID()
 
 			root.subagents.mu.Lock()
-			root.subagents.subs[childID] = &subagent{id: childID, sess: child}
+			root.subagents.children.Track(childID, &subagent{id: childID, sess: child})
 			root.subagents.mu.Unlock()
 			defer func() {
 				root.subagents.mu.Lock()
-				delete(root.subagents.subs, childID)
+				root.subagents.children.Remove(childID)
 				root.subagents.mu.Unlock()
 			}()
 
@@ -824,9 +709,6 @@ func TestDrainSettlesChildDurableOnlyPending(t *testing.T) {
 				t.Fatalf("precondition: child in-memory queue must be empty, got %d", p)
 			}
 
-			// TRIPWIRE: scripted in-process adapter steps for both sessions,
-			// no real I/O; only fires on a genuine hang (a wedged drain, the
-			// regression this test guards against).
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := root.DrainJobTree(ctx); err != nil {
@@ -845,8 +727,6 @@ func TestDrainJobTreeBatchesQueuedShellNotifications(t *testing.T) {
 	seedOwnedDurablePending(t, jm, "shell-batch-one", jobstore.JobShell)
 	seedOwnedDurablePending(t, jm, "shell-batch-two", jobstore.JobShell)
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a
-	// genuine hang.
 	ctx := tripwireCtx(t)
 	result, err := sess.DrainJobTree(ctx)
 	if err != nil {
@@ -899,11 +779,11 @@ func TestDrainJobTreeConsumesRootDelegateAttentionBeforeCompletion(t *testing.T)
 	if !requestSawAttention {
 		t.Fatal("DrainJobTree completed without delivering durable root attention")
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if pending := fold.pendingIDs(); len(pending) != 0 {
+	if pending := fold.PendingIDs(); len(pending) != 0 {
 		t.Fatalf("DrainJobTree left root attention pending: %#v", pending)
 	}
 	if outstanding, err := root.treeHasOutstandingWork(); err != nil || outstanding {
@@ -941,8 +821,6 @@ func TestDrainJobTreeWaitsForRunningDelegate(t *testing.T) {
 		t.Fatalf("createDelegate: %v", res.Err)
 	}
 
-	// TRIPWIRE: scripted in-process adapter steps for both the root and the
-	// delegate child, no real I/O; only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.DrainJobTree(ctx); err != nil {
 		t.Fatalf("DrainJobTree: %v", err)
@@ -987,14 +865,11 @@ func TestDrainJobTreeWaitsForForegroundPromotedShell(t *testing.T) {
 		})
 	}()
 	clk.BlockUntil(1)
-	clk.Advance(time.Duration(clampShellBlockTimeoutMS(1)+1) * time.Millisecond)
+	clk.Advance(time.Duration(job.ClampBlockTimeoutMS(1)+1) * time.Millisecond)
 
 	var shell shellResult
 	select {
 	case shell = <-resultCh:
-	// TRIPWIRE: awaits resultCh, runShell's own return signal, after the fake
-	// clock above has already been advanced past the block timeout; the call
-	// should return immediately. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("runShell did not return after the foreground wait bound")
 	}
@@ -1015,8 +890,6 @@ func TestDrainJobTreeWaitsForForegroundPromotedShell(t *testing.T) {
 	}
 
 	releaseShell()
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a
-	// genuine hang.
 	ctx := tripwireCtx(t)
 	result, err := sess.DrainJobTree(ctx)
 	if err != nil {
@@ -1081,16 +954,14 @@ func TestDrainDoesNotExcuseFiredReadinessWatch(t *testing.T) {
 	for key, cfg := range sess.jobManager.watches {
 		if key.Target == started.JobID {
 			live = true
-			fired = cfg.deliveries > 0 && cfg.conditionFires > 0
+			fired = cfg.accounting.Deliveries() > 0 && cfg.accounting.Matches() > 0
 		}
 	}
 	sess.jobManager.mu.Unlock()
 	if !fired || !live {
 		t.Fatalf("attach lifecycle did not fire and retain watch: fired=%v live=%v", fired, live)
 	}
-	// TRIPWIRE: notification delivery is synchronous; 5s only fires if the
-	// real session turn wedges.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
 	defer cancel()
 	if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 		t.Fatalf("deliver fired readiness notification: %v", err)

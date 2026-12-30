@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -475,26 +476,13 @@ func TestInPlaceRestartLifecycle(t *testing.T) {
 
 func TestDeployWithSpec(t *testing.T) {
 	const targetPath = "/srv/evener/evener"
-	newRunner := func() *fakeRunner {
-		return &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			switch classifyRemote(argv) {
-			case opInstallDirProbe:
-				return nil, nil
-			case opResolveExec:
-				return []byte(targetPath + "\n"), nil
-			case opBinaryInstall:
-				if stdin != nil {
-					_, _ = io.Copy(io.Discard, stdin)
-				}
-				return nil, nil
-			case opPresenceProbe:
-				return nil, nil
-			case opLaunchCheck:
-				return launchContract("newsha"), nil
-			default:
-				return nil, fmt.Errorf("unexpected remote command: %v", argv)
-			}
-		}}
+	newHost := func(t *testing.T) (*pushDeployHost, hostreg.Host) {
+		f := newPushDeployHost(t, hostreg.Host{Name: "alpha", SSH: "alpha.example"}, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+		host, _ := f.m.reg.Get("alpha")
+		f.resolved[targetPath] = targetPath
+		f.answer(opPresenceProbe, func([]string) ([]byte, error) { return nil, nil })
+		f.answer(opLaunchCheck, func([]string) ([]byte, error) { return launchContract("newsha"), nil })
+		return f, host
 	}
 	seedRetained := func(t *testing.T, m *Manager, host hostreg.Host) {
 		t.Helper()
@@ -505,11 +493,8 @@ func TestDeployWithSpec(t *testing.T) {
 	}
 
 	t.Run("supersedes an ensure intent without owner scraping", func(t *testing.T) {
-		host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-		registry := testRegistry(t, host)
-		host, _ = registry.Get(host.Name)
-		fr := newRunner()
-		m := newTestManager(t, registry, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+		f, host := newHost(t)
+		m := f.m
 		seedRetained(t, m, host)
 		target, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
 			TargetPath: targetPath, ExpectedVersion: "newsha",
@@ -527,15 +512,12 @@ func TestDeployWithSpec(t *testing.T) {
 		if got := m.resolvedTarget(host.Name); got != targetPath {
 			t.Fatalf("resolved target = %q, want the spec target %q", got, targetPath)
 		}
-		requireNoRemoteOps(t, fr, "spec deploy", opHubEndpoint, opProcessFiles, opProcessArgv, opLaunchdList, opUserName, opSystemdUnits)
+		requireNoRemoteOps(t, f.fr, "spec deploy", opHubEndpoint)
 	})
 
 	t.Run("supersedes an explicit operation without owner scraping", func(t *testing.T) {
-		host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-		registry := testRegistry(t, host)
-		host, _ = registry.Get(host.Name)
-		fr := newRunner()
-		m := newTestManager(t, registry, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+		f, host := newHost(t)
+		m := f.m
 		prior := pendingRestartState{
 			deployment: true, restart: true, start: true,
 			expectedVersion: "oldsha", installTarget: targetPath,
@@ -556,7 +538,7 @@ func TestDeployWithSpec(t *testing.T) {
 		if pending := m.pendingRestart(host.Name); pending.start {
 			t.Fatalf("pending after an explicit supersession = %+v, want cleared start", pending)
 		}
-		requireNoRemoteOps(t, fr, "explicit spec deploy", opHubEndpoint, opProcessFiles, opProcessArgv, opLaunchdList, opUserName, opSystemdUnits)
+		requireNoRemoteOps(t, f.fr, "explicit spec deploy", opHubEndpoint)
 	})
 }
 
@@ -776,124 +758,106 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 		}
 	})
 
-	t.Run("preserves shared backing file when evener_path is a cross-prefix symlink alias so SSH ownership matches", func(t *testing.T) {
+	t.Run("installer share bindir layouts", func(t *testing.T) {
 		const (
-			configuredAlias = "/usr/local/bin/evener"
-			servingLaunch   = "/Users/jesse/.local/bin/evener"
-			sharedBacking   = "/Users/jesse/.local/share/evener/bin/evener"
+			aliasConfigured = "/usr/local/bin/evener"
+			aliasServing    = "/Users/jesse/.local/bin/evener"
+			aliasBacking    = "/Users/jesse/.local/share/evener/bin/evener"
+			regularConfig   = "/var/opt/evener/bin/evener"
+			regularPhysical = "/private/var/opt/evener/bin/evener"
 		)
-		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: configuredAlias}
-		reg := testRegistry(t, host)
-		host, _ = reg.Get(host.Name)
-		links := map[string]string{
-			configuredAlias: sharedBacking,
-			servingLaunch:   sharedBacking,
+		rows := []struct {
+			name            string
+			configuredPath  string
+			symlinkAlias    bool
+			initialLinks    map[string]string
+			sharedBacking   string
+			physicalRegular string
+			wantShareBindir string
+			wantPreservedTo string
+		}{
+			{
+				name:            "cross-prefix symlink alias preserves shared backing",
+				configuredPath:  aliasConfigured,
+				symlinkAlias:    true,
+				initialLinks:    map[string]string{aliasConfigured: aliasBacking, aliasServing: aliasBacking},
+				sharedBacking:   aliasBacking,
+				wantShareBindir: "/Users/jesse/.local/share/evener/bin",
+				wantPreservedTo: "/Users/jesse/.local/share/evener/bin/evener",
+			},
+			{
+				name:            "regular executable under symlinked parent keeps standard share bindir",
+				configuredPath:  regularConfig,
+				physicalRegular: regularPhysical,
+				wantShareBindir: "/var/opt/evener/share/evener/bin",
+			},
 		}
-		installed := false
-		var gotShareBindir string
-		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			if stdin != nil {
-				_, _ = io.Copy(io.Discard, stdin)
-			}
-			remote := sshRemoteCommand(argv)
-			switch {
-			case strings.Contains(remote, "EVENER_INSTALL_VERSION="):
-				installed = true
-				for field := range strings.FieldsSeq(remote) {
-					if v, ok := strings.CutPrefix(field, "EVENER_SHARE_BINDIR="); ok {
-						gotShareBindir = strings.Trim(v, "'\"")
+		for _, tc := range rows {
+			t.Run(tc.name, func(t *testing.T) {
+				host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: tc.configuredPath}
+				reg := testRegistry(t, host)
+				host, _ = reg.Get(host.Name)
+				links := make(map[string]string, len(tc.initialLinks))
+				maps.Copy(links, tc.initialLinks)
+				installed := false
+				var gotShareBindir string
+				fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+					if stdin != nil {
+						_, _ = io.Copy(io.Discard, stdin)
 					}
-				}
-				if gotShareBindir != "" {
-					// Model install.sh's `ln -s "$share_bindir/evener" "$bindir/evener"`.
-					links[configuredAlias] = gotShareBindir + "/evener"
-				}
-				return nil, nil
-			case strings.Contains(remote, "launch-check"):
-				if !installed {
-					return launchContract("aaaaaaa"), nil
-				}
-				return launchContract("bbbbbbb"), nil
-			case strings.Contains(remote, "evener_resolve_alias"), classifyRemote(argv) == opResolveExec:
-				for p, target := range links {
-					if strings.Contains(remote, p) {
-						return []byte(target + "\n"), nil
+					remote := sshRemoteCommand(argv)
+					switch {
+					case strings.Contains(remote, "EVENER_INSTALL_VERSION="):
+						installed = true
+						for field := range strings.FieldsSeq(remote) {
+							if v, ok := strings.CutPrefix(field, "EVENER_SHARE_BINDIR="); ok {
+								gotShareBindir = strings.Trim(v, "'\"")
+							}
+						}
+						if tc.symlinkAlias && gotShareBindir != "" {
+							// Model install.sh's `ln -s "$share_bindir/evener" "$bindir/evener"`.
+							links[tc.configuredPath] = gotShareBindir + "/evener"
+						}
+						return nil, nil
+					case strings.Contains(remote, "launch-check"):
+						if !installed {
+							return launchContract("aaaaaaa"), nil
+						}
+						return launchContract("bbbbbbb"), nil
+					case strings.Contains(remote, "evener_resolve_alias"), classifyRemote(argv) == opResolveExec:
+						if tc.symlinkAlias {
+							for p, target := range links {
+								if strings.Contains(remote, p) {
+									return []byte(target + "\n"), nil
+								}
+							}
+							return []byte(tc.sharedBacking + "\n"), nil
+						}
+						if strings.Contains(remote, "evener_resolve_alias") {
+							return nil, &RunError{Err: exitStatus(t, 1)}
+						}
+						return []byte(tc.physicalRegular + "\n"), nil
+					default:
+						return nil, nil
 					}
+				}}
+				m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "aaaaaaa"})
+				_, after, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "darwin", Arch: "arm64", Home: "/Users/jesse"}, true, nil, nil, DeployTargetSpec{
+					TargetPath:      tc.configuredPath,
+					ExpectedVersion: "bbbbbbb",
+					AllowChannelTip: true,
+					Channel:         "snapshot",
+				})
+				if err != nil || !installed || after.Version != "bbbbbbb" {
+					t.Fatalf("DeployForOperationWithSpec = (%+v, %v, installed=%t), want bbbbbbb installed", after, err, installed)
 				}
-				return []byte(sharedBacking + "\n"), nil
-			default:
-				return nil, nil
-			}
-		}}
-		m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "aaaaaaa"})
-		_, after, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "darwin", Arch: "arm64", Home: "/Users/jesse"}, true, nil, nil, DeployTargetSpec{
-			TargetPath:      configuredAlias,
-			ExpectedVersion: "bbbbbbb",
-			AllowChannelTip: true,
-			Channel:         "snapshot",
-		})
-		if err != nil || !installed || after.Version != "bbbbbbb" {
-			t.Fatalf("DeployForOperationWithSpec alias = (%+v, %v, installed=%t), want bbbbbbb installed", after, err, installed)
-		}
-		if gotShareBindir != "/Users/jesse/.local/share/evener/bin" {
-			t.Fatalf("EVENER_SHARE_BINDIR = %q, want /Users/jesse/.local/share/evener/bin", gotShareBindir)
-		}
-		if links[configuredAlias] != sharedBacking {
-			t.Fatalf("alias target = %q, want preserved %q", links[configuredAlias], sharedBacking)
-		}
-	})
-
-	t.Run("regular executable under symlinked parent directory keeps standard EVENER_SHARE_BINDIR", func(t *testing.T) {
-		const (
-			configuredRegular = "/var/opt/evener/bin/evener"
-			physicalRegular   = "/private/var/opt/evener/bin/evener"
-		)
-		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: configuredRegular}
-		reg := testRegistry(t, host)
-		host, _ = reg.Get(host.Name)
-		installed := false
-		var gotShareBindir string
-		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			if stdin != nil {
-				_, _ = io.Copy(io.Discard, stdin)
-			}
-			remote := sshRemoteCommand(argv)
-			switch {
-			case strings.Contains(remote, "EVENER_INSTALL_VERSION="):
-				installed = true
-				for field := range strings.FieldsSeq(remote) {
-					if v, ok := strings.CutPrefix(field, "EVENER_SHARE_BINDIR="); ok {
-						gotShareBindir = strings.Trim(v, "'\"")
-					}
+				if gotShareBindir != tc.wantShareBindir {
+					t.Fatalf("EVENER_SHARE_BINDIR = %q, want %q", gotShareBindir, tc.wantShareBindir)
 				}
-				return nil, nil
-			case strings.Contains(remote, "launch-check"):
-				if !installed {
-					return launchContract("aaaaaaa"), nil
+				if tc.symlinkAlias && links[tc.configuredPath] != tc.wantPreservedTo {
+					t.Fatalf("alias target = %q, want preserved %q", links[tc.configuredPath], tc.wantPreservedTo)
 				}
-				return launchContract("bbbbbbb"), nil
-			case strings.Contains(remote, "evener_resolve_alias"):
-				// Regular file, not a symlink: evener_resolve_alias exits 1.
-				return nil, &RunError{Err: exitStatus(t, 1)}
-			case classifyRemote(argv) == opResolveExec:
-				// Physical parent /var -> /private/var spells a different string for the same directory.
-				return []byte(physicalRegular + "\n"), nil
-			default:
-				return nil, nil
-			}
-		}}
-		m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "aaaaaaa"})
-		_, after, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "darwin", Arch: "arm64", Home: "/Users/jesse"}, true, nil, nil, DeployTargetSpec{
-			TargetPath:      configuredRegular,
-			ExpectedVersion: "bbbbbbb",
-			AllowChannelTip: true,
-			Channel:         "snapshot",
-		})
-		if err != nil || !installed || after.Version != "bbbbbbb" {
-			t.Fatalf("DeployForOperationWithSpec symlinked parent = (%+v, %v, installed=%t), want bbbbbbb installed", after, err, installed)
-		}
-		if gotShareBindir != "/var/opt/evener/share/evener/bin" {
-			t.Fatalf("EVENER_SHARE_BINDIR = %q, want /var/opt/evener/share/evener/bin (must not collide with BINDIR physical dir)", gotShareBindir)
+			})
 		}
 	})
 
@@ -972,31 +936,16 @@ func TestDeployForOperationWithSpecClassifiesPostInstallEndpointSchema(t *testin
 			reg := testRegistry(t, host)
 			host, _ = reg.Get(host.Name)
 			installed := false
-			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-				if stdin != nil {
-					_, _ = io.Copy(io.Discard, stdin)
+			f := newPushDeployHost(t, host, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+			f.answer(opBinaryInstall, func([]string) ([]byte, error) { installed = true; return nil, nil })
+			f.answer(opPresenceProbe, func([]string) ([]byte, error) { return nil, nil })
+			f.answer(opLaunchCheck, func([]string) ([]byte, error) {
+				if !installed {
+					return launchContract("oldsha"), nil
 				}
-				switch classifyRemote(argv) {
-				case opInstallDirProbe:
-					return nil, nil
-				case opResolveExec:
-					return []byte(targetPath + "\n"), nil
-				case opBinaryInstall:
-					installed = true
-					return nil, nil
-				case opPresenceProbe:
-					return nil, nil
-				case opLaunchCheck:
-					if !installed {
-						return launchContract("oldsha"), nil
-					}
-					return []byte(tc.afterContract), nil
-				default:
-					return nil, fmt.Errorf("unexpected remote command: %v", argv)
-				}
-			}}
-			m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
-			_, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
+				return []byte(tc.afterContract), nil
+			})
+			_, _, err := f.m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
 				TargetPath:      targetPath,
 				ExpectedVersion: "newsha",
 			})
@@ -1015,30 +964,16 @@ func TestDeployForOperationWithSpecClassifiesPostInstallEndpointSchema(t *testin
 		host, _ = reg.Get(host.Name)
 		installed := false
 		sshDrop := errors.New("ssh connection reset during launch-check")
-		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			if stdin != nil {
-				_, _ = io.Copy(io.Discard, stdin)
+		f := newPushDeployHost(t, host, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+		f.answer(opBinaryInstall, func([]string) ([]byte, error) { installed = true; return nil, nil })
+		f.answer(opLaunchCheck, func([]string) ([]byte, error) {
+			if !installed {
+				return []byte(fmt.Sprintf(`{"protocol":%q,"version":"oldsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
 			}
-			switch classifyRemote(argv) {
-			case opInstallDirProbe:
-				return nil, nil
-			case opResolveExec:
-				return []byte(targetPath + "\n"), nil
-			case opBinaryInstall:
-				installed = true
-				return nil, nil
-			case opLaunchCheck:
-				if !installed {
-					return []byte(fmt.Sprintf(`{"protocol":%q,"version":"oldsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
-				}
-				return nil, sshDrop
-			default:
-				return nil, fmt.Errorf("unexpected remote command: %v", argv)
-			}
-		}}
-		m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+			return nil, sshDrop
+		})
 		stalePreEndpointFacts := Preflight{OS: "linux", Arch: "amd64", LaunchCheckKnown: true, HubEndpointSchema: 0, Protocol: appwire.ProtocolVersion}
-		_, _, err := m.DeployForOperationWithSpec(t.Context(), host, stalePreEndpointFacts, true, nil, nil, DeployTargetSpec{
+		_, _, err := f.m.DeployForOperationWithSpec(t.Context(), host, stalePreEndpointFacts, true, nil, nil, DeployTargetSpec{
 			TargetPath:      targetPath,
 			ExpectedVersion: "newsha",
 		})
@@ -1053,30 +988,16 @@ func TestDeployForOperationWithSpecClassifiesPostInstallEndpointSchema(t *testin
 	t.Run("pre-write guard refuses newer hub_endpoint_schema on same AppWire protocol without writing", func(t *testing.T) {
 		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", EvenerPath: targetPath}
 		writes := 0
-		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			if stdin != nil {
-				_, _ = io.Copy(io.Discard, stdin)
-			}
-			remote := sshRemoteCommand(argv)
-			switch {
-			case strings.Contains(remote, "evener_resolve"):
-				return []byte(targetPath + "\n"), nil
-			case strings.Contains(remote, "test -d"), strings.Contains(remote, "if test -e"):
-				return nil, nil
-			case strings.Contains(remote, "launch-check"):
-				return []byte(fmt.Sprintf(`{"hub_endpoint_schema":99,"protocol":%q,"version":"future-build","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
-			case strings.Contains(remote, "cat >"):
-				writes++
-				return nil, nil
-			default:
-				return nil, fmt.Errorf("unexpected remote command: %s", remote)
-			}
-		}}
-		m := newTestManager(t, testRegistry(t, host), fr, Options{
+		f := newPushDeployHost(t, host, Options{
 			controllerVersionOverride: "newsha",
 			BuildBinary:               writeStageBinary,
 		})
-		_, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
+		f.answer(opBinaryInstall, func([]string) ([]byte, error) { writes++; return nil, nil })
+		f.answer(opPresenceProbe, func([]string) ([]byte, error) { return nil, nil })
+		f.answer(opLaunchCheck, func([]string) ([]byte, error) {
+			return []byte(fmt.Sprintf(`{"hub_endpoint_schema":99,"protocol":%q,"version":"future-build","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
+		})
+		_, _, err := f.m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
 			TargetPath:      targetPath,
 			ExpectedVersion: "newsha",
 		})

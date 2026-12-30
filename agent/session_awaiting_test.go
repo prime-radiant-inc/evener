@@ -3,13 +3,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -59,25 +60,27 @@ func TestSettleGoalOnIdle_ReportsKick(t *testing.T) {
 func TestProcessInput_InterruptStaysIdle(t *testing.T) {
 	t.Parallel()
 	c := llm.NewClient()
-	blocker := make(chan struct{})
-	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { <-blocker; return agenttest.FinalResponse("late") }))
+	called, blocker := make(chan struct{}), make(chan struct{})
+	// The reply that arrives after the interrupt asks a question, which is what
+	// would arm awaiting had the turn not been interrupted.
+	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { close(called); <-blocker; return askAwaitingResponse(req) }))
 	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test-model")), withDir(t.TempDir()), withConfig(SessionConfig{}))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _, _ = sess.ProcessInput(ctx, "hello", nil); close(done) }()
-	time.Sleep(50 * time.Millisecond)
+	<-called
 	cancel()
 	close(blocker)
 	<-done
-	if got := sess.State(); got == SessionAwaiting {
-		t.Fatalf("interrupted turn must not arm awaiting; state = %q", got)
+	if got := sess.State(); got != SessionIdle {
+		t.Fatalf("interrupted turn left state %q, want idle", got)
 	}
 }
 
 func TestProcessInput_NextInputClearsAwaiting(t *testing.T) {
 	t.Parallel()
 	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", slices.Repeat([]func(llm.Request) llm.Response{askAwaitingResponse}, 2)...))
+	c.Register(newFakeAdapter("openai", askAwaitingResponse, func(llm.Request) llm.Response { return agenttest.FinalResponse("answered") }))
 	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("test-model")), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
 	if err != nil {
 		t.Fatal(err)
@@ -92,8 +95,8 @@ func TestProcessInput_NextInputClearsAwaiting(t *testing.T) {
 	if _, err := sess.ProcessInput(ctx, "second", nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := sess.State(); got != SessionAwaiting {
-		t.Fatalf("state after second clean turn = %q, want awaiting again", got)
+	if got := sess.State(); got != SessionIdle {
+		t.Fatalf("state after the answering turn = %q, want idle", got)
 	}
 }
 
@@ -154,7 +157,7 @@ func TestAutonomyInFlight_CountsChildInFinalizeTail(t *testing.T) {
 		t.Fatal("a warm idle child with no finalization counted as work")
 	}
 	c.mu.Lock()
-	c.live["dlg_tail"] = &delegateLiveState{runtime: child, finalizing: &delegateFinalization{delegateID: "dlg_tail", runtime: child, released: make(chan struct{})}}
+	c.live["dlg_tail"] = &delegateLiveState{runtime: child, finalizing: children.NewFinalization(delegateLease{delegateID: "dlg_tail"}, child)}
 	c.mu.Unlock()
 	if !parent.autonomyInFlight() {
 		t.Fatal("a child in its finalize tail must count as work")
@@ -168,7 +171,7 @@ func TestWireState_PendingParentWorkMakesIdleParentActive(t *testing.T) {
 	if got := withNotification.WireState(); got != string(SessionIdle) {
 		t.Fatalf("WireState idle = %q", got)
 	}
-	withNotification.enqueueJobNotification(jobNotification{})
+	withNotification.enqueueJobNotification(delivery.JobNotification{})
 	if got := withNotification.WireState(); got != string(SessionProcessing) {
 		t.Fatalf("WireState with pending notification = %q, want %q", got, SessionProcessing)
 	}
@@ -208,7 +211,7 @@ func TestWireState_AwaitingOutranksAutonomy(t *testing.T) {
 		t.Fatalf("state after clean completion = %q, want %q", got, SessionAwaiting)
 	}
 	// A job notification lands after the session settled awaiting.
-	sess.enqueueJobNotification(jobNotification{})
+	sess.enqueueJobNotification(delivery.JobNotification{})
 	if got := sess.WireState(); got != string(SessionAwaiting) {
 		t.Fatalf("WireState awaiting+pending notification = %q, want %q (awaiting outranks autonomy)", got, SessionAwaiting)
 	}
@@ -266,7 +269,7 @@ func TestAwaitingWithLiveChild(t *testing.T) {
 	defer sess.Close()
 	child := newTestSessionForState(t)
 	sess.subagents.mu.Lock()
-	sess.subagents.subs[child.ID()] = &subagent{id: child.ID(), sess: child, running: true}
+	sess.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child, running: true})
 	sess.subagents.mu.Unlock()
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
@@ -298,7 +301,6 @@ func saveAfter(t *testing.T, steps []func(llm.Request) llm.Response, run func(co
 	if err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	run(ctx, sess)
@@ -392,7 +394,7 @@ func TestAwaitingAtSettleWithPendingDelegateReport(t *testing.T) {
 }
 
 func askAwaitingResponse(llm.Request) llm.Response {
-	return agenttest.ToolCallResponse(askUserCall("ask-awaiting", askUserArgsValid()))
+	return agenttest.ToolCallResponse(agenttest.AskUserCall("ask-awaiting", agenttest.AskUserArgsValid()))
 }
 
 func TestPendingQuestionRestsAwaitingWithInputQueued(t *testing.T) {

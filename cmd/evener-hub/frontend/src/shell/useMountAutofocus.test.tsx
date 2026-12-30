@@ -51,7 +51,7 @@ test("never focuses when disabled", () => {
 });
 
 test("treats a matchMedia-less environment as desktop", () => {
-  // @ts-expect-error jsdom has no matchMedia by default.
+  // @ts-expect-error simulates an environment without matchMedia.
   delete window.matchMedia;
   const view = render(<Harness enabled />);
   expect(document.activeElement).toBe(view.container.querySelector("button"));

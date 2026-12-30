@@ -112,6 +112,9 @@ func mergeLayers(layers map[LayerName]Layer) (Resolved, []Diagnostic) {
 		mergeScalar(&m, &eff.ProviderIdleTimeout, l.ProviderIdleTimeout, "provider_idle_timeout")
 		mergeScalar(&m, &eff.OpenAIResponsesContinuation, l.OpenAIResponsesContinuation, "openai_responses_continuation")
 		mergeScalar(&m, &eff.Sandbox, l.Sandbox, "sandbox")
+		if l.WorktreeDir != "" {
+			mergeScalar(&m, &eff.WorktreeDir, l.WorktreeDir, "worktree_dir")
+		}
 		if l.CommitProvenance != "" {
 			if !AllowsLayer(CommitProvenanceField, name) {
 				diags = append(diags, Diagnostic{
@@ -124,6 +127,16 @@ func mergeLayers(layers map[LayerName]Layer) (Resolved, []Diagnostic) {
 				})
 			} else {
 				mergeScalar(&m, &eff.CommitProvenance, mode, "commit_provenance")
+			}
+		}
+		if l.SessionSpawning != nil {
+			if !AllowsLayer(SessionSpawningField, name) {
+				diags = append(diags, Diagnostic{
+					Layer: name, Field: SessionSpawningField,
+					Message: SessionSpawningScopeMessage,
+				})
+			} else {
+				mergePtr(&m, &eff.SessionSpawning, l.SessionSpawning, SessionSpawningField)
 			}
 		}
 		mergePtr(&m, &eff.SandboxNet, l.SandboxNet, "sandbox_net")

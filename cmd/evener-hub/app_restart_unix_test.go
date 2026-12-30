@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testswap"
 )
 
 func TestHubUpdateCheckRefusesNonRegularLaunchPath(t *testing.T) {
@@ -20,15 +21,9 @@ func TestHubUpdateCheckRefusesNonRegularLaunchPath(t *testing.T) {
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = path
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousErr })
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubLaunchEntrypoint, path)
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
 	done := make(chan appwire.UpdateCheckResponse, 1)
 	go func() {
@@ -52,15 +47,9 @@ func TestHubRestartRefusesNonRegularLaunchPath(t *testing.T) {
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = path
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousErr })
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubLaunchEntrypoint, path)
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
 	done := make(chan error, 1)
 	go func() {

@@ -23,11 +23,7 @@ import (
 // while it lives, and "returned anyway" is an observable fact. The answer the
 // wrapper wrote must survive: only the drain timed out.
 func TestGHDrainIsBoundedAfterAnAnswer(t *testing.T) {
-	// NewIn, not New: WriteScript writes an executable into the holder's
-	// directory and the call below runs it, so the directory has to be one this
-	// test validated rather than wherever t.TempDir() happens to point. See
-	// fixtureExecDir.
-	h := orphanpipetest.NewIn(t, fixtureExecDir(t))
+	h := orphanpipetest.New(t)
 	gh := h.WriteScript(t, "gh", "printf '{\"data\":{}}'\n"+h.Spawn()+"\n")
 	// A handle in the environment, planted where a launcher running this binary
 	// would have put its own. A fixture must not touch it: an unset GroupFile

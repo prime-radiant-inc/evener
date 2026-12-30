@@ -30,14 +30,14 @@ func (d *cancellingScratchDirectory) ReadDir(n int) ([]os.DirEntry, error) {
 // Dropping the ctx check or restoring an unbounded ReadDir consumes the whole
 // base and returns candidates from a pass whose cancellation is already known.
 func TestSessionScratchTreeRootIDsStopsDuringRealDirectoryEnumeration(t *testing.T) {
-	tempBase, _ := isolateSessionScratchTreeBases(t) // package-wide bases and reader seam: serial
+	tempBase := isolateSessionScratchTreeBase(t) // package-wide base and reader seam: serial
 	canonicalBase, err := filepath.EvalSymlinks(tempBase)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const trees = 90
 	for i := range trees {
-		if err := os.Mkdir(filepath.Join(tempBase, fmt.Sprintf("evener-scratch-ROOT%03d", i)), 0o700); err != nil {
+		if err := os.MkdirAll(scratchTreePath(canonicalBase, fmt.Sprintf("ROOT%03d", i)), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -45,9 +45,9 @@ func TestSessionScratchTreeRootIDsStopsDuringRealDirectoryEnumeration(t *testing
 	defer cancel()
 	var opened *cancellingScratchDirectory
 	previous := openScratchTreeDirectory
-	openScratchTreeDirectory = func(base string) (scratchTreeDirectory, error) {
-		dir, err := previous(base)
-		if err != nil || base != canonicalBase {
+	openScratchTreeDirectory = func(path string) (scratchTreeDirectory, error) {
+		dir, err := previous(path)
+		if err != nil || path != filepath.Join(UserTempDir(canonicalBase), scratchTreeName) {
 			return dir, err
 		}
 		opened = &cancellingScratchDirectory{scratchTreeDirectory: dir, cancel: cancel}

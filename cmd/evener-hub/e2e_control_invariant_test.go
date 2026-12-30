@@ -345,24 +345,7 @@ func TestE2E_PushedActiveStatusAlwaysCarriesStop(t *testing.T) {
 		queuedText    = "EVENER-E2E-PUSHED-STOP-QUEUED"
 	)
 
-	started, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, appwire.ThreadStartParams{
-		Harness:         "evener",
-		CWD:             stack.workDir,
-		Input:           []appwire.InputItem{{Type: "text", Text: openingPrompt}},
-		Model:           stack.model,
-		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: "off"},
-	})
-	if err != nil {
-		t.Fatalf("thread/start: %v", err)
-	}
-	ref := started.Thread.Evener.Ref
-	t.Cleanup(func() {
-		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancelShutdown()
-		if _, err := clientRequest[appwire.EmptyResponse](shutdownCtx, client, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: ref}); err != nil {
-			t.Errorf("thread/shutdown left the daemon running: %v", err)
-		}
-	})
+	ref := startLiveThread(ctx, t, client, stack, openingPrompt)
 
 	// thread/read is what puts this client on the relay, so every frame below
 	// is one a browser holding this session open would have applied.

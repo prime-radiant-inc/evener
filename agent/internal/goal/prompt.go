@@ -69,3 +69,31 @@ goal to status "blocked" and stops the loop.`
 func Render(objective string) string {
 	return strings.ReplaceAll(continuationTemplate, "{{objective}}", html.EscapeString(objective))
 }
+
+// CurrentContinuation rechecks the objective after any intervening notification.
+// A retarget gets a fresh prompt without folding the previous turn twice.
+func (s *Store) CurrentContinuation() (string, bool) {
+	snap, ok := s.Snapshot()
+	if !ok || snap.Status != StatusActive {
+		return "", false
+	}
+	return Render(snap.Objective), true
+}
+
+// CompactionSteering restores the active objective after plugin steering so it
+// survives the same compaction as the trailing steering turn.
+func (s *Store) CompactionSteering() []string {
+	prompt, ok := s.CurrentContinuation()
+	if !ok {
+		return nil
+	}
+	return []string{prompt}
+}
+
+// ContinuationMarker keeps the model's full prompt out of the UI thread.
+func (e EvalState) ContinuationMarker(active bool) string {
+	if active {
+		return "Continuing toward: " + e.Objective
+	}
+	return "Continuing toward the goal."
+}

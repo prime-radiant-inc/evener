@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -64,7 +65,9 @@ func TestHubWatchDeliveryStampsSelfInfluenceAndTripsRunawayFuse(t *testing.T) {
 		priorIDs[id] = struct{}{}
 		chain = append(chain, provenance.Entry{Kind: "watch", WatchID: watch.WatchID, WatchGeneration: cfg.generation, DeliveryID: id})
 	}
-	jm.deliveredWatchSendIDs = priorIDs
+	for id := range priorIDs {
+		jm.watchSends.MarkDelivered(id)
+	}
 	jm.mu.Unlock()
 
 	causal := &provenance.Causal{
@@ -956,7 +959,7 @@ func TestManagerWatchRebindAndDisable(t *testing.T) {
 
 func TestManagerWatchRuntimeRestartAfterEarlierDelivery(t *testing.T) {
 	stateDir := t.TempDir()
-	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(jobNotification) {})
+	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -973,7 +976,7 @@ func TestManagerWatchRuntimeRestartAfterEarlierDelivery(t *testing.T) {
 		t.Fatal("earlier delivery was not durably pending before restart")
 	}
 	crashJobManager(t, original)
-	restarted := restartJobManager(t, stateDir, testOwnerSessionID, func(jobNotification) {})
+	restarted := restartJobManager(t, stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
 	after := loadWatchSendRecord(t, restarted)
 	for key, send := range before.Pending {
 		if got := after.Pending[key]; got == nil || got.DeliveryID != send.DeliveryID {
@@ -1237,9 +1240,6 @@ func TestHubWatchEndRetryYieldsToReplacement(t *testing.T) {
 		if err != nil && !strings.Contains(err.Error(), "journal write failed") {
 			t.Fatalf("a yielded end reported an unexpected error: %v", err)
 		}
-		// TRIPWIRE: the retry delay is 10ms in this test, so a yielding end
-		// returns within one or two attempts; only a broken retry that never
-		// yields (the mutation this test guards against) reaches the bound.
 	case <-time.After(10 * time.Second):
 		t.Fatal("the end retry did not yield to the replacement")
 	}

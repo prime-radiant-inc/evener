@@ -142,25 +142,7 @@ func TestServeWebSocketHardCapRefusalPrecedesAdmittedOrdering(t *testing.T) {
 // envelope: a request that is not a retry-safe mutation carries the
 // not-accepted outcome and never an automatic retry promise.
 func TestServeWebSocketHardCapRefusalUsesNotAcceptedEnvelope(t *testing.T) {
-	server, _ := captureLogfServer()
-	server.requestQueueCapacity = 1
-	parkStarted := make(chan struct{})
-	releasePark := make(chan struct{})
-	release := sync.OnceFunc(func() { close(releasePark) })
-	t.Cleanup(release)
-	HandleTyped(server.Router(), appwire.MethodThreadList, func(_ context.Context, _ appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
-		close(parkStarted)
-		<-releasePark
-		return appwire.ThreadListResponse{}, nil
-	})
-	httpServer := serveWebSocketHTTP(t, server)
-	transport := dialRawAppWire(t, httpServer)
-	initializeRaw(t, transport)
-	conn := registeredConnection(t, server)
-	frames := collectFrames(transport)
-
-	sendRaw(t, transport, rawRequest(t, 2, appwire.MethodThreadList, appwire.ThreadListParams{}))
-	waitFor(t, "the parked serial handler", parkStarted)
+	_, _, conn, transport, frames, _ := queueFixture(t, 1, nil, 2, nil)
 	sendRaw(t, transport, rawRequest(t, 3, appwire.MethodThreadList, appwire.ThreadListParams{}))
 	waitForQueueDepth(t, conn, 1)
 	// thread/read is not a retry-safe mutation, so it must not be answered
@@ -174,25 +156,7 @@ func TestServeWebSocketHardCapRefusalUsesNotAcceptedEnvelope(t *testing.T) {
 // request queue a notification is consumed inline with no reply and no
 // refusal, and a ping still answers.
 func TestServeWebSocketCapacityKeepsPingAndNotificationReadable(t *testing.T) {
-	server, _ := captureLogfServer()
-	server.requestQueueCapacity = 1
-	parkStarted := make(chan struct{})
-	releasePark := make(chan struct{})
-	release := sync.OnceFunc(func() { close(releasePark) })
-	t.Cleanup(release)
-	HandleTyped(server.Router(), appwire.MethodThreadList, func(_ context.Context, _ appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
-		close(parkStarted)
-		<-releasePark
-		return appwire.ThreadListResponse{}, nil
-	})
-	httpServer := serveWebSocketHTTP(t, server)
-	transport := dialRawAppWire(t, httpServer)
-	initializeRaw(t, transport)
-	conn := registeredConnection(t, server)
-	frames := collectFrames(transport)
-
-	sendRaw(t, transport, rawRequest(t, 2, appwire.MethodThreadList, appwire.ThreadListParams{}))
-	waitFor(t, "the parked serial handler", parkStarted)
+	_, _, conn, transport, frames, _ := queueFixture(t, 1, nil, 2, nil)
 	sendRaw(t, transport, rawRequest(t, 3, appwire.MethodThreadList, appwire.ThreadListParams{}))
 	waitForQueueDepth(t, conn, 1)
 
@@ -216,37 +180,20 @@ func TestServeWebSocketCapacityKeepsPingAndNotificationReadable(t *testing.T) {
 // refuses with the same hard-cap envelope, and once the queue drains the bind
 // still succeeds and the reverse call answers.
 func TestServeWebSocketPreBindSaturationRefusesThenBindSucceeds(t *testing.T) {
-	server, _ := captureLogfServer()
-	server.requestQueueCapacity = 1
 	bound := make(chan appwire.SessionHubClient, 1)
-	server.InstallSessionTools(func(_ context.Context, _ appwire.SessionBinding, client appwire.SessionHubClient) error {
-		bound <- client
-		return nil
+	_, _, conn, transport, frames, release := queueFixture(t, 1, nil, 2, func(server *Server) {
+		server.InstallSessionTools(func(_ context.Context, _ appwire.SessionBinding, client appwire.SessionHubClient) error {
+			bound <- client
+			return nil
+		})
 	})
-	parkStarted := make(chan struct{})
-	var parkOnce sync.Once
-	releasePark := make(chan struct{})
-	release := sync.OnceFunc(func() { close(releasePark) })
-	t.Cleanup(release)
-	HandleTyped(server.Router(), appwire.MethodThreadList, func(_ context.Context, _ appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
-		parkOnce.Do(func() { close(parkStarted) })
-		<-releasePark
-		return appwire.ThreadListResponse{}, nil
-	})
-	httpServer := serveWebSocketHTTP(t, server)
-	transport := dialRawAppWire(t, httpServer)
-	initializeRaw(t, transport)
-	conn := registeredConnection(t, server)
-	frames := collectFrames(transport)
-
-	sendRaw(t, transport, rawRequest(t, 2, appwire.MethodThreadList, appwire.ThreadListParams{}))
-	waitFor(t, "the parked serial handler", parkStarted)
 	sendRaw(t, transport, rawRequest(t, 3, appwire.MethodThreadList, appwire.ThreadListParams{}))
 	waitForQueueDepth(t, conn, 1)
 	sendRaw(t, transport, rawRequest(t, 4, appwire.MethodRuntimeSessionBind, appwire.SessionBinding{Ref: "local:workspace", InstanceID: "instance", HubID: "hub", BindingID: "binding"}))
 	requireQueueRefusal(t, "the pre-bind refusal", waitForFrameID(t, frames, 4), 4, "", appwire.RetryDispositionNone)
 
-	release()
+	release <- struct{}{}
+	release <- struct{}{}
 	waitForQueueDepth(t, conn, 0)
 	for _, id := range []int64{2, 3} {
 		if msg := waitForFrameID(t, frames, id); msg.Response == nil {
@@ -276,65 +223,8 @@ func TestServeWebSocketPreBindSaturationRefusesThenBindSucceeds(t *testing.T) {
 	}
 }
 
-// gateReaderReplyTransport parks one transport Send after the initialize
-// response, so a test can fill the outbound buffer behind it while the send
-// loop waits.
-type gateReaderReplyTransport struct {
-	webSocketTransport
-	armed   chan struct{}
-	blocked chan struct{}
-	release chan struct{}
-}
-
-func (g *gateReaderReplyTransport) Send(ctx context.Context, msg appwire.Message) error {
-	select {
-	case <-g.armed:
-	default:
-		return g.webSocketTransport.Send(ctx, msg)
-	}
-	select {
-	case g.blocked <- struct{}{}:
-	default:
-	}
-	select {
-	case <-g.release:
-		return g.webSocketTransport.Send(ctx, msg)
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// TestServeWebSocketReaderReplyOnFullOutputEndsConnection pins bounded output
-// failure: a reader-generated reply that cannot enter a completely full
-// outbound buffer cancels the connection and existing teardown runs — the
-// reader never parks on output.
-func TestServeWebSocketReaderReplyOnFullOutputEndsConnection(t *testing.T) {
-	server := NewServer(ServerConfig{ServerName: "test-server", Version: "test", SourceID: "local"})
-	gate := &gateReaderReplyTransport{armed: make(chan struct{}), blocked: make(chan struct{}, 1), release: make(chan struct{})}
-	server.wrapWebSocketTransport = func(inner webSocketTransport) webSocketTransport {
-		gate.webSocketTransport = inner
-		return gate
-	}
-	httpServer := serveWebSocketHTTP(t, server)
-	transport := dialRawAppWire(t, httpServer)
-	initializeRaw(t, transport)
-	t.Cleanup(func() { close(gate.release) })
-	close(gate.armed)
-	conn := registeredConnection(t, server)
-	_ = collectFrames(transport)
-
-	// Park the send loop and fill every remaining outbound slot.
-	if !conn.enqueue(appwire.NotificationMessage(appwire.NotifyThreadStatusChanged, struct{}{})) {
-		t.Fatal("could not enqueue the first fill notification")
-	}
-	waitFor(t, "the send loop parked in Send", gate.blocked)
-	for conn.enqueue(appwire.NotificationMessage(appwire.NotifyThreadStatusChanged, struct{}{})) {
-	}
-	sendRaw(t, transport, rawRequest(t, 2, appwire.MethodPing, appwire.EmptyParams{}))
-
-	waitFor(t, "worker to exit after the reader reply could not be enqueued", conn.workerExited)
-	waitUnregistered(t, server)
-}
+// gateReaderReplyTransport is the armed-gate form of gatedSendTransport.
+type gateReaderReplyTransport = gatedSendTransport
 
 // TestServeWebSocketTransientOutputBacklogKeepsConnection pins the other side
 // of the boundary: an outbound backlog that does not fill the buffer never
@@ -381,46 +271,6 @@ func TestServeWebSocketTransientOutputBacklogKeepsConnection(t *testing.T) {
 	}
 }
 
-// TestReaderRefusalNeverWaitsOnFullOutputBuffer pins at unit level that a
-// reader-generated refusal gets one nonblocking attempt: with the outbound
-// buffer full and no send loop, the reader returns false at once instead of
-// parking, and the connection is canceled.
-func TestReaderRefusalNeverWaitsOnFullOutputBuffer(t *testing.T) {
-	server, logged := captureLogfServer()
-	server.requestQueueCapacity = 2 // high water at 1 frame
-	conn := server.NewConnection("test-conn")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	conn.setCancel(cancel)
-
-	for range cap(conn.send) {
-		conn.send <- appwire.NotificationMessage(appwire.NotifyThreadStatusChanged, struct{}{})
-	}
-	conn.requests <- admittedRequest{message: rawRequest(t, 99, appwire.MethodThreadList, appwire.ThreadListParams{})}
-
-	done := make(chan bool, 1)
-	go func() {
-		done <- conn.enqueueRequest(ctx, rawRequest(t, 6, appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "cmid-6"}))
-	}()
-	select {
-	case ok := <-done:
-		if ok {
-			t.Fatal("the refusal reported the connection alive after failing to enqueue it")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the refusal parked the reader on a full outbound buffer")
-	}
-	if ctx.Err() == nil {
-		t.Fatal("the failed refusal did not cancel the connection")
-	}
-	if depth := len(conn.requests); depth != 1 {
-		t.Fatalf("refused request entered the queue: depth = %d, want 1", depth)
-	}
-	if lines := countAdvisoryLines(logged, "high-water"); lines != 1 {
-		t.Fatalf("high-water advisories = %d, want exactly 1:\n%s", lines, logged())
-	}
-}
-
 // TestServeWebSocketForceStopBusyRefusalNeverWaitsOnOutput pins that the
 // force-stop busy refusal, a reader reply, follows the same nonblocking rule.
 func TestServeWebSocketForceStopBusyRefusalNeverWaitsOnOutput(t *testing.T) {
@@ -460,25 +310,7 @@ func TestServeWebSocketForceStopBusyRefusalNeverWaitsOnOutput(t *testing.T) {
 // advisory is the refusal's: sustained hard-cap refusals produce exactly one
 // advisory event.
 func TestServeWebSocketRefusalAdvisoryStaysOneShot(t *testing.T) {
-	server, logged := captureLogfServer()
-	server.requestQueueCapacity = 1
-	parkStarted := make(chan struct{})
-	releasePark := make(chan struct{})
-	release := sync.OnceFunc(func() { close(releasePark) })
-	t.Cleanup(release)
-	HandleTyped(server.Router(), appwire.MethodThreadList, func(_ context.Context, _ appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
-		close(parkStarted)
-		<-releasePark
-		return appwire.ThreadListResponse{}, nil
-	})
-	httpServer := serveWebSocketHTTP(t, server)
-	transport := dialRawAppWire(t, httpServer)
-	initializeRaw(t, transport)
-	conn := registeredConnection(t, server)
-	frames := collectFrames(transport)
-
-	sendRaw(t, transport, rawRequest(t, 2, appwire.MethodThreadList, appwire.ThreadListParams{}))
-	waitFor(t, "the parked serial handler", parkStarted)
+	_, logged, conn, transport, frames, _ := queueFixture(t, 1, nil, 2, nil)
 	sendRaw(t, transport, rawRequest(t, 3, appwire.MethodThreadList, appwire.ThreadListParams{}))
 	waitForQueueDepth(t, conn, 1)
 	for id := int64(4); id <= 7; id++ {
@@ -489,5 +321,105 @@ func TestServeWebSocketRefusalAdvisoryStaysOneShot(t *testing.T) {
 	if advisory != 1 {
 		t.Fatalf("advisory lines = %d, want exactly one refusal advisory:\n%s", advisory, logged())
 	}
-	release()
+}
+
+// TestServeWebSocketReaderReplyOnFullOutboundBufferEndsConnection pins the
+// full-outbound-buffer teardown: a reader-generated frame that cannot enter
+// the completely full buffer cancels the connection and existing teardown runs.
+func TestServeWebSocketReaderReplyOnFullOutboundBufferEndsConnection(t *testing.T) {
+	server := NewServer(ServerConfig{ServerName: "test-server", Version: "test", SourceID: "local"})
+	gate := &gatedSendTransport{blocked: make(chan struct{}, 1), release: make(chan struct{})}
+	server.wrapWebSocketTransport = func(inner webSocketTransport) webSocketTransport {
+		gate.webSocketTransport = inner
+		return gate
+	}
+	httpServer := serveWebSocketHTTP(t, server)
+	transport := dialRawAppWire(t, httpServer)
+	initializeRaw(t, transport)
+	conn := parkSendLoopWithFullBuffer(t, server, gate)
+	t.Cleanup(func() { close(gate.release) })
+
+	_ = collectFrames(transport)
+	sendRaw(t, transport, rawRequest(t, 2, appwire.MethodPing, appwire.EmptyParams{}))
+	waitFor(t, "worker to exit after output refusal", conn.workerExited)
+	waitUnregistered(t, server)
+}
+
+// TestRefusalNeverWaitsOnFullOutboundBuffer pins the shared nonblocking reply
+// rule for mutation and reader refusals: with the outbound buffer full and no
+// send loop, enqueueRequest returns false at once instead of parking, cancels
+// the connection, and leaves the rejected mutation out of the request queue.
+func TestRefusalNeverWaitsOnFullOutboundBuffer(t *testing.T) {
+	cases := []struct {
+		name        string
+		prepare     func(t *testing.T, ctx context.Context, cancel context.CancelFunc, conn *Connection)
+		timeout     time.Duration
+		fatalKept   string
+		fatalParked string
+		fatalCancel string
+		fatalDepth  string
+	}{
+		{
+			name: "mutation high-water refusal",
+			prepare: func(t *testing.T, ctx context.Context, cancel context.CancelFunc, conn *Connection) {
+				for i := range cap(conn.send) {
+					conn.send <- appwire.ResponseMessage(appwire.NewIntID(int64(i)), appwire.EmptyResponse{})
+				}
+				conn.requests <- admittedRequest{}
+				conn.setCancel(cancel)
+			},
+			timeout:     5 * time.Second,
+			fatalKept:   "enqueueRequest kept the connection alive after refusing full output",
+			fatalParked: "reader parked on full outbound buffer",
+			fatalCancel: "failed refusal did not cancel the connection",
+			fatalDepth:  "queue depth = %d, want 1 (the refused mutation never queued)",
+		},
+		{
+			name: "reader refusal",
+			prepare: func(t *testing.T, ctx context.Context, cancel context.CancelFunc, conn *Connection) {
+				conn.setCancel(cancel)
+				for range cap(conn.send) {
+					conn.send <- appwire.NotificationMessage(appwire.NotifyThreadStatusChanged, struct{}{})
+				}
+				conn.requests <- admittedRequest{message: rawRequest(t, 99, appwire.MethodThreadList, appwire.ThreadListParams{})}
+			},
+			timeout:     2 * time.Second,
+			fatalKept:   "the refusal reported the connection alive after failing to enqueue it",
+			fatalParked: "the refusal parked the reader on a full outbound buffer",
+			fatalCancel: "the failed refusal did not cancel the connection",
+			fatalDepth:  "refused request entered the queue: depth = %d, want 1",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, logged := captureLogfServer()
+			server.requestQueueCapacity = 2 // high water at 1 frame
+			conn := server.NewConnection("test-conn")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			tc.prepare(t, ctx, cancel, conn)
+
+			done := make(chan bool, 1)
+			go func() {
+				done <- conn.enqueueRequest(ctx, rawRequest(t, 6, appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "cmid-6"}))
+			}()
+			select {
+			case ok := <-done:
+				if ok {
+					t.Fatal(tc.fatalKept)
+				}
+			case <-time.After(tc.timeout):
+				t.Fatal(tc.fatalParked)
+			}
+			if ctx.Err() == nil {
+				t.Fatal(tc.fatalCancel)
+			}
+			if depth := len(conn.requests); depth != 1 {
+				t.Fatalf(tc.fatalDepth, depth)
+			}
+			if lines := countAdvisoryLines(logged, "high-water"); lines != 1 {
+				t.Fatalf("high-water advisories = %d, want exactly 1:\n%s", lines, logged())
+			}
+		})
+	}
 }

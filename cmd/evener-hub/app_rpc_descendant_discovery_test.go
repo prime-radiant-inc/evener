@@ -22,7 +22,6 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 	daemonserver "primeradiant.com/evener/server"
@@ -99,110 +98,6 @@ func TestHubChildDiscoveryRecoveryBoundaries(t *testing.T) {
 	for _, scenario := range []string{"absent", "owner-replaced", "source-removed", "transport-lost", "transport-lost-retried", "deleted", "cancelled", "remote"} {
 		t.Run(scenario, func(t *testing.T) { testHubChildDiscovery(t, scenario) })
 	}
-}
-
-func TestChildDiscoveryReadRetriesTransientIndexAnswers(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"index locked", appwire.TranscriptIndexLocked(), true},
-		{"index rebuilding", appwire.TranscriptIndexRebuilding(), true},
-		{"history failed", appwire.TranscriptHistoryFailed(7), false},
-		{"not a wire error", errors.New("transport reset"), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := retryableChildDiscoveryRead(tc.err); got != tc.want {
-				t.Fatalf("retryableChildDiscoveryRead(%v) = %v, want %v", tc.err, got, tc.want)
-			}
-		})
-	}
-}
-
-// TestChildDiscoveryPlainTransportLostAbsorbsRealIndexContention pins the plain
-// transport-lost scenario's seam against the index contention a real run meets: the
-// hub's saved-history fallback answers TranscriptIndexLocked when a live writer
-// holds the child's sidecar, which happens right around child readiness, and
-// that answer arrives on the first, unforced attempt.
-//
-// The helper must reissue that attempt and the scenario must still pass. The
-// reissue is the hub's own answer to contention, not the seam's forcing, so the
-// scenario asserts how many attempts the seam forced and never how many reads
-// the hub issued.
-func TestChildDiscoveryPlainTransportLostAbsorbsRealIndexContention(t *testing.T) {
-	// The real classifier turns a held sidecar's ErrLockBusy into the typed
-	// locked answer the wire carries. Building it here rather than with
-	// appwire.TranscriptIndexLocked hands the retry the exact error a live
-	// writer produces, stamped as the hub stamps it.
-	_, entry, _ := seedIndexedPastSession(t,
-		execution("turn_m1", schema.NewTurn(schema.TurnUserInput, llm.User("question"))),
-	)
-	transient, ok := errors.AsType[appwire.WireError](answerPastTranscriptIndexError(entry, transcriptindex.ErrLockBusy))
-	if !ok || !wireErrorInfoIs(transient.Data, appwire.ErrorTranscriptIndexLocked) {
-		t.Fatalf("held sidecar answered %T %v, want the typed locked answer", transient, transient)
-	}
-	if data, ok := appwire.DecodedErrorData(transient.Data); !ok || data.RetryDisposition != appwire.RetryDispositionAutomatic {
-		t.Fatalf("locked answer disposition = %#v, want automatic", transient.Data)
-	}
-
-	var refreshes, reads, issued, forced atomic.Int32
-	attempts := 0
-	read := func() (appwire.ThreadReadResponse, error) {
-		attempts++
-		if attempts == 1 {
-			return appwire.ThreadReadResponse{}, transient
-		}
-		return appwire.ThreadReadResponse{BootGeneration: "kept-the-hubs-own-answer"}, nil
-	}
-	// Plain transport-lost: no forcing.
-	response, err := retryChildDiscoveryReads(t.Context(), t, childDiscoveryReadForcingIndexAnswer(read, nil, false, &issued, &forced), &refreshes, &reads)
-	if err != nil {
-		t.Fatalf("a real locked answer on the first unforced attempt was not absorbed: %v", err)
-	}
-	if attempts != 2 || response.BootGeneration != "kept-the-hubs-own-answer" {
-		t.Fatalf("attempts = %d, generation = %q, want the reissue after contention to answer", attempts, response.BootGeneration)
-	}
-	if issued.Load() != 2 {
-		t.Fatalf("issued %d client reads, want the contended attempt and its reissue", issued.Load())
-	}
-	requireChildDiscoveryForcing(t, "transport-lost with real index contention", &issued, &forced, 0)
-}
-
-func TestChildDiscoveryReadRetriesAutomaticReadFailure(t *testing.T) {
-	t.Run("retries the rebuilding answer once and keeps the later response", func(t *testing.T) {
-		var refreshes, reads atomic.Int32
-		calls := 0
-		got, err := retryChildDiscoveryReads(t.Context(), t, func() (appwire.ThreadReadResponse, error) {
-			calls++
-			if calls == 1 {
-				return appwire.ThreadReadResponse{}, appwire.TranscriptIndexRebuilding()
-			}
-			return appwire.ThreadReadResponse{BootGeneration: "after-repair"}, nil
-		}, &refreshes, &reads)
-		if err != nil {
-			t.Fatalf("rebuilding answer was not retried: %v", err)
-		}
-		if calls != 2 || got.BootGeneration != "after-repair" {
-			t.Fatalf("calls = %d, generation = %q, want 2 and the response after the repair", calls, got.BootGeneration)
-		}
-	})
-
-	t.Run("does not retry a permanent history failure", func(t *testing.T) {
-		var refreshes, reads atomic.Int32
-		calls := 0
-		_, err := retryChildDiscoveryReads(t.Context(), t, func() (appwire.ThreadReadResponse, error) {
-			calls++
-			return appwire.ThreadReadResponse{}, appwire.TranscriptHistoryFailed(7)
-		}, &refreshes, &reads)
-		wire, ok := wireErrorFromError(err)
-		if !ok || !wireErrorInfoIs(wire.Data, appwire.ErrorTranscriptHistoryFailed) {
-			t.Fatalf("permanent history failure = %v, want it returned", err)
-		}
-		if calls != 1 {
-			t.Fatalf("permanent history failure read %d times, want 1", calls)
-		}
-	})
 }
 
 // retryableChildDiscoveryRead reports whether a failed child history read

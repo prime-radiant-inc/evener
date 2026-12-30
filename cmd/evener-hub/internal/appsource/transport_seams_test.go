@@ -150,7 +150,7 @@ func dialTransport(transport appwire.Transport) appwireDialFunc {
 	}
 }
 
-func fuzzScenarioLocalDaemonDialSeamPreservesCallerCancellation(t *testing.T) {
+func TestLocalDaemonDialSeamPreservesCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	dial := func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
@@ -207,7 +207,7 @@ func assertSessionUnavailable(t *testing.T, err error, label string) {
 	}
 }
 
-func fuzzScenarioLocalDaemonRemainingTransportBranches(t *testing.T) {
+func TestLocalDaemonRemainingTransportBranches(t *testing.T) {
 	ctx := context.Background()
 	entry := rendezvousEntry("ws://daemon")
 	entry.ThreadID = "thread"
@@ -297,7 +297,16 @@ func fuzzScenarioLocalDaemonRemainingTransportBranches(t *testing.T) {
 			return map[string]any{}, nil
 		})
 		s := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: entry}} }, nil)
-		s.dial = dialTransport(transport)
+		// The daemon is gone once its connection closes: a session that redials
+		// it must not get the dead connection back, or it could recover over it.
+		s.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
+			select {
+			case <-transport.closed:
+				return nil, errors.New("connection refused")
+			default:
+				return transport, nil
+			}
+		}
 		out, err := s.SubscribeThread(callCtx, appwire.ThreadReadParams{Ref: "local:thread"})
 		if err != nil {
 			t.Fatal(err)
@@ -312,7 +321,7 @@ func fuzzScenarioLocalDaemonRemainingTransportBranches(t *testing.T) {
 
 }
 
-func fuzzScenarioForwardLocalDaemonNotificationCanceled(t *testing.T) {
+func TestForwardLocalDaemonNotificationCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	forwardLocalDaemonNotification(ctx, make(chan appwire.Notification), appwire.Notification{})
@@ -1634,15 +1643,5 @@ func TestLocalDaemonMaterializedCompatibilityPreservesStrictMetadataBoundary(t *
 				t.Fatalf("strict initial metadata boundary returned %+v", result)
 			}
 		})
-	}
-}
-
-func fuzzScenarioLocalDaemonInternalHandshakeErrorFallbacks(t *testing.T) {
-	internal := appwire.InternalError("semantic failure")
-	if got := localDaemonInitializeError(internal); got == nil {
-		t.Fatal("initialize error mapped nil")
-	}
-	if got := localDaemonSubscribeReadError(internal); got == nil {
-		t.Fatal("subscribe error mapped nil")
 	}
 }

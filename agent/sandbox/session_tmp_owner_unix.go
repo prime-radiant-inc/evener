@@ -8,32 +8,19 @@ import (
 )
 
 // SessionTmpSupported reports whether this platform can host a world-usable
-// session temp container (session_tmp.go). The container's whole contract is POSIX
-// mode bits — a 0711 container a foreign uid can traverse and a 1777 sticky leaf
-// it can write — and its reason to exist is a descendant that deliberately becomes
+// session temp directory (session_tmp.go). Its whole contract is POSIX mode
+// bits — 0711 parents a foreign uid can traverse and a 1777 sticky directory it
+// can write — and its reason to exist is a descendant that deliberately becomes
 // another user. Neither holds on Windows, where callers keep the pre-existing
-// session-scratch export instead of switching TMPDIR to a container that cannot
+// session-scratch export instead of switching TMPDIR to a directory that cannot
 // exist.
 const SessionTmpSupported = true
 
-// scratchEntryOwnedByProcess reports whether path is owned by this process's
-// user. A session temp container is created in a world-usable host temp, so a
-// directory that is not ours must never be adopted as ours: the caller fails
-// closed on false.
-func scratchEntryOwnedByProcess(path string) (bool, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return false, err
-	}
-	return scratchInfoOwnedByProcess(info), nil
-}
-
-// scratchInfoOwnedByProcess is scratchEntryOwnedByProcess over a stat the
-// caller already holds: per-request serving paths validate each entry with
-// one Lstat and read the uid from its result, never re-statting an entry the
-// same call just described — a second stat would re-resolve the same inode
-// for a value the first already carried, and the entry could change hands
-// between the two.
+// scratchInfoOwnedByProcess reports whether the entry info describes is owned by
+// this process's user. Temp bases are shared, so a directory that is not ours
+// must never be treated as ours: the caller fails closed on false. It reads the
+// uid from a stat the caller already holds, because the entry could change hands
+// between two.
 func scratchInfoOwnedByProcess(info os.FileInfo) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {

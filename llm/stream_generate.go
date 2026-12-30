@@ -7,8 +7,6 @@ import (
 	"sync"
 )
 
-var streamGenerateAccumulatedResponse = func(acc *StreamAccumulator) *Response { return acc.Response() }
-
 // StreamResult is the high-level streaming generation result. It yields StreamEvent
 // values over Events() and exposes the accumulated final response once the stream
 // ends.
@@ -333,13 +331,12 @@ func StreamGenerate(ctx context.Context, opts GenerateOptions) (*StreamResult, e
 				return
 			}
 
+			// A step that reaches here consumed a FINISH event, and
+			// StreamAccumulator.Process always sets a final response on FINISH, so
+			// acc.Response() is non-nil whenever the event carries none.
 			stepResp := finishEv.Response
 			if stepResp == nil {
-				stepResp = streamGenerateAccumulatedResponse(acc)
-			}
-			if stepResp == nil {
-				res.fail(NewStreamError(strings.TrimSpace(req.Provider), "missing response in finish event", nil))
-				return
+				stepResp = acc.Response()
 			}
 
 			calls := stepResp.ToolCalls()

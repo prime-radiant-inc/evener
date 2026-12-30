@@ -16,55 +16,6 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
-// A recovery-persistence failure commits nothing and signals nothing, so the
-// refusal must stay admission-neutral like every other refusal that canceled
-// nothing: the deferred fence release must not publish the admission epoch or
-// the connection sequence for a record that never landed. RoboRev reported the
-// bypass on the resume-lifecycle series: the return skipped refuseStop, so the
-// unrejected Finish minted an advance for an uncommitted refusal.
-func TestForceStopPersistFailureLeavesAdmissionNeutral(t *testing.T) {
-	runDir := t.TempDir()
-	stateRoot := t.TempDir()
-	sessionID := hubtest.SessionID(t)
-	entry := rendezvous.Entry{
-		PID: 4301, SessionID: sessionID, ThreadID: sessionID, WorkspaceRef: "local:" + sessionID,
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now(),
-	}
-	writeRendezvous(t, runDir, entry)
-	locks, err := hubcore.NewPersistentResumeLocks(stateRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := hubcore.NewDeletionStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var events []string
-	cfg := hubcore.WebConfig{RunDir: runDir, HubStateRoot: stateRoot, ResumeLocks: locks, DeletionStore: store, DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
-		events = append(events, "open")
-		return &forceStopProcess{events: &events}, nil
-	})}
-	before := locks.RecoveryState(sessionID)
-	// The obstruction helper holds the recovery directory aside, so it must
-	// exist: nothing has committed yet on a fresh root.
-	if err := os.MkdirAll(filepath.Join(stateRoot, "recovery"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	restore := obstructRecoveryDirectory(t, stateRoot)
-	defer restore()
-	err = forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + sessionID}, nil)
-	if !errors.Is(err, errPersistSessionRecovery) {
-		t.Fatalf("persist failure did not surface as the stop's error: %v", err)
-	}
-	after := locks.RecoveryState(sessionID)
-	if after.Epoch != before.Epoch || after.LastRecoverySequence != before.LastRecoverySequence || after.Stopping != before.Stopping {
-		t.Fatalf("uncommitted refusal left the fence published: before=%+v after=%+v", before, after)
-	}
-	if slices.Contains(events, "kill") {
-		t.Fatal("persist failure still signaled the daemon")
-	}
-}
-
 // The escape's unconfirmed-claim check must be the sibling predicate's: an
 // unconfirmed claim whose workspace ref needs canonicalization still names
 // the alias (localSpawnWorkspaceRef parses and trims), and an unconfirmed
@@ -111,61 +62,90 @@ func TestResumeRefusesClaimlessRecoveryWithNonCanonicalWorkspaceClaim(t *testing
 	}
 }
 
-// The committed-with-error counterpart: when the record's rename landed but a
-// later sync step failed, the recovery obligation IS installed (the visible
-// store carries it) even though the stop returns an error. That refusal
-// mutated the world, so the fence must publish: admissions from before the
-// stop are stale and the obligation stands. Rolling the fence back (the
-// neutral path for an uncommitted refusal) would let a pre-stop admission
-// survive the whole stop/resume cycle. RoboRev reported the
-// committed-but-error case after the uncommitted fix.
-func TestForceStopCommittedPersistErrorStillPublishesTheFence(t *testing.T) {
-	runDir := t.TempDir()
-	stateRoot := t.TempDir()
-	sessionID := hubtest.SessionID(t)
-	entry := rendezvous.Entry{
-		PID: 4301, SessionID: sessionID, ThreadID: sessionID, WorkspaceRef: "local:" + sessionID,
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now(),
-	}
-	writeRendezvous(t, runDir, entry)
-	locks, err := hubcore.NewPersistentResumeLocks(stateRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := hubcore.NewDeletionStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var events []string
-	cfg := hubcore.WebConfig{RunDir: runDir, HubStateRoot: stateRoot, ResumeLocks: locks, DeletionStore: store, DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
-		events = append(events, "open")
-		return &forceStopProcess{events: &events}, nil
-	})}
-	before := locks.RecoveryState(sessionID)
-	// The rename lands; the AfterRename step fails: committed with error.
-	boom := errors.New("after-rename sync failed")
-	locks.SetRecoveryStoreFaultsForTest(nil, func() error { return boom })
-	err = forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + sessionID}, nil)
-	if !errors.Is(err, errPersistSessionRecovery) {
-		t.Fatalf("committed-with-error did not surface as the stop's error: %v", err)
-	}
-	after := locks.RecoveryState(sessionID)
-	if after.Epoch != before.Epoch+1 {
-		t.Fatalf("committed refusal did not mint exactly one epoch advance: before=%+v after=%+v", before, after)
-	}
-	if !after.ResumeRequired || after.ResumeSessionID != sessionID {
-		t.Fatalf("committed refusal lost the recovery obligation: %+v", after)
-	}
-	if slices.Contains(events, "kill") {
-		t.Fatal("persist failure still signaled the daemon")
-	}
-	// The obligation is durable enough to restore: the renamed record carries it.
-	restored, err := hubcore.NewPersistentResumeLocks(stateRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !restored.RecoveryState(sessionID).ResumeRequired {
-		t.Fatal("committed record was not visible to a reload")
+type forceStopPersistRefusalCase struct {
+	name  string
+	arm   func(t *testing.T, locks *hubcore.ResumeLocks, stateRoot string) func()
+	check func(t *testing.T, before, after hubcore.SessionRecoveryState, stateRoot, sessionID string)
+}
+
+func TestForceStopPersistRefusalPublishesOnlyCommittedState(t *testing.T) {
+	for _, tc := range []forceStopPersistRefusalCase{
+		{
+			name: "uncommitted obstruction",
+			arm: func(t *testing.T, _ *hubcore.ResumeLocks, stateRoot string) func() {
+				if err := os.MkdirAll(filepath.Join(stateRoot, "recovery"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return obstructRecoveryDirectory(t, stateRoot)
+			},
+			check: func(t *testing.T, before, after hubcore.SessionRecoveryState, _, _ string) {
+				if after.Epoch != before.Epoch || after.LastRecoverySequence != before.LastRecoverySequence || after.Stopping != before.Stopping {
+					t.Fatalf("uncommitted refusal left the fence published: before=%+v after=%+v", before, after)
+				}
+			},
+		},
+		{
+			name: "committed rename with after-rename sync failure",
+			arm: func(t *testing.T, locks *hubcore.ResumeLocks, _ string) func() {
+				boom := errors.New("after-rename sync failed")
+				locks.SetRecoveryStoreFaultsForTest(nil, func() error { return boom })
+				return func() {}
+			},
+			check: func(t *testing.T, before, after hubcore.SessionRecoveryState, stateRoot, sessionID string) {
+				if after.Epoch != before.Epoch+1 {
+					t.Fatalf("committed refusal did not mint exactly one epoch advance: before=%+v after=%+v", before, after)
+				}
+				if !after.ResumeRequired || after.ResumeSessionID != sessionID {
+					t.Fatalf("committed refusal lost the recovery obligation: %+v", after)
+				}
+				restored, err := hubcore.NewPersistentResumeLocks(stateRoot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !restored.RecoveryState(sessionID).ResumeRequired {
+					t.Fatal("committed record was not visible to a reload")
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runDir := t.TempDir()
+			stateRoot := t.TempDir()
+			sessionID := hubtest.SessionID(t)
+			entry := rendezvous.Entry{
+				PID: 4301, SessionID: sessionID, ThreadID: sessionID, WorkspaceRef: "local:" + sessionID,
+				Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:1/rpc", StartedAt: time.Now(),
+			}
+			writeRendezvous(t, runDir, entry)
+			locks, err := hubcore.NewPersistentResumeLocks(stateRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := hubcore.NewDeletionStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var events []string
+			cfg := hubcore.WebConfig{
+				RunDir: runDir, HubStateRoot: stateRoot, ResumeLocks: locks, DeletionStore: store,
+				DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
+					events = append(events, "open")
+					return &forceStopProcess{events: &events}, nil
+				}),
+			}
+			before := locks.RecoveryState(sessionID)
+			restore := tc.arm(t, locks, stateRoot)
+			defer restore()
+			err = forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + sessionID}, nil)
+			if !errors.Is(err, errPersistSessionRecovery) {
+				t.Fatalf("persist refusal did not surface as the stop's error: %v", err)
+			}
+			after := locks.RecoveryState(sessionID)
+			tc.check(t, before, after, stateRoot, sessionID)
+			if slices.Contains(events, "kill") {
+				t.Fatal("persist failure still signaled the daemon")
+			}
+		})
 	}
 }
 

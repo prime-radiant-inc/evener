@@ -2,7 +2,8 @@
 // repository's own source, scripts, Makefile and test files: one source for a
 // shared constant, one writer for a shared config, no scratch outside TMPDIR,
 // no variable-fed recursive delete. They are lint rather than tests because
-// they fail on what a change writes, not on what the code does.
+// they fail on what a change writes, not on what the code does. One of them
+// holds test hygiene at pinned counts.
 // `evener-dev dev repo-audit` runs every check from the repository root, and
 // lint-repo-audit is its gate.
 package repoaudit
@@ -37,8 +38,8 @@ var checks = []check{
 	{"script-recursive-delete", noScriptFeedsVariableToRecursiveDelete},
 	{"makefile-recursive-delete", noMakefileRecipeFeedsVariableToRecursiveDelete},
 	{"makefile-scratch-in-tmpdir", noMakefileRecipeCreatesScratchOutsideTMPDIR},
-	{"mobile-native-build-ignored", mobileNativeGitignoreIgnoresDerivedDataBuild},
 	{"fake-timers-no-wall-clock-drift", fakeTimersDoNotFollowWallTime},
+	{"test-hygiene-ratchets", testHygieneRatchets},
 	{"mcp-transport-one-package", mcpTransportBuiltInOnePackage},
 	{"knob-has-consumer", everyKnobHasAConsumer},
 	{"execsupport-library-scope", execsupportStaysInLibraryScope},

@@ -18,8 +18,9 @@ import (
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/internal/plugins"
+	"primeradiant.com/evener/internal/testperm"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // loadPluginListItem runs the recording loader on pluginDir and wraps its
@@ -310,16 +311,8 @@ func TestHubNoticesReadJoinsAnInFlightDerive(t *testing.T) {
 	close(release)
 
 	var a, b []appwire.HubNotice
-	select {
-	case a = <-aAnswer:
-	case <-time.After(2 * time.Second):
-		t.Fatal("first read never returned")
-	}
-	select {
-	case b = <-bAnswer:
-	case <-time.After(2 * time.Second):
-		t.Fatal("second read never returned")
-	}
+	a = testwait.Receive(t, "the first read's answer", aAnswer)
+	b = testwait.Receive(t, "the second read's answer", bAnswer)
 	if got := derives.Load(); got != 1 {
 		t.Fatalf("two concurrent reads ran %d derives, want 1 shared derive", got)
 	}
@@ -807,7 +800,7 @@ func TestHubNoticesProductionWiringEngagesThePluginGate(t *testing.T) {
 	ctx := context.Background()
 	mgr, installPath := installTestWidget(ctx, t)
 
-	server, _, _, notices, _, _ := newHubAppServerWithNavigationAndTrace(
+	server, _, _, notices, _ := newHubAppServerWithNavigationAndTrace(
 		hubcore.WebConfig{HubStateRoot: t.TempDir(), PluginManager: mgr},
 		appsource.NewRegistry(), nil, nil, nil)
 	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
@@ -866,7 +859,7 @@ func TestHubNoticesReDeriveWhenAManifestComponentOutsideTheInstallDirChanges(t *
 	manifest := fmt.Sprintf(`{"name":"widget","version":"1.0.0","agents":[%q]}`, rel)
 	writeManifest(manifest)
 
-	server, _, _, notices, _, _ := newHubAppServerWithNavigationAndTrace(
+	server, _, _, notices, _ := newHubAppServerWithNavigationAndTrace(
 		hubcore.WebConfig{HubStateRoot: t.TempDir(), PluginManager: mgr},
 		appsource.NewRegistry(), nil, nil, nil)
 	t.Cleanup(func() { _ = server.Shutdown(ctx) })

@@ -18,9 +18,8 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest/sessiontest"
 	"primeradiant.com/evener/agent/internal/worktree"
-	"primeradiant.com/evener/agent/sandbox/sandboxtest"
-	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/devtool/shardrun"
 )
@@ -64,13 +63,7 @@ var (
 
 func TestMain(m *testing.M) {
 	memoryEvalCaptureSources()
-	for _, key := range []string{"GOCACHE", "GOPATH", "GOMODCACHE"} {
-		if out, err := exec.Command("go", "env", key).Output(); err == nil {
-			if v := strings.TrimSpace(string(out)); v != "" {
-				_ = os.Setenv(key, v)
-			}
-		}
-	}
+	sessiontest.PinGoPaths()
 
 	// When evener dev agent-shards launches this binary as a shard, its
 	// -test.run regex arrives through a file (see shardrun). flag.Parse must
@@ -86,41 +79,13 @@ func TestMain(m *testing.M) {
 	// macOS and whenever the fast path cannot be resolved safely.
 	fastGitDirForTest = prependFastGitToPath()
 
-	// Every root below is created inside this one, which also collects the
-	// scratch and temp containers the sessions under test retain at close.
-	hostTemp, err := sandboxtest.RedirectHostTemp("evener-agent-test-")
-	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "agent TestMain: %v\n", err)
-		os.Exit(2)
-	}
-
-	testHome, err := os.MkdirTemp("", "evener-agent-home-*")
-	if err == nil {
-		_ = os.Setenv("HOME", testHome)
-		_ = os.Setenv("XDG_CONFIG_HOME", filepath.Join(testHome, ".config"))
-		// The user cache dir is a session scratch base (sandbox.SweepCrashedSessionScratch
-		// walks it), and XDG_CACHE_HOME outranks HOME there, so a developer's own
-		// value would hand the tests the real cache.
-		_ = os.Setenv("XDG_CACHE_HOME", filepath.Join(testHome, ".cache"))
-	}
+	process := sessiontest.IsolateHome()
 	// Pin the config home every test inherits, so a session whose launch
 	// snapshot forks `go env` in a config home a test moved itself is refused at
 	// the fork (session_capabilities.go).
 	pinTestSnapshotConfigHome()
-	// Production code spawns git with the process environment, so the isolation
-	// has to be the process's: a fixture-only setting would leave the code under
-	// test reading host config and starting detached maintenance.
-	removeGitConfig, err := gittest.IsolateProcess()
-	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "agent TestMain: %v\n", err)
-		os.Exit(2)
-	}
-	// A developer with EVENER_NO_USER_SKILLS exported would otherwise flip
-	// which user-global sources sessions discover: Discover skips the global
-	// MCP layer and DiscoverEvenerWideCommands skips the user-global commands
-	// dir (#3487), and sessions hide the operator's skills (#3227). Tests that
-	// pin one side of that behavior set the variable themselves.
-	_ = os.Unsetenv(envvars.EVENERNoUserSkills.Name)
+	process.IsolateTools()
+	memoryEvalToolchainRoot, errMemoryEvalToolchain = memoryEvalCaptureToolchain()
 	sharedWorkspace, err := os.MkdirTemp("", "evener-agent-workspace-*")
 	if err == nil {
 		_ = os.Chmod(sharedWorkspace, 0o555)
@@ -130,17 +95,15 @@ func TestMain(m *testing.M) {
 	if err == nil {
 		sharedAgentTempRoot = sharedTempRoot
 	}
+	process.IsolateCredentials()
 	pinSharedHostProbeEnvironment()
 
-	code := m.Run()
+	code := sessiontest.Run(m)
 
 	if wtBaseRepoPath != "" {
 		_ = os.RemoveAll(wtBaseRepoPath)
 	}
-	if testHome != "" {
-		_ = os.RemoveAll(testHome)
-	}
-	removeGitConfig()
+	process.RemoveHomeAndGitConfig()
 	if sharedWorkspace != "" {
 		_ = os.Chmod(sharedWorkspace, 0o755)
 		_ = os.RemoveAll(sharedWorkspace)
@@ -151,13 +114,7 @@ func TestMain(m *testing.M) {
 	if intgMCPServerDir != "" {
 		_ = os.RemoveAll(intgMCPServerDir)
 	}
-	if err := hostTemp.Discard(); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "agent TestMain: %v\n", err)
-		if code == 0 {
-			code = 1
-		}
-	}
-	os.Exit(code)
+	process.Exit(code)
 }
 
 func packageFixtureTempDir(t *testing.T, pattern string) string {
@@ -329,31 +286,6 @@ func TestWorktreeFixturePublishesAfterSeedMaintenance(t *testing.T) {
 	}
 	if probe.PublishedWhileActive {
 		t.Fatal("fixture publication overlapped the post-commit maintenance mutator")
-	}
-}
-
-func TestWorktreeFixtureSetupErrorRetainsCleanupRoot(t *testing.T) {
-	t.Parallel()
-	base, _, err := buildWorktreeBaseRepo(func(string, ...string) (string, error) {
-		return "", errors.New("injected setup error")
-	})
-	if base != "" {
-		t.Cleanup(func() {
-			if removeErr := os.RemoveAll(base); removeErr != nil {
-				t.Errorf("remove fixture: %v", removeErr)
-			}
-			if _, statErr := os.Stat(base); !errors.Is(statErr, os.ErrNotExist) {
-				t.Errorf("fixture root remains after cleanup: %v", statErr)
-			}
-		})
-		if _, statErr := os.Stat(base); statErr != nil {
-			t.Fatalf("fixture root was not retained: %v", statErr)
-		}
-	} else {
-		t.Fatal("setup error did not retain fixture root")
-	}
-	if err == nil {
-		t.Fatal("injected setup error was not returned")
 	}
 }
 
@@ -905,10 +837,10 @@ func TestWorktreeCreate_ExplicitBaseRefs(t *testing.T) {
 
 func TestWorktreeCreate_RejectsBadBaseRefs(t *testing.T) {
 	t.Parallel()
-	cases := []struct{ name, ref, why string }{
-		{"leading-dash", "-x", "option-like"},
-		{"internal-space", "a b", "whitespace"},
-		{"nonexistent", "no-such-ref", "unresolvable"},
+	cases := []struct{ name, ref, why, wantText string }{
+		{"leading-dash", "-x", "option-like", `base_ref "-x" must not start with "-"`},
+		{"internal-space", "a b", "whitespace", ""},
+		{"nonexistent", "no-such-ref", "unresolvable", `base_ref "no-such-ref" cannot be resolved to a commit from`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -918,9 +850,15 @@ func TestWorktreeCreate_RejectsBadBaseRefs(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected create to reject %s base_ref %q", c.why, c.ref)
 			}
+			if c.wantText != "" && !strings.Contains(err.Error(), c.wantText) {
+				t.Errorf("error = %q, want it to contain %q", err.Error(), c.wantText)
+			}
 			// No worktree registered for a rejected base.
 			if sr.branchExists(t, c.name) {
 				t.Errorf("branch %q created despite a rejected base_ref", c.name)
+			}
+			if sr.sawGitCommand("worktree", "add") {
+				t.Errorf("git worktree add was invoked despite the rejected base_ref: %q", sr.gitCalls())
 			}
 		})
 	}
@@ -938,6 +876,9 @@ func TestWorktreeCreate_BranchExistsSuggestsSwitchOnlyWhenManaged(t *testing.T) 
 		if err == nil {
 			t.Fatal("expected an error for an existing branch")
 		}
+		if !strings.Contains(err.Error(), `branch "plain" already exists`) {
+			t.Errorf("error = %q, want it to contain %q", err.Error(), `branch "plain" already exists`)
+		}
 		if strings.Contains(err.Error(), "switch") {
 			t.Errorf("must not suggest switch when no managed worktree exists: %v", err)
 		}
@@ -954,6 +895,12 @@ func TestWorktreeCreate_BranchExistsSuggestsSwitchOnlyWhenManaged(t *testing.T) 
 		if err == nil {
 			t.Fatal("expected an error re-creating an existing name")
 		}
+		if !strings.Contains(err.Error(), `branch "dup" already exists`) {
+			t.Errorf("error = %q, want it to contain %q", err.Error(), `branch "dup" already exists`)
+		}
+		if !strings.Contains(err.Error(), "use manage_worktree switch to enter its worktree") {
+			t.Errorf("error = %q, want a switch suggestion for an existing managed worktree", err.Error())
+		}
 		if !strings.Contains(err.Error(), "switch") {
 			t.Errorf("expected a switch suggestion for an existing managed worktree: %v", err)
 		}
@@ -962,11 +909,41 @@ func TestWorktreeCreate_BranchExistsSuggestsSwitchOnlyWhenManaged(t *testing.T) 
 
 func TestWorktreeCreate_RejectsInvalidName(t *testing.T) {
 	t.Parallel()
-	r := newScriptedLaneRepo(t).wt()
-	for _, bad := range []string{"", "-lead", "has space", "a..b", "trailing/"} {
-		if _, err := r.create(t, map[string]any{"name": bad}); err == nil {
-			t.Errorf("expected create to reject name %q", bad)
-		}
+	for _, tc := range []struct{ name, bad, wantText string }{
+		{"empty", "", ""},
+		{"leading-dash", "-lead", ""},
+		{"space", "has space", `worktree name "has space" must match ^[A-Za-z0-9_][A-Za-z0-9_./-]*$`},
+		{"double-dot", "a..b", ""},
+		{"trailing-slash", "trailing/", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sr := newScriptedLaneRepo(t)
+			_, err := sr.wt().create(t, map[string]any{"name": tc.bad})
+			if err == nil {
+				t.Fatalf("expected create to reject name %q", tc.bad)
+			}
+			if tc.wantText != "" && !strings.Contains(err.Error(), tc.wantText) {
+				t.Errorf("error = %q, want it to contain %q", err.Error(), tc.wantText)
+			}
+			if calls := sr.gitCalls(); len(calls) != 0 {
+				t.Errorf("git was invoked before the name-validation error fired: %q", calls)
+			}
+		})
+	}
+}
+
+func TestWorktreeCreate_NotInGitRepo(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir() // no `git init`
+	s := newSession(t, withDir(dir))
+
+	_, err := s.worktreeCreate(context.Background(), "x", "")
+	if err == nil {
+		t.Fatal("expected create outside a git repo to error")
+	}
+	if !strings.Contains(err.Error(), "not in a git repository") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "not in a git repository")
 	}
 }
 
@@ -995,8 +972,13 @@ func TestWorktreeCreate_TooOldGitPreflightErrors(t *testing.T) {
 	sr.reportGitVersion("2.20.0")
 
 	_, err := r.create(t, map[string]any{"name": "x"})
-	if err == nil || !strings.Contains(err.Error(), "too old") {
-		t.Fatalf("want a too-old-git preflight error, got %v", err)
+	if err == nil {
+		t.Fatal("want a too-old-git preflight error, got nil")
+	}
+	for _, wantElem := range []string{"too old", "2.33", "no degraded mode"} {
+		if !strings.Contains(err.Error(), wantElem) {
+			t.Errorf("error = %q, want it to contain %q", err.Error(), wantElem)
+		}
 	}
 }
 
@@ -1195,6 +1177,9 @@ func TestWorktreeCreate_WorktreeParentMkdirFailsWhenPathComponentIsAFile(t *test
 		t.Errorf("sidecar survived a failed worktree-parent mkdir: err=%v, want it cleaned up", rerr)
 	}
 }
+
+// Git shims match the argv that reaches the executable.
+var safeWorktreeGitArgs = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}
 
 func stripSafeWorktreeGitArgs(args []string) []string {
 	if len(args) >= len(safeWorktreeGitArgs) && slices.Equal(args[:len(safeWorktreeGitArgs)], safeWorktreeGitArgs) {

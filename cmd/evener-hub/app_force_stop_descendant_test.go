@@ -71,73 +71,53 @@ func TestForceStopInvalidatesQueuedOwnedChild(t *testing.T) {
 
 }
 
-func TestForceStopFencesDelegateCreatedDuringTermination(t *testing.T) {
-	stateDir, runDir := t.TempDir(), t.TempDir()
-	parent := buildRPCParentSession(t, stateDir)
-	locks := hubcore.NewResumeLocks()
-	var events []string
-	var child string
-	cfg := hubcore.WebConfig{StateDir: stateDir, RunDir: runDir, ResumeLocks: locks,
-		DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
-			return &forceStopProcess{events: &events, onWait: func() { child = buildUpgradeDelegate(t, stateDir, parent) }}, nil
-		})}
-	old := admitSessionConnection(t.Context(), cfg)
-	writeRendezvous(t, runDir, rendezvous.Entry{PID: 4242, SessionID: parent, ThreadID: parent, StateDir: stateDir})
-	if err := forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + parent}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if child == "" {
-		t.Fatal("fixture did not create child")
-	}
-	if err := sessionConnectionRecoveryError(old, cfg, "local:"+child, ""); err == nil {
-		t.Fatal("late child escaped recovery fence")
-	}
+type forceStopDelegateFenceCase struct {
+	name       string
+	waitErr    error
+	duringWait bool
+	createLate bool
 }
 
-func TestForceStopFencesDelegateAfterFailedExitConfirmation(t *testing.T) {
-	stateDir, runDir := t.TempDir(), t.TempDir()
-	parent := buildRPCParentSession(t, stateDir)
-	locks := hubcore.NewResumeLocks()
-	var events []string
-	var child string
-	cfg := hubcore.WebConfig{StateDir: stateDir, RunDir: runDir, ResumeLocks: locks,
-		DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
-			return &forceStopProcess{events: &events, waitErr: context.DeadlineExceeded, onWait: func() { child = buildUpgradeDelegate(t, stateDir, parent) }}, nil
-		})}
-	old := admitSessionConnection(t.Context(), cfg)
-	writeRendezvous(t, runDir, rendezvous.Entry{PID: 4242, SessionID: parent, ThreadID: parent, StateDir: stateDir})
-	if err := forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + parent}, nil); err == nil {
-		t.Fatal("expected exit confirmation failure")
-	}
-	if child == "" {
-		t.Fatal("fixture did not create child")
-	}
-	if err := sessionConnectionRecoveryError(old, cfg, "local:"+child, ""); err == nil {
-		t.Fatal("late child escaped recovery fence")
-	}
-}
-
-func TestForceStopFencesDelegateCreatedAfterFailedConfirmation(t *testing.T) {
-	stateDir, runDir := t.TempDir(), t.TempDir()
-	parent := buildRPCParentSession(t, stateDir)
-	locks := hubcore.NewResumeLocks()
-	var events []string
-	var child string
-	cfg := hubcore.WebConfig{StateDir: stateDir, RunDir: runDir, ResumeLocks: locks,
-		DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
-			return &forceStopProcess{events: &events, waitErr: context.DeadlineExceeded, onWait: func() {}}, nil
-		})}
-	old := admitSessionConnection(t.Context(), cfg)
-	writeRendezvous(t, runDir, rendezvous.Entry{PID: 4242, SessionID: parent, ThreadID: parent, StateDir: stateDir})
-	if err := forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + parent}, nil); err == nil {
-		t.Fatal("expected exit confirmation failure")
-	}
-	child = buildUpgradeDelegate(t, stateDir, parent)
-	if child == "" {
-		t.Fatal("fixture did not create child")
-	}
-	if err := sessionConnectionRecoveryError(old, cfg, "local:"+child, ""); err == nil {
-		t.Fatal("late child escaped recovery fence")
+func TestForceStopFencesDelegatesAroundTermination(t *testing.T) {
+	for _, tc := range []forceStopDelegateFenceCase{
+		{name: "created during termination", duringWait: true},
+		{name: "created before failed exit confirmation", waitErr: context.DeadlineExceeded, duringWait: true},
+		{name: "created after failed confirmation", waitErr: context.DeadlineExceeded, createLate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir, runDir := t.TempDir(), t.TempDir()
+			parent := buildRPCParentSession(t, stateDir)
+			locks := hubcore.NewResumeLocks()
+			var events []string
+			var child string
+			cfg := hubcore.WebConfig{StateDir: stateDir, RunDir: runDir, ResumeLocks: locks,
+				DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
+					return &forceStopProcess{events: &events, waitErr: tc.waitErr, onWait: func() {
+						if tc.duringWait {
+							child = buildUpgradeDelegate(t, stateDir, parent)
+						}
+					}}, nil
+				})}
+			old := admitSessionConnection(t.Context(), cfg)
+			writeRendezvous(t, runDir, rendezvous.Entry{PID: 4242, SessionID: parent, ThreadID: parent, StateDir: stateDir})
+			err := forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + parent}, nil)
+			if tc.waitErr != nil {
+				if err == nil {
+					t.Fatal("expected exit confirmation failure")
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if tc.createLate {
+				child = buildUpgradeDelegate(t, stateDir, parent)
+			}
+			if child == "" {
+				t.Fatal("fixture did not create child")
+			}
+			if err := sessionConnectionRecoveryError(old, cfg, "local:"+child, ""); err == nil {
+				t.Fatal("late child escaped recovery fence")
+			}
+		})
 	}
 }
 

@@ -240,7 +240,7 @@ func TestSandboxWriteRecheckCaseFoldedLeavesAndMkdirConfinement(t *testing.T) {
 		MaskedPaths: []string{maskedSub},
 	}
 	pol.Git.ProtectedPaths = []string{gitConfigWorktree, gitHooks}
-	s := newSandboxFS(pol, "")
+	s := newSandboxFS(pol)
 	t.Cleanup(s.close)
 
 	// Symlinked-root-ancestor mkdir bypass is denied even without canonicalRecheckRequired.
@@ -269,5 +269,234 @@ func TestSandboxWriteRecheckCaseFoldedLeavesAndMkdirConfinement(t *testing.T) {
 	}
 	if err := s.renameWithCreate("write_file", filepath.Join(wtReal, ".GIT"), filepath.Join(wtReal, "evil"), false); !errors.As(err, &denied) || denied.ReasonKind != sandbox.DenialGitProtected {
 		t.Fatalf("renameNode(.GIT, evil) err = %v, want DenialGitProtected", err)
+	}
+}
+
+func TestPolicyNeedsCaseRecheck(t *testing.T) {
+	base := realTempDir(t)
+	wt := filepath.Join(base, "worktree")
+	maskedDir := filepath.Join(base, "home")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(maskedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pol := &sandbox.ResolvedPolicy{
+		Mode:    sandbox.ModeRestricted,
+		Backend: sandbox.BackendBwrap,
+		FileTool: sandbox.AccessScope{
+			Read:       sandbox.ReadWorktreeOnly,
+			ReadRoots:  []string{wt},
+			WriteRoots: []string{wt},
+		},
+		MaskedPaths: []string{filepath.Join(maskedDir, ".ssh")},
+	}
+
+	if got := flipFirstASCIILetter(filepath.Join(base, "alpha")); filepath.Base(got) != "Alpha" {
+		t.Fatalf("flipFirstASCIILetter(alpha) = %q, want Alpha", got)
+	}
+	if got := flipFirstASCIILetter(filepath.Join(base, "1234")); got != "" {
+		t.Fatalf("flipFirstASCIILetter(1234) = %q, want empty", got)
+	}
+
+	origProbe := caseRecheckProbe
+	t.Cleanup(func() { caseRecheckProbe = origProbe })
+
+	caseRecheckProbe = func(string) bool { return false }
+	if policyNeedsCaseRecheck(pol) {
+		t.Fatal("expected policyNeedsCaseRecheck to return false when probe reports case-sensitive")
+	}
+
+	caseRecheckProbe = func(dir string) bool {
+		return dir == maskedDir
+	}
+	if !policyNeedsCaseRecheck(pol) {
+		t.Fatal("expected policyNeedsCaseRecheck to return true when masked parent reports case-folding")
+	}
+	s := newSandboxFS(pol)
+	t.Cleanup(s.close)
+	if !s.canonicalRecheck {
+		t.Fatal("expected newSandboxFS to enable canonicalRecheck when policyNeedsCaseRecheck is true")
+	}
+}
+
+func TestDirIsCaseInsensitive(t *testing.T) {
+	base := realTempDir(t)
+	fifo := filepath.Join(base, "pipe")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("Mkfifo: %v", err)
+	}
+	if dirIsCaseInsensitive(fifo) {
+		t.Fatal("dirIsCaseInsensitive must return false for a FIFO without blocking")
+	}
+
+	probeDir := filepath.Join(base, "probe")
+	if err := os.MkdirAll(probeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(probeDir, "sample.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := sameFileWithFlippedCase(probeDir) || sameFileWithFlippedCase(filepath.Join(probeDir, "sample.txt"))
+	if fd, err := unix.Open(probeDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0); err == nil {
+		if flags, ierr := unix.IoctlGetInt(fd, unix.FS_IOC_GETFLAGS); ierr == nil && flags&fsCasefoldFlag != 0 {
+			want = true
+		}
+		_ = unix.Close(fd)
+	}
+	if got := dirIsCaseInsensitive(probeDir); got != want {
+		t.Fatalf("dirIsCaseInsensitive(%q) = %v, want %v", probeDir, got, want)
+	}
+}
+
+func TestSandboxCanonicalRecheckDeniesCaseFoldedEchoedFdPaths(t *testing.T) {
+	base := realTempDir(t)
+	wt := filepath.Join(base, "work")
+	envFile := filepath.Join(wt, ".env")
+	sshDir := filepath.Join(wt, ".ssh")
+	keyFile := filepath.Join(sshDir, "id_rsa")
+	carveOut := filepath.Join(wt, "config", "skills")
+	skillFile := filepath.Join(carveOut, "guide.md")
+	carveGit := filepath.Join(carveOut, ".git", "config")
+	siblingSkills := filepath.Join(wt, "config", "SKILLS")
+	siblingSecret := filepath.Join(siblingSkills, "secret.txt")
+	for _, p := range []string{envFile, keyFile, skillFile, carveGit, siblingSecret} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s := newSandboxFS(&sandbox.ResolvedPolicy{
+		Mode:    sandbox.ModeRestricted,
+		Backend: sandbox.BackendBwrap,
+		FileTool: sandbox.AccessScope{
+			Read:       sandbox.ReadWorktreeOnly,
+			ReadRoots:  []string{wt},
+			WriteRoots: []string{wt},
+		},
+		MaskedPaths: []string{
+			envFile,
+			sshDir,
+			filepath.Join(wt, "config"),
+		},
+		UnmaskedRoots: []string{carveOut},
+	})
+	t.Cleanup(s.close)
+	s.canonicalRecheck = true
+
+	// Simulate a case-insensitive Linux mount where /proc/self/fd echoes lookup
+	// casing that differs from the masked policy entry.
+	origCanon := canonicalPathForFd
+	t.Cleanup(func() { canonicalPathForFd = origCanon })
+	origSameInode := sameInode
+	t.Cleanup(func() { sameInode = origSameInode })
+
+	for _, tc := range []struct {
+		name      string
+		target    string
+		echoed    string
+		aliasSame bool
+		wantDeny  bool
+		checkLeaf bool
+	}{
+		{
+			name:      "uppercase dotenv",
+			target:    envFile,
+			echoed:    filepath.Join(wt, ".ENV"),
+			wantDeny:  true,
+			checkLeaf: true,
+		},
+		{
+			name:      "uppercase ssh dir",
+			target:    keyFile,
+			echoed:    filepath.Join(wt, ".SSH", "id_rsa"),
+			wantDeny:  true,
+			checkLeaf: true,
+		},
+		{
+			name:      "uppercase carve-out alias of same inode remains readable",
+			target:    skillFile,
+			echoed:    filepath.Join(wt, "CONFIG", "SKILLS", "guide.md"),
+			aliasSame: true,
+			wantDeny:  false,
+			checkLeaf: true,
+		},
+		{
+			name:      "exact mask prefix with uppercase carve-out alias remains readable",
+			target:    skillFile,
+			echoed:    filepath.Join(wt, "config", "SKILLS", "guide.md"),
+			aliasSame: true,
+			wantDeny:  false,
+			checkLeaf: true,
+		},
+		{
+			name:      "distinct sibling dir with flipped case stays masked",
+			target:    siblingSecret,
+			echoed:    siblingSecret,
+			aliasSame: false,
+			wantDeny:  true,
+			checkLeaf: true,
+		},
+		{
+			name:      "uppercase git inside carve-out stays masked",
+			target:    carveGit,
+			echoed:    filepath.Join(wt, "CONFIG", "SKILLS", ".GIT", "config"),
+			aliasSame: true,
+			wantDeny:  true,
+			checkLeaf: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canonicalPathForFd = func(int) (string, error) { return tc.echoed, nil }
+			if tc.aliasSame {
+				sameInode = func(a, b string) bool {
+					return equalOrUnderFold(a, carveOut) && b == carveOut
+				}
+			} else {
+				sameInode = origSameInode
+			}
+
+			fd, err := unix.Open(tc.target, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+			if err != nil {
+				t.Fatalf("open %q: %v", tc.target, err)
+			}
+			defer func() { _ = unix.Close(fd) }()
+
+			err = s.recheckMaskedFd("read_file", tc.target, fd)
+			var denied *sandbox.DeniedError
+			if tc.wantDeny {
+				if !errors.As(err, &denied) || denied.ReasonKind != sandbox.DenialMasked {
+					t.Fatalf("recheckMaskedFd echoed %q = %v, want DenialMasked", tc.echoed, err)
+				}
+			} else if err != nil {
+				t.Fatalf("recheckMaskedFd echoed %q = %v, want allow", tc.echoed, err)
+			}
+
+			if tc.checkLeaf {
+				parentFd, perr := unix.Open(filepath.Dir(tc.target), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+				if perr != nil {
+					t.Fatalf("open parent of %q: %v", tc.target, perr)
+				}
+				defer func() { _ = unix.Close(parentFd) }()
+
+				_, lerr := s.recheckMaskedLeaf("read_file", tc.target, parentFd, filepath.Base(tc.target))
+				if tc.wantDeny {
+					if !errors.As(lerr, &denied) || denied.ReasonKind != sandbox.DenialMasked {
+						t.Fatalf("recheckMaskedLeaf echoed %q = %v, want DenialMasked", tc.echoed, lerr)
+					}
+				} else if lerr != nil {
+					t.Fatalf("recheckMaskedLeaf echoed %q = %v, want allow", tc.echoed, lerr)
+				}
+			}
+		})
+	}
+
+	// Carve-outs remain write-masked even under flipped casing.
+	if !s.underMaskedForWrite(filepath.Join(wt, "CONFIG", "SKILLS", "guide.md")) {
+		t.Fatal("expected case-folded carve-out path to remain write-masked")
 	}
 }

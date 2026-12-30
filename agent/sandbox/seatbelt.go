@@ -3,6 +3,7 @@ package sandbox
 import (
 	_ "embed"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -82,6 +83,37 @@ func canonicalizeLongestPrefix(p string, eval func(string) (string, error)) stri
 	return filepath.Join(canonicalizeLongestPrefix(dir, eval), filepath.Base(p))
 }
 
+// evalSymlinksSharingParents returns an equivalent of filepath.EvalSymlinks for
+// clean absolute paths that resolves each directory once for all the paths in
+// it. What it resolved is kept as long as the returned function, which serves
+// the paths of one profile.
+func evalSymlinksSharingParents(lstat func(string) (fs.FileInfo, error)) func(string) (string, error) {
+	resolved := make(map[string]string)
+	var eval func(string) (string, error)
+	eval = func(p string) (string, error) {
+		dir := filepath.Dir(p)
+		if dir == p {
+			return p, nil
+		}
+		fi, err := lstat(p)
+		if err != nil {
+			return "", err
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return filepath.EvalSymlinks(p)
+		}
+		at, ok := resolved[dir]
+		if !ok {
+			if at, err = eval(dir); err != nil {
+				return "", err
+			}
+			resolved[dir] = at
+		}
+		return filepath.Join(at, filepath.Base(p)), nil
+	}
+	return eval
+}
+
 // SeatbeltPolicy turns a ResolvedPolicy's SPAWNED-process layer into an SBPL
 // policy and its -D dir params. Seatbelt confines spawned commands (the shell,
 // rg, MCP-stdio servers, hook commands) and every descendant they fork; the
@@ -101,15 +133,16 @@ func canonicalizeLongestPrefix(p string, eval func(string) (string, error)) stri
 // Its only host access is the injected canonicalizer and the .git walk of
 // carve-outs that exist (unmaskedSection), so its golden output and the M1
 // contract suite run on any host.
-func SeatbeltPolicy(rp ResolvedPolicy, sessionTmp string, canon Canonicalizer) (string, []DirParam) {
+func SeatbeltPolicy(rp ResolvedPolicy, dirs SessionDirs, canon Canonicalizer) (string, []DirParam) {
 	if canon == nil {
 		canon = identityCanon
 	}
 	ps := &paramSet{canon: canon}
 
-	readKeys := readRootKeys(rp, sessionTmp, ps)
-	read := buildAllowRule("file-read*", readKeys)
-	write := buildAllowRule("file-write*", writeRootKeys(rp, sessionTmp, ps))
+	readKeys := readRootKeys(rp, dirs, ps)
+	gitReadKeys := linkedGitReadKeys(rp, ps)
+	read := buildAllowRule("file-read*", slices.Concat(readKeys, gitReadKeys))
+	write := buildAllowRule("file-write*", writeRootKeys(rp, dirs, ps))
 	network := networkSection(rp, readKeys)
 	denials := denySection(rp, ps)
 
@@ -138,6 +171,9 @@ func SeatbeltPolicy(rp ResolvedPolicy, sessionTmp string, canon Canonicalizer) (
 	if denials != "" {
 		sections = append(sections, "; authoritative denials (override every allow above)\n"+denials)
 	}
+	if pins := pinSection(rp, dirs, ps); pins != "" {
+		sections = append(sections, "; directories that may not be renamed or removed\n"+pins)
+	}
 	// The roots carved out of the mask (installed plugins and the user skills
 	// directory) are re-granted read-only after the denials, for the same
 	// last-match-wins reason, so they override the mask and nothing else.
@@ -148,33 +184,96 @@ func SeatbeltPolicy(rp ResolvedPolicy, sessionTmp string, canon Canonicalizer) (
 	return strings.Join(sections, "\n"), ps.params
 }
 
-// paramSet allocates uniquely-keyed -D dir params, applying the canonicalizer to
-// each path exactly once as it is defined so callers never handle raw paths.
+// pinSection denies unlinking or renaming each chosen writable root, the
+// session's scratch and temp, every directory inside them that must keep its
+// place (pinnedDirs), and the workspace's .git with the directories holding it
+// (GitLayout.pinnedPaths). The protected-name denies match canonical paths, so
+// the directories above each name stay where they are. The rule names only the
+// paths themselves, so what is inside them is unaffected. A per-worktree config
+// surface pins only up to its worktrees root, whose scoped deny covers every
+// entry.
+func pinSection(rp ResolvedPolicy, dirs SessionDirs, ps *paramSet) string {
+	sessionDirs := dirs.List()
+	roots, names := worktreeConfigRoots(slices.Concat(rp.protectedNames(), rp.Git.otherConfigs))
+	if rp.Git.CommonDir != "" {
+		// denySection seeds this worktrees root's scoped deny.
+		roots = append(roots, filepath.Join(rp.Git.CommonDir, "worktrees"))
+	}
+	for _, root := range roots {
+		names = append(names, filepath.Join(root, "entry"))
+	}
+	// The git paths are already canonical, except that .git itself may be a
+	// symlink, and then it is the link that keeps its place.
+	pinned := slices.Concat(rp.Git.pinnedPaths(), chosenWriteRoots(rp), sessionDirs)
+	if slices.Contains(rp.Spawned.WriteRoots, rp.Git.GitDir) {
+		// A submodule's, whose place pinnedPaths leaves to its superproject:
+		// granted whole here, it holds protected names.
+		pinned = append(pinned, rp.Git.GitDir)
+	}
+	for _, dir := range pinnedDirs(names, slices.Concat(rp.Spawned.WriteRoots, sessionDirs)) {
+		pinned = append(pinned, ps.canon(dir))
+	}
+	slices.Sort(pinned)
+	var literals strings.Builder
+	for i, dir := range slices.Compact(pinned) {
+		for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PINNED_%d", i), dir) {
+			literals.WriteString(" (literal (param " + quoteParam(k) + "))")
+		}
+	}
+	if literals.Len() == 0 {
+		return ""
+	}
+	return "(deny file-write-unlink" + literals.String() + ")"
+}
+
+// paramSet allocates uniquely-keyed -D dir params. A path is canonicalized once.
+// Writable roots and session directories were when the session started (Resolve,
+// NewWrapper): they are named as recorded, never by where a link put in their
+// place since then leads.
 type paramSet struct {
 	params []DirParam
 	canon  Canonicalizer
 }
 
-// define records a KEY=canon(path) param and returns the key for reference in
-// the policy text. Keys are generated (uppercase, digits, underscore) so they
+// define records a KEY=path param for a canonical path and returns the key for
+// reference in the policy text. Keys are generated (uppercase, digits, underscore) so they
 // are always safe to quote directly — no path text ever becomes a key.
 func (ps *paramSet) define(key, path string) string {
-	ps.params = append(ps.params, DirParam{Key: key, Path: ps.canon(path)})
+	ps.params = append(ps.params, DirParam{Key: key, Path: path})
 	return key
 }
 
 // readRootKeys allocates the read allow's root params. ReadAnywhere (read-only,
 // workspace-write) grants "/" — reads are "anywhere minus the denylist", with the
 // denylist subtracted authoritatively by denySection. Worktree-only (restricted)
-// grants each read root plus the session tmp.
-func readRootKeys(rp ResolvedPolicy, sessionTmp string, ps *paramSet) []string {
+// grants each read root plus the session's scratch and temp directories.
+func readRootKeys(rp ResolvedPolicy, dirs SessionDirs, ps *paramSet) []string {
 	if rp.Spawned.Read == ReadAnywhere {
 		return []string{ps.define("READABLE_ROOT_0", "/")}
 	}
-	roots := dedupeRoots(appendNonEmpty(slices.Clone(rp.Spawned.ReadRoots), sessionTmp))
+	roots, recorded := dedupeRoots(slices.Concat(rp.Spawned.ReadRoots, dirs.List())), slices.Concat(rp.spawnedWritesAt(), dirs.List())
 	keys := make([]string, 0, len(roots))
 	for i, root := range roots {
-		keys = append(keys, ps.defineRead(fmt.Sprintf("READABLE_ROOT_%d", i), root)...)
+		key := fmt.Sprintf("READABLE_ROOT_%d", i)
+		if slices.Contains(recorded, root) {
+			keys = append(keys, ps.define(key, root))
+		} else {
+			keys = append(keys, ps.defineRead(key, root)...)
+		}
+	}
+	return keys
+}
+
+// linkedGitReadKeys allocates file-read params for guarded linked git data
+// targets in worktree-only modes without feeding them to networkSection.
+func linkedGitReadKeys(rp ResolvedPolicy, ps *paramSet) []string {
+	if rp.Spawned.Read == ReadAnywhere {
+		return nil
+	}
+	targets := rp.guardedLinkedGitReadTargets()
+	keys := make([]string, 0, len(targets))
+	for i, target := range targets {
+		keys = append(keys, ps.define(fmt.Sprintf("GIT_READABLE_ROOT_%d", i), target))
 	}
 	return keys
 }
@@ -195,25 +294,25 @@ func readRootKeys(rp ResolvedPolicy, sessionTmp string, ps *paramSet) []string {
 // SPELLING alias, never extra reach — the read-side counterpart of the firmlink
 // alias defineBothSpellings emits, for the same reason.
 func (ps *paramSet) defineRead(key, root string) []string {
-	keys := []string{ps.define(key, root)}
-	if literal := filepath.Clean(root); ps.canon(root) != literal {
-		linkKey := key + "_LINK"
-		ps.params = append(ps.params, DirParam{Key: linkKey, Path: literal})
-		keys = append(keys, linkKey)
+	canonical := ps.canon(root)
+	keys := []string{ps.define(key, canonical)}
+	if literal := filepath.Clean(root); canonical != literal {
+		keys = append(keys, ps.define(key+"_LINK", literal))
 	}
 	return keys
 }
 
 // writeRootKeys allocates the write allow's root params: each spawned write root
-// plus the session tmp. The worktree root grants all of its .git (objects, refs,
+// plus the session's scratch and temp directories. The worktree root grants all
+// of its .git (objects, refs,
 // index, logs, HEAD, COMMIT_EDITMSG, …) — matching the bwrap backend, which binds
 // the whole worktree writable — and denySection then subtracts the protected
 // config/hook surfaces, so a commit works while a core.hooksPath redirect cannot
 // be persisted. A linked worktree's external git-metadata roots are separate
 // write roots; the main repo's config is under no write root (write-denied) yet
 // stays readable.
-func writeRootKeys(rp ResolvedPolicy, sessionTmp string, ps *paramSet) []string {
-	roots := dedupeRoots(appendNonEmpty(slices.Clone(rp.Spawned.WriteRoots), sessionTmp))
+func writeRootKeys(rp ResolvedPolicy, dirs SessionDirs, ps *paramSet) []string {
+	roots := dedupeRoots(slices.Concat(rp.spawnedWritesAt(), dirs.List()))
 	keys := make([]string, 0, len(roots))
 	for i, root := range roots {
 		keys = append(keys, ps.define(fmt.Sprintf("WRITABLE_ROOT_%d", i), root))
@@ -270,42 +369,25 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 		}
 		mi++
 	}
-	pi := 0
-	var worktreeConfigRoots []string
-	for _, p := range rp.Git.ProtectedPaths {
-		if root, ok := worktreeConfigSurface(p); ok {
-			worktreeConfigRoots = append(worktreeConfigRoots, root)
-			// A grouped surface the scoped rule does not cover — a symlink escape,
-			// whether it resolves outside the worktrees root or to a differently
-			// named file inside it — keeps the per-path deny in both firmlink
-			// spellings: the root-scoped rule only matches the config-leaf shape,
-			// and git reads a symlinked config as worktree configuration wherever
-			// it points.
-			if c := ps.canon(p); !worktreeConfigScopedCovered(c, root) {
-				for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PROTECTED_%d", pi), c) {
-					rules = append(rules, "(deny file-write* "+literalAndSubpath(k)+")")
-				}
-				pi++
-			}
-			continue
+	roots, others := worktreeConfigRoots(rp.Git.ProtectedPaths)
+	denied := make(map[string]bool)
+	deny := func(at string) {
+		if denied[at] {
+			return
 		}
-		for _, k := range ps.defineBothSpellings(fmt.Sprintf("PROTECTED_%d", pi), p) {
+		for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PROTECTED_%d", len(denied)), at) {
 			rules = append(rules, "(deny file-write* "+literalAndSubpath(k)+")")
 		}
-		pi++
+		denied[at] = true
 	}
-	// The workspace's .git and the directories holding it cannot be renamed or
-	// removed. The rule names only the paths themselves, so what is inside them
-	// is unaffected. They are already canonical, except that .git itself may be a
-	// symlink, and then it is the link that keeps its place.
-	var pinned strings.Builder
-	for i, p := range rp.Git.pinnedPaths() {
-		for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PINNED_%d", i), p) {
-			pinned.WriteString(" (literal (param " + quoteParam(k) + "))")
+	// A link is denied at its own place.
+	denyLink := func(p string) { deny(filepath.Join(ps.canon(filepath.Dir(p)), filepath.Base(p))) }
+	for _, p := range others {
+		if rp.Git.linkAt(p) != (gitLink{}) {
+			denyLink(p) // where it leads is a path of its own
+		} else {
+			deny(ps.canon(p))
 		}
-	}
-	if pinned.Len() > 0 {
-		rules = append(rules, "(deny file-write-unlink"+pinned.String()+")")
 	}
 	// Seed the common git dir's worktrees root even when the checkout had no
 	// linked worktrees at Resolve time: the first worktree created during the
@@ -313,7 +395,27 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 	// content-root grant would otherwise make them writable. dedupeRoots
 	// merges this with any root the enumeration found.
 	if rp.Git.CommonDir != "" {
-		worktreeConfigRoots = append(worktreeConfigRoots, filepath.Join(rp.Git.CommonDir, "worktrees"))
+		roots = append(roots, filepath.Join(rp.Git.CommonDir, "worktrees"))
+	}
+	roots = dedupeRoots(roots)
+	// A config surface the scoped rule does not cover — a symlink escape, whether
+	// it resolves outside the worktrees root or to a differently named file inside
+	// it — gets a per-path deny in both firmlink spellings: the root-scoped rule
+	// only matches the config-leaf shape, and git reads a symlinked config as
+	// worktree configuration wherever it points.
+	for _, root := range roots {
+		for _, p := range linkedWorktreeConfigs(root) {
+			places := physicalPlaces(p)
+			last := len(places) - 1
+			for _, link := range places[:last] {
+				if !worktreeConfigScopedCovered(link, root) {
+					denyLink(link)
+				}
+			}
+			if c := ps.canon(places[last]); !worktreeConfigScopedCovered(c, root) {
+				deny(c)
+			}
+		}
 	}
 	// One require-all rule per firmlink spelling of each worktrees root: the
 	// subpath param scopes the deny to the root, and the regex tail matches
@@ -322,7 +424,7 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 	// emitted). The tail is anchored by the spelling's component count — see
 	// anchoredWorktreeConfigRegex — because seatbelt searches the regex over
 	// the full resolved path; the root itself travels only as a -D param.
-	for i, root := range dedupeRoots(worktreeConfigRoots) {
+	for i, root := range roots {
 		for _, k := range ps.defineBothSpellings(fmt.Sprintf("WORKTREE_CONFIG_%d", i), root) {
 			rules = append(rules, "(deny file-write* (require-all "+subpathParam(k)+" (regex #\""+anchoredWorktreeConfigRegex(ps.pathForKey(k))+"\")))")
 		}
@@ -355,6 +457,25 @@ func worktreeConfigScopedCovered(p, root string) bool {
 	return len(segs) >= 2 && (segs[1] == "config" || segs[1] == "config.worktree")
 }
 
+// linkedWorktreeConfigs returns the config surfaces of the entries in worktrees
+// directory root that a link redirects, whether the file is a link or its entry
+// is. It looks each config name up in every entry, on every spawn, and that is
+// the one part of a profile that grows with the worktree count. A lookup is all
+// an entry without one costs.
+func linkedWorktreeConfigs(root string) []string {
+	entries, _ := os.ReadDir(root)
+	var linked []string
+	for _, e := range entries {
+		for _, leaf := range worktreeConfigLeaves {
+			p := filepath.Join(root, e.Name(), leaf)
+			if e.Type()&fs.ModeSymlink != 0 || isSymlink(p) {
+				linked = append(linked, p)
+			}
+		}
+	}
+	return linked
+}
+
 // anchoredWorktreeConfigRegex builds the worktree-config deny tail for one
 // firmlink spelling of a worktrees root: the config segment must sit exactly
 // one component past the worktree-id component of that spelling, so an
@@ -377,10 +498,7 @@ func anchoredWorktreeConfigRegex(rootPath string) string {
 // worktreeConfigSurface reports whether p is a per-worktree git config surface —
 // <root>/<id>/config or <root>/<id>/config.worktree, the shape
 // gitDirProtectedSurfaces enumerates for every worktree directory — and returns
-// the worktrees root. The leaf names mirror gitProtectedLeaves' config and
-// config.worktree entries; TestSeatbeltWorktreeConfigDenyScales pins that the
-// enumerator and this recognizer agree, so a new per-worktree leaf cannot
-// silently fall back to per-path O(N) denies.
+// the worktrees root.
 //
 // Recognition is shape-based, not restricted to the session's own admin roots:
 // a protected include target under some content directory named "worktrees"
@@ -389,7 +507,7 @@ func anchoredWorktreeConfigRegex(rootPath string) string {
 // CommonDir nor GitDir — the same O(1) treatment. Grouping by root also covers
 // worktrees created after the policy resolved.
 func worktreeConfigSurface(p string) (root string, ok bool) {
-	if base := filepath.Base(p); base != "config" && base != "config.worktree" {
+	if !slices.Contains(worktreeConfigLeaves, filepath.Base(p)) {
 		return "", false
 	}
 	root = filepath.Dir(filepath.Dir(p))
@@ -397,6 +515,22 @@ func worktreeConfigSurface(p string) (root string, ok bool) {
 		return "", false
 	}
 	return root, true
+}
+
+// worktreeConfigRoots separates names into the worktrees roots of the
+// per-worktree config surfaces among them, each root once, and the others.
+func worktreeConfigRoots(names []string) (roots, others []string) {
+	seen := make(map[string]bool)
+	for _, name := range names {
+		root, ok := worktreeConfigSurface(name)
+		if !ok {
+			others = append(others, name)
+		} else if !seen[root] {
+			seen[root] = true
+			roots = append(roots, root)
+		}
+	}
+	return roots, others
 }
 
 // unmaskedSection re-grants each of rp.UnmaskedRoots for reading, under both
@@ -521,12 +655,9 @@ func (ps *paramSet) defineBothSpellings(key, path string) []string {
 // defineCanonicalBothSpellings is defineBothSpellings for a path already
 // canonicalized, so the param names exactly the path the caller validated.
 func (ps *paramSet) defineCanonicalBothSpellings(key, canonical string) []string {
-	ps.params = append(ps.params, DirParam{Key: key, Path: canonical})
-	keys := []string{key}
+	keys := []string{ps.define(key, canonical)}
 	if alias := firmlinkAlias(canonical); alias != canonical {
-		aliasKey := key + "_ALIAS"
-		ps.params = append(ps.params, DirParam{Key: aliasKey, Path: alias})
-		keys = append(keys, aliasKey)
+		keys = append(keys, ps.define(key+"_ALIAS", alias))
 	}
 	return keys
 }
@@ -628,8 +759,8 @@ func subpathParam(key string) string { return "(subpath (param " + quoteParam(ke
 // pins that invariant.
 func quoteParam(key string) string { return `"` + key + `"` }
 
-// appendNonEmpty appends v to s only when it is not blank, so a missing session
-// tmp never becomes an empty grant root.
+// appendNonEmpty appends v to s only when it is not blank, so a missing
+// directory never becomes an empty grant root.
 func appendNonEmpty(s []string, v string) []string {
 	if strings.TrimSpace(v) != "" {
 		return append(s, v)

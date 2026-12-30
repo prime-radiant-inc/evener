@@ -124,7 +124,7 @@ func (h *namerQuotaHarness) namerFailureAdvisories(t *testing.T) int {
 func (h *namerQuotaHarness) namerIdle() bool {
 	h.sess.mu.Lock()
 	defer h.sess.mu.Unlock()
-	return !h.sess.naming.promptPending
+	return !h.sess.naming.Status().PromptPending
 }
 
 // awaitSettledFailures blocks until want failure advisories have been written
@@ -132,7 +132,7 @@ func (h *namerQuotaHarness) namerIdle() bool {
 //
 // Both conditions are load-bearing, and waiting on the advisory alone is a race.
 // nameSessionFromText writes the advisory and returns; only then does the
-// launcher goroutine call clearPromptNamePendingAfterAttempt. Between those two steps the advisory is already
+// launcher goroutine call naming.State.ClearPromptPendingAfterAttempt. Between those two steps the advisory is already
 // visible on disk while promptPending is still set, so an advisory-only wait can
 // resume inside that window -- and the next launch would then be suppressed by
 // the in-flight pending guard rather than by the quota state.

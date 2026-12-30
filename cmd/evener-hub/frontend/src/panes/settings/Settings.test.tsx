@@ -2,11 +2,10 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
-import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { chromeStore, resetChromeStoreForTests } from "../../shell/chromeStore";
 import { urlToPane } from "../../shell/routing";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { resetCredentialsStoreForTests } from "../../stores/credentials";
 import { prefsStore, resetPrefsStoreForTests } from "../../stores/prefs";
@@ -60,12 +59,7 @@ test("phone Back and Forward retain the filter and list scroll", async () => {
   expect(screen.getByRole("searchbox")).toHaveProperty("value", "appear");
 });
 
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
-
-// jsdom does not implement window.matchMedia at all - useIsMobile.test.ts's
-// own header comment documents this; every test file that drives mobile
+// jsdom's own matchMedia describes one fixed desktop-width window; every test file that drives mobile
 // layout stubs it locally (no shared test-utils module in this project -
 // see stores/threads.test.ts's own precedent for duplicating rather than
 // sharing this kind of helper).

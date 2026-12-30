@@ -690,6 +690,7 @@ var planLaunchNonPortable = []struct {
 		return l.SystemPromptAppendFile != "" || l.SystemPromptAppendMode == "file"
 	}},
 	{"system_prompt_append", func(l launchconfig.Layer) bool { return len(l.SystemPromptAppend) > 0 }},
+	{"worktree_dir", func(l launchconfig.Layer) bool { return l.WorktreeDir != "" }},
 	{"trace_file", func(l launchconfig.Layer) bool { return l.TraceFile != "" }},
 	{"cpu_profile", func(l launchconfig.Layer) bool { return l.CPUProfile != "" }},
 	{"export_atif_path", func(l launchconfig.Layer) bool { return l.ExportATIFPath != "" }},

@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -71,7 +72,6 @@ func (a *messagingAdapter) requestsFor(key string) []llm.Request {
 // waitForRequests waits until key's script has answered at least n requests.
 func (a *messagingAdapter) waitForRequests(t *testing.T, key string, n int) []llm.Request {
 	t.Helper()
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	deadline := time.After(30 * time.Second)
 	for {
 		if requests := a.requestsFor(key); len(requests) >= n {
@@ -178,17 +178,17 @@ func delegateToolCall(id string, arguments map[string]any) llm.Response {
 // read from its transcript the way restore reads it, or nil when the read
 // fails.
 func rootPendingAttention(root *Session) []string {
-	fold, err := readDelegateAttentionFold(transcriptPath(root.stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(root.stateDir, root.ID()), root.ID())
 	if err != nil {
 		return nil
 	}
-	return fold.pendingIDs()
+	return fold.PendingIDs()
 }
 
 // rootAttentionFold is root's attention fold, read from its transcript.
-func rootAttentionFold(t *testing.T, root *Session) delegateAttentionFold {
+func rootAttentionFold(t *testing.T, root *Session) attentionfold.Fold {
 	t.Helper()
-	fold, err := readDelegateAttentionFold(transcriptPath(root.stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(root.stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("fold root attention: %v", err)
 	}
@@ -236,7 +236,6 @@ func requireSoleChildIdle(t *testing.T, root *Session) *Session {
 func awaitSignal(t *testing.T, ch <-chan struct{}, what string) {
 	select {
 	case <-ch:
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	case <-time.After(testwait.BudgetOrCeiling(t)):
 		t.Errorf("timed out waiting for %s", what)
 	}

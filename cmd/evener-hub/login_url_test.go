@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostlock"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
@@ -76,6 +78,50 @@ func TestLoginURLCommandUsesRunningPublicURL(t *testing.T) {
 	if cookie := pressSignIn(t, client, link); cookie != nil {
 		t.Fatal("the printed link signed in a second browser")
 	}
+
+	out.Reset()
+	stderr.Reset()
+	if err := runLoginURL([]string{"--config", configPath}, &out, &stderr, defaultMainDeps()); err != nil {
+		t.Fatal(err)
+	}
+	nativePath, ok := strings.CutPrefix(strings.TrimSuffix(out.String(), "\n"), "https://running.example.test:9443")
+	if !ok {
+		t.Fatalf("native retrieval origin mismatch: %q", out.String())
+	}
+	exchangeReq, err := http.NewRequest(http.MethodPut, report.Running.LocalURL+nativePath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchangeReq.Header.Set("Accept", "application/json")
+	exchangeReq.Header.Set("User-Agent", "Evener for iPhone")
+	exchangeResp, err := client.Do(exchangeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = exchangeResp.Body.Close() }()
+	if exchangeResp.StatusCode != http.StatusOK {
+		t.Fatalf("native login-url exchange status = %d, want 200", exchangeResp.StatusCode)
+	}
+	var exchanged struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(exchangeResp.Body).Decode(&exchanged); err != nil || exchanged.Token == "" {
+		t.Fatalf("native login-url exchange token=%q err=%v", exchanged.Token, err)
+	}
+	authedReq, err := http.NewRequest(http.MethodGet, report.Running.LocalURL+"/api/debug/subscriptions", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authedReq.Header.Set("Authorization", "Bearer "+exchanged.Token)
+	authedResp, err := client.Do(authedReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = authedResp.Body.Close()
+	if authedResp.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated request with exchanged login-url token status = %d, want 200", authedResp.StatusCode)
+	}
+
 	after, err := os.ReadFile(configPath)
 	if err != nil || !bytes.Equal(edited, after) {
 		t.Fatalf("retrieval modified selected config: %v", err)
@@ -115,7 +161,10 @@ func TestLoginURLCommandUnreadableTokenAndUnavailable(t *testing.T) {
 	defer release()
 	out.Reset()
 	stderr.Reset()
-	err = runLoginURL([]string{"--config", path}, &out, &stderr, defaultMainDeps())
+	// The wait for the hub ends at the same instant as one of its polls.
+	synctest.Test(t, func(*testing.T) {
+		err = runLoginURL([]string{"--config", path}, &out, &stderr, defaultMainDeps())
+	})
 	if !errors.Is(err, ErrLoginURLUnavailable) || out.Len() != 0 || strings.Contains(stderr.String(), publicationToken) {
 		t.Fatalf("starting hub: err=%v, output bytes=%d", err, out.Len())
 	}

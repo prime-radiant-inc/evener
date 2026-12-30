@@ -19,7 +19,7 @@ public final class RowDivision {
     /// they were last divided. Before the first match every block is above.
     public func divide(_ blocks: [TranscriptBlock], at index: Int?)
         -> (above: ArraySlice<TranscriptBlock>, match: TranscriptBlock?, below: ArraySlice<TranscriptBlock>) {
-        if let at = index ?? blocks.firstIndex(where: { $0.id == match }) {
+        if let at = index ?? match.flatMap({ id in blocks.firstIndex { $0.id == id } }) {
             match = blocks[at].id
             below = blocks[(at + 1)...]
             return (blocks[..<at], blocks[at], below)

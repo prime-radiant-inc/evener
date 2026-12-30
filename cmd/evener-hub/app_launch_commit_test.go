@@ -17,15 +17,10 @@ import (
 // notify with the controller's.
 func TestHubRPCEvenerLaunchSetLayerBroadcastsExactlyOnce(t *testing.T) {
 	root := t.TempDir()
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root})
+	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{LaunchConfigRoot: root})
 	defer hub.Close()
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	cwd := testfs.CanonicalTempDir(t)
 	var result appwire.LaunchConfigResolved
@@ -39,8 +34,8 @@ func TestHubRPCEvenerLaunchSetLayerBroadcastsExactlyOnce(t *testing.T) {
 		if got.CWD != cwd || got.Layer != "global" {
 			t.Fatalf("launch/updated = %+v, want cwd %q layer global", got, cwd)
 		}
-		assertNoLaunchNotification(t, client)
 	}
+	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 }
 
 func receiveLaunchUpdated(t *testing.T, client *appwire.Client) appwire.EvenerLaunchUpdatedParams {
@@ -58,14 +53,5 @@ func receiveLaunchUpdated(t *testing.T, client *appwire.Client) appwire.EvenerLa
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for the launch/updated notification")
 		return appwire.EvenerLaunchUpdatedParams{}
-	}
-}
-
-func assertNoLaunchNotification(t *testing.T, client *appwire.Client) {
-	t.Helper()
-	select {
-	case notification := <-client.Notifications():
-		t.Fatalf("unexpected second notification %q", notification.Method)
-	default:
 	}
 }

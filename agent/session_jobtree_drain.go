@@ -9,20 +9,11 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
-
-type drainAbandonedChild struct {
-	delegateID string
-	generation uint64
-}
-
-type drainGraceChild struct {
-	delegateID                 string
-	generation                 uint64
-	latestProductiveActivityAt time.Time
-	secondWindowStartedAt      time.Time
-}
 
 // DrainStallTimeout bounds how long the one-shot drain will keep blocking on a
 // subtree that is outstanding but has NO live or deliverable component anywhere
@@ -85,19 +76,6 @@ const drainIdleBackoffDeepAfter = 48
 // spaces out the expensive fan-out while nothing is changing.
 const drainIdleBackoffDeepEvery = 20
 
-// isOwnedDrainJob reports whether rec is a managed job owned by sessionID. The
-// durable record does not reliably preserve a shell's original execution mode,
-// so ownership and job type are the complete drain contract.
-func isOwnedDrainJob(rec *jobstore.JobRecord, sessionID string) bool {
-	if rec == nil {
-		return false
-	}
-	if rec.OwnerSessionID != "" && rec.OwnerSessionID != sessionID {
-		return false
-	}
-	return rec.Type == jobstore.JobShell
-}
-
 // outstandingDrainJobCount reports how many managed jobs still owe this session
 // a completion notification turn. A managed job counts while it is either still
 // in the running map (not yet finalized) or recorded terminal with an owner
@@ -150,77 +128,29 @@ func (jm *jobManager) outstandingDrainJobIDs() ([]string, error) {
 // outstandingDrainJobIDsByBackground returns outstandingDrainJobIDs together
 // with the subset of them that are LIVE background shells, read from one
 // running-map snapshot so the two lists can never disagree.
-//
-// background is read off the RUNNING MAP's own record. JobRecord.Background is
-// json:"-" — no event carries it, it is stamped in memory at launch or
-// promotion and nowhere else — so a record folded from the store always reads
-// false whatever the job did. That is what isOwnedDrainJob's "does not
-// reliably preserve a shell's original execution mode" comment refers to, and
-// it is why the durable NotifyPending half below contributes to `all` only: a
-// terminal job still owing a notification is deliverable work the drain
-// resolves on its own, and calling it background would let the undisposed-job
-// announcement fire while real progress was one turn away.
 func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []string, err error) {
 	jm.mu.Lock()
-	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		_, running := jm.running[rec.JobID]
-		return running || (rec.NotifyState == jobstore.NotifyPending && isOwnedDrainJob(rec, jm.sessionID))
+	stableOwner := jm.stableOwner
+	var parentDelegateID string
+	if stableOwner != nil {
+		parentDelegateID = jm.parentDelegateID
+	}
+	drain, err := job.LoadDrain(jm.store, jm.sessionID, parentDelegateID, func(id string) bool {
+		_, running := jm.running[id]
+		return running
 	})
 	if err != nil {
 		jm.mu.Unlock()
 		return nil, nil, err
 	}
-	stableOwner := jm.stableOwner
-	parentDelegateID := jm.parentDelegateID
-	counted := make(map[string]bool)
-	var ids []string
-	finalizing := make(map[string]string)
 	for id, run := range jm.running {
-		if isOwnedDrainJob(run.rec, jm.sessionID) {
-			// The arm that wakes the owner runs while the job is still in the
-			// running map. Once the completion has reached the delegate's
-			// attention rail, the delegate's un-presented attention row keeps
-			// the subtree drainable (subagentHasDrainableWork), so this job must
-			// not also read as work the completion wake still owes. Otherwise
-			// the woken delegate quietly yields instead of sending its report.
-			if rec := recs[id]; rec != nil && run.terminal != nil &&
-				rec.TerminalGen == run.terminal.generation &&
-				(rec.NotifyState == jobstore.NotifyDelivered || rec.NotifyState == jobstore.NotifyConsumed) {
-				continue
-			}
-			counted[id] = true
-			ids = append(ids, id)
-			if stableOwner != nil && parentDelegateID != "" && run.terminal != nil &&
-				run.rec != nil && run.rec.Type == jobstore.JobShell && run.rec.ParentDelegateID == parentDelegateID {
-				finalizing[id] = stableShellAttentionID(id, run.terminal.generation)
-			}
-			// A job whose terminal record exists is finalizing (armFinalizedJob
-			// is between its EventJobFinished and its running-map delete): one
-			// wake from delivery, never an undisposed job to announce.
-			if run.rec.Background && run.stopStatus == "" && run.terminal == nil {
-				background = append(background, id)
-			}
+		var terminalGen *string
+		if run.terminal != nil {
+			terminalGen = &run.terminal.generation
 		}
+		drain.AddRunning(id, run.rec, run.stopStatus, terminalGen)
 	}
-	for id, rec := range recs {
-		if counted[id] {
-			continue
-		}
-		// Only this session's OWN managed-job notifications hold the drain open. A
-		// forwarded descendant copy (OwnerSessionID names a child, not this
-		// session) is a drive signal for that child's attention; the child is
-		// covered by the recursive tree walk — and skipped there when stop-gated.
-		// Counting the forwarded copy here would hang the drain on a stop-gated
-		// child that nothing will ever settle (matches the owned-records filter in
-		// armPendingTerminalNotifications).
-		if isOwnedDrainJob(rec, jm.sessionID) && rec.NotifyState == jobstore.NotifyPending {
-			ids = append(ids, id)
-			if stableOwner != nil && parentDelegateID != "" && rec.Type == jobstore.JobShell &&
-				rec.ParentDelegateID == parentDelegateID && rec.TerminalGen != "" {
-				finalizing[id] = stableShellAttentionID(id, rec.TerminalGen)
-			}
-		}
-	}
+	ids, background, finalizing := drain.Outstanding()
 	jm.mu.Unlock()
 	// Probe the delegate store only after releasing jm.mu: the controller lock
 	// must never nest inside the job manager's, and a committed attention row
@@ -231,11 +161,12 @@ func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []st
 	if stableOwner != nil && len(finalizing) > 0 {
 		kept := ids[:0]
 		for _, id := range ids {
-			attentionID, isFinalizingShell := finalizing[id]
-			if isFinalizingShell &&
-				(stableOwner.delegateController.delegateAttentionCommittedOrResolved(parentDelegateID, attentionID) ||
-					stableOwner.hasPresentedAttentionInActiveTurn(attentionID)) {
-				continue
+			if generation, ok := finalizing[id]; ok {
+				attentionID := stableShellAttentionID(id, generation)
+				if stableOwner.delegateController.delegateAttentionCommittedOrResolved(parentDelegateID, attentionID) ||
+					stableOwner.hasPresentedAttentionInActiveTurn(attentionID) {
+					continue
+				}
 			}
 			kept = append(kept, id)
 		}
@@ -252,7 +183,7 @@ func (jm *jobManager) hasRunningDrainJob() bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	for _, run := range jm.running {
-		if isOwnedDrainJob(run.rec, jm.sessionID) {
+		if job.OwnedShell(run.rec, jm.sessionID) {
 			return true
 		}
 	}
@@ -274,7 +205,7 @@ func (jm *jobManager) runningOwnedShellJobs() (int, time.Time) {
 	count := 0
 	var oldest time.Time
 	for _, run := range jm.running {
-		if !isOwnedDrainJob(run.rec, jm.sessionID) {
+		if !job.OwnedShell(run.rec, jm.sessionID) {
 			continue
 		}
 		count++
@@ -361,9 +292,8 @@ func (s *Session) treeHasOutstandingWork() (bool, error) {
 // armFinalizedJob persists stable shell attention before deleting the job from
 // jm.running, so checking running/pending first and persisted attention second
 // closes the handoff window between them. Attention rows already presented in
-// the currently active turn (attentionCoverageActive && attentionCoveredIDs)
-// are excluded because the model already read them and finishAttentionTurn
-// resolves them on turn exit.
+// the currently active turn's coverage are excluded because the model already
+// read them and finishAttentionTurn resolves them on turn exit.
 func (s *Session) subagentHasDrainableWork() (bool, error) {
 	outstanding, err := s.treeHasOutstandingWork()
 	if err != nil || outstanding {
@@ -386,10 +316,8 @@ func (s *Session) subagentHasDrainableWork() (bool, error) {
 		if !keepAll && !isDelegateUpdateAttentionID(id) {
 			continue
 		}
-		if s.attentionCoverageActive {
-			if _, covered := s.attentionCoveredIDs[id]; covered {
-				continue
-			}
+		if s.attentionCov.HasPresented(id) {
+			continue
 		}
 		return true, nil
 	}
@@ -760,57 +688,12 @@ func (s *Session) subtreeHasLiveComponent() (bool, error) {
 	return false, nil
 }
 
-// delegateAbandonedByDrain reports whether ONE delegate has completed the first
-// grace window. It does not itself license abandonment: production records a
-// generation-scoped second continuous-stall window and abandons only after that
-// whole second window also completes.
-//
-// EXPLICIT STOP: TIME, NOT ACTIVITY. #378 measured silence instead, and could
-// not: every producer of a delegate's activity stamp runs through
-// admitLeaseLocked, which rejects on PendingStopSeq != 0, so a stop-requested
-// delegate CANNOT report activity at all. The honest first-window question for
-// that branch is how long the stop has gone unanswered. A never-stopped
-// delegate remains able to report productive activity, so its branch
-// deliberately reads that clock and restarts window one when it advances.
-//
-// NO RUN COMPLETION. currentRunOpen is the "with no run-completion" half: a
-// delegate whose run has finished is not wedged, it is done, and its terminal
-// packet is deliverable work the drain must still resolve — abandoning it would
-// drop a real delivery.
-//
-// WHY drainStartedAt STANDS IN FOR AN ABSENT REQUEST. In a one-shot run the
-// drain begins at the instant the root issued its terminal communicate: the
-// root has declared the work over. From that instant the whole delegate subtree
-// is treated as stop-requested, which is what brings #317's PRIMARY shape — the
-// delegates the root never stopped at all (video-processing xXLyvs9,
-// count-dataset-tokens MCJx5Pg, filter-js YUcy8do) — inside this predicate. It
-// is also the conservative reading of a journal written before PendingStopAt
-// existed, whose pending stop folds with a zero timestamp: unknown becomes "no
-// earlier than this drain", never "long ago".
-//
-// For an explicit pending stop, window one starts at the durable request time.
-// For a never-stopped delegate it starts at the one-shot drain boundary and any
-// later admitted productive activity restarts it. Stop-requested rows cannot
-// admit activity (the controller fence above), so those two branches are
-// intentionally distinct.
-func delegateAbandonedByDrain(row delegateSnapshot, now, drainStartedAt time.Time) bool {
-	if !row.currentRunOpen {
-		return false
+func (row delegateSnapshot) drainRow() children.DrainRow {
+	return children.DrainRow{
+		DelegateID: row.id, Generation: row.generation, RunOpen: row.currentRunOpen,
+		StopPending: row.pendingStopSeq != 0, StopAt: row.pendingStopAt,
+		ActivityAt: row.latestProductiveActivityAt,
 	}
-	since := row.pendingStopAt
-	if since.IsZero() {
-		if drainStartedAt.IsZero() {
-			return false
-		}
-		since = drainStartedAt
-		if row.latestProductiveActivityAt.After(since) {
-			since = row.latestProductiveActivityAt
-		}
-	}
-	if since.IsZero() {
-		return false
-	}
-	return !now.Before(since.Add(DrainStallTimeout))
 }
 
 // drainAbandonmentReference returns the timestamp that arms the drain's
@@ -872,56 +755,22 @@ func (s *Session) markDrainAbandonedDelegates(now, drainStartedAt time.Time) {
 		// The gate is read off the row this pass already holds, not by
 		// re-snapshotting the controller for each question.
 		if s.childDrainAbandoned(child.id) || s.childFatalRunGated(child.id) || tracked && delegateRowStopGated(row) {
-			s.clearDrainGraceChild(child.id)
+			s.delegateDrain.ClearGrace(child.id)
 			continue
 		}
-		if !tracked || (!s.cfg.TurnEndsProcess && row.pendingStopSeq == 0) || !delegateAbandonedByDrain(row, now, drainStartedAt) {
-			s.clearDrainGraceChild(child.id)
+		if !tracked {
+			s.delegateDrain.ClearGrace(child.id)
 			child.markDrainAbandonedDelegates(now, drainStartedAt)
 			continue
 		}
-		phase, armed := s.drainGraceChildForRow(child.id, row)
-		if !armed {
-			s.recordDrainGraceChild(child.id, row, now)
-			continue
-		}
-		if row.latestProductiveActivityAt.After(phase.latestProductiveActivityAt) {
-			// A never-stopped delegate made productive progress. Restart window
-			// one at that progress stamp rather than carrying a stale phase forward.
-			s.clearDrainGraceChild(child.id)
-			continue
-		}
-		if now.After(phase.secondWindowStartedAt.Add(DrainStallTimeout)) {
-			s.clearDrainGraceChild(child.id)
+		switch s.delegateDrain.AdvanceGrace(child.id, row.drainRow(), now, drainStartedAt, DrainStallTimeout, s.cfg.TurnEndsProcess) {
+		case children.GraceWalkChild:
+			child.markDrainAbandonedDelegates(now, drainStartedAt)
+		case children.GracePending, children.GraceRestarted:
+		case children.GraceAbandoned:
 			s.recordDrainAbandonedChild(child.id, row.id, row.generation, "two drain grace windows passed with its run still open")
-			continue
 		}
 	}
-}
-
-func (s *Session) recordDrainGraceChild(childSessionID string, row delegateSnapshot, now time.Time) {
-	s.drainAbandonedMu.Lock()
-	defer s.drainAbandonedMu.Unlock()
-	if s.drainGraceChildren == nil {
-		s.drainGraceChildren = make(map[string]drainGraceChild)
-	}
-	s.drainGraceChildren[childSessionID] = drainGraceChild{
-		delegateID: row.id, generation: row.generation,
-		latestProductiveActivityAt: row.latestProductiveActivityAt, secondWindowStartedAt: now,
-	}
-}
-
-func (s *Session) clearDrainGraceChild(childSessionID string) {
-	s.drainAbandonedMu.Lock()
-	delete(s.drainGraceChildren, childSessionID)
-	s.drainAbandonedMu.Unlock()
-}
-
-func (s *Session) drainGraceChildForRow(childSessionID string, row delegateSnapshot) (drainGraceChild, bool) {
-	s.drainAbandonedMu.Lock()
-	defer s.drainAbandonedMu.Unlock()
-	phase, ok := s.drainGraceChildren[childSessionID]
-	return phase, ok && phase.delegateID == row.id && phase.generation == row.generation
 }
 
 func (s *Session) childDrainGracePending(childSessionID string) bool {
@@ -932,8 +781,9 @@ func (s *Session) childDrainGracePending(childSessionID string) bool {
 	if !ok || !row.currentRunOpen {
 		return false
 	}
-	_, pending := s.drainGraceChildForRow(childSessionID, row)
-	return pending
+	s.delegateDrain.Lock()
+	defer s.delegateDrain.Unlock()
+	return s.delegateDrain.GracePendingLocked(childSessionID, row.drainRow())
 }
 
 func (s *Session) treeHasDrainGracePending() bool {
@@ -962,12 +812,7 @@ func (s *Session) restartDrainGraceSecondWindows(now time.Time) {
 	if s == nil {
 		return
 	}
-	s.drainAbandonedMu.Lock()
-	for id, phase := range s.drainGraceChildren {
-		phase.secondWindowStartedAt = now
-		s.drainGraceChildren[id] = phase
-	}
-	s.drainAbandonedMu.Unlock()
+	s.delegateDrain.RestartGraceWindows(now)
 	for _, sub := range s.liveDirectSubagents() {
 		sub.mu.Lock()
 		child := sub.sess
@@ -982,9 +827,7 @@ func (s *Session) clearDrainGraceTree() {
 	if s == nil {
 		return
 	}
-	s.drainAbandonedMu.Lock()
-	clear(s.drainGraceChildren)
-	s.drainAbandonedMu.Unlock()
+	s.delegateDrain.ClearGraceWindows()
 	for _, sub := range s.liveDirectSubagents() {
 		sub.mu.Lock()
 		child := sub.sess
@@ -1002,14 +845,7 @@ func (s *Session) clearDrainGraceTree() {
 // reaching the stall watchdog's give-up. Warning at the decision point is the
 // only placement that reports the abandonment on every path.
 func (s *Session) recordDrainAbandonedChild(childSessionID, delegateID string, generation uint64, reason string) {
-	s.drainAbandonedMu.Lock()
-	if s.drainAbandonedChildren == nil {
-		s.drainAbandonedChildren = make(map[string]drainAbandonedChild)
-	}
-	previous, already := s.drainAbandonedChildren[childSessionID]
-	s.drainAbandonedChildren[childSessionID] = drainAbandonedChild{delegateID: delegateID, generation: generation}
-	s.drainAbandonedMu.Unlock()
-	if already && previous.delegateID == delegateID && previous.generation == generation {
+	if !s.delegateDrain.RecordAbandoned(childSessionID, delegateID, generation) {
 		return
 	}
 	if s.delegateController != nil {
@@ -1063,23 +899,9 @@ func (s *Session) childDrainAbandoned(childSessionID string) bool {
 	if !ok {
 		return false
 	}
-	s.drainAbandonedMu.Lock()
-	defer s.drainAbandonedMu.Unlock()
-	abandoned, exists := s.drainAbandonedChildren[childSessionID]
-	return exists && abandoned.generation == row.generation
-}
-
-// drainAbandonedAtGeneration reports whether childSessionID's row was given up
-// on at exactly this generation. drainAbandonedMu is a leaf, so the
-// controller's hold sampler may call this under its own lock.
-func (s *Session) drainAbandonedAtGeneration(childSessionID string, generation uint64) bool {
-	if s == nil || childSessionID == "" {
-		return false
-	}
-	s.drainAbandonedMu.Lock()
-	defer s.drainAbandonedMu.Unlock()
-	abandoned, exists := s.drainAbandonedChildren[childSessionID]
-	return exists && abandoned.generation == generation
+	s.delegateDrain.Lock()
+	defer s.delegateDrain.Unlock()
+	return s.delegateDrain.AbandonedAtGenerationLocked(childSessionID, row.generation)
 }
 
 // clearDrainAbandonedDelegate clears every drain-abandonment stamp recorded
@@ -1090,13 +912,7 @@ func (s *Session) clearDrainAbandonedDelegate(delegateID string) {
 	if s == nil || delegateID == "" {
 		return
 	}
-	s.drainAbandonedMu.Lock()
-	for childSessionID, abandoned := range s.drainAbandonedChildren {
-		if abandoned.delegateID == delegateID {
-			delete(s.drainAbandonedChildren, childSessionID)
-		}
-	}
-	s.drainAbandonedMu.Unlock()
+	s.delegateDrain.ClearAbandonedDelegate(delegateID)
 	if s.delegateController != nil {
 		s.delegateController.clearLaneHeldAttention(delegateID)
 	}
@@ -1116,9 +932,7 @@ func (s *Session) subtreeUndisposableStoppedDelegates() []string {
 			continue
 		}
 		if s.childDrainAbandoned(child.id) {
-			s.drainAbandonedMu.Lock()
-			ids = append(ids, s.drainAbandonedChildren[child.id].delegateID)
-			s.drainAbandonedMu.Unlock()
+			ids = append(ids, s.delegateDrain.AbandonedDelegateID(child.id))
 			continue
 		}
 		ids = append(ids, child.subtreeUndisposableStoppedDelegates()...)
@@ -1265,20 +1079,18 @@ func isNoReportFailure(err error) bool {
 	return errors.Is(err, errBareTextWithoutResultTool) || errors.Is(err, errEmptyResponseExhausted)
 }
 
-// drainJobTree contains the drain loop behind an injectable recheck channel.
+// drainJobTreeWith contains the drain loop behind an injectable recheck channel.
 // Production always passes the session clock's ticker; deterministic tests can
 // explicitly drive rechecks without depending on wall time or advancing every
 // unrelated waiter on a shared fake clock.
-func (s *Session) drainJobTree(ctx context.Context, recheck <-chan time.Time) (string, error) {
-	return s.drainJobTreeWith(ctx, recheck, s.kickDriveTree, s.ProcessInputKind)
-}
-
 func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time, kick func(context.Context) error, process func(context.Context, string, []ImageAttachment, EntryKind) (string, error)) (string, error) {
 	s.clearDrainGraceTree()
 	defer s.clearDrainGraceTree()
 	wake, notify := newDrainWake()
 	s.SetNotifyFunc(notify)
 	defer s.SetNotifyFunc(nil)
+	s.jobTreeDraining.Store(true)
+	defer s.jobTreeDraining.Store(false)
 
 	// The pre-drain turn ended with the run's final answer: watch notifications
 	// queued before it are stale and are cut here, while a completion queued
@@ -1298,9 +1110,9 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	s.settlePresentedDelegateUpdates(drivenUpdates)
 	// drainStartedAt is the instant the root declared the work over: in a
 	// one-shot run this loop starts the moment the coordinator's terminal
-	// communicate ended its turn. It is the reference delegateAbandonedByDrain
-	// uses for a delegate nobody stopped — see its doc. A quiet yield waits for
-	// managed work instead of declaring it over, so it leaves this unarmed.
+	// communicate ended its turn. This starts the first grace window for a
+	// delegate nobody stopped. A quiet yield waits for managed work instead
+	// of declaring it over, so it leaves this unarmed.
 	drainStartedAt := s.drainAbandonmentReference(s.sclock().Now())
 	// bgAnnounced counts undisposed-background-job announcements per job SET
 	// (sorted ids joined). Keying on the set, not a bool, is what lets a job
@@ -1310,7 +1122,8 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	//
 	// bgArmed is the set observed by the previous pass that went on to block in
 	// waitDrainWake: the FIRST announcement fires only when the condition
-	// survives one park. A job that is finishing right now — the ordinary
+	// survives one whole park. A park that a wake cut short does not count,
+	// whatever raised the wake. A job that is finishing right now — the ordinary
 	// launch-background-and-end-turn handoff — finalizes during that park and
 	// its completion wake delivers a notification turn instead, so it is never
 	// announced; a job that is genuinely not finishing meets the next recheck
@@ -1766,6 +1579,9 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 			return lastResult, err
 		}
 		wakePending = wokeByWait
+		if wokeByWait {
+			bgArmed = ""
+		}
 	}
 }
 
@@ -1788,7 +1604,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 // stranded pending is left behind. Like armPendingTerminalNotifications it does
 // NOT skip an already-injected record: an owned pending whose <job-notification>
 // block is already in history but was never marked Delivered (e.g. a crash
-// between appendSteeringTurnDurably and markJobNotificationsDelivered, or an interrupted
+// between appendSteeringTurnDurablyForOwner and markJobNotificationsDelivered, or an interrupted
 // deferred restore) still counts as outstanding, and re-enqueuing it settles it —
 // the delivery path routes an already-injected record to injectedJobNotifs, which
 // marks it Delivered WITHOUT re-appending to history. Unlike arm it appends no
@@ -1804,37 +1620,24 @@ func (s *Session) rematerializeDurablePendings() error {
 	if s.peekNotifications() > 0 {
 		return nil
 	}
-	jm := s.jobManager
-	// A job still in the running map is mid-finalization in armFinalizedJob:
-	// its NotifyPending record is the transient state between the
-	// EventJobNotificationPending append and the NotifyPending→NotifyDelivered
-	// transition (persistStableShellAttention) or the plain owner enqueue, both
-	// of which run before the job is deleted from the running map. Re-enqueuing
-	// such a record during that window double-delivers (issue #140):
-	// armFinalizedJob still owns its notification. rematerialize is for pendings
-	// that survive ONLY in the durable store after the run is gone, so skip any
-	// record whose run is still live.
-	//
-	// The durable load and the running-map snapshot are taken under the SAME
-	// jm.mu hold, for the reason documented on outstandingDrainJobIDs: a
-	// finalizing job is either still in the running map (its delete under jm.mu
-	// is blocked) or its NotifyDelivered append — which precedes that delete —
-	// is already visible to Load. Loading outside the lock would let a
-	// finalization complete between the load and the snapshot, and the stale
-	// NotifyPending record would be re-enqueued after its delivery — the same
-	// extra finalization turn through a narrower window. jm.mu -> store.mu is
-	// the established order; the store never acquires jm.mu.
+	return s.jobManager.enqueueStrandedShellNotifications()
+}
+
+// armFinalizedJob owns the notification until it removes the run under jm.mu.
+// Exclude those runs during the durable load under the same lock: testing live
+// membership later could re-enqueue a pending already delivered by the arm.
+func (jm *jobManager) enqueueStrandedShellNotifications() error {
 	jm.mu.Lock()
 	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		return rec.NotifyState == jobstore.NotifyPending && rec.TerminalGen != "" && isOwnedDrainJob(rec, jm.sessionID)
+		if rec.TerminalGen == "" || !job.PendingShell(rec, jm.sessionID) {
+			return false
+		}
+		_, running := jm.running[rec.JobID]
+		return !running
 	})
 	if err != nil {
 		jm.mu.Unlock()
 		return err
-	}
-	liveRunning := make(map[string]struct{}, len(jm.running))
-	for id := range jm.running {
-		liveRunning[id] = struct{}{}
 	}
 	hook := jm.testOnlyAfterRematerializeDurableLoad
 	jm.mu.Unlock()
@@ -1842,11 +1645,8 @@ func (s *Session) rematerializeDurablePendings() error {
 		hook()
 	}
 	for _, rec := range recs {
-		if _, live := liveRunning[rec.JobID]; live {
-			continue
-		}
 		if jm.enqueue != nil {
-			jm.enqueue(jobNotificationFromRecord(rec))
+			jm.enqueue(delivery.FromRecord(rec))
 		}
 	}
 	return nil

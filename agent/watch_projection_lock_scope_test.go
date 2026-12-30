@@ -3,7 +3,6 @@ package agent
 import (
 	"reflect"
 	"testing"
-	"time"
 )
 
 // sessionVisibleWatch and sessionVisibleHistory are the predicates the
@@ -25,13 +24,11 @@ func sessionVisibleHistory(jm *jobManager) func(watchHistoryEntry) bool {
 func seedWatchProjectionState(jm *jobManager) {
 	live := &watchConfig{
 		watchID: "watch-one", sourcePublic: "self", target: "job_one",
-		createdAt: frozenTestTime, deliveries: 3,
-		deliveryTimes: []time.Time{frozenTestTime, frozenTestTime.Add(time.Second)},
+		createdAt: frozenTestTime, accounting: fullWatchTimeline(),
 	}
 	detached := &watchConfig{
 		watchID: "watch-two", sourcePublic: "self", target: "job_two",
-		createdAt: frozenTestTime, deliveries: 1,
-		deliveryTimes: []time.Time{frozenTestTime},
+		createdAt: frozenTestTime, accounting: watchAccounting(1, frozenTestTime),
 	}
 	jm.mu.Lock()
 	if jm.terminalFlush == nil {
@@ -71,29 +68,19 @@ func TestWatchInspectSnapshotsCollectUnderTheLock(t *testing.T) {
 	}
 	jm.mu.Unlock()
 
-	jm.mu.Lock()
-	var live *watchConfig
-	for _, cfg := range jm.watches {
-		live = cfg
-	}
-	jm.mu.Unlock()
-	if live == nil {
-		t.Fatal("test setup: the installed watch left jm.watches")
-	}
 	for i := range pending {
-		if len(pending[i].cfg.deliveryTimes) == 0 {
-			continue
-		}
-		if &pending[i].cfg.deliveryTimes[0] == &live.deliveryTimes[0] {
-			t.Fatalf("snapshot %d shares the live config's delivery ring; an at-cap delivery rewrites it in place", i)
+		if pending[i].cfg.watchID == "watch-one" {
+			checkFrozenWatchTimeline(t, jm, &pending[i].cfg)
+			return
 		}
 	}
+	t.Fatal("list omitted the live watch")
 }
 
 // TestWatchInspectSnapshotsPreserveRowsAndOrder pins that the collector plus the
-// pure formatter reproduce exactly what watchListToolResult and
-// watchListToolResultForReceiver returned before the split: the same rows in
-// the same (source, id) order, over the same three sources.
+// pure formatter reproduce exactly what watchListToolResult returns: the same
+// rows in the same (source, id) order, over the same three sources. The
+// receiver list returns only the rows keyed to its receiver.
 func TestWatchInspectSnapshotsPreserveRowsAndOrder(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
@@ -116,19 +103,9 @@ func TestWatchInspectSnapshotsPreserveRowsAndOrder(t *testing.T) {
 		t.Fatalf("session list = %+v, want 2 watches (1 live + 1 detached) and 1 recent", wantSession)
 	}
 
-	recvVisible := func(cfg *watchConfig) bool {
-		return watchConfigMatchesReceiver(cfg, "RS", "RD")
-	}
-	recvHistory := func(h watchHistoryEntry) bool {
-		return watchHistoryMatchesReceiver(h, "RS", "RD")
-	}
-	recvPending, recvEntries := jm.watchInspectSnapshots(recvVisible, recvHistory)
-	wantReceiver := formatWatchListInspectResult(recvPending, recvEntries)
-	if got := jm.watchListToolResultForReceiver("RS", "RD"); !reflect.DeepEqual(got, wantReceiver) {
-		t.Fatalf("watchListToolResultForReceiver = %+v, want the pure formatter's %+v", got, wantReceiver)
-	}
-	if wantReceiver.Count != 1 || len(wantReceiver.RecentWatches) != 0 {
-		t.Fatalf("receiver list = %+v, want just the receiver-matching live watch", wantReceiver)
+	got := jm.watchListToolResultForReceiverShapes("RS", "RD")
+	if got.Count != 1 || len(got.Watches) != 1 || got.Watches[0].WatchID != "watch-recv" || len(got.RecentWatches) != 0 {
+		t.Fatalf("receiver list = %+v, want just the receiver-matching live watch", got)
 	}
 }
 
@@ -149,22 +126,14 @@ func TestFindWatchInspectSnapshotCollectsUnderTheLock(t *testing.T) {
 	}
 	jm.mu.Unlock()
 
-	jm.mu.Lock()
-	var live *watchConfig
-	for _, cfg := range jm.watches {
-		live = cfg
-	}
-	jm.mu.Unlock()
-	if len(match.cfg.deliveryTimes) != 2 || &match.cfg.deliveryTimes[0] == &live.deliveryTimes[0] {
-		t.Fatalf("finder's ring = %v shares the live ring %v", match.cfg.deliveryTimes, live.deliveryTimes)
-	}
 	got := match.result()
-	if !got.Watching || got.WatchID != "watch-one" || got.Deliveries != 3 {
+	if !got.Watching || got.WatchID != "watch-one" || got.Deliveries != watchDeliveryTimeCap {
 		t.Fatalf("formatted match = %+v, want the live watch-one row", got)
 	}
 	if want := jm.inspectWatchByID("watch-one"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("finder+format = %+v, want inspectWatchByID's %+v", got, want)
 	}
+	checkFrozenWatchTimeline(t, jm, &match.cfg)
 
 	// The detached and history legs resolve through the same finder, and a
 	// missing id reports no match.

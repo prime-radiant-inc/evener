@@ -16,9 +16,9 @@ import (
 type Agent struct {
 	Name         string              // agent name (unqualified)
 	Description  string              // when-to-use description shown to the model
-	Model        string              // "inherit", "sonnet", "opus", "haiku"
+	Model        string              // "inherit" or a preferred model reference that can change instances
 	Color        string              // display color hint from frontmatter
-	AllTools     bool                // when true, the agent may use every tool (Tools is ignored)
+	AllTools     bool                // request all tools allowed by child policy
 	Tools        []string            // evener canonical names (mapped at load time)
 	Skills       []string            // skill names to auto-inject at dispatch time
 	Tasks        []task.TaskTemplate // default workflow tasks from YAML
@@ -39,8 +39,9 @@ func splitCommaList(s string) []string {
 }
 
 // ParseAgent parses a markdown file with YAML frontmatter into an Agent.
-// Required frontmatter fields: name, description.
-// Optional: model, color, tools (mapped to evener canonical names, or the scalar string "all"), skills (plain strings).
+// It requires nonempty name and description strings. Optional fields are
+// model, color, tools, skills, and tasks. Dispatch resolves model preferences
+// and skill names and applies tool policy.
 func ParseAgent(data []byte, pluginName string) (Agent, error) {
 	doc, err := frontmatter.Parse(string(data))
 	if err != nil {
@@ -50,11 +51,11 @@ func ParseAgent(data []byte, pluginName string) (Agent, error) {
 	getString := func(key string) (string, error) {
 		v, ok := doc.Meta[key]
 		if !ok {
-			return "", fmt.Errorf("agent missing required field %q", key)
+			return "", &AgentFieldError{Field: key, Missing: true}
 		}
 		s, ok := v.(string)
 		if !ok || s == "" {
-			return "", fmt.Errorf("agent field %q must be a non-empty string", key)
+			return "", &AgentFieldError{Field: key}
 		}
 		return s, nil
 	}
@@ -227,4 +228,18 @@ func discoverPluginAgents(pluginDir string, agentsOverride json.RawMessage, plug
 	}
 
 	return agents, skipped, nil
+}
+
+// AgentFieldError reports an agent definition whose required frontmatter
+// field is missing or not a non-empty string.
+type AgentFieldError struct {
+	Field   string
+	Missing bool
+}
+
+func (e *AgentFieldError) Error() string {
+	if e.Missing {
+		return fmt.Sprintf("agent missing required field %q", e.Field)
+	}
+	return fmt.Sprintf("agent field %q must be a non-empty string", e.Field)
 }

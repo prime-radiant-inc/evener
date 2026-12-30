@@ -19,15 +19,22 @@ changes; keep implementation history in Git and pull requests.
 - [ACP harnesses](acp-harnesses.md): register a runtime on its workspace host,
   qualify the installation, give its sessions Evener's MCP tools, and recover a
   foreign thread.
+- [Session replies](session-replies.md) covers updates, final reports,
+  quiet waits, and what can wake each kind of session.
 - [Session activity](session-activity.md): scoped delegate, job and watch reads,
   navigation boundaries, pagination and shared recovery ownership.
+- [Session questions](session-questions.md) covers the pending set,
+  [web form](session-questions.md#answer-a-question-in-the-browser),
+  conditional replies, and recovery.
 - [Attention navigation](attention-navigation.md): the Needs-you tier's
   membership rule, the web's floating Next-needs-you control and its history
   retention, composer Stop, failed-turn Retry and where a session opens.
-- [Manager workflow](../automation.md#manager-sessions): an immutable session
-  start parameter for anyone authorized to start a session. Managers discover,
-  observe and act on sessions reachable through their own hub, with local and
-  remote watches and worker creation on any reachable host (local by default).
+- [Session status and browser alerts](session-status.md) traces daemon
+  probes, roster updates, attention counts, and notification delivery.
+- [Manager workflow](../automation.md#manager-sessions): the hub offers this
+  immutable start option for native Evener sessions. Managers discover,
+  observe and act on sessions reachable through their own hub. Native Managers
+  with `delegate` can start independent workers on any reachable host (local by default).
   The daemon owns status;
   web and native show a read-only indication. Ownership stays in the existing session, hub, input,
   history and watch subsystems.
@@ -77,6 +84,11 @@ than an error state. The direction of the skew decides who adapts:
 | Phone or web client and hub | The client works with a hub on the supported protocol floor (`evener-appwire-v7`), including the combined update/apply path. A hub older than v7 is below the floor: the client reports that the hub must be upgraded on its host, because no client action can reach it. | Hub code carries no fallback for an older phone app. |
 | Local hub and remote hub over SSH | The local hub works with an older remote hub. | Remote-side code carries no fallback for a newer local hub. |
 | On-disk state | Every persisted format stays readable and every migration stays, because users skip versions. | Nothing is dropped on a time window alone. |
+
+One window runs the other way: from the installation of an update until the hub
+restarts, the old hub starts new and resumed sessions with the new program
+([details](../internals/evener-hub-operations.md#updating-the-hub-from-settings)). Restarting the hub
+ends it.
 
 The iPhone checks the paired hub's capabilities when offering an action.
 Shared items stay on the phone until their destination draft saves them.

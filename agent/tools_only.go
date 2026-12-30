@@ -13,7 +13,10 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -168,23 +171,23 @@ func (s *Session) DrainExternalNotifications(deliver func(ExternalNotification) 
 		s.requeueJobNotifications(unverified)
 	}
 	for _, d := range deliverable {
-		n := d.notification
+		n := d.Notification
 		block := formatJobNotificationBlock(n, s.terminalNotificationExcerpt(n), reader)
-		if len(n.finalSilenceReminderJobs) > 0 {
-			block += "\n" + longRunningJobsFinalNotice(n.finalSilenceReminderJobs, s.canInstructTool("job_watch"))
+		if len(n.FinalSilenceReminderJobs) > 0 {
+			block += "\n" + longRunningJobsFinalNotice(n.FinalSilenceReminderJobs, s.canInstructTool("job_watch"))
 		}
 		if err := deliver(ExternalNotification{
 			Kind:  events.SteeringKindNotification,
 			JobID: n.JobID,
 			Text:  block,
 		}); err != nil {
-			s.requeueJobNotifications([]jobNotification{n})
+			s.requeueJobNotifications([]delivery.JobNotification{n})
 			continue
 		}
 		if failed := s.markJobNotificationsDelivered([]deliverableJobNotification{d}); len(failed) > 0 {
 			s.requeueJobNotifications(failed)
 		}
-		if d.watchJM != nil {
+		if d.Watch.jm != nil {
 			s.settleDeliveredWatchNotification(s.sessionCtx, d)
 		}
 	}
@@ -230,10 +233,10 @@ func (s *Session) DrainExternalNotificationsBatch(deliver func([]ExternalNotific
 	steering := s.drainSteering()
 	batch := make([]ExternalNotification, 0, len(deliverable)+len(steering))
 	for _, d := range deliverable {
-		n := d.notification
+		n := d.Notification
 		block := formatJobNotificationBlock(n, s.terminalNotificationExcerpt(n), reader)
-		if len(n.finalSilenceReminderJobs) > 0 {
-			block += "\n" + longRunningJobsFinalNotice(n.finalSilenceReminderJobs, s.canInstructTool("job_watch"))
+		if len(n.FinalSilenceReminderJobs) > 0 {
+			block += "\n" + longRunningJobsFinalNotice(n.FinalSilenceReminderJobs, s.canInstructTool("job_watch"))
 		}
 		batch = append(batch, ExternalNotification{
 			Kind:  events.SteeringKindNotification,
@@ -252,7 +255,7 @@ func (s *Session) DrainExternalNotificationsBatch(deliver func([]ExternalNotific
 	}
 	if err := deliver(batch); err != nil {
 		if len(deliverable) > 0 {
-			s.requeueJobNotifications(jobNotifications(deliverable))
+			s.requeueJobNotifications(delivery.Notifications[watchSendSettlement](deliverable))
 		}
 		if len(steering) > 0 {
 			s.prependSteering(steering)
@@ -264,7 +267,7 @@ func (s *Session) DrainExternalNotificationsBatch(deliver func([]ExternalNotific
 			s.requeueJobNotifications(failed)
 		}
 		for _, d := range deliverable {
-			if d.watchJM != nil {
+			if d.Watch.jm != nil {
 				s.settleDeliveredWatchNotification(s.sessionCtx, d)
 			}
 		}
@@ -281,11 +284,10 @@ func (s *Session) SyncExternalNotes(humanNote, agentNote string, urls []schema.S
 	s.notesUpdateMu.Lock()
 	defer s.notesUpdateMu.Unlock()
 	s.mu.Lock()
-	s.agentNote = agentNote
-	s.sessionURLs = append([]schema.SessionURL(nil), urls...)
+	s.notes.RestoreAgentNote(agentNote)
+	s.notes.RestoreURLs(urls)
 	s.mu.Unlock()
-	next := s.committedNotesBaseLocked(&humanNote)
-	s.notesCommitted.Store(&next)
+	s.commitNotesLocked(&humanNote)
 }
 
 // SyncExternalSkills restores persisted skill activation inventory onto a
@@ -311,8 +313,7 @@ func (s *Session) SyncExternalHumanNote(humanNote string) {
 	}
 	s.notesUpdateMu.Lock()
 	defer s.notesUpdateMu.Unlock()
-	next := s.committedNotesBaseLocked(&humanNote)
-	s.notesCommitted.Store(&next)
+	s.commitNotesLocked(&humanNote)
 }
 
 // RunExternalURLRemove serializes an external AppWire URL removal against
@@ -416,11 +417,26 @@ func (s *Session) TakeExternalStartupContext() ([]string, string) {
 // BeginExternalTurn makes the lineage of claim's input the lineage of whatever
 // a ToolsOnly session's tools do until the next turn.
 func (s *Session) BeginExternalTurn(claim HeadlessInputClaim) {
+	// Genuine human turns reset the peer-message exchange count, and an
+	// incoming peer message seeds the exchange count from its own carried
+	// lineage so a human-renewed exchange does not inherit stale retained IDs.
+	seedSessionMessages := (claim.Kind == HeadlessInputStart || claim.Kind == HeadlessInputQueue) && claim.Actor.Kind != "manager"
+	for _, steer := range claim.Steering {
+		if (steer.Source == events.SteeringSourceUser && steer.SteeringKind != events.SteeringKindHumanNote && steer.Actor.Kind != "manager") ||
+			steer.SteeringKind == events.SteeringKindSessionMessage {
+			seedSessionMessages = true
+			break
+		}
+	}
 	var lineage *provenance.Causal
 	for _, steer := range claim.Steering {
 		lineage = provenance.Union(lineage, steer.Provenance)
 	}
-	s.replaceActiveProvenance(lineage)
+	if seedSessionMessages {
+		s.replaceActiveProvenance(lineage)
+	} else {
+		s.replaceActiveProvenanceKeepingSessionMessages(lineage)
+	}
 }
 
 // ClearExternalPendingAsk clears any pending ask_user questions on a ToolsOnly
@@ -442,22 +458,7 @@ func (s *Session) RebindExternalPendingAskCallID(oldCallID, newCallID string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	changed := false
-	for i := range s.askPending {
-		if s.askPending[i].CallID == oldCallID {
-			s.askPending[i].CallID = newCallID
-			changed = true
-		}
-	}
-	for i := range s.askPendingCallIDs {
-		if s.askPendingCallIDs[i].CallID == oldCallID {
-			s.askPendingCallIDs[i].CallID = newCallID
-			changed = true
-		}
-	}
-	if changed {
-		s.askPendingRevision++
-	}
+	s.questions.RebindCallID(oldCallID, newCallID)
 }
 
 // RestoreExternalPendingAskFromTranscript scans a resumed full-mode ACP
@@ -491,59 +492,14 @@ func (s *Session) RestoreExternalPendingAskFromTranscript(path string) {
 		}
 		turns = append(turns, entry.Turn)
 	}
-	pending := deriveExternalRestoredAskPending(turns)
+	pending := admission.DeriveExternalRestoredAskPending(turns)
 	if len(pending) == 0 {
 		return
 	}
 	s.mu.Lock()
-	s.setAskPendingLocked(pending)
+	s.questions.Replace(pending)
+	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
-}
-
-// deriveExternalRestoredAskPending collects unanswered ask_user questions from
-// a full-mode ACP transcript. Unlike native Evener sessions (where ask_user
-// ends the turn immediately), an ACP harness may emit trailing assistant text
-// or additional tool calls after calling ask_user before ending its turn, so
-// this scans forward from the last resolving boundary and keeps every
-// non-error ask_user result unless that turn settled as interrupted (Stop).
-func deriveExternalRestoredAskPending(turns []schema.Turn) []askQuestion {
-	start := 0
-	for i, turn := range slices.Backward(turns) {
-		if turnResolvesAskBoundary(turn, nil) {
-			start = i + 1
-			break
-		}
-	}
-	interruptedTurns := map[string]bool{}
-	for i := start; i < len(turns); i++ {
-		if turns[i].Kind == schema.TurnCompletion && turns[i].Completion != nil && turns[i].Completion.Status == schema.TurnInterrupted {
-			if turns[i].TurnID == "" {
-				return nil
-			}
-			interruptedTurns[turns[i].TurnID] = true
-		}
-	}
-	var pending []askQuestion
-	for i := start; i < len(turns); i++ {
-		turn := turns[i]
-		if turn.Kind != schema.TurnToolResults {
-			continue
-		}
-		if turn.TurnID != "" && interruptedTurns[turn.TurnID] {
-			continue
-		}
-		wantIDs := map[string]bool{}
-		for _, part := range turn.Message.Content {
-			if res := part.ToolResult; res != nil && res.Name == askUserToolName && !res.IsError && res.ToolCallID != "" {
-				wantIDs[res.ToolCallID] = true
-			}
-		}
-		if len(wantIDs) == 0 {
-			continue
-		}
-		pending = append(pending, questionsFromAskCalls(turns, i, wantIDs)...)
-	}
-	return pending
 }
 
 // IsJobStoreClosed reports whether err failed because a closing or retired
@@ -574,13 +530,13 @@ func (s *Session) RenderExternalPostCompactionHandoff(ctx context.Context, noteT
 				continue
 			}
 			source := entry.Ordinary.Identity
-			inv := skillInvocation{
+			inv := skillstate.Invocation{
 				Name:         name,
 				Route:        "compaction_reload",
 				InvocationID: "acp-compact:" + name,
 				Source:       &source,
 			}
-			prepared, err := s.prepareSkillActivations(ctx, []skillInvocation{inv})
+			prepared, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{inv})
 			if err != nil {
 				parts = append(parts, fmt.Sprintf("Skill %q could not be reloaded after compaction: %v", name, err))
 				continue

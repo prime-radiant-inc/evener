@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"regexp"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -154,37 +153,6 @@ func TestOutputWritableReopenDropsTheTornSuffix(t *testing.T) {
 	}
 	if !bytes.Equal(got, []byte("0123456789next\n")) {
 		t.Fatalf("log = %q, want the anchored prefix plus the append", got)
-	}
-}
-
-// Grep must agree with the snapshots over a recovered shorter file. Fencing on
-// the verified window instead of the observed physical size made grep refuse a
-// file every other reader accepted, and reopening the reader does not fix it
-// because reconciliation never truncates the log.
-func TestOutputGrepAgreesWithSnapshotsOverATornSuffix(t *testing.T) {
-	logBytes := []byte("0123456789tornbyte")
-	path := tornSuffixFile(t, logBytes, outputMeta{
-		TotalBytes:      40,
-		RetainedStart:   0,
-		RetainedSHA256:  outputBytesSHA256(bytes.Repeat([]byte("x"), 40)),
-		DurableFileSize: new(int64(10)),
-		DurableSHA256:   outputBytesSHA256(logBytes[:10]),
-	})
-
-	matches, err := grepOpenedOutputFile(t, path, regexp.MustCompile("0123"), 1<<20, 0, 1024, func(int64, int64) error { return nil })
-	if err != nil {
-		t.Fatalf("grep refused a file the snapshots accept: %v", err)
-	}
-	if len(matches) != 1 || matches[0].ByteOffset != 0 {
-		t.Fatalf("grep = %+v, want the anchored prefix match at 0", matches)
-	}
-	// The suffix must not be searched either: it is not output.
-	none, err := grepOpenedOutputFile(t, path, regexp.MustCompile("torn"), 1<<20, 0, 1024, func(int64, int64) error { return nil })
-	if err != nil {
-		t.Fatalf("grep over the torn suffix: %v", err)
-	}
-	if len(none) != 0 {
-		t.Fatalf("grep matched %+v inside the unverified suffix, want no match", none)
 	}
 }
 

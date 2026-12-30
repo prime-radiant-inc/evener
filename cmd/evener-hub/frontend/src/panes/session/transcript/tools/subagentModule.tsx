@@ -172,7 +172,8 @@ function useChildHistory(ref: string | undefined, preview: boolean) {
   );
   const detail = useMemo(() => {
     if (!turns) return;
-    const realTurns = turns.filter((t) => t.id !== SYSTEM_PRELUDE_TURN_ID);
+    // A turn that was cut off before it recorded anything is in no page of history that is read anew.
+    const realTurns = turns.filter((t) => t.id !== SYSTEM_PRELUDE_TURN_ID && t.items.length > 0);
     return {
       ref,
       quotes: deriveQuotes(turns.flatMap((t) => t.items)).slice(-RECENT_QUOTES_CAP),

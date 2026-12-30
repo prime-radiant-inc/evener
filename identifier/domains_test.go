@@ -6,72 +6,30 @@ import (
 )
 
 func TestGeneratedIDDomains(t *testing.T) {
-	tests := []struct {
-		name     string
-		prefix   string
-		newID    func() (string, error)
-		validate func(string) error
-	}{
-		{"session", "", NewSessionID, ValidateSessionID},
-		{"installation", "", NewInstallationID, ValidateInstallationID},
-		{"delegate", "dlg_", NewDelegateID, ValidateDelegateID},
-		{"watch", "watch_", NewWatchID, ValidateWatchID},
-		{"watch-generation", "wg_", NewWatchGeneration, ValidateWatchGeneration},
-		{"watch-delivery", "wd_", NewWatchDeliveryID, ValidateWatchDeliveryID},
-		{"agent-call", "ag_", NewAgentCallID, ValidateAgentCallID},
-		{"api-attempt", "att_", NewAPIAttemptID, ValidateAPIAttemptID},
-		{"synthetic-call", "call_", NewSyntheticCallID, ValidateSyntheticCallID},
-		{"client-mutation", "", NewClientMutationID, ValidateClientMutationID},
-		{"terminal-generation", "", NewTerminalGeneration, ValidateTerminalGeneration},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := tt.newID()
-			if err != nil {
-				t.Fatal(err)
+	for _, dc := range domainCases() {
+		t.Run(dc.name, func(t *testing.T) {
+			got := dc.mint()
+			if len(got) != len(dc.prefix)+22 || !strings.HasPrefix(got, dc.prefix) {
+				t.Errorf("%q: %q", dc.name, got)
 			}
-			if len(got) != len(tt.prefix)+22 || !strings.HasPrefix(got, tt.prefix) {
-				t.Errorf("%q: %q", tt.name, got)
-			}
-			if err := tt.validate(got); err != nil {
-				t.Errorf("%s: %v", tt.name, err)
+			if err := dc.validate(got); err != nil {
+				t.Errorf("%s: %v", dc.name, err)
 			}
 		})
 	}
 }
 
 func TestGeneratedIDValidatorsRejectWrongDomain(t *testing.T) {
-	tests := []struct {
-		name     string
-		prefix   string
-		newID    func() (string, error)
-		validate func(string) error
-	}{
-		{"session", "", NewSessionID, ValidateSessionID},
-		{"installation", "", NewInstallationID, ValidateInstallationID},
-		{"delegate", "dlg_", NewDelegateID, ValidateDelegateID},
-		{"watch", "watch_", NewWatchID, ValidateWatchID},
-		{"watch-generation", "wg_", NewWatchGeneration, ValidateWatchGeneration},
-		{"watch-delivery", "wd_", NewWatchDeliveryID, ValidateWatchDeliveryID},
-		{"agent-call", "ag_", NewAgentCallID, ValidateAgentCallID},
-		{"api-attempt", "att_", NewAPIAttemptID, ValidateAPIAttemptID},
-		{"synthetic-call", "call_", NewSyntheticCallID, ValidateSyntheticCallID},
-		{"client-mutation", "", NewClientMutationID, ValidateClientMutationID},
-		{"terminal-generation", "", NewTerminalGeneration, ValidateTerminalGeneration},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			valid, err := tt.newID()
-			if err != nil {
-				t.Fatal(err)
-			}
+	for _, dc := range domainCases() {
+		t.Run(dc.name, func(t *testing.T) {
+			valid := dc.mint()
 			for name, input := range map[string]string{
-				"wrong prefix": "wrong_" + valid[len(tt.prefix):],
-				"ULID":         tt.prefix + strings.Repeat("0", 26),
+				"wrong prefix": "wrong_" + valid[len(dc.prefix):],
+				"ULID":         dc.prefix + strings.Repeat("0", 26),
 				"truncated":    valid[:len(valid)-1],
 			} {
 				t.Run(name, func(t *testing.T) {
-					if err := tt.validate(input); err == nil {
+					if err := dc.validate(input); err == nil {
 						t.Fatalf("accepted %q", input)
 					}
 				})

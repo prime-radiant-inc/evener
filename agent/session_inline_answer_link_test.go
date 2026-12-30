@@ -37,12 +37,12 @@ func TestAskUser_AnswerLinkInlineSuccessiveQuestions(t *testing.T) {
 	}
 	adapter.setStepAt(0, func(req llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(
-			askUserCall("ask1", askUserArgsValid()),
+			agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()),
 			llm.ToolCallData{ID: "barrier", Name: "shell", Arguments: shellArgs},
 		)
 	})
 	adapter.appendSteps(func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("ask2", askUserArgsValid()))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("ask2", agenttest.AskUserArgsValid()))
 	})
 	adapter.appendSteps(func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "completed") })
 	process := make(chan error, 1)

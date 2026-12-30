@@ -4,7 +4,9 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // No-send watch delivery remains live-only by design. The durable registry names
@@ -17,12 +19,12 @@ func TestNoSendReceiverWatchFiresWithoutLeavingDurableEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
-	var received []jobNotification
-	installed, err := jm.configureWatch(watchArgs{
+	var received []delivery.JobNotification
+	installed, err := jm.configureWatch(watch.Request{
 		Target:            rec.JobID,
 		OutputMatch:       "ready",
 		ReceiverSessionID: "S-parent",
-		ReceiverNotify:    func(n jobNotification) { received = append(received, n) },
+		ReceiverNotify:    func(n delivery.JobNotification) { received = append(received, n) },
 	})
 	if err != nil {
 		t.Fatalf("install receiver watch: %v", err)
@@ -75,7 +77,7 @@ func TestRestartCancelsNoSendReceiverWatchWithSystemNotification(t *testing.T) {
 		t.Fatalf("restart cancellation message = %q, want exact system notification", callbackWatchesCancelledAtRestartMessage)
 	}
 	stateDir := t.TempDir()
-	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(jobNotification) {})
+	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("new job manager: %v", err)
 	}
@@ -84,18 +86,18 @@ func TestRestartCancelsNoSendReceiverWatchWithSystemNotification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
-	if _, err := original.configureWatch(watchArgs{
+	if _, err := original.configureWatch(watch.Request{
 		Target:            rec.JobID,
 		OutputMatch:       "ready",
 		ReceiverSessionID: "S-parent",
-		ReceiverNotify:    func(jobNotification) {},
+		ReceiverNotify:    func(delivery.JobNotification) {},
 	}); err != nil {
 		t.Fatalf("install receiver watch: %v", err)
 	}
 	crashJobManager(t, original)
 
-	var received []jobNotification
-	restartJobManager(t, stateDir, testOwnerSessionID, func(n jobNotification) {
+	var received []delivery.JobNotification
+	restartJobManager(t, stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
 		received = append(received, n)
 	})
 
@@ -122,11 +124,11 @@ func TestRestartCancellationRoutesThroughParentSystemNotificationQueue(t *testin
 	}
 
 	parent.mu.Lock()
-	if len(parent.steeringQueue) != 1 {
+	if len(parent.inbox.SteeringSnapshot()) != 1 {
 		parent.mu.Unlock()
-		t.Fatalf("parent steering queue = %+v, want one system notification", parent.steeringQueue)
+		t.Fatalf("parent steering queue = %+v, want one system notification", parent.inbox.SteeringSnapshot())
 	}
-	message := parent.steeringQueue[0]
+	message := parent.inbox.SteeringSnapshot()[0]
 	parent.mu.Unlock()
 	if message.Text != callbackWatchesCancelledAtRestartMessage {
 		t.Errorf("system notification text = %q, want %q", message.Text, callbackWatchesCancelledAtRestartMessage)

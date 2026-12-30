@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/llm"
 )
 
@@ -333,17 +334,13 @@ func (s *TaskStore) ensureAvailableLocked() error {
 	return s.loadErrorLocked()
 }
 
-// save writes the task list to disk atomically.
-func (s *TaskStore) save() error {
-	return s.saveTasks(s.tasks)
-}
-
 // saveTasks writes a supplied task snapshot atomically without changing the
 // in-memory store. It lets a combined mutation persist its fully validated
-// staged state before committing that state under the data lock.
+// staged state before committing that state under the data lock. The snapshot
+// is on disk when it returns; a refused one leaves the file as it was.
 func (s *TaskStore) saveTasks(tasks []Task) error {
 	dir := filepath.Dir(s.path)
-	if err := s.fs.MkdirAll(dir, 0o755); err != nil {
+	if err := fsatomic.MkdirAllFS(s.fs, dir, 0o755); err != nil {
 		return fmt.Errorf("create tasks dir: %w", err)
 	}
 
@@ -352,15 +349,22 @@ func (s *TaskStore) saveTasks(tasks []Task) error {
 		return fmt.Errorf("marshal tasks: %w", err)
 	}
 
-	tmp := s.path + ".tmp"
-	if err := afero.WriteFile(s.fs, tmp, data, 0o644); err != nil {
-		return fmt.Errorf("write temp: %w", err)
+	previous, err := afero.ReadFile(s.fs, s.path)
+	first := os.IsNotExist(err)
+	if err != nil && !first {
+		return fmt.Errorf("read saved tasks: %w", err)
 	}
-	if err := s.fs.Rename(tmp, s.path); err != nil {
-		_ = s.fs.Remove(tmp)
-		return fmt.Errorf("rename: %w", err)
+	err = fsatomic.WriteFS(s.fs, s.path, data, 0o644)
+	published := err == nil || errors.Is(err, fsatomic.ErrPublished)
+	if err == nil {
+		return nil
 	}
-	return nil
+	if published && first {
+		_ = s.fs.Remove(s.path)
+	} else if published {
+		_ = fsatomic.WriteFS(s.fs, s.path, previous, 0o644)
+	}
+	return fmt.Errorf("save tasks: %w", err)
 }
 
 // cloneTasksForReturn returns a deep, non-nil copy of a store-owned task list.
@@ -775,9 +779,9 @@ func (s *TaskStore) updateLocked(updates []TaskUpdate) (map[int]bool, error) {
 			}
 		}
 		if blockers == 1 {
-			return nil, fmt.Errorf("only one task may be in_progress; %d %q is currently in_progress — complete or defer it in the same updates array", blocker.ID, blocker.Description)
+			return nil, &TaskInProgressBlockerError{TaskID: blocker.ID, TaskDescription: blocker.Description}
 		}
-		return nil, fmt.Errorf("only one task may be in_progress at a time; update would result in %d", inProgressCount)
+		return nil, &TaskInProgressCountError{Count: inProgressCount}
 	}
 
 	// Validate dependency changes against the PROJECTED graph up front — like the
@@ -913,4 +917,27 @@ func (s *TaskStore) validateUpdateIDsLocked(updates []TaskUpdate) error {
 		}
 	}
 	return nil
+}
+
+// TaskInProgressBlockerError reports an update refused because a task stays
+// in_progress while another task would also be in_progress. It names the
+// blocking task.
+type TaskInProgressBlockerError struct {
+	TaskID          int
+	TaskDescription string
+}
+
+func (e *TaskInProgressBlockerError) Error() string {
+	return fmt.Sprintf("only one task may be in_progress; %d %q is currently in_progress — complete or defer it in the same updates array", e.TaskID, e.TaskDescription)
+}
+
+// TaskInProgressCountError reports an update refused because it would leave
+// more than one task in_progress. Count is the number of tasks that would be
+// in_progress.
+type TaskInProgressCountError struct {
+	Count int
+}
+
+func (e *TaskInProgressCountError) Error() string {
+	return fmt.Sprintf("only one task may be in_progress at a time; update would result in %d", e.Count)
 }

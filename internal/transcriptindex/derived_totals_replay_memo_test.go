@@ -6,8 +6,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
-	"primeradiant.com/evener/llm"
 )
 
 // TestDerivedTotalsReplayOwnsItsMemo is the regression a review asked for, and
@@ -26,11 +24,7 @@ import (
 // because the announce leaves no committed record distinguishing it from a
 // re-announcement.
 func TestDerivedTotalsReplayOwnsItsMemo(t *testing.T) {
-	header := transcript.Header{SessionID: "s", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"}
-	usageTurn := func(turn schema.Turn, input, output int) schema.Turn {
-		turn.Usage = llm.Usage{InputTokens: input, OutputTokens: output, TotalTokens: input + output}
-		return turn
-	}
+	header := derivedTotalsHeader()
 	fx := fixture{name: "derived-replay-memo", header: header, lines: []fixtureLine{
 		entryLine(opens("t1", schema.TurnSpanExecution, user("q"))),
 		entryLine(usageTurn(opens("t1", schema.TurnSpanExecution, user("q")), 100, 10)),

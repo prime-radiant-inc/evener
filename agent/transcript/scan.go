@@ -42,7 +42,8 @@ type ScanResult struct {
 //     DefaultMaxLineBytes); an over-limit record fails the scan with
 //     ErrLineTooLong.
 //   - An unterminated final line is skipped and reported as TornTail. Any
-//     corrupt complete line fails the scan.
+//     corrupt complete line fails the scan. The lines of a compaction commit
+//     that the torn line cut short are skipped with it (see SettledReader).
 //   - Read, header and entry failures are returned as *LineError. A transcript
 //     with no header is ErrUnsupportedFormat and ErrMissingHeader.
 //   - visit receives each entry with its trimmed raw line, which the caller
@@ -53,7 +54,7 @@ type ScanResult struct {
 // Callers that must track byte offsets, resume past an over-limit record, or
 // read a range of the file keep their own loop over ReadLine.
 func Scan(ctx context.Context, r io.Reader, maxLineBytes int, visit func(line []byte, entry Entry) error) (ScanResult, error) {
-	reader := bufio.NewReaderSize(r, 64*1024)
+	reader := bufio.NewReaderSize(SettledReader(r), 64*1024)
 	var result ScanResult
 	headerRead := false
 	lineNumber := 0

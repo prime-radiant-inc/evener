@@ -107,6 +107,14 @@
   color: var(--ink-low);
 }
 
+/* A row's title and, under it, the message snippet the hub sent. */
+.body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .title {
   composes: truncate from "../../styles/text.module.css";
   flex: 1 1 auto;
@@ -137,11 +145,30 @@
   font-size: var(--font-size-caption);
 }
 
+/* A snippet keeps the matched words in view. The hub opens it with up to 40
+ * characters of context, which a single truncated line can spend entirely
+ * before the marked words on any layout, so the line wraps to a second one. */
 .snippet {
-  composes: truncate from "../../styles/text.module.css";
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   flex: 1 1 auto;
   min-width: 0;
   color: var(--ink-mid);
+}
+
+/* A snippet's context before its first matched word. */
+.snippetLead {
+  display: inline;
+}
+
+@media (max-width: 599px) {
+  /* A phone-width row's snippet gives both of its lines to the matched words:
+   * the leading context alone can fill them. */
+  .snippetLead {
+    display: none;
+  }
 }
 
 .mark {

@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// reasonRuntimeLost marks an end that nobody saw: the job's runtime was gone
+// before it reported one.
+const reasonRuntimeLost = "runtime_lost"
+
 // Reconcile finalizes records whose durable state is running but which have no
 // live in-memory runtime, returning one job_finished event per such job
 // (stopped/runtime_lost, with a freshly minted terminal_generation). Records
@@ -27,7 +31,7 @@ func Reconcile(records map[string]*JobRecord, liveJobIDs map[string]bool, now ti
 			TS:          now,
 			JobID:       id,
 			Status:      StatusStopped,
-			Reason:      "runtime_lost",
+			Reason:      reasonRuntimeLost,
 			EndedAt:     &ended,
 			TerminalGen: NewTerminalGeneration(),
 		})

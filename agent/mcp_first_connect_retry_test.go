@@ -1,5 +1,3 @@
-//go:build !short
-
 package agent
 
 import (
@@ -85,8 +83,6 @@ func TestIntg_FailedFirstConnectRecoversWithinSession(t *testing.T) {
 		t.Fatalf("server registered a tool although its first connect failed: mcpTools=%v", intg_toolDefNames(sess.mcpTools))
 	}
 
-	// TRIPWIRE: a scripted in-process adapter plus a real stdio MCP subprocess;
-	// only a genuine hang reaches this.
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "echo the message", nil); err != nil {
@@ -129,8 +125,6 @@ func TestIntg_FailedFirstConnectRecoveryWarns(t *testing.T) {
 	}
 	defer sess.Close()
 
-	// TRIPWIRE: scripted in-process adapter plus a real stdio MCP subprocess;
-	// only a genuine hang reaches this.
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "say done", nil); err != nil {

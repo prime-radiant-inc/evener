@@ -7,49 +7,38 @@ import type {
   OutlineCacheWrite,
   ThreadItem,
 } from "@evener/appwire-client";
-import { APPWIRE_PROTOCOL_VERSION, acquireThreadSubscription, wireItemToModel } from "@evener/appwire-client";
+import { acquireThreadSubscription, wireItemToModel } from "@evener/appwire-client";
 import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { completeSession, wireSnapshot } from "@evener/appwire-client/testing/navigation";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { StrictMode } from "react";
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
-import { initNotifications, resetNotificationsForTests } from "../notifications";
-import { StubResizeObserver } from "../resizeObserverTestUtils";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { archivedListKey, archivedListStore } from "../stores/archivedList";
-import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
 import * as backgroundTranscriptsModule from "../stores/backgroundTranscripts";
 import { connectionStore } from "../stores/connection";
-import { IndexedDBTranscriptCachePort } from "../stores/indexedDBTranscriptCache";
 import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
 import {
   currentTranscriptCachePort,
   outlineCacheKey,
-  outlineSessionForTests,
   setTranscriptCachePortForTests,
   transcriptCacheHubScope,
 } from "../stores/outlineTranscriptSync";
-import { resetPrefsStoreForTests } from "../stores/prefs";
-import { resetSettingsHostForTests } from "../stores/settingsHost";
-import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
-import { holdNextTranscriptWrite } from "../stores/testing/stalledIndexedDB";
-import * as threadsModule from "../stores/threads";
-import { resetThreadsStoreForTests, threadsStore } from "../stores/threads";
+import { threadsStore } from "../stores/threads";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
 import {
+  findShellLandmark,
+  installAppShellSuite,
   installLocationForRoute,
   installMobileViewport,
   navClient,
   navigationRead,
-  warmRoute,
 } from "./appShellTestUtils";
-import { paletteStore } from "./palette/paletteController";
-import { resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
+import { workspaceStore } from "./workspace";
 
 const ALL_FEATURES_OFF = {
   threadList: false,
@@ -66,75 +55,7 @@ const ALL_FEATURES_OFF = {
   auth: false,
 };
 
-// Await the welcome/session panes' lazy-loaded modules ONCE up front so
-// React.lazy resolves from a warm module cache - mirrors App.test.tsx's own
-// beforeAll pattern for the same reason: the slow part of lazy-loading is
-// the transform/import work, an awaitable completion, not something to race
-// with a widened findBy deadline.
-beforeAll(async () => {
-  globalThis.ResizeObserver = StubResizeObserver;
-  installLocalStorage(new MemoryStorage());
-  await import("../panes/welcome/Welcome");
-  await import("../panes/session/Session");
-  await import("../panes/settings/Settings");
-  await import("../panes/spawn/Spawn");
-  // AppShell.tsx now React.lazy()s DockHost itself (Task 7's bundle split -
-  // dockview is dead weight on the mobile path) - pre-warmed for the same
-  // reason as the two panes above.
-  await import("./DockHost");
-
-  // Then render each pane once, for the React.lazy half of the cost - see
-  // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
-  // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => screen.findByText("No session open", undefined, wait));
-  await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
-  await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
-});
-
-beforeEach(() => {
-  connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
-  resetWorkspaceStoreForTests();
-  resetNavigationStoreForTests();
-  // notifications/index.ts keeps module state (its init guard, the
-  // "reconnect" detector's sawReady, the attention baseline) for every test
-  // in this file, and a test that connects a client straight to "ready" arms
-  // that detector. Reset and re-init before each test's own fresh connect so
-  // every test starts from the state a fresh module evaluation leaves:
-  // engine started, seeded from the idle connection and reset navigation
-  // store above, with nothing carried over from the previous test.
-  resetNotificationsForTests();
-  initNotifications();
-  navigationStore.setState({ mode: "v3" });
-  // afterEach restores Vitest globals; recreate deterministic storage before
-  // clearing it so DockHost cannot restore the prior test's layout.
-  installLocalStorage(new MemoryStorage());
-  localStorage.clear();
-  // The settings pane's last-visited-section memory (prefs.ts's
-  // lastSettingsSection) is a module-singleton field backed by this same
-  // storage: rehydrate against the cleared storage, or one test's settings
-  // visit picks the next test's bare-/settings landing section.
-  resetPrefsStoreForTests();
-  resetSettingsHostForTests();
-  // The credential statuses store is a module singleton too: once a test's
-  // Providers & credentials section has read it, it re-reads on every later
-  // connect, so the next test's client would see an evener/auth/list it never
-  // caused.
-  resetAuthStatusesStoreForTests();
-});
-
-afterEach(() => {
-  cleanup();
-  window.history.pushState({}, "", "/");
-  // The command palette store is a module singleton; reset it so one test's
-  // open palette never leaks into the next.
-  paletteStore.setState({ open: false, query: "" });
-  // Several tests below navigate to /settings/* and mount the real
-  // HubSection, whose mount effect touches settingsOverviewStore for
-  // real - same module-singleton reasoning as warmRoute's own reset (appShellTestUtils).
-  resetSettingsOverviewStoreForTests();
-  vi.unstubAllGlobals();
-});
+installAppShellSuite();
 
 test("mounts and renders the welcome pane", async () => {
   render(<AppShell client={new FakeClient("ready")} />);
@@ -186,7 +107,7 @@ test("rerender keeps the injected client's navigation wiring and unmount leaves 
 
 test("shows no banner while the injected client is ready", async () => {
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   expect(screen.queryByText(/reconnecting/i)).toBeNull();
   expect(screen.queryByText(/connection closed/i)).toBeNull();
 });
@@ -197,7 +118,7 @@ test("a banner retry swaps the client useClient consumers call", async () => {
   const fresh = new FakeClient("ready");
   fresh.on("evener/search", () => ({ live: [], past: [] }));
   render(<AppShell client={stale} bannerDelayMs={0} bannerCreateClient={() => fresh} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   // The banner is visible for the closed client; retry wires and adopts fresh.
   await user.click(await screen.findByRole("button", { name: "Retry" }));
@@ -218,7 +139,7 @@ test("a banner retry swaps the client useClient consumers call", async () => {
 // actual wire demand: one additive thread membership read (subscribe:true) per
 // discovered Live ref, released on the owner's lifetime end.
 function currentThreadRead(params: { ref?: string; requestGeneration?: number }) {
-  return { ...currentRead(params.ref ?? "local:s1"), requestGeneration: params.requestGeneration };
+  return { ...currentRead(params.ref ?? "local:s1") };
 }
 
 function membershipReads(client: FakeClient): number {
@@ -464,270 +385,6 @@ test.each([
   },
 );
 
-// A coherent completed-entry read carrying `literal`; final release re-reads
-// and checkpoints it. Distinct successor bytes carry a newer item version.
-function currentVersionedThreadRead(literal: string, version: number) {
-  return (params: { ref?: string; requestGeneration?: number }) => {
-    const base = currentRead(params.ref ?? "local:s1");
-    base.snapshot = { incarnation: "inc-1", length: 1 };
-    base.thread.status = { type: "idle" };
-    delete base.overlay;
-    delete base.olderCursor;
-    base.thread.turns = [
-      {
-        id: "turn_1",
-        itemsView: "full",
-        status: "completed",
-        version,
-        items: [
-          {
-            type: "agentMessage",
-            id: "turn_1-item-0",
-            transcriptKey: "apptranscript-item-v2:turn_1:0:0",
-            turnId: "turn_1",
-            position: { entry: 0, item: 0 },
-            version,
-            text: literal,
-          },
-        ],
-      },
-    ];
-    return { ...base, requestGeneration: params.requestGeneration };
-  };
-}
-
-function versionedClient(literal: string, version = 1): FakeClient {
-  const client = navClient();
-  // The v5 cache only writes from an outline-capable peer; the navigation
-  // handshake otherwise advertises no transcript features at all.
-  client.scriptHandshake({
-    serverInfo: { name: "fake", version: "1" },
-    protocolVersion: APPWIRE_PROTOCOL_VERSION,
-    sourceId: "fake",
-    features: { historyOutlineV1: true, threadTurnsList: true },
-    navigation: { version: 1, generationId: "generation_test", sequence: 0, readVersions: [3] },
-  } as never);
-  client.on("thread/read", currentVersionedThreadRead(literal, version));
-  client.on("thread/unsubscribe", () => ({}));
-  return client;
-}
-
-function _threadsHistory(ref: string): string {
-  return JSON.stringify(threadsStore.getState().threads.get(ref)?.history ?? {});
-}
-
-function deferredSignal(): { promise: Promise<void>; resolve: () => void } {
-  let resolve: (() => void) | undefined;
-  const promise = new Promise<void>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve: () => resolve?.() };
-}
-
-// Retain a primary failure while still reporting a cleanup failure beside it.
-function combineErrors(primary: unknown, cleanup: unknown): unknown {
-  if (primary === undefined) return cleanup;
-  return new AggregateError([primary, cleanup], "test body and cleanup both failed");
-}
-
-// Call-through instrumentation of the real background thread lifetime:
-// - Records every real acquisition and whether it happened at/after the
-//   predecessor's real release entry (the ownership oracle).
-// - For the predecessor's lease (the first acquired after arm()), spies the real
-//   release with a SYNCHRONOUS pass-through: it marks release entry and returns
-//   the real release promise without delaying entry, so the real synchronous
-//   retirement runs and the later real cache flush is attributable to it.
-function instrumentBackgroundLifetime() {
-  const realAcquire = threadsModule.acquireBackgroundThread;
-  const acquisitions: Array<{ ref: string; afterReleaseEntry: boolean }> = [];
-  let armed = false;
-  let predecessorReleaseSpied = false;
-  let releaseEntered = false;
-  const spy = vi.spyOn(threadsModule, "acquireBackgroundThread").mockImplementation((ref) => {
-    const lease = realAcquire(ref);
-    acquisitions.push({ ref, afterReleaseEntry: releaseEntered });
-    if (armed && !predecessorReleaseSpied) {
-      predecessorReleaseSpied = true;
-      const realRelease = lease.release.bind(lease);
-      vi.spyOn(lease, "release").mockImplementation(() => {
-        releaseEntered = true;
-        return realRelease();
-      });
-    }
-    return lease;
-  });
-  return {
-    arm() {
-      armed = true;
-    },
-    acquisitions,
-    releaseEntered: () => releaseEntered,
-    acquisitionsAfterReleaseEntry: (ref: string) =>
-      acquisitions.filter((entry) => entry.ref === ref && entry.afterReleaseEntry).length,
-    restore() {
-      spy.mockRestore();
-    },
-  };
-}
-
-// A one-shot hold over the predecessor owner's real final-release cache write.
-// `disarm()` stops any FUTURE hold from being armed; cleanup must call it
-// before releasing the current hold and before unmount/dispose can start a
-// fresh flush. A hold armed after cleanup began (i.e. after `beginCleanup()`)
-// is recorded and signalled, so a failure proof can detect an orphaned hold and
-// release it rather than hanging the suite.
-function armReleaseWriteHold(
-  cache: IndexedDBTranscriptCachePort,
-  lifetime: ReturnType<typeof instrumentBackgroundLifetime>,
-) {
-  let held: ReturnType<typeof holdNextTranscriptWrite> | undefined;
-  let consumed = false;
-  let disarmed = false;
-  let cleanupBegan = false;
-  let signalArmedDuringCleanup: (() => void) | undefined;
-  const armedDuringCleanup = new Promise<void>((resolve) => {
-    signalArmedDuringCleanup = resolve;
-  });
-  const writeEntered = deferredSignal();
-  const realPutOutline = cache.putOutline.bind(cache);
-  const spy = vi.spyOn(cache, "putOutline").mockImplementation(async (write) => {
-    // One-shot: hold only the predecessor's real release flush, never a later
-    // successor teardown write. After disarm no new hold may be armed, so
-    // teardown cannot leave an unreleased gate behind.
-    if (!disarmed && !consumed && lifetime.releaseEntered()) {
-      consumed = true;
-      held = holdNextTranscriptWrite();
-      writeEntered.resolve();
-      if (cleanupBegan) signalArmedDuringCleanup?.();
-    }
-    return realPutOutline(write);
-  });
-  return {
-    writeEntered,
-    armedDuringCleanup,
-    consumed: () => consumed,
-    held: () => held,
-    clear() {
-      held = undefined;
-    },
-    beginCleanup() {
-      cleanupBegan = true;
-    },
-    disarm() {
-      disarmed = true;
-    },
-    release() {
-      held?.release();
-      held = undefined;
-    },
-    restore() {
-      spy.mockRestore();
-    },
-  };
-}
-
-// The shared held-release cleanup both the success scenario and the failure
-// proof exercise: disarm future holds FIRST, release the current hold, unmount
-// and join the real owner disposal, then restore observers and dependencies.
-async function runHeldCleanup(
-  hold: ReturnType<typeof armReleaseWriteHold>,
-  steps: { unmount?: () => void; join: () => Promise<void>; restore: () => void },
-): Promise<void> {
-  hold.beginCleanup();
-  hold.disarm();
-  hold.release();
-  try {
-    steps.unmount?.();
-    await steps.join();
-  } finally {
-    steps.restore();
-  }
-}
-
-// Run the shared cleanup, converting the defect (a hold armed during teardown
-// that cleanup never releases) into a clear failure: detect the orphan, release
-// it so cleanup can finish, then throw, rather than hanging the suite.
-async function _runHeldCleanupSafely(
-  hold: ReturnType<typeof armReleaseWriteHold>,
-  steps: { unmount?: () => void; join: () => Promise<void>; restore: () => void },
-): Promise<void> {
-  const cleanup = runHeldCleanup(hold, steps);
-  const outcome = await Promise.race([
-    cleanup.then(() => "cleanup" as const),
-    hold.armedDuringCleanup.then(() => "armed" as const),
-  ]);
-  if (outcome === "armed") {
-    hold.release();
-    await cleanup;
-    throw new Error("held cleanup armed an unreleased write hold during teardown");
-  }
-  await cleanup;
-}
-
-// Shared bounded fixture for the AppShell held-release failure proofs: real
-// entry storage, a predecessor's accepted baseline, real owner tracking and
-// the real final-read checkpoint hold. Reset storage only after the following
-// healthy-operation proof, so that proof cannot hide a leaked owner by reset.
-async function heldReleaseFailureFixture() {
-  resetThreadsStoreForTests();
-  onTestFinished(() => resetThreadsStoreForTests());
-  const cache = new IndexedDBTranscriptCachePort({
-    indexedDB: new IDBFactory(),
-    keyRange: IDBKeyRange,
-    databaseName: `appshell-bg-fail-${crypto.randomUUID()}`,
-  });
-  setTranscriptCachePortForTests(cache);
-  await cache.readFence(transcriptCacheHubScope(), []);
-  const predecessor = versionedClient("predecessor-content");
-  const owners = trackBackgroundOwners();
-  const lifetime = instrumentBackgroundLifetime();
-  const hold = armReleaseWriteHold(cache, lifetime);
-  return { cache, predecessor, owners, lifetime, hold };
-}
-
-// The shared teardown for the AppShell failure proofs: release and disarm
-// through runHeldCleanupSafely, then join real disposals and restore observers.
-// `onRestore` observes that boundary before intercepts are torn down. Storage
-// stays usable for the following healthy operation and closes at test finish.
-function _heldReleaseFailureCleanup(
-  fixture: Awaited<ReturnType<typeof heldReleaseFailureFixture>>,
-  getView: () => { unmount: () => void } | undefined,
-  onRestore?: () => void,
-) {
-  return {
-    unmount: () => getView()?.unmount(),
-    join: () => fixture.owners.joinDisposals(),
-    restore: () => {
-      onRestore?.();
-      fixture.hold.restore();
-      fixture.lifetime.restore();
-      fixture.owners.restore();
-    },
-  };
-}
-
-// A following healthy AppShell/background-owner operation on the same stores
-// remains usable after a failure proof's cleanup.
-async function _expectHealthyBackgroundUsable() {
-  const healthyOwners = trackBackgroundOwners();
-  const healthyClient = backgroundReadyClient();
-  let healthyView: ReturnType<typeof render> | undefined;
-  try {
-    healthyView = render(<AppShell client={healthyClient} />);
-    await screen.findByText("No session open");
-    await waitFor(() => expect(membershipReads(healthyClient)).toBeGreaterThanOrEqual(1));
-    await waitFor(() => expect(outlineSessionForTests("local:s1")?.cacheWritten).toBe(true));
-    healthyView.unmount();
-    healthyView = undefined;
-    await healthyOwners.joinDisposals();
-    for (const record of healthyOwners.records) expect(record.disposeStatus).toBe("fulfilled");
-  } finally {
-    healthyView?.unmount();
-    await healthyOwners.joinDisposals();
-    healthyOwners.restore();
-  }
-}
-
 // Captured at module load, before any spy can wrap the export, so the
 // call-through below always reaches the real implementation.
 const realStartBackgroundTranscripts = backgroundTranscriptsModule.startBackgroundTranscripts;
@@ -806,71 +463,48 @@ function trackBackgroundOwners() {
   };
 }
 
-test("starts one background transcript owner for the injected client and retires it on unmount", async () => {
-  const client = backgroundReadyClient();
-  const { rerender, unmount } = render(<AppShell client={client} />);
-  await screen.findByText("No session open");
-  // The Live session (local:s1) is discovered and read before any pane opens.
-  await waitFor(() => expect(membershipReads(client)).toBe(1));
-
-  // A rerender with the same client must not start a second owner.
-  rerender(<AppShell client={client} />);
-  await act(async () => {});
-  expect(membershipReads(client)).toBe(1);
-
-  unmount();
-  await waitFor(() => expect(unsubscribedRefs(client)).toEqual(["local:s1"]));
-});
-
 test("exactly one active logical background owner across rerenders and unmount", async () => {
   const client = backgroundReadyClient();
   const owners = trackBackgroundOwners();
   let view: ReturnType<typeof render> | undefined;
-  let primaryError: unknown;
-  try {
-    view = render(<AppShell client={client} />);
-    await screen.findByText("No session open");
-    await waitFor(() => expect(membershipReads(client)).toBe(1));
-    // One logical owner, not merely one deduplicated wire demand.
-    expect(owners.records.length).toBe(1);
-    expect(owners.activeCount()).toBe(1);
-
-    // A rerender with the same client must not start a second owner.
-    view.rerender(<AppShell client={client} />);
-    await act(async () => {});
-    expect(owners.records.length).toBe(1);
-    expect(owners.activeCount()).toBe(1);
-
-    // Unmount retires the only owner, and its real disposal fulfills.
-    view.unmount();
-    view = undefined;
-    await waitFor(() => expect(owners.activeCount()).toBe(0));
-    expect(owners.records[0]?.disposeCalls).toBe(1);
-    await owners.joinDisposals();
-    expect(owners.records[0]?.disposeStatus).toBe("fulfilled");
-  } catch (error) {
-    primaryError = error;
-  } finally {
-    let cleanupError: unknown;
+  onTestFinished(async () => {
     try {
       view?.unmount();
       await owners.joinDisposals();
-    } catch (error) {
-      cleanupError = error;
     } finally {
       owners.restore();
     }
-    if (cleanupError !== undefined) primaryError = combineErrors(primaryError, cleanupError);
-  }
-  if (primaryError !== undefined) throw primaryError;
+  });
+  view = render(<AppShell client={client} />);
+  await findShellLandmark("welcome");
+  await waitFor(() => expect(membershipReads(client)).toBe(1));
+  // One logical owner, not merely one deduplicated wire demand.
+  expect(owners.records.length).toBe(1);
+  expect(owners.activeCount()).toBe(1);
+
+  // A rerender with the same client must not start a second owner.
+  view.rerender(<AppShell client={client} />);
+  await act(async () => {});
+  expect(membershipReads(client)).toBe(1);
+  expect(owners.records.length).toBe(1);
+  expect(owners.activeCount()).toBe(1);
+
+  // Unmount retires the only owner, and its real disposal fulfills.
+  view.unmount();
+  view = undefined;
+  await waitFor(() => expect(owners.activeCount()).toBe(0));
+  expect(owners.records[0]?.disposeCalls).toBe(1);
+  await owners.joinDisposals();
+  expect(owners.records[0]?.disposeStatus).toBe("fulfilled");
+  await waitFor(() => expect(unsubscribedRefs(client)).toEqual(["local:s1"]));
 });
 
-test("a replacement client gets its own background owner and the old demand is retired", async () => {
+test("a replacement for a client that never became ready gets the only background owner", async () => {
   const user = userEvent.setup();
   const stale = new FakeClient("closed");
   const fresh = backgroundReadyClient();
   render(<AppShell client={stale} bannerDelayMs={0} bannerCreateClient={() => fresh} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   // The closed original never became ready, so it owns nothing.
   expect(membershipReads(stale)).toBe(0);
 
@@ -887,29 +521,20 @@ test.each(["desktop", "narrow"])("one background owner per client lifetime in th
   }
   const owners = trackBackgroundOwners();
   let view: ReturnType<typeof render> | undefined;
-  let primaryError: unknown;
-  try {
-    const client = backgroundReadyClient();
-    view = render(<AppShell client={client} />);
-    await waitFor(() => expect(membershipReads(client)).toBe(1));
-    // One logical owner, not merely one deduplicated wire demand.
-    expect(owners.records.length).toBe(1);
-    expect(owners.activeCount()).toBe(1);
-  } catch (error) {
-    primaryError = error;
-  } finally {
-    let cleanupError: unknown;
+  onTestFinished(async () => {
     try {
       view?.unmount();
       await owners.joinDisposals();
-    } catch (error) {
-      cleanupError = error;
     } finally {
       owners.restore();
     }
-    if (cleanupError !== undefined) primaryError = combineErrors(primaryError, cleanupError);
-  }
-  if (primaryError !== undefined) throw primaryError;
+  });
+  const client = backgroundReadyClient();
+  view = render(<AppShell client={client} />);
+  await waitFor(() => expect(membershipReads(client)).toBe(1));
+  // One logical owner, not merely one deduplicated wire demand.
+  expect(owners.records.length).toBe(1);
+  expect(owners.activeCount()).toBe(1);
 });
 
 test("StrictMode mount and cleanup/remount retire their predecessor and complete disposal", async () => {
@@ -917,55 +542,46 @@ test("StrictMode mount and cleanup/remount retire their predecessor and complete
   const owners = trackBackgroundOwners();
   let strictView: ReturnType<typeof render> | undefined;
   let againView: ReturnType<typeof render> | undefined;
-  let primaryError: unknown;
-  try {
-    strictView = render(
-      <StrictMode>
-        <AppShell client={client} />
-      </StrictMode>,
-    );
-    await waitFor(() => expect(membershipReads(client)).toBeGreaterThan(0));
-    // StrictMode's double-invoked mount retires a predecessor synchronously and
-    // leaves exactly one active replacement; join the retired predecessor's real
-    // disposal fulfilment before unmount.
-    const retired = owners.retired();
-    expect(retired.length).toBeGreaterThanOrEqual(1);
-    expect(owners.activeCount()).toBe(1);
-    await waitFor(() => expect(retired.every((record) => record.disposeStatus !== "pending")).toBe(true));
-    for (const record of retired) expect(record.disposeStatus).toBe("fulfilled");
-
-    strictView.unmount();
-    strictView = undefined;
-    // Every acquired membership is retired: a leaked owner would leave one open.
-    await waitFor(() => expect(unsubscribedRefs(client).length).toBe(membershipReads(client)));
-    await owners.joinDisposals();
-    for (const record of owners.records) expect(record.disposeStatus).toBe("fulfilled");
-
-    // A clean remount of the same client: one owner at a time, none leaked.
-    againView = render(<AppShell client={client} />);
-    await waitFor(() => expect(membershipReads(client)).toBeGreaterThan(unsubscribedRefs(client).length));
-    await waitFor(() => expect(owners.activeCount()).toBe(1));
-    againView.unmount();
-    againView = undefined;
-    await waitFor(() => expect(unsubscribedRefs(client).length).toBe(membershipReads(client)));
-    await owners.joinDisposals();
-    for (const record of owners.records) expect(record.disposeStatus).toBe("fulfilled");
-  } catch (error) {
-    primaryError = error;
-  } finally {
-    let cleanupError: unknown;
+  onTestFinished(async () => {
     try {
       strictView?.unmount();
       againView?.unmount();
       await owners.joinDisposals();
-    } catch (error) {
-      cleanupError = error;
     } finally {
       owners.restore();
     }
-    if (cleanupError !== undefined) primaryError = combineErrors(primaryError, cleanupError);
-  }
-  if (primaryError !== undefined) throw primaryError;
+  });
+  strictView = render(
+    <StrictMode>
+      <AppShell client={client} />
+    </StrictMode>,
+  );
+  await waitFor(() => expect(membershipReads(client)).toBeGreaterThan(0));
+  // StrictMode's double-invoked mount retires a predecessor synchronously and
+  // leaves exactly one active replacement; join the retired predecessor's real
+  // disposal fulfilment before unmount.
+  const retired = owners.retired();
+  expect(retired.length).toBeGreaterThanOrEqual(1);
+  expect(owners.activeCount()).toBe(1);
+  await waitFor(() => expect(retired.every((record) => record.disposeStatus !== "pending")).toBe(true));
+  for (const record of retired) expect(record.disposeStatus).toBe("fulfilled");
+
+  strictView.unmount();
+  strictView = undefined;
+  // Every acquired membership is retired: a leaked owner would leave one open.
+  await waitFor(() => expect(unsubscribedRefs(client).length).toBe(membershipReads(client)));
+  await owners.joinDisposals();
+  for (const record of owners.records) expect(record.disposeStatus).toBe("fulfilled");
+
+  // A clean remount of the same client: one owner at a time, none leaked.
+  againView = render(<AppShell client={client} />);
+  await waitFor(() => expect(membershipReads(client)).toBeGreaterThan(unsubscribedRefs(client).length));
+  await waitFor(() => expect(owners.activeCount()).toBe(1));
+  againView.unmount();
+  againView = undefined;
+  await waitFor(() => expect(unsubscribedRefs(client).length).toBe(membershipReads(client)));
+  await owners.joinDisposals();
+  for (const record of owners.records) expect(record.disposeStatus).toBe("fulfilled");
 });
 
 test("banner reflects reconnecting state when injected", async () => {
@@ -973,7 +589,7 @@ test("banner reflects reconnecting state when injected", async () => {
   // bannerDelayMs={0} drives the banner synchronously so the test doesn't
   // wait the production 10s reveal delay (see ConnectionBannerProps.delayMs).
   render(<AppShell client={fake} bannerDelayMs={0} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   act(() => {
     fake.emitStateChange("reconnecting");
@@ -996,7 +612,7 @@ test("populates connectionStore metadata from one injected initialize response",
   });
 
   render(<AppShell client={fake} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   await waitFor(() => {
     expect(connectionStore.getState().serverInfo).toEqual({ name: "evener-hub-test", version: "9.9.9" });

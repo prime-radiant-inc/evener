@@ -14,19 +14,25 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -87,7 +93,7 @@ func TestPrepareModelRequest_OrphanRepairPreservesConcurrentAppend(t *testing.T)
 	var rt events.RoundTimings
 	prepErr := make(chan error, 1)
 	go func() {
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
+		_, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
 		prepErr <- err
 	}()
 
@@ -130,7 +136,7 @@ func TestPrepareModelRequest_OrphanRepairDoesNotClobberConcurrentPublish(t *test
 	var rt events.RoundTimings
 	prepErr := make(chan error, 1)
 	go func() {
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
+		_, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
 		prepErr <- err
 	}()
 
@@ -210,7 +216,7 @@ func TestPrepareModelRequest_LosingFoldAttemptEmitsNoCompactionEvent(t *testing.
 	forcePressureAbove(t, s, 0.92) // > CheckpointThreshold(0.90): the fold and the elicit seam both fire
 
 	var rt events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt); err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 
@@ -233,7 +239,7 @@ func TestPrepareModelRequest_WinningFoldEmitsCompactionEvent(t *testing.T) {
 	forcePressureAbove(t, s, 0.92) // > CheckpointThreshold(0.90), < SummarizeThreshold: exactly one layer emits
 
 	var rt events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt); err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 
@@ -350,6 +356,54 @@ func TestFoldPublication_NoteRepinnedMidFoldSurvivesPublication(t *testing.T) {
 	}
 }
 
+// The request pairs its history copy with the boundary captured beside it. A fold
+// that publishes after the copy moves the live boundary, which then indexes a
+// history this request does not expand: read late, it would exempt a finished
+// turn's foreign thinking from the replay rule along with the in-flight turn's.
+func TestPrepareModelRequest_PairsBoundaryWithItsHistoryCopy(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withProfile(newAnthropicProfile("claude-sonnet-4-5")), withAdapter(&fakeAdapter{name: "anthropic"}))
+	finished := assistantThinkingTurn("anthropic", "claude-haiku-4-5", "claude-haiku-4-5")
+	finished.Message.Content[0].Thinking.Text = "finished turn's reasoning"
+	inFlight := assistantThinkingTurn("anthropic", "claude-haiku-4-5", "claude-haiku-4-5")
+	inFlight.Message.Content[0].Thinking.Text = "in-flight turn's reasoning"
+	s.mu.Lock()
+	s.history = []schema.Turn{finished, inFlight}
+	s.turnBoundaries.InFlight = 1
+	s.mu.Unlock()
+	folded := false
+	updateSessionTestConfig(s, func(cfg *testConfig) {
+		cfg.afterModelHistorySnapshot = func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if _, folded = s.publishFoldedHistory(len(s.history), s.historyRevision, []schema.Turn{inFlight}); folded {
+				s.turnBoundaries.Shrink(2, 1, replay.Boundaries{})
+			}
+		}
+	})
+
+	var rt events.RoundTimings
+	prepared, err := s.prepareModelRequestWithError(t.Context(), 1, &rt)
+	history := prepared.history
+	if err != nil {
+		t.Fatalf("prepareModelRequestWithError: %v", err)
+	}
+	if !folded {
+		t.Fatal("test setup: the competing fold did not publish")
+	}
+	var thinking []string
+	for _, msg := range history {
+		for _, part := range msg.Content {
+			if part.Kind == llm.ContentThinking {
+				thinking = append(thinking, part.Thinking.Text)
+			}
+		}
+	}
+	if want := []string{"in-flight turn's reasoning"}; !slices.Equal(thinking, want) {
+		t.Fatalf("request thinking = %q, want %q", thinking, want)
+	}
+}
+
 // TestPrepareModelRequest_BaselineAppliedAtomicallyWithPublication pins
 // publishFoldedHistory's contract in the inline path ("callers must hold s.mu
 // across this call and, on success, whatever baseline correction follows"):
@@ -386,7 +440,7 @@ func TestPrepareModelRequest_BaselineAppliedAtomicallyWithPublication(t *testing
 	var rt events.RoundTimings
 	prepErr := make(chan error, 1)
 	go func() {
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
+		_, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
 		prepErr <- err
 	}()
 
@@ -402,7 +456,7 @@ func TestPrepareModelRequest_BaselineAppliedAtomicallyWithPublication(t *testing
 	snapRevision := s.historyRevision
 	_, publishedCompeting := s.publishFoldedHistory(snapLen, snapRevision, competingResult)
 	if publishedCompeting {
-		s.turnBoundaries.shrink(snapLen, len(competingResult), turnBoundaries{})
+		s.turnBoundaries.Shrink(snapLen, len(competingResult), replay.Boundaries{})
 	}
 	s.mu.Unlock()
 	if !publishedCompeting {
@@ -416,14 +470,14 @@ func TestPrepareModelRequest_BaselineAppliedAtomicallyWithPublication(t *testing
 
 	live := currentHistory(t, s)
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 	// Round 0's baseline points at the first turn of the in-flight turn --
 	// nothing has been appended for it yet, so after the competitor's fold
 	// (and its shrink translating the boundary) it must sit exactly at the
 	// end of the live history, never past it.
 	if gotBaseline != len(live) {
-		t.Fatalf("turnBoundaries.inFlight = %d with live history of %d turns; the inline path's late baseline write clobbered the competing fold's atomically-corrected boundary", gotBaseline, len(live))
+		t.Fatalf("replay.Boundaries.InFlight = %d with live history of %d turns; the inline path's late baseline write clobbered the competing fold's atomically-corrected boundary", gotBaseline, len(live))
 	}
 }
 
@@ -481,9 +535,9 @@ func TestFoldPublication_CompetingFoldsCommitTranscriptEntriesInPublishOrder(t *
 		t.Fatalf("Compact (A): %v", err)
 	}
 
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	aMarker, bMarker := -1, -1
 	for i, e := range data.Entries {
@@ -566,9 +620,9 @@ func TestFoldPublication_ConcurrentAppendTranscriptEntryLandsAfterCompactionMark
 	if indexOfTurnText(currentHistory(t, s), concurrentText) < 0 {
 		t.Fatal("test setup: the concurrently recorded turn is not in live history")
 	}
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	if indexOfTurnText(ResumeHistory(data.Entries), concurrentText) < 0 {
 		t.Fatal("a turn recorded after the fold published is missing from the resumed history -- its transcript entry was sequenced before the compaction marker")
@@ -614,9 +668,9 @@ func TestFoldPublication_TurnRecordedDuringFoldSurvivesRestart(t *testing.T) {
 	if indexOfTurnText(currentHistory(t, s), concurrentText) < 0 {
 		t.Fatal("test setup: the merge-back did not carry the concurrently recorded turn into live history")
 	}
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	resumed := ResumeHistory(data.Entries)
 	if indexOfTurnText(resumed, concurrentText) < 0 {
@@ -645,8 +699,8 @@ func assertBoundariesTrackMarkedTurn(t *testing.T, s *Session, markerText string
 	s.mu.Lock()
 	got := s.turnBoundaries
 	s.mu.Unlock()
-	if got.inFlight != want || got.image != want {
-		t.Fatalf("boundaries = (in-flight %d, image %d), want %d (the marked in-flight turn's actual position) — the mid-history mutation shifted indexes without moving both boundaries", got.inFlight, got.image, want)
+	if got.InFlight != want || got.Image != want {
+		t.Fatalf("boundaries = (in-flight %d, image %d), want %d (the marked in-flight turn's actual position) — the mid-history mutation shifted indexes without moving both boundaries", got.InFlight, got.Image, want)
 	}
 }
 
@@ -676,7 +730,7 @@ func TestHistoryRepair_InsertionBeforeBaselineShiftsBaseline(t *testing.T) {
 			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
 			schema.NewTurn(schema.TurnUserInput, llm.User("in-flight tail")),
 		}
-		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 2} // the marked turn opens the in-flight region
+		s.turnBoundaries = replay.Boundaries{InFlight: 2, Image: 2} // the marked turn opens the in-flight region
 		s.mu.Unlock()
 
 		if repairs := s.repairOrphanedToolResults(context.Background(), "baseline shift test"); repairs != 1 {
@@ -696,7 +750,7 @@ func TestHistoryRepair_InsertionBeforeBaselineShiftsBaseline(t *testing.T) {
 			orphanTurn(),
 			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
 		}
-		s.turnBoundaries = turnBoundaries{inFlight: 1, image: 1}
+		s.turnBoundaries = replay.Boundaries{InFlight: 1, Image: 1}
 		s.mu.Unlock()
 
 		if repairs := s.repairOrphanedToolResults(context.Background(), "baseline shift test"); repairs != 1 {
@@ -716,7 +770,7 @@ func TestHistoryRepair_InsertionBeforeBaselineShiftsBaseline(t *testing.T) {
 		}
 		// Opening sits at index 0, so image stays one past it (index 1); the
 		// synthetic result lands at index 2, before the in-flight marker.
-		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 1}
+		s.turnBoundaries = replay.Boundaries{InFlight: 2, Image: 1}
 		s.mu.Unlock()
 
 		if repairs := s.repairOrphanedToolResults(context.Background(), "baseline shift test"); repairs != 1 {
@@ -730,8 +784,8 @@ func TestHistoryRepair_InsertionBeforeBaselineShiftsBaseline(t *testing.T) {
 		s.mu.Lock()
 		got := s.turnBoundaries
 		s.mu.Unlock()
-		if got.inFlight != wantInFlight || got.image != 1 {
-			t.Fatalf("boundaries after repair = (in-flight %d, image %d), want (%d, 1)", got.inFlight, got.image, wantInFlight)
+		if got.InFlight != wantInFlight || got.Image != 1 {
+			t.Fatalf("boundaries after repair = (in-flight %d, image %d), want (%d, 1)", got.InFlight, got.Image, wantInFlight)
 		}
 	})
 }
@@ -766,7 +820,7 @@ func TestAttentionTurnBoundaryShifts(t *testing.T) {
 			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
 		}
 		// Opening sits at index 2; both boundaries start one past it (index 3).
-		s.turnBoundaries = turnBoundaries{inFlight: 3, image: 3}
+		s.turnBoundaries = replay.Boundaries{InFlight: 3, Image: 3}
 		s.mu.Unlock()
 
 		if err := s.retainDelegateAttentionTurn(incoming, resident); err != nil {
@@ -791,7 +845,7 @@ func TestAttentionTurnBoundaryShifts(t *testing.T) {
 		}
 		// The image boundary sits one past opening (index 1); the in-flight
 		// boundary opens past resident at the marked turn (index 2).
-		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 1}
+		s.turnBoundaries = replay.Boundaries{InFlight: 2, Image: 1}
 		s.mu.Unlock()
 
 		if err := s.retainDelegateAttentionTurn(incoming, resident); err != nil {
@@ -803,8 +857,8 @@ func TestAttentionTurnBoundaryShifts(t *testing.T) {
 		s.mu.Lock()
 		got := s.turnBoundaries
 		s.mu.Unlock()
-		if got.inFlight != wantInFlight || got.image != wantImage {
-			t.Fatalf("boundaries after insertion = (in-flight %d, image %d), want (%d, %d)", got.inFlight, got.image, wantInFlight, wantImage)
+		if got.InFlight != wantInFlight || got.Image != wantImage {
+			t.Fatalf("boundaries after insertion = (in-flight %d, image %d), want (%d, %d)", got.InFlight, got.Image, wantInFlight, wantImage)
 		}
 	})
 
@@ -818,7 +872,7 @@ func TestAttentionTurnBoundaryShifts(t *testing.T) {
 			unverified,
 			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
 		}
-		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 2}
+		s.turnBoundaries = replay.Boundaries{InFlight: 2, Image: 2}
 		s.mu.Unlock()
 
 		s.removeUnverifiedDelegateAttentionTurn(unverified)
@@ -835,15 +889,15 @@ func TestAttentionTurnBoundaryShifts(t *testing.T) {
 			schema.NewTurn(schema.TurnUserInput, llm.User("pre-boundary tail")),
 			unverified, // the first in-flight turn
 		}
-		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 2}
+		s.turnBoundaries = replay.Boundaries{InFlight: 2, Image: 2}
 		s.mu.Unlock()
 
 		s.removeUnverifiedDelegateAttentionTurn(unverified)
 		s.mu.Lock()
 		got := s.turnBoundaries
 		s.mu.Unlock()
-		if got.inFlight != 2 || got.image != 2 {
-			t.Fatalf("boundaries = (in-flight %d, image %d) after deleting the first in-flight turn, want (2, 2) (unchanged)", got.inFlight, got.image)
+		if got.InFlight != 2 || got.Image != 2 {
+			t.Fatalf("boundaries = (in-flight %d, image %d) after deleting the first in-flight turn, want (2, 2) (unchanged)", got.InFlight, got.Image)
 		}
 	})
 }
@@ -922,9 +976,9 @@ func TestFoldPublication_MergedTailRewriteUsesPersistedForm(t *testing.T) {
 		t.Fatal("test setup: the live history no longer carries the private evidence")
 	}
 
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	var entryTurns []schema.Turn
 	for _, e := range data.Entries {
@@ -1015,9 +1069,9 @@ func TestFoldPublication_AttentionTurnRemovedMidTransactionNotResurrected(t *tes
 	if indexOfTurnText(currentHistory(t, s), attnText) >= 0 {
 		t.Fatal("test setup: the removed attention turn is still in live history")
 	}
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	for _, e := range data.Entries {
 		if e.Turn.Message.Text() == attnText {
@@ -1185,7 +1239,7 @@ func TestFoldPublication_NamerCompletingAfterNewerFoldFlushDoesNotOverride(t *te
 	s.sendersWG.Wait()
 
 	s.mu.Lock()
-	finalName := s.naming.value
+	finalName := s.naming.Status().Name
 	s.mu.Unlock()
 	if finalName != "name-B" {
 		t.Fatalf("final session name = %q after fold A's namer completed post-B; fold B published later, so its name must survive", finalName)
@@ -1194,7 +1248,7 @@ func TestFoldPublication_NamerCompletingAfterNewerFoldFlushDoesNotOverride(t *te
 
 // TestPrepareModelRequest_PublishedHistoryNotAliasedToLiveHistory pins the
 // invariant that the request expands a SNAPSHOT of the published history,
-// never the live array: expandHistory iterates a message source with no lock
+// never the live array: replay.Expand iterates a message source with no lock
 // held, while delegate-attention delivery rewrites s.history IN PLACE under
 // s.mu (retainDelegateAttentionTurn's s.history[index] = turn;
 // removeUnverifiedDelegateAttentionTurn's element shift), so an aliased
@@ -1202,7 +1256,7 @@ func TestFoldPublication_NamerCompletingAfterNewerFoldFlushDoesNotOverride(t *te
 // schema.Turn corrupts model input.
 //
 // The oracle is a structural probe, not the race detector: whether a
-// concurrent write happens to land inside expandHistory's few-microsecond
+// concurrent write happens to land inside replay.Expand's few-microsecond
 // iteration is scheduler luck, so a race window cannot assert this
 // invariant. The probe replaces one element of the live array at a
 // deterministic point — after the round has taken its snapshot and before
@@ -1249,7 +1303,8 @@ func TestPrepareModelRequest_PublishedHistoryNotAliasedToLiveHistory(t *testing.
 	})
 
 	var rt events.RoundTimings
-	_, _, history, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
+	prepared, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
+	history := prepared.history
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -1410,7 +1465,14 @@ func (s *Session) compactionEmitFunc(ctx context.Context, history *[]schema.Turn
 		commit.actualCompaction = commit.stagedCompactionCount() > 0
 		s.mu.Unlock()
 		s.attentionMu.Lock()
-		commit.commitTranscriptsLocked()
+		artifacts, steering := commit.stageTranscriptLocked()
+		var records []transcript.Placed
+		for _, turn := range slices.Concat(artifacts, steering) {
+			records = append(records, transcript.Placed{Turn: turn, Place: transcript.PlaceSession})
+		}
+		if err := s.recordCommitLocked(records); err != nil {
+			panic(err)
+		}
 		s.attentionMu.Unlock()
 		commit.flush()
 	}
@@ -1520,7 +1582,7 @@ func TestFoldPublication_ConcurrentFoldsShareNoCompactionMeta(t *testing.T) {
 	var rt events.RoundTimings
 	prepErr := make(chan error, 1)
 	go func() {
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
+		_, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
 		prepErr <- err
 	}()
 	<-entered // prep's fold is committed; its compaction-meta reads are still ahead
@@ -1558,9 +1620,9 @@ func TestFoldPublication_ConcurrentFoldsShareNoCompactionMeta(t *testing.T) {
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatalf("final quiescent Compact: %v", err)
 	}
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	found := false
 	var survey []string
@@ -1676,50 +1738,32 @@ func restoreAttentionCompactionFixture(t *testing.T, withMarker bool) (restored 
 	t.Helper()
 	stateDir := t.TempDir()
 	rootID := identifier.MustNewSessionID()
-	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
-		t.Fatalf("mkdir sessions: %v", err)
-	}
 	pendingID = "delegate:dlg_fold/delivery/1"
 	const consumedID = "delegate:dlg_fold/delivery/2"
 	pendingText = `<delegate-notification delegate_id="dlg_fold">unresolved attention recorded before the fold</delegate-notification>`
 	consumedText = `<delegate-notification delegate_id="dlg_fold">already resolved before the fold</delegate-notification>`
-	writer, err := transcript.NewWriter(transcriptPath(stateDir, rootID), transcript.Header{SessionID: rootID, ProfileID: "openai", Model: "gpt-5.2"})
-	if err != nil {
-		t.Fatalf("create root transcript: %v", err)
-	}
+	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}
 	pending := schema.NewTurn(schema.TurnSteering, llm.User(pendingText))
 	pending.AttentionID = pendingID
 	pending.StableTurnID = newQueueEntryID()
-	if _, err := writer.Record(pending, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append pending attention: %v", err)
-	}
 	consumed := schema.NewTurn(schema.TurnSteering, llm.User(consumedText))
 	consumed.AttentionID = consumedID
 	consumed.StableTurnID = newQueueEntryID()
-	if _, err := writer.Record(consumed, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append consumed attention: %v", err)
-	}
 	resolution := schema.NewTurn(schema.TurnAttentionResolution, llm.User(""))
 	resolution.AttentionResolution = &schema.AttentionResolutionInfo{
 		AttentionID: consumedID,
-		Disposition: string(delegateAttentionConsumed),
+		Disposition: string(attentionfold.Consumed),
 	}
-	if _, err := writer.Record(resolution, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append resolution: %v", err)
-	}
+	turns := []schema.Turn{pending, consumed, resolution}
 	if withMarker {
 		marker := schema.NewTurn(schema.TurnSummary, llm.User("[CONTEXT SUMMARY]\npost-attention fold\n[END SUMMARY]"))
-		if _, err := writer.Record(marker, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			t.Fatalf("append compaction marker: %v", err)
-		}
+		turns = append(turns, marker)
 	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close root transcript: %v", err)
-	}
-	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}
+	transcripttest.SeedTranscript(t, stateDir, meta, turns...)
 	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 		t.Fatalf("save root metadata: %v", err)
 	}
+	var err error
 	restored, err = RestoreSessionFromMeta(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(stateDir), meta, stateDir)
 	if err != nil {
 		t.Fatalf("restore root: %v", err)
@@ -1872,7 +1916,7 @@ func TestFoldPublication_StaleSteeringEffectCannotLandAfterNewerPublication(t *t
 
 	s.mu.Lock()
 	reminders := 0
-	for _, msg := range s.steeringQueue {
+	for _, msg := range s.inbox.SteeringSnapshot() {
 		if msg.Kind == events.SteeringKindTranscriptPointer {
 			reminders++
 		}
@@ -2005,9 +2049,9 @@ func TestFoldPublication_DurablyRecordedTurnSurvivesRestartBeforeRewriteSync(t *
 	if err := os.WriteFile(restoredPath, crashFS.snapshot(), 0o600); err != nil {
 		t.Fatalf("write restored transcript: %v", err)
 	}
-	data, err := readTranscriptFull(context.Background(), restoredPath, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), restoredPath, "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	markerDurable := false
 	for _, e := range data.Entries {

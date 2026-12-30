@@ -341,6 +341,7 @@ func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) 
 		return appwire.TurnInterruptResponse{}, normalized
 	}
 	active := w.active
+	store := w.store
 	sample := agent.HeadlessInterruptSample{
 		Running:           active != nil,
 		SessionProcessing: active != nil,
@@ -348,6 +349,13 @@ func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) 
 		// Always bind the callback: a new turn can start between this sample
 		// and the fence reservation, and the fence then targets that turn.
 		CancelAndWait: w.cancelActiveAndWait,
+	}
+	if store != nil {
+		// The Stop's finalization retires the pending execution against
+		// transcript rows; they must be durable first, or a crash that loses
+		// them would drop the prompt from both the transcript and the
+		// journal. No store means no rows to vouch for.
+		sample.DurabilityProbe = store.SettleDurability
 	}
 	if active != nil {
 		sample.ExecutionTurnID = active.id

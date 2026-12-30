@@ -14,10 +14,10 @@ pinned at unit level by
 and at e2e level by step 6 below).
 
 The Go layer covers the store, the steer, and the gate with unit tests
-(`agent/session_notes_test.go:TestSetHumanNoteStoresAndSteers`,
+(`agent/session_notes_steering_test.go:TestSetHumanNoteStoresAndSteers`,
 `TestSetHumanNoteRetryOfOneOuterIDSteersOnce`,
-`cmd/evener-hub/app_rpc_test.go:1485`
-`TestHubRPCNotesHumanSetGatedByCapability`); this is the live-stack
+`cmd/evener-hub/app_rpc_test.go:1489`
+`TestHubRPCCapabilityGatedActionsRejectBeforeReachingSource`); this is the live-stack
 counterpart that proves the interrupt, the label, and the rejoin actually
 work. It exercises four things in one run:
 
@@ -101,8 +101,8 @@ round on. Read the session ref off the resulting `/s/local:<SID>` path.
    **appwire** `ThreadCapabilities` that carries the bit (which the hub's
    `shared-notes` pre-flight gate reads,
    `app_session_resume.go:97`); a `false` here means the gate will refuse
-   step 2 and the negative path is covered by
-   `TestHubRPCNotesHumanSetGatedByCapability` instead.
+   step 2 and the negative path is covered by the notes/human/set row of
+   `TestHubRPCCapabilityGatedActionsRejectBeforeReachingSource` instead.
 
 2. **[browser-free] Set the human note over the wire while the turn runs —
    the exact interrupt proof.** On the same socket, call:
@@ -235,8 +235,8 @@ round on. Read the session ref off the resulting `/s/local:<SID>` path.
    growth shape as the existing per-round steering appends. It must grow at
    most linearly in rounds, and an empty store must append nothing
    (`notesContextBlock` returns `""`, pinned by
-   `agent/session_notes_test.go:334`
-   `TestNotesContextBlockContainsNotesAndURLs`). Falsify: the count exceeds
+   `agent/session_notes_context_test.go:TestNotesContextBlockContainsNotesAndURLs`).
+   Falsify: the count exceeds
    the round count (a call site appending more than once per round), or
    `NOTES_CONTEXT` turns appear from before the note existed (empty state
    appended). If the bound ever needs revisiting, the shape to document is
@@ -335,7 +335,7 @@ above is what keeps this run's sessions out of them.
   label loss. The note and notification are accepted together; ordinary
   pending-steering delivery handles wake/recovery/consumption.
 - **The pure store/steer logic is already unit-tested** —
-  `TestSetHumanNoteStoresAndSteers` (`agent/session_notes_test.go:203`) pins
+  `agent/session_notes_steering_test.go:TestSetHumanNoteStoresAndSteers` pins
   the mutation id, the kind, and the text. If those pass and this card fails,
   the break is in the wiring (relay, gate, projection, or envelope), not the
   store.

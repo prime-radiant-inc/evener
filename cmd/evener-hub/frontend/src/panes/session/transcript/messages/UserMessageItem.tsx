@@ -14,14 +14,15 @@
 
 import type { ItemModel } from "@evener/appwire-client";
 import { sessionActionError } from "@evener/appwire-client";
-import { Split } from "lucide-react";
+import Split from "lucide-react/icons/split";
 import { memo, type ReactNode, useState } from "react";
+import { SessionRefLink } from "../../../../shell/SessionRefLink";
 import { workspaceStore } from "../../../../shell/workspace";
 import { threadsStore } from "../../../../stores/threads";
 import { IconButton, SpeakerAvatar, type SpeakerAvatarSpeaker, Tooltip, useToasts } from "../../../../widgets";
 import { ICON_STROKE } from "../../../../widgets/internal/iconStroke";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { writeDraft } from "../../composer/draft";
+import { readDraft, writeDraft } from "../../composer/draft";
 import { useBodyHydration } from "../bodyHydration";
 import { FileAttachmentList } from "../flow/FileAttachmentList";
 import { ImageGallery } from "../flow/ImageGallery";
@@ -76,7 +77,8 @@ function ForkFromHereButton({ sessionRef, transcriptKey, item }: ForkFromHereBut
       const resp = await threadsStore
         .getState()
         .forkFromTurn(sessionRef, { sourceItemKey: transcriptKey, deferInput: true });
-      writeDraft(resp.thread.evener.ref, resp.originalInput ?? "");
+      // Asked again, the hub answers with a fork that may already be in use.
+      if (readDraft(resp.thread.evener.ref) === "") writeDraft(resp.thread.evener.ref, resp.originalInput ?? "");
       workspaceStore.getState().openPane("session", { ref: resp.thread.evener.ref });
     } catch (err) {
       toasts.push("error", sessionActionError("Couldn't fork from here", err));
@@ -103,8 +105,8 @@ export function UserMessageView({
   item,
   actions,
   opensExchange = true,
-  speaker = "user",
-  name = "You",
+  speaker = item.actor?.kind === "agent" ? "agent" : "user",
+  name = item.actor?.kind === "agent" ? `Agent · ${item.actor.agentRef ?? ""}` : "You",
   timeIso,
   markdown = true,
   provisional,
@@ -136,6 +138,11 @@ export function UserMessageView({
   // never both, and never a placeholder.
   const timestamp = Number.isFinite(time) ? <MessageTimestamp value={time} /> : undefined;
   const meta = provisional !== undefined ? provisional : timestamp;
+  let sender: ReactNode = name;
+  if (item.actor?.kind === "manager") {
+    const ref = item.actor.managerRef?.trim();
+    sender = ref ? <SessionRefLink sessionRef={ref} label={`Manager · ${ref}`} /> : "Manager";
+  }
   let body: ReactNode = null;
   if (!markdown) body = <div className={CLASS.text}>{item.text}</div>;
   else if (item.text) body = <AgentMarkdown source={item.text} breaks />;
@@ -152,7 +159,7 @@ export function UserMessageView({
       </span>
       <div className={CLASS.content}>
         <SpeakerHeader
-          name={item.actor?.kind === "manager" ? `Manager · ${item.actor.managerRef ?? ""}` : name}
+          name={sender}
           meta={meta}
           actions={actions !== undefined ? <div className={CLASS.actions}>{actions}</div> : undefined}
         />

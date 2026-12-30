@@ -1,9 +1,14 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
@@ -216,5 +221,279 @@ func TestGoalPersist_RestorePreservesStallIntervention(t *testing.T) {
 	}
 	if meta2.Goal == nil || meta2.Goal.Status != string(goal.StatusBlocked) || meta2.Goal.StopReason != "sentinel_persisted_stall_2" {
 		t.Fatalf("persisted restored block = %+v, want blocked with sentinel_persisted_stall_2", meta2.Goal)
+	}
+}
+
+// TestGoalPersist_ConfirmedChangeSurvivesCrash loads the session a second time
+// from what is on disk when the change returns, without closing the first one:
+// a killed daemon gets no later chance to save.
+func TestGoalPersist_ConfirmedChangeSurvivesCrash(t *testing.T) {
+	t.Parallel()
+	set := func(objective string) func(*testing.T, *Session) {
+		return func(t *testing.T, sess *Session) {
+			t.Helper()
+			if _, err := sess.SetGoal(context.Background(), objective); err != nil {
+				t.Fatalf("SetGoal: %v", err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		before string // the goal already on disk
+		change func(*testing.T, *Session)
+		want   string // "" means no goal
+	}{
+		{name: "set", change: set("ship it"), want: "ship it"},
+		{name: "replace", before: "old objective", change: set("ship it"), want: "ship it"},
+		{name: "clear", before: "old objective", change: func(t *testing.T, sess *Session) {
+			t.Helper()
+			if err := sess.ClearGoal(); err != nil {
+				t.Fatalf("ClearGoal: %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess, stateDir, stop := newStateGoalSession(t)
+			defer stop()
+			if tc.before != "" {
+				sess.getOrCreateGoalStore().Set(tc.before, time.Now())
+			}
+			if err := sess.autoSaveMeta(); err != nil {
+				t.Fatalf("autoSaveMeta: %v", err)
+			}
+
+			tc.change(t, sess)
+
+			meta, err := schema.LoadSessionMeta(stateDir, sess.ID())
+			if err != nil {
+				t.Fatalf("LoadSessionMeta: %v", err)
+			}
+			c := llm.NewClient()
+			c.Register(&fakeAdapter{name: "openai"})
+			restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, t.TempDir())
+			if err != nil {
+				t.Fatalf("RestoreSessionFromMeta: %v", err)
+			}
+			defer restored.Close()
+			snap, ok := restored.getOrCreateGoalStore().Snapshot()
+			if ok != (tc.want != "") || snap.Objective != tc.want {
+				t.Fatalf("restored goal = %+v (set=%v), want objective %q", snap, ok, tc.want)
+			}
+		})
+	}
+}
+
+// TestGoalPersist_SavedBeforeKick reads the disk from inside the kick: the goal
+// must be saved before the work it starts.
+func TestGoalPersist_SavedBeforeKick(t *testing.T) {
+	t.Parallel()
+	sess, stateDir, stop := newStateGoalSession(t)
+	defer stop()
+	if err := sess.autoSaveMeta(); err != nil {
+		t.Fatalf("autoSaveMeta: %v", err)
+	}
+	var atKick *schema.GoalSnapshot
+	sess.SetKickFunc(func(string) {
+		meta, err := schema.LoadSessionMeta(stateDir, sess.ID())
+		if err != nil {
+			t.Errorf("LoadSessionMeta: %v", err)
+		}
+		atKick = meta.Goal
+	})
+	started, err := sess.SetGoal(context.Background(), "ship it")
+	if err != nil || !started {
+		t.Fatalf("SetGoal = %v, %v; want started", started, err)
+	}
+	if atKick == nil || atKick.Objective != "ship it" {
+		t.Fatalf("goal on disk at the kick = %+v, want the new objective", atKick)
+	}
+}
+
+// TestGoalPersist_FailedSaveWarns covers a change that cannot be written: it
+// applies to the running session, and a warning goes out before it returns.
+func TestGoalPersist_FailedSaveWarns(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sess := newSession(t, withConfig(SessionConfig{
+		StateDir: stateDir,
+		testOnly: testConfig{metaFS: afero.NewReadOnlyFs(afero.NewMemMapFs())},
+	}))
+	warned := func() bool {
+		for {
+			select {
+			case ev := <-sess.Events():
+				if _, ok := ev.Data.(events.WarningData); ok {
+					return true
+				}
+			default:
+				return false
+			}
+		}
+	}
+	for warned() {
+	}
+	if _, err := sess.SetGoal(context.Background(), "ship it"); err != nil {
+		t.Fatalf("SetGoal: %v", err)
+	}
+	if _, ok := sess.getOrCreateGoalStore().Snapshot(); !ok {
+		t.Error("the goal must apply to the running session")
+	}
+	if !warned() {
+		t.Error("an unsaved goal must raise a warning")
+	}
+	if err := sess.ClearGoal(); err != nil {
+		t.Fatalf("ClearGoal: %v", err)
+	}
+	if _, ok := sess.getOrCreateGoalStore().Snapshot(); ok {
+		t.Error("the clear must apply to the running session")
+	}
+	if !warned() {
+		t.Error("an unsaved clear must raise a warning")
+	}
+}
+
+// newStateGoalSession builds a session whose StateDir is enabled (so maybeAutoSave
+// actually persists) and returns it alongside that dir and a stop func.
+func newStateGoalSession(t *testing.T) (*Session, string, func()) {
+	t.Helper()
+	stateDir := t.TempDir()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{StateDir: stateDir})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	stop := drainEvents(sess)
+	return sess, stateDir, func() { sess.Close(); stop() }
+}
+
+// TestGoalGateBlockIsPersisted pins /par A4 for the no-progress breaker path: the
+// gate flips the goal to blocked AFTER processOneInput's defer-save has already run,
+// so only the gate's own maybeAutoSave can persist it. Without that save the goal
+// would be saved as still-active and wrongly resume on restart.
+func TestGoalGateBlockIsPersisted(t *testing.T) {
+	t.Parallel()
+	sess, stateDir, stop := newStateGoalSession(t)
+	defer stop()
+	wireGoalClassifier(sess,
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "stalled once", NextStep: "pivot", ImpedimentKey: "stall"},
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "stalled persistently", ImpedimentKey: "stall"},
+	)
+
+	store := sess.getOrCreateGoalStore()
+	store.Set("do the impossible", time.Now())
+	if _, ok := sess.armGoalContinuation(true, true); !ok {
+		t.Fatal("first progressed continuation should keep the goal active")
+	}
+	for range goal.ProgressCheckNonMutatingTurns + 2 {
+		_, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), "continue", false)
+		if err != nil {
+			t.Fatalf("evaluateDueGoalProgressAtContinuationStart: %v", err)
+		}
+		if !proceed {
+			break
+		}
+		sess.armGoalContinuation(false, true)
+	}
+
+	meta, err := schema.LoadSessionMeta(stateDir, sess.ID())
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	if meta.Goal == nil || meta.Goal.Status != string(goal.StatusBlocked) {
+		t.Fatalf("persisted goal = %+v, want status blocked (A4: gate block must be saved)", meta.Goal)
+	}
+}
+
+// TestGoalErrorBlockIsPersisted pins /par A4 for the error path: terminateGoalOnError
+// runs after the defer-save too, so its block must be persisted by its own save.
+func TestGoalErrorBlockIsPersisted(t *testing.T) {
+	t.Parallel()
+	sess, stateDir, stop := newStateGoalSession(t)
+	defer stop()
+
+	sess.getOrCreateGoalStore().Set("ship it", time.Now())
+	sess.terminateGoalOnError(context.Background(), errors.New("provider exploded"))
+
+	meta, err := schema.LoadSessionMeta(stateDir, sess.ID())
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	if meta.Goal == nil || meta.Goal.Status != string(goal.StatusBlocked) {
+		t.Fatalf("persisted goal = %+v, want status blocked (A4: error block must be saved)", meta.Goal)
+	}
+	if meta.Goal.StopReason != "provider exploded" {
+		t.Fatalf("StopReason = %q, want the error text", meta.Goal.StopReason)
+	}
+}
+
+// TestGoalRootShutdownLeavesGoalActive pins /par B3 (surfaced by A4): when the
+// failure is the root/daemon context being torn down, terminateGoalOnError must
+// leave the goal ACTIVE so it resumes on restart, not block it. Without the
+// goalRootShutdown discriminator, A4's persist would write a permanent block on
+// every shutdown.
+func TestGoalRootShutdownLeavesGoalActive(t *testing.T) {
+	t.Parallel()
+	sess, _, stop := newStateGoalSession(t)
+	defer stop()
+
+	sess.getOrCreateGoalStore().Set("long task", time.Now())
+
+	// Simulate the daemon root context shutting down: rootCtx is canceled and the
+	// turn surfaces the resulting context.Canceled.
+	rootCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	turnCtx := WithQueuedInputDrainOnInterrupt(context.Background(), rootCtx)
+	sess.terminateGoalOnError(turnCtx, context.Canceled)
+
+	snap, ok := sess.getOrCreateGoalStore().Snapshot()
+	if !ok || snap.Status != goal.StatusActive {
+		t.Fatalf("on root shutdown the goal must stay active, got %+v ok=%v", snap, ok)
+	}
+}
+
+// TestGoalRestoreOnlyActive pins /par #2: RestoreSessionFromMeta reloads only an
+// active goal. A complete/blocked goal is dropped — re-restoring it would re-emit
+// its terminal report (the once-gate resets on load) and leave a stale chip.
+func TestGoalRestoreOnlyActive(t *testing.T) {
+	t.Parallel()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	now := time.Now()
+	metaFor := func(status string) schema.SessionMeta {
+		return schema.SessionMeta{
+			ID:        "resume-goal",
+			ProfileID: "openai",
+			Model:     "gpt-5.2",
+			Config:    (SessionConfig{}).toSnapshot(),
+			Goal: &schema.GoalSnapshot{
+				Objective: "finish the migration",
+				Status:    status,
+				CreatedAt: now,
+				UpdatedAt: now,
+			},
+		}
+	}
+
+	for _, status := range []string{string(goal.StatusComplete), string(goal.StatusBlocked)} {
+		sess, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), metaFor(status), t.TempDir())
+		if err != nil {
+			t.Fatalf("RestoreSessionFromMeta(%s): %v", status, err)
+		}
+		if _, ok := sess.getOrCreateGoalStore().Snapshot(); ok {
+			t.Fatalf("a %s goal must not be restored (/par #2)", status)
+		}
+		sess.Close()
+	}
+
+	sess, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), metaFor(string(goal.StatusActive)), t.TempDir())
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMeta(active): %v", err)
+	}
+	defer sess.Close()
+	snap, ok := sess.getOrCreateGoalStore().Snapshot()
+	if !ok || snap.Status != goal.StatusActive || snap.Objective != "finish the migration" {
+		t.Fatalf("active goal must be restored, got %+v ok=%v", snap, ok)
 	}
 }

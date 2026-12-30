@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
@@ -15,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
@@ -53,9 +57,9 @@ func hookPluginDir(t *testing.T, command string) string {
 // transcriptHookTurns returns every HOOK_COMPLETED entry in a transcript.
 func transcriptHookTurns(t *testing.T, path string) []schema.Turn {
 	t.Helper()
-	data, err := readTranscriptFull(context.Background(), path, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	var out []schema.Turn
 	for _, entry := range data.Entries {
@@ -173,9 +177,6 @@ func TestMidSessionHookPersistsHookCompletedTurn(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	drainSessionEvents(sess)
-	// TRIPWIRE: the adapter is scripted in-process, but the UserPromptSubmit
-	// hook is a real `exit 5` subprocess run through exec.CommandContext;
-	// only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -202,7 +203,7 @@ func TestHookCompletedTurnIsNeverSentToModel(t *testing.T) {
 		schema.NewTurn(schema.TurnHookCompleted, llm.System("SessionStart hook exit 0")),
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("hello")),
 	}
-	msgs := expandHistory(history, replayScope{})
+	msgs := replay.Expand(history, replay.Scope{})
 	for _, m := range msgs {
 		if m.Text() == "SessionStart hook exit 0" {
 			t.Fatalf("hook announcement reached the model: %+v", msgs)
@@ -256,9 +257,9 @@ func TestCompactedHookToolExchangeProjectsValidProviderMessages(t *testing.T) {
 			cm.PreserveRecentTurns = tc.preserveRecent
 			cm.ForceCompact(context.Background(), &history, "", func(events.EventKind, events.EventData) {})
 
-			// expandHistory is the production projection that creates the
+			// replay.Expand is the production projection that creates the
 			// per-message slice sent to the provider.
-			messages := expandHistory(history, replayScope{})
+			messages := replay.Expand(history, replay.Scope{})
 			callIndex, resultIndex := -1, -1
 			for i, message := range messages {
 				for _, part := range message.Content {
@@ -326,9 +327,6 @@ func TestPreToolUseHookDoesNotDuplicateResultInNextModelRequest(t *testing.T) {
 		t.Fatalf("register hook_probe: %v", err)
 	}
 
-	// TRIPWIRE: the adapter is scripted in-process, but the PreToolUse hook
-	// is a real `exit 0` subprocess run through exec.CommandContext; only
-	// fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "run the probe", nil)
 	if err != nil {
@@ -343,15 +341,15 @@ func TestPreToolUseHookDoesNotDuplicateResultInNextModelRequest(t *testing.T) {
 
 	transcriptPath := sess.TranscriptPath()
 	sess.Close()
-	data, err := readTranscriptFull(context.Background(), transcriptPath, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	assistantIdx, hookIdx, resultIdx := -1, -1, -1
 	for i, entry := range data.Entries {
 		switch entry.Turn.Kind {
 		case schema.TurnAssistant:
-			for _, call := range assistantToolCalls(entry.Turn.Message) {
+			for _, call := range conversation.AssistantToolCalls(entry.Turn.Message) {
 				if call.ID == callID {
 					assistantIdx = i
 				}

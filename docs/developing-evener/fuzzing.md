@@ -55,7 +55,7 @@ between iterations.
 
 ## Coverage
 
-`make coverage-floor` is the "how much is exercised" number; run it before
+`make coverage` is the "how much is exercised" number; run it before
 concluding a package is under-tested. For what it measures and why a
 default-gate `-cover` run answers neither "how much is covered" nor "how well
 is this tested", see [A Coverage Number Is Two Tracks, Not
@@ -134,6 +134,8 @@ make fuzz-bisect FUZZ_ARGS="--target llm:FuzzParseSSE \
 
 `--crasher` must be the Go fuzz corpus file (it begins `go test fuzz v1`) — the
 file the toolchain saved when it found the crash. `--bad` defaults to `HEAD`.
+The script copies the input to a temporary directory before switching commits,
+so you can use a tracked file even if it does not exist at `--good`.
 
 ## When the gap gate fails on your PR
 
@@ -159,7 +161,7 @@ without crashing. Pick the strongest oracle the surface admits:
 | a parser with a semantics-preserving transform | **metamorphic** — re-chunking / whitespace / reordering must not change the result | `FuzzParseSSE`, `FuzzOpenAIResponsesMetamorphic` |
 | a state machine / replayed log | **external invariant / monotonicity** (rapid sequences) — status only advances, history doesn't shrink, no orphaned state | `FuzzJobEventLogReplay`, `TestRouterSeqFuzz`, `TestLifecycleSeqFuzz`, `TestJobstoreSeqFuzz`, `TestCompactionSeqFuzz`, `TestHubMultiSessionSeqFuzz` |
 | any subsystem with a load-bearing internal assumption | **internal invariant** — `invariant.Hold()` asserts it at the point logic could first go wrong; live only under `-tags evenerfuzz`, so the never-panic oracle catches it (see [Internal invariants under evenerfuzz](#internal-invariants-under-evenerfuzz)) | the `invariant.Hold` sites in `appprojector`, `apptranscript`, `appwire`, `jobstore`, the llm decoders |
-| an HTTP / RPC handler | **never 5xx**, **never wedge**, **never escape** the sandbox FS | `FuzzWebHandler`, `FuzzWebMutatingHandler`, `FuzzAppWireDispatch` |
+| an HTTP / RPC handler | **never 5xx**, **never wedge**, **never escape** the sandbox FS | `FuzzWebHandler`, `FuzzAppWireDispatch` |
 | a decoder whose output must not silently drift | **golden / snapshot differential** — the decoded corpus output, canonically re-encoded and pinned; a refactor that changes it (no panic, round-trip still holds) fails the gate | `appwire/golden_test.go` |
 | two code paths that must compute the same thing | **differential** — drive both from one input, assert they agree modulo an allow-list (the strongest class; it found both real decoder bugs) | `FuzzCrossProviderDifferential`, `FuzzStreamVsNonStreamDifferential`, `FuzzTranscriptReadersAgree` |
 
@@ -262,19 +264,26 @@ flagging a real behavior change.
 
 ## Secret scanning & corpus harvesting
 
-The seed corpora include shape-scrubbed real traffic (`cmd/evener-fuzz-harvest`
-sanitizes recorded sessions into seeds), so two gitleaks scans guard against a
-real secret slipping in:
+`make lint` includes the fuzz seeds in its repository scan. Run the
+second command for a quicker check of just the `testdata/fuzz` and
+`fuzz/corpus` directories. Both commands use `.gitleaks.toml`, which
+allows known test values and keeps seed directories in scope.
 
 ```sh
-make secret-scan        # gitleaks over the repo, the fuzz seed corpora included
+EVENER_GITLEAKS_REQUIRED=1 make secret-scan
+EVENER_GITLEAKS_REQUIRED=1 scripts/ops/gitleaks-scan.sh corpus
 ```
 
-Deliberately-fake test keys and a few non-secret false positives are allowlisted
-in `.gitleaks.toml` (regexes + a `docs/superpowers/` path entry); the corpora are
-*not* path-allowlisted, so the corpus scan genuinely inspects the seeds. gitleaks
-must be installed for these to run (they warn-skip if absent; CI installs it).
-See [`fuzz/README.md`](../../fuzz/README.md) for harvesting and the recorders.
+CI requires gitleaks for the repository scan. Without the exact value
+`1`, a missing tool only produces a warning and a successful exit.
+
+`./evener-dev fuzz-harvest` runs a separate check after writing seeds.
+It calls gitleaks on the output root without passing `--config`.
+It skips this check if gitleaks is missing, even with
+`EVENER_GITLEAKS_REQUIRED=1`. Dry runs, pruning alone, and
+`--no-gitleaks` also skip it. Review the files before committing.
+See [the harvesting guide](../../fuzz/README.md#harvesting-real-traffic-into-the-corpus)
+for the recorders and seed format.
 
 ## The seqfuzz/schemafuzz Family Lives Only in `make test-fuzz`
 
@@ -312,7 +321,6 @@ The family, by file and function:
 | --- | --- |
 | `agent/watch_seqfuzz_test.go` | `TestWatchSeqFuzz` |
 | `agent/lifecycle_seqfuzz_test.go` | `TestLifecycleSeqFuzz` |
-| `agent/jobs_fc2_seqfuzz_test.go` | `TestJobsFc2DescendantMergeSeqFuzz` |
 | `agent/registry_schemafuzz_test.go` | `TestToolArgsSchemaFuzz` |
 | `agent/internal/contextmgr/compaction_seqfuzz_test.go` | `TestCompactionSeqFuzz` |
 | `agent/internal/contextmgr/forcecompact_doublelayer_seqfuzz_test.go` | `TestForceCompactDoubleLayerSeqFuzz` |
@@ -339,7 +347,7 @@ them: `make fuzz`'s fixed-seed rapid replay loop (`scripts/fuzz/run-fuzz.sh`'s
 `TestJobstoreSeqFuzz` and must never read that test's now-default skip as the
 oracle failing to catch the mutation.
 
-For how this family's exclusion interacts with the coverage-floor number —
+For how this family's exclusion interacts with the coverage number —
 why a default-gate `-cover` run cannot see it, and why that's neither "how
 much is covered" nor "how well is this tested" — see [A Coverage Number Is
 Two Tracks, Not One](coverage.md#a-coverage-number-is-two-tracks-not-one) in
@@ -356,14 +364,12 @@ Build the fixture by walking the **type** with reflection instead. Fill
 every field with a distinguishable value, decode the same bytes through
 both paths, and report divergent fields by name.
 
-`agent/session_client_mutation_doctor_drift_test.go` is the worked
-example. `clientMutationSnapshot` is unexported, so evener doctor's
-mutations reader mirrors the persisted shape and decodes it with
-`DisallowUnknownFields`; the test walks the snapshot type with
-reflection and marshals it the way the save path does, so a field the
-mirror has never heard of makes the doctor refuse the store and name it.
-Verified by adding a synthetic field to `clientMutationSnapshot` and
-watching the test name it unprompted, with no test edit.
+The [doctor drift test](../../agent/internal/mutationstore/doctor_drift_test.go)
+fills every field of `mutationstore.Snapshot` by reflection and marshals
+it the way the save path does. The [doctor reader](../../agent/doctor/mutations.go)
+decodes those bytes into its own mirror with `DisallowUnknownFields`.
+If the snapshot gains a field the mirror lacks, the reader rejects the
+store and names the field without any change to the test.
 
 The gotchas in a fixture builder are all in the leaves. This example
 demonstrates two: `json.RawMessage` must contain valid JSON, and any
@@ -394,9 +400,9 @@ Two corollaries:
 <!-- BEGIN GENERATED: make targets. Edit make/fuzzing.mk, then run `make generate`. -->
 | Command | Summary | What it proves | Trigger | Requires | Fails when |
 | --- | --- | --- | --- | --- | --- |
-| `make test-fuzz` | Run the seqfuzz/schemafuzz stateful rapid.Check family at full depth: delegate, watch, lifecycle, jobs descendant-merge, tool-args schema, jobstore, two context-compaction surfaces, appserver router, appserver multi-session. See "The seqfuzz/schemafuzz Family Lives Only in make test-fuzz" in docs/developing-evener/fuzzing.md. | Each surface's rapid state machine runs its full default check count (no -short reduction), catching sequence bugs the focused unit suites cannot. | Local pre-merge/post-merge for these surfaces; not run in CI's default make test job. EVENER_FUZZ_TESTS=1 opts each test back in from its default t.Skip. | No network, no provider calls; fully offline (deny exec env, fake clock, scripted adapters). | Any surface's oracle/invariant failure or panic is nonzero. |
+| `make test-fuzz` | Run the seqfuzz/schemafuzz stateful rapid.Check family at full depth: delegate, watch, lifecycle, tool-args schema, jobstore, two context-compaction surfaces, appserver router, appserver multi-session. See "The seqfuzz/schemafuzz Family Lives Only in make test-fuzz" in docs/developing-evener/fuzzing.md. | Each surface's rapid state machine runs its full default check count (no -short reduction), catching sequence bugs the focused unit suites cannot. | Local pre-merge/post-merge for these surfaces; not run in CI's default make test job. EVENER_FUZZ_TESTS=1 opts each test back in from its default t.Skip. | No network, no provider calls; fully offline (deny exec env, fake clock, scripted adapters). | Any surface's oracle/invariant failure or panic is nonzero. |
 | `make fuzz-seeds` | Replay every module's committed seed corpus (and saved crashers) under the evenerfuzz tag — the runtime half of the tagged-source gate whose compile half is make lint-evenerfuzz. | Every committed evenerfuzz-tagged seed still passes, not merely still compiles. | Absorbed as a step of make fuzz; stands alone for fast iteration. Stays out of make test: 144s across the workspace against make test's ~70s. | go test -run '^Fuzz' with no -fuzz, so deterministic, no search. | Any tagged seed no longer passes. |
-| `make fuzz` | Replay every native FuzzXxx target's seed corpus plus saved crashers, and every registered Rapid property surface, as ordinary deterministic tests — the CI fuzz gate. | Fuzz invariants compile and execute, committed fuzz inputs remain safe, Rapid properties replay under a fixed coverage seed bank, and decode goldens remain stable. | Required CI deterministic corpus gate; local pre-merge when warranted. | Builds with -tags evenerfuzz so internal/invariant assertions are live; no fuzz search or provider calls; sets EVENER_FUZZ_TESTS=1 so the seqfuzz/schemafuzz family's default skip does not swallow the replay. | Any compile, replay, invariant, Rapid, or golden failure is nonzero. |
+| `make fuzz` | Replay every native FuzzXxx target's seed corpus plus saved crashers, and every registered Rapid property surface, as ordinary deterministic tests — the CI fuzz gate. | Fuzz invariants compile and execute, committed fuzz inputs remain safe, Rapid properties replay under a fixed coverage seed bank, and decode goldens remain stable. | Required CI deterministic corpus gate; local pre-merge when warranted. | Builds with -tags evenerfuzz so internal/invariant assertions are live; no fuzz search or provider calls; sets EVENER_FUZZ_TESTS=1 so the seqfuzz/schemafuzz family's default skip does not swallow the replay. FUZZ_PART=agent runs the agent module's share and FUZZ_PART=others everything else; CI gives each its own runner. | Any compile, replay, invariant, Rapid, or golden failure is nonzero. |
 | `make fuzz-oracle-audit` | Prove every fuzz oracle reddens on its bug class by reintroducing a known fault from fuzz/mutations/ in a throwaway worktree. | Each mutation's target FAILS once the mutation is applied — an oracle that stays green on a known bug is caught. FUZZ_ARGS=--gap-only lists native targets with no mutation yet. | Manual, on-demand. | A throwaway worktree per mutation; real go test runs. | A mutated target's oracle does not fail (a blind spot), or a target fails to build under audit. |
 | `make fuzz-gap-check` | The fast, static gap gate: assert every decode/parse package has a registered fuzz target, or a reasoned ignore. | Every discovered decode/parse package has a registered fuzz target or an explicit ignore, derived from scripts/fuzz/run-fuzz.sh --list without replaying any corpus. | Required CI; local quick check. | Seconds, deterministic; no network or corpus replay. | An uncovered package, or a registry/tool failure, is nonzero. |
 | `make fuzz-registry-check` | Compare native and explicitly marked rapid targets in the authoritative manifest against AST-discovered workspace declarations. | scripts/fuzz/fuzz-targets.txt matches AST-discovered native/Rapid declarations exactly. | Wrapped by the required lint-fuzz-registry; also runs standalone. Well under a second. | Static AST analysis only; no ordinary tests, fuzz search, or network activity. | A discovered target has no registry row, or a registry row has no discovered target. |

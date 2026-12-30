@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/llm"
@@ -79,7 +80,7 @@ func task7ExecutedToolStarts(s *Session, toolName string) int {
 	count := 0
 	for {
 		select {
-		case event := <-s.events:
+		case event := <-s.Events():
 			if event.Kind != events.EventToolCallStart {
 				continue
 			}
@@ -152,7 +153,7 @@ func TestRecoverableGrepReceiptReplayEndToEnd(t *testing.T) {
 	if replayed.Truncated {
 		t.Fatalf("artifact search was generically truncated: %s", replayed.Output)
 	}
-	var search retainedSearchResult
+	var search liveRetainedSearch
 	if err := json.Unmarshal(toolResultJSON(replayed), &search); err != nil {
 		t.Fatalf("decode artifact replay: %v (output: %s)", err, replayed.Output)
 	}
@@ -208,9 +209,9 @@ func task7RunningOutput(t *testing.T, s *Session, jobID string) *jobstore.Output
 // docs/developing-evener/testing.md's condition-watching fallback.
 func task7AwaitOutputBytes(t *testing.T, output *jobstore.OutputStore, want int64) {
 	t.Helper()
-	deadline := time.NewTimer(30 * time.Second) // TRIPWIRE: real subprocess writes retained output asynchronously; only fires on a genuine hang.
+	deadline := time.NewTimer(30 * time.Second)
 	defer deadline.Stop()
-	tick := time.NewTicker(time.Millisecond) // TRIPWIRE: poll interval, not a hang bound; the 30s timer above is what stops a genuine hang.
+	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	for {
 		if got := output.Len(); got >= want {
@@ -227,9 +228,20 @@ func task7AwaitOutputBytes(t *testing.T, output *jobstore.OutputStore, want int6
 	}
 }
 
-func task7DecodeRetainedPage(t *testing.T, res tool.ExecResult) retainedPageEnvelope {
+type liveRetainedPage struct {
+	JobStatus    string                       `json:"job_status"`
+	Page         retainedoutput.Page          `json:"page"`
+	Continuation *retainedoutput.Continuation `json:"continuation"`
+}
+
+type liveRetainedSearch struct {
+	retainedoutput.SearchEnvelope
+	JobStatus string `json:"job_status"`
+}
+
+func task7DecodeRetainedPage(t *testing.T, res tool.ExecResult) liveRetainedPage {
 	t.Helper()
-	var page retainedPageEnvelope
+	var page liveRetainedPage
 	if err := json.Unmarshal(toolResultJSON(res), &page); err != nil {
 		t.Fatalf("decode retained page: %v (output: %s)", err, res.Output)
 	}
@@ -245,9 +257,9 @@ func TestRecoverableRunningJobEndToEnd(t *testing.T) {
 	appendRelease := filepath.Join(dir, "append-release")
 	exitRelease := filepath.Join(dir, "exit-release")
 	const priorMatch = "needle complete\n"
-	initial := priorMatch + strings.Repeat("x", retainedOutputPageBytes-len(priorMatch)) + "before\nneedle"
+	initial := priorMatch + strings.Repeat("x", retainedoutput.PageBytes-len(priorMatch)) + "before\nneedle"
 	const appended = " complete\n"
-	partialLineStart := int64(retainedOutputPageBytes + len("before\n"))
+	partialLineStart := int64(retainedoutput.PageBytes + len("before\n"))
 	if err := os.WriteFile(initialPath, []byte(initial), 0o600); err != nil {
 		t.Fatalf("write initial output: %v", err)
 	}
@@ -274,7 +286,7 @@ func TestRecoverableRunningJobEndToEnd(t *testing.T) {
 		"transcript_ref": ref,
 		"offset_bytes":   0,
 	}))
-	if first.JobStatus != "running" || first.Page.Data != initial[:retainedOutputPageBytes] || first.Continuation == nil || first.Continuation.OffsetBytes != retainedOutputPageBytes {
+	if first.JobStatus != "running" || first.Page.Data != initial[:retainedoutput.PageBytes] || first.Continuation == nil || first.Continuation.OffsetBytes != retainedoutput.PageBytes {
 		t.Fatalf("first running page = %+v", first)
 	}
 	continuation := first.Continuation.OffsetBytes
@@ -283,7 +295,7 @@ func TestRecoverableRunningJobEndToEnd(t *testing.T) {
 		"transcript_ref": ref,
 		"output_match":   "^needle complete$",
 	})
-	var deferred retainedSearchResult
+	var deferred liveRetainedSearch
 	if err := json.Unmarshal(toolResultJSON(deferredRes), &deferred); err != nil {
 		t.Fatalf("decode deferred search: %v", err)
 	}
@@ -315,7 +327,7 @@ func TestRecoverableRunningJobEndToEnd(t *testing.T) {
 		"output_match":   "^needle complete$",
 		"offset_bytes":   searchContinuation,
 	})
-	var completedLine retainedSearchResult
+	var completedLine liveRetainedSearch
 	if err := json.Unmarshal(toolResultJSON(completedLineRes), &completedLine); err != nil {
 		t.Fatalf("decode completed-line search: %v", err)
 	}

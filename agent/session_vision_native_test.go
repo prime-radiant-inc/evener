@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,18 +19,6 @@ import (
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
-
-// visionRouteError is the ordinary provider failure the retry tests script on a
-// configured vision route: permanent enough to reach the caller, not a refusal.
-func visionRouteError(provider string) error {
-	return llm.ErrorFromHTTPStatus(provider, 500, "vision route exploded", nil, nil)
-}
-
-// visionRouteRefusal is the permanent model-refusal wording singlecall learns
-// a route by, so its internal session-model fallback fires.
-func visionRouteRefusal(provider string) error {
-	return llm.ErrorFromHTTPStatus(provider, 400, "The provided model identifier is invalid.", nil, nil)
-}
 
 // When the session model sees tool-result images natively and no vision model
 // is configured, the describing side-channel is pure duplication: the same
@@ -195,8 +185,8 @@ func TestDescribeImage_FallsBackToSessionModelWhenConfiguredRouteFails(t *testin
 	if len(reqs) != 1 || reqs[0].Model != "gpt-5.2" {
 		t.Fatalf("session-model fallback calls = %d (model %q), want one gpt-5.2 call", len(reqs), visionModelOf(reqs))
 	}
-	if reqs[0].ReasoningEffort == nil || *reqs[0].ReasoningEffort != visionReasoningEffort {
-		t.Fatalf("fallback effort = %#v, want the clamped vision cap %q", reqs[0].ReasoningEffort, visionReasoningEffort)
+	if reqs[0].ReasoningEffort == nil || *reqs[0].ReasoningEffort != "low" {
+		t.Fatalf("fallback effort = %#v, want the clamped vision cap low", reqs[0].ReasoningEffort)
 	}
 }
 
@@ -623,6 +613,10 @@ func TestDescribeImage_RouteFailureDoesNotRetryMediaOnAnInheritedRowProfile(t *t
 func TestDescribeImage_DisabledGatewayRowFallbackDoesNotBreakTheNativeSkip(t *testing.T) {
 	t.Parallel()
 	gw := newFakeErrAdapter("gw", nil)
+	// The session asks every instance it can delegate to for its models as it
+	// starts, and no fake adapter answers for the second one.
+	second := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(second.Close)
 	r, err := registry.Load(
 		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
 		registry.WithStateRoot(t.TempDir()),
@@ -649,7 +643,7 @@ func TestDescribeImage_DisabledGatewayRowFallbackDoesNotBreakTheNativeSkip(t *te
 				Protocol:      registry.ProtocolOpenAIChat,
 				APIKey:        "k",
 				DefaultModel:  "claude-opus-4-5",
-				Transport:     registry.Transport{BaseURL: "http://anthropic-gw.test.invalid/v1"},
+				Transport:     registry.Transport{BaseURL: second.URL + "/v1"},
 				InheritModels: new(false),
 				Models: map[string]registry.Model{
 					"claude-opus-4-5": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},

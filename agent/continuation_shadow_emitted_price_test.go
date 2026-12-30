@@ -105,7 +105,7 @@ func TestTheSessionBudgetPricesTheEmittedToolSchema(t *testing.T) {
 		t.Fatalf("fixture does not distinguish the readings: the route's price %d is not above the catalog's",
 			want)
 	}
-	budgeted, budget, err := sess.priceRoundRoute(profile, req).admit(req)
+	budgeted, budget, err := sess.priceRoundRoute(profile, req).Admit(req)
 	if err != nil {
 		t.Fatalf("budgetModelDispatchRequestForSession: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestTheSessionBudgetPricesTheStrictProjectionOnlyOnACapableRoute(t *testing
 		t.Fatalf("fixture does not distinguish the readings: the projected price %d is not above the catalog's",
 			strictWant)
 	}
-	_, strictBudget, err := strictSess.priceRoundRoute(strictProfile, req).admit(req)
+	_, strictBudget, err := strictSess.priceRoundRoute(strictProfile, req).Admit(req)
 	if err != nil {
 		t.Fatalf("budgetModelDispatchRequestForSession: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestTheSessionBudgetPricesTheStrictProjectionOnlyOnACapableRoute(t *testing
 	if relaxedWant >= strictWant {
 		t.Fatalf("fixture does not separate the routes: relaxed=%d strict=%d", relaxedWant, strictWant)
 	}
-	_, relaxedBudget, err := relaxedSess.priceRoundRoute(relaxedProfile, req).admit(req)
+	_, relaxedBudget, err := relaxedSess.priceRoundRoute(relaxedProfile, req).Admit(req)
 	if err != nil {
 		t.Fatalf("budgetModelDispatchRequestForSession: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestTheSessionBudgetLeavesAnOverrideServedRouteUnpriced(t *testing.T) {
 			projected, overrideWant)
 	}
 
-	budgeted, budget, err := sess.priceRoundRoute(profile, req).admit(req)
+	budgeted, budget, err := sess.priceRoundRoute(profile, req).Admit(req)
 	if err != nil {
 		t.Fatalf("budgetModelDispatchRequestForSession: %v", err)
 	}
@@ -397,12 +397,12 @@ func TestTheFallbackPricesItsOwnCatalogBeforeItsHistoryEstimates(t *testing.T) {
 		return p.WithResolved(res)
 	}
 	limit := budgetCapBetween(t, fallbackPrice, primaryPrice)
-	if _, _, err := sess.priceRoundRoute(applyCap(fallback, limit), built).admit(built); err != nil {
+	if _, _, err := sess.priceRoundRoute(applyCap(fallback, limit), built).Admit(built); err != nil {
 		t.Fatalf("fallback refused under a cap between the two prices (%d): %v", limit, err)
 	}
 	// The fallback's own limit is still enforced: the same request under a cap
 	// below its price is refused rather than dispatched.
-	if _, _, err := sess.priceRoundRoute(applyCap(fallback, fallbackPrice-1), built).admit(built); err == nil {
+	if _, _, err := sess.priceRoundRoute(applyCap(fallback, fallbackPrice-1), built).Admit(built); err == nil {
 		t.Fatalf("fallback admitted under a cap of %d below its own price %d: the estimate stopped pricing the "+
 			"catalog", fallbackPrice-1, fallbackPrice)
 	}
@@ -475,7 +475,8 @@ func geminiBudgetRound(t *testing.T, window, output int, defs []llm.ToolDefiniti
 	sess.strategy = nil
 	sess.history = []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("task"))}
 
-	_, _, _, req, _, _, err := sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	prepared, err := sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	req := prepared.request
 	if err != nil {
 		sess.Close()
 		t.Fatalf("prepareModelRequestWithError: %v", err)

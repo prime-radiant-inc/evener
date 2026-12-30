@@ -15,9 +15,7 @@ func TestHubHistoryContentSavedTranscriptAndMetadata(t *testing.T) {
 	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{Past: past})
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	no := false
 	options := appwire.ThreadContentParams{IncludeThinking: &no, IncludeToolCalls: &no, IncludeToolCallIntents: &no, IncludeSystemMessages: &no, IncludeDiagnostics: &no}
 	params := appwire.ThreadReadParams{ThreadContentParams: options, Ref: "local:" + id, IncludeTurns: true, ItemLimit: 1}

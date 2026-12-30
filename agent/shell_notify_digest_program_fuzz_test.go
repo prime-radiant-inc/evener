@@ -10,7 +10,9 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -53,7 +55,7 @@ func FuzzShellNotificationRenderProgram(f *testing.F) {
 		if mode&4 != 0 {
 			rec.NotificationProvenance = noteProv
 		}
-		n := jobNotificationFromRecord(rec)
+		n := delivery.FromRecord(rec)
 		if n.Provenance == rec.Provenance || (rec.NotificationProvenance != nil && n.Provenance == rec.NotificationProvenance) {
 			t.Fatal("notification provenance was not cloned")
 		}
@@ -66,15 +68,15 @@ func FuzzShellNotificationRenderProgram(f *testing.F) {
 			terminalWithOutput = true
 			excerpt = s.terminalNotificationExcerpt(n)
 		case 2:
-			n = watchSendTokenNotification("job_render", jobstore.WatchSendState{
+			n = delivery.WatchSendTokenNotification("job_render", jobstore.WatchSendState{
 				Key:        jobstore.WatchSendKey{ResolvedWatchedIdentity: "job_render", ResolvedSendTo: "caller"},
 				DeliveryID: "delivery-1", TriggerReason: reason,
 			})
-			n.watchSendFrame = content
+			n.WatchSendFrame = content
 			excerpt = s.terminalNotificationExcerpt(n)
 		case 3:
 			n.JobID = ""
-			n.Status = jobNotificationEventWatch
+			n.Status = delivery.JobNotificationEventWatch
 			excerpt = s.terminalNotificationExcerpt(n)
 		case 4:
 			excerpt = s.terminalNotificationExcerpt(n) // no durable record
@@ -88,7 +90,7 @@ func FuzzShellNotificationRenderProgram(f *testing.F) {
 			excerpt = s.terminalNotificationExcerpt(n)
 		case 6:
 		case 7:
-			n.Status = jobNotificationEventWatch
+			n.Status = delivery.JobNotificationEventWatch
 			excerpt = s.terminalNotificationExcerpt(n)
 		}
 		if mode&8 != 0 {
@@ -182,12 +184,12 @@ func FuzzShellMarshalProgram(f *testing.F) {
 		_ = shellToolResultMaxChars(emptyReg)
 		_ = shellToolResultMaxChars(nil)
 		_ = jsonCharLen([]byte(output))
-		_ = clampShellBlockTimeoutMS(exitCode)
-		_ = shellFinalizeBackoff(exitCode & 15)
+		_ = job.ClampBlockTimeoutMS(exitCode)
+		_ = job.FinalizeBackoff(exitCode & 15)
 
 		key := struct{ name string }{"key"}
 		parent := context.WithValue(context.Background(), key, "value")
-		ctx, detach := newStartOnlyContext(parent)
+		ctx, detach := job.NewStartOnlyContext(parent)
 		if ctx.Value(key) != "value" {
 			t.Fatal("context value not forwarded")
 		}
@@ -195,7 +197,7 @@ func FuzzShellMarshalProgram(f *testing.F) {
 		_ = ctx.Done()
 		_ = ctx.Err()
 		if flags&0x10 != 0 {
-			ctx.cancel(fmt.Errorf("scripted cancel"))
+			ctx.Cancel(fmt.Errorf("scripted cancel"))
 		} else {
 			ctx.DetachAfterStart()
 		}

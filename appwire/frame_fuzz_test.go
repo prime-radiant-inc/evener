@@ -145,10 +145,7 @@ var frameStructuredSeeds = [][]byte{
 	{0x00, 0x03},
 	{0x01, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05},
 	[]byte("structured-but-adversarial-frame"),
-	[]byte("appwire-registered-coverage-sweep-v1"),
 }
-
-var registeredCoverageSweepSeed = []byte("appwire-registered-coverage-sweep-v1")
 
 // FuzzMessageDecodeStructured is roadmap lane 8.4: a structure-aware sibling of
 // FuzzMessageDecode. It consumes fuzz bytes through generateFrame to synthesize a
@@ -165,9 +162,6 @@ func FuzzMessageDecodeStructured(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		if bytes.Equal(data, registeredCoverageSweepSeed) {
-			runRegisteredCoverageSuite(t)
-		}
 		raw, err := generateFrame(schemagen.NewByteSource(data), reg)
 		if err != nil {
 			// A generated frame that won't even marshal is a generator defect.

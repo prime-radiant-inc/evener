@@ -81,6 +81,7 @@ func sortedCopy(paths []string) []string {
 // terminate and must report the single real match, not the copies reachable
 // through the loop.
 func TestGlobDoesNotTraverseDirectorySymlinkLoops(t *testing.T) {
+	t.Parallel()
 	root, wantMatch := globLoopFixture(t)
 
 	// t.Context() is cancelled when the test ends, so a walk that ignores the
@@ -116,6 +117,7 @@ func TestGlobDoesNotTraverseDirectorySymlinkLoops(t *testing.T) {
 // through a node_modules-style link, which is exactly how this repo's own
 // fleets are laid out. Both names for the same sources must match.
 func TestGlobReportsMatchesThroughANonCyclicDirectorySymlink(t *testing.T) {
+	t.Parallel()
 	root, want := globAliasFixture(t)
 
 	got, err := NewLocalExecutionEnvironment(root).Glob(t.Context(), "**/*.ts", root)
@@ -133,6 +135,7 @@ func TestGlobReportsMatchesThroughANonCyclicDirectorySymlink(t *testing.T) {
 // literally-spelled symlinked directory was traversed while a wildcard segment
 // naming that same directory was not. Spelling must not change the answer.
 func TestGlobLiteralAndWildcardSegmentsAgreeThroughASymlink(t *testing.T) {
+	t.Parallel()
 	root, _ := globAliasFixture(t)
 	env := NewLocalExecutionEnvironment(root)
 
@@ -159,6 +162,7 @@ func TestGlobLiteralAndWildcardSegmentsAgreeThroughASymlink(t *testing.T) {
 // listings it makes there, and running out says so rather than handing back
 // the short list it happened to collect.
 func TestGlobWalkFSBoundsAFilesystemWithoutFileIdentity(t *testing.T) {
+	t.Parallel()
 	tree := fstest.MapFS{"dir/file.txt": &fstest.MapFile{Data: []byte("x")}}
 	if info, err := fs.Stat(tree, "dir"); err != nil || hasFileIdentity(info) {
 		t.Fatalf("fstest.MapFS should carry no file identity: (%v, %v)", info, err)
@@ -185,6 +189,7 @@ func TestGlobWalkFSBoundsAFilesystemWithoutFileIdentity(t *testing.T) {
 // like an identity-less filesystem's — only the message a refusal gives once
 // the bound trips differs.
 func TestGlobWalkFSKnowsWhenIdentityIsAvailable(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
 		t.Fatal(err)
@@ -209,6 +214,7 @@ func TestGlobWalkFSKnowsWhenIdentityIsAvailable(t *testing.T) {
 // the shape it had before: two Stat calls inside the sort comparator, so an
 // n-path result cost O(n log n) stats and a large one spent seconds in an
 // uninterruptible sort. Decorating once means exactly one stat per path.
+// Not parallel: it replaces sortPathStat.
 func TestSortPathsByMtimeDescStatsEachPathOnce(t *testing.T) {
 	paths := mtimeFixture(t, 8)
 
@@ -231,6 +237,7 @@ func TestSortPathsByMtimeDescStatsEachPathOnce(t *testing.T) {
 // TestSortPathsByMtimeDescOrdersNewestFirst pins the ordering contract the
 // decorate-sort-undecorate rewrite has to preserve.
 func TestSortPathsByMtimeDescOrdersNewestFirst(t *testing.T) {
+	t.Parallel()
 	paths := mtimeFixture(t, 4)
 	// Age them in reverse: paths[0] oldest ... paths[3] newest.
 	base := time.Now().Add(-time.Hour)
@@ -247,6 +254,21 @@ func TestSortPathsByMtimeDescOrdersNewestFirst(t *testing.T) {
 	want := []string{paths[3], paths[2], paths[1], paths[0]}
 	if !reflect.DeepEqual(shuffled, want) {
 		t.Fatalf("sortPathsByMtimeDesc = %v, want newest first %v", shuffled, want)
+	}
+}
+
+// Files removed between the match and the sort have no modification time, so
+// they come back in path order.
+func TestSortPathsByMtimeDescOrdersMissingFilesByPath(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	a, b, c := filepath.Join(dir, "a"), filepath.Join(dir, "b"), filepath.Join(dir, "c")
+	paths := []string{c, a, b}
+	if err := sortPathsByMtimeDesc(t.Context(), paths); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{a, b, c}; !reflect.DeepEqual(paths, want) {
+		t.Fatalf("sortPathsByMtimeDesc = %v, want %v", paths, want)
 	}
 }
 
@@ -400,6 +422,7 @@ func globPerPatternResult(t *testing.T, root, pattern string, includeIgnored boo
 // same patterns — only the filter differs — so any extra stat the filtered
 // arm spends is the filter re-asking a question the walk already answered.
 func TestGlobExclusionDoesNotRestatTheWalk(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for _, rel := range []string{
 		"a/one.txt", // one single-pattern walk
@@ -444,6 +467,7 @@ func TestGlobExclusionDoesNotRestatTheWalk(t *testing.T) {
 // rule drops a matched directory and keeps a matched file of the same name,
 // through both traversal shapes.
 func TestGlobDirOnlyIgnoreRulesFollowTheMatchType(t *testing.T) {
+	t.Parallel()
 	run := func(t *testing.T, layout []string, links [][2]string, patterns []string) (root string, matches []string, excluded int) {
 		t.Helper()
 		root = t.TempDir()
@@ -543,6 +567,7 @@ func TestGlobDirOnlyIgnoreRulesFollowTheMatchType(t *testing.T) {
 // one literal term, or distinct last components each exercise a different reason
 // a pattern keeps its own walk, and all of them must still agree.
 func TestGlobBraceExpansionMatchesEveryAlternativeIdentically(t *testing.T) {
+	t.Parallel()
 	root := globBraceTree(t)
 	env := NewLocalExecutionEnvironment(root)
 
@@ -584,6 +609,7 @@ func TestGlobBraceExpansionMatchesEveryAlternativeIdentically(t *testing.T) {
 // subtree, not one each. The bound is expressed against the single-pattern walk
 // over the same tree rather than against a constant, so it stays meaningful if
 // the walk itself changes shape.
+// Not parallel: it replaces globBaseFS.
 func TestGlobBraceExpansionListsOverlappingSubtreesOnce(t *testing.T) {
 	root := globBraceTree(t)
 	env := NewLocalExecutionEnvironment(root)
@@ -632,6 +658,7 @@ func TestGlobBraceExpansionListsOverlappingSubtreesOnce(t *testing.T) {
 // managed to list. A shared walk that quietly stopped listing would return a
 // plausible-looking short answer for every alternative at once, which is exactly
 // the silent-empty answer the budget exists to prevent.
+// Not parallel: it replaces globBaseFS and lowers maxGlobDirListings.
 func TestGlobSharedWalkRefusesWhenTheBudgetRunsOut(t *testing.T) {
 	root := globBraceTree(t)
 	env := NewLocalExecutionEnvironment(root)
@@ -668,6 +695,7 @@ func TestGlobSharedWalkRefusesWhenTheBudgetRunsOut(t *testing.T) {
 // charges the call's match cap once per candidate path rather than once per
 // alternative, and so shares one cap across the alternatives exactly as the
 // per-pattern loop did.
+// Not parallel: it lowers maxGlobMatches.
 func TestGlobSharedWalkSharesTheMatchCapAcrossAlternatives(t *testing.T) {
 	root := globBraceTree(t)
 	env := NewLocalExecutionEnvironment(root)
@@ -695,6 +723,7 @@ func TestGlobSharedWalkSharesTheMatchCapAcrossAlternatives(t *testing.T) {
 // cover never lists a directory that pattern's own walk would leave out. The
 // fixture has a large sibling directory the pattern cannot match inside, which
 // is what a too-eager cover would walk into.
+// Not parallel: it replaces globBaseFS.
 func TestGlobBraceExpansionNeverListsASubtreeItsPatternsCannotReach(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "sub", "huge"), 0o755); err != nil {
@@ -741,6 +770,7 @@ func TestGlobBraceExpansionNeverListsASubtreeItsPatternsCannotReach(t *testing.T
 // with files present the walk reached a path and the error surfaced, so a test
 // over a populated tree alone would have passed against the bug.
 func TestGlobBraceExpansionRejectsAMalformedAlternative(t *testing.T) {
+	t.Parallel()
 	empty := t.TempDir()
 	populated := t.TempDir()
 	for _, rel := range []string{"a.go", "sub/b.go"} {

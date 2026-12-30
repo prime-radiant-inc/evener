@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
-	"primeradiant.com/evener/internal/remoteinstall"
 )
 
 // TestPushVerifiesByteCount pins the round-ten Medium that the push had
@@ -23,32 +22,16 @@ import (
 func TestPushVerifiesByteCount(t *testing.T) {
 	const staged = "staged-binary" // 13 bytes
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	var pushJoined string
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opInstallDirProbe:
-			return nil, nil
-		case opResolveExec:
-			return []byte("/opt/evener/bin/evener\n"), nil
-		case opBinaryInstall:
-			pushJoined = strings.Join(argv, " ")
-			if stdin != nil {
-				_, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		BuildBinary: func(_ context.Context, _, _, out string) error {
 			return os.WriteFile(out, []byte(staged), 0o755)
 		},
 	})
 
-	if _, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
+	if _, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
+	pushJoined := f.pushCommand()
 	wantCheck := `[ "$v" = ` + strconv.Itoa(len(staged)) + " ]"
 	if !strings.Contains(pushJoined, wantCheck) {
 		t.Fatalf("push does not verify the streamed byte count: %q (want %q)", pushJoined, wantCheck)
@@ -60,34 +43,6 @@ func TestPushVerifiesByteCount(t *testing.T) {
 	idxMv := strings.Index(pushJoined, "mv ")
 	if idxCheck < 0 || idxMv < 0 || idxCheck > idxMv {
 		t.Fatalf("byte-count check must run before the mv: %q", pushJoined)
-	}
-}
-
-// TestInstallerScriptChecksTheWriteBeforeExecuting pins the round-ten Medium —
-// `… | env … sh` returned sh's exit status, so a failed handoff looked
-// successful and the post-install probe could misclassify — under round eleven's
-// mechanism. The installer is now the embedded script rather than a download
-// (round eleven's High), but the property is unchanged: the script is written to
-// a temp file and only then run, so a truncated or dropped stream cannot
-// half-execute.
-func TestInstallerScriptChecksTheWriteBeforeExecuting(t *testing.T) {
-	got := remoteinstall.Command("v1.2.3", "", "/opt/evener/bin", "/opt/evener/share/evener/bin")
-	if strings.Contains(got, "| env ") || strings.Contains(got, "| sh") {
-		t.Fatalf("the installer command still pipes the script into sh, masking a failed write: %q", got)
-	}
-	// Round twelve adds the byte count to the handoff check: the script runs only
-	// when the streamed file is exactly as long as the embedded copy, so a
-	// truncated stream (which ssh reports as a clean EOF, leaving `cat` at exit 0)
-	// cannot half-execute.
-	wantCheck := "cat > \"$tmp\" && v=$(wc -c < \"$tmp\" | tr -d '[:space:]') && [ \"$v\" = " + strconv.Itoa(len(remoteinstall.Script)) + " ] && env "
-	if !strings.Contains(got, wantCheck) {
-		t.Fatalf("the installer command does not check the script write's byte count before executing the installer: %q", got)
-	}
-	if !strings.Contains(got, "EVENER_INSTALL_VERSION=v1.2.3") {
-		t.Fatalf("the installer command lost the pinned ref: %q", got)
-	}
-	if !strings.Contains(got, "BINDIR=/opt/evener/bin") || !strings.Contains(got, "EVENER_SHARE_BINDIR=/opt/evener/share/evener/bin") {
-		t.Fatalf("the installer command lost the custom install dirs: %q", got)
 	}
 }
 
@@ -113,7 +68,7 @@ func TestPreflightDiscoversInstallerDefault(t *testing.T) {
 		case opLaunchCheck:
 			switch launchCheckTarget(argv) {
 			case resolved:
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+				return launchContract("newsha"), nil
 			case "evener":
 				// No evener on the non-interactive PATH.
 				return []byte("sh: 1: evener: not found\n"), exitStatus(t, 127)
@@ -150,79 +105,9 @@ func TestPreflightDiscoversInstallerDefault(t *testing.T) {
 func TestResolvedTargetAvoidsRedeploy(t *testing.T) {
 	const resolved = "/home/dev/.local/bin/evener"
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"} // no evener_path
-	installed, launched := false, false
+	installed := false
 	builds := 0
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opDefaultInstall:
-			return nil, nil // no installer-default binary
-		case opUnameKernel:
-			return []byte("Linux\n"), nil
-		case opUnameArch:
-			return []byte("x86_64\n"), nil
-		case opEnvironment:
-			return []byte("HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
-		case opUserID:
-			return []byte("1000\n"), nil
-		case opLaunchCheck:
-			switch launchCheckTarget(argv) {
-			case resolved:
-				if !installed {
-					return nil, exitStatus(t, 127)
-				}
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
-			case "evener":
-				return []byte("sh: 1: evener: not found\n"), exitStatus(t, 127)
-			}
-			return nil, fmt.Errorf("unexpected launch-check target: %v", argv)
-		case opPresenceProbe:
-			if strings.Contains(strings.Join(argv, " "), executableProbeRemote("evener")) {
-				// The dedicated executable probe: absent.
-				return nil, exitStatus(t, 1)
-			}
-			if !installed {
-				return nil, exitStatus(t, 1)
-			}
-			return nil, nil
-		case opSystemdUnits:
-			return nil, nil
-		case opListenerProbe:
-			return []byte(noListenerMarker + "\n"), nil
-		case opCommandLookup:
-			return []byte(evenerPathMissingMarker + "\n"), nil
-		case opMakeDir:
-			return nil, nil
-		case opResolveExec:
-			if installed && resolveTarget(argv) == resolved {
-				return []byte(resolved + "\n"), nil
-			}
-			if resolveTarget(argv) == resolved {
-				return nil, nil
-			}
-			return nil, exitStatus(t, 1)
-		case opCreateTarget:
-			return []byte(resolved + "\n"), nil
-		case opBinaryInstall:
-			installed = true
-			if stdin != nil {
-				_, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		case opRelaunch:
-			launched = true
-			return nil, nil
-		case opHealth:
-			if !launched {
-				return nil, errors.New("curl: (7) Failed to connect")
-			}
-			return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}, startFn: goodStartFn(t)}
-	ep := modelEndpoint(t, fr, "newsha", "")
-	ep.stopped = true
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
+	f := newPushDeployHost(t, host, Options{
 		controllerVersionOverride: "newsha",
 		sleep:                     func(context.Context, time.Duration) error { return nil },
 		BuildBinary: func(_ context.Context, _, _, out string) error {
@@ -230,6 +115,52 @@ func TestResolvedTargetAvoidsRedeploy(t *testing.T) {
 			return os.WriteFile(out, []byte("staged-binary"), 0o755)
 		},
 	})
+	f.answer(opDefaultInstall, func([]string) ([]byte, error) { return nil, nil }) // no installer-default binary
+	f.answer(opUnameKernel, func([]string) ([]byte, error) { return []byte("Linux\n"), nil })
+	f.answer(opUnameArch, func([]string) ([]byte, error) { return []byte("x86_64\n"), nil })
+	f.answer(opEnvironment, func([]string) ([]byte, error) {
+		return []byte("HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
+	})
+	f.answer(opUserID, func([]string) ([]byte, error) { return []byte("1000\n"), nil })
+	f.answer(opLaunchCheck, func(argv []string) ([]byte, error) {
+		switch launchCheckTarget(argv) {
+		case resolved:
+			if !installed {
+				return nil, exitStatus(t, 127)
+			}
+			return launchContract("newsha"), nil
+		case "evener":
+			return []byte("sh: 1: evener: not found\n"), exitStatus(t, 127)
+		}
+		return nil, fmt.Errorf("unexpected launch-check target: %v", argv)
+	})
+	f.answer(opPresenceProbe, func(argv []string) ([]byte, error) {
+		if strings.Contains(strings.Join(argv, " "), executableProbeRemote("evener")) {
+			// The dedicated executable probe: absent.
+			return nil, exitStatus(t, 1)
+		}
+		if !installed {
+			return nil, exitStatus(t, 1)
+		}
+		return nil, nil
+	})
+	f.answer(opCommandLookup, func([]string) ([]byte, error) { return []byte(evenerPathMissingMarker + "\n"), nil })
+	f.answer(opMakeDir, func([]string) ([]byte, error) { return nil, nil })
+	f.answer(opResolveExec, func(argv []string) ([]byte, error) {
+		if installed && resolveTarget(argv) == resolved {
+			return []byte(resolved + "\n"), nil
+		}
+		if resolveTarget(argv) == resolved {
+			return nil, nil
+		}
+		return nil, exitStatus(t, 1)
+	})
+	f.answer(opCreateTarget, func([]string) ([]byte, error) { return []byte(resolved + "\n"), nil })
+	f.answer(opBinaryInstall, func([]string) ([]byte, error) { installed = true; return nil, nil })
+	f.fr.startFn = goodStartFn(t)
+	ep := modelEndpoint(t, f.fr, "newsha", "")
+	ep.stopped = true
+	m := f.m
 	testDeployRecorder(t, m)
 	testRestartRecorder(t, m)
 
@@ -259,21 +190,13 @@ func TestResolvedTargetAvoidsRedeploy(t *testing.T) {
 // diagnostic.
 func TestCreateTargetErrorSurfaced(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opInstallDirProbe:
-			return nil, nil
-		case opResolveExec:
-			return nil, exitStatus(t, 1)
-		case opCreateTarget:
-			return []byte("mkdir: cannot create directory '/opt/evener/bin': Permission denied\n"), exitStatus(t, 1)
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{})
+	f := newPushDeployHost(t, host, Options{})
+	f.answer(opResolveExec, func([]string) ([]byte, error) { return nil, exitStatus(t, 1) })
+	f.answer(opCreateTarget, func([]string) ([]byte, error) {
+		return []byte("mkdir: cannot create directory '/opt/evener/bin': Permission denied\n"), exitStatus(t, 1)
+	})
 
-	_, err := m.resolveDeployOrCreateTarget(context.Background(), host, "/opt/evener/bin/evener")
+	_, err := f.m.resolveDeployOrCreateTarget(context.Background(), host, "/opt/evener/bin/evener")
 	if !errors.Is(err, ErrDeploy) {
 		t.Fatalf("err = %v, want ErrDeploy", err)
 	}

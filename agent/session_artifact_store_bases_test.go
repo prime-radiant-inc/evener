@@ -29,8 +29,8 @@ func TestSessionArtifactStoreFallsBackPastADeadTempDir(t *testing.T) {
 	}
 }
 
-// A working temp dir must not consult the cache dir at all: session scratch
-// refuses that probe on its fast path for the same reason.
+// A working temp dir must not consult the cache dir at all: the cache
+// filesystem may be slow or unavailable.
 func TestSessionArtifactStoreDoesNotTouchTheCacheDirWhenTheTempDirWorks(t *testing.T) {
 	previous := sessionArtifactStoreCacheDir
 	consulted := false

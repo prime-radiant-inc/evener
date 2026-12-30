@@ -3,6 +3,7 @@ import type {
   AuthLogoutResponse,
   AuthStatusResponse,
   AuthTestResponse,
+  InstanceEntry,
   InstanceListResponse,
 } from "@evener/appwire-client";
 import {
@@ -43,6 +44,16 @@ const rowState = (name: RegExp): string | null | undefined =>
     ?.getAttribute("data-credential-state");
 const testResultShown = (status: string): boolean =>
   document.querySelector(`[role="status"][data-state="${status}"]`) !== null;
+
+/** The inline failure for a model toggle, scoped to the row holding its switch. */
+const modelToggleAlert = (model: string): HTMLElement | null =>
+  screen
+    .getByRole("switch", { name: model })
+    .closest("[data-model]")
+    ?.querySelector<HTMLElement>('[role="alert"][data-reason="model-toggle-failed"]') ?? null;
+
+const refreshAlert = (): HTMLElement | null =>
+  document.querySelector<HTMLElement>('[role="alert"][data-reason="refresh-models-failed"]');
 
 /** The refusal these controls use instead of the native attribute: a click that
  * starts work must not drop the keyboard, so the pending/busy state is
@@ -1370,16 +1381,20 @@ describe("set default", () => {
   test("calls instanceSetDefault directly with no confirm dialog and no success toast", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
-    fake.on("evener/instance/setDefault", (params) => {
-      expect(params).toEqual({ name: "personal", originClientId: "test-tab" });
-      return { instances: [WORK, { ...PERSONAL, isDefault: true }], availableProviders: [] };
-    });
+    fake.on("evener/instance/setDefault", () => ({
+      instances: [WORK, { ...PERSONAL, isDefault: true }],
+      availableProviders: [],
+    }));
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("personal");
     const user = userEvent.setup();
     const inspector = await openSheet(user, "personal");
     await user.click(within(inspector).getByRole("button", { name: /make default/i }));
-    await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/instance/setDefault")).toBe(true));
+    await waitFor(() =>
+      expect(fake.calls.filter((c) => c.method === "evener/instance/setDefault").map((c) => c.params)).toEqual([
+        { name: "personal", originClientId: "test-tab" },
+      ]),
+    );
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -1420,6 +1435,7 @@ describe("model live refresh", () => {
     await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
     await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/instance/refreshModels")).toBe(true));
     await within(inspector).findByRole("switch", { name: "claude-live-new" });
+    expect(toastKinds()).toEqual([]);
   });
 
   test("an instance with no inventory still offers the Refresh button", async () => {
@@ -1495,7 +1511,7 @@ describe("model live refresh", () => {
     );
   });
 
-  test("a refresh failure toasts and keeps the cached rows", async () => {
+  test("a refresh failure shows an inline error in the models section, keeps the cached rows, and a retry clears it", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
     fake.on("evener/instance/refreshModels", () => {
@@ -1506,10 +1522,28 @@ describe("model live refresh", () => {
     const user = userEvent.setup();
     const inspector = await openSheet(user, "work");
     await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
-    await waitForToastKind("error");
+    await waitFor(() => expect(refreshAlert()).not.toBeNull());
+    const alert = refreshAlert();
+    // The refresh result belongs to the Models section, clear of the
+    // connection editor controls and the global toast stack that covers Save.
+    expect(inspector.contains(alert)).toBe(true);
+    expect(screen.getByRole("form", { name: "Edit work" }).contains(alert)).toBe(false);
+    expect(
+      within(inspector).getByRole("button", { name: "Refresh live models" }).getAttribute("aria-describedby"),
+    ).toBe(alert?.id);
+    expect(toastKinds()).toEqual([]);
     expect(screen.queryByText(/boom/)).toBeNull();
     // Catalog rows from the list fetch still render.
     within(inspector).getByRole("switch", { name: "claude-opus-4-6" });
+
+    fake.on("evener/instance/refreshModels", () => ({
+      instances: [{ ...WORK, models: [...(WORK.models ?? []), { id: "claude-live-after-retry" }] }],
+      availableProviders: [],
+    }));
+    await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
+    await within(inspector).findByRole("switch", { name: "claude-live-after-retry" });
+    expect(refreshAlert()).toBeNull();
+    expect(toastKinds()).toEqual([]);
   });
 });
 
@@ -1539,6 +1573,45 @@ test("an instance availability switch writes only that instance and applies the 
 });
 
 describe("model toggles", () => {
+  test("a replacement connection inherits neither visible nor late model errors for the same rows", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/instance/list", () => LIST);
+    fake.on("evener/instance/setModelDisabled", () => {
+      throw new Error("boom");
+    });
+    const refresh = deferred<InstanceListResponse>();
+    fake.on("evener/instance/refreshModels", () => refresh.promise);
+    renderWithToasts(<CredentialsSection sectionId="credentials" />);
+    const user = userEvent.setup();
+    const inspector = await openSheet(user, "work");
+    await user.click(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
+    await waitFor(() => expect(modelToggleAlert("claude-opus-4-6")).not.toBeNull());
+    await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
+    expect(credentialsStore.getState().refreshingInstances.has("work")).toBe(true);
+
+    // Refresh remains available while a replacement reads its first listing.
+    const listing = deferred<InstanceListResponse>();
+    const secondRefresh = deferred<InstanceListResponse>();
+    const interim = new FakeClient("ready");
+    interim.on("evener/instance/list", () => listing.promise);
+    interim.on("evener/instance/refreshModels", () => secondRefresh.promise);
+    await act(async () => connectionStore.getState().connect(interim));
+    expect(credentialsStore.getState().listingFromPreviousConnection).toBe(true);
+    expect(modelToggleAlert("claude-opus-4-6")).toBeNull();
+    await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
+    expect(credentialsStore.getState().refreshingInstances.has("work")).toBe(true);
+
+    const replacement = new FakeClient("ready");
+    replacement.on("evener/instance/list", () => LIST);
+    await act(async () => connectionStore.getState().connect(replacement));
+    await waitFor(() => expect(credentialsStore.getState().listingFromPreviousConnection).toBe(false));
+    await act(async () => refresh.reject(new Error("boom")));
+    await act(async () => secondRefresh.reject(new Error("boom")));
+    await act(async () => listing.resolve(LIST));
+    expect(modelToggleAlert("claude-opus-4-6")).toBeNull();
+    expect(refreshAlert()).toBeNull();
+  });
+
   test("flipping a switch calls setModelDisabled and applies the returned list", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
@@ -1563,7 +1636,13 @@ describe("model toggles", () => {
     const inspector = await openSheet(user, "work");
     await user.click(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
     await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/instance/setModelDisabled")).toBe(true));
-    await waitForToastKind("success");
+    await waitFor(() =>
+      expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
+        "false",
+      ),
+    );
+    expect(modelToggleAlert("claude-opus-4-6")).toBeNull();
+    expect(toastKinds()).toEqual([]);
   });
 
   test("a switch disables while its toggle is in flight", async () => {
@@ -1592,10 +1671,13 @@ describe("model toggles", () => {
       expect(isRefused(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }))).toBe(true),
     );
     release({ instances: [{ ...WORK, models: [{ id: "claude-opus-4-6", disabled: true }] }], availableProviders: [] });
-    await waitForToastKind("success");
     await waitFor(() =>
       expect(isRefused(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }))).toBe(false),
     );
+    expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    expect(toastKinds()).toEqual([]);
   });
 
   // The click that starts a toggle is what disables the switch it was made on,
@@ -1628,7 +1710,12 @@ describe("model toggles", () => {
     expect(document.activeElement).toBe(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
 
     release({ instances: [{ ...WORK, models: [{ id: "claude-opus-4-6", disabled: true }] }], availableProviders: [] });
-    await waitForToastKind("success");
+    await waitFor(() =>
+      expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
+        "false",
+      ),
+    );
+    expect(toastKinds()).toEqual([]);
   });
 
   // The same property for the two buttons whose own click starts their work:
@@ -1704,7 +1791,7 @@ describe("model toggles", () => {
     expect(writes).toBe(1);
   });
 
-  test("a toggle failure toasts 'Model toggle failed'", async () => {
+  test("a toggle failure restores the saved switch state and shows an inline error by that switch", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
     fake.on("evener/instance/setModelDisabled", () => {
@@ -1714,39 +1801,172 @@ describe("model toggles", () => {
     await screen.findByText("work");
     const user = userEvent.setup();
     const inspector = await openSheet(user, "work");
-    await user.click(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
+    const toggle = within(inspector).getByRole("switch", { name: "claude-opus-4-6" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await user.click(toggle);
+    await waitFor(() => expect(modelToggleAlert("claude-opus-4-6")).not.toBeNull());
+    expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(isRefused(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }))).toBe(false);
+    expect(toastKinds()).toEqual([]);
     // error is converted via friendlyErrorMessage: raw JS errors become the generic message
-    await waitForToastKind("error");
-    // Assert the raw string no longer appears
     expect(screen.queryByText(/boom/)).toBeNull();
   });
-});
 
-describe("Clear / Clear stored key / Remove confirm dialogs", () => {
-  test("Clear opens a ConfirmDialog naming the instance; confirming calls authLogout then refreshes", async () => {
+  test("a successful toggle retry clears only its own inline error", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
-    fake.on("evener/auth/logout", (params) => {
-      expect(params).toEqual({ provider: "work", originClientId: "test-tab" });
+    const failing = new Set(["claude-opus-4-6", "claude-sonnet-5"]);
+    let opusDisabled = false;
+    fake.on("evener/instance/setModelDisabled", (raw) => {
+      const params = raw as { model: string; disabled: boolean };
+      if (failing.has(params.model)) {
+        failing.delete(params.model);
+        throw new Error("boom");
+      }
+      if (params.model === "claude-opus-4-6") opusDisabled = params.disabled;
       return {
-        removed: true,
-        status: { provider: "work", supported: true, signedIn: false, activeSource: "none", hasStoredOAuth: false },
+        instances: [
+          {
+            ...WORK,
+            models: [
+              { id: "claude-opus-4-6", disabled: opusDisabled },
+              {
+                id: "claude-sonnet-5",
+                disabled: params.model === "claude-sonnet-5" ? params.disabled : true,
+              },
+            ],
+          },
+        ],
+        availableProviders: [],
       };
     });
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
     const user = userEvent.setup();
-    // WORK carries hasStoredFile+activeSource:"store" in the shared fixture,
-    // so its sheet already offers Clear.
     const inspector = await openSheet(user, "work");
-    await user.click(within(inspector).getByRole("button", { name: "Clear" }));
-    const dialog = screen.getByRole("dialog", { name: "Clear credentials" });
-    expect(dialog).toBeTruthy();
-    // The sheet's own Clear button is still present behind the confirm, so
-    // scope this second click to the dialog's own Clear/confirm button.
-    await user.click(within(dialog).getByRole("button", { name: "Clear" }));
-    await waitForToastKind("success");
+
+    await user.click(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
+    await waitFor(() => expect(modelToggleAlert("claude-opus-4-6")).not.toBeNull());
+    await user.click(within(inspector).getByRole("switch", { name: "claude-sonnet-5" }));
+    await waitFor(() => expect(modelToggleAlert("claude-sonnet-5")).not.toBeNull());
+    // Both failures restore their saved state.
+    expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(within(inspector).getByRole("switch", { name: "claude-sonnet-5" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+
+    await user.click(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
+    await waitFor(() =>
+      expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
+        "false",
+      ),
+    );
+    expect(modelToggleAlert("claude-opus-4-6")).toBeNull();
+    expect(modelToggleAlert("claude-sonnet-5")).not.toBeNull();
+
+    await user.click(within(inspector).getByRole("switch", { name: "claude-sonnet-5" }));
+    await waitFor(() =>
+      expect(within(inspector).getByRole("switch", { name: "claude-sonnet-5" }).getAttribute("aria-checked")).toBe(
+        "true",
+      ),
+    );
+    expect(modelToggleAlert("claude-sonnet-5")).toBeNull();
+    expect(toastKinds()).toEqual([]);
   });
+});
+
+describe("Clear / Clear stored key / Remove confirm dialogs", () => {
+  const SHADOWED = instance({
+    name: "shadowed",
+    providerId: "openai-codex",
+    auth: "oauth-openai-codex",
+    authModes: ["oauth"],
+    activeSource: "oauth",
+    hasStoredOAuth: true,
+    hasStoredFile: true,
+  });
+  type ConfirmAction = {
+    name: string;
+    row: InstanceEntry;
+    listing: InstanceListResponse;
+    button: string;
+    dialog: string;
+    confirm: string;
+    rpc: "evener/auth/logout" | "evener/auth/apiKey/clear" | "evener/instance/remove";
+    params: Record<string, unknown>;
+    fingerprintParams: Record<string, unknown>;
+    fingerprintListing: InstanceListResponse;
+    success: AuthLogoutResponse | AuthStatusResponse | InstanceListResponse;
+    failure: string;
+    reasons: (string | undefined)[];
+  };
+  const CONFIRM_ACTIONS: [ConfirmAction, ConfirmAction, ConfirmAction] = [
+    {
+      name: "work",
+      row: WORK,
+      listing: LIST,
+      button: "Clear",
+      dialog: "Clear credentials",
+      confirm: "Clear",
+      rpc: "evener/auth/logout",
+      params: { provider: "work", originClientId: "test-tab" },
+      fingerprintParams: { provider: "work", expectedEndpointFingerprint: "fp-work", originClientId: "test-tab" },
+      fingerprintListing: { instances: [{ ...WORK, endpointFingerprint: "fp-work" }], availableProviders: [] },
+      success: {
+        removed: true,
+        status: { provider: "work", supported: true, signedIn: false, activeSource: "none", hasStoredOAuth: false },
+      },
+      failure: "logout denied",
+      reasons: [undefined],
+    },
+    {
+      name: "shadowed",
+      row: SHADOWED,
+      listing: { instances: [SHADOWED], availableProviders: [] },
+      button: "Clear stored key",
+      dialog: "Clear stored key",
+      confirm: "Clear",
+      rpc: "evener/auth/apiKey/clear",
+      params: { provider: "shadowed", originClientId: "test-tab" },
+      fingerprintParams: {
+        provider: "shadowed",
+        expectedEndpointFingerprint: "fp-shadowed",
+        originClientId: "test-tab",
+      },
+      fingerprintListing: { instances: [{ ...SHADOWED, endpointFingerprint: "fp-shadowed" }], availableProviders: [] },
+      success: {
+        provider: "shadowed",
+        supported: true,
+        signedIn: true,
+        activeSource: "oauth",
+        hasStoredOAuth: true,
+      },
+      failure: "clear denied",
+      reasons: [undefined],
+    },
+    {
+      name: "personal",
+      row: PERSONAL,
+      listing: LIST,
+      button: "Remove",
+      dialog: "Remove instance",
+      confirm: "Remove",
+      rpc: "evener/instance/remove",
+      params: { name: "personal", originClientId: "test-tab" },
+      fingerprintParams: { name: "personal", expectedEndpointFingerprint: "fp-personal", originClientId: "test-tab" },
+      fingerprintListing: {
+        instances: [WORK, { ...PERSONAL, endpointFingerprint: "fp-personal" }],
+        availableProviders: [],
+      },
+      success: { instances: [WORK], availableProviders: [] },
+      failure: "remove denied",
+      reasons: ["removed"],
+    },
+  ];
 
   test("a cleared credential whose listing read is lost is still reported as cleared", async () => {
     const fake = connectReadyFakeClient();
@@ -1784,40 +2004,6 @@ describe("Clear / Clear stored key / Remove confirm dialogs", () => {
     expect(toastKinds()).not.toContain("error");
   });
 
-  // #713: a stray stored key shadowed behind an active OAuth login needs an
-  // affordance that clears the key without dropping the login - distinct
-  // from Clear (authLogout), which for a signed-in Codex row would remove
-  // the OAuth record instead.
-  test("Clear stored key opens a ConfirmDialog naming the instance; confirming calls clearStoredKey then refreshes", async () => {
-    const fake = connectReadyFakeClient();
-    const SHADOWED = instance({
-      name: "shadowed",
-      providerId: "openai-codex",
-      auth: "oauth-openai-codex",
-      authModes: ["oauth"],
-      activeSource: "oauth",
-      hasStoredOAuth: true,
-      hasStoredFile: true,
-    });
-    fake.on("evener/instance/list", () => ({ instances: [SHADOWED], availableProviders: [] }));
-    fake.on("evener/auth/apiKey/clear", (params) => {
-      expect(params).toEqual({ provider: "shadowed", originClientId: "test-tab" });
-      return { provider: "shadowed", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true };
-    });
-    renderWithToasts(<CredentialsSection sectionId="credentials" />);
-    await screen.findByText("shadowed");
-    const user = userEvent.setup();
-    const inspector = await openSheet(user, "shadowed");
-    // This row is signed in via OAuth (showClear also true), so both Clear
-    // and Clear stored key render - assert the narrower action reaches the
-    // narrower RPC, leaving the login alone.
-    await user.click(within(inspector).getByRole("button", { name: "Clear stored key" }));
-    const dialog = screen.getByRole("dialog", { name: "Clear stored key" });
-    expect(dialog).toBeTruthy();
-    await user.click(within(dialog).getByRole("button", { name: "Clear" }));
-    await waitForToastKind("success");
-  });
-
   // roborev round 3, F3: a gcp-adc instance's stored credential is a JSON
   // document, not an API key - the confirm dialog and success toast must
   // call it that, mirroring the flow above.
@@ -1853,219 +2039,6 @@ describe("Clear / Clear stored key / Remove confirm dialogs", () => {
     expect(within(dialog).getByText(/credential JSON for "vertex"/)).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Clear" }));
     await waitForToastKind("success");
-  });
-
-  test("Remove opens a ConfirmDialog; confirming calls instanceRemove", async () => {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/instance/list", () => LIST);
-    fake.on("evener/instance/remove", (params) => {
-      expect(params).toEqual({ name: "personal", originClientId: "test-tab" });
-      return { instances: [WORK], availableProviders: [] };
-    });
-    renderWithToasts(<CredentialsSection sectionId="credentials" />);
-    await screen.findByText("personal");
-    const user = userEvent.setup();
-    const inspector = await openSheet(user, "personal");
-    await user.click(within(inspector).getByRole("button", { name: "Remove" }));
-    const dialog = screen.getByRole("dialog", { name: "Remove instance" });
-    expect(dialog).toBeTruthy();
-    // The sheet's own Remove button is still present behind the confirm, so
-    // scope this second click to the dialog's own Remove/confirm button.
-    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
-    await waitForToastReason("removed");
-  });
-
-  // A confirmation is issued against the instance the user was looking at:
-  // the row's endpoint fingerprint travels with the action so the hub refuses
-  // a name that now resolves elsewhere instead of clearing or removing a
-  // replacement's credentials/configuration.
-  test("Clear sends the endpoint fingerprint of the row the confirm was opened for", async () => {
-    const fake = connectReadyFakeClient();
-    const WORK_FP = { ...WORK, endpointFingerprint: "fp-work" };
-    fake.on("evener/instance/list", () => ({ instances: [WORK_FP], availableProviders: [] }));
-    fake.on("evener/auth/logout", (params) => {
-      expect(params).toEqual({ provider: "work", expectedEndpointFingerprint: "fp-work", originClientId: "test-tab" });
-      return {
-        removed: true,
-        status: { provider: "work", supported: true, signedIn: false, activeSource: "none", hasStoredOAuth: false },
-      };
-    });
-    renderWithToasts(<CredentialsSection sectionId="credentials" />);
-    await screen.findByText("work");
-    const user = userEvent.setup();
-    const inspector = await openSheet(user, "work");
-    await user.click(within(inspector).getByRole("button", { name: "Clear" }));
-    const dialog = screen.getByRole("dialog", { name: "Clear credentials" });
-    await user.click(within(dialog).getByRole("button", { name: "Clear" }));
-    await waitForToastKind("success");
-  });
-
-  test("Clear stored key sends the endpoint fingerprint of the row the confirm was opened for", async () => {
-    const fake = connectReadyFakeClient();
-    const SHADOWED = instance({
-      name: "shadowed",
-      providerId: "openai-codex",
-      auth: "oauth-openai-codex",
-      authModes: ["oauth"],
-      activeSource: "oauth",
-      hasStoredOAuth: true,
-      hasStoredFile: true,
-      endpointFingerprint: "fp-shadowed",
-    });
-    fake.on("evener/instance/list", () => ({ instances: [SHADOWED], availableProviders: [] }));
-    fake.on("evener/auth/apiKey/clear", (params) => {
-      expect(params).toEqual({
-        provider: "shadowed",
-        expectedEndpointFingerprint: "fp-shadowed",
-        originClientId: "test-tab",
-      });
-      return { provider: "shadowed", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true };
-    });
-    renderWithToasts(<CredentialsSection sectionId="credentials" />);
-    await screen.findByText("shadowed");
-    const user = userEvent.setup();
-    const inspector = await openSheet(user, "shadowed");
-    await user.click(within(inspector).getByRole("button", { name: "Clear stored key" }));
-    const dialog = screen.getByRole("dialog", { name: "Clear stored key" });
-    await user.click(within(dialog).getByRole("button", { name: "Clear" }));
-    await waitForToastKind("success");
-  });
-
-  test("Remove sends the endpoint fingerprint of the row the confirm was opened for", async () => {
-    const fake = connectReadyFakeClient();
-    const PERSONAL_FP = { ...PERSONAL, endpointFingerprint: "fp-personal" };
-    fake.on("evener/instance/list", () => ({ instances: [WORK, PERSONAL_FP], availableProviders: [] }));
-    fake.on("evener/instance/remove", (params) => {
-      expect(params).toEqual({
-        name: "personal",
-        expectedEndpointFingerprint: "fp-personal",
-        originClientId: "test-tab",
-      });
-      return { instances: [WORK], availableProviders: [] };
-    });
-    renderWithToasts(<CredentialsSection sectionId="credentials" />);
-    await screen.findByText("personal");
-    const user = userEvent.setup();
-    const inspector = await openSheet(user, "personal");
-    await user.click(within(inspector).getByRole("button", { name: "Remove" }));
-    const dialog = screen.getByRole("dialog", { name: "Remove instance" });
-    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
-    await waitForToastReason("removed");
-  });
-
-  // The confirm-gated actions assert the listed row's endpoint fingerprint, and
-  // the hub refuses a stale one with the endpoint-conflict discriminant. The
-  // confirmation holds the destination that moved, so the retry cannot succeed
-  // unless the section closes it, clears the stale selection, re-reads the
-  // listing, and lets the next confirmation capture the refreshed fingerprint -
-  // the same recovery the mobile and TUI clients make.
-  test("a removal refused for a moved endpoint closes the confirmation, re-reads, and warns", async () => {
-    const fake = connectReadyFakeClient();
-    const PERSONAL_FP = { ...PERSONAL, endpointFingerprint: "fp-old" };
-    const PERSONAL_MOVED = { ...PERSONAL, endpointFingerprint: "fp-new" };
-    // The first listing is the row the confirmation is opened against; the read
-    // the refusal asks for is the one that reports the row re-pointed.
-    let refused = false;
-    fake.on("evener/instance/list", () => ({
-      instances: [refused ? PERSONAL_MOVED : PERSONAL_FP],
-      availableProviders: [],
-    }));
-    fake.on("evener/instance/remove", () => {
-      refused = true;
-      throw new WireError("personal no longer resolves to the endpoint this confirmation was opened on", -32013, {
-        evenerErrorInfo: ErrorEndpointConflict,
-      });
-    });
-    renderWithToasts(<CredentialsSection sectionId="credentials" />);
-    await screen.findByText("personal");
-    const user = userEvent.setup();
-    const inspector = await openSheet(user, "personal");
-    await user.click(within(inspector).getByRole("button", { name: "Remove" }));
-    const dialog = screen.getByRole("dialog", { name: "Remove instance" });
-    const listingsBefore = fake.calls.filter((call) => call.method === "evener/instance/list").length;
-    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
-
-    // The confirmation and the sheet close, and the refusal is this client's own
-    // warning - never a failed Remove, which would leave the stale assertion
-    // holding the retry open.
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Remove instance" })).toBeNull());
-    expect(screen.queryByRole("dialog", { name: "personal" })).toBeNull();
-    await waitForToastKind("warning");
-    expect(toastKinds()).not.toContain("error");
-    // ...and the listing was re-read, so the retry can assert where the name
-    // resolves now.
-    expect(fake.calls.filter((call) => call.method === "evener/instance/list").length).toBeGreaterThan(listingsBefore);
-
-    const reopened = await openSheet(user, "personal");
-    await user.click(within(reopened).getByRole("button", { name: "Remove" }));
-    const retryDialog = screen.getByRole("dialog", { name: "Remove instance" });
-    await user.click(within(retryDialog).getByRole("button", { name: "Remove" }));
-    await waitFor(() => expect(fake.calls.filter((call) => call.method === "evener/instance/remove")).toHaveLength(2));
-    const removals = fake.calls.filter((call) => call.method === "evener/instance/remove");
-    expect(removals[0]?.params).toEqual({
-      name: "personal",
-      expectedEndpointFingerprint: "fp-old",
-      originClientId: "test-tab",
-    });
-    expect(removals[1]?.params).toEqual({
-      name: "personal",
-      expectedEndpointFingerprint: "fp-new",
-      originClientId: "test-tab",
-    });
-  });
-
-  test("a clear refused for a moved endpoint closes the confirmation, re-reads, and warns", async () => {
-    const fake = connectReadyFakeClient();
-    const SHADOWED = instance({
-      name: "shadowed",
-      providerId: "openai-codex",
-      auth: "oauth-openai-codex",
-      authModes: ["oauth"],
-      activeSource: "oauth",
-      hasStoredOAuth: true,
-      hasStoredFile: true,
-      endpointFingerprint: "fp-old",
-    });
-    const SHADOWED_MOVED = { ...SHADOWED, endpointFingerprint: "fp-new" };
-    let refused = false;
-    fake.on("evener/instance/list", () => ({
-      instances: [refused ? SHADOWED_MOVED : SHADOWED],
-      availableProviders: [],
-    }));
-    fake.on("evener/auth/apiKey/clear", () => {
-      refused = true;
-      throw new WireError("shadowed no longer resolves to the endpoint this confirmation was opened on", -32013, {
-        evenerErrorInfo: ErrorEndpointConflict,
-      });
-    });
-    renderWithToasts(<CredentialsSection sectionId="credentials" />);
-    await screen.findByText("shadowed");
-    const user = userEvent.setup();
-    const inspector = await openSheet(user, "shadowed");
-    await user.click(within(inspector).getByRole("button", { name: "Clear stored key" }));
-    const dialog = screen.getByRole("dialog", { name: "Clear stored key" });
-    const listingsBefore = fake.calls.filter((call) => call.method === "evener/instance/list").length;
-    await user.click(within(dialog).getByRole("button", { name: "Clear" }));
-
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Clear stored key" })).toBeNull());
-    expect(screen.queryByRole("dialog", { name: "shadowed" })).toBeNull();
-    await waitForToastKind("warning");
-    expect(toastKinds()).not.toContain("error");
-    expect(fake.calls.filter((call) => call.method === "evener/instance/list").length).toBeGreaterThan(listingsBefore);
-
-    const reopened = await openSheet(user, "shadowed");
-    await user.click(within(reopened).getByRole("button", { name: "Clear stored key" }));
-    const retryDialog = screen.getByRole("dialog", { name: "Clear stored key" });
-    await user.click(within(retryDialog).getByRole("button", { name: "Clear" }));
-    await waitFor(() =>
-      expect(fake.calls.filter((call) => call.method === "evener/auth/apiKey/clear")).toHaveLength(2),
-    );
-    const clears = fake.calls.filter((call) => call.method === "evener/auth/apiKey/clear");
-    expect(clears[1]?.params).toEqual({
-      provider: "shadowed",
-      expectedEndpointFingerprint: "fp-new",
-      originClientId: "test-tab",
-    });
   });
 
   // A name the environment also supplies keeps resolving after the authored
@@ -2164,65 +2137,142 @@ describe("Clear / Clear stored key / Remove confirm dialogs", () => {
     expect(screen.getByRole("dialog", { name: "personal" })).toBeTruthy();
   });
 
-  test("clear failure shows error toast", async () => {
+  test.each<[string, (typeof CONFIRM_ACTIONS)[number]]>([
+    ["Clear opens a ConfirmDialog naming the instance; confirming calls authLogout then refreshes", CONFIRM_ACTIONS[0]],
+    // #713: a stray stored key shadowed behind an active OAuth login needs an
+    // affordance that clears the key without dropping the login - distinct
+    // from Clear (authLogout), which for a signed-in Codex row would remove
+    // the OAuth record instead. This row is signed in via OAuth (showClear also
+    // true), so both Clear and Clear stored key render - assert the narrower
+    // action reaches the narrower RPC, leaving the login alone.
+    [
+      "Clear stored key opens a ConfirmDialog naming the instance; confirming calls clearStoredKey then refreshes",
+      CONFIRM_ACTIONS[1],
+    ],
+    ["Remove opens a ConfirmDialog; confirming calls instanceRemove", CONFIRM_ACTIONS[2]],
+  ])("%s", async (_name, action) => {
     const fake = connectReadyFakeClient();
-    fake.on("evener/instance/list", () => LIST);
-    fake.on("evener/auth/logout", () => {
-      throw new Error("logout denied");
-    });
+    fake.on("evener/instance/list", () => action.listing);
+    fake.on(action.rpc, () => action.success);
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
-    await screen.findByText("work");
+    await screen.findByText(action.name);
     const user = userEvent.setup();
+    // WORK carries hasStoredFile+activeSource:"store" in the shared fixture,
+    // so its sheet already offers Clear.
+    const inspector = await openSheet(user, action.name);
+    await user.click(within(inspector).getByRole("button", { name: action.button }));
+    const dialog = screen.getByRole("dialog", { name: action.dialog });
+    expect(dialog).toBeTruthy();
+    // The sheet's own action button is still present behind the confirm, so
+    // scope this second click to the dialog's own confirm button.
+    await user.click(within(dialog).getByRole("button", { name: action.confirm }));
+    await waitForToastKind("success");
+    expect(toastReasons()).toEqual(action.reasons);
+    const calls = fake.calls.filter((call) => call.method === action.rpc);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.params).toEqual(action.params);
+  });
+
+  // A confirmation is issued against the instance the user was looking at:
+  // the row's endpoint fingerprint travels with the action so the hub refuses
+  // a name that now resolves elsewhere instead of clearing or removing a
+  // replacement's credentials/configuration.
+  test.each<[string, (typeof CONFIRM_ACTIONS)[number]]>([
+    ["Clear sends the endpoint fingerprint of the row the confirm was opened for", CONFIRM_ACTIONS[0]],
+    ["Clear stored key sends the endpoint fingerprint of the row the confirm was opened for", CONFIRM_ACTIONS[1]],
+    ["Remove sends the endpoint fingerprint of the row the confirm was opened for", CONFIRM_ACTIONS[2]],
+  ])("%s", async (_name, action) => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/instance/list", () => action.fingerprintListing);
+    fake.on(action.rpc, () => action.success);
+    renderWithToasts(<CredentialsSection sectionId="credentials" />);
+    await screen.findByText(action.name);
+    const user = userEvent.setup();
+    const inspector = await openSheet(user, action.name);
+    await user.click(within(inspector).getByRole("button", { name: action.button }));
+    const dialog = screen.getByRole("dialog", { name: action.dialog });
+    await user.click(within(dialog).getByRole("button", { name: action.confirm }));
+    await waitForToastKind("success");
+    expect(toastReasons()).toEqual(action.reasons);
+    const calls = fake.calls.filter((call) => call.method === action.rpc);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.params).toEqual(action.fingerprintParams);
+  });
+
+  test.each<[string, (typeof CONFIRM_ACTIONS)[number]]>([
     // WORK has a stored key → its sheet offers Clear.
-    const inspector = await openSheet(user, "work");
-    await user.click(within(inspector).getByRole("button", { name: "Clear" }));
-    const dialog = screen.getByRole("dialog", { name: "Clear credentials" });
-    await user.click(within(dialog).getByRole("button", { name: "Clear" }));
-    await waitForToastKind("error");
-    expect(screen.getByRole("dialog", { name: "Clear credentials" })).toBeTruthy();
-  });
-
-  test("clear stored key failure shows error toast", async () => {
+    ["clear failure shows error toast", CONFIRM_ACTIONS[0]],
+    ["clear stored key failure shows error toast", CONFIRM_ACTIONS[1]],
+    ["remove failure shows error toast", CONFIRM_ACTIONS[2]],
+  ])("%s", async (_name, action) => {
     const fake = connectReadyFakeClient();
-    const SHADOWED = instance({
-      name: "shadowed",
-      providerId: "openai-codex",
-      auth: "oauth-openai-codex",
-      authModes: ["oauth"],
-      activeSource: "oauth",
-      hasStoredOAuth: true,
-      hasStoredFile: true,
-    });
-    fake.on("evener/instance/list", () => ({ instances: [SHADOWED], availableProviders: [] }));
-    fake.on("evener/auth/apiKey/clear", () => {
-      throw new Error("clear denied");
+    fake.on("evener/instance/list", () => action.listing);
+    fake.on(action.rpc, () => {
+      throw new Error(action.failure);
     });
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
-    await screen.findByText("shadowed");
+    await screen.findByText(action.name);
     const user = userEvent.setup();
-    const inspector = await openSheet(user, "shadowed");
-    await user.click(within(inspector).getByRole("button", { name: "Clear stored key" }));
-    const dialog = screen.getByRole("dialog", { name: "Clear stored key" });
-    await user.click(within(dialog).getByRole("button", { name: "Clear" }));
+    const inspector = await openSheet(user, action.name);
+    await user.click(within(inspector).getByRole("button", { name: action.button }));
+    const dialog = screen.getByRole("dialog", { name: action.dialog });
+    await user.click(within(dialog).getByRole("button", { name: action.confirm }));
     await waitForToastKind("error");
-    expect(screen.getByRole("dialog", { name: "Clear stored key" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: action.dialog })).toBeTruthy();
   });
 
-  test("remove failure shows error toast", async () => {
+  // The confirm-gated actions assert the listed row's endpoint fingerprint, and
+  // the hub refuses a stale one with the endpoint-conflict discriminant. The
+  // confirmation holds the destination that moved, so the retry cannot succeed
+  // unless the section closes it, clears the stale selection, re-reads the
+  // listing, and lets the next confirmation capture the refreshed fingerprint -
+  // the same recovery the mobile and TUI clients make.
+  test.each<[string, (typeof CONFIRM_ACTIONS)[number]]>([
+    ["a removal refused for a moved endpoint closes the confirmation, re-reads, and warns", CONFIRM_ACTIONS[2]],
+    ["a clear refused for a moved endpoint closes the confirmation, re-reads, and warns", CONFIRM_ACTIONS[1]],
+  ])("%s", async (_name, action) => {
     const fake = connectReadyFakeClient();
-    fake.on("evener/instance/list", () => LIST);
-    fake.on("evener/instance/remove", () => {
-      throw new Error("remove denied");
+    const first = { ...action.row, endpointFingerprint: "fp-old" };
+    const moved = { ...action.row, endpointFingerprint: "fp-new" };
+    let refused = false;
+    fake.on("evener/instance/list", () => ({
+      instances: [refused ? moved : first],
+      availableProviders: [],
+    }));
+    fake.on(action.rpc, () => {
+      refused = true;
+      throw new WireError(`${action.name} no longer resolves to the endpoint this confirmation was opened on`, -32013, {
+        evenerErrorInfo: ErrorEndpointConflict,
+      });
     });
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
-    await screen.findByText("personal");
+    await screen.findByText(action.name);
     const user = userEvent.setup();
-    const inspector = await openSheet(user, "personal");
-    await user.click(within(inspector).getByRole("button", { name: "Remove" }));
-    const dialog = screen.getByRole("dialog", { name: "Remove instance" });
-    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
-    await waitForToastKind("error");
-    expect(screen.getByRole("dialog", { name: "Remove instance" })).toBeTruthy();
+    const inspector = await openSheet(user, action.name);
+    await user.click(within(inspector).getByRole("button", { name: action.button }));
+    const dialog = screen.getByRole("dialog", { name: action.dialog });
+    const listingsBefore = fake.calls.filter((call) => call.method === "evener/instance/list").length;
+    await user.click(within(dialog).getByRole("button", { name: action.confirm }));
+
+    // The confirmation and the sheet close, and the refusal is this client's own
+    // warning - never a failed action, which would leave the stale assertion
+    // holding the retry open.
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: action.dialog })).toBeNull());
+    expect(screen.queryByRole("dialog", { name: action.name })).toBeNull();
+    await waitForToastKind("warning");
+    expect(toastKinds()).not.toContain("error");
+    // ...and the listing was re-read, so the retry can assert where the name
+    // resolves now.
+    expect(fake.calls.filter((call) => call.method === "evener/instance/list").length).toBeGreaterThan(listingsBefore);
+
+    const reopened = await openSheet(user, action.name);
+    await user.click(within(reopened).getByRole("button", { name: action.button }));
+    const retryDialog = screen.getByRole("dialog", { name: action.dialog });
+    await user.click(within(retryDialog).getByRole("button", { name: action.confirm }));
+    await waitFor(() => expect(fake.calls.filter((call) => call.method === action.rpc)).toHaveLength(2));
+    const calls = fake.calls.filter((call) => call.method === action.rpc);
+    expect(calls[0]?.params).toEqual({ ...action.params, expectedEndpointFingerprint: "fp-old" });
+    expect(calls[1]?.params).toEqual({ ...action.params, expectedEndpointFingerprint: "fp-new" });
   });
 });
 
@@ -2261,15 +2311,13 @@ describe("credential dialogs against a moving endpoint", () => {
     const fake = connectReadyFakeClient();
     const WORK_FP = { ...WORK, endpointFingerprint: "fp-original" };
     fake.on("evener/instance/list", () => ({ instances: [WORK_FP], availableProviders: [] }));
-    fake.on("evener/auth/apiKey/set", (params) => {
-      expect(params).toEqual({
-        provider: "work",
-        value: "sk-secret",
-        expectedEndpointFingerprint: "fp-original",
-        originClientId: "test-tab",
-      });
-      return { provider: "work", supported: true, signedIn: true, activeSource: "store", hasStoredOAuth: false };
-    });
+    fake.on("evener/auth/apiKey/set", () => ({
+      provider: "work",
+      supported: true,
+      signedIn: true,
+      activeSource: "store",
+      hasStoredOAuth: false,
+    }));
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
     const user = userEvent.setup();
@@ -2278,7 +2326,16 @@ describe("credential dialogs against a moving endpoint", () => {
     const dialog = screen.getByRole("dialog", { name: "Set API key for work" });
     await user.type(within(dialog).getByLabelText(/api key/i, { selector: "input" }), "sk-secret");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(fake.calls.some((c) => c.method === "evener/auth/apiKey/set")).toBe(true));
+    await waitFor(() =>
+      expect(fake.calls.filter((c) => c.method === "evener/auth/apiKey/set").map((c) => c.params)).toEqual([
+        {
+          provider: "work",
+          value: "sk-secret",
+          expectedEndpointFingerprint: "fp-original",
+          originClientId: "test-tab",
+        },
+      ]),
+    );
   });
 });
 

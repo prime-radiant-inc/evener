@@ -112,18 +112,8 @@ func TestE2E_ModelSwitchOnColdSessionReachesTheResumedSubscriber(t *testing.T) {
 	// session below is picked in the cold, exited state, exactly the shape
 	// the dashboard shows after a daemon exits.
 	retireDaemonUntilAccepted(ctx, t, client, ref)
-	goneAt := time.Now()
-	for {
-		list, err := clientRequest[appwire.DaemonListResponse](ctx, client, appwire.MethodEvenerDaemonList, appwire.DaemonListParams{})
-		if err == nil {
-			if _, still := residentIdentityForRef(list, ref); !still {
-				break
-			}
-		}
-		if time.Since(goneAt) > 30*time.Second {
-			t.Fatal("the retired daemon never left the roster")
-		}
-		time.Sleep(100 * time.Millisecond)
+	if err := awaitDaemonGone(ctx, client, ref); err != nil {
+		t.Fatal("the retired daemon never left the roster")
 	}
 
 	// The pane subscribes while the session is cold, the way the session pane

@@ -10,19 +10,18 @@ import (
 	"time"
 
 	"pgregory.net/rapid"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
-// TestWatchSeqFuzz is the stateful / sequence fuzz of the watch state machine —
-// the agent's biggest remaining fuzz gap. Single-shot fuzzers (FuzzWx*, the
-// per-op cov_w2watch_* unit tests) each poke one transition; the bugs that only
-// appear ACROSS a sequence of transitions (configure → event → output-feed →
-// progress-tick → deliver → clear → terminal) are invisible to them. This rapid
-// state machine draws a sequence (len ~1-24) of watch operations and replays each
-// against ONE real jobManager, checking oracles WEAKEST-FIRST after every op:
+// TestWatchSeqFuzz exercises sequences of watch transitions that single-event
+// fuzzing in internal/supervision/watch and per-operation controller tests
+// cannot cover (configure → event → output-feed → progress-tick → deliver →
+// clear → terminal). It draws 1 to 24 watch operations with rapid and replays
+// them against one real jobManager, checking oracles weakest first after every op:
 //
 //	O1 (panic/wedge): no op panics and every op returns under a real wall-time
 //	   watchdog (a hang is a wedge). Each op runs under a recovering goroutine.
@@ -36,7 +35,7 @@ import (
 //	   times it has fired.
 //	O4 (delivery matches the pure core): on a session-event op, the number of
 //	   no-send caller notifications the effectful onSessionEvent actually delivers
-//	   equals the number the pure evaluateWatchEvent core predicts for the same
+//	   equals the number watch.EvaluateEvent predicts for the same
 //	   (snapshot, event). This is the no-spurious / no-double-delivery guarantee for
 //	   the event path: the wrapper must deliver exactly what the core decides.
 //	O5 (terminal cleanup): after a job is driven terminal, no live watch targets it
@@ -122,7 +121,7 @@ type ws_op struct {
 	outputMatch string
 	progressMS  int
 	every       int
-	filter      *watchEventFilter
+	filter      *watch.EventFilter
 	sendSel     int
 
 	// emit event
@@ -148,7 +147,7 @@ type ws_op struct {
 var (
 	ws_eventNames   = []string{"assistant.tool", "communicate", "job.notification", "*"}
 	ws_outputMatch  = []string{"", "ready", "ERROR", "line[0-9]+", "("} // "(" is a bad regex (error path)
-	ws_progressMS   = []int{0, minWatchProgressIntervalMS, 60000}
+	ws_progressMS   = []int{0, watch.MinProgressIntervalMS, 60000}
 	ws_toolNames    = []string{"", "read_file", "shell"}
 	ws_filterStatus = []string{"", "ok", "error"}
 	ws_feedTokens   = []string{"ready\n", "ERROR boom\n", "line5\n", "noise\n"}
@@ -167,7 +166,7 @@ func ws_drawOp(rt *rapid.T, model *ws_model) ws_op {
 		op.progressMS = rapid.SampledFrom(ws_progressMS).Draw(rt, "progressMS")
 		op.every = rapid.IntRange(0, 3).Draw(rt, "every")
 		if rapid.Bool().Draw(rt, "hasFilter") {
-			op.filter = &watchEventFilter{
+			op.filter = &watch.EventFilter{
 				ToolName: rapid.SampledFrom(ws_toolNames).Draw(rt, "filterTool"),
 				Status:   rapid.SampledFrom(ws_filterStatus).Draw(rt, "filterStatus"),
 			}
@@ -213,10 +212,10 @@ type ws_harness struct {
 	jobIDs []string
 
 	capMu    sync.Mutex
-	captured []jobNotification
+	captured []delivery.JobNotification
 
 	// feedOffsets tracks each job's monotone lifetime output offset so
-	// feedJobOutput's monotone-offset contract holds across sequential feeds.
+	// feedJobOutputWithProvenance's monotone-offset contract holds across sequential feeds.
 	feedOffsets map[string]int64
 
 	// installedSnapshot mirrors the model's installed-id slice so applyClear
@@ -235,7 +234,7 @@ func ws_newHarness(t *testing.T, rt *rapid.T) *ws_harness {
 		rt.Fatalf("mkdir temp: %v", err)
 	}
 	h := &ws_harness{t: t, dir: dir, feedOffsets: map[string]int64{}}
-	jm, err := newJobManager(dir, ws_sessionID, func(n jobNotification) {
+	jm, err := newJobManager(dir, ws_sessionID, func(n delivery.JobNotification) {
 		h.capMu.Lock()
 		h.captured = append(h.captured, n)
 		h.capMu.Unlock()
@@ -277,7 +276,7 @@ func (h *ws_harness) target(sel int) string {
 	case 0, 1, 2:
 		return h.jobIDs[sel]
 	case ws_numJobs:
-		return runtimeMessageAliasCaller
+		return watch.Caller
 	case ws_numJobs + 1:
 		return "*"
 	default:
@@ -348,7 +347,7 @@ func (h *ws_harness) applyOp(op ws_op) ws_opOutcome {
 }
 
 func (h *ws_harness) applyConfigure(op ws_op) ws_opOutcome {
-	a := watchArgs{
+	a := watch.Request{
 		Target:             h.target(op.targetSel),
 		Events:             op.events,
 		OutputMatch:        op.outputMatch,
@@ -357,7 +356,7 @@ func (h *ws_harness) applyConfigure(op ws_op) ws_opOutcome {
 		EventFilter:        op.filter,
 	}
 	if op.sendSel == 1 {
-		a.Send = &watchSendArgs{To: runtimeMessageAliasCaller}
+		a.Send = &watch.Send{To: watch.Caller}
 	}
 	res, err := h.jm.configureWatch(a)
 	if err != nil || !res.Watching {
@@ -374,8 +373,8 @@ func (h *ws_harness) applyEmit(op ws_op) ws_opOutcome {
 	predicted := 0
 	h.jm.mu.Lock()
 	for _, cfg := range h.jm.watches {
-		dec := evaluateWatchEvent(cfg.eventSnapshot(isActiveWatchTargetLocked(h.jm, cfg.target)), ev)
-		if dec.matched && !dec.send {
+		dec := watch.EvaluateEvent(cfg.eventSnapshot(isActiveWatchTargetLocked(h.jm, cfg.target)), ev)
+		if dec.Matched && !dec.Send {
 			predicted++
 		}
 	}
@@ -395,12 +394,16 @@ func (h *ws_harness) applyEmit(op ws_op) ws_opOutcome {
 
 	ended := 0
 	h.jm.mu.Lock()
+	liveAfter := make(map[*watchConfig]struct{}, len(h.jm.watches))
+	for _, cfg := range h.jm.watches {
+		liveAfter[cfg] = struct{}{}
+	}
+	h.jm.mu.Unlock()
 	for _, cfg := range liveBefore {
-		if _, live := watchKeyForConfigLocked(h.jm, cfg); !live {
+		if _, live := liveAfter[cfg]; !live {
 			ended++
 		}
 	}
-	h.jm.mu.Unlock()
 
 	// Isolate the no-send notification rail by shape. A job-finished notification
 	// replaces the generic event reason with the concrete terminal reason, so the
@@ -409,7 +412,7 @@ func (h *ws_harness) applyEmit(op ws_op) ws_opOutcome {
 	observed := 0
 	h.capMu.Lock()
 	for _, n := range h.captured[before:] {
-		if n.Kind == jobNotificationKindWatch && n.WatchSend == nil {
+		if n.Kind == delivery.JobNotificationKindWatch && n.WatchSend == nil {
 			observed++
 		}
 	}
@@ -456,7 +459,7 @@ func (h *ws_harness) applyFeed(op ws_op) {
 		return
 	}
 	h.feedOffsets[jobID] += int64(len(chunk))
-	h.jm.feedJobOutput(jobID, chunk, h.feedOffsets[jobID])
+	h.jm.feedJobOutputWithProvenance(jobID, chunk, h.feedOffsets[jobID], nil)
 }
 
 func (h *ws_harness) applyProgressTick(op ws_op) {
@@ -630,7 +633,7 @@ func ws_snapConfig(cfg *watchConfig, live bool) ws_watchSnap {
 		watchID:    cfg.watchID,
 		generation: cfg.generation,
 		target:     cfg.target,
-		deliveries: cfg.deliveries,
+		deliveries: cfg.accounting.Deliveries(),
 		eventCount: cfg.eventCount,
 		nextSeq:    cfg.nextUpdateSeq,
 		live:       live,

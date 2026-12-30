@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -122,7 +123,9 @@ type HostFacts struct {
 	// session start. A non-empty $GIT_CONFIG_GLOBAL replaces both FILES; a
 	// set-but-empty or unreadable value names no config git reads (git ignores
 	// it and the developer's settings are silently absent), so nothing is
-	// granted for it.
+	// granted for it. An override naming the null device contributes nothing:
+	// every sandbox already provides /dev/null, and on Linux a read root there
+	// would be bound before --dev and shadowed, which admission rejects.
 	GitGlobalConfigPaths []string
 
 	// GitSystemConfigPaths are the SYSTEM-WIDE git config FILES git reads on
@@ -136,7 +139,8 @@ type HostFacts struct {
 	// 2.43), so without the grant the environment variable could make every git
 	// command in a restricted session fail. Like GitGlobalConfigPaths it is
 	// READ-ONLY, FILE-EXACT, changes no write surface, and loses to the
-	// credential denylist.
+	// credential denylist. The null device contributes nothing for the same
+	// reason as GitGlobalConfigPaths.
 	GitSystemConfigPaths []string
 
 	// GitCeilingDirs are the absolute directories named by the host's
@@ -178,6 +182,23 @@ type HostFacts struct {
 	// also holds things a session may read.
 	EvenerRunDir string
 
+	// EvenerStateRoots are the state roots this process resolves: its own
+	// ($XDG_STATE_HOME/evener, else ~/.local/state/evener) and the one the hub
+	// passed as EVENER_HUB_STATE_ROOT. They hold evener's own state, so
+	// Resolve refuses a writable root that contains one.
+	EvenerStateRoots []string
+
+	// SessionStateDir is the session's own state dir, which --state-dir or
+	// EVENER_STATE_DIR can place anywhere. The caller that knows it sets it;
+	// Resolve refuses a writable root that contains it.
+	SessionStateDir string
+
+	// TempBases are the canonical temp bases that hold Evener's per-user
+	// directories (SessionScratchTreeBases). Resolve write-protects the
+	// per-user directory of each base that lies inside a writable root, since
+	// it holds every session's scratch and temp.
+	TempBases []string
+
 	// GoPath, GoModCache and GoCache are the go command's settings as configured
 	// on this host, in the environment or with `go env -w` (see goEnvValue),
 	// resolved once at session start. Empty means unset: Go's own default
@@ -187,6 +208,18 @@ type HostFacts struct {
 	GoPath     string
 	GoModCache string
 	GoCache    string
+
+	// GoRoot is the GOROOT of the go command a spawned process runs, the
+	// directory its compile, link and vet tools live in: a go invocation execs
+	// them out of it. A toolchain kept outside the system read roots (under the
+	// developer's home directory, where version managers install it) could not
+	// run `go test` in restricted mode at all.
+	//
+	// READ-ONLY, and only consulted by restricted mode (the other modes' spawned
+	// layer already reads everything but the denylist). Empty when no go is on
+	// PATH or the toolchain's layout is not on disk; a session never fails to
+	// start over it.
+	GoRoot string
 
 	// XDGCacheHome is $XDG_CACHE_HOME, which moves ~/.cache and with it Go's
 	// default GOCACHE; empty when unset.
@@ -276,11 +309,14 @@ const (
 )
 
 // checkOutcome classifies a check subprocess's result. Only an exhausted time
-// bound or a resource shortage at start is inconclusive; any other error is the
-// host's answer, so a broken install still refuses rather than asking for
-// retries that cannot help.
+// bound, a resource shortage at start or a sandbox that could not be checked this
+// time is inconclusive; any other error is the host's answer, so a broken install
+// still refuses rather than asking for retries that cannot help.
 func checkOutcome(ctx context.Context, err error) CheckOutcome {
+	refusal, refused := errors.AsType[*RefusalError](err)
 	switch {
+	case refused && refusal.Kind == RefusalUnconfirmed:
+		return CheckInconclusive
 	case err == nil:
 		return CheckPassed
 	case ctx.Err() != nil, errors.Is(err, context.DeadlineExceeded),
@@ -364,13 +400,22 @@ type Prober interface {
 	Probe() HostFacts
 }
 
-// RealProber probes the live host. It is used only behind explicit opt-in (the
-// gated TestRealProberOptIn / eventual production wiring in M3+): the unit path
-// never constructs it, so unit runs stay hermetic. The private system field is
-// an explicit command/filesystem boundary for deterministic package tests;
-// production constructs the zero value and receives hostProbeSystem.
+// RealProber probes the live host. Production sets CommandPATH to the PATH its
+// spawned commands get. The private system field is an explicit
+// command/filesystem boundary for deterministic package tests: a test injects a
+// stub there, so the policy resolver and its tests never need a process-wide
+// seam or a real bwrap installation.
 type RealProber struct {
 	system probeSystem
+
+	// CommandPATH, when non-empty, is the PATH the caller's spawned commands
+	// resolve their tools on. It differs from this process's own PATH when a
+	// daemon started outside the login shell (launchd, systemd, a GUI app)
+	// inherits one without the developer tool directories and replaces PATH
+	// with the login shell's. The Go toolchain probe resolves go there, because
+	// that is the go a spawned command runs. A caller whose spawned commands
+	// inherit this process's PATH leaves it empty, which means exactly that.
+	CommandPATH string
 }
 
 // probeSystem is the narrow host boundary needed for capability discovery. It
@@ -394,15 +439,13 @@ type probeSystem interface {
 
 type hostProbeSystem struct{}
 
-var probeUserHomeDir = userdirs.HomeDir
-
 func (hostProbeSystem) goos() string { return runtime.GOOS }
 
 func (hostProbeSystem) getenv(name string) string { return os.Getenv(name) }
 
 func (hostProbeSystem) environ() []string { return os.Environ() }
 
-func (hostProbeSystem) userHomeDir() (string, error) { return probeUserHomeDir() }
+func (hostProbeSystem) userHomeDir() (string, error) { return userdirs.HomeDir() }
 
 func (hostProbeSystem) loginHomeDir() (string, error) {
 	u, err := user.Current()
@@ -461,8 +504,21 @@ func readGoEnvFile(f *os.File, path string) ([]byte, error) {
 	return data, err
 }
 
+// run runs a bubblewrap probe through the handshake every sandboxed command goes
+// through (Admit), so a host where evener cannot check a sandbox fails the probe.
 func (hostProbeSystem) run(ctx context.Context, name string, args ...string) error {
-	return exec.CommandContext(ctx, name, args...).Run()
+	cmd := exec.CommandContext(ctx, name, args...)
+	argv, err := (&Wrapper{}).holdForAdmission(cmd, cmd.Args)
+	if err != nil {
+		return err
+	}
+	cmd.Args = argv
+	if err := cmd.Start(); err != nil {
+		_ = Admit(ctx, cmd)
+		return err
+	}
+	admitErr := Admit(ctx, cmd)
+	return cmp.Or(admitErr, cmd.Wait())
 }
 
 func (hostProbeSystem) combinedOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -485,7 +541,35 @@ func (p RealProber) Probe() HostFacts {
 	if system == nil {
 		system = hostProbeSystem{}
 	}
+	system = commandPathSystem{probeSystem: system, commandPath: p.CommandPATH}
 	return probeHost(system)
+}
+
+// commandPathSystem resolves go on the PATH spawned commands get. Only go is
+// resolved this way: it is the one tool the probe must find exactly where a
+// spawned command finds it. An empty command PATH is this process's own; a set
+// one is the only one consulted, because a go it does not hold is not one a
+// spawned command can run.
+type commandPathSystem struct {
+	probeSystem
+	commandPath string
+}
+
+func (s commandPathSystem) lookPath(name string) (string, error) {
+	if name != "go" || s.commandPath == "" {
+		return s.probeSystem.lookPath(name)
+	}
+	for _, dir := range filepath.SplitList(s.commandPath) {
+		// A relative entry would be resolved against this process's working
+		// directory, which is not where a spawned command looks.
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			return path, nil
+		}
+	}
+	return "", errors.New("go is not on the PATH spawned commands get")
 }
 
 func probeHost(system probeSystem) HostFacts {
@@ -503,7 +587,9 @@ func probeHost(system probeSystem) HostFacts {
 	facts.GitSystemConfigPaths = probeGitSystemConfigPaths(system)
 	facts.GitCeilingDirs = parseGitCeilingDirs(system.getenv("GIT_CEILING_DIRECTORIES"))
 	facts.EvenerConfigRoot = probeEvenerConfigRoot(system)
-	facts.EvenerSecretPaths = probeEvenerSecretPaths(system, facts.EvenerConfigRoot)
+	facts.EvenerStateRoots = probeEvenerStateRoots(system)
+	facts.TempBases = SessionScratchTreeBases()
+	facts.EvenerSecretPaths = probeEvenerSecretPaths(system, facts.EvenerStateRoots, facts.EvenerConfigRoot)
 	facts.AddSessionCredentialDirs(system.getenv(envvars.EVENERMCPOAuthStoreRoot.Name), system.getenv(envvars.EVENERRunDir.Name))
 	facts.EvenerContentRoots = evenerContentRoots(facts.EvenerConfigRoot, system.getenv(envvars.EVENERNoUserSkills.Name) == "1")
 	storeRoot := userdirs.PluginStore(facts.EvenerConfigRoot)
@@ -513,6 +599,7 @@ func probeHost(system probeSystem) HostFacts {
 	facts.GoEnvFile = goEnvFile(system)
 	facts.GoModCache = goEnvValue(system, envvars.GoModCache.Name)
 	facts.GoCache = goEnvValue(system, envvars.GoCache.Name)
+	facts.GoRoot = probeGoRoot(system)
 	facts.XDGCacheHome = system.getenv(envvars.XDGCacheHome.Name)
 	facts.NpmConfigCache = envValueFold(system.environ(), npmConfigCacheEnv)
 	facts.CargoHome = system.getenv(envvars.CargoHome.Name)
@@ -574,13 +661,15 @@ func envValueFold(environ []string, key string) string {
 }
 
 // gitConfigGlobalEnv, gitConfigSystemEnv and gitConfigNoSystemEnv are git's own
-// environment controls over which configuration files git reads
+// environment controls over which configuration files git reads, and
+// gitConfigCountEnv counts the settings the environment itself carries
 // (git-config(1), ENVIRONMENT). They are not Evener variables, so they live
 // here rather than in envvars.
 const (
 	gitConfigGlobalEnv   = "GIT_CONFIG_GLOBAL"
 	gitConfigSystemEnv   = "GIT_CONFIG_SYSTEM"
 	gitConfigNoSystemEnv = "GIT_CONFIG_NOSYSTEM"
+	gitConfigCountEnv    = "GIT_CONFIG_COUNT"
 )
 
 // probeNpmrcCaches returns the absolute `cache=` values npm resolves from the
@@ -953,13 +1042,15 @@ func probeGitSystemConfigPaths(system probeSystem) []string {
 // file admitted is the file granted: the value must be absolute, free of ".."
 // components (a ".." after a symlink resolves to a different object than
 // filepath.Clean reports, and the cleaned spelling is the grant), and name an
-// existing non-directory file.
+// existing non-directory file. An override naming the null device contributes
+// nothing: every sandbox already provides /dev/null, and on Linux a read root
+// there would be bound before --dev and shadowed, which admission rejects.
 func gitConfigFileOverride(value string, system probeSystem) []string {
 	if value == "" {
 		return nil
 	}
 	cleaned := filepath.Clean(value)
-	if !filepath.IsAbs(cleaned) || hasParentComponent(value) || !system.nonDirectoryFile(cleaned) {
+	if !filepath.IsAbs(cleaned) || hasParentComponent(value) || cleaned == os.DevNull || !system.nonDirectoryFile(cleaned) {
 		return nil
 	}
 	return []string{cleaned}
@@ -1140,6 +1231,48 @@ func goEnvFile(system probeSystem) string {
 	return file
 }
 
+// probeGoRoot returns the GOROOT of the go command a spawned process runs: ""
+// when no go is on PATH or its toolchain layout is not on disk. Nothing is
+// executed: PATH may name a program a project supplies, and the probe runs
+// before any sandbox exists. PATH often names a link from another bin directory
+// (Homebrew's, ~/.local/bin), so the toolchain is where the link ends. A
+// version manager's shim is a program of its own and is not followed.
+func probeGoRoot(system probeSystem) string {
+	goBin, err := system.lookPath("go")
+	if err != nil {
+		return ""
+	}
+	bin, err := filepath.EvalSymlinks(goBin)
+	if err != nil || filepath.Base(bin) != "go" || filepath.Base(filepath.Dir(bin)) != "bin" {
+		return ""
+	}
+	// The tools the binary runs live in its toolchain. A wrapper script named
+	// go in some other bin directory has none, and granting that directory would
+	// expose whatever else is kept beside it.
+	root := filepath.Dir(filepath.Dir(bin))
+	if !hasToolchainTools(system, root) {
+		return ""
+	}
+	return CanonicalDir(root)
+}
+
+// hasToolchainTools reports whether the toolchain at root holds the compiler
+// this host can run. macOS runs a toolchain of either architecture (Rosetta),
+// so on darwin both tool directories count.
+func hasToolchainTools(system probeSystem, root string) bool {
+	goos := system.goos()
+	archs := []string{runtime.GOARCH}
+	if goos == "darwin" {
+		archs = []string{"arm64", "amd64"}
+	}
+	for _, arch := range archs {
+		if system.nonDirectoryFile(filepath.Join(root, "pkg", "tool", goos+"_"+arch, "compile")) {
+			return true
+		}
+	}
+	return false
+}
+
 // goPathEntries returns the GOPATH entries the go command uses on this host: the
 // absolute entries of the configured GOPATH (it refuses relative ones), else
 // Go's $HOME/go default, or none without an absolute home.
@@ -1164,21 +1297,28 @@ func probeEvenerConfigRoot(system probeSystem) string {
 	return userdirs.ConfigRoot(system.getenv(envvars.XDGConfigHome.Name), system.userHomeDir)
 }
 
-// probeEvenerSecretPaths lists Evener's credential paths under every root this
-// environment resolves, the way Evener resolves them.
-func probeEvenerSecretPaths(system probeSystem, configRoot string) []userdirs.CredentialPath {
+// probeEvenerStateRoots lists the state roots this environment names: Evener's
+// own as Evener resolves it (userdirs.StateRoot), then the hub's when it passed
+// one.
+func probeEvenerStateRoots(system probeSystem) []string {
 	stateRoot, _ := userdirs.StateRoot(system.getenv(envvars.XDGStateHome.Name), system.userHomeDir)
+	return appendNonEmpty(appendNonEmpty(nil, stateRoot), system.getenv(envvars.EVENERHubStateRoot.Name))
+}
+
+// probeEvenerSecretPaths lists Evener's credential paths under each of
+// stateRoots and configRoot, the way Evener resolves them.
+func probeEvenerSecretPaths(system probeSystem, stateRoots []string, configRoot string) []userdirs.CredentialPath {
 	// An empty variable reads as unset here: either way credentials.toml falls
 	// back to the config root, which is masked whole.
 	lookup := func(name string) (string, bool) {
 		v := system.getenv(name)
 		return v, v != ""
 	}
-	return slices.Concat(
-		userdirs.StateCredentialPaths(stateRoot),
-		userdirs.StateCredentialPaths(system.getenv(envvars.EVENERHubStateRoot.Name)),
-		userdirs.ProviderCredentialPaths(lookup, configRoot),
-	)
+	var out []userdirs.CredentialPath
+	for _, root := range stateRoots {
+		out = append(out, userdirs.StateCredentialPaths(root)...)
+	}
+	return append(out, userdirs.ProviderCredentialPaths(lookup, configRoot)...)
 }
 
 // commandLineToolsRoot is the fixed location the standalone Xcode Command Line
@@ -1260,8 +1400,8 @@ func activeDeveloperDir(system probeSystem) string {
 // not enough: a host with apparmor_restrict_unprivileged_userns=1 (Ubuntu 24.04)
 // ships a runnable bwrap that cannot create an unprivileged user namespace, so it
 // would `--version` fine yet fail every real sandbox. This runs a trivial fully
-// namespaced sandbox (`true`) and passes only if it exits 0 — the exact
-// capability the kernel wrapper relies on. Fail-closed: any answer other than
+// namespaced sandbox (`true`), held and checked as every sandboxed command is, and
+// passes only if it exits 0 — the exact capability the kernel wrapper relies on. Fail-closed: any answer other than
 // a pass is "not capable", and a run that reached no answer is inconclusive,
 // which never lets a command run until a later run passes (BwrapRecheck).
 func bwrapUsernsCheck(system probeSystem, path string) CheckOutcome {
@@ -1376,7 +1516,7 @@ func memoizedOverlayLower(system probeSystem, path string) func(root string) boo
 // overlay flag pair buildBwrapArgv emits, placed immediately before the "--".
 func bwrapOverlayProbeArgs(path, root string) []string {
 	args := bwrapProbeArgs(path)
-	return slices.Insert(args, slices.Index(args, "--"), overlayFlags(root)...)
+	return slices.Insert(args, slices.Index(args, "--"), overlayFlags(root, root)...)
 }
 
 // probeKernelVersion returns `uname -r` best-effort, or "" if unavailable.

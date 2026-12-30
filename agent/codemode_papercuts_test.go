@@ -199,6 +199,9 @@ func TestCleanHybridCachedToolDescAndZeroInstructionsBloat(t *testing.T) {
 	directReader := "retains the output for `read_transcript(transcript_ref=\"job:<job_id>\", output_match=..., context_lines=N)`"
 	nestedReader := "retains the output for run_code's `tools.read_transcript`"
 	for label, sess := range map[string]*Session{"hybrid": hybridSess, "code_mode_only": cmSess, "direct": directSess} {
+		// The prompt names the day its session started, and midnight may pass
+		// between two starts.
+		sess.envInfo.Today = baseSess.envInfo.Today
 		gotPrompt, _, _ := sess.renderSystemPrompt(sess.currentEnv())
 		gotStripped := stripScratchLine(gotPrompt)
 		if len(gotStripped) > len(baseStripped) {

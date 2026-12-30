@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,12 +10,14 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/plugin"
@@ -91,16 +94,20 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 		transcriptFailure string
 		wantAttention     bool
 		wantColdError     bool
+		// wantLost says that the read reports the lost transcript of this
+		// delegate, and that the restore closes the delegate.
+		wantLost bool
 	}{
 		{name: "stale false with pending attention", pending: true, wantAttention: true},
 		{name: "stale true without pending attention", journalAttention: true},
 		{name: "closed delegate is ineligible", journalAttention: true, lifecycle: "closed", transcriptFailure: "missing"},
 		{name: "stopping delegate is ineligible", journalAttention: true, lifecycle: "stopping", transcriptFailure: "missing"},
 		{name: "permanently fenced delegate is ineligible", journalAttention: true, lifecycle: "fenced", transcriptFailure: "missing"},
-		{name: "eligible missing transcript is an error", transcriptFailure: "missing", wantColdError: true},
+		{name: "eligible missing transcript costs its delegate alone", journalAttention: true, transcriptFailure: "missing", wantLost: true},
 		{name: "eligible unreadable transcript is an error", transcriptFailure: "unreadable", wantColdError: true},
 		{name: "owed generation is admitted before boolean repair", owed: true, journalAttention: true},
 	}
+	const siblingDelegateID, siblingChildID = "dlg_readable_sibling", "readablesibling"
 
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -127,7 +134,7 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open owed attention transcript: %v", err)
 				}
-				if _, err := writer.Record(delegateAttentionResolutionTurnForGeneration(attentionID, delegateAttentionConsumed, 1), transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
+				if _, err := writer.Record(delegateAttentionResolutionTurnForGeneration(attentionID, attentionfold.Consumed, 1), transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
 					_ = writer.Close()
 					t.Fatalf("append owed resolution: %v", err)
 				}
@@ -160,6 +167,36 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 					appendEvents = append(appendEvents, delegatestore.Event{
 						Kind:       delegatestore.EventDelegateCreated,
 						DelegateID: targetDelegateID,
+						Created:    &delegatestore.DelegateCreated{Descriptor: descriptor},
+					})
+				}
+				if tt.wantLost {
+					descriptor := state[fixture.delegateID].Descriptor
+					descriptor.ChildSessionID = siblingChildID
+					descriptor.TranscriptRef = encodeRef("", siblingChildID)
+					siblingMeta := mustSessionMetaForTest(t, fixture.stateDir, fixture.childID)
+					siblingMeta.ID = siblingChildID
+					if err := schema.SaveSessionMeta(fixture.stateDir, siblingMeta); err != nil {
+						t.Fatalf("save sibling meta: %v", err)
+					}
+					writer, err := transcript.NewWriter(transcriptPath(fixture.stateDir, siblingChildID), transcript.Header{
+						SessionID:       siblingChildID,
+						ParentSessionID: fixture.meta.ID,
+						Task:            descriptor.Task,
+						ProfileID:       descriptor.ResolvedProfileID,
+						Model:           descriptor.ResolvedModel,
+						WorkingDir:      fixture.workspace,
+						Depth:           1,
+					})
+					if err != nil {
+						t.Fatalf("create sibling transcript: %v", err)
+					}
+					if err := writer.Close(); err != nil {
+						t.Fatalf("close sibling transcript: %v", err)
+					}
+					appendEvents = append(appendEvents, delegatestore.Event{
+						Kind:       delegatestore.EventDelegateCreated,
+						DelegateID: siblingDelegateID,
 						Created:    &delegatestore.DelegateCreated{Descriptor: descriptor},
 					})
 				}
@@ -212,10 +249,15 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 				}
 			}
 
+			journalPath := delegateResourceStorePath(fixture.stateDir, fixture.meta.ID)
+			journalBefore, err := os.ReadFile(journalPath)
+			if err != nil {
+				t.Fatalf("read journal before cold status: %v", err)
+			}
 			cold, _, coldErr := LoadSessionDelegateStatus(context.Background(), fixture.stateDir, fixture.meta.ID, fixture.meta)
 			if tt.wantColdError {
 				if coldErr == nil {
-					t.Fatal("cold delegate status accepted an eligible missing/unreadable transcript")
+					t.Fatal("cold delegate status accepted an eligible unreadable transcript")
 				}
 				return
 			}
@@ -226,7 +268,18 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 			if coldIndex < 0 || cold[coldIndex].NeedsAttention != tt.wantAttention {
 				t.Fatalf("cold delegate status = %+v, want needs_attention=%t", cold, tt.wantAttention)
 			}
-			journalEvents, err := delegatestore.ReadEvents(delegateResourceStorePath(fixture.stateDir, fixture.meta.ID))
+			if tt.wantLost && !slices.ContainsFunc(cold, func(row DelegateStatusInfo) bool { return row.DelegateID == siblingDelegateID }) {
+				t.Fatalf("cold delegate status = %+v, want the readable sibling listed", cold)
+			}
+			for _, row := range cold {
+				if lost := tt.wantLost && row.DelegateID == targetDelegateID; lost != (len(row.Diagnostics) > 0) {
+					t.Fatalf("diagnostics of %s = %q, want some for the lost transcript alone", row.DelegateID, row.Diagnostics)
+				}
+			}
+			if journalAfter, err := os.ReadFile(journalPath); err != nil || !bytes.Equal(journalAfter, journalBefore) {
+				t.Fatalf("cold status changed the delegate journal (err=%v)", err)
+			}
+			journalEvents, err := delegatestore.ReadEvents(journalPath)
 			if err != nil {
 				t.Fatalf("read journal after cold status: %v", err)
 			}
@@ -287,6 +340,7 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 
 			restored.delegateController.mu.Lock()
 			aggregate := restored.delegateController.durable[targetDelegateID]
+			sibling := restored.delegateController.durable[siblingDelegateID]
 			wakeIDs := attentionWakeIDsOf(restored.delegateController, targetDelegateID)
 			_, wakePublished := wakeIDs[attentionID]
 			wakeCount := len(wakeIDs)
@@ -296,6 +350,9 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 			wantRestoredAttention := tt.wantAttention || tt.owed
 			if aggregate == nil || aggregate.NeedsAttention != wantRestoredAttention {
 				t.Fatalf("restored aggregate = %+v, want needs_attention=%t", aggregate, wantRestoredAttention)
+			}
+			if tt.wantLost && (aggregate.Resumable || aggregate.Phase != delegatestore.PhaseClosed || sibling == nil || !sibling.Resumable) {
+				t.Fatalf("restored delegates = lost:%+v sibling:%+v, want only the one with the lost transcript closed", aggregate, sibling)
 			}
 			wantWake := wantRestoredAttention
 			wantWakeCount := 0
@@ -608,7 +665,7 @@ func TestSession_DetailedStatus_Jobs(t *testing.T) {
 	}
 	job := ds.Jobs[0]
 	if job.JobID != jobID || job.JobType != string(jobstore.JobShell) || job.Status != string(jobstore.StatusCommandExitedNonzero) ||
-		job.Reason != "exit_nonzero" || job.TranscriptRef != shellTranscriptRef(jobID) ||
+		job.Reason != "exit_nonzero" || job.TranscriptRef != jobstore.ShellTranscriptRef(jobID) ||
 		job.OutputBytes != 128 || job.ExitCode == nil || *job.ExitCode != exitCode {
 		t.Fatalf("job status = %+v", job)
 	}
@@ -617,18 +674,7 @@ func TestSession_DetailedStatus_Jobs(t *testing.T) {
 	}
 }
 
-func TestDetailedStatusJobRecords_OmitsLegacyDelegateActivations(t *testing.T) {
-	t.Parallel()
-	records := detailedStatusJobRecords([]*jobstore.JobRecord{{
-		JobID:  "job_exhausted",
-		Type:   jobstore.JobType(delegateResourceType),
-		Status: jobstore.StatusExhausted,
-		Reason: "tool_round_budget_exhausted",
-	}})
-	if len(records) != 0 {
-		t.Fatalf("legacy delegate activation records = %+v, want none", records)
-	}
-}
+const wantDetailedStatusTerminalJobs = 50
 
 func TestSession_DetailedStatus_JobsKeepsActiveAndBoundsTerminal(t *testing.T) {
 	t.Parallel()
@@ -659,7 +705,7 @@ func TestSession_DetailedStatus_JobsKeepsActiveAndBoundsTerminal(t *testing.T) {
 		StartedAt:        &runningStartedAt,
 	}}
 
-	for i := range detailedStatusTerminalJobsLimit + 2 {
+	for i := range wantDetailedStatusTerminalJobs + 2 {
 		startedAt := base.Add(time.Duration(i) * time.Second)
 		endedAt := startedAt.Add(time.Second)
 		jobID := fmt.Sprintf("job_terminal_%02d", i)
@@ -700,14 +746,123 @@ func TestSession_DetailedStatus_JobsKeepsActiveAndBoundsTerminal(t *testing.T) {
 	if _, ok := seen[runningJobID]; !ok {
 		t.Fatalf("active job %q missing from DetailedStatus jobs: %+v", runningJobID, ds.Jobs)
 	}
-	if terminal != detailedStatusTerminalJobsLimit {
-		t.Fatalf("terminal jobs = %d, want %d", terminal, detailedStatusTerminalJobsLimit)
+	if terminal != wantDetailedStatusTerminalJobs {
+		t.Fatalf("terminal jobs = %d, want %d", terminal, wantDetailedStatusTerminalJobs)
 	}
 	if _, ok := seen["job_terminal_00"]; ok {
 		t.Fatalf("oldest terminal job should be excluded from bounded DetailedStatus jobs: %+v", ds.Jobs)
 	}
-	if _, ok := seen[fmt.Sprintf("job_terminal_%02d", detailedStatusTerminalJobsLimit+1)]; !ok {
+	if _, ok := seen[fmt.Sprintf("job_terminal_%02d", wantDetailedStatusTerminalJobs+1)]; !ok {
 		t.Fatalf("newest terminal job missing from DetailedStatus jobs: %+v", ds.Jobs)
+	}
+}
+
+func TestSession_DetailedStatus_JobsServesFoldWithoutReDecodingAndPreservesLiveOnStoreFault(t *testing.T) {
+	// Not parallel: wraps the package-level jobstore.DecodeJournalEvent seam.
+	dir := t.TempDir()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("gpt-5")), withDir(dir), withConfig(SessionConfig{}))
+	defer sess.Close()
+
+	startedAt := time.Now().UTC().Add(-time.Minute)
+	endedAt := startedAt.Add(time.Second)
+	const finishedJobID = "job_finished_cached"
+	if err := sess.jobManager.store.AppendBatch([]jobstore.Event{
+		{
+			Kind:             jobstore.EventJobStarted,
+			TS:               startedAt,
+			JobID:            finishedJobID,
+			Type:             jobstore.JobShell,
+			Command:          "go test ./pkg",
+			Intent:           "intent_finished_cached",
+			Task:             "task_finished_cached",
+			OwnerSessionID:   sess.ID(),
+			VisibleToSession: sess.ID(),
+			StartedAt:        &startedAt,
+		},
+		{
+			Kind:    jobstore.EventJobFinished,
+			TS:      endedAt,
+			JobID:   finishedJobID,
+			Status:  jobstore.StatusCompleted,
+			Reason:  "exit_zero",
+			EndedAt: &endedAt,
+		},
+	}); err != nil {
+		t.Fatalf("append finished job: %v", err)
+	}
+
+	liveRec, err := sess.jobManager.createShell(createShellOpts{
+		Command:     "sleep 30",
+		Description: "desc_live_running",
+		Intent:      "intent_live_running",
+	})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	committed, err := sess.jobManager.store.CommittedJournal(context.Background())
+	if err != nil {
+		t.Fatalf("CommittedJournal: %v", err)
+	}
+	journalPath := committed.Path
+	savedJournal, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal backup: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.WriteFile(journalPath, savedJournal, 0o600)
+		finishRunningTestJob(t, sess.jobManager, liveRec.JobID)
+	})
+
+	// Prime the store fold before counting decodes on an unchanged journal.
+	_ = sess.DetailedStatus()
+
+	var decoded atomic.Int64
+	oldDecode := jobstore.DecodeJournalEvent
+	jobstore.DecodeJournalEvent = func(data []byte, v any) error {
+		decoded.Add(1)
+		return oldDecode(data, v)
+	}
+	t.Cleanup(func() { jobstore.DecodeJournalEvent = oldDecode })
+
+	ds := sess.DetailedStatus()
+	if got := decoded.Load(); got != 0 {
+		t.Fatalf("DetailedStatus on unchanged journal decoded %d events, want 0", got)
+	}
+	byID := make(map[string]JobStatusInfo, len(ds.Jobs))
+	for _, job := range ds.Jobs {
+		byID[job.JobID] = job
+	}
+	if got := byID[finishedJobID]; got.Command != "go test ./pkg" || got.Intent != "intent_finished_cached" || got.Task != "task_finished_cached" {
+		t.Fatalf("finished job in DetailedStatus = %+v", got)
+	}
+	if got := byID[liveRec.JobID]; got.Status != string(jobstore.StatusRunning) || got.Command != "sleep 30" || got.Intent != "intent_live_running" {
+		t.Fatalf("live job in DetailedStatus = %+v", got)
+	}
+
+	// Corrupt the on-disk journal with a newer mtime so store loading fails;
+	// DetailedStatus must still surface healthy live running jobs from memory.
+	if err := os.WriteFile(journalPath, []byte("{\n"), 0o600); err != nil {
+		t.Fatalf("corrupt journal: %v", err)
+	}
+	future := time.Now().Add(time.Minute)
+	if err := os.Chtimes(journalPath, future, future); err != nil {
+		t.Fatalf("chtimes journal: %v", err)
+	}
+
+	afterFault := sess.DetailedStatus()
+	foundLive := false
+	for _, job := range afterFault.Jobs {
+		if job.JobID == liveRec.JobID {
+			foundLive = true
+			if job.Status != string(jobstore.StatusRunning) || job.Command != "sleep 30" || job.Intent != "intent_live_running" {
+				t.Fatalf("live job after store fault = %+v", job)
+			}
+		}
+	}
+	if !foundLive {
+		t.Fatalf("DetailedStatus blanked live running job %q after store fault: %+v", liveRec.JobID, afterFault.Jobs)
 	}
 }
 
@@ -788,11 +943,14 @@ func TestDetailedStatus_HookEvents_ExcludesDeadHooks(t *testing.T) {
 // TestDetailedStatus_HookEvents verifies that DetailedStatus.HookEvents lists
 // supported hook events with their tier and count, and lists recognized-but-
 // unsupported events with Supported=false, Count=0, Tier="reserved-placeholder".
+// Both kinds are merged into one list in event-name order, and plugin agents are
+// listed in name order.
 // The legacy Hooks map is preserved for backward compatibility.
 func TestDetailedStatus_HookEvents(t *testing.T) {
 	t.Parallel()
-	// Build a plugin dir with PreToolUse (supported) and "Setup" (recognized but
-	// not fired by evener — reserved-placeholder).
+	// Build a plugin dir with PreToolUse (supported) and "Setup" and
+	// "ConfigChange" (recognized but not fired by evener — reserved-placeholder).
+	// ConfigChange sorts before the supported PreToolUse.
 	pluginDir := t.TempDir()
 	metaDir := filepath.Join(pluginDir, ".claude-plugin")
 	os.MkdirAll(metaDir, 0o755)
@@ -803,9 +961,16 @@ func TestDetailedStatus_HookEvents(t *testing.T) {
 	os.WriteFile(filepath.Join(hooksDir, "hooks.json"), []byte(`{
 		"hooks": {
 			"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "echo ok", "timeout": 5}]}],
-			"Setup":      [{"matcher": "*", "hooks": [{"type": "command", "command": "echo setup", "timeout": 5}]}]
+			"Setup":      [{"matcher": "*", "hooks": [{"type": "command", "command": "echo setup", "timeout": 5}]}],
+			"ConfigChange": [{"matcher": "*", "hooks": [{"type": "command", "command": "echo config", "timeout": 5}]}]
 		}
 	}`), 0o644)
+	agentsDir := filepath.Join(pluginDir, "agents")
+	os.MkdirAll(agentsDir, 0o755)
+	for _, name := range []string{"golf", "alpha", "echo", "bravo", "foxtrot"} {
+		os.WriteFile(filepath.Join(agentsDir, name+".md"),
+			[]byte("---\nname: "+name+"\ndescription: ordering fixture\n---\nBody\n"), 0o644)
+	}
 
 	dir := t.TempDir()
 	c := llm.NewClient()
@@ -858,6 +1023,16 @@ func TestDetailedStatus_HookEvents(t *testing.T) {
 	}
 	if !foundUnsupported {
 		t.Error("HookEvents missing Setup (unsupported/reserved-placeholder)")
+	}
+	var order []plugin.HookEvent
+	for _, he := range ds.HookEvents {
+		order = append(order, he.Event)
+	}
+	if want := []plugin.HookEvent{"ConfigChange", plugin.HookPreToolUse, "Setup"}; !slices.Equal(order, want) {
+		t.Errorf("HookEvents order = %v, want %v", order, want)
+	}
+	if !slices.Contains(ds.Agents, "hook-diag-test:golf") || !slices.IsSorted(ds.Agents) {
+		t.Errorf("agents = %v, want the plugin's agents included and all names in order", ds.Agents)
 	}
 }
 
@@ -1101,32 +1276,6 @@ func TestSessionDelegateStatus_SubagentListsItsOwnSubtree(t *testing.T) {
 			if row.OwnerSessionID != rootID || row.RootSessionID != rootID {
 				t.Fatalf("%s: row %s owner/root = %s/%s, want the tree root %s", tc.name, row.DelegateID, row.OwnerSessionID, row.RootSessionID, rootID)
 			}
-		}
-	}
-}
-
-// Subtree membership is transitive: a subagent lists its grandchildren too,
-// not only the delegates it spawned itself.
-func TestSessionSubtreeDelegateIDs_ReachesEveryDepth(t *testing.T) {
-	t.Parallel()
-	created := func(parentID, childSessionID string) *delegatestore.Aggregate {
-		return &delegatestore.Aggregate{Descriptor: delegatestore.Descriptor{OwnerSessionID: "root", ParentDelegateID: parentID, ChildSessionID: childSessionID}}
-	}
-	state := delegatestore.State{
-		"dlg_a": created("", "session-a"),
-		"dlg_b": created("dlg_a", "session-b"),
-		"dlg_c": created("dlg_b", "session-c"),
-		"dlg_d": created("", "session-d"),
-	}
-	for sessionID, want := range map[string][]string{
-		"root":      {"dlg_a", "dlg_b", "dlg_c", "dlg_d"},
-		"session-a": {"dlg_b", "dlg_c"},
-		"session-b": {"dlg_c"},
-		"session-c": nil,
-		"session-d": nil,
-	} {
-		if got := sessionSubtreeDelegateIDs(state, sessionID); !slices.Equal(got, want) {
-			t.Fatalf("%s subtree = %v, want %v", sessionID, got, want)
 		}
 	}
 }

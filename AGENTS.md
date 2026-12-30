@@ -22,6 +22,8 @@ When changing how the browser reads, stores, syncs or sends data, update the [br
 
 Before adding or changing tests, read [docs/developing-evener/testing.md](docs/developing-evener/testing.md) (and [docs/developing-evener/web-testing.md](docs/developing-evener/web-testing.md) for frontend unit and Playwright E2E tests). Never assert on human-readable phrasing: no test may match copy, labels, or error messages against hardcoded strings or constants imported from the code. Assert behavior instead (see [Copy Is Not a Test Oracle](docs/developing-evener/testing.md#copy-is-not-a-test-oracle)).
 
+Whenever you touch a test, clean up its setup and extend the suite that owns the behavior. Don't dedicate a file to a single case. Follow [Test File Layout](docs/developing-evener/testing.md#test-file-layout) for grouping, isolation and verification.
+
 Default tests must be deterministic. Keep `make test` and `go test ./...` independent of provider credentials, network access, quota, current model behavior, and ambient machine state:
 
 - **Evener plumbing:** use a scripted provider at the LLM boundary and exercise real Evener code below it.
@@ -29,7 +31,7 @@ Default tests must be deterministic. Keep `make test` and `go test ./...` indepe
 
 The gates are `make lint`, `make vet`, `make test`, and `make merge-approval-gate` (the canonical pre/post-merge sequence, including `make test-hub-integration`). Tool versions are pinned in `.tool-versions`; run `make tools` to install what CI runs. Run `make help` for every target summary, and see [docs/developing-evener/README.md](docs/developing-evener/README.md) for building, linting, coverage, fuzzing, and environment guides.
 
-Run fast, targeted tests and `make lint-changed` locally, push, and let CI run the full suite and the full `make lint` set (race, fuzz, and frontend lanes run faster in CI than locally). Reserve `make merge-approval-gate` for reproducing CI failures or other needed local full runs. Run heavy local gates (`make test-web`, `make vet`, `make lint`) one at a time to avoid CPU contention and timing-budget breaches.
+Run fast, targeted tests locally, use `make lint-changed` as a fast mid-branch check for untagged touched packages (it skips `-tags=evenerfuzz`, `-tags=eval`, cross-OS vet/lint, reverse-dependency packages, `lint-prompt-eval`, `lint-fuzz-registry`, `lint-go-module-consumer`, and `lint-generated`), and run the corresponding `make lint` or tagged targets before pushing when changes touch shared signatures, build tags, prompts, or generated artifacts. Let CI run the full test and lint suites (race, fuzz, and frontend lanes run faster in CI than locally), and reserve `make merge-approval-gate` for reproducing CI failures or other needed local full runs. Run heavy local gates (`make test-web`, `make vet`, `make lint`) one at a time to avoid CPU contention and timing-budget breaches.
 
 ## Building web UI
 
@@ -37,10 +39,10 @@ Before adding or changing UI in `cmd/evener-hub/frontend/src`, read [docs/develo
 
 ## Frontend gates
 
-Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobile-native`, read [docs/developing-evener/frontend-gates.md](docs/developing-evener/frontend-gates.md) (covers Biome, `make test-web`, `make test-web-browser`, `npm run typecheck`, preflights, JS toolchain pinning, and `@evener/appwire-client` package imports) and [docs/developing-evener/web-testing.md](docs/developing-evener/web-testing.md) before writing or modifying web tests.
+Before changing `cmd/evener-hub/frontend` or `appwire-client/typescript`, read [docs/developing-evener/frontend-gates.md](docs/developing-evener/frontend-gates.md) (covers Biome, `make test-web`, `make test-web-browser`, `npm run typecheck`, preflights, JS toolchain pinning, and `@evener/appwire-client` package imports) and [docs/developing-evener/web-testing.md](docs/developing-evener/web-testing.md) before writing or modifying web tests.
 
-- **Never run `npx biome` from the repository root.** Root `npx biome` resolves an unrelated `biome@0.3.3` package that ignores arguments and exits 0 while checking nothing. Run Biome from `cmd/evener-hub/frontend` for web and AppWire files, from `mobile-native` (`npm run lint` or `npm run format`) for native files, and run `make` gates from the repository root.
-- **Never run `npm ci` through a symlinked `node_modules`** in `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobile-native`. It wipes the shared install used by other worktrees; check `[ -L node_modules ]` first or rely on the Make preflights.
+- **Never run `npx biome` from the repository root.** Root `npx biome` resolves an unrelated `biome@0.3.3` package that ignores arguments and exits 0 while checking nothing. Run Biome from `cmd/evener-hub/frontend` for web and AppWire files, and run `make` gates from the repository root.
+- **Never run `npm ci` through a symlinked `node_modules`** in `cmd/evener-hub/frontend` or `appwire-client/typescript`. It wipes the shared install used by other worktrees; check `[ -L node_modules ]` first or rely on the Make preflights.
 
 ## Code conventions
 
@@ -54,12 +56,12 @@ Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobi
 
 ## Agent workflow budget
 
-- **Review.** Run `par` on the finished change before opening a PR (re-running up to 2 rounds on code until clean, or using the remote-host substitute stack in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#pre-pr-quality-and-skills) when local tools are absent). After the PR is open, RoboRev is the review; skip reviewer fan-out on each round.
+- **Review.** Run `par` on the finished change before opening a PR (re-running up to 2 rounds on code until clean, or using the missing-tool substitute stack in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#pre-pr-quality-and-skills) when local tools are absent). After the PR is open, RoboRev is the review; skip reviewer fan-out on each round.
 - **Spec review.** A spec judged ready stays ready unless implementation reveals a defect in it. Three spec-review rounds without convergence go to Jesse.
 - **Duplicate delegates.** Check running delegates for one already working on the same question or commit before starting another.
 - **Polling and servers.** Avoid `sleep` and polling loops, and give any server or loop you start a time bound.
 - **Parallel PRs.** Open independent slices against `origin/main` as soon as their symbol dependencies land, and prepare dependent slices locally before waiting; see [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#sequencing-parallel-and-sibling-prs).
-- **Host load.** Run no stress or CPU-burner jobs on this machine. Run `make lint-changed` once before pushing rather than after each edit, and leave the full `make lint` to CI; run the one failing target locally when CI reports it.
+- **Host load.** Run no stress or CPU-burner jobs on this machine. Run lint once before pushing rather than after each edit: `make lint-changed` suffices for untagged touched packages, while changes touching shared signatures, build tags, prompts, or generated artifacts run the corresponding `make lint` / tagged checks (`lint-evenerfuzz`, `lint-eval`, `lint-prompt-eval`, `lint-generated`, or `make lint`) before pushing.
 - **Scope.** Keep requests to find, research, or audit read-only until implementation is requested. Commit only to repositories the request names. Keep the workflow unchanged during a layout redesign.
 - **Missing skill.** If a requested skill is not installed, say so directly without searching the filesystem for it.
 
@@ -70,4 +72,4 @@ Before submitting, pushing, shepherding, or enqueuing a PR, read [docs/developin
 - Run `/simplify-code` before opening a PR (or its substitute in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#pre-pr-quality-and-skills) when absent) and use `/shepherd-pr` while shepherding it.
 - Batch each review round into one push and one background settle wait, inspect RoboRev's combined review comment and (when the local CLI is installed) `roborev list --open`, triage findings red-test-first with evidence, and drop cosmetic, speculative, and un-reproduced non-blocking findings by default; file an issue only for a verified, reachable defect or concrete operational cost after checking open issues for duplicates.
 - The issue-filing bar applies to every review source (`par`, `/simplify-code`, and RoboRev). Never open a public GitHub issue for a defect in code not yet merged to `main`; record deferred non-security branch findings in the PR body and file post-merge only if still live on `main`, and send exploitable security findings privately to the developer, including while a fix is pending.
-- Use the merge queue (`scripts/ops/merge-enqueue.sh`) automatically for clean ordinary PRs rather than bare `gh pr merge --squash` (honoring the must-ask gates in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#merging-through-the-merge-queue)), spawn a parallel root-cause lane when the same ambient base flake drops a green PR repeatedly, ask Jesse before any `--admin` override or queue-jump, and branch post-squash follow-ups from `origin/main`.
+- Use the merge queue (`scripts/ops/merge-enqueue.sh`) automatically for clean ordinary PRs rather than bare `gh pr merge --squash` (honoring the Draft hold and must-ask gates in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#merging-through-the-merge-queue)), spawn a parallel root-cause lane when the same ambient base flake drops a green PR repeatedly, ask Jesse before any `--admin` override or queue-jump, and branch post-squash follow-ups from `origin/main`.

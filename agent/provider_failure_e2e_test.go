@@ -3,13 +3,14 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/doctor"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -158,6 +159,24 @@ func assertOrdered(t *testing.T, label, text string, fragments ...string) {
 	}
 }
 
+// steeringAsOtherShape recomposes a round's steering as if every failure in
+// the group it describes had reported the given phase and content window,
+// keeping the round's salvage and terminal error. A persisted steering equal
+// to it describes a shape the round never produced.
+func steeringAsOtherShape(rec *model.Round, terminalErr error, salvagedBytes int, phase llm.AttemptPhase, window time.Duration) string {
+	described := *rec.SteeringGroup()
+	described.Attempts = slices.Clone(described.Attempts)
+	for i := range described.Attempts {
+		if described.Attempts[i].Err != nil {
+			described.Attempts[i].Phase = phase
+			described.Attempts[i].ContentWindow = window
+		}
+	}
+	other := &model.Round{}
+	other.Append(described)
+	return model.ComposeFailureSteering(other, terminalErr, salvagedBytes, "communicate")
+}
+
 // TestProviderFailureE2E_StallStreakSteersTheResumedTurn is the incident's first
 // failing turn: every attempt opens a stream, reasons briefly, and dies with
 // nothing salvageable. The streak rule stops the group at four attempts rather
@@ -178,7 +197,7 @@ func TestProviderFailureE2E_StallStreakSteersTheResumedTurn(t *testing.T) {
 	}
 	sess := settlementSession(t, a)
 	drainSessionEvents(sess)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	_, err := sess.ProcessInput(ctx, "write the plan", nil)
@@ -199,16 +218,33 @@ func TestProviderFailureE2E_StallStreakSteersTheResumedTurn(t *testing.T) {
 	assertKinds(t, "history", settledKinds(hist), want)
 	assertKinds(t, "transcript", settledKinds(transcriptTurns(t, sess.TranscriptPath())), want)
 
+	// The steering describes the evidence the round recorded. Nothing was
+	// salvaged, so the persisted text is the composition of that evidence with
+	// no salvage — and neither the silent-stall nor the transport-cap wording,
+	// each of which would describe attempts this round never made: every
+	// recorded failure opened its stream and died within a sub-cap window.
+	rec := sess.roundSalvageRecorder()
+	if partial, from := rec.BestSalvage(); partial != nil || from != nil {
+		t.Errorf("round salvaged %+v from %q, want nothing: reasoning alone is never salvage", partial, from.Model)
+	}
 	steeringText := hist[len(hist)-2].Message.Text()
-	if !strings.Contains(steeringText, stallSteering) {
-		t.Errorf("steering = %q, want the stall template", steeringText)
+	if got := model.ComposeFailureSteering(rec, verdict, 0, sess.resultToolName()); got != steeringText {
+		t.Errorf("persisted steering = %q, want the composition of the round's recorded evidence: %q", steeringText, got)
+	}
+	for _, other := range []string{
+		steeringAsOtherShape(rec, verdict, 0, llm.PhaseSilentStall, 0),
+		steeringAsOtherShape(rec, verdict, 0, llm.PhaseConsume, 90*time.Second),
+	} {
+		if steeringText == other {
+			t.Errorf("persisted steering describes a shape this round did not produce: %q", steeringText)
+		}
 	}
 
 	// What an operator reading the incident sees: a steering turn explaining the
 	// failure and the failure marker, with no assistant turn — this group
 	// produced nothing to salvage, so claiming otherwise would be a lie.
 	outline := transcriptOutline(t, sess)
-	assertOrdered(t, "outline", outline, "USER_INPUT", "STEERING", stallSteering, "TURN_FAILURE")
+	assertOrdered(t, "outline", outline, "USER_INPUT", "STEERING", steeringText, "TURN_FAILURE")
 	if strings.Contains(outline, "] ASSISTANT") {
 		t.Errorf("outline = \n%s\nwant no ASSISTANT turn: the stall group salvaged nothing", outline)
 	}
@@ -268,7 +304,7 @@ func TestProviderFailureE2E_CapShapePersistsDraftForTheResumedTurn(t *testing.T)
 	}
 	sess := settlementSessionWithContentClock(t, a, steppedContentClock(contentStep))
 	drainSessionEvents(sess)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	_, err := sess.ProcessInput(ctx, "write the plan", nil)
@@ -297,8 +333,21 @@ func TestProviderFailureE2E_CapShapePersistsDraftForTheResumedTurn(t *testing.T)
 	if !strings.Contains(steeringText, "~90s of streaming, twice") {
 		t.Errorf("steering = %q, want the cap template naming both long attempts", steeringText)
 	}
-	if !strings.Contains(steeringText, capAdviceSteering) {
-		t.Errorf("steering = %q, want the cap advice", steeringText)
+	// The cap wording and its size advice come from the recorded evidence: the
+	// composition of this round's groups, its verdict and the persisted draft's
+	// own byte count is what was persisted, and the same attempts read as a
+	// stall (a short content window) would have carried neither.
+	rec := sess.roundSalvageRecorder()
+	for _, a := range rec.SteeringGroup().Attempts {
+		if a.Err != nil && a.ContentWindow < time.Minute {
+			t.Errorf("recorded a %s content window, want the injected 90s window that makes the cutoff cap-shaped", a.ContentWindow)
+		}
+	}
+	if got := model.ComposeFailureSteering(rec, verdict, len(salvaged), sess.resultToolName()); got != steeringText {
+		t.Errorf("persisted steering = %q, want the composition of the recorded cap evidence and the draft's %d bytes: %q", steeringText, len(salvaged), got)
+	}
+	if steeringText == steeringAsOtherShape(rec, verdict, len(salvaged), llm.PhaseConsume, 0) {
+		t.Errorf("cap-shaped steering = %q, equals the stall wording for the same salvage", steeringText)
 	}
 	if !strings.Contains(steeringText, "Do not start over.") {
 		t.Errorf("steering = %q, want the draft-reuse wording for a substantial partial", steeringText)
@@ -355,9 +404,8 @@ func TestProviderFailureE2E_TrickleStallSalvagesFragmentWithoutDraftClaim(t *tes
 	const chunk = "plan step. "
 	const deltasPerAttempt = 3
 	trickle := strings.Repeat(chunk, deltasPerAttempt)
-	if len(trickle) == 0 || len(trickle) >= substantialSalvageBytes {
-		t.Fatalf("fixture trickle is %d bytes, want nonzero and well under the %d-byte draft threshold",
-			len(trickle), substantialSalvageBytes)
+	if len(trickle) == 0 {
+		t.Fatalf("fixture trickle is %d bytes, want a nonzero salvage", len(trickle))
 	}
 	p := &recoveringProvider{
 		answer: "here is the plan, in pieces",
@@ -371,7 +419,7 @@ func TestProviderFailureE2E_TrickleStallSalvagesFragmentWithoutDraftClaim(t *tes
 	}
 	sess := settlementSession(t, a)
 	drainSessionEvents(sess)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	_, err := sess.ProcessInput(ctx, "write the plan", nil)
@@ -394,12 +442,16 @@ func TestProviderFailureE2E_TrickleStallSalvagesFragmentWithoutDraftClaim(t *tes
 		t.Errorf("salvaged turn = %q, want the %d-byte trickle verbatim", salvaged, len(trickle))
 	}
 
-	// The steering uses the real production fragment wording — not the
-	// draft-reuse wording — and names the actual salvaged byte count.
+	// Settlement billed the fragment its actual size: the persisted steering
+	// is the composition for a salvage of exactly the salvaged turn's bytes,
+	// while a draft-sized salvage composes different wording.
 	steeringText := hist[len(hist)-2].Message.Text()
-	wantFragment := fmt.Sprintf(fragmentSteering, pluralizedUnit(len(trickle), "byte"))
-	if !strings.Contains(steeringText, wantFragment) {
-		t.Errorf("steering = %q, want the fragment wording %q", steeringText, wantFragment)
+	rec := sess.roundSalvageRecorder()
+	if got := model.ComposeFailureSteering(rec, verdict, len(salvaged), sess.resultToolName()); got != steeringText {
+		t.Errorf("persisted steering = %q, want the composition for the %d-byte fragment: %q", steeringText, len(salvaged), got)
+	}
+	if steeringText == model.ComposeFailureSteering(rec, verdict, len(salvaged)*100, sess.resultToolName()) {
+		t.Errorf("fragment steering = %q, equals the wording for a draft-sized salvage", steeringText)
 	}
 	// No draft-reuse claim: a fragment this small is not a reusable draft, and
 	// the zero-salvage and fragment shapes must not promise the model one.
@@ -412,7 +464,7 @@ func TestProviderFailureE2E_TrickleStallSalvagesFragmentWithoutDraftClaim(t *tes
 	// outline trims trailing whitespace when it renders a turn, so this checks
 	// for the trimmed fragment rather than the trickle's trailing space.
 	assertOrdered(t, "outline", transcriptOutline(t, sess),
-		"USER_INPUT", "ASSISTANT", strings.TrimSpace(trickle), "STEERING", wantFragment, "TURN_FAILURE")
+		"USER_INPUT", "ASSISTANT", strings.TrimSpace(trickle), "STEERING", steeringText, "TURN_FAILURE")
 
 	// The user types "continue". The model must see its own fragment AND the
 	// steering that explains it, exactly as the other settled shapes do.

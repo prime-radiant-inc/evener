@@ -26,14 +26,15 @@ import (
 //
 // The hub generates (or loads) a long-lived random token at startup. The
 // sign-in links it prints carry a single-use code instead (sign_in_code.go).
-// A link holding the token itself, as phone pairing and older bookmarks and
-// installed apps do, keeps working: the /auth/<token> handler validates the
-// token. Either way the hub sets a httpOnly + SameSite=Lax cookie, named
-// per-hub (cookieName) so hubs sharing a host don't clobber each other's
-// cookie. The cookie holds a random secret of that browser's own
-// (BrowserSessions), never the token.
-// Every subsequent request must carry the cookie, or the token itself in an
-// "Authorization: Bearer" header for scripted and native clients.
+// A pairing link carries a secret made for one device (device_secret.go). A link
+// holding the token itself, as older bookmarks and installed apps do, keeps
+// working: the /auth/<token> handler validates the token. Either way the hub
+// sets a httpOnly + SameSite=Lax cookie, named per-hub (cookieName) so hubs
+// sharing a host don't clobber each other's cookie. The cookie holds a random
+// secret of that browser's own (BrowserSessions), never the token.
+// Every subsequent request must carry the cookie, or an "Authorization: Bearer"
+// header with a paired device's secret or, for scripted clients and phones
+// paired by an older hub, the token itself.
 //
 // The token rides in the path, not a query parameter, because the iOS
 // system QR-code scanner truncates a scanned URL's query string before
@@ -64,6 +65,10 @@ const (
 	authCookieMaxAgeSeconds = 365 * 24 * 60 * 60
 )
 
+// ErrHubStateRootNotConfigured reports that the hub state root was blank, so
+// there is nowhere to load or create the auth token.
+var ErrHubStateRootNotConfigured = errors.New("hub state root not configured")
+
 // cookieName is the auth cookie's per-hub name: authCookiePrefix plus a short
 // hash of the hub's token. Distinct tokens yield distinct names, so hubs on
 // the same host never clobber each other's cookie. The name is only a jar-slot
@@ -86,7 +91,7 @@ func LoadOrCreateAuthToken(hubStateRoot string) (string, error) {
 
 func loadOrCreateAuthToken(hubStateRoot string, random io.Reader) (string, error) {
 	if strings.TrimSpace(hubStateRoot) == "" {
-		return "", errors.New("hub state root not configured")
+		return "", ErrHubStateRootNotConfigured
 	}
 	if err := os.MkdirAll(hubStateRoot, 0o700); err != nil {
 		return "", fmt.Errorf("auth token: mkdir %s: %w", hubStateRoot, err)
@@ -149,8 +154,9 @@ func isAuthExempt(path string) bool {
 	return false
 }
 
-// AuthGuard returns middleware that requires a signed-in browser's cookie or
-// the hub token as a bearer header for every route isAuthExempt does not name.
+// AuthGuard returns middleware that requires a signed-in browser's cookie, or a
+// bearer header holding a paired device's secret or the hub token, for every
+// route isAuthExempt does not name.
 //
 // An empty token disables the guard entirely. This is a testing-only
 // escape hatch — main.go always calls LoadOrCreateAuthToken before
@@ -168,7 +174,12 @@ func AuthGuard(sessions *BrowserSessions) func(http.Handler) http.Handler {
 				return
 			}
 			secret, signedIn := sessions.fromCookie(r)
-			if !signedIn && !tokensEqual(bearerToken(r), token) {
+			bearer := ""
+			if !signedIn {
+				bearer = sessions.fromBearer(r)
+				signedIn = bearer != ""
+			}
+			if !signedIn {
 				// Self-heal: accept the capability token in the query string on
 				// any GET other than /auth itself, set the cookie, and redirect
 				// with the token stripped. An iOS standalone (home-screen)
@@ -208,11 +219,15 @@ func AuthGuard(sessions *BrowserSessions) func(http.Handler) http.Handler {
 			}
 			// Slide the cookie's expiry forward on every cookie-authed
 			// request so an installed PWA's jar never ages out while the
-			// app is in use. Bearer (scripted) clients get no cookie.
+			// app is in use. Bearer (native and scripted) clients get no cookie.
 			if secret != "" {
 				setAuthCookie(w, token, secret)
+			} else if !tokensEqual(bearer, token) {
+				secret = bearer
+			}
+			if secret != "" {
 				var done func()
-				r, done = sessions.admit(r, secret)
+				r, done = sessions.Admit(r, hashBrowserSecret(secret))
 				defer done()
 			}
 			next.ServeHTTP(w, r)
@@ -245,11 +260,11 @@ func setAuthCookie(w http.ResponseWriter, token, secret string) {
 // path (mounted as a subtree, e.g. "/auth/", so the full remainder of the
 // path after the prefix is the credential — matching the existing /s/ and
 // /thread/ prefix-route convention), signs the browser in, and redirects
-// to /. The credential is the hub token, or the secret of a signed-in browser
-// whose session an installed app shares (SignInPath). It lives in the path, not
-// a query parameter, because the iOS system QR-code scanner truncates a scanned
-// URL's query string before handoff to Safari, silently dropping a query-string
-// credential.
+// to /. The credential is the hub token, a device secret, or the secret of a
+// signed-in browser whose session an installed app shares (SignInPath). It lives
+// in the path, not a query parameter, because the iOS system QR-code scanner
+// truncates a scanned URL's query string before handoff to Safari, silently
+// dropping a query-string credential.
 func HandleAuth(sessions *BrowserSessions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		presented := strings.TrimPrefix(r.URL.Path, "/auth/")

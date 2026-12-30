@@ -3,15 +3,17 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { CandidateValidationError, fullMatrix, gitEnvironment, rejectSymlinks, repositoryRoot, validateCandidate } from './artifacts.mjs';
+import { fullMatrix, gitEnvironment, rejectSymlinks, repositoryRoot, validateCandidate } from './artifacts.mjs';
 
 const canonical = 'docs/assets/tutorials';
 class ReviewFailure extends Error {
  constructor(code) { super('Candidate review failed'); this.code = code; }
 }
+// Validation failures the report names itself. Any other one is reported by step.
+const namedFailures = new Set(['stale-source','private-data']);
 async function reviewStep(code, operation) {
  try { return await operation(); }
- catch (error) { throw new ReviewFailure(error instanceof CandidateValidationError ? error.code : code); }
+ catch (error) { throw new ReviewFailure(namedFailures.has(error.code) ? error.code : code); }
 }
 function contains(parent, child) {
  const path = relative(resolve(parent),resolve(child));

@@ -118,9 +118,7 @@ func TestE2E_VoiceReconnectSynchronizesPlaybackFence(t *testing.T) {
 	f := newVoiceCorrectionStack(t)
 	f.admit(t, "BEFORE-RECONNECT-INPUT-51", false)
 	f.next(t).RespondToolCall("communicate", communicateArgs("BEFORE-RECONNECT-OUTPUT-51"))
-	oldStart := voiceJourneyEvent(t, f.device, "speech_start")
-	oldPeer := f.openSpeaker(t)
-	old := f.speechRequest(t, oldPeer, oldStart, "BEFORE-RECONNECT-OUTPUT-51")
+	oldPeer, old := voiceStartSpeech(t, f, "BEFORE-RECONNECT-OUTPUT-51")
 	voiceCorrectionAudio(oldPeer, old, "before-reconnect-response", "before-reconnect-item", "AwAEAA==")
 	voiceJourneyEvent(t, f.device, "audio")
 	_ = f.device.conn.CloseNow()
@@ -147,9 +145,7 @@ func TestE2E_VoiceReconnectSynchronizesPlaybackFence(t *testing.T) {
 		t.Fatal("reconnected manager lost the earlier conversation")
 	}
 	request.RespondToolCall("communicate", communicateArgs("RECONNECT-OUTPUT-53"))
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	delivery := f.speechRequest(t, peer, start, "RECONNECT-OUTPUT-53")
+	peer, delivery := voiceStartSpeech(t, f, "RECONNECT-OUTPUT-53")
 	if delivery.PresentationGeneration < minimum {
 		t.Fatal("fresh reply is inaudible behind the retained native fence")
 	}
@@ -166,9 +162,7 @@ func TestE2E_VoiceReconnectRetainsOutputBeforeDelayedFence(t *testing.T) {
 	f.next(t).RespondToolCall("communicate", args)
 	held := f.next(t)
 	active := f.read(t).Thread.Evener.ActiveTurnID
-	oldStart := voiceJourneyEvent(t, f.device, "speech_start")
-	oldPeer := f.openSpeaker(t)
-	old := f.speechRequest(t, oldPeer, oldStart, "DELAYED-FENCE-OLD-71")
+	oldPeer, old := voiceStartSpeech(t, f, "DELAYED-FENCE-OLD-71")
 	if old.PresentationGeneration != 2 || active == "" {
 		t.Fatal("fixture did not reach durable generation 2 with manager work running")
 	}
@@ -202,9 +196,7 @@ func TestE2E_VoiceReconnectRetainsOutputBeforeDelayedFence(t *testing.T) {
 	if stop["generation"].(float64) < float64(minimum) {
 		t.Fatal("reconnect did not reconcile the retained fence")
 	}
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	fresh := f.speechRequest(t, peer, start, "DELAYED-FENCE-FRESH-73")
+	peer, fresh := voiceStartSpeech(t, f, "DELAYED-FENCE-FRESH-73")
 	if fresh.CanonicalSourceItemID != source.ID || fresh.PresentationGeneration <= old.PresentationGeneration || fresh.PresentationGeneration < uint64(stop["generation"].(float64)) {
 		t.Fatal("fresh output was lost, replayed, or allocated behind the fence")
 	}
@@ -269,9 +261,7 @@ func TestE2E_VoiceReconnectAfterRepeatedInterruptions(t *testing.T) {
 		f.waitRead(t, "new output committed and manager settled", func(read appwire.ThreadReadResponse) bool {
 			return read.Thread.Evener.ActiveTurnID == "" && voiceCorrectionItem(read, output).ID != ""
 		})
-		start := voiceJourneyEvent(t, f.device, "speech_start")
-		peer := f.openSpeaker(t)
-		delivery := f.speechRequest(t, peer, start, output)
+		peer, delivery := voiceStartSpeech(t, f, output)
 		if delivery.PresentationGeneration != minimum+1 {
 			t.Fatal("new delivery reused a generation or remained behind the device fence")
 		}
@@ -317,8 +307,7 @@ func TestE2E_VoiceReconnectRetriesRelayOutageBeforeReady(t *testing.T) {
 	}
 	f.admit(t, "RELAY-CUT-INPUT-91", false)
 	f.next(t).RespondToolCall("communicate", communicateArgs("RELAY-CUT-OUTPUT-91"))
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	f.speechRequest(t, f.openSpeaker(t), start, "RELAY-CUT-OUTPUT-91")
+	voiceStartSpeech(t, f, "RELAY-CUT-OUTPUT-91")
 }
 
 // A retry that blocks past the retry budget must not leave the device waiting

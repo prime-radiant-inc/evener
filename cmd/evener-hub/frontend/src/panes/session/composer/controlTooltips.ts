@@ -18,6 +18,8 @@ export const STEER_UNBACKED_IMAGE_REASON = "Remove the missing attachment refere
 // The same fence in the pending rows' vocabulary: their daemon-queue actions
 // (Steer now, Edit, Remove) refuse as a family, so the reason names the
 // whole family rather than one verb.
+// A shut-down session has no runtime to change its queue either, so the rows
+// state the same reason there.
 export const QUEUE_ACTIONS_RECOVERY_FENCED_REASON = "Queue actions aren't available until this session is resumed";
 
 // Send keeps ONE label in every state. While a turn runs it queues rather

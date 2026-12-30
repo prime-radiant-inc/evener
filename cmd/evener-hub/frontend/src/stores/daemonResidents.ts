@@ -8,9 +8,6 @@
 //     row's generation, falling back to ref — so individual rows can show a
 //     disabled state while retire/forceStop is in flight without disabling a
 //     sibling generation that legitimately shares the same ref.
-//   • A latestGeneration counter lets the generation-check inside runRefresh
-//     discard out-of-order responses when a newer request has already
-//     published its result (e.g., a background refresh overtakes a slow one).
 //   • On request failure, existing data is kept (not blanked); only `error`
 //     is updated. This matches the "retain stale rows" requirement.
 
@@ -57,27 +54,16 @@ const { requireClient } = connectedClientPort("daemonResidents");
 // concurrent callers join the same promise.
 let inflight: Promise<void> | null = null;
 
-// latestGeneration increments with every runRefresh invocation so that a
-// slow response from an earlier call is silently discarded once a later one
-// has already published its result.
-let latestGeneration = 0;
-
 async function runRefresh(): Promise<void> {
-  const generation = ++latestGeneration;
   daemonResidentsStore.setState({ loading: true, error: null });
   try {
     const client = requireClient();
     const data = await client.request("evener/daemon/list", {});
-    // Discard this response if a newer request has already published.
-    if (generation === latestGeneration) {
-      daemonResidentsStore.setState({ data, loading: false, error: null });
-    }
+    daemonResidentsStore.setState({ data, loading: false, error: null });
   } catch (err) {
     // Keep existing data (do not blank) — a transient network blip must not
     // wipe an already-populated table back to empty.
-    if (generation === latestGeneration) {
-      daemonResidentsStore.setState({ loading: false, error: friendlyErrorMessage(err) });
-    }
+    daemonResidentsStore.setState({ loading: false, error: friendlyErrorMessage(err) });
   }
 }
 
@@ -167,19 +153,10 @@ export function useDaemonResidentsStore<T>(
 // call this. Mirrors resetSettingsOverviewStoreForTests.
 export function resetDaemonResidentsStoreForTests(): void {
   inflight = null;
-  latestGeneration = 0;
   daemonResidentsStore.setState({
     data: null,
     loading: false,
     error: null,
     pending: new Set<string>(),
   });
-}
-
-// _clearDaemonResidentsInflightForTests clears the in-flight promise without
-// resetting the latestGeneration counter. Used only for the "newest-client
-// generation wins a late response" test, where we need to force a second
-// independent request while a prior one is still in flight.
-export function _clearDaemonResidentsInflightForTests(): void {
-  inflight = null;
 }

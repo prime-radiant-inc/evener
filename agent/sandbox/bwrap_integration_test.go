@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,11 +16,42 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
+// realBwrapRequiredEnv makes a skipped real-bwrap test a failure. CI sets it in
+// the step that provisions bubblewrap, where a skip would report success for a
+// check that never ran. sandboxtest.RealBwrap reads the same variable for the
+// packages that build on this one.
+const realBwrapRequiredEnv = "EVENER_TEST_REAL_BWRAP_REQUIRED"
+
+// needsOverlayBwrap names the only tests that may skip where
+// realBwrapRequiredEnv is set. They check the overlay cache strategy, and the
+// bubblewrap that Ubuntu 24.04 packages for the CI runners has no overlay
+// support.
+var needsOverlayBwrap = map[string]bool{
+	"TestBwrapCacheHoldingAWritableRootIsNotOverlaid":                true,
+	"TestBwrapCacheSharingAWritableRootThroughASymlinkIsNotOverlaid": true,
+	"TestEscapeCachePoisonIsolationOverlay":                          true,
+}
+
+// failIfSkipped turns a skip of t, for any reason, into a failure where
+// realBwrapRequiredEnv is set.
+func failIfSkipped(t *testing.T) {
+	t.Helper()
+	if os.Getenv(realBwrapRequiredEnv) == "" || needsOverlayBwrap[t.Name()] {
+		return
+	}
+	t.Cleanup(func() {
+		if t.Skipped() {
+			t.Errorf("%s is set, so this test must run", realBwrapRequiredEnv)
+		}
+	})
+}
+
 // requireRealBwrap gates a test on a bwrap-capable host and skips under -short so
 // the fast unit gate never shells out to bubblewrap. It returns real host facts
 // (with the resolved bwrap path) for building a live wrapper.
 func requireRealBwrap(t *testing.T) HostFacts {
 	t.Helper()
+	failIfSkipped(t)
 	if testing.Short() {
 		t.Skip("real-bwrap integration test skipped under -short")
 	}
@@ -35,20 +68,27 @@ func requireRealBwrap(t *testing.T) HostFacts {
 
 // runWrapped resolves mode against real bwrap facts anchored at home, builds a
 // live wrapper, wraps a `bash -c script` and runs it, returning combined output.
-func runWrapped(t *testing.T, facts HostFacts, mode Mode, netOn bool, cwd, sessionTmp, script string) (string, error) {
+func runWrapped(t *testing.T, facts HostFacts, mode Mode, netOn bool, cwd, scratchDir, tmpDir, script string) (string, error) {
 	t.Helper()
 	net := netOn
 	rp, err := Resolve(SandboxPolicy{Mode: mode, Network: &net}, facts, cwd)
 	if err != nil {
 		t.Fatalf("Resolve(%v): %v", mode, err)
 	}
-	return runWrappedPolicy(t, rp, cwd, sessionTmp, script)
+	return runWrappedPolicy(t, rp, cwd, scratchDir, tmpDir, script)
 }
 
 // runWrappedPolicy is runWrapped for a policy the caller already resolved.
-func runWrappedPolicy(t *testing.T, rp ResolvedPolicy, cwd, sessionTmp, script string) (string, error) {
+func runWrappedPolicy(t *testing.T, rp ResolvedPolicy, cwd, scratchDir, tmpDir, script string) (string, error) {
 	t.Helper()
-	w, err := NewWrapper(rp, rp.HostBwrapPath(), sessionTmp)
+	return runWrappedWithEnv(t, rp, cwd, scratchDir, tmpDir, nil, script)
+}
+
+// runWrappedWithEnv is runWrappedPolicy for a spawn whose inherited environment
+// carries extra variables, as a login shell's would.
+func runWrappedWithEnv(t *testing.T, rp ResolvedPolicy, cwd, scratchDir, tmpDir string, extraEnv []string, script string) (string, error) {
+	t.Helper()
+	w, err := NewWrapper(rp, rp.HostBwrapPath(), SessionDirs{Scratch: scratchDir, Tmp: tmpDir})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -59,7 +99,7 @@ func runWrappedPolicy(t *testing.T, rp ResolvedPolicy, cwd, sessionTmp, script s
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	// Mirror the real spawn sites: raise the sandbox env floor (TMPDIR + cache
 	// redirect + secret drops) and inherit no extra fds.
-	cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
+	cmd.Env = ApplyEnvFloor(append(os.Environ(), extraEnv...), rp, SessionDirs{Scratch: scratchDir, Tmp: tmpDir}, rp.SessionDir)
 	cmd.ExtraFiles = nil
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -76,11 +116,7 @@ func TestBwrapLinkedWorktreeStarts(t *testing.T) {
 	// Keep the fixture outside /tmp, which the sandbox replaces with tmpfs.
 	// /var/tmp also remains traversable when the test runner has elevated host
 	// privileges that bubblewrap intentionally drops.
-	base, err := os.MkdirTemp("/var/tmp", "sbxlwt-")
-	if err != nil {
-		t.Skipf("create non-/tmp sandbox fixture: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base := overlayFixtureDir(t)
 
 	main := filepath.Join(base, "main")
 	if err := os.MkdirAll(main, 0o755); err != nil {
@@ -94,8 +130,9 @@ func TestBwrapLinkedWorktreeStarts(t *testing.T) {
 
 	facts.Home = t.TempDir()
 	// If the sandbox aborts (EROFS on a dead pin), the command fails to start.
-	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, t.TempDir(),
+	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, t.TempDir(), t.TempDir(),
 		`echo LWT-OK; git status --porcelain >/dev/null 2>&1; echo "git=$?"`)
+
 	if err != nil {
 		t.Fatalf("linked-worktree sandbox failed to start/run: %v\n%s", err, out)
 	}
@@ -112,8 +149,9 @@ func TestBwrapReadOnlyTmpWorktreeStarts(t *testing.T) {
 	facts := requireRealBwrap(t)
 	facts.Home = t.TempDir()
 	cwd := tmpMainCheckout(t)
-	out, err := runWrapped(t, facts, ModeReadOnly, true, cwd, t.TempDir(),
+	out, err := runWrapped(t, facts, ModeReadOnly, true, cwd, t.TempDir(), t.TempDir(),
 		`echo RO-OK; pwd`)
+
 	if err != nil {
 		t.Fatalf("read-only /tmp worktree sandbox failed to start: %v\n%s", err, out)
 	}
@@ -173,7 +211,7 @@ func TestBwrapReadOnlyTmpRootsPreserveAccess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w, err := NewWrapper(rp, facts.BwrapPath, sessionTmp)
+			w, err := NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: sessionTmp})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -190,7 +228,7 @@ fi
 echo ACCESS-OK`
 			argv := w.Wrap([]string{"/bin/bash", "-c", script, "read-roots-test", cwd, grantArg, sessionTmp, base}, cwd)
 			cmd := exec.CommandContext(t.Context(), argv[0], argv[1:]...)
-			cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
+			cmd.Env = ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: sessionTmp, Tmp: sessionTmp}, rp.SessionDir)
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("temporary read roots failed: %v\n%s", err, out)
@@ -233,7 +271,7 @@ func TestBwrapConfinesAndMasks(t *testing.T) {
 		`echo "sshdir=$(ls -A '` + filepath.Join(home, ".ssh") + `' 2>&1)"`,
 	}, "; ")
 
-	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, sessionTmp, script)
+	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, t.TempDir(), sessionTmp, script)
 	if err != nil {
 		t.Fatalf("wrapped command failed: %v\noutput:\n%s", err, out)
 	}
@@ -263,7 +301,7 @@ func TestBwrapDeniesGitConfigWrite(t *testing.T) {
 		`echo "hook-write=$(echo pwned > '` + filepath.Join(cwd, ".git", "hooks", "post-commit") + `' 2>&1; echo exit=$?)"`,
 	}, "; ")
 
-	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, sessionTmp, script)
+	out, err := runWrapped(t, facts, ModeWorkspaceWrite, true, cwd, t.TempDir(), sessionTmp, script)
 	if err != nil {
 		t.Fatalf("wrapped command failed unexpectedly: %v\noutput:\n%s", err, out)
 	}
@@ -279,6 +317,106 @@ func TestBwrapDeniesGitConfigWrite(t *testing.T) {
 	}
 }
 
+// A policy outlives the worktrees that existed when it was resolved. bwrap makes
+// every mountpoint it is asked for, so pinning a removed worktree's files would
+// bring its registry entry back.
+func TestBwrapLeavesARemovedWorktreeRemoved(t *testing.T) {
+	facts := requireRealBwrap(t)
+	facts.Home = t.TempDir()
+	cwd := materializeWorkspace(t, MainCheckout)
+	gittest.Run(t, cwd, "commit", "-q", "--allow-empty", "-m", "init")
+	lane := filepath.Join(t.TempDir(), "lane")
+	gittest.Run(t, cwd, "worktree", "add", "-q", lane)
+	network := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &network}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	policies := withControlPolicy(t, rp, cwd)
+	gittest.Run(t, cwd, "worktree", "remove", lane)
+
+	for name, rp := range policies {
+		if out, err := runWrappedPolicy(t, rp, cwd, t.TempDir(), "", "true"); err != nil {
+			t.Fatalf("%s: wrapped command: %v\n%s", name, err, out)
+		}
+		if _, err := os.Lstat(filepath.Join(cwd, ".git", "worktrees", "lane")); !os.IsNotExist(err) {
+			t.Fatalf("%s: the sandbox brought back the removed worktree's registry entry (lstat err %v)", name, err)
+		}
+	}
+}
+
+// withControlPolicy returns rp and the control policy derived from it for the
+// main checkout at cwd, by name.
+func withControlPolicy(t *testing.T, rp ResolvedPolicy, cwd string) map[string]ResolvedPolicy {
+	t.Helper()
+	control, err := rp.ControlPolicy(cwd)
+	if err != nil {
+		t.Fatalf("ControlPolicy: %v", err)
+	}
+	return map[string]ResolvedPolicy{"session": rp, "control": *control}
+}
+
+// A session's command writes the config of no entry, whether it exists or not.
+// Under the control policy, which registers new worktrees, an entry that exists
+// when the command starts is pinned, one registered since the policy was resolved
+// under a removed name too.
+func TestBwrapPinsTheWorktreeEntriesThatExist(t *testing.T) {
+	facts := requireRealBwrap(t)
+	facts.Home = t.TempDir()
+	cwd := materializeWorkspace(t, MainCheckout)
+	gittest.Run(t, cwd, "commit", "-q", "--allow-empty", "-m", "init")
+	lanes := t.TempDir()
+	for _, name := range []string{"kept", "removed", "readded"} {
+		gittest.Run(t, cwd, "worktree", "add", "-q", filepath.Join(lanes, name))
+	}
+	network := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &network}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	policies := withControlPolicy(t, rp, cwd)
+	gittest.Run(t, cwd, "worktree", "remove", filepath.Join(lanes, "removed"))
+	gittest.Run(t, cwd, "worktree", "remove", filepath.Join(lanes, "readded"))
+	gittest.Run(t, cwd, "worktree", "add", "-q", filepath.Join(lanes, "readded"), "readded")
+
+	registry := filepath.Join(cwd, ".git", "worktrees")
+	for _, name := range []string{"session", "control"} {
+		for entry, exists := range map[string]bool{"kept": true, "readded": true, "removed": false, "never-registered": false} {
+			writable := name == "control" && !exists
+			dir := filepath.Join(registry, entry)
+			out, err := runWrappedPolicy(t, policies[name], cwd, t.TempDir(), "",
+				"mkdir -p '"+dir+"'; cd '"+dir+"' && for f in config config.worktree; do echo written > $f; done")
+			if err != nil && writable {
+				t.Errorf("%s: writing %s: %v\n%s", name, entry, err, out)
+			}
+			for _, leaf := range []string{"config", "config.worktree"} {
+				if data, _ := os.ReadFile(filepath.Join(dir, leaf)); strings.Contains(string(data), "written") != writable {
+					t.Errorf("%s: %s/%s on the host holds %q, want written %v", name, entry, leaf, data, writable)
+				}
+			}
+		}
+	}
+}
+
+// Only git's own registry is left unpinned like that. Another directory named
+// worktrees can hold a file git's config includes before that file exists.
+func TestBwrapPinsAMissingIncludeBelowADirectoryNamedWorktrees(t *testing.T) {
+	facts := requireRealBwrap(t)
+	facts.Home = t.TempDir()
+	cwd := materializeWorkspace(t, MainCheckout)
+	included := filepath.Join(cwd, "worktrees", "missing", "included")
+	gittest.Run(t, cwd, "config", "include.path", included)
+	network := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &network}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	_, _ = runWrappedPolicy(t, rp, cwd, t.TempDir(), "", "mkdir -p '"+filepath.Dir(included)+"'; echo written > '"+included+"'")
+	if data, _ := os.ReadFile(included); len(data) != 0 {
+		t.Fatalf("the included file holds %q on the host", data)
+	}
+}
+
 // A read-only sandbox whose workspace lives under /dev/shm must see the real
 // workspace and refuse writes to it, as it does anywhere else. Without the
 // re-bind, bwrap's fresh --dev tmpfs hid the workspace: the host file was
@@ -290,8 +428,9 @@ func TestBwrapReadOnlyDevShmWorkspaceIsRealAndReadOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cwd, "host-marker"), []byte("HOST-MARKER"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := runWrapped(t, facts, ModeReadOnly, true, cwd, t.TempDir(),
+	out, err := runWrapped(t, facts, ModeReadOnly, true, cwd, t.TempDir(), t.TempDir(),
 		`cat host-marker; echo; if echo x > sandbox-write 2>/dev/null; then echo WRITE-ALLOWED; else echo WRITE-DENIED; fi`)
+
 	if err != nil {
 		t.Fatalf("read-only /dev/shm sandbox failed: %v\n%s", err, out)
 	}
@@ -320,8 +459,9 @@ func TestBwrapMasksSecretsInsideADevShmWorkspace(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "visible"), []byte("SHM-VISIBLE"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := runWrapped(t, facts, ModeReadOnly, true, home, t.TempDir(),
+	out, err := runWrapped(t, facts, ModeReadOnly, true, home, t.TempDir(), t.TempDir(),
 		`cat visible; echo; cat .ssh/id_ed25519 2>/dev/null; echo END`)
+
 	if err != nil {
 		t.Fatalf("read-only /dev/shm sandbox failed: %v\n%s", err, out)
 	}
@@ -343,8 +483,9 @@ func TestBwrapSessionTmpInsideADevShmWorkspaceStaysWritable(t *testing.T) {
 	if err := os.Mkdir(sessionTmp, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	out, err := runWrapped(t, facts, ModeReadOnly, true, cwd, sessionTmp,
+	out, err := runWrapped(t, facts, ModeReadOnly, true, cwd, t.TempDir(), sessionTmp,
 		`if echo x > session-tmp/probe 2>/dev/null; then echo SCRATCH-WRITABLE; else echo SCRATCH-DENIED; fi; if echo x > workspace-probe 2>/dev/null; then echo WORKSPACE-WRITABLE; else echo WORKSPACE-DENIED; fi`)
+
 	if err != nil {
 		t.Fatalf("read-only /dev/shm sandbox failed: %v\n%s", err, out)
 	}
@@ -374,7 +515,7 @@ func TestBwrapShellSeesTheScratchTreeTheFileToolsRead(t *testing.T) {
 	cwd := materializeWorkspace(t, MainCheckout)
 	var scratch [2]string
 	for i, session := range []string{"parent", "child"} {
-		s, err := OpenSessionScratch(base, cwd, "root", session)
+		s, err := OpenSessionScratch(base, "root", session)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -383,8 +524,9 @@ func TestBwrapShellSeesTheScratchTreeTheFileToolsRead(t *testing.T) {
 	}
 	parentScratch, ownScratch := scratch[0], scratch[1]
 	preserved := filepath.Join(parentScratch, "preserved.txt")
+	olderPreserved := filepath.Join(olderScratch(t, base, "root", "parent"), "preserved.txt")
 	elsewhere := filepath.Join(base, "elsewhere.txt")
-	for _, f := range []string{preserved, elsewhere} {
+	for _, f := range []string{preserved, olderPreserved, elsewhere} {
 		if err := os.WriteFile(f, []byte("fixture"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -392,6 +534,7 @@ func TestBwrapShellSeesTheScratchTreeTheFileToolsRead(t *testing.T) {
 
 	const script = `set -u
 if test "$(cat "$1" 2>/dev/null)" = fixture; then echo PARENT-VISIBLE; fi
+if test "$(cat "$5" 2>/dev/null)" = fixture; then echo OLDER-VISIBLE; fi
 if (printf forbidden > "$2/forbidden") 2>/dev/null; then echo PARENT-WRITABLE; fi
 if printf ok > "$3/written"; then echo OWN-WRITABLE; fi
 if test -e "$4"; then echo ELSEWHERE-VISIBLE; fi`
@@ -403,13 +546,13 @@ if test -e "$4"; then echo ELSEWHERE-VISIBLE; fi`
 			if err != nil {
 				t.Fatal(err)
 			}
-			w, err := NewWrapper(rp, facts.BwrapPath, ownScratch)
+			w, err := NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: ownScratch})
 			if err != nil {
 				t.Fatal(err)
 			}
-			argv := w.Wrap([]string{"/bin/bash", "-c", script, "scratch-tree-test", preserved, parentScratch, ownScratch, elsewhere}, cwd)
+			argv := w.Wrap([]string{"/bin/bash", "-c", script, "scratch-tree-test", preserved, parentScratch, ownScratch, elsewhere, olderPreserved}, cwd)
 			cmd := exec.CommandContext(t.Context(), argv[0], argv[1:]...)
-			cmd.Env = ApplyEnvFloor(os.Environ(), rp, ownScratch, rp.SessionDir)
+			cmd.Env = ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: ownScratch, Tmp: ownScratch}, rp.SessionDir)
 			raw, err := cmd.CombinedOutput()
 			out := string(raw)
 			if err != nil {
@@ -417,6 +560,9 @@ if test -e "$4"; then echo ELSEWHERE-VISIBLE; fi`
 			}
 			if got, want := strings.Contains(out, "PARENT-VISIBLE"), rp.FileToolCanRead(preserved); got != want {
 				t.Errorf("shell sees the parent's scratch file = %v, file tools may read it = %v; they must agree:\n%s", got, want, out)
+			}
+			if got, want := strings.Contains(out, "OLDER-VISIBLE"), rp.FileToolCanRead(olderPreserved); got != want {
+				t.Errorf("shell sees the parent's scratch in an older tree = %v, file tools may read it = %v; they must agree:\n%s", got, want, out)
 			}
 			if strings.Contains(out, "PARENT-WRITABLE") {
 				t.Errorf("the scratch tree must be read-only outside the session's own scratch:\n%s", out)
@@ -441,11 +587,7 @@ func TestBwrapCacheHoldingAWritableRootIsNotOverlaid(t *testing.T) {
 	if !facts.OverlaySupported {
 		t.Skip("this bwrap has no overlay support")
 	}
-	home, err := os.MkdirTemp("/var/tmp", "evener-overlay-home-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	home := overlayFixtureDir(t)
 	cache := filepath.Join(home, ".cache")
 	library := filepath.Join(cache, "library")
 	npm := filepath.Join(home, ".npm")
@@ -463,7 +605,7 @@ func TestBwrapCacheHoldingAWritableRootIsNotOverlaid(t *testing.T) {
 	if rp.CacheStrategy != CacheOverlay {
 		t.Skipf("cache strategy is %v, not overlay", rp.CacheStrategy)
 	}
-	w, err := NewWrapper(rp, facts.BwrapPath, t.TempDir())
+	w, err := NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,10 +628,10 @@ func TestBwrapCacheHoldingAWritableRootIsNotOverlaid(t *testing.T) {
 	} else {
 		// This host refuses the fixture's filesystem as an overlay lower, which is
 		// exactly the case #4220 degrades: the cache is not overlaid, and the floor
-		// sends what names it to the session scratch instead.
-		floored := ApplyEnvFloor([]string{"HOME=" + home}, w.Policy(), w.SessionTmp(), w.Policy().SessionDir)
-		if v, _ := envValue(floored, "npm_config_cache"); !strings.HasPrefix(v, w.SessionTmp()+"/") {
-			t.Errorf("a cache root this host cannot overlay must be redirected to the session scratch, got %q", v)
+		// sends what names it to the session temp directory instead.
+		floored := ApplyEnvFloor([]string{"HOME=" + home}, w.Policy(), SessionDirs{Scratch: w.ScratchDir(), Tmp: w.ScratchDir()}, w.Policy().SessionDir)
+		if v, _ := envValue(floored, "npm_config_cache"); !strings.HasPrefix(v, w.ScratchDir()+"/") {
+			t.Errorf("a cache root this host cannot overlay must be redirected to the session temp directory, got %q", v)
 		}
 	}
 }
@@ -501,11 +643,7 @@ func TestBwrapCacheSharingAWritableRootThroughASymlinkIsNotOverlaid(t *testing.T
 	if !facts.OverlaySupported {
 		t.Skip("this bwrap has no overlay support")
 	}
-	base, err := os.MkdirTemp("/var/tmp", "evener-overlay-links-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base := overlayFixtureDir(t)
 	storage := filepath.Join(base, "storage")
 	library := filepath.Join(storage, "cache", "library")
 	if err := os.MkdirAll(library, 0o755); err != nil {
@@ -525,7 +663,7 @@ func TestBwrapCacheSharingAWritableRootThroughASymlinkIsNotOverlaid(t *testing.T
 	if slices.Contains(rp.CacheRoots, facts.GoCache) {
 		t.Errorf("a cache holding a writable root through a symlink must not be overlaid: %v", rp.CacheRoots)
 	}
-	w, err := NewWrapper(rp, facts.BwrapPath, t.TempDir())
+	w, err := NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,11 +683,7 @@ func TestBwrapCacheSharingAWritableRootThroughASymlinkIsNotOverlaid(t *testing.T
 func TestBwrapShellReadsEvenerContentThroughTheCredentialMask(t *testing.T) {
 	facts := requireRealBwrap(t)
 	// Outside /tmp, so the private /tmp tmpfs is not what hides the secret.
-	home, err := os.MkdirTemp("/var/tmp", "evener-content-home-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	home := overlayFixtureDir(t)
 	cwd := materializeWorkspace(t, MainCheckout)
 	for layout, write := range evenerContentLayouts {
 		fx := write(t, filepath.Join(home, layout))
@@ -562,19 +696,60 @@ func TestBwrapShellReadsEvenerContentThroughTheCredentialMask(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				w, err := NewWrapper(rp, facts.BwrapPath, t.TempDir())
+				w, err := NewWrapper(rp, facts.BwrapPath, SessionDirs{Scratch: t.TempDir()})
 				if err != nil {
 					t.Fatal(err)
 				}
 				argv := w.Wrap(fx.scriptCommand("/bin/bash"), cwd)
 				cmd := exec.CommandContext(t.Context(), argv[0], argv[1:]...)
-				cmd.Env = ApplyEnvFloor(os.Environ(), rp, w.SessionTmp(), rp.SessionDir)
+				cmd.Env = ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: w.ScratchDir(), Tmp: w.ScratchDir()}, rp.SessionDir)
 				out, err := cmd.CombinedOutput()
 				if err != nil {
 					t.Fatalf("sandboxed command failed: %v\n%s", err, out)
 				}
 				assertEvenerContentOutput(t, string(out))
 			})
+		}
+	}
+}
+
+// A read-only sandboxed shell writes to $TMPDIR and $EVENER_SCRATCH_DIR, cannot
+// write elsewhere in /tmp, and cannot see another session's temp directory.
+func TestBwrapReadOnlyShellWritesBothSessionDirs(t *testing.T) {
+	facts := requireRealBwrap(t)
+	facts.Home = t.TempDir()
+	cwd := tmpMainCheckout(t)
+	worldBase(t)
+	scratch, err := OpenSessionScratch(canonicalTempDir(t), "ROOT", "S1")
+	if err != nil {
+		t.Fatalf("OpenSessionScratch: %v", err)
+	}
+	t.Cleanup(func() { _ = scratch.Cleanup() })
+	tmp, err := NewSessionTmp("S1", nil)
+	if err != nil {
+		t.Fatalf("NewSessionTmp: %v", err)
+	}
+	other, err := NewSessionTmp("S2", nil)
+	if err != nil {
+		t.Fatalf("NewSessionTmp: %v", err)
+	}
+	t.Cleanup(func() { _ = errors.Join(tmp.Remove(), other.Remove()) })
+
+	out, err := runWrapped(t, facts, ModeReadOnly, true, cwd, scratch.Dir, tmp.Dir,
+		`echo x > "$TMPDIR/f" && echo x > "$EVENER_SCRATCH_DIR/f" && echo WROTE
+		 echo x > /tmp/elsewhere 2>/dev/null || echo DENIED
+		 test -e '`+other.Dir+`' || echo HIDDEN`)
+	if err != nil {
+		t.Fatalf("sandboxed shell failed: %v\n%s", err, out)
+	}
+	for _, marker := range []string{"WROTE", "DENIED", "HIDDEN"} {
+		if !strings.Contains(out, marker) {
+			t.Errorf("missing %s:\n%s", marker, out)
+		}
+	}
+	for _, dir := range []string{tmp.Dir, scratch.Dir} {
+		if _, err := os.Stat(filepath.Join(dir, "f")); err != nil {
+			t.Errorf("the shell's write did not reach the host: %v", err)
 		}
 	}
 }
@@ -597,10 +772,69 @@ func TestBwrapWorkspaceGitDirStays(t *testing.T) {
 				checkWorkspaceGitDirStays(t, base, mode, facts,
 					func(t *testing.T, rp ResolvedPolicy, cwd, script string) (string, bool) {
 						t.Helper()
-						out, err := runWrappedPolicy(t, rp, cwd, t.TempDir(), script)
+						out, err := runWrappedPolicy(t, rp, cwd, t.TempDir(), "", script)
 						return out, err == nil
 					})
 			})
 		}
+	}
+}
+
+// GOROOT exported through a link to the toolchain ($HOME/go-current into
+// $HOME/sdk/go) names a directory the sandbox does not expose: it grants the
+// toolchain at its real path. go must therefore hear that path.
+func TestBwrapRestrictedRunsGoWithAnExportedGOROOTThroughALink(t *testing.T) {
+	facts := requireRealBwrap(t)
+
+	// Outside /tmp, which the sandbox replaces with a tmpfs.
+	base := overlayFixtureDir(t)
+
+	toolchain := filepath.Join(base, "sdk", "go")
+	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(toolchain, "pkg", "tool", "local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolchain, "pkg", "tool", "local", "compile"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A stand-in for go that locates its toolchain as go does: GOROOT when it
+	// is exported, else its own path with links resolved; and needs a tool
+	// under it, as `go vet` needs vet.
+	const goScript = "#!/bin/sh\nself=$(readlink -f \"$0\")\nroot=${GOROOT:-$(dirname \"$(dirname \"$self\")\")}\n" +
+		"if [ -f \"$root/pkg/tool/local/compile\" ]; then echo \"root=$root\"; else echo \"go: no such tool compile at $root\" >&2; exit 2; fi\n"
+	if err := os.WriteFile(filepath.Join(toolchain, "bin", "go"), []byte(goScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(base, "go-current")
+	if err := os.Symlink(toolchain, linked); err != nil {
+		t.Fatal(err)
+	}
+
+	main := filepath.Join(base, "main")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, main, "init", "-q")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	wt := filepath.Join(base, "wt")
+	gittest.Run(t, main, "worktree", "add", "-q", wt)
+	cwd := identifier.ResolveClean(wt)
+
+	facts.Home = t.TempDir()
+	facts.GoRoot = toolchain
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted, Network: &net}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve(restricted): %v", err)
+	}
+	out, err := runWrappedWithEnv(t, rp, cwd, t.TempDir(), t.TempDir(), []string{"GOROOT=" + linked},
+		fmt.Sprintf("PATH=%s:/usr/bin:/bin; command -v go && go", filepath.Join(toolchain, "bin")))
+	if err != nil {
+		t.Fatalf("restricted sandbox failed to run go with GOROOT exported through a link: %v\n%s", err, out)
+	}
+	if want := "root=" + toolchain; !strings.Contains(out, want) {
+		t.Errorf("go did not locate its toolchain through the exported GOROOT; want %q in:\n%s", want, out)
 	}
 }

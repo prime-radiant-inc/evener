@@ -40,9 +40,7 @@ func drainingDelegateWithUpdate(t *testing.T, configure func(*SessionConfig)) (s
 // creditUpdate leaves the coverage a successful leased turn leaves when its
 // settled full-history request presented the update.
 func creditUpdate(sess *Session, updateID string) {
-	sess.attentionMu.Lock()
-	defer sess.attentionMu.Unlock()
-	sess.attentionCoveredIDs = map[string]struct{}{updateID: {}}
+	presentAttentionIDsForTest(sess, updateID)
 }
 
 func pendingUpdateCount(t *testing.T, c *delegateTreeController, delegateID string) int {
@@ -143,14 +141,6 @@ func TestDelegateAttention_FinishAttentionTurnResolvesConsumedQueueRows(t *testi
 		sessionID  = "child-dlg_target"
 		delegateID = "dlg_target"
 	)
-	coverAttention := func(sess *Session, ids ...string) {
-		sess.attentionMu.Lock()
-		sess.attentionCoveredIDs = make(map[string]struct{}, len(ids))
-		for _, id := range ids {
-			sess.attentionCoveredIDs[id] = struct{}{}
-		}
-		sess.attentionMu.Unlock()
-	}
 	queuedRows := func(c *delegateTreeController) []string {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -178,7 +168,7 @@ func TestDelegateAttention_FinishAttentionTurnResolvesConsumedQueueRows(t *testi
 		c.mu.Lock()
 		c.emitUpdate = func(plan delegateUpdatePlan) { published = append(published, plan) }
 		c.mu.Unlock()
-		coverAttention(runtime, attentionID)
+		presentAttentionIDsForTest(runtime, attentionID)
 		if err := runtime.finishAttentionTurn(nil, nil); err != nil {
 			t.Fatalf("finishAttentionTurn: %v", err)
 		}
@@ -200,7 +190,7 @@ func TestDelegateAttention_FinishAttentionTurnResolvesConsumedQueueRows(t *testi
 		c.mu.Lock()
 		c.emitUpdate = func(plan delegateUpdatePlan) { published = append(published, plan) }
 		c.mu.Unlock()
-		coverAttention(runtime, "attention-consumed")
+		presentAttentionIDsForTest(runtime, "attention-consumed")
 		if err := runtime.finishAttentionTurn(nil, nil); err != nil {
 			t.Fatalf("finishAttentionTurn: %v", err)
 		}
@@ -233,7 +223,7 @@ func TestDelegateAttention_FinishAttentionTurnResolvesConsumedQueueRows(t *testi
 			return nil
 		}
 		c.mu.Unlock()
-		coverAttention(runtime, attentionID)
+		presentAttentionIDsForTest(runtime, attentionID)
 		if err := runtime.finishAttentionTurn(nil, nil); err != nil {
 			t.Fatalf("finishAttentionTurn failed on a queue append error: %v", err)
 		}

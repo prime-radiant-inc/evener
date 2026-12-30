@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -162,7 +163,7 @@ type finishDecision struct {
 	continued      bool
 	recorded       bool
 	boundary       delegateSupervisionBoundary
-	completion     delegateCompletionDecision
+	completion     children.CompletionDecision
 	finish         delegateFinish
 	attentionPlans []delegateAttentionCleanupPlan
 }
@@ -212,7 +213,7 @@ func (c *delegateTreeController) latchTargetLocked(decision finishDecision) *del
 	if decision.latchLive != nil {
 		return decision.latchLive
 	}
-	if live := c.live[decision.lease.delegateID]; live != nil && live.binding != nil && live.binding.lease == decision.lease {
+	if live := c.live[decision.lease.delegateID]; live != nil && live.binding != nil && live.binding.Lease() == decision.lease {
 		return live
 	}
 	return nil
@@ -313,7 +314,7 @@ func (c *delegateTreeController) reduceSupervisionBoundaryIntent(intent finishIn
 	if c.supervisionSuppressedLocked(aggregate, live) {
 		return finishDecision{boundary: delegateSupervisionSuppress}
 	}
-	if aggregate.Phase != delegatestore.PhaseRunning || !aggregate.Resumable || live.binding == nil || !live.binding.ready {
+	if aggregate.Phase != delegatestore.PhaseRunning || !aggregate.Resumable || live.binding == nil || !live.binding.Ready() {
 		return finishDecision{boundary: delegateSupervisionSuppress, err: errDelegateTargetBusy}
 	}
 	if len(live.pendingSteers) != 0 && intent.mode == delegateSettlementOrdinary {
@@ -342,7 +343,7 @@ func (c *delegateTreeController) reduceBeginFinalizationIntent(intent finishInte
 				return finishDecision{err: err}
 			}
 			if exactAggregate.Phase != delegatestore.PhaseStopping || exactAggregate.PendingStopSeq != c.stop.requestSeq ||
-				!c.stopTracksFinalizationLocked(lease) || exact.recoveryRequired || exact.binding == nil || !exact.binding.ready {
+				!c.stopTracksFinalizationLocked(lease) || exact.recoveryRequired || exact.binding == nil || !exact.binding.Ready() {
 				return finishDecision{err: err}
 			}
 			admitted = exact
@@ -360,7 +361,7 @@ func (c *delegateTreeController) reduceBeginFinalizationIntent(intent finishInte
 		if aggregate.Phase != delegatestore.PhaseRunning && aggregate.Phase != delegatestore.PhaseStopping {
 			return finishDecision{err: errDelegateTargetBusy}
 		}
-		if exact.recoveryRequired || exact.binding == nil || !exact.binding.ready {
+		if exact.recoveryRequired || exact.binding == nil || !exact.binding.Ready() {
 			return finishDecision{err: errDelegateTargetBusy}
 		}
 		live = exact
@@ -524,9 +525,7 @@ func (c *delegateTreeController) reducePrepareNoActionIntent(intent finishIntent
 	if err != nil {
 		return finishDecision{err: err}
 	}
-	evidence := state.live.binding.evidence
-	retained := cloneDelegateFinish(intent.finish)
-	evidence.fallback = &retained
+	state.live.binding.evidence.RetainFallback(intent.finish)
 	c.evidenceVersion++
 	return finishDecision{recorded: true}
 }
@@ -544,18 +543,18 @@ func (c *delegateTreeController) reduceNoActionFinishIntent(intent finishIntent)
 	if err != nil {
 		return finishDecision{err: err}
 	}
-	evidence := state.live.binding.evidence
-	if evidence.fallback == nil {
+	fallback := state.live.binding.evidence.Fallback()
+	if fallback == nil {
 		return finishDecision{err: errDelegateTargetBusy}
 	}
 	if state.aggregate.Phase == delegatestore.PhaseStopping {
-		return finishDecision{finish: cloneDelegateFinish(*evidence.fallback)}
+		return finishDecision{finish: *fallback}
 	}
 	return finishDecision{finish: delegateFinish{
 		outcome:     delegatestore.OutcomeCompleted,
 		disposition: delegatestore.DispositionCompletedNoAction,
 		reason:      "attention_consumed_without_report",
-		endedAt:     evidence.fallback.endedAt,
+		endedAt:     fallback.endedAt,
 	}}
 }
 
@@ -814,7 +813,7 @@ func (c *delegateTreeController) reduceReportQuiescedIntent(intent finishIntent)
 	if err != nil {
 		return finishDecision{err: intent.resolveStalePolicy(err)}
 	}
-	if live.binding == nil || live.binding.runtime != intent.runtime {
+	if live.binding == nil || live.binding.Runtime() != intent.runtime {
 		return finishDecision{err: errDelegateStaleLease}
 	}
 	if !live.recoveryRequired || !live.recoveryRunnerPending {
@@ -837,19 +836,10 @@ func (c *delegateTreeController) reduceWorkAdmittedIntent(intent finishIntent) f
 	if err != nil {
 		return finishDecision{err: err}
 	}
-	evidence := live.binding.evidence
-	if evidence == nil {
-		return finishDecision{}
-	}
-	if evidence.requirement == delegateCompletionAttentionOnly {
-		evidence.requirement = delegateCompletionReportRequired
+	if live.binding.evidence.RequireReport() {
 		c.evidenceVersion++
 	}
 	return finishDecision{}
-}
-
-func attentionNoActionEligibleLocked(evidence *delegateGenerationEvidence) bool {
-	return evidence != nil && evidence.requirement == delegateCompletionAttentionOnly && !evidence.terminalSeen
 }
 
 // reduceCanAttentionNoActionIntent checks whether the generation can record an
@@ -859,7 +849,7 @@ func (c *delegateTreeController) reduceCanAttentionNoActionIntent(intent finishI
 	if err != nil {
 		return finishDecision{err: err}
 	}
-	return finishDecision{recorded: attentionNoActionEligibleLocked(evidence)}
+	return finishDecision{recorded: evidence.Facts().CanRecordNoAction()}
 }
 
 // reduceAttentionNoActionIntent records the quiet attention no-action outcome
@@ -869,10 +859,9 @@ func (c *delegateTreeController) reduceAttentionNoActionIntent(intent finishInte
 	if err != nil {
 		return finishDecision{err: err}
 	}
-	if !attentionNoActionEligibleLocked(evidence) {
+	if !evidence.RecordNoAction() {
 		return finishDecision{}
 	}
-	evidence.outcome = delegateCompletionOutcomeAttentionNoAction
 	c.evidenceVersion++
 	return finishDecision{recorded: true}
 }
@@ -884,8 +873,7 @@ func (c *delegateTreeController) reduceTerminalSeenIntent(intent finishIntent) f
 	if err != nil {
 		return finishDecision{err: err}
 	}
-	if !evidence.terminalSeen {
-		evidence.terminalSeen = true
+	if evidence.RecordTerminal() {
 		c.evidenceVersion++
 	}
 	return finishDecision{}
@@ -896,13 +884,7 @@ func (c *delegateTreeController) reduceTerminalSeenIntent(intent finishIntent) f
 func (c *delegateTreeController) reduceCompletionDecisionIntent(intent finishIntent) finishDecision {
 	evidence, err := c.completionEvidenceLocked(intent.lease)
 	if err != nil {
-		return finishDecision{completion: delegateCompletionNeedsNudge, err: err}
+		return finishDecision{completion: children.NeedsNudge, err: err}
 	}
-	if evidence.terminalSeen {
-		return finishDecision{completion: delegateCompletionUseExistingTerminal}
-	}
-	if evidence.requirement == delegateCompletionAttentionOnly && evidence.outcome == delegateCompletionOutcomeAttentionNoAction {
-		return finishDecision{completion: delegateCompletionFinishNoAction}
-	}
-	return finishDecision{completion: delegateCompletionNeedsNudge}
+	return finishDecision{completion: evidence.Facts().Decision()}
 }

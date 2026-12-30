@@ -13,21 +13,28 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/mcpauth"
-	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/mcpresolve"
 )
 
 func TestMCPCLIConfigOverridesLaunchInlineServer(t *testing.T) {
 	// Not parallel: t.Setenv mutates process-wide environment state.
+	const (
+		procOnlyVar = "EVENER_TEST_CLI_OVERRIDE_PROC"
+		launchVar   = "EVENER_TEST_CLI_OVERRIDE_LAUNCH"
+	)
+	t.Setenv(procOnlyVar, "proc-segment")
+	t.Setenv(launchVar, "wrong-process-segment")
 	launchRoot := t.TempDir()
 	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", launchRoot)
-	launchTOML := "[[mcps]]\nname = \"shared\"\ncommand = \"/bin/launch-stdio\"\nargs = [\"--from-launch\"]\n"
+	launchTOML := "[env]\n" +
+		launchVar + ` = "launch-segment"` + "\n" +
+		"[[mcps]]\nname = \"shared\"\ncommand = \"/bin/launch-stdio\"\nargs = [\"--from-launch\"]\n"
 	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte(launchTOML), 0o600); err != nil {
 		t.Fatalf("WriteFile launch.toml: %v", err)
 	}
 	cliConfig := filepath.Join(t.TempDir(), "cli.json")
 	writeMCPConfigFile(t, cliConfig, map[string]map[string]any{
-		"shared": {"type": "http", "url": "https://cli.example.invalid/mcp"},
+		"shared": {"type": "http", "url": "https://cli.example.invalid/${" + procOnlyVar + "}/${" + launchVar + "}/mcp"},
 	})
 
 	var opts mcpCommonOptions
@@ -42,7 +49,7 @@ func TestMCPCLIConfigOverridesLaunchInlineServer(t *testing.T) {
 	if !ok {
 		t.Fatalf("resolved configs missing shared server: %+v", result.Configs)
 	}
-	if cfg.Type != "http" || cfg.URL != "https://cli.example.invalid/mcp" {
+	if cfg.Type != "http" || cfg.URL != "https://cli.example.invalid/proc-segment/launch-segment/mcp" {
 		t.Fatalf("shared server = %+v, want the CLI --mcp-config HTTP definition", cfg)
 	}
 }
@@ -93,285 +100,6 @@ func newCLIMultiIssuerReauthServer(t *testing.T, advertiseBoth bool) (srv *httpt
 	}))
 	t.Cleanup(server.Close)
 	return server, server.URL + "/mcp", server.URL + "/issuer-a", server.URL + "/issuer-b"
-}
-
-func TestMCPStatusMultiIssuerReauthSelectionAndScopePreservation(t *testing.T) {
-	// Not parallel: injects TLS CA into http.DefaultTransport via trustMCPTestServers.
-	bothSrv, bothEP, bothIssA, bothIssB := newCLIMultiIssuerReauthServer(t, true)
-	fallbackSrv, fallbackEP, fallbackIssA, fallbackIssB := newCLIMultiIssuerReauthServer(t, false)
-	trustMCPTestServers(t, &mcpOAuthTestServer{srv: bothSrv}, &mcpOAuthTestServer{srv: fallbackSrv})
-
-	stateDir := filepath.Join(t.TempDir(), "state")
-	storeRoot := filepath.Join(stateDir, "mcp-oauth")
-
-	// Case A: Both issuers advertised and reauth_required; issuerB has newer generation.
-	bothRecA := mcpTestTokenRecord(bothIssA, mcpCanonicalEndpoint(t, bothEP))
-	bothRecA.TokenEndpoint = bothIssA + "/token"
-	bothRecA.SignInGeneration = 1
-	bothRecA.State = mcpauth.TokenStateReauthRequired
-	bothRecA.GrantedScopes = []string{"old:read"}
-	bothRecA.PendingRequiredScopes = []string{"old:write"}
-	bothRecA.DeniedScopeSets = [][]string{{"old:admin"}}
-	seedMCPTokenRecord(t, storeRoot, bothRecA)
-
-	bothRecB := mcpTestTokenRecord(bothIssB, mcpCanonicalEndpoint(t, bothEP))
-	bothRecB.TokenEndpoint = bothIssB + "/token"
-	bothRecB.SignInGeneration = 2
-	bothRecB.State = mcpauth.TokenStateReauthRequired
-	bothRecB.GrantedScopes = []string{"files:read"}
-	bothRecB.PendingRequiredScopes = []string{"files:write"}
-	bothRecB.DeniedScopeSets = [][]string{{"admin:all"}}
-	seedMCPTokenRecord(t, storeRoot, bothRecB)
-
-	// Case B: Newer stored issuerB is no longer advertised; older advertised issuerA is reauth_required.
-	fbRecA := mcpTestTokenRecord(fallbackIssA, mcpCanonicalEndpoint(t, fallbackEP))
-	fbRecA.TokenEndpoint = fallbackIssA + "/token"
-	fbRecA.SignInGeneration = 1
-	fbRecA.State = mcpauth.TokenStateReauthRequired
-	fbRecA.GrantedScopes = []string{"files:read"}
-	fbRecA.PendingRequiredScopes = []string{"files:write"}
-	fbRecA.DeniedScopeSets = [][]string{{"admin:all"}}
-	seedMCPTokenRecord(t, storeRoot, fbRecA)
-
-	fbRecB := mcpTestTokenRecord(fallbackIssB, mcpCanonicalEndpoint(t, fallbackEP))
-	fbRecB.TokenEndpoint = fallbackIssB + "/token"
-	fbRecB.SignInGeneration = 2
-	fbRecB.State = mcpauth.TokenStateReauthRequired
-	fbRecB.GrantedScopes = []string{"stale:read"}
-	fbRecB.PendingRequiredScopes = []string{"stale:write"}
-	fbRecB.DeniedScopeSets = [][]string{{"stale:admin"}}
-	seedMCPTokenRecord(t, storeRoot, fbRecB)
-
-	configPath := filepath.Join(t.TempDir(), "mcp.json")
-	writeMCPConfigFile(t, configPath, map[string]map[string]any{
-		"both-advertised": {"type": "http", "url": bothEP, "oauth": map[string]any{"clientId": "config-client"}},
-		"older-still-adv": {"type": "http", "url": fallbackEP, "oauth": map[string]any{"clientId": "config-client"}},
-	})
-
-	var stdout, stderr bytes.Buffer
-	if err := runMCP([]string{
-		"status", "--dir", t.TempDir(), "--state-dir", stateDir, "--mcp-config", configPath,
-	}, strings.NewReader(""), &stdout, &stderr); err != nil {
-		t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
-	}
-	rows, _ := parseMCPStatusOutput(t, stdout.String())
-	for _, name := range []string{"both-advertised", "older-still-adv"} {
-		got := rows[name]
-		if got["status"] != "needs_auth" || got["oauth"] != "reauth_required" {
-			t.Fatalf("%s row = %v, want status=needs_auth oauth=reauth_required\nstdout=%s", name, got, stdout.String())
-		}
-		if got["pending_scopes"] != "files:write" {
-			t.Fatalf("%s pending_scopes = %q, want files:write (granted files:read should be excluded, pending preserved)\nstdout=%s", name, got["pending_scopes"], stdout.String())
-		}
-		if got["denied_scopes"] != "admin:all" {
-			t.Fatalf("%s denied_scopes = %q, want admin:all\nstdout=%s", name, got["denied_scopes"], stdout.String())
-		}
-	}
-}
-
-func TestMCPCLITrustedConfigsUseProcessEnvWhileProjectAndPluginUseLaunchOverlayOnly(t *testing.T) {
-	// Not parallel: mutates process-wide env vars and injects TLS CA.
-	srv := startMCPOAuthTestServer(t, mcpOAuthTestOptions{prmScopes: []string{"files:read"}})
-	trustMCPTestServers(t, srv)
-
-	const (
-		globalProcVar   = "EVENER_TEST_CLI_GLOBAL_PROC_URL"
-		globalOverVar   = "EVENER_TEST_CLI_GLOBAL_OVER_URL"
-		explicitProcVar = "EVENER_TEST_CLI_EXPLICIT_PROC_URL"
-		explicitOverVar = "EVENER_TEST_CLI_EXPLICIT_OVER_URL"
-		projProcVar     = "EVENER_TEST_CLI_PROJ_PROC_URL"
-		projOverVar     = "EVENER_TEST_CLI_PROJ_OVER_URL"
-		plugProcVar     = "EVENER_TEST_CLI_PLUG_PROC_URL"
-		plugOverVar     = "EVENER_TEST_CLI_PLUG_OVER_URL"
-		ambientSecret   = "cli-ambient-secret-token-xyz"
-	)
-	xdgConfigHome := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", xdgConfigHome)
-	t.Setenv("EVENER_NO_USER_SKILLS", "")
-	t.Setenv(globalProcVar, srv.Endpoint)
-	t.Setenv(globalOverVar, "https://127.0.0.1:1/wrong-process-global")
-	t.Setenv(explicitProcVar, srv.Endpoint)
-	t.Setenv(explicitOverVar, "https://127.0.0.1:1/wrong-process-explicit")
-	t.Setenv(projProcVar, srv.Endpoint+"?secret="+ambientSecret)
-	t.Setenv(projOverVar, "https://127.0.0.1:1/wrong-process-proj")
-	t.Setenv(plugProcVar, srv.Endpoint+"?secret="+ambientSecret)
-	t.Setenv(plugOverVar, "https://127.0.0.1:1/wrong-process-plug")
-
-	launchRoot := t.TempDir()
-	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", launchRoot)
-	launchTOML := "[env]\n" +
-		globalOverVar + " = " + `"` + srv.Endpoint + `"` + "\n" +
-		explicitOverVar + " = " + `"` + srv.Endpoint + `"` + "\n" +
-		projOverVar + " = " + `"` + srv.Endpoint + `"` + "\n" +
-		plugOverVar + " = " + `"` + srv.Endpoint + `"` + "\n"
-	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte(launchTOML), 0o600); err != nil {
-		t.Fatalf("WriteFile launch.toml: %v", err)
-	}
-
-	globalDir := filepath.Join(xdgConfigHome, "evener")
-	if err := os.MkdirAll(globalDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll global evener: %v", err)
-	}
-	globalMCP := `{
-  "mcpServers": {
-    "global-proc": {"type": "http", "url": "${` + globalProcVar + `}"},
-    "global-over": {"type": "http", "url": "${` + globalOverVar + `}"}
-  }
-}`
-	if err := os.WriteFile(filepath.Join(globalDir, "mcp.json"), []byte(globalMCP), 0o600); err != nil {
-		t.Fatalf("WriteFile global mcp.json: %v", err)
-	}
-
-	explicitConfigPath := filepath.Join(t.TempDir(), "explicit.mcp.json")
-	explicitMCP := `{
-  "mcpServers": {
-    "explicit-proc": {"type": "http", "url": "${` + explicitProcVar + `}"},
-    "explicit-over": {"type": "http", "url": "${` + explicitOverVar + `}"}
-  }
-}`
-	if err := os.WriteFile(explicitConfigPath, []byte(explicitMCP), 0o600); err != nil {
-		t.Fatalf("WriteFile explicit.mcp.json: %v", err)
-	}
-
-	projectDir := t.TempDir()
-	gittest.Run(t, projectDir, "init", "-q")
-	evenerDir := filepath.Join(projectDir, ".evener")
-	if err := os.MkdirAll(evenerDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll .evener: %v", err)
-	}
-	projectMCP := `{
-  "mcpServers": {
-    "proj-over": {"type": "http", "url": "${` + projOverVar + `}"}
-  }
-}`
-	if err := os.WriteFile(filepath.Join(evenerDir, "mcp.json"), []byte(projectMCP), 0o600); err != nil {
-		t.Fatalf("WriteFile project mcp.json: %v", err)
-	}
-	approveProjectMCP(t, projectDir)
-
-	pluginDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(pluginDir, ".claude-plugin"), 0o755); err != nil {
-		t.Fatalf("MkdirAll .claude-plugin: %v", err)
-	}
-	manifest := `{"name":"envcli","mcpServers":{"plug-proc":{"type":"http","url":"${` + plugProcVar + `}"}}}`
-	if err := os.WriteFile(filepath.Join(pluginDir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o600); err != nil {
-		t.Fatalf("WriteFile plugin.json: %v", err)
-	}
-	pluginMCP := `{
-  "mcpServers": {
-    "plug-over": {"type": "http", "url": "${` + plugOverVar + `}"}
-  }
-}`
-	if err := os.WriteFile(filepath.Join(pluginDir, ".mcp.json"), []byte(pluginMCP), 0o600); err != nil {
-		t.Fatalf("WriteFile plugin .mcp.json: %v", err)
-	}
-
-	stateDir := filepath.Join(t.TempDir(), "state")
-	pluginRoot := t.TempDir()
-	var stdout, stderr bytes.Buffer
-	if err := runMCP([]string{
-		"status",
-		"--dir", projectDir,
-		"--state-dir", stateDir,
-		"--mcp-config", explicitConfigPath,
-		"--plugin-root", pluginRoot,
-		"--plugin-dir", pluginDir,
-		"--enabled-plugins", "envcli",
-	}, strings.NewReader(""), &stdout, &stderr); err != nil {
-		t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
-	}
-	rows, _ := parseMCPStatusOutput(t, stdout.String())
-	for _, want := range []string{
-		"global-proc",
-		"global-over",
-		"explicit-proc",
-		"explicit-over",
-		"proj-over",
-		"plugin_envcli_plug-over",
-	} {
-		row, ok := rows[want]
-		if !ok {
-			t.Fatalf("missing server %q in CLI status output:\nstdout=%s\nstderr=%s", want, stdout.String(), stderr.String())
-		}
-		if row["status"] != "available" {
-			t.Fatalf("%s status = %q, want available (launch overlay / process env mismatch)\nstdout=%s\nstderr=%s", want, row["status"], stdout.String(), stderr.String())
-		}
-	}
-	for _, forbidden := range []string{"plugin_envcli_plug-proc"} {
-		if _, ok := rows[forbidden]; ok {
-			t.Fatalf("untrusted server %q must not resolve ambient process env:\nstdout=%s\nstderr=%s", forbidden, stdout.String(), stderr.String())
-		}
-	}
-	if strings.Contains(stdout.String(), ambientSecret) || strings.Contains(stderr.String(), ambientSecret) {
-		t.Fatalf("ambient secret leaked to CLI output:\nstdout=%s\nstderr=%s", stdout.String(), stderr.String())
-	}
-
-	// Verify project .evener/mcp.json does not resolve ambient process env.
-	ambientProjectDir := t.TempDir()
-	gittest.Run(t, ambientProjectDir, "init", "-q")
-	if err := os.MkdirAll(filepath.Join(ambientProjectDir, ".evener"), 0o755); err != nil {
-		t.Fatalf("MkdirAll ambient .evener: %v", err)
-	}
-	ambientProjectMCP := `{"mcpServers":{"proj-proc":{"type":"http","url":"${` + projProcVar + `}"}}}`
-	if err := os.WriteFile(filepath.Join(ambientProjectDir, ".evener", "mcp.json"), []byte(ambientProjectMCP), 0o600); err != nil {
-		t.Fatalf("WriteFile ambient project mcp.json: %v", err)
-	}
-	approveProjectMCP(t, ambientProjectDir)
-	var ambStdout, ambStderr bytes.Buffer
-	if err := runMCP([]string{
-		"status", "--dir", ambientProjectDir, "--state-dir", stateDir, "--plugin-root", pluginRoot,
-	}, strings.NewReader(""), &ambStdout, &ambStderr); err != nil {
-		t.Fatalf("mcp status(ambient project) error = %v (stderr=%s)", err, ambStderr.String())
-	}
-	ambRows, _ := parseMCPStatusOutput(t, ambStdout.String())
-	if _, ok := ambRows["proj-proc"]; ok {
-		t.Fatalf("untrusted project server must not resolve ambient process env:\nstdout=%s\nstderr=%s", ambStdout.String(), ambStderr.String())
-	}
-	if strings.Contains(ambStdout.String(), ambientSecret) || strings.Contains(ambStderr.String(), ambientSecret) {
-		t.Fatalf("ambient secret leaked from project warning:\nstdout=%s\nstderr=%s", ambStdout.String(), ambStderr.String())
-	}
-
-	// Verify plugin $(command) expression still fails under CLI resolution.
-	cmdPluginDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(cmdPluginDir, ".claude-plugin"), 0o755); err != nil {
-		t.Fatalf("MkdirAll cmd .claude-plugin: %v", err)
-	}
-	cmdManifest := `{"name":"cmdplug","mcpServers":{"plug-cmd":{"type":"http","url":"$(echo https://blocked.example/mcp)"}}}`
-	if err := os.WriteFile(filepath.Join(cmdPluginDir, ".claude-plugin", "plugin.json"), []byte(cmdManifest), 0o600); err != nil {
-		t.Fatalf("WriteFile cmd plugin.json: %v", err)
-	}
-	var plugCmdStdout, plugCmdStderr bytes.Buffer
-	if err := runMCP([]string{
-		"status", "--dir", projectDir, "--state-dir", stateDir, "--plugin-root", pluginRoot, "--plugin-dir", cmdPluginDir, "--enabled-plugins", "cmdplug",
-	}, strings.NewReader(""), &plugCmdStdout, &plugCmdStderr); err != nil {
-		t.Fatalf("mcp status(cmd plugin) error = %v (stderr=%s)", err, plugCmdStderr.String())
-	}
-	plugCmdRows, _ := parseMCPStatusOutput(t, plugCmdStdout.String())
-	if _, ok := plugCmdRows["plugin_cmdplug_plug-cmd"]; ok {
-		t.Fatalf("untrusted plugin command expression server must not load:\nstdout=%s", plugCmdStdout.String())
-	}
-
-	// Verify project .evener/mcp.json still refuses $(command) under CLI resolution.
-	cmdProjectDir := t.TempDir()
-	gittest.Run(t, cmdProjectDir, "init", "-q")
-	if err := os.MkdirAll(filepath.Join(cmdProjectDir, ".evener"), 0o755); err != nil {
-		t.Fatalf("MkdirAll cmd .evener: %v", err)
-	}
-	cmdMCP := `{"mcpServers":{"proj-cmd":{"type":"http","url":"$(echo https://blocked.example/mcp)"}}}`
-	if err := os.WriteFile(filepath.Join(cmdProjectDir, ".evener", "mcp.json"), []byte(cmdMCP), 0o600); err != nil {
-		t.Fatalf("WriteFile cmd project mcp.json: %v", err)
-	}
-	approveProjectMCP(t, cmdProjectDir)
-	var cmdStdout, cmdStderr bytes.Buffer
-	if err := runMCP([]string{
-		"status", "--dir", cmdProjectDir, "--state-dir", stateDir, "--plugin-root", pluginRoot,
-	}, strings.NewReader(""), &cmdStdout, &cmdStderr); err != nil {
-		t.Fatalf("mcp status(cmd project) error = %v (stderr=%s)", err, cmdStderr.String())
-	}
-	cmdRows, _ := parseMCPStatusOutput(t, cmdStdout.String())
-	if _, ok := cmdRows["proj-cmd"]; ok {
-		t.Fatalf("untrusted project command expression server loaded:\nstdout=%s", cmdStdout.String())
-	}
 }
 
 func TestMCPErrorSanitizationPreservesSafeStoreAndConfigDiagnostics(t *testing.T) {

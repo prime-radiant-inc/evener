@@ -6,6 +6,33 @@ import Testing
 
 @MainActor
 struct WorkingFileTests {
+    @Test func onlyPotentialFileLinksNeedAScan() {
+        #expect(!WorkingFile.mayContainPath(AttributedString("A sentence. Another sentence.")))
+        #expect(!WorkingFile.mayContainPath(AttributedString("Use and/or here")))
+        #expect(WorkingFile.mayContainPath(AttributedString("See (src/main.go:7).")))
+        var code = AttributedString("README.md")
+        code.inlinePresentationIntent = .code
+        #expect(WorkingFile.mayContainPath(code))
+    }
+
+    @Test func fileLinksInLongRepliesPreserveProseAndExplicitDestinations() throws {
+        var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/project/"
+        let sentence = "The request finished and the next step is ready. See example.com/docs/a.md. "
+        var source = AttributedString(String(repeating: sentence, count: 100))
+        source += AttributedString("“docs/設計.md:42:3” [src/main.go][logs/server.log.1] ")
+        let external = try #require(URL(string: "https://example.com/a"))
+        var explicit = AttributedString("src/not-local.go")
+        explicit.link = external
+        source += explicit
+        let result = WorkingFile.linkingPaths(in: source, model: model)
+        #expect(result.characters.elementsEqual(source.characters))
+        #expect(result.runs.compactMap(\.link) == [
+            URL(filePath: "/project/docs/設計.md"), URL(filePath: "/project/src/main.go"),
+            URL(filePath: "/project/logs/server.log.1"), external
+        ])
+    }
+
     @Test func foldingKeepsTheFileAndItsSourceOnTheSameNavigationPath() throws {
         var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
         model.cwd = "/workspace"

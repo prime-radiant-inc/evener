@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -63,18 +63,15 @@ func restoreBudgetSession(
 			noSyncJobStore:      true,
 		},
 	}
-	sess, err := RestoreSessionFromMetaWithConfig(
-		client,
-		withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")),
-		execenv.NewLocalExecutionEnvironment(t.TempDir()),
+	return restoreSession(
+		t,
+		stateDir,
 		meta,
-		restoreCfg,
+		withRestoreClient(client),
+		withRestoreProfile(withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2"))),
+		withRestoreEnv(execenv.NewLocalExecutionEnvironment(t.TempDir())),
+		withRestoreConfig(restoreCfg),
 	)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	t.Cleanup(sess.Close)
-	return sess
 }
 
 func budgetHistory(sess *Session) []schema.Turn {
@@ -83,7 +80,7 @@ func budgetHistory(sess *Session) []schema.Turn {
 	sess.mu.Unlock()
 	// A turn past the preserve tail carries a stub between turns, so the budget
 	// assertions read the history hydrated.
-	return sess.hydrateCapturedTurnsBestEffort(turns)
+	return sess.hydration.HydrateTurnsBestEffort(sess.TranscriptPath(), sess.stateDir, turns)
 }
 
 func countBudgetSteering(history []schema.Turn, text string) int {
@@ -404,6 +401,33 @@ func TestSession_BudgetExhaustionLeavesActiveGoalUnchanged(t *testing.T) {
 	})
 }
 
+func TestSession_ToolRoundBudgetExhaustionEndsInputWithTurnFailed(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	responder := func(llm.Request) llm.Response {
+		calls++
+		return nonterminalBudgetResponse(fmt.Sprintf("tool-end-%d", calls), "partial tool-round output")
+	}
+	sess, _, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 1}, responder)
+	collect := drainEvents(sess)
+	t.Cleanup(sess.Close)
+
+	_, err := sess.ProcessInput(context.Background(), "use tools", nil)
+	requireBudgetExhaustion(t, err, exhaustedBudgetToolRounds, 1, true)
+	sess.Close()
+	seen := collect()
+
+	var reasons []string
+	for _, ev := range seen {
+		if d, ok := ev.Data.(events.SessionEndData); ok && d.State != string(SessionClosed) {
+			reasons = append(reasons, d.Reason)
+		}
+	}
+	if len(reasons) != 1 || reasons[0] != "turn_failed" {
+		t.Fatalf("input-boundary SessionEnd reasons = %q, want exactly [turn_failed]", reasons)
+	}
+}
+
 func TestSession_GoalRoundCapExitIsNotToolBudgetExhaustion(t *testing.T) {
 	t.Parallel()
 	for _, configured := range []int{-1, goal.GoalTurnMaxRounds, 200} {
@@ -466,30 +490,11 @@ func countTurnLimitEvents(evs []events.SessionEvent) int {
 	return n
 }
 
-// drainEventsLossless collects every event without the best-effort channel's
-// full-buffer drops, for tests asserting exact event counts.
-func drainEventsLossless(sess *Session) func() []events.SessionEvent {
-	var evs []events.SessionEvent
-	var mu sync.Mutex
-	done := make(chan struct{})
-	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
-		mu.Lock()
-		evs = append(evs, ev)
-		mu.Unlock()
-	}, func() { close(done) })
-	return func() []events.SessionEvent {
-		<-done
-		mu.Lock()
-		defer mu.Unlock()
-		return evs
-	}
-}
-
 // countTurnLimitNotices reads the attached transcript for recorded
 // NoticeTurnLimit entries. It fails the test on a transcript read error.
 func countTurnLimitNotices(t *testing.T, path string) int {
 	t.Helper()
-	_, entries, _, err := readTranscript(context.Background(), path, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, "")
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}

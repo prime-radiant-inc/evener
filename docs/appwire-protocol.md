@@ -76,9 +76,10 @@ change it, edit the catalog and/or the prose template
 4. **Notifications.** While subscribed, the server pushes the notifications in
    the catalog below (turn/item lifecycle, deltas, queue and status changes,
    jobs, warnings).
-5. **Reconnect + resynchronize.** On a dropped socket, authenticate and
-   initialize again, restore subscriptions, then hydrate from authoritative
-   snapshots. A replacing subscription is appropriate only when the caller owns
+5. **Reconnect + resynchronize.** Bound every connection attempt, opening the
+   socket included: a silent network reports neither success nor failure. On a
+   dropped socket, authenticate and initialize again, restore subscriptions, then
+   hydrate from authoritative snapshots. A replacing subscription is appropriate only when the caller owns
    the connection's subscription set. Recorded history repairs the view, but
    transient events are not guaranteed to replay without loss. Fence results
    from the old connection generation instead of merging them into new state.
@@ -125,9 +126,11 @@ distinguish three conditions:
   with no server-owned repair in flight. `data.retryDisposition` is `automatic`.
   Retry the read after a delay rather than starting another repair.
 - **`transcriptHistoryFailed`:** the history has failed, and the error identifies
-  its last recorded entry. This is terminal, not an automatic-retry signal.
-  Stop retrying and inspect the error and saved history with
-  [Doctor](cli.md#doctor-session-selectors) before choosing a recovery action.
+  its last recorded entry. The error carries no automatic-retry signal. A client
+  showing the conversation may reread it with capped backoff, because storage
+  can recover on its own. If it keeps failing, inspect the error and saved
+  history with [Doctor](cli.md#doctor-session-selectors) before choosing a
+  recovery action.
 
 A retry-safe mutation arriving on a connection whose inbound request queue is
 at high-water depth is refused in band as `connectionBackpressure` with
@@ -141,6 +144,14 @@ non-mutations included — is refused in band with the same
 `connectionBackpressure` envelope and `data.cause "queueSaturated"`, but with
 `retryDisposition "none"`: the hard-cap refusal does not promise that an
 identical retry is safe. Let the connection drain and retry deliberately.
+
+A hub answers a mutation for a session on a host it has no channel to with
+`sessionUnavailable`, the request's `clientMutationId`,
+`mutationOutcome "notAccepted"` and `retryDisposition "automatic"`. The request
+never left the hub, so an identical retry is safe. It answers the same when the
+mutation's session is stopped and could not be started: no daemon took the
+request. A mutation whose response was lost after the hub sent it is
+`mutationOutcomeUnknown` instead.
 
 ## Explicit skill and command input
 
@@ -166,7 +177,7 @@ Accepted input persists these locations; queue reads and `thread/queueChanged`
 project FIFO-aligned `mentions` beside full text and canonical name lists, so a
 fresh client's edit restores the chosen kind without selecting duplicate prose.
 Attachment marker translation shifts locations at the submission boundary.
-Automatic transcript-refusal recovery uses `returnClaimedQueuedMutation` to
+Automatic transcript-refusal recovery uses `admission.ReturnClaimedQueued` to
 clone the original `pending.Input`, retaining text items and their locations.
 The separate `pushQueueHead` helper has no production callers; explicit use of
 it retains locations in the flattened returned text. Public `turn/drainAsSteer`
@@ -206,6 +217,7 @@ no router (reserved).
 | `evener/runtime/session/unwatch` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [EmptyResponse](#emptyresponse) | Private reverse request, detaches one Manager observation lease from its bound connection. |
 | `evener/runtime/session/cancel` | connection | [SessionRuntimeCancel](#sessionruntimecancel) | [EmptyResponse](#emptyresponse) | Private reverse request, cancels the identified negative requestId on this authenticated binding. Available at operation capacity, completed calls are no-ops. |
 | `evener/hub/session-tools/input` | hub | [SessionToolsInput](#sessiontoolsinput) | [Value](#value) | Private identified bridge input for a bound Manager; its fixed method and target are admitted by the hosting hub, not arbitrary remote RPC. |
+| `evener/hub/session-tools/peer` | hub | [SessionOperationRequest](#sessionoperationrequest) | [SessionOperationResponse](#sessionoperationresponse) | Private identified bridge request for the host's own sessions, limited to the peers and message operations. |
 | `thread/list` | both | [ThreadListParams](#threadlistparams) | [ThreadListResponse](#threadlistresponse) | Lists threads; the daemon returns its single session. |
 | `thread/read` | both | [ThreadReadParams](#threadreadparams) | [ThreadReadResponse](#threadreadresponse) | Reads one thread and optionally subscribes to its live updates; includeTurns returns the newest bounded atomic projected items, and itemLimit caps items. |
 | `evener/thread/history/read` | both | [ThreadReadParams](#threadreadparams) | [ThreadHistoryReadResponse](#threadhistoryreadresponse) | Reads history with branch-derived serving facts, the served view's execution frontier and serving instance identity. Older sources omit unavailable facts rather than guessing. |
@@ -216,7 +228,7 @@ no router (reserved).
 | `thread/turns/items/list` | unimplemented | [ThreadTurnItemsListParams](#threadturnitemslistparams) | [ThreadTurnItemsListResponse](#threadturnitemslistresponse) | Codex-parity: paginated items for one turn. Experimental even in Codex (returns method-not-supported) and served by no evener router. |
 | `thread/start` | hub | [ThreadStartParams](#threadstartparams) | [ThreadStartResponse](#threadstartresponse) | Starts a new thread and attaches a live-update relay. |
 | `thread/resume` | hub | [ThreadResumeParams](#threadresumeparams) | [ThreadResumeResponse](#threadresumeresponse) | Resumes an existing session and attaches its relay. |
-| `thread/fork` | hub | [ThreadForkParams](#threadforkparams) | [ThreadForkResponse](#threadforkresponse) | Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model. |
+| `thread/fork` | hub | [ThreadForkParams](#threadforkparams) | [ThreadForkResponse](#threadforkresponse) | Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model. An optional `clientMutationId` (features.threadForkIdempotency) makes the request safe to repeat: the same id with the same parameters answers with the fork it already made, and with other parameters it is refused. |
 | `thread/clear` | both | [ThreadClearParams](#threadclearparams) | [ThreadClearResponse](#threadclearresponse) | Clears the thread's conversation when no turn, queued, or approval work is unresolved. |
 | `thread/model/set` | both | [ThreadModelSetParams](#threadmodelsetparams) | [EmptyResponse](#emptyresponse) | Changes the session's model/provider. |
 | `evener/thread/name/set` | both | [ThreadNameSetParams](#threadnamesetparams) | [EmptyResponse](#emptyresponse) | Sets a user-chosen session title (rename). |
@@ -226,19 +238,19 @@ no router (reserved).
 | `evener/thread/forceStop` | hub | [ThreadForceStopParams](#threadforcestopparams) | [EmptyResponse](#emptyresponse) | Explicitly terminates a verified local daemon and confirms exit; saved session data is retained. |
 | `thread/shutdown` | both | [ThreadShutdownParams](#threadshutdownparams) | [EmptyResponse](#emptyresponse) | Shuts the session down (the daemon runs it asynchronously). |
 | `turn/start` | both | [TurnStartParams](#turnstartparams) | [TurnStartResponse](#turnstartresponse) | Starts a new user turn and reserves a turn ID. |
-| `turn/steer` | both | [TurnSteerParams](#turnsteerparams) | [TurnSteerResponse](#turnsteerresponse) | Injects a steering message into the active turn. |
+| `turn/steer` | both | [TurnSteerParams](#turnsteerparams) | [TurnSteerResponse](#turnsteerresponse) | Sends a steering message: it joins the running turn, or opens the next one when none runs, which also wakes a stopped session. |
 | `turn/interrupt` | both | [TurnInterruptParams](#turninterruptparams) | [TurnInterruptResponse](#turninterruptresponse) | Cancels whatever turn the session is running; the receipt names the turn actually cancelled. |
 | `turn/queue` | both | [TurnQueueParams](#turnqueueparams) | [TurnQueueResponse](#turnqueueresponse) | Queues a user message for after the active turn completes. |
 | `turn/drainAsSteer` | both | [TurnDrainAsSteerParams](#turndrainassteerparams) | [TurnDrainAsSteerResponse](#turndrainassteerresponse) | Drains the input queue and injects it as a single steering message. |
 | `turn/promoteQueuedAsSteer` | both | [TurnPromoteQueuedAsSteerParams](#turnpromotequeuedassteerparams) | [TurnPromoteQueuedAsSteerResponse](#turnpromotequeuedassteerresponse) | Removes one queued message by index and injects it as user-sourced steering into the in-flight turn (or the next turn when none is running). |
-| `turn/cancelQueued` | both | [TurnCancelQueuedParams](#turncancelqueuedparams) | [TurnCancelQueuedResponse](#turncancelqueuedresponse) | Removes one queued message by index so it is never consumed (cancel; also the removal half of edit-and-recompose). |
+| `turn/cancelQueued` | both | [TurnCancelQueuedParams](#turncancelqueuedparams) | [TurnCancelQueuedResponse](#turncancelqueuedresponse) | Removes one queued message, found by its entry id wherever it stands in the queue, so it is never consumed (cancel; also the removal half of edit-and-recompose). |
 | `goal/set` | both | [GoalSetParams](#goalsetparams) | [GoalSetResponse](#goalsetresponse) | Sets or clears the session's /goal objective. |
 | `notes/human/set` | both | [NotesHumanSetParams](#noteshumansetparams) | [NotesHumanSetResponse](#noteshumansetresponse) | Atomically accepts the human whiteboard and a notification; returns the canonical note and mutation receipt. |
 | `urls/remove` | both | [UrlsRemoveParams](#urlsremoveparams) | [UrlsRemoveResponse](#urlsremoveresponse) | Removes one session URL list entry by id. |
 | `evener/tasks/list` | both | [TaskListParams](#tasklistparams) | [TaskListResponse](#tasklistresponse) | Lists the session's tasks. |
 | `evener/mutation/status` | both | [MutationStatusParams](#mutationstatusparams) | [MutationStatusResponse](#mutationstatusresponse) | Reports the receipts of the named client mutations the target already knows, so a reconnecting client settles them without resending their payloads. |
 | `evener/jobs/list` | both | [JobsListParams](#jobslistparams) | [JobsListResponse](#jobslistresponse) | Returns the current-session activity tree. Hub-served for exited sessions via the persisted jobs.jsonl fallback; older daemons may still return a flat array in JobsListResponse.Data. |
-| `evener/jobs/output` | both | [JobsOutputParams](#jobsoutputparams) | [JobsOutputResponse](#jobsoutputresponse) | Reads a byte tail of one job's output. Hub-served for exited sessions via the persisted jobs.jsonl fallback. |
+| `evener/jobs/output` | both | [JobsOutputParams](#jobsoutputparams) | [JobsOutputResponse](#jobsoutputresponse) | Reads a page of job output up to the exclusive byte offset beforeBytes. Omit beforeBytes for the latest page. The hub can read saved output for an exited local session. |
 | `evener/jobs/get` | both | [JobsGetParams](#jobsgetparams) | [JobsGetResponse](#jobsgetresponse) | Reads one job's metadata (the activity-tree job shape, including the untruncated command). Hub-served for exited sessions via the persisted jobs.jsonl fallback. |
 | `evener/daemon/list` | hub | [DaemonListParams](#daemonlistparams) | [DaemonListResponse](#daemonlistresponse) | Lists resident daemons with lifecycle and exact ownership identity, including archived, incompatible, and unresolved discovered processes. |
 | `evener/daemon/retire` | both | [DaemonRetireParams](#daemonretireparams) | [DaemonRetireResponse](#daemonretireresponse) | Requests safe daemon retirement against exact ownership identity; reports whether the claim was accepted with the current lifecycle. |
@@ -258,7 +270,7 @@ no router (reserved).
 | `evener/projects/recent` | hub | [ProjectsRecentParams](#projectsrecentparams) | [ProjectsRecentResponse](#projectsrecentresponse) | Lists the most recently used project working directories (session creation path-dropdown options; default cap 15). |
 | `evener/path/validate` | hub | [PathValidateParams](#pathvalidateparams) | [PathValidateResponse](#pathvalidateresponse) | Validates a launch path. |
 | `evener/git/head` | hub | [GitHeadParams](#githeadparams) | [GitHeadResponse](#githeadresponse) | Reads a working directory's git HEAD, and its sanitized origin remote URL when requested. |
-| `evener/mobile/pairing` | hub | [MobilePairingParams](#mobilepairingparams) | [MobilePairingResponse](#mobilepairingresponse) | Creates a validated mobile pairing URL for the authenticated web application. |
+| `evener/mobile/pairing` | hub | [MobilePairingParams](#mobilepairingparams) | [MobilePairingResponse](#mobilepairingresponse) | Creates a pairing link that gives one phone its own revocable sign-in. An unused link stops working after 30 days. |
 | `evener/devicePairing/create` | hub | [DevicePairingCreateParams](#devicepairingcreateparams) | [DevicePairingInvitation](#devicepairinginvitation) | Creates a short-lived device pairing invitation. |
 | `evener/devicePairing/read` | hub | [DevicePairingParams](#devicepairingparams) | [DevicePairingStatus](#devicepairingstatus) | Lists pending device claims for explicit comparison. |
 | `evener/devicePairing/approve` | hub | [DevicePairingApproveParams](#devicepairingapproveparams) | [DevicePairingStatus](#devicepairingstatus) | Approves one device key for encrypted credential delivery. |
@@ -276,7 +288,7 @@ no router (reserved).
 | `evener/session-pin/assign` | hub | [SessionPinAssignParams](#sessionpinassignparams) | [SessionPinAssignResponse](#sessionpinassignresponse) | Assigns a top-level session to a named pin section and returns the canonical assignment and committed navigation receipt. |
 | `evener/session-pin/unpin` | hub | [SessionPinUnpinParams](#sessionpinunpinparams) | [SessionPinUnpinResponse](#sessionpinunpinresponse) | Removes a top-level session's named pin assignment and returns its committed navigation receipt. |
 | `evener/session/seen/set` | hub | [SessionSeenSetParams](#sessionseensetparams) | [SessionSeenSetResponse](#sessionseensetresponse) | Marks sessions seen through a hub or daemon timestamp the client showed (a row's turn end, or a session's last-moved time), or unread, on the hub (S4), and returns the committed navigation receipt. Live rows then carry unseen and seen_through from the hub's marker. |
-| `evener/search` | hub | [SearchParams](#searchparams) | [SearchResponse](#searchresponse) | Searches the hub's sessions: live and ended ones whose ID, title or prompt match, each once, and (S14) the sessions whose messages match, with each one's newest hits and snippets. A scope narrows every group; every result says whether it is archived. Each matching subagent names the top-level session it renders under, so clients group it there. |
+| `evener/search` | hub | [SearchParams](#searchparams) | [SearchResponse](#searchresponse) | Searches live and past sessions by ID, title, prompt, or working directory. The separate inSessions group includes hits and snippets from indexed messages. Each message must contain every unquoted word as a word prefix and each quoted phrase as consecutive whole words in order. Scope filters all groups. Use sessionKind all to include subagents throughout. Group children by topLevel when present. |
 | `evener/archived/list` | hub | [ArchivedListParams](#archivedlistparams) | [ArchivedListResponse](#archivedlistresponse) | Lists one project's archived sessions, newest first, a page at a time: the key names the project and the catalog is a hint (a project that moved between projects and archived projects is read from the one holding it now, and the response says which catalog it read), and the cursor continues from the previous page. The rows are navigation session summaries. Each response carries the whole list's revision; a first-page read naming the revision it holds is answered unchanged, with no rows, while the list has not changed. The list has no invalidation of its own. |
 | `evener/activity/read` | hub | [ActivityReadParams](#activityreadparams) | [ActivityReadResponse](#activityreadresponse) | Reads the pulse meter (seven one-minute activity counts over the whole tree), running subagents, quiet time, the newest tool intent and when the tree last moved, of the hub's live top-level sessions and its attached hosts' (S5). A client polls it while a Board or session is on screen; it is never part of navigation. |
 | `evener/notices/list` | hub | [EmptyParams](#emptyparams) | [NoticesListResponse](#noticeslistresponse) | Lists the hub's notices (S11): provider instances on this hub that need signing in again, hosts that are offline, and installed plugins that are broken, each with the live sessions it blocks when the hub can count them. evener/notices/changed announces every change. |
@@ -323,23 +335,23 @@ no router (reserved).
 | `evener/instance/refreshModels` | hub | [InstanceRefreshModelsParams](#instancerefreshmodelsparams) | [InstanceListResponse](#instancelistresponse) | Fetches the instance's live model listing, then returns the updated list. |
 | `evener/instance/modelGet` | hub | [InstanceModelGetParams](#instancemodelgetparams) | [InstanceModelDetailResponse](#instancemodeldetailresponse) | Reads one model row's effective capabilities, provenance, and authored overrides on an instance. |
 | `evener/instance/modelEdit` | hub | [InstanceModelEditParams](#instancemodeleditparams) | [InstanceModelEditResponse](#instancemodeleditresponse) | Creates, edits, resets, or removes per-model capability and routing overrides on an instance; returns the updated list and model detail. |
-| `evener/plugin/checkNow` | hub | [EmptyParams](#emptyparams) | [PluginCheckNowResponse](#pluginchecknowresponse) | Runs one auto-upgrade daemon pass on demand; broadcasts evener/plugin/updated per plugin actually upgraded. |
-| `evener/plugin/preview` | hub | [PluginPreviewParams](#pluginpreviewparams) | [PluginPreviewResponse](#pluginpreviewresponse) | Previews the plugins selected for a launch without starting a session or executing plugin commands. |
+| `evener/plugin/checkNow` | hub | [EmptyParams](#emptyparams) | [PluginCheckNowResponse](#pluginchecknowresponse) | Runs one hub auto-upgrade pass. It refreshes registered marketplaces first and can install updates for opted-in plugins. Check both updated and errors in the result. |
+| `evener/plugin/preview` | hub | [PluginPreviewParams](#pluginpreviewparams) | [PluginPreviewResponse](#pluginpreviewresponse) | Lists plugin candidates, selection, contents, and diagnostics for the given launch settings. Starts no session and runs no plugin commands. |
 | `evener/marketplace/list` | hub | [EmptyParams](#emptyparams) | [MarketplaceListResponse](#marketplacelistresponse) | Lists registered plugin marketplaces. |
 | `evener/marketplace/add` | hub | [MarketplaceAddParams](#marketplaceaddparams) | [MarketplaceListResponse](#marketplacelistresponse) | Registers a plugin marketplace; returns the updated list. |
-| `evener/marketplace/remove` | hub | [MarketplaceNameParams](#marketplacenameparams) | [MarketplaceListResponse](#marketplacelistresponse) | Unregisters a plugin marketplace; returns the updated list. |
-| `evener/marketplace/refresh` | hub | [MarketplaceNameParams](#marketplacenameparams) | [MarketplaceListResponse](#marketplacelistresponse) | Pulls a marketplace's latest catalog (one pinned to a tag or a commit is already current) and stamps its lastUpdated; returns the updated list. Broadcasts evener/marketplace/updated only when the refresh moved the clone to another commit or repaired it. |
-| `evener/marketplace/edit` | hub | [MarketplaceEditParams](#marketplaceeditparams) | [MarketplaceListResponse](#marketplacelistresponse) | Renames a registered marketplace and/or replaces its source, re-fetching it; returns the updated list and broadcasts evener/marketplace/updated and evener/plugin/updated. |
-| `evener/marketplace/browse` | hub | [MarketplaceBrowseParams](#marketplacebrowseparams) | [MarketplaceBrowseResponse](#marketplacebrowseresponse) | Lists a marketplace's plugin catalog for browsing/install. |
+| `evener/marketplace/remove` | hub | [MarketplaceNameParams](#marketplacenameparams) | [MarketplaceListResponse](#marketplacelistresponse) | Unregisters a marketplace and returns the updated list. Installed plugins stay registered. Check for an applied removal before retrying a cleanup or list error. |
+| `evener/marketplace/refresh` | hub | [MarketplaceNameParams](#marketplacenameparams) | [MarketplaceListResponse](#marketplacelistresponse) | Refreshes the catalog and stamps lastUpdated. An intact pin stays fixed. A first fetch, a moved or repaired clone, and a directory refresh all signal a marketplace change. |
+| `evener/marketplace/edit` | hub | [MarketplaceEditParams](#marketplaceeditparams) | [MarketplaceListResponse](#marketplacelistresponse) | Renames a marketplace or replaces its source, or both. A source change fetches the new catalog. A rename also changes installed registry keys. Returns the updated marketplace list. |
+| `evener/marketplace/browse` | hub | [MarketplaceBrowseParams](#marketplacebrowseparams) | [MarketplaceBrowseResponse](#marketplacebrowseresponse) | Reads the catalog, fetching an unfetched source if necessary. Lists parsed plugins and omits skipped entries. |
 | `evener/plugin/list` | hub | [EmptyParams](#emptyparams) | [PluginListResponse](#pluginlistresponse) | Lists installed plugins. |
-| `evener/plugin/components` | hub | [PluginComponentsParams](#plugincomponentsparams) | [PluginComponentsResponse](#plugincomponentsresponse) | Returns plugins' loaded components - skills, agents, commands, hook events, and MCP server names - plus load diagnostics; one target per installed plugin by name or any directory by path, results fail-soft per target. |
-| `evener/plugin/install` | hub | [PluginRefParams](#pluginrefparams) | [PluginListResponse](#pluginlistresponse) | Installs a plugin from a marketplace; returns the updated list. |
-| `evener/plugin/upgrade` | hub | [PluginRefParams](#pluginrefparams) | [PluginListResponse](#pluginlistresponse) | Upgrades an installed plugin to its marketplace's latest; returns the updated list. |
-| `evener/plugin/remove` | hub | [PluginRefParams](#pluginrefparams) | [PluginListResponse](#pluginlistresponse) | Removes an installed plugin; returns the updated list. |
-| `evener/plugin/enable` | hub | [PluginRefParams](#pluginrefparams) | [PluginListResponse](#pluginlistresponse) | Enables an installed plugin; returns the updated list. |
-| `evener/plugin/disable` | hub | [PluginRefParams](#pluginrefparams) | [PluginListResponse](#pluginlistresponse) | Disables an installed plugin; returns the updated list. |
+| `evener/plugin/components` | hub | [PluginComponentsParams](#plugincomponentsparams) | [PluginComponentsResponse](#plugincomponentsresponse) | Loads component names, hook event counts, and warnings in target order. Provide a plugin and marketplace, or a path. An invalid target form rejects the batch. A load failure affects only its own result. |
+| `evener/plugin/install` | hub | [PluginRefParams](#pluginrefparams) | [PluginListResponse](#pluginlistresponse) | Installs the catalog entry with enabled set to true and autoUpgrade set to false. Returns the installed list. |
+| `evener/plugin/upgrade` | hub | [PluginRefParams](#pluginrefparams) | [PluginListResponse](#pluginlistresponse) | Resolves the plugin from its marketplace again. An unchanged revision or an in-place source leaves the installation alone. Returns the installed list. |
+| `evener/plugin/remove` | hub | [PluginRefParams](#pluginrefparams) | [PluginListResponse](#pluginlistresponse) | Uninstalls a plugin and returns the installed list. Cleanup of its cached copy can fail after the registry change. |
+| `evener/plugin/enable` | hub | [PluginRefParams](#pluginrefparams) | [PluginListResponse](#pluginlistresponse) | Enables a plugin by default for future launches and returns the installed list. |
+| `evener/plugin/disable` | hub | [PluginRefParams](#pluginrefparams) | [PluginListResponse](#pluginlistresponse) | Disables a plugin by default for future launches. Explicit selection can still include it. Returns the installed list. |
 | `evener/plugin/setAutoUpgrade` | hub | [PluginSetAutoUpgradeParams](#pluginsetautoupgradeparams) | [PluginListResponse](#pluginlistresponse) | Sets an installed plugin's auto-upgrade flag; returns the updated list. |
-| `evener/plugin/checkUpdates` | hub | [EmptyParams](#emptyparams) | [PluginListResponse](#pluginlistresponse) | Refreshes each fetched git marketplace, within a time budget (a refresh it cannot make is a warning), then asks each git-backed installed plugin's remote whether it has moved past the installed commit and checks each plugin stored in its marketplace's own repo against the refreshed clone, without installing anything; returns the list with updateAvailable set. Clients call it when their plugins view opens; the hub never runs it on a timer. It waits on every plugin's remote, each with its own timeout (internal/plugins updateCheckTimeout) and the whole check within updateCheckDeadline, so a client's timeout for it must exceed that deadline. |
+| `evener/plugin/checkUpdates` | hub | [EmptyParams](#emptyparams) | [PluginListResponse](#pluginlistresponse) | Checks for different revisions without installing plugins. Refreshes fetched, unpinned Git marketplaces within a budget. Compares plugin sources by remote revision, pin, or tree in the local clone. Failed lookups give no update flag. Returns the installed list with updateAvailable for detected changes. Allow more than the hub check deadline of 100 seconds. |
 | `evener/command/list` | hub | [EmptyParams](#emptyparams) | [CommandListResponse](#commandlistresponse) | Lists loaded slash commands (name, plugin, description, source: plugin, project, or user) for catalog/autocomplete display. |
 | `evener/spawn/slashCatalog` | hub | [SpawnSlashCatalogParams](#spawnslashcatalogparams) | [SpawnSlashCatalogResponse](#spawnslashcatalogresponse) | Pre-session slash catalog for the spawn form: the commands and skills a session started with this cwd, harness, and launch overrides would offer. |
 | `evener/mcp/overview` | hub | [MCPOverviewParams](#mcpoverviewparams) | [SettingsMCPOverview](#settingsmcpoverview) | Returns the host-scoped MCP server overview for a working directory (default: the host's configured discovery directory), including probe status and optional OAuth eligibility, state, scopes, issuer, and endpoint fingerprint. |
@@ -396,11 +408,12 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `thread/status/changed` | [ThreadStatusChangedParams](#threadstatuschangedparams) | Thread status (type + active flags) changed. |
 | `thread/queueChanged` | [ThreadQueueChangedParams](#threadqueuechangedparams) | The per-session input queue depth/preview changed. |
 | `thread/conversation-provenance/changed` | [ConversationProvenanceChangedParams](#conversationprovenancechangedparams) | Authoritative conversational admission, retirement or request coverage changed. |
+| `thread/pending-mutations/changed` | [PendingMutationsChangedParams](#pendingmutationschangedparams) | The accepted inputs still waiting to reach the transcript changed; carries the whole new set, as thread/read returns it but without the bytes of its images. |
 | `evener/thread/name/changed` | [ThreadNameChangedParams](#threadnamechangedparams) | The session title changed (generated or user-renamed). |
 | `thread/model/changed` | [ThreadModelChangedParams](#threadmodelchangedparams) | The session's model/provider changed mid-session (thread/model/set or an equivalent switch). |
 | `thread/reasoning-effort/changed` | [ThreadReasoningEffortChangedParams](#threadreasoningeffortchangedparams) | The session's reasoning effort changed mid-session (thread/reasoning-effort/set). |
 | `thread/vision-model/changed` | [ThreadVisionModelChangedParams](#threadvisionmodelchangedparams) | The session's vision side-channel routing changed mid-session (thread/vision-model/set). |
-| `warning` | [WarningParams](#warningparams) | Non-fatal diagnostic. Also used for cancelled turns and relay-attach failures. |
+| `warning` | [WarningParams](#warningparams) | Non-fatal diagnostic. Also used for cancelled turns. |
 | `evener/thread/modelRetry` | [ThreadModelRetryParams](#threadmodelretryparams) | A model call failed with a retryable error and will be retried after a wait. Ephemeral liveness state, not a thread item. |
 | `evener/job/started` | [EvenerJobParams](#evenerjobparams) | A background job started. |
 | `evener/job/finished` | [EvenerJobParams](#evenerjobparams) | A background job finished; the job carries status/reason/exitCode/output. |
@@ -411,8 +424,8 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `evener/launch/updated` | [EvenerLaunchUpdatedParams](#evenerlaunchupdatedparams) | Broadcast after a launch layer/trust mutation. Clients refresh launch config. |
 | `evener/attention/changed` | [AttentionChangedPayload](#attentionchangedpayload) | Hub-derived attention transitions for live sessions plus authoritative badge summary. Hub-originated; never sent by daemons. |
 | `evener/navigation/invalidated` | [NavigationInvalidatedPayload](#navigationinvalidatedpayload) | Hub-derived scoped navigation-resource invalidation. Clients conditionally revalidate only the named loaded resources. |
-| `evener/marketplace/updated` | [EmptyParams](#emptyparams) | Broadcast after a marketplace mutation (add/edit/remove, or a refresh that moved a clone to another commit or repaired it); no payload. Clients refresh the marketplace list. A refresh that changed nothing moves only lastUpdated and does not broadcast. |
-| `evener/plugin/updated` | [EmptyParams](#emptyparams) | Broadcast after a plugin mutation (install/upgrade/remove/enable/disable/setAutoUpgrade, or a marketplace edit that can re-key installs); no payload. Clients refresh the plugin list. |
+| `evener/marketplace/updated` | [EmptyParams](#emptyparams) | Reload marketplaces and invalidate cached catalogs. The hub sends an empty object for store changes, including directory refreshes. Updating only the timestamp on an unchanged Git checkout sends nothing. |
+| `evener/plugin/updated` | [EmptyParams](#emptyparams) | Reload the installed list and component inventories. The hub sends an empty object for installation registry changes, including marketplace renames. |
 | `evener/notices/changed` | [NoticesListResponse](#noticeslistresponse) | Hub-derived: the hub's notices changed (a notice appeared, cleared, or its session count moved); carries the whole new list, as evener/notices/list returns it. Hub-originated; never sent by daemons. |
 | `evener/hub/schedule/updated` | [EmptyParams](#emptyparams) | Hub-derived: a scheduled job definition or its run state changed; open Schedules panes refresh immediately. Hub-originated; never sent by daemons. |
 | `evener/thread/resync` | [ThreadResyncParams](#threadresyncparams) | Hub-originated hint asking clients to re-read one thread after relay recovery or a hub-owned setting change. |
@@ -1386,6 +1399,9 @@ Underlying Go kind: `string` (no struct fields).
 | `pendingAsk` | \*[appwire.PendingAskState](#pendingaskstate) | yes |  |
 | `latestExecutionTurnId` | string | yes |  |
 | `manager` | bool | yes |  |
+| `sessionSpawning` | bool | yes |  |
+| `disableMemory` | bool | yes |  |
+| `nonInteractive` | bool | yes |  |
 | `resumeRequired` | bool | yes |  |
 | `resumeOnlyFoldable` | bool | yes |  |
 | `ref` | string |  |  |
@@ -1411,6 +1427,7 @@ Underlying Go kind: `string` (no struct fields).
 | `contextWindowSource` | string | yes |  |
 | `queue` | [appwire.QueueState](#queuestate) |  |  |
 | `pendingMutations` | [][appwire.PendingMutation](#pendingmutation) | yes |  |
+| `waitingInputUnknown` | bool | yes |  |
 | `mutationStateAuthoritative` | bool | yes |  |
 | `tasks` | \*[appwire.TaskAggregate](#taskaggregate) | yes |  |
 | `goal` | \*[appwire.GoalState](#goalstate) | yes |  |
@@ -1549,6 +1566,7 @@ Underlying Go kind: `string` (no struct fields).
 | `transcriptDisplaySettings` | bool | yes |  |
 | `keybindingsSettings` | bool | yes |  |
 | `threadStartIdempotency` | bool | yes |  |
+| `threadForkIdempotency` | bool | yes |  |
 | `fileInput` | bool | yes |  |
 | `mutationStatusV1` | bool | yes |  |
 | `historyOutlineV1` | bool | yes |  |
@@ -3137,6 +3155,8 @@ Underlying Go kind: `struct` (no struct fields).
 | `providerIdleTimeout` | string | yes |  |
 | `sandbox` | string | yes |  |
 | `commitProvenance` | string | yes |  |
+| `sessionSpawning` | \*bool | yes |  |
+| `worktreeDir` | string | yes |  |
 | `sandboxNet` | \*bool | yes |  |
 | `maxRounds` | \*int | yes |  |
 | `maxSubagentDepth` | \*int | yes |  |
@@ -3185,6 +3205,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `repo` | \*[appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
 | `local` | \*[appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
 | `mcp` | \*[appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
+| `namedMcp` | [][appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
 | `diagnostics` | [][appwire.LaunchConfigDiagnostic](#launchconfigdiagnostic) | yes |  |
 
 
@@ -3457,6 +3478,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `inputCostPerMillion` | \*float64 | yes |  |
 | `outputCostPerMillion` | \*float64 | yes |  |
 | `reasoningEffortLevels` | []string | yes |  |
+| `defaultReasoningEffort` | string | yes |  |
 | `warnings` | []string | yes |  |
 | `instanceDefault` | bool | yes |  |
 | `instanceDisabled` | bool | yes |  |
@@ -3931,6 +3953,15 @@ Underlying Go kind: `string` (no struct fields).
 | `projectionState` | [appwire.MutationProjectionState](#mutationprojectionstate) |  |  |
 
 
+### `PendingMutationsChangedParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `threadId` | string |  |  |
+| `ref` | string |  |  |
+| `pendingMutations` | [][appwire.PendingMutation](#pendingmutation) |  |  |
+
+
 ### `PendingQuestion`
 
 | Field | Go type | Omitempty | Embedded |
@@ -4344,6 +4375,7 @@ Underlying Go kind: `string` (no struct fields).
 | `ids` | []string | yes |  |
 | `clientMutationIds` | []string | yes |  |
 | `texts` | []string | yes |  |
+| `actors` | [][appwire.SessionActor](#sessionactor) | yes |  |
 | `skillNames` | [][]string | yes |  |
 | `commandNames` | [][]string | yes |  |
 | `mentions` | [][][appwire.InputMention](#inputmention) | yes |  |
@@ -4834,6 +4866,8 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `kind` | string |  |  |
 | `managerRef` | string | yes |  |
+| `agentRef` | string | yes |  |
+| `agentSessionId` | string | yes |  |
 
 
 ### `SessionActorProof`
@@ -5117,6 +5151,7 @@ Underlying Go kind: `string` (no struct fields).
 | `clientMutationId` | string |  |  |
 | `text` | string |  |  |
 | `provenance` | \*provenance.Causal | yes |  |
+| `from` | \*[appwire.SessionMessageSender](#sessionmessagesender) | yes |  |
 
 
 ### `SessionMessageResponse`
@@ -5125,6 +5160,15 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `delivery` | [appwire.SessionMessageDelivery](#sessionmessagedelivery) |  |  |
 | `messageId` | string |  |  |
+
+
+### `SessionMessageSender`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `name` | string |  |  |
+| `project` | string | yes |  |
 
 
 ### `SessionObservationMetadata`
@@ -5168,6 +5212,7 @@ Underlying Go kind: `string` (no struct fields).
 | `schedule` | \*[appwire.ScheduleRequest](#schedulerequest) | yes |  |
 | `peers` | \*[appwire.SessionPeersRequest](#sessionpeersrequest) | yes |  |
 | `message` | \*[appwire.SessionMessageRequest](#sessionmessagerequest) | yes |  |
+| `spawn` | \*[appwire.SessionSpawnRequest](#sessionspawnrequest) | yes |  |
 
 
 ### `SessionOperationResponse`
@@ -5234,6 +5279,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `search` | string | yes |  |
 | `cursor` | string | yes |  |
+| `source` | string | yes |  |
 
 
 ### `SessionPeersResponse`
@@ -5242,6 +5288,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `peers` | [][appwire.SessionPeer](#sessionpeer) |  |  |
 | `nextCursor` | string | yes |  |
+| `unreachable` | []string | yes |  |
 
 
 ### `SessionPinAssignParams`
@@ -5371,6 +5418,14 @@ Underlying Go kind: `string` (no struct fields).
 Underlying Go kind: `string` (no struct fields).
 
 
+### `SessionSpawnRequest`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `task` | string |  |  |
+| `clientMutationId` | string |  |  |
+
+
 ### `SessionStatusArguments`
 
 | Field | Go type | Omitempty | Embedded |
@@ -5463,6 +5518,9 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `hubId` | string |  |  |
+| `peerKey` | string | yes |  |
+| `challenge` | string | yes |  |
+| `proof` | string | yes |  |
 
 
 ### `SessionToolsPeerResponse`
@@ -5470,6 +5528,9 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `hubId` | string |  |  |
+| `peerKey` | string | yes |  |
+| `challenge` | string | yes |  |
+| `proof` | string | yes |  |
 
 
 ### `SessionURL`
@@ -5634,6 +5695,7 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `id` | string |  |  |
+| `name` | string | yes |  |
 | `userAgent` | string |  |  |
 | `createdAt` | int64 |  |  |
 | `lastUsedAt` | int64 |  |  |
@@ -5933,6 +5995,7 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `ref` | string |  |  |
+| `clientMutationId` | string | yes |  |
 | `editedInput` | string | yes |  |
 | `label` | string | yes |  |
 | `modelProvider` | string | yes |  |
@@ -6106,6 +6169,21 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `ref` | string |  |  |
+
+
+### `ThreadMeters`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `contextPressure` | float64 | yes |  |
+| `contextUsed` | int | yes |  |
+| `contextWindow` | int | yes |  |
+| `contextAssumed` | bool | yes |  |
+| `compactionThreshold` | int | yes |  |
+| `usage` | \*[appwire.EvenerUsage](#evenerusage) | yes |  |
+| `cost` | string | yes |  |
+| `workMillis` | int64 | yes |  |
+| `activeTurnStartedAt` | int64 | yes |  |
 
 
 ### `ThreadModelChangedParams`
@@ -6344,6 +6422,7 @@ Underlying Go kind: `string` (no struct fields).
 | `capabilities` | \*[appwire.ThreadCapabilities](#threadcapabilities) | yes |  |
 | `activeTurnId` | string | yes |  |
 | `endedTurnId` | string | yes |  |
+| `meters` | \*[appwire.ThreadMeters](#threadmeters) | yes |  |
 
 
 ### `ThreadTranscriptListParams`

@@ -39,8 +39,7 @@ func requireOnlyStableWatchReceipts(t *testing.T, fixture *stableWatchRuntimeFix
 func stableWatchSettlementRetrying(jm *jobManager, deliveryID string) bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	_, retrying := jm.stableWatchSettlementRetries[deliveryID]
-	return retrying
+	return jm.watchSends.HasRetry(deliveryID)
 }
 
 // requireSettlementRetryAcknowledges runs the settlement retry and requires it
@@ -249,7 +248,7 @@ func TestSupersededFramePrunedFireIsNotDeliverableBeforeItsReplacementCommits(t 
 		if !drained && event.Kind == jobstore.EventWatchSendPending &&
 			event.WatchSend != nil && event.WatchSend.DeliveryID != superseded.DeliveryID && event.WatchSend.UpdateSeq > superseded.UpdateSeq {
 			drained = true
-			inWindow = jm.pendingWatchSendDeliveries(nil)
+			inWindow = jm.pendingWatchSendDeliveries()
 			delivered, drainErr = jm.deliverPendingWatchSend(cfg, superseded, false)
 		}
 		return originalAppend(event)
@@ -356,7 +355,7 @@ func TestFailedReplacementLeavesThePublishedFrameWithItsOwnFire(t *testing.T) {
 	// The reservation must be gone too: the frame is deliverable again, and a
 	// claim still held would keep it from ever being taken.
 	jm.mu.Lock()
-	_, reserved := jm.deliveringWatchSends[superseded.DeliveryID]
+	reserved := jm.watchSends.Claimed(superseded.DeliveryID)
 	jm.mu.Unlock()
 	if reserved {
 		t.Fatalf("the plan's reservation on %s outlived the failed persist", superseded.DeliveryID)
@@ -416,7 +415,7 @@ func TestSupersededTranscribedCallerFrameKeepsItsFire(t *testing.T) {
 	attempts := failAppendN(jm, jobstore.EventWatchSendDelivered, 1000)
 	fireCommunicate(jm, "transcribed-first")
 	drainAndAccept(t, s)
-	first := jm.pendingWatchSendDeliveries(nil)
+	first := jm.pendingWatchSendDeliveries()
 	if len(first) != 1 {
 		t.Fatalf("pending frames after the failing settle = %d, want the transcribed frame alone", len(first))
 	}
@@ -432,7 +431,7 @@ func TestSupersededTranscribedCallerFrameKeepsItsFire(t *testing.T) {
 	}
 
 	fireCommunicate(jm, "transcribed-second")
-	pending := jm.pendingWatchSendDeliveries(nil)
+	pending := jm.pendingWatchSendDeliveries()
 	if len(pending) != 1 {
 		t.Fatalf("pending frames after the coalesce = %d, want 1", len(pending))
 	}
@@ -500,7 +499,7 @@ func TestFailedAcknowledgementOfRetiredFrameKeepsNoNote(t *testing.T) {
 	jm.releaseStableWatchReceipt(first.DeliveryID)
 	jm.noteUnsettledWatchSend(cfg, first, false)
 	jm.mu.Lock()
-	_, noted := jm.unsettledWatchSends[first.DeliveryID]
+	noted := jm.watchSends.Unsettled(first.DeliveryID)
 	jm.mu.Unlock()
 	if noted {
 		t.Fatal("a retired frame's failed acknowledgement was kept")
@@ -520,7 +519,7 @@ func TestCoalescedFramePublishedOnlyAfterItsReceiptIsPromoted(t *testing.T) {
 	first := fixture.requireOnePending(t).state
 	visibleWithoutReceipt := false
 	jm.watchReceiptBoundary = func() {
-		for _, p := range jm.pendingWatchSendDeliveries(nil) {
+		for _, p := range jm.pendingWatchSendDeliveries() {
 			if p.state.DeliveryID != first.DeliveryID && jm.stableWatchReceipt(p.state.DeliveryID) == nil {
 				visibleWithoutReceipt = true
 			}

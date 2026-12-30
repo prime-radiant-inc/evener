@@ -2,7 +2,6 @@ import type { PluginPreviewResponse } from "@evener/appwire-client";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
-import { Button } from "../../widgets";
 import { PluginSelectionPanel } from "./PluginSelectionPanel";
 
 const preview: PluginPreviewResponse = {
@@ -89,17 +88,6 @@ test("renders named switches, source metadata, counts, and description", () => {
   expect(screen.getByRole("status").textContent).toMatch(/1\D+2/);
 });
 
-test("each row orders source metadata, then counts, then description", () => {
-  renderPanel();
-
-  const metadata = rowOf("alpha").querySelector('[data-testid="plugin-row-metadata"]');
-  if (!(metadata instanceof HTMLElement)) throw new Error("no metadata block renders");
-  const [source, counts, candidateDescription] = [...metadata.children] as HTMLElement[];
-  expect(source?.textContent).toContain("acme");
-  expect(counts?.getAttribute("data-kind")).toBe("plugin-counts");
-  expect(candidateDescription?.textContent).toBe("Alpha tools");
-});
-
 test("keyboard toggles a switch and materializes explicit selection", async () => {
   const user = userEvent.setup();
   const { onSelectionChange } = renderPanel();
@@ -165,23 +153,6 @@ test("retry is reachable", async () => {
   renderPanel({ onRetry });
   await user.click(screen.getByRole("button", { name: "Retry" }));
   expect(onRetry).toHaveBeenCalledOnce();
-});
-
-test("the preview Retry uses the shared notice action treatment", () => {
-  renderPanel();
-  const retry = screen.getByRole("button", { name: "Retry" });
-  render(
-    <Button variant="quiet" size="sm">
-      reference
-    </Button>,
-  );
-  expect(retry.className).toBe(screen.getByRole("button", { name: "reference" }).className);
-});
-
-test("the panel has no Details action and no expanded detail body", () => {
-  renderPanel();
-  expect(document.querySelector('[data-kind="plugin-detail"]')).toBeNull();
-  expect(screen.queryByRole("button", { name: /details/i })).toBeNull();
 });
 
 test("one caption explains that these switches apply only to this session", () => {

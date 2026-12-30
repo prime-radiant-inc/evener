@@ -25,6 +25,12 @@ const remoteHubNamespace = "local"
 // empty) and defaults the source to "local". A non-empty rawRef must name this
 // source; any other source is refused with "source not found: <id>" rather than
 // silently retargeted, mirroring LocalDaemonSource.localEntryForRefMode.
+//
+// Only the ref may be forwarded from the result, never its ThreadID as the
+// request's threadId. A ref outlives the session instance behind it, so after a
+// Clear its suffix names the replaced one, and the remote hub's reads prefer a
+// threadId to the ref. A request forwards the caller's own threadId, empty
+// included.
 func (s *RemoteHubSource) toRemoteRef(rawRef, threadID string) (appwire.Ref, error) {
 	rawRef = strings.TrimSpace(rawRef)
 	if rawRef == "" {
@@ -443,14 +449,17 @@ func (s *RemoteHubSource) fromRemoteThread(thread appwire.Thread, forwarded appw
 	for index := range thread.Evener.PendingEscalations {
 		thread.Evener.PendingEscalations[index].Ref = s.fromRemoteNestedRef(thread.Evener.PendingEscalations[index].Ref)
 	}
-	// A queued or pending steering input carries its author on the mutation
-	// entry. Left untranslated, a remote-local Manager author would read as
+	// The queue and pending mutations can arrive independently. Left
+	// untranslated, a remote-local author would read as
 	// this controller's own namespace — wrong session on an id collision,
 	// source-not-found otherwise — while the transcript actors beside it are
 	// host-qualified.
 	for index := range thread.Evener.PendingMutations {
 		mutation := &thread.Evener.PendingMutations[index]
-		mutation.Actor = s.projectManagerActor(mutation.Actor)
+		mutation.Actor = s.projectSessionActor(mutation.Actor)
+	}
+	for index, actor := range thread.Evener.Queue.Actors {
+		thread.Evener.Queue.Actors[index] = s.projectSessionActor(actor)
 	}
 	s.fromRemoteDiagnostics(thread.Evener.Diagnostics)
 	// The remote hub stamps its own origin-relative image URLs into the thread;
@@ -482,26 +491,26 @@ func (s *RemoteHubSource) fromRemoteNestedRef(raw string) string {
 }
 
 func (s *RemoteHubSource) translateItemActor(item *appwire.ThreadItem) {
-	if item.Actor != nil && item.Actor.Kind == "manager" {
-		actor := s.projectManagerActor(*item.Actor)
+	if item.Actor != nil && (item.Actor.Kind == "manager" || item.Actor.Kind == "agent") {
+		actor := s.projectSessionActor(*item.Actor)
 		item.Actor = &actor
 	}
 }
 
-// projectManagerActor moves a manager author's ref into the controller
-// namespace; every other actor is returned unchanged, and a ref already
-// qualified by another hub passes through fromRemoteNestedRef byte-for-byte.
-func (s *RemoteHubSource) projectManagerActor(actor appwire.SessionActor) appwire.SessionActor {
-	if actor.Kind != "manager" {
-		return actor
+// Only the ref changes namespace. The author's bare session ID identifies
+// the instance that wrote the input even if its stable ref has since moved.
+func (s *RemoteHubSource) projectSessionActor(actor appwire.SessionActor) appwire.SessionActor {
+	switch actor.Kind {
+	case "manager":
+		actor.ManagerRef = s.fromRemoteNestedRef(actor.ManagerRef)
+	case "agent":
+		actor.AgentRef = s.fromRemoteNestedRef(actor.AgentRef)
 	}
-	projected := actor
-	projected.ManagerRef = s.fromRemoteNestedRef(actor.ManagerRef)
-	return projected
+	return actor
 }
 
 // translateItemRefs applies the ref translation every remote item receives: its
-// manager actor, its authorship refs, and a hub-authored delegate payload's
+// session actor, its authorship refs, and a hub-authored delegate payload's
 // child ref.
 func (s *RemoteHubSource) translateItemRefs(item *appwire.ThreadItem) {
 	s.translateItemActor(item)
@@ -530,21 +539,49 @@ func (s *RemoteHubSource) translateRawTurnItems(raw json.RawMessage) json.RawMes
 // Visit only the typed item actor, preserving unknown fields and payload strings.
 func (s *RemoteHubSource) translateRawItemActor(raw json.RawMessage) json.RawMessage {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+	if json.Unmarshal(raw, &fields) != nil || fields["actor"] == nil {
 		return raw
 	}
+	actor := s.translateRawActor(fields["actor"])
+	if bytes.Equal(actor, fields["actor"]) {
+		return raw
+	}
+	fields["actor"] = actor
+	encoded, _ := json.Marshal(fields)
+	return encoded
+}
+
+func (s *RemoteHubSource) translateRawActor(raw json.RawMessage) json.RawMessage {
 	var actor map[string]json.RawMessage
-	if json.Unmarshal(fields["actor"], &actor) != nil || actor == nil {
+	if json.Unmarshal(raw, &actor) != nil || actor == nil {
 		return raw
 	}
 	var kind, ref string
-	if json.Unmarshal(actor["kind"], &kind) != nil || kind != "manager" || json.Unmarshal(actor["managerRef"], &ref) != nil {
+	if json.Unmarshal(actor["kind"], &kind) != nil || (kind != "manager" && kind != "agent") {
 		return raw
 	}
-	actor["managerRef"], _ = json.Marshal(s.fromRemoteNestedRef(ref))
-	fields["actor"], _ = json.Marshal(actor)
-	encoded, _ := json.Marshal(fields)
+	field := kind + "Ref"
+	if json.Unmarshal(actor[field], &ref) != nil {
+		return raw
+	}
+	actor[field], _ = json.Marshal(s.fromRemoteNestedRef(ref))
+	encoded, _ := json.Marshal(actor)
 	return encoded
+}
+
+// Both the snapshot and its two independent notifications carry authors.
+// Only the queue contains bare actors; mutations wrap them like items do.
+func (s *RemoteHubSource) translateRawInputActors(fields map[string]json.RawMessage) {
+	if mutations, ok := fields["pendingMutations"]; ok {
+		fields["pendingMutations"] = s.rewriteRawArray(mutations, s.translateRawItemActor)
+	}
+	if raw, ok := fields["queue"]; ok {
+		var queue map[string]json.RawMessage
+		if json.Unmarshal(raw, &queue) == nil && queue["actors"] != nil {
+			queue["actors"] = s.rewriteRawArray(queue["actors"], s.translateRawActor)
+			fields["queue"], _ = json.Marshal(queue)
+		}
+	}
 }
 
 // translateThreadRaw rewrites a thread object's ref-bearing fields at the JSON
@@ -618,12 +655,7 @@ func (s *RemoteHubSource) translateThreadRaw(raw json.RawMessage, forwarded appw
 		if rawEscalations, ok := evenerFields[pendingEscalationsField]; ok && len(rawEscalations) > 0 {
 			evenerFields[pendingEscalationsField] = s.translatePendingEscalationsRaw(rawEscalations)
 		}
-		// Pending steering input entries carry the same "actor" object as a
-		// transcript item, so the per-entry rewriter that projects item actors
-		// applies unchanged: only actor.managerRef moves, unknown fields stay.
-		if rawMutations, ok := evenerFields["pendingMutations"]; ok && len(rawMutations) > 0 {
-			evenerFields["pendingMutations"] = s.rewriteRawArray(rawMutations, s.translateRawItemActor)
-		}
+		s.translateRawInputActors(evenerFields)
 		encoded, err := json.Marshal(evenerFields)
 		if err != nil {
 			return nil, err

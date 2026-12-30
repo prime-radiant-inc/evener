@@ -13,19 +13,56 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 )
 
-// The existing raw-record hook parks a real assistant append before Session
-// adopts its frontier. Reads must not expose that entry with an older graph,
-// even when another index handle has already consumed the raw bytes.
-func TestThreadReadProvenanceAtRawRecordBoundary(t *testing.T) {
-	for _, catchUp := range []bool{false, true} {
-		name := "direct"
-		if catchUp {
-			name = "shared-index-caught-up"
-		}
-		t.Run(name, func(t *testing.T) {
+// The raw-record hook parks a real assistant append before Session adopts its
+// frontier. Reads must not expose that entry with an older graph, even when
+// another index handle has already consumed the raw bytes.
+func TestThreadReadProvenanceAtPublishedBoundary(t *testing.T) {
+	catchUp := []struct {
+		name string
+		run  func(t *testing.T, srv *Server, threadID string, raw transcript.Record)
+	}{
+		{name: "direct"},
+		{
+			name: "shared-index-caught-up",
+			run: func(t *testing.T, srv *Server, threadID string, raw transcript.Record) {
+				t.Helper()
+				h := srv.appHistories.get(threadID)
+				idx, err := h.cache.Acquire(h.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = idx.CatchUpTo(raw.Offset + raw.Length)
+				h.cache.Release(idx)
+				if err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "separate-handle-caught-up",
+			run: func(t *testing.T, srv *Server, threadID string, raw transcript.Record) {
+				t.Helper()
+				h := srv.appHistories.get(threadID)
+				idx, err := transcriptindex.Open(h.path, transcriptindex.DirFor(h.path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = idx.CatchUpTo(raw.Offset + raw.Length)
+				if closeErr := idx.Close(); closeErr != nil {
+					t.Fatal(closeErr)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range catchUp {
+		t.Run(tc.name, func(t *testing.T) {
 			const alpha, beta, askID = "raw-alpha-719", "raw-beta-831", "raw-beta-ask"
 			alphaArgs, err := json.Marshal(map[string]any{"content": alpha, "next": "send_and_end_turn", "output": map[string]any{"message": "", "data": map[string]any{}, "artifacts": []string{}}})
 			if err != nil {
@@ -121,17 +158,8 @@ func TestThreadReadProvenanceAtRawRecordBoundary(t *testing.T) {
 				}
 			}
 			t.Logf("Beta actual request recorded before Session adoption: request=%s frontier=%s", raw.Turn.ConversationProvenance.RequestID, raw.Turn.ConversationFrontier.ID)
-			if catchUp {
-				h := srv.appHistories.get(threadID)
-				idx, err := h.cache.Acquire(h.path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				err = idx.CatchUpTo(raw.Offset + raw.Length)
-				h.cache.Release(idx)
-				if err != nil {
-					t.Fatal(err)
-				}
+			if tc.run != nil {
+				tc.run(t, srv, threadID, raw)
 			}
 			calls := source.calls.Load()
 			during := read()

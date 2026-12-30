@@ -10,10 +10,8 @@ import (
 var errInvalidAPILog = errors.New("invalid --api-log")
 
 // parseAPILog maps the --api-log flag value to the durable API-request logging
-// decision. API-request logging is opt-in: empty means off, matching the flag's
-// documented default, so a session that did not ask to be recorded keeps its
-// ownership file empty instead of persisting every provider request and
-// response body.
+// decision. An empty value selects the default, off. The session still
+// holds its ownership file and keeps any complete records from earlier runs.
 func parseAPILog(value string) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", "off":

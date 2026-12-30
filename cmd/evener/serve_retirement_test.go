@@ -358,15 +358,12 @@ func dispatchDaemonRPC(srv *clearIdentityServer, method string, params any) (any
 // channel. Cleanup forces a shutdown if the test left the daemon running.
 func runRetireServe(t *testing.T, deps serveDeps, state *clearTestState, args []string) chan error {
 	t.Helper()
-	done := make(chan error, 1)
-	exited := make(chan struct{})
-	go func() {
-		done <- runServeWithDeps(args, deps)
-		close(exited)
-	}()
+	daemon := newServeTestDaemon(t, func() error {
+		return runServeWithDeps(args, deps)
+	})
 	t.Cleanup(func() {
 		select {
-		case <-exited:
+		case <-daemon.exited:
 			return
 		case <-time.After(100 * time.Millisecond):
 		}
@@ -374,12 +371,12 @@ func runRetireServe(t *testing.T, deps serveDeps, state *clearTestState, args []
 			state.srv.shutdown()
 		}
 		select {
-		case <-exited:
+		case <-daemon.exited:
 		case <-time.After(15 * time.Second):
 			t.Errorf("serve did not exit after forced shutdown")
 		}
 	})
-	return done
+	return daemon.done
 }
 
 // TestServeRetirementAutomaticExpiryReachesRelease is the end-to-end daemon
@@ -850,18 +847,8 @@ func TestServeManualRetirementResponseSurvivesServeCancel(t *testing.T) {
 
 	ctx, cancelCtx := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancelCtx()
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		t.Fatalf("dial rendezvous endpoint: %v", err)
-	}
-	client := appwire.NewClient(transport)
+	client := dialServeTestClient(ctx, t, entry, "serve-retire-http")
 	defer client.Close()
-	client.Start(context.WithoutCancel(ctx))
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "serve-retire-http", Version: "test"},
-	}); err != nil {
-		t.Fatalf("initialize: %v", err)
-	}
 	resp, err := client.DaemonRetire(ctx, appwire.DaemonRetireParams{Identity: daemonIdentityFor(entry)})
 	if err != nil {
 		t.Fatalf("manual retire over HTTP = %v, want the accepted response", err)
@@ -1449,18 +1436,8 @@ func TestServeManualRetirementResponsePrecedesExitCancellation(t *testing.T) {
 
 	ctx, cancelCtx := context.WithTimeout(context.Background(), serveRetireResponseDeadline)
 	defer cancelCtx()
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		t.Fatalf("dial rendezvous endpoint: %v", err)
-	}
-	client := appwire.NewClient(transport)
+	client := dialServeTestClient(ctx, t, entry, "serve-retire-exit-order")
 	defer client.Close()
-	client.Start(context.WithoutCancel(ctx))
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "serve-retire-exit-order", Version: "test"},
-	}); err != nil {
-		t.Fatalf("initialize: %v", err)
-	}
 	resp, err := client.DaemonRetire(ctx, appwire.DaemonRetireParams{Identity: daemonIdentityFor(entry)})
 	if err != nil {
 		// Unblock the exit path so the failure is the ordering violation, not a

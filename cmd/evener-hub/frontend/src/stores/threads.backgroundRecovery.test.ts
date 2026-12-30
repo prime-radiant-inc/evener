@@ -8,6 +8,7 @@ import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { describe, expect, test, vi } from "vitest";
+import { settleProjectionWorkForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
@@ -30,7 +31,7 @@ function connectOutlineFake(selected: string, text: string): FakeClient {
   const fake = connectReadyFakeClient((client) => {
     client.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
     client.on("thread/read", (params) => {
-      const response = currentRead(params.ref ?? selected);
+      const { requestGeneration: _generation, ...response } = currentRead(params.ref ?? selected);
       response.snapshot = { incarnation: "inc-1", length: 1 };
       response.thread.turns = [
         {
@@ -51,7 +52,7 @@ function connectOutlineFake(selected: string, text: string): FakeClient {
           ],
         },
       ];
-      return { ...response, requestGeneration: params.requestGeneration };
+      return { ...response };
     });
     client.on("thread/unsubscribe", () => ({}));
   });
@@ -94,9 +95,9 @@ describe("background transcript recovery", () => {
       // No cached seed may hide the foreground transport failure.
       await cache.clear(HUB);
       let reads = 0;
-      fake.on("thread/read", (params) => {
+      fake.on("thread/read", () => {
         if (++reads === 1) throw new Error("transient foreground read failure");
-        return { ...currentRead(ref), requestGeneration: params.requestGeneration };
+        return (({ requestGeneration: _generation, ...response }) => response)(currentRead(ref));
       });
       const opening = threadsStore
         .getState()
@@ -284,7 +285,7 @@ describe("accepted-copy journal replay", () => {
       const fake = new FakeClient("ready");
       fake.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
       fake.on("thread/read", (params) => {
-        const response = currentRead(params.ref ?? selected);
+        const { requestGeneration: _generation, ...response } = currentRead(params.ref ?? selected);
         response.snapshot = { incarnation: "inc-1", length: 1 };
         response.thread.evener.mutationStateAuthoritative = true;
         response.thread.turns = [
@@ -305,7 +306,7 @@ describe("accepted-copy journal replay", () => {
             ],
           },
         ];
-        return { ...response, requestGeneration: params.requestGeneration };
+        return { ...response };
       });
       fake.on("thread/unsubscribe", () => ({}));
       let queueCalls = 0;
@@ -313,8 +314,12 @@ describe("accepted-copy journal replay", () => {
       let heldThreadId = "";
       const listOptimistic = storage.listOptimistic.bind(storage);
       let wedgeStorage = false;
+      let wedgedReads = 0;
       vi.spyOn(storage, "listOptimistic").mockImplementation(async (ref) => {
-        if (wedgeStorage) throw new Error("the database is busy");
+        if (wedgeStorage) {
+          wedgedReads += 1;
+          throw new Error("the database is busy");
+        }
         return listOptimistic(ref);
       });
       fake.on("turn/queue", () => {
@@ -337,7 +342,7 @@ describe("accepted-copy journal replay", () => {
 
       // A hydration replay may already have asked before the end disposition
       // arrives; count from wherever that leaves the journal.
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await settleProjectionWorkForTests();
       const attemptsBeforeEnd = queueCalls;
 
       // The end disposition consults the replay memo: its ask fails under
@@ -356,7 +361,8 @@ describe("accepted-copy journal replay", () => {
         .getState()
         .refreshThread(selected)
         .catch(() => undefined);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await vi.waitFor(() => expect(wedgedReads).toBeGreaterThan(0));
+      await settleProjectionWorkForTests();
       expect(queueCalls).toBe(attemptsBeforeEnd + 1);
       wedgeStorage = false;
       expect(await storage.getOptimistic("m1")).toBeDefined();
@@ -412,7 +418,7 @@ describe("accepted-copy journal replay", () => {
       const fake = new FakeClient("ready");
       fake.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
       fake.on("thread/read", (params) => {
-        const response = currentRead(params.ref ?? selected);
+        const { requestGeneration: _generation, ...response } = currentRead(params.ref ?? selected);
         response.snapshot = { incarnation: "inc-1", length: 1 };
         response.thread.evener.mutationStateAuthoritative = true;
         // The daemon now presents the REPLACEMENT instance.
@@ -435,7 +441,7 @@ describe("accepted-copy journal replay", () => {
             ],
           },
         ];
-        return { ...response, requestGeneration: params.requestGeneration };
+        return { ...response };
       });
       fake.on("thread/unsubscribe", () => ({}));
       connectionStore.getState().connect(fake);

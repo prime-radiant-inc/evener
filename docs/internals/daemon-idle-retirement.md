@@ -10,8 +10,9 @@ The mechanism is daemon-owned. The daemon runs its own idle timer; the Hub
 observes and recovers, and never signals a process to retire it. Detached
 external processes (shell jobs, delegates' worktrees) keep their existing
 independent lifetime — retirement does not sweep them away. Session scratch is
-kept across retirement, with its regenerable caches pruned, and the resumed
-session reopens it. It is deleted when the hub archives or deletes the session.
+kept across retirement and the resumed session reopens it; the temp directory,
+with the redirected caches in it, goes. Scratch is deleted when the hub archives
+or deletes the session.
 
 ## Configuration
 
@@ -42,7 +43,10 @@ already running. One runtime adjustment applies to running compatible daemons:
 archiving a session sends `evener/daemon/idle-timeout/set` to shorten its
 compatible daemon's idle timeout to 1 minute (or keeps the hub default if
 already shorter — even overriding `daemon_idle_timeout = "0s"`), and
-unarchiving restores the hub's configured timeout. `0s` means "no timer", never
+unarchiving restores the hub's configured timeout. The decision belongs to the
+conversation: after a `/clear` it reaches the daemon that serves the replacement
+session, also when that daemon was started later. An older daemon of the replaced
+session that is still ending keeps its timeout. `0s` means "no timer", never
 "use the default": an omitted field and an explicit `0s` stay distinct.
 
 The snippets above illustrate the lifecycle flags only. In a reader's
@@ -93,6 +97,14 @@ transcript, environment and lane ownership can be preserved; the delegate's
 worktree is kept so a later resume finds it, and so is its scratch. A missing runtime
 pointer is never treated as proof of eligibility — uncertain state blocks.
 
+The [full evidence check](../../agent/internal/retirement/evidence.go) reads
+`jobs.jsonl` through the last byte without repairing it. A live job manager
+requires a complete journal whose identity, size and modification time stay
+the same throughout the read. A delegate without a live runtime can lack the
+journal only if its `jobs/` output directory is also absent. The check also
+reads that delegate's saved client mutations and tasks so corrupt snapshots
+block retirement before the next restore.
+
 ## Recovery
 
 The next message to a retired session resumes the same saved root. The retry
@@ -125,7 +137,9 @@ list must not be read as a complete inventory of OS processes. Incompatible
 lifecycle and `CanRetire: false`. Compatible archived rows retain their live
 lifecycle (reflecting the shortened archive timeout) while showing
 `Archived: true` and `CanRetire: false`, because archived sessions retire
-automatically on their shortened timeout.
+automatically on their shortened timeout. The daemon of a cleared conversation
+is archived when that conversation is; a decision on the replacement session
+itself counts only while the conversation has none.
 
 Rows show status, name, exceptional state chips (archived, incompatible, stale
 probe, retiring), PID, uptime, and live retirement or blocker summary. Inline

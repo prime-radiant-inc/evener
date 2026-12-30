@@ -1,17 +1,15 @@
 // queueRowInsert.ts: the pub/sub bridge that lets the transcript's pending
 // rows (the live-edge trailing region, a sibling of Composer under
-// ConversationBody) hand a queued entry's text back to that ref's Composer
+// ConversationBody) hand a saved message back to that ref's Composer
 // without either side depending on the other's internals - the pending rows
 // never import Composer, and Composer never imports the pending stack.
 // Mirrors quoteInsert.ts (the same vanilla-store-keyed-by-ref shape the rest
 // of this pane's cross-component seams use), because the pending stack sits
 // in the transcript tree while the restore target sits in the footer, exactly
-// SelectionQuote's geometry. A request can also activate a recovery record's
-// editing (the "Edit message" affordance a refused-recovery row carries): the
-// record rides the same one-shot channel so the Composer's own recovery
-// activation lease - which only it can hold - stays the single owner.
+// SelectionQuote's geometry. The record rides a one-shot channel so the
+// Composer's own recovery activation lease - which only it can hold - stays the
+// single owner.
 
-import type { ComposerMention } from "@evener/appwire-client";
 import { useMemo } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
@@ -22,19 +20,9 @@ export interface QueueRowRestoreRequest {
   // read as two separate events, not one already handled (quoteInsert's same
   // rule for quoting the same line twice).
   id: number;
-  text: string;
-  // The entry's canonical skill/command selections, restored as chips the way
-  // the queue strip's edit path restored them (useComposerActions'
-  // restoreTextToComposer signature).
-  skillNames?: readonly string[];
-  commandNames?: readonly string[];
-  // The entry's own mention offsets (command/skill markers at their authored
-  // positions). Restoring without them re-derives mentions from every marker
-  // occurrence in the text; with them the authored selection is the one that
-  // survives the edit round-trip - the retired strip's own rule.
-  mentions?: readonly ComposerMention[];
-  // A refused-recovery row's Edit affordance: the record whose composition the
-  // composer must re-open under its own recovery lease.
+  // A recovery row's Edit affordance, or a message its queue handed back: the
+  // record whose composition the composer must re-open under its own recovery
+  // lease.
   recoveryRecord?: MutationRecoveryRecord;
   // A durable outbox row's Edit affordance: the row the composer must claim
   // (the encoding/lease gates run there, before the claim, exactly where
@@ -82,11 +70,9 @@ export function consumeQueueRowRestore(ref: string): void {
 }
 
 /** Bounded wait for `ref`'s pending restore request to be consumed by a
- * mounted composer. The queued row's loser-safe edit removes its queue entry
- * only after this resolves true; a seat with no composer resolves false at
- * the deadline and the row stays queued. The wait resolves on the store's
- * own subscription (a mounted composer consumes in a single effect tick),
- * with the deadline only as the composer-less seat's honest way out. */
+ * mounted composer. A seat with no composer resolves false at the deadline. The
+ * wait resolves on the store's own subscription, with the deadline only as the
+ * composer-less seat's honest way out. */
 export function waitForQueueRowRestoreConsumed(ref: string, deadlineMs = 2000): Promise<boolean> {
   const state = store.getState();
   if (!state.requests.has(ref)) return Promise.resolve(true);

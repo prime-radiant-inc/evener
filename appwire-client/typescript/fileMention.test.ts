@@ -19,6 +19,7 @@ import {
   scoreFileMention,
   spliceFileMention,
 } from "./fileMention";
+import { deferred } from "./testing/deferred";
 import type { FileSearchItem, FilesSearchResponse, HostRequestParams, MethodName, MethodTypes } from "./types.gen";
 
 interface RankFixture {
@@ -34,22 +35,6 @@ interface RankFixture {
 
 const rankFixture = JSON.parse(rankCasesRaw) as RankFixture;
 
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  reject: (err: unknown) => void;
-}
-
-function makeDeferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (err: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 function makeFakeRequestClient(
   impl: (method: MethodName, params: unknown) => Promise<unknown>,
 ): Pick<AppwireClientLike, "request"> & { calls: Array<{ method: MethodName; params: unknown }> } {
@@ -60,6 +45,22 @@ function makeFakeRequestClient(
       calls.push({ method, params });
       return impl(method, params) as Promise<MethodTypes[M]["result"]>;
     },
+  };
+}
+
+type FileMentionSearchInput = Parameters<ReturnType<typeof createFileMentionStore>["search"]>[0];
+
+function searchInput(
+  client: FileMentionSearchInput["client"],
+  query: string,
+  overrides: Partial<Pick<FileMentionSearchInput, "target" | "immediate">> = {},
+): FileMentionSearchInput {
+  return {
+    client,
+    target: { kind: "session", ref: "local:s1" },
+    query,
+    enabled: true,
+    ...overrides,
   };
 }
 
@@ -86,212 +87,106 @@ describe("fileMention ranker parity", () => {
 });
 
 describe("parseFileMentionToken", () => {
-  it("parses valid unquoted boundaries and mid-token carets", () => {
-    expect(parseFileMentionToken("@src/app", 8)).toEqual({
-      start: 0,
-      end: 8,
-      query: "src/app",
-      quoted: false,
-    });
-    expect(parseFileMentionToken("@", 1)).toEqual({
-      start: 0,
-      end: 1,
-      query: "",
-      quoted: false,
-    });
-    expect(parseFileMentionToken("check @foo/bar.ts", 17)).toEqual({
-      start: 6,
-      end: 17,
-      query: "foo/bar.ts",
-      quoted: false,
-    });
-    expect(parseFileMentionToken("line1\n@readme", 13)).toEqual({
-      start: 6,
-      end: 13,
-      query: "readme",
-      quoted: false,
-    });
-    for (const delim of ["(", "[", "{", "<", '"', "'", "`"]) {
-      expect(parseFileMentionToken(`${delim}@foo`, 5)).toEqual({
-        start: 1,
-        end: 5,
-        query: "foo",
-        quoted: false,
-      });
-    }
+  it.each([
+    ["@src/app", 8, { start: 0, end: 8, query: "src/app", quoted: false }],
+    ["@", 1, { start: 0, end: 1, query: "", quoted: false }],
+    ["check @foo/bar.ts", 17, { start: 6, end: 17, query: "foo/bar.ts", quoted: false }],
+    ["line1\n@readme", 13, { start: 6, end: 13, query: "readme", quoted: false }],
+    ["(@foo", 5, { start: 1, end: 5, query: "foo", quoted: false }],
+    ["[@foo", 5, { start: 1, end: 5, query: "foo", quoted: false }],
+    ["{@foo", 5, { start: 1, end: 5, query: "foo", quoted: false }],
+    ["<@foo", 5, { start: 1, end: 5, query: "foo", quoted: false }],
+    ['"@foo', 5, { start: 1, end: 5, query: "foo", quoted: false }],
+    ["'@foo", 5, { start: 1, end: 5, query: "foo", quoted: false }],
+    ["`@foo", 5, { start: 1, end: 5, query: "foo", quoted: false }],
     // Mid-token caret keeps query before caret while spanning the full token end.
-    expect(parseFileMentionToken("open @src/file.ts later", 10)).toEqual({
-      start: 5,
-      end: 17,
-      query: "src/",
-      quoted: false,
-    });
-    expect(parseFileMentionToken("@src/main.go", 7)).toEqual({
-      start: 0,
-      end: 12,
-      query: "src/ma",
-      quoted: false,
-    });
-    expect(parseFileMentionToken("see @src/main.go, please", 11)).toEqual({
-      start: 4,
-      end: 16,
-      query: "src/ma",
-      quoted: false,
-    });
-    expect(parseFileMentionToken("see (@src/main.go.)", 12)).toEqual({
-      start: 5,
-      end: 17,
-      query: "src/ma",
-      quoted: false,
-    });
-    expect(parseFileMentionToken("edit @src/routes/[id]/page.tsx now", 20)).toEqual({
-      start: 5,
-      end: 30,
-      query: "src/routes/[id",
-      quoted: false,
-    });
+    ["open @src/file.ts later", 10, { start: 5, end: 17, query: "src/", quoted: false }],
+    ["@src/main.go", 7, { start: 0, end: 12, query: "src/ma", quoted: false }],
+    ["see @src/main.go, please", 11, { start: 4, end: 16, query: "src/ma", quoted: false }],
+    ["see (@src/main.go.)", 12, { start: 5, end: 17, query: "src/ma", quoted: false }],
+    ["edit @src/routes/[id]/page.tsx now", 20, { start: 5, end: 30, query: "src/routes/[id", quoted: false }],
+  ] as const)("parses valid unquoted boundaries and mid-token carets: %j at %d", (text, caret, expected) => {
+    expect(parseFileMentionToken(text, caret)).toEqual(expected);
   });
 
-  it('parses quoted @"... tokens including spaces and rejects invalid chars', () => {
-    expect(parseFileMentionToken('@"my notes', 10)).toEqual({
-      start: 0,
-      end: 10,
-      query: "my notes",
-      quoted: true,
-    });
-    expect(parseFileMentionToken('open @"my notes"', 15)).toEqual({
-      start: 5,
-      end: 16,
-      query: "my notes",
-      quoted: true,
-    });
-    expect(parseFileMentionToken('open @"my notes" "other"', 10)).toEqual({
-      start: 5,
-      end: 10,
-      query: "my ",
-      quoted: true,
-    });
+  it.each([
+    ['@"my notes', 10, { start: 0, end: 10, query: "my notes", quoted: true }],
+    ['open @"my notes"', 15, { start: 5, end: 16, query: "my notes", quoted: true }],
+    ['open @"my notes" "other"', 10, { start: 5, end: 10, query: "my ", quoted: true }],
+  ] as const)(
+    'parses quoted @"... tokens including spaces and rejects invalid chars: %j at %d',
+    (text, caret, expected) => {
+      expect(parseFileMentionToken(text, caret)).toEqual(expected);
+    },
+  );
+
+  it.each([
     // Past closing quote is no longer active.
-    expect(parseFileMentionToken('open @"my notes"', 16)).toBeNull();
-    expect(parseFileMentionToken('open @"my\nnotes', 15)).toBeNull();
-    expect(parseFileMentionToken('open @"my\rnotes', 15)).toBeNull();
-    expect(parseFileMentionToken('foo@"bar', 8)).toBeNull();
-    // Unclosed quoted query must end at caret and never consume trailing prose or cross a newline.
-    const unclosedWithProse = 'check @"release existing prose';
-    expect(parseFileMentionToken(unclosedWithProse, 'check @"release'.length)).toEqual({
-      start: 6,
-      end: 15,
-      query: "release",
-      quoted: true,
-    });
-    expect(parseFileMentionToken('check @"release\n"later"', 'check @"release'.length)).toEqual({
-      start: 6,
-      end: 15,
-      query: "release",
-      quoted: true,
-    });
-    // Unfinished quoted mention before another quoted phrase on the same line keeps end = caret.
-    expect(parseFileMentionToken('check @"release and check "v2"', 'check @"release'.length)).toEqual({
-      start: 6,
-      end: 15,
-      query: "release",
-      quoted: true,
-    });
-    // Caret inside a closed quoted mention caps end at caret; adjacent closing quote is consumed at caret.
-    expect(parseFileMentionToken('check @"my notes" and "v2"', 11)).toEqual({
-      start: 6,
-      end: 11,
-      query: "my ",
-      quoted: true,
-    });
-    expect(parseFileMentionToken('check @"my notes", next', 11)).toEqual({
-      start: 6,
-      end: 11,
-      query: "my ",
-      quoted: true,
-    });
-    // Unrelated inch mark later on the line must not stop an adjacent closing quote at caret.
-    expect(parseFileMentionToken('@"my notes" compare the 13" display', 10)).toEqual({
-      start: 0,
-      end: 11,
-      query: "my notes",
-      quoted: true,
-    });
-    // Unfinished quoted mention before another @"..." reference preserves the trailing @" reference.
-    expect(parseFileMentionToken('@"release @".env backups/config"', 9)).toEqual({
-      start: 0,
-      end: 9,
-      query: "release",
-      quoted: true,
-    });
-    expect(parseFileMentionToken('@"release @".env', 9)).toEqual({
-      start: 0,
-      end: 9,
-      query: "release",
-      quoted: true,
-    });
-    // Mid-token quoted mention stops at caret rather than scanning past it.
-    expect(parseFileMentionToken('@"my notes" @".env backups/config"', 5)).toEqual({
-      start: 0,
-      end: 5,
-      query: "my ",
-      quoted: true,
-    });
+    ['open @"my notes"', 16],
+    ['open @"my\nnotes', 15],
+    ['open @"my\rnotes', 15],
+    ['foo@"bar', 8],
+  ] as const)('parses quoted @"... tokens including spaces and rejects invalid chars: %j at %d', (text, caret) => {
+    expect(parseFileMentionToken(text, caret)).toBeNull();
   });
 
-  it('decodes escaped quotes and backslashes inside @"..." and supports dir drill-in round-trips', () => {
-    expect(parseFileMentionToken('@"Q1 \\"drafts\\"/"', 16)).toEqual({
-      start: 0,
-      end: 17,
-      query: 'Q1 "drafts"/',
-      quoted: true,
-    });
-    expect(parseFileMentionToken('@"dir\\\\a \\"b\\""', 14)).toEqual({
-      start: 0,
-      end: 15,
-      query: 'dir\\a "b"',
-      quoted: true,
-    });
-    expect(parseFileMentionToken('@"Q1 \\"drafts\\""', 10)).toEqual({
-      start: 0,
-      end: 10,
-      query: 'Q1 "dra',
-      quoted: true,
-    });
+  it.each([
+    // Unclosed quoted query must end at caret and never consume trailing prose or cross a newline.
+    ['check @"release existing prose', 'check @"release'.length, { start: 6, end: 15, query: "release", quoted: true }],
+    ['check @"release\n"later"', 'check @"release'.length, { start: 6, end: 15, query: "release", quoted: true }],
+    // Unfinished quoted mention before another quoted phrase on the same line keeps end = caret.
+    ['check @"release and check "v2"', 'check @"release'.length, { start: 6, end: 15, query: "release", quoted: true }],
+    // Caret inside a closed quoted mention caps end at caret; adjacent closing quote is consumed at caret.
+    ['check @"my notes" and "v2"', 11, { start: 6, end: 11, query: "my ", quoted: true }],
+    ['check @"my notes", next', 11, { start: 6, end: 11, query: "my ", quoted: true }],
+    // Unrelated inch mark later on the line must not stop an adjacent closing quote at caret.
+    ['@"my notes" compare the 13" display', 10, { start: 0, end: 11, query: "my notes", quoted: true }],
+    // Unfinished quoted mention before another @"..." reference preserves the trailing @" reference.
+    ['@"release @".env backups/config"', 9, { start: 0, end: 9, query: "release", quoted: true }],
+    ['@"release @".env', 9, { start: 0, end: 9, query: "release", quoted: true }],
+    // Mid-token quoted mention stops at caret rather than scanning past it.
+    ['@"my notes" @".env backups/config"', 5, { start: 0, end: 5, query: "my ", quoted: true }],
+  ] as const)(
+    'parses quoted @"... tokens including spaces and rejects invalid chars: %j at %d',
+    (text, caret, expected) => {
+      expect(parseFileMentionToken(text, caret)).toEqual(expected);
+    },
+  );
+
+  it.each([
+    ['@"Q1 \\"drafts\\"/"', 16, { start: 0, end: 17, query: 'Q1 "drafts"/', quoted: true }],
+    ['@"dir\\\\a \\"b\\""', 14, { start: 0, end: 15, query: 'dir\\a "b"', quoted: true }],
+    ['@"Q1 \\"drafts\\""', 10, { start: 0, end: 10, query: 'Q1 "dra', quoted: true }],
+  ] as const)(
+    'decodes escaped quotes and backslashes inside @"..." and supports dir drill-in round-trips: %j at %d',
+    (text, caret, expected) => {
+      expect(parseFileMentionToken(text, caret)).toEqual(expected);
+    },
+  );
+
+  it.each([
     // Past unescaped closing quote on escaped string is inactive.
-    expect(parseFileMentionToken('@"Q1 \\"drafts\\""', 16)).toBeNull();
+    ['@"Q1 \\"drafts\\""', 16],
+  ] as const)(
+    'decodes escaped quotes and backslashes inside @"..." and supports dir drill-in round-trips: %j at %d',
+    (text, caret) => {
+      expect(parseFileMentionToken(text, caret)).toBeNull();
+    },
+  );
+
+  it.each([
     // Paths containing @ (unquoted and quoted) remain active from their opening @.
-    expect(parseFileMentionToken("see @app/@modal/page", 20)).toEqual({
-      start: 4,
-      end: 20,
-      query: "app/@modal/page",
-      quoted: false,
-    });
-    expect(parseFileMentionToken("see @app/@modal/page, next", 15)).toEqual({
-      start: 4,
-      end: 20,
-      query: "app/@modal",
-      quoted: false,
-    });
-    expect(parseFileMentionToken('@"app/@modal/"', 13)).toEqual({
-      start: 0,
-      end: 14,
-      query: "app/@modal/",
-      quoted: true,
-    });
-    expect(parseFileMentionToken('open @"my @notes"', 16)).toEqual({
-      start: 5,
-      end: 17,
-      query: "my @notes",
-      quoted: true,
-    });
-    expect(parseFileMentionToken('open @"@modal/"', 14)).toEqual({
-      start: 5,
-      end: 15,
-      query: "@modal/",
-      quoted: true,
-    });
-  });
+    ["see @app/@modal/page", 20, { start: 4, end: 20, query: "app/@modal/page", quoted: false }],
+    ["see @app/@modal/page, next", 15, { start: 4, end: 20, query: "app/@modal", quoted: false }],
+    ['@"app/@modal/"', 13, { start: 0, end: 14, query: "app/@modal/", quoted: true }],
+    ['open @"my @notes"', 16, { start: 5, end: 17, query: "my @notes", quoted: true }],
+    ['open @"@modal/"', 14, { start: 5, end: 15, query: "@modal/", quoted: true }],
+  ] as const)(
+    'decodes escaped quotes and backslashes inside @"..." and supports dir drill-in round-trips: %j at %d',
+    (text, caret, expected) => {
+      expect(parseFileMentionToken(text, caret)).toEqual(expected);
+    },
+  );
 
   it("stops unquoted forward scan before protected ranges while allowing ordinary bracketed paths", () => {
     expect(parseFileMentionToken("@ma[image 1]", 3, [{ start: 3, end: 12 }])).toEqual({
@@ -336,20 +231,26 @@ describe("parseFileMentionToken", () => {
     });
   });
 
+  it.each([
+    ["user@example.com", 16],
+    ["git@github.com:org/repo", 23],
+    ["https://u:p@host", 16],
+    ["@@foo", 5],
+    ["@@", 2],
+    ["foo@bar", 7],
+    ["@ ", 2],
+    ["user@example.com/@modal", 23],
+    ["@@app/@modal", 12],
+    ["@@modal/", 8],
+    [`@${"a".repeat(FILE_MENTION_MAX_QUERY_LENGTH + 1)}`, FILE_MENTION_MAX_QUERY_LENGTH + 2],
+  ] as const)(
+    "rejects email addresses, URLs, double-@, mid-word @, spaces, and >256 queries: %j at %d",
+    (text, caret) => {
+      expect(parseFileMentionToken(text, caret)).toBeNull();
+    },
+  );
+
   it("rejects email addresses, URLs, double-@, mid-word @, spaces, and >256 queries", () => {
-    expect(parseFileMentionToken("user@example.com", 16)).toBeNull();
-    expect(parseFileMentionToken("git@github.com:org/repo", 23)).toBeNull();
-    expect(parseFileMentionToken("https://u:p@host", 16)).toBeNull();
-    expect(parseFileMentionToken("@@foo", 5)).toBeNull();
-    expect(parseFileMentionToken("@@", 2)).toBeNull();
-    expect(parseFileMentionToken("foo@bar", 7)).toBeNull();
-    expect(parseFileMentionToken("@ ", 2)).toBeNull();
-    expect(parseFileMentionToken("user@example.com/@modal", 23)).toBeNull();
-    expect(parseFileMentionToken("@@app/@modal", 12)).toBeNull();
-    expect(parseFileMentionToken("@@modal/", 8)).toBeNull();
-    expect(
-      parseFileMentionToken(`@${"a".repeat(FILE_MENTION_MAX_QUERY_LENGTH + 1)}`, FILE_MENTION_MAX_QUERY_LENGTH + 2),
-    ).toBeNull();
     expect(
       parseFileMentionToken(`@${"a".repeat(FILE_MENTION_MAX_QUERY_LENGTH)}`, FILE_MENTION_MAX_QUERY_LENGTH + 1),
     ).not.toBeNull();
@@ -632,22 +533,12 @@ describe("createFileMentionStore", () => {
       items: [{ path: "src/main.go", kind: "file" }],
     }));
 
-    const stop1 = store.search({
-      client,
-      target: { kind: "session", ref: "local:s1" },
-      query: "m",
-      enabled: true,
-    });
+    const stop1 = store.search(searchInput(client, "m"));
     await vi.advanceTimersByTimeAsync(FILE_MENTION_DEBOUNCE_MS - 10);
     expect(client.calls).toHaveLength(0);
     stop1();
 
-    const stop2 = store.search({
-      client,
-      target: { kind: "session", ref: "local:s1" },
-      query: "ma",
-      enabled: true,
-    });
+    const stop2 = store.search(searchInput(client, "ma"));
     await vi.advanceTimersByTimeAsync(FILE_MENTION_DEBOUNCE_MS);
     expect(client.calls).toHaveLength(1);
     expect(client.calls[0]).toEqual({
@@ -657,13 +548,7 @@ describe("createFileMentionStore", () => {
     expect(store.getState().settledQuery).toBe("ma");
     stop2();
 
-    store.search({
-      client,
-      target: { kind: "session", ref: "local:s1" },
-      query: "",
-      enabled: true,
-      immediate: true,
-    });
+    store.search(searchInput(client, "", { immediate: true }));
     await vi.advanceTimersByTimeAsync(0);
     expect(client.calls).toHaveLength(2);
     expect(store.getState().settledQuery).toBe("");
@@ -672,9 +557,9 @@ describe("createFileMentionStore", () => {
   it("fences out-of-order responses and narrows optimistically without switching dotfile mode", async () => {
     vi.useFakeTimers();
     const store = createFileMentionStore();
-    const first = makeDeferred<FilesSearchResponse>();
-    const second = makeDeferred<FilesSearchResponse>();
-    const third = makeDeferred<FilesSearchResponse>();
+    const first = deferred<FilesSearchResponse>();
+    const second = deferred<FilesSearchResponse>();
+    const third = deferred<FilesSearchResponse>();
     let callIdx = 0;
     const client = makeFakeRequestClient(() => {
       callIdx += 1;
@@ -684,7 +569,7 @@ describe("createFileMentionStore", () => {
     });
 
     // 1. Seed settled results for "app".
-    store.search({ client, target: { kind: "session", ref: "local:s1" }, query: "app", enabled: true });
+    store.search(searchInput(client, "app"));
     await vi.advanceTimersByTimeAsync(FILE_MENTION_DEBOUNCE_MS);
     first.resolve({
       items: [
@@ -697,13 +582,13 @@ describe("createFileMentionStore", () => {
     expect(store.getState().items.map((i) => i.path)).toEqual(["app/index.ts", "app/main.ts"]);
 
     // 2. Narrow to "app/m" -> optimistic re-rank immediately keeps app/main.ts without flashing empty.
-    store.search({ client, target: { kind: "session", ref: "local:s1" }, query: "app/m", enabled: true });
+    store.search(searchInput(client, "app/m"));
     expect(store.getState().loading).toBe(true);
     expect(store.getState().items.map((i) => i.path)).toEqual(["app/main.ts"]);
     await vi.advanceTimersByTimeAsync(FILE_MENTION_DEBOUNCE_MS);
 
     // 3. Narrow further to "app/ma" before second resolves.
-    store.search({ client, target: { kind: "session", ref: "local:s1" }, query: "app/ma", enabled: true });
+    store.search(searchInput(client, "app/ma"));
     await vi.advanceTimersByTimeAsync(FILE_MENTION_DEBOUNCE_MS);
 
     // Stale second response arrives after third was dispatched and must be ignored.
@@ -722,7 +607,7 @@ describe("createFileMentionStore", () => {
     });
 
     // Switching dotfile mode clears optimistic cache rather than showing non-dotfile rows.
-    store.search({ client, target: { kind: "session", ref: "local:s1" }, query: ".env", enabled: true });
+    store.search(searchInput(client, ".env"));
     expect(store.getState().items).toEqual([]);
 
     // clear() and scope changes drop optimistic cache.
@@ -733,7 +618,7 @@ describe("createFileMentionStore", () => {
   it("applies exact directory-prefix scoping during optimistic narrowing from src to src/", async () => {
     vi.useFakeTimers();
     const store = createFileMentionStore();
-    const dirResp = makeDeferred<FilesSearchResponse>();
+    const dirResp = deferred<FilesSearchResponse>();
     let callCount = 0;
     const client = makeFakeRequestClient(() => {
       callCount += 1;
@@ -750,24 +635,12 @@ describe("createFileMentionStore", () => {
       return dirResp.promise;
     });
 
-    store.search({
-      client,
-      target: { kind: "session", ref: "local:s1" },
-      query: "src",
-      enabled: true,
-      immediate: true,
-    });
+    store.search(searchInput(client, "src", { immediate: true }));
     await vi.advanceTimersByTimeAsync(0);
     await Promise.resolve();
 
     // Narrowing to "src/" must immediately drop src-old/index.ts from optimistic rows.
-    store.search({
-      client,
-      target: { kind: "session", ref: "local:s1" },
-      query: "src/",
-      enabled: true,
-      immediate: true,
-    });
+    store.search(searchInput(client, "src/", { immediate: true }));
     expect(store.getState().loading).toBe(true);
     expect(store.getState().items).toEqual([{ path: "src/index.ts", kind: "file" }]);
 
@@ -780,7 +653,7 @@ describe("createFileMentionStore", () => {
     });
     await vi.advanceTimersByTimeAsync(0);
     await Promise.resolve();
-    store.search({ client, target: { kind: "session", ref: "local:s1" }, query: "src/in", enabled: true });
+    store.search(searchInput(client, "src/in"));
     expect(store.getState().items).toEqual([]);
 
     // Narrowing abbreviated fuzzy slash query sr -> sr/ without an sr dir keeps src/main.go.
@@ -792,16 +665,10 @@ describe("createFileMentionStore", () => {
       ],
       truncated: false,
     }));
-    srStore.search({
-      client: srClient,
-      target: { kind: "session", ref: "local:s1" },
-      query: "sr",
-      enabled: true,
-      immediate: true,
-    });
+    srStore.search(searchInput(srClient, "sr", { immediate: true }));
     await vi.advanceTimersByTimeAsync(0);
     await Promise.resolve();
-    srStore.search({ client: srClient, target: { kind: "session", ref: "local:s1" }, query: "sr/", enabled: true });
+    srStore.search(searchInput(srClient, "sr/"));
     expect(srStore.getState().items).toEqual([{ path: "src/main.go", kind: "file" }]);
   });
 
@@ -825,49 +692,27 @@ describe("createFileMentionStore", () => {
     });
 
     // Remote host box-a returns -32601 -> settles quietly to empty.
-    store.search({
-      client: client1,
-      target: { kind: "session", ref: "box-a:s1" },
-      query: "a",
-      enabled: true,
-      immediate: true,
-    });
+    store.search(searchInput(client1, "a", { target: { kind: "session", ref: "box-a:s1" }, immediate: true }));
     await vi.advanceTimersByTimeAsync(0);
     await Promise.resolve();
     expect(store.getState()).toEqual({ items: [], loading: false, truncated: false, settledQuery: "a" });
 
     // Local and sibling host new-box still issue requests and work normally on client1.
-    store.search({
-      client: client1,
-      target: { kind: "session", ref: "local:s1" },
-      query: "a",
-      enabled: true,
-      immediate: true,
-    });
+    store.search(searchInput(client1, "a", { immediate: true }));
     await vi.advanceTimersByTimeAsync(0);
     await Promise.resolve();
     expect(store.getState().items).toEqual([{ path: "local/ok.go", kind: "file" }]);
 
-    store.search({
-      client: client1,
-      target: { kind: "cwd", host: "new-box", cwd: "/repo" },
-      query: "a",
-      enabled: true,
-      immediate: true,
-    });
+    store.search(
+      searchInput(client1, "a", { target: { kind: "cwd", host: "new-box", cwd: "/repo" }, immediate: true }),
+    );
     await vi.advanceTimersByTimeAsync(0);
     await Promise.resolve();
     expect(store.getState().items).toEqual([{ path: "new-box/ok.go", kind: "file" }]);
 
     // After box-a upgrades on the SAME client instance, the very next search succeeds immediately.
     boxAUpgraded = true;
-    store.search({
-      client: client1,
-      target: { kind: "cwd", host: "box-a", cwd: "/repo" },
-      query: "a",
-      enabled: true,
-      immediate: true,
-    });
+    store.search(searchInput(client1, "a", { target: { kind: "cwd", host: "box-a", cwd: "/repo" }, immediate: true }));
     await vi.advanceTimersByTimeAsync(0);
     await Promise.resolve();
     expect(store.getState().items).toEqual([{ path: "box-a/ok.go", kind: "file" }]);
@@ -880,13 +725,7 @@ describe("createFileMentionStore", () => {
       throw new Error("socket closed");
     });
 
-    store.search({
-      client,
-      target: { kind: "session", ref: "local:s1" },
-      query: "foo",
-      enabled: true,
-      immediate: true,
-    });
+    store.search(searchInput(client, "foo", { immediate: true }));
     await vi.advanceTimersByTimeAsync(0);
     await Promise.resolve();
     expect(store.getState()).toEqual({ items: [], loading: false, truncated: false, settledQuery: "foo" });

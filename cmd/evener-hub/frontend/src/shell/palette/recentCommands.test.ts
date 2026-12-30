@@ -1,14 +1,9 @@
-import { afterEach, beforeAll, beforeEach, expect, test } from "vitest";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
+import { afterEach, beforeEach, expect, test } from "vitest";
 import { RECENT_COMMANDS_KEY, readRecentCommandIds, rememberCommand } from "./recentCommands";
 
 // Recent commands live at localStorage["evener.search.recentCommands"] as a
 // JSON array of ids, most-recent-first, capped at 5 (search.js:16-17,
 // 619-633). This is a legacy key OUTSIDE the evener.prefs.* namespace - pin it.
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 beforeEach(() => {
   localStorage.clear();

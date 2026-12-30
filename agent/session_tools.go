@@ -6,18 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -143,7 +148,7 @@ func (s *Session) newToolResultsTurn(m llm.Message) schema.Turn {
 func (s *Session) registerTool(name, description string, params map[string]any, fn func(ctx context.Context, args any) (any, error)) {
 	// s.reg self-synchronizes (see the Session.mu lock discipline comment), so
 	// Register itself can happen outside s.mu. But the cache rebuild below
-	// writes s.cachedToolDefs/s.cachedSystemPrompt and reads s.env/s.envInfo,
+	// writes s.toolAdvert/s.cachedSystemPrompt and reads s.env/s.envInfo,
 	// all of which mu guards — those must happen under lock, mirroring
 	// SetModel's pattern, so they can't race a concurrent env swap or model
 	// switch.
@@ -166,11 +171,11 @@ func (s *Session) registerTool(name, description string, params map[string]any, 
 }
 
 func (s *Session) canonicalToolName(name string) string {
-	return canonicalToolName(name, s.currentProfile().ToolNameMap())
+	return toolcatalog.CanonicalName(name, s.currentProfile().ToolNameMap())
 }
 
 func (s *Session) canonicalizeToolNames(names []string) []string {
-	return canonicalizeToolNames(names, s.currentProfile().ToolNameMap())
+	return toolcatalog.CanonicalizeNames(names, s.currentProfile().ToolNameMap())
 }
 
 // providerVisibleToolNames reads s.profile directly: its prompt-composition
@@ -181,7 +186,7 @@ func (s *Session) providerVisibleToolNames(names []string) []string {
 	if s == nil || s.profile == nil {
 		return append([]string(nil), names...)
 	}
-	return providerVisibleToolNames(names, s.toolNameMap())
+	return toolcatalog.ProviderVisibleNames(names, s.toolNameMap())
 }
 
 // currentToolNameMap reads s.currentProfile().ToolNameMap() under s.mu.
@@ -212,76 +217,11 @@ func (s *Session) toolNameMap() map[string]string {
 // through the method above, because its callers are OFF the turn goroutine —
 // the job-tree drain — where a model switch could otherwise race the read.
 func (s *Session) providerVisibleToolName(name string) string {
-	visible := providerVisibleToolNames([]string{name}, s.currentProfile().ToolNameMap())
+	visible := toolcatalog.ProviderVisibleNames([]string{name}, s.currentProfile().ToolNameMap())
 	if len(visible) == 0 {
 		return name
 	}
 	return visible[0]
-}
-
-// canonicalToolName resolves a single tool name to its canonical form: a
-// provider-visible name (a value in nameMap) maps back to its canonical key;
-// anything else (already canonical, or unknown) passes through trimmed. Empty
-// input yields empty.
-func canonicalToolName(name string, nameMap map[string]string) string {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return ""
-	}
-	for canonical, provider := range nameMap {
-		if provider == name {
-			return canonical
-		}
-	}
-	return name
-}
-
-// canonicalizeToolNames maps each name to its canonical form via nameMap
-// (canonical -> provider-visible), preserving first-seen order while dropping
-// empties and duplicates.
-func canonicalizeToolNames(names []string, nameMap map[string]string) []string {
-	seen := make(map[string]bool, len(names))
-	out := make([]string, 0, len(names))
-	for _, name := range names {
-		canonical := canonicalToolName(name, nameMap)
-		if canonical == "" || seen[canonical] {
-			continue
-		}
-		seen[canonical] = true
-		out = append(out, canonical)
-	}
-	return out
-}
-
-// providerToolName resolves a single canonical name to the provider-visible
-// name via nameMap, passing through trimmed when unmapped. Empty input yields
-// empty.
-func providerToolName(name string, nameMap map[string]string) string {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return ""
-	}
-	if provider, ok := nameMap[name]; ok {
-		return provider
-	}
-	return name
-}
-
-// providerVisibleToolNames maps each name to its provider-visible form via
-// nameMap, dropping empties and duplicates, and returns them sorted.
-func providerVisibleToolNames(names []string, nameMap map[string]string) []string {
-	seen := make(map[string]bool, len(names))
-	out := make([]string, 0, len(names))
-	for _, name := range names {
-		visible := providerToolName(name, nameMap)
-		if visible == "" || seen[visible] {
-			continue
-		}
-		seen[visible] = true
-		out = append(out, visible)
-	}
-	slices.Sort(out)
-	return out
 }
 
 // admitToolExecution enforces session-closing and delegate-lease tool admission
@@ -298,71 +238,25 @@ func (s *Session) admitToolExecution(ctx context.Context) error {
 	return nil
 }
 
-// admittedDirectTools captures the exact direct-wire tool surface advertised
-// on a prepared model request, keyed by canonical tool name -> wire name.
-type admittedDirectTools struct {
-	canonicalToWire map[string]string
-}
-
-func snapshotAdmittedDirectTools(defs []llm.ToolDefinition, nameMap map[string]string) *admittedDirectTools {
-	admitted := &admittedDirectTools{
-		canonicalToWire: make(map[string]string, len(defs)),
-	}
-	for _, td := range defs {
-		wire := strings.TrimSpace(td.Name)
-		if wire == "" {
-			continue
-		}
-		canonical := canonicalToolName(wire, nameMap)
-		admitted.canonicalToWire[canonical] = wire
-	}
-	return admitted
-}
-
-func (a *admittedDirectTools) allowsCanonical(canonicalName string) bool {
-	if a == nil {
-		return true
-	}
-	_, ok := a.canonicalToWire[canonicalName]
-	return ok
-}
-
-func (a *admittedDirectTools) visibleRegisteredNames(reg *tool.Registry) []string {
-	if a == nil || reg == nil {
-		return nil
-	}
-	seen := make(map[string]bool, len(a.canonicalToWire))
-	out := make([]string, 0, len(a.canonicalToWire))
-	for canonical, wire := range a.canonicalToWire {
-		if reg.Get(canonical) == nil || wire == "" || seen[wire] {
-			continue
-		}
-		seen[wire] = true
-		out = append(out, wire)
-	}
-	slices.Sort(out)
-	return out
-}
-
-func (s *Session) currentAdmittedDirectTools() *admittedDirectTools {
+func (s *Session) currentAdmittedDirectTools() *toolcatalog.Admitted {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
-	defs := append([]llm.ToolDefinition(nil), s.cachedToolDefs...)
+	defs := s.toolAdvert.Definitions()
 	var nameMap map[string]string
 	if s.profile != nil {
 		nameMap = s.profile.ToolNameMap()
 	}
 	s.mu.Unlock()
-	return snapshotAdmittedDirectTools(defs, nameMap)
+	return toolcatalog.SnapshotAdmitted(defs, nameMap)
 }
 
 func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishReason string) tool.ExecResult {
 	return s.execToolWithAdmitted(ctx, call, finishReason, nil)
 }
 
-func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallData, finishReason string, admitted *admittedDirectTools) tool.ExecResult {
+func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallData, finishReason string, admitted *toolcatalog.Admitted) tool.ExecResult {
 	if err := s.admitToolExecution(ctx); err != nil {
 		return skippedToolResult(call, err)
 	}
@@ -391,15 +285,15 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 	var visibleNames []string
 	regTool := s.reg.Get(call.Name)
 	if effectiveAdmitted != nil {
-		visibleNames = effectiveAdmitted.visibleRegisteredNames(s.reg)
-		if !effectiveAdmitted.allowsCanonical(canonicalToolName(call.Name, nameMap)) {
+		visibleNames = effectiveAdmitted.VisibleRegisteredNames(s.reg)
+		if !effectiveAdmitted.AllowsCanonical(toolcatalog.CanonicalName(call.Name, nameMap)) {
 			regTool = nil
 		}
 	} else {
-		visibleNames = providerVisibleToolNames(s.reg.Names(), nameMap)
+		visibleNames = toolcatalog.ProviderVisibleNames(s.reg.Names(), nameMap)
 	}
-	requestedVisible := providerToolName(call.Name, nameMap)
-	// Snapshot the model's original argument bytes before prepareToolCall may
+	requestedVisible := toolcatalog.ProviderName(call.Name, nameMap)
+	// Snapshot the model's original argument bytes before toolexec.PrepareToolCall may
 	// replace them with the repaired form. The live tool-call events carry
 	// these bytes so they agree with the reload path, which uses
 	// SentArguments() (RawArguments when the original was invalid JSON, else
@@ -415,14 +309,14 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 			argsJSON = string(canonical)
 		}
 	}
-	prep := prepareToolCall(call, s.shellToolForDiagnostics(regTool), visibleNames, requestedVisible, s.resultToolName(), finishReason)
+	prep := toolexec.PrepareToolCall(call, s.shellToolForDiagnostics(regTool), visibleNames, requestedVisible, s.resultToolName(), finishReason)
 	call = prep.Call
 	prevalidated := true
 	if len(prep.Changes) > 0 {
 		repaired := events.ToolCallRepairedData{
 			ToolName: call.Name,
 			CallID:   call.ID,
-			Changes:  changeStrings(prep.Changes),
+			Changes:  toolexec.ChangeStrings(prep.Changes),
 		}
 		s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeToolRepair, ToolRepair: &schema.ToolRepairNotice{ToolName: repaired.ToolName, CallID: repaired.CallID, Changes: repaired.Changes}})
 		s.emit(repaired)
@@ -630,7 +524,7 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 func (s *Session) dispatchToolCall(ctx context.Context, call llm.ToolCallData, prevalidated bool) tool.ExecResult {
 	toolStart := s.sclock().Now()
 	var readPath string
-	var readBefore readStamp
+	var readBefore readhistory.Stamp
 	trackRepeat := false
 	if call.Name == "read_file" {
 		if path, ok := s.readFilePath(call.Arguments); ok {
@@ -669,12 +563,12 @@ func errorResult(call llm.ToolCallData, msg string) tool.ExecResult {
 // ends the call without dispatch (a hook denial, a failed context delivery or
 // an unusable updatedInput). changed reports that a hook replaced call's
 // arguments, so the prepared call's validation no longer applies.
-func (s *Session) runPreToolHooks(ctx context.Context, call *llm.ToolCallData, prep prepareResult) (early *tool.ExecResult, changed bool) {
+func (s *Session) runPreToolHooks(ctx context.Context, call *llm.ToolCallData, prep toolexec.PrepareResult) (early *tool.ExecResult, changed bool) {
 	early, updated := s.runPreToolHooksWithUpdated(ctx, call, prep)
 	return early, len(updated) > 0
 }
 
-func (s *Session) runPreToolHooksWithUpdated(ctx context.Context, call *llm.ToolCallData, prep prepareResult) (early *tool.ExecResult, updated map[string]any) {
+func (s *Session) runPreToolHooksWithUpdated(ctx context.Context, call *llm.ToolCallData, prep toolexec.PrepareResult) (early *tool.ExecResult, updated map[string]any) {
 	// A runner with none registered skips building the input and dispatching a
 	// hook that cannot run; the zero result is what an unmatched dispatch
 	// returns anyway.
@@ -974,7 +868,7 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 			},
 		})
 	}
-	persistedParts := projectToolResultsForTranscript(calls, results, parts)
+	persistedParts := conversation.ProjectToolResultsForTranscript(calls, results, parts)
 	liveParts := s.stageLiveToolResultParts(results, parts)
 	liveTurn := s.newToolResultsTurn(llm.Message{Role: llm.RoleTool, Content: liveParts})
 	persistedTurn := liveTurn
@@ -992,7 +886,14 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 		_ = s.commitToolResultsSynced(liveTurn, persistedTurn, nil, false, lastGenID)
 		return
 	}
-	s.recordTurn(liveTurn, persistedTurn)
+	if slices.ContainsFunc(results, func(r tool.ExecResult) bool { return r.ToolName == askUserToolName && !r.IsError }) {
+		// The question of a canceled round is over. Recorded late, behind
+		// whatever ended it, its acknowledgement would ask it again after a
+		// restart.
+		s.recordTurn(liveTurn, persistedTurn)
+		return
+	}
+	_ = s.recordToolResults(transcript.DoorBuffered, liveTurn, persistedTurn)
 }
 
 func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallData, results []tool.ExecResult, parts []llm.ContentPart) error {
@@ -1037,7 +938,7 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 			}
 			return
 		}
-		persistedParts := projectToolResultsForTranscript(calls, results, parts)
+		persistedParts := conversation.ProjectToolResultsForTranscript(calls, results, parts)
 		liveParts := s.stageLiveToolResultParts(results, parts)
 		live := llm.Message{Role: llm.RoleTool, Content: liveParts}
 		persisted := llm.Message{Role: llm.RoleTool, Content: persistedParts}
@@ -1059,9 +960,11 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 		} else if hasTerminalJobResult(calls, results) || slices.ContainsFunc(results, func(r tool.ExecResult) bool {
 			return r.ToolName == "display_html" && !r.IsError && len(r.ToolState) != 0
 		}) {
-			persistErr = s.appendToolResultsDurably(liveTurn, persistedTurn)
+			// These results settle state elsewhere once they are durable, so
+			// a refused write ends the turn although the results are kept.
+			persistErr = s.recordToolResults(transcript.DoorDurable, liveTurn, persistedTurn)
 		} else {
-			s.recordTurn(liveTurn, persistedTurn)
+			_ = s.recordToolResults(transcript.DoorBuffered, liveTurn, persistedTurn)
 		}
 		if persistErr != nil {
 			return
@@ -1233,20 +1136,6 @@ func (s *Session) takeDelegateDeliveryCommits(calls []llm.ToolCallData) []delega
 	return commits
 }
 
-// appendToolResultsDurably mirrors appendTurnWithDurableTranscriptMessage
-// (session.go) for terminal-job tool rounds.
-func (s *Session) appendToolResultsDurably(liveTurn, persistedTurn schema.Turn) error {
-	err := s.appendTurnAfterTranscriptWrite(
-		persistedTurn,
-		func() error { return s.writeTranscriptDurableLocked(persistedTurn) },
-		func() { s.history = append(s.history, liveTurn) },
-	)
-	if err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
-	}
-	return err
-}
-
 // commitToolResultsSynced persists a durability-owning TurnToolResults via
 // DoorSynced (delegate deliveries, use_skill carriers, and/or code_workspace
 // generation commits). It separates the transcript commit point from
@@ -1258,7 +1147,8 @@ func (s *Session) appendToolResultsDurably(liveTurn, persistedTurn schema.Turn) 
 //     promotion until sync is confirmed.
 //   - absent (err != nil): aborts delivery commits, clears the round-local
 //     staged head so subsequent cells restore from durable head.json, and
-//     surfaces the error.
+//     surfaces the error. The results are not kept for a later write: what they
+//     report is undone with them.
 func (s *Session) commitToolResultsSynced(liveTurn, persistedTurn schema.Turn, commits []delegateToolCallDeliveryCommit, hasSkillState bool, lastGenID string) error {
 	if len(commits) != 0 {
 		var deliveries []schema.DelegateDeliveryCommit
@@ -1400,13 +1290,20 @@ func (s *Session) hasTranscriptWriter() bool {
 	return s.transcript != nil
 }
 
-// trackReadFile records that a file has been read in this session.
-func (s *Session) trackReadFile(path string) { s.recordFileState(path, false, false) }
+// Resolve and stat before taking readFilesMu: resolveFilePath takes s.mu,
+// and clearPriorReads takes readFilesMu under s.mu.
+func (s *Session) trackReadFile(path string) {
+	abs := s.resolveFilePath(path)
+	stamp, ok := statReadStamp(abs)
+	s.readFilesMu.Lock()
+	s.readHistory.RecordRead(abs, stamp, ok)
+	s.readFilesMu.Unlock()
+}
 
 func (s *Session) wasFileReadIn(env execenv.ExecutionEnvironment, path string) bool {
 	abs := resolvePathIn(env, path)
 	s.readFilesMu.RLock()
-	_, seen := s.readFiles[abs]
+	seen := s.readHistory.WasRead(abs)
 	s.readFilesMu.RUnlock()
 	return seen
 }
@@ -1421,60 +1318,23 @@ func (s *Session) clearSubtreeReadStateIn(env execenv.ExecutionEnvironment, path
 	if abs == "" {
 		return
 	}
-	prefix := abs
-	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
-		prefix += string(filepath.Separator)
-	}
 	s.readFilesMu.Lock()
 	defer s.readFilesMu.Unlock()
-	delete(s.readFiles, abs)
-	delete(s.priorReads, abs)
-	delete(s.fileStamps, abs)
-	for k := range s.readFiles {
-		if strings.HasPrefix(k, prefix) {
-			delete(s.readFiles, k)
-		}
-	}
-	for k := range s.priorReads {
-		if strings.HasPrefix(k, prefix) {
-			delete(s.priorReads, k)
-		}
-	}
-	for k := range s.fileStamps {
-		if strings.HasPrefix(k, prefix) {
-			delete(s.fileStamps, k)
-		}
-	}
+	s.readHistory.DropSubtree(abs)
 }
 
-func (s *Session) recordFileState(path string, invalidateReads, deleted bool) {
-	// Resolve and stat before taking readFilesMu: resolveFilePath takes s.mu,
-	// and clearPriorReads takes readFilesMu under s.mu.
+func (s *Session) trackFileChange(path string, deleted bool) {
 	abs := s.resolveFilePath(path)
-	stamp, hasStamp := readStamp{}, false
-	if !deleted {
-		stamp, hasStamp = statReadStamp(abs)
+	if deleted {
+		s.readFilesMu.Lock()
+		s.readHistory.RecordDelete(abs)
+		s.readFilesMu.Unlock()
+		return
 	}
+	stamp, ok := statReadStamp(abs)
 	s.readFilesMu.Lock()
-	defer s.readFilesMu.Unlock()
-	if invalidateReads {
-		delete(s.priorReads, abs)
-	}
-	if !deleted {
-		s.readFiles[abs] = true
-	}
-	if hasStamp {
-		s.setFileStampLocked(abs, stamp)
-	} else {
-		delete(s.fileStamps, abs)
-	}
-}
-
-func (s *Session) setFileStampLocked(abs string, stamp readStamp) {
-	if s.fileStamps == nil {
-		s.fileStamps = map[string]readStamp{}
-	}
-	s.fileStamps[abs] = stamp
+	s.readHistory.RecordWrite(abs, stamp, ok)
+	s.readFilesMu.Unlock()
 }
 
 // patchFileState compares path's current on-disk stamp against the session's
@@ -1482,12 +1342,12 @@ func (s *Session) setFileStampLocked(abs string, stamp readStamp) {
 func (s *Session) patchFileState(path string) tool.PatchFileState {
 	abs := s.resolveFilePath(path)
 	s.readFilesMu.RLock()
-	recorded, seen := s.fileStamps[abs]
+	recorded, seen := s.readHistory.Stamp(abs)
 	s.readFilesMu.RUnlock()
 	if !seen {
 		return tool.PatchFileStateUnknown
 	}
-	if current, ok := statReadStamp(abs); ok && sameReadStamp(recorded, current) {
+	if current, ok := statReadStamp(abs); ok && readhistory.SameStamp(recorded, current) {
 		return tool.PatchFileStateUnchanged
 	}
 	return tool.PatchFileStateChanged
@@ -1510,17 +1370,5 @@ func (s *Session) readBeforeWriteWarningIn(env execenv.ExecutionEnvironment, pat
 func (s *Session) resolveFilePath(path string) string { return resolvePathIn(s.currentEnv(), path) }
 
 func resolvePathIn(env execenv.ExecutionEnvironment, path string) string {
-	p := strings.TrimSpace(path)
-	if p == "" {
-		return ""
-	}
-	if !filepath.IsAbs(p) && env != nil {
-		p = filepath.Join(env.WorkingDirectory(), p)
-	}
-	p = filepath.Clean(p)
-	parent := filepath.Dir(p)
-	if parent == p {
-		return p
-	}
-	return filepath.Join(canonicalOrClean(parent), filepath.Base(p))
+	return filetool.ResolvePathIn(env, path)
 }

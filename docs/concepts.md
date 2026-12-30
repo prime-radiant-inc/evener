@@ -33,9 +33,27 @@ A **fork** starts a separate conversation from a point in an earlier one. It doe
 
 An agent can do more than one thing at once.
 
-A **delegate** is a helper agent that your agent starts and gives one part of the work, such as reviewing a change or searching a codebase. It has its own conversation and reports back to the agent that started it, its **parent**. The parent is responsible for the combined result. A finished delegate can be sent more work. Its report can be wrong, and finishing doesn't mean its changes were merged.
+A **delegate** is a helper agent with its own conversation. Its **parent**
+gives it a task, such as reviewing a change, and checks its report.
+The parent can send more work to a finished delegate if it can resume.
+Check the changes yourself before merging.
 
-A **background job** is a shell command, such as a long test run or a dev server, that keeps going while the agent does other things. The agent is woken when it finishes. A job can keep running after the agent answers and after you press **Stop**. Shutting the session down stops it. A process started as **detached** is the exception: it outlives the session, and Evener can't stop it for you.
+An idle delegate can wake when a timer watch fires. If it has nothing
+new to report, it can finish quietly. You may see another run in
+**Overview** without a second report. A delegate that still has a test
+running can stay on its original run until it handles the result.
+
+A **background job** runs a shell command, such as a test suite
+or dev server, while the agent works on something else. When it
+finishes, Evener normally tells the agent that started it. If
+the agent already checked the final status, it can continue
+without a second notice. Reading the output from another session
+gives you a snapshot only.
+
+A job can keep running after the agent answers or you press
+**Stop**. Shutting down the session stops managed jobs.
+A **detached** process can outlive the session. Evener can't
+stop it for you.
 
 A **watch** wakes the agent later, on an event, on matching output or on a timer. It does nothing while its host is offline.
 
@@ -46,11 +64,14 @@ You can follow all three in the session's **Overview**; see [daily work](daily-w
 | State | Meaning |
 | --- | --- |
 | **Needs you** | A question, approval or reply is waiting, a turn failed, or the session has a warning or needs a restart |
-| **Working** | The agent is working, including waiting for a provider quota to reset |
-| **Waiting** | The turn ended, and a delegate, job or watch will wake the session |
-| **Idle** | Nothing is running or due to wake it |
+| **Working** | A turn is in progress, including a wait for quota. A warning can also appear here while background work continues |
+| **Waiting** | The turn ended. A delegate, managed job, or watch can wake the agent without a reply from you |
+| **Idle** | The session has nothing armed to wake it. The sidebar also puts unavailable sessions here |
 
-A quiet screen doesn't prove the work succeeded. Check the results.
+For example, if the agent ends its turn while tests run in a background
+job, look in **Waiting**. Check **Overview** for the job. When the agent
+resumes, look in **Working**. Check the test result before assuming the
+work succeeded.
 
 ## Directories and worktrees
 

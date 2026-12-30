@@ -1,45 +1,37 @@
 package agent
 
 import (
-	"errors"
-	"io"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/santhosh-tekuri/jsonschema/v5"
-
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/provenance"
 )
 
-// TestCovFinalizeWithRunNoNotification covers finalizeWithRunNoNotification: the no-notification finalize path used by
-// complete-or-handle kept shells.
-func TestCovFinalizeWithRunNoNotification(t *testing.T) {
+// TestCovFinalizeKeptSync covers finalizeKeptSync: the finalize path a within-bound
+// kept shell takes, which writes the terminal event without arming an owner
+// notification.
+func TestCovFinalizeKeptSync(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notifications []jobNotification
-	jm.enqueue = func(n jobNotification) { notifications = append(notifications, n) }
+	var notifications []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 	rec, err := jm.createShell(createShellOpts{Command: "x"})
 	if err != nil {
 		t.Fatalf("createShell: %v", err)
 	}
 	jobID := rec.JobID
 	code := 0
-	prepare := func(run *runningJob) (jobstore.Status, string, *int, error) {
-		return jobstore.StatusCompleted, "exit_zero", &code, nil
-	}
-	if err := jm.finalizeWithRunNoNotification(jobID, prepare); err != nil {
-		t.Fatalf("finalizeWithRunNoNotification: %v", err)
+	if err := jm.finalizeKeptSync(runningJobByID(t, jm, jobID), jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+		t.Fatalf("finalizeKeptSync: %v", err)
 	}
 	// The job should be finalized and removed from running.
 	jm.mu.Lock()
 	_, stillRunning := jm.running[jobID]
 	jm.mu.Unlock()
 	if stillRunning {
-		t.Fatal("job should be removed from running after no-notification finalize")
+		t.Fatal("job should be removed from running after a kept finalize")
 	}
 	records, err := jm.store.Load()
 	if err != nil {
@@ -50,13 +42,13 @@ func TestCovFinalizeWithRunNoNotification(t *testing.T) {
 		t.Fatalf("finalized record = %+v, want completed exit_zero with exit code 0", got)
 	}
 	if got.NotifyState != jobstore.NotifyNotArmed || len(notifications) != 0 {
-		t.Fatalf("no-notification finalize produced notify state %q and %d enqueues", got.NotifyState, len(notifications))
+		t.Fatalf("kept finalize produced notify state %q and %d enqueues", got.NotifyState, len(notifications))
 	}
 }
 
-// TestCovFinalizeWithRunNoNotification_AlreadyFinalized covers the case where
-// finalizeWithRunNoNotification is called on a job that already has a terminal.
-func TestCovFinalizeWithRunNoNotification_AlreadyFinalized(t *testing.T) {
+// TestCovFinalizeWithRun_AlreadyFinalized covers the case where finalizeWithRun
+// is called on a job that already has a terminal.
+func TestCovFinalizeWithRun_AlreadyFinalized(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, err := jm.createShell(createShellOpts{Command: "x"})
@@ -69,25 +61,25 @@ func TestCovFinalizeWithRunNoNotification_AlreadyFinalized(t *testing.T) {
 	if err := jm.finalize(jobID, jobstore.StatusCompleted, "done", &code); err != nil {
 		t.Fatalf("first finalize: %v", err)
 	}
-	// Second finalize via no-notification path — should not error (already finalized).
+	// Second finalize — should not error (already finalized).
 	prepare := func(run *runningJob) (jobstore.Status, string, *int, error) {
 		return jobstore.StatusCompleted, "done", &code, nil
 	}
-	// The job is already removed from running, so finalizeWithRunMode returns nil.
-	if err := jm.finalizeWithRunNoNotification(jobID, prepare); err != nil {
+	// The job is already removed from running, so finalizeWithRun returns nil.
+	if err := jm.finalizeWithRun(jobID, prepare); err != nil {
 		t.Fatalf("second finalize: %v", err)
 	}
 }
 
-// TestCovFinalizeWithRunNoNotification_NilRun covers the nil-run early return.
-func TestCovFinalizeWithRunNoNotification_NilRun(t *testing.T) {
+// TestCovFinalizeWithRun_NilRun covers the nil-run early return.
+func TestCovFinalizeWithRun_NilRun(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	prepare := func(run *runningJob) (jobstore.Status, string, *int, error) {
 		t.Fatal("prepare should not be called for nil run")
 		return "", "", nil, nil
 	}
-	if err := jm.finalizeWithRunNoNotification("job_nonexistent", prepare); err != nil {
+	if err := jm.finalizeWithRun("job_nonexistent", prepare); err != nil {
 		t.Fatalf("nil run should return nil, got %v", err)
 	}
 }
@@ -156,113 +148,6 @@ func TestCovStopChildren_NoJobManager(t *testing.T) {
 	}
 	if stopped != nil {
 		t.Fatal("nil job manager should return nil stopped")
-	}
-}
-
-// TestCovCreateJobOutputForID covers createJobOutputForID.
-func TestCovCreateJobOutputForID(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	// Invalid job ID (wrong owner session).
-	_, _, err := jm.createJobOutputForID("job_wrong_owner_000000000000")
-	if err == nil {
-		t.Fatal("wrong owner should return error")
-	}
-
-	// Valid job ID for this session.
-	validJobID := "job_" + jm.sessionID + "_000000000000"
-	path, output, err := jm.createJobOutputForID(validJobID)
-	if err != nil {
-		t.Fatalf("createJobOutputForID: %v", err)
-	}
-	t.Cleanup(func() { _ = output.Close() })
-	if !strings.HasSuffix(path, validJobID+".log") {
-		t.Fatalf("path = %q, want suffix %q", path, validJobID+".log")
-	}
-
-	// Duplicate job ID — should fail with ErrExist.
-	_, _, err = jm.createJobOutputForID(validJobID)
-	if err == nil || !errors.Is(err, os.ErrExist) {
-		t.Fatalf("duplicate should return ErrExist, got %v", err)
-	}
-}
-
-// TestCovCreateJobOutputForID_BadID covers createJobOutputForID with a malformed ID.
-func TestCovCreateJobOutputForID_BadID(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	// A job ID that cannot be parsed for owner session extraction.
-	_, _, err := jm.createJobOutputForID("not_a_valid_job_id")
-	if err == nil {
-		t.Fatal("malformed job ID should return error")
-	}
-}
-
-// TestCovValidateStructuredResultWithAddResource covers
-// validateStructuredResultWithAddResource:
-// the panic recovery, marshal error, addResource error, compile error, and
-// successful validation paths.
-func TestCovValidateStructuredResultWithAddResource(t *testing.T) {
-	t.Parallel()
-	// Successful validation: a simple object schema with a required field.
-	schema := map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"name": map[string]any{"type": "string"},
-		},
-		"required": []any{"name"},
-	}
-	value := map[string]any{"name": "test"}
-
-	// Test with the real validateStructuredResult — valid value.
-	err := validateStructuredResult(value, schema)
-	if err != nil {
-		t.Fatalf("valid value should pass: %v", err)
-	}
-
-	// Invalid value (missing required field).
-	invalidValue := map[string]any{}
-	err = validateStructuredResult(invalidValue, schema)
-	if err == nil {
-		t.Fatal("missing required field should fail validation")
-	}
-
-	// Schema that causes a marshal error (channel cannot be marshaled).
-	err = validateStructuredResultWithAddResource(nil, make(chan int), nil)
-	if err == nil {
-		t.Fatal("channel schema should cause marshal error")
-	}
-
-	// addResource error — inject a failing addResource.
-	err = validateStructuredResultWithAddResource(
-		nil,
-		map[string]any{"type": "object"},
-		func(c *jsonschema.Compiler, uri string, r io.Reader) error {
-			return errors.New("addResource failed")
-		},
-	)
-	if err == nil || !strings.Contains(err.Error(), "addResource failed") {
-		t.Fatalf("addResource error should propagate: %v", err)
-	}
-}
-
-// TestCovValidateStructuredResultWithAddResource_Panic covers the panic recovery
-// path in validateStructuredResultWithAddResource.
-func TestCovValidateStructuredResultWithAddResource_Panic(t *testing.T) {
-	t.Parallel()
-	// A schema that will cause the compiler to panic during Compile.
-	// Use a circular reference schema to trigger a panic.
-	panicAddResource := func(c *jsonschema.Compiler, uri string, r io.Reader) error {
-		panic("injected panic")
-	}
-	err := validateStructuredResultWithAddResource(
-		map[string]any{},
-		map[string]any{"type": "object"},
-		panicAddResource,
-	)
-	if err == nil || !strings.Contains(err.Error(), "panicked") {
-		t.Fatalf("panic should be recovered: %v", err)
 	}
 }
 
@@ -340,8 +225,8 @@ func TestCovArmPendingTerminalNotifications(t *testing.T) {
 	t.Parallel()
 	t.Run("not armed persists pending before enqueue", func(t *testing.T) {
 		jm := newTestJM(t)
-		var notifications []jobNotification
-		jm.enqueue = func(n jobNotification) { notifications = append(notifications, n) }
+		var notifications []delivery.JobNotification
+		jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 
 		startedAt := jm.now()
 		jobID := "job_" + jm.sessionID + "_notarmed"
@@ -394,8 +279,8 @@ func TestCovArmPendingTerminalNotifications(t *testing.T) {
 
 	t.Run("already pending re-enqueues without duplicate transition", func(t *testing.T) {
 		jm := newTestJM(t)
-		var notifications []jobNotification
-		jm.enqueue = func(n jobNotification) { notifications = append(notifications, n) }
+		var notifications []delivery.JobNotification
+		jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 		startedAt := jm.now()
 		jobID := "job_" + jm.sessionID + "_pending"
 		if err := jm.appendEvent(jobstore.Event{Kind: jobstore.EventJobStarted, TS: startedAt, JobID: jobID, Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, StartedAt: &startedAt}); err != nil {
@@ -431,32 +316,6 @@ func TestCovArmPendingTerminalNotifications(t *testing.T) {
 			t.Fatalf("already-pending notification = %+v", got)
 		}
 	})
-}
-
-// TestCovReadClosedJobOutput covers readClosedJobOutput: an invalid limit, a
-// missing file, a total that disagrees with the record, and a whole read.
-func TestCovReadClosedJobOutput(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "test.log")
-	content := "line1\nline2\nline3\n"
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := readClosedJobOutput(path, nil, -1, false); !errors.Is(err, jobstore.ErrInvalidLimit) {
-		t.Fatalf("negative limit: %v, want ErrInvalidLimit", err)
-	}
-	if _, _, _, err := readClosedJobOutput(filepath.Join(dir, "missing.log"), nil, 100, false); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("missing file: %v, want ErrNotExist", err)
-	}
-	rec := &jobstore.JobRecord{Status: jobstore.StatusCompleted, OutputBytes: 99}
-	if _, _, _, err := readClosedJobOutput(path, rec, 100, false); err == nil {
-		t.Fatal("a total that disagrees with the record should be refused")
-	}
-	out, total, truncated, err := readClosedJobOutput(path, nil, 100, false)
-	if err != nil || out != content || total != int64(len(content)) || truncated {
-		t.Fatalf("whole read = %q, %d, %v, %v; want the complete content", out, total, truncated, err)
-	}
 }
 
 // TestCovForwardDisabled covers forwardDisabled.
@@ -572,24 +431,24 @@ func TestCovEnqueueNotifications(t *testing.T) {
 	// nil enqueue — returns false.
 	origEnqueue := jm.enqueue
 	jm.enqueue = nil
-	if jm.enqueueNotifications([]jobNotification{{JobID: "j1"}}) {
+	if jm.enqueueNotifications([]delivery.JobNotification{{JobID: "j1"}}) {
 		t.Fatal("nil enqueue should return false")
 	}
 	jm.enqueue = origEnqueue
 
 	// Empty notifs — returns false.
-	var notifs []jobNotification
+	var notifs []delivery.JobNotification
 	if jm.enqueueNotifications(notifs) {
 		t.Fatal("empty notifs should return false")
 	}
 
 	// Non-empty with enqueue — returns true and enqueues each.
-	var queued []jobNotification
-	jm.enqueue = func(n jobNotification) { queued = append(queued, n) }
-	if !jm.enqueueNotifications([]jobNotification{{JobID: "j1"}, {JobID: "j2"}}) {
+	var queued []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { queued = append(queued, n) }
+	if !jm.enqueueNotifications([]delivery.JobNotification{{JobID: "j1"}, {JobID: "j2"}}) {
 		t.Fatal("non-empty notifs should return true")
 	}
-	if want := []jobNotification{{JobID: "j1"}, {JobID: "j2"}}; !reflect.DeepEqual(queued, want) {
+	if want := []delivery.JobNotification{{JobID: "j1"}, {JobID: "j2"}}; !reflect.DeepEqual(queued, want) {
 		t.Fatalf("queued notifications = %+v, want %+v", queued, want)
 	}
 
@@ -601,63 +460,14 @@ func TestCovEnqueueNotifications(t *testing.T) {
 		return func() { releaseCalled = true }
 	}
 	queued = nil
-	if !jm.enqueueNotifications([]jobNotification{{JobID: "j3"}, {JobID: "j4"}}) {
+	if !jm.enqueueNotifications([]delivery.JobNotification{{JobID: "j3"}, {JobID: "j4"}}) {
 		t.Fatal("held enqueue should return true")
 	}
 	if !holdCalled || !releaseCalled {
 		t.Fatalf("hold/release calls = (%v, %v), want (true, true)", holdCalled, releaseCalled)
 	}
-	if want := []jobNotification{{JobID: "j3"}, {JobID: "j4"}}; !reflect.DeepEqual(queued, want) {
+	if want := []delivery.JobNotification{{JobID: "j3"}, {JobID: "j4"}}; !reflect.DeepEqual(queued, want) {
 		t.Fatalf("held queued notifications = %+v, want %+v", queued, want)
-	}
-}
-
-// TestCovAppendStartForwardFailure covers appendStartForwardFailure.
-func TestCovAppendStartForwardFailure(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	rec, err := jm.createShell(createShellOpts{Command: "x"})
-	if err != nil {
-		t.Fatalf("createShell: %v", err)
-	}
-	output := jm.running[rec.JobID].output
-	content := []byte("some output\n")
-	if _, err := jm.appendJobOutput(rec.JobID, output, content); err != nil {
-		t.Fatalf("appendJobOutput: %v", err)
-	}
-	wantEndedAt := jm.now()
-	sourceProvenance := &provenance.Causal{
-		WatchKeys: []provenance.WatchKey{{WatchID: "watch_1", WatchGeneration: "gen_1"}},
-		Chain:     []provenance.Entry{{Kind: "watch", DeliveryID: "delivery_1"}},
-	}
-	err = jm.appendStartForwardFailure(rec.JobID, output, sourceProvenance)
-	if err != nil {
-		t.Fatalf("with output: %v", err)
-	}
-	sourceProvenance.WatchKeys[0].WatchID = "mutated"
-	sourceProvenance.Chain[0].DeliveryID = "mutated"
-
-	// Verify the event was appended.
-	recs, err := jm.store.Load()
-	if err != nil {
-		t.Fatalf("store.Load: %v", err)
-	}
-	failedRec := recs[rec.JobID]
-	if failedRec == nil {
-		t.Fatal("failed job record should exist")
-	}
-	if failedRec.Status != jobstore.StatusFailed || failedRec.Reason != "forward_failed" || failedRec.OutputBytes != int64(len(content)) {
-		t.Fatalf("forward-failed outcome = %+v, want failed/forward_failed/%d bytes", failedRec, len(content))
-	}
-	if failedRec.TerminalGen == "" || failedRec.EndedAt == nil || !failedRec.EndedAt.Equal(wantEndedAt) {
-		t.Fatalf("terminal generation/end time = (%q, %v), want non-empty/%v", failedRec.TerminalGen, failedRec.EndedAt, wantEndedAt)
-	}
-	wantProvenance := &provenance.Causal{
-		WatchKeys: []provenance.WatchKey{{WatchID: "watch_1", WatchGeneration: "gen_1"}},
-		Chain:     []provenance.Entry{{Kind: "watch", DeliveryID: "delivery_1"}},
-	}
-	if !reflect.DeepEqual(failedRec.Provenance, wantProvenance) {
-		t.Fatalf("forward-failed provenance = %#v, want %#v", failedRec.Provenance, wantProvenance)
 	}
 }
 

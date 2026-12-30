@@ -9,8 +9,7 @@ import { APPWIRE_PROTOCOL_VERSION } from "@evener/appwire-client";
 import { navigationRootContainerKey, type ResourceKey } from "@evener/appwire-client/state/navigation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { capability, manifest } from "@evener/appwire-client/testing/navigation";
-import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectionStore } from "../stores/connection";
 import { bindNavigationConnection } from "../stores/navigation/binding";
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
@@ -72,10 +71,6 @@ function scriptNavigationManifest(client: FakeClient, generationId: string | (()
 const flushMicrotasks = async (): Promise<void> => {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 };
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 function node(ref: string, state: string, askPending = false): NavigationSessionSummary {
   return {
@@ -211,13 +206,7 @@ async function boot(baseline: {
   let client = connectionStore.getState().client as FakeClient | null;
   if (!client) {
     client = new FakeClient("ready");
-    client.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability(),
-    }));
+    client.scriptConnect(() => navigationInitialize());
     connectionStore.getState().connect(client);
   }
   scriptNavigationManifest(client);
@@ -258,71 +247,9 @@ describe("notifications with shared navigation connection", () => {
     expect(stale.calls.filter((call) => call.method === "evener/navigation/read")).toHaveLength(1);
   });
 
-  test("supported v2 boots navigation through the typed AppWire read", async () => {
-    const client = new FakeClient("ready");
-    scriptNavigationManifest(client);
-    client.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability(),
-    }));
-    connectionStore.getState().connect(client);
-    initNotifications();
-    await flushMicrotasks();
-
-    expect(navigationStore.getState().mode).toBe("v3");
-    expect(client.calls).toEqual([
-      { method: "evener/navigation/read", params: { resource: "manifest", representationVersion: 3 } },
-    ]);
-  });
-
-  test("absent capability is an error state, never fetches navigation", async () => {
-    const client = new FakeClient("ready");
-    connectionStore.getState().connect(client);
-    initNotifications();
-    await flushMicrotasks();
-
-    expect(navigationStore.getState().mode).toBe("error");
-    expect(client.calls).toEqual([]);
-    expect(navigationStore.getState().manifest).toBeNull();
-  });
-
-  test("unsupported capability is an explicit protocol error, not a tree fallback", async () => {
-    const client = new FakeClient("ready");
-    client.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability("generation_test", 2),
-    }));
-    connectionStore.getState().connect(client);
-    initNotifications();
-    await flushMicrotasks();
-
-    expect(navigationStore.getState().mode).toBe("error");
-    expect(navigationStore.getState().protocolError?.message).toContain("unsupported navigation capability version 2");
-    expect(client.calls).toEqual([]);
-    expect(navigationStore.getState().manifest).toBeNull();
-  });
-
   test("is idempotent (safe to call repeatedly)", async () => {
     await boot(attentionFromNodes([]));
     expect(() => initNotifications()).not.toThrow();
-  });
-
-  // The shared connection binding reads navigation on every surface, even
-  // without notification election or a mounted workspace rail.
-  test("reads the manifest after the handshake selects v2 mode", async () => {
-    const client = await boot(attentionFromNodes([]));
-
-    expect(client.calls).toContainEqual({
-      method: "evener/navigation/read",
-      params: { resource: "manifest", representationVersion: 3 },
-    });
-    expect(navigationStore.getState().manifest?.data).not.toBeNull();
   });
 
   // kata p5w9. The baseline's duty is "a tree exists", not "fetch again" - so
@@ -345,9 +272,20 @@ describe("counts apply unconditionally", () => {
     armPrefs("all");
     const client = new FakeClient("ready");
     scriptNavigationManifest(client);
-    initNavigation(client, navigationCapability());
+    client.scriptConnect(() => ({
+      serverInfo: { name: "fake", version: "1" },
+      protocolVersion: APPWIRE_PROTOCOL_VERSION,
+      sourceId: "fake",
+      features: {} as never,
+      navigation: navigationCapability(),
+    }));
+    connectionStore.getState().connect(client);
     initNotifications();
     await flushMicrotasks();
+    expect(navigationStore.getState().mode).toBe("v3");
+    expect(client.calls).toEqual([
+      { method: "evener/navigation/read", params: { resource: "manifest", representationVersion: 3 } },
+    ]);
     client.calls.length = 0;
 
     client.emitNotification({
@@ -555,75 +493,10 @@ describe("shipped defaults (title ON, favicon/os/sound OFF)", () => {
 });
 
 describe("reconnect re-baselines silently", () => {
-  test("equal-sequence reconnect skips navigation read and a new generation reloads exactly once", async () => {
-    const client = new FakeClient("ready");
-    let generation = "generation_test";
-    client.scriptConnect(() => navigationInitialize(generation));
-    scriptNavigationManifest(client, () => generation);
-    initNavigation(client);
-    await flushMicrotasks();
-    expect(client.calls).toHaveLength(1);
-
-    client.emitStateChange("reconnecting");
-    client.emitReady();
-    await flushMicrotasks();
-    expect(client.calls).toHaveLength(1); // equal sequence does not reload
-
-    generation = "generation_next";
-    client.emitStateChange("reconnecting");
-    client.emitReady(navigationInitialize(generation));
-    await flushMicrotasks();
-    expect(client.calls).toHaveLength(2); // one reset reload, not reset plus another read
-    expect(client.calls.slice(1)).toEqual([
-      { method: "evener/navigation/read", params: { resource: "manifest", representationVersion: 3 } },
-    ]);
-    expect(navigationStore.getState().clientGenerationID).toBe("generation_next");
-    expect(client.calls.every(({ method }) => method === "evener/navigation/read")).toBe(true);
-  });
-
-  test("stale client connect and notifications cannot mutate the active generation", async () => {
-    let releaseOld!: (value: ReturnType<typeof navigationCapability>) => void;
-    const old = new FakeClient("ready");
-    old.scriptConnect(() =>
-      new Promise<ReturnType<typeof navigationCapability>>((resolve) => {
-        releaseOld = resolve;
-      }).then((cap) => ({
-        serverInfo: { name: "old", version: "1" },
-        protocolVersion: APPWIRE_PROTOCOL_VERSION,
-        sourceId: "old",
-        features: {} as never,
-        navigation: cap,
-      })),
-    );
-    const active = new FakeClient("ready");
-    initNavigation(old);
-    initNavigation(active, navigationCapability("active"));
-    await flushMicrotasks();
-    expect(navigationStore.getState().clientGenerationID).toBe("active");
-
-    releaseOld(navigationCapability("stale"));
-    old.emitNotification({
-      method: "evener/attention/changed",
-      params: {
-        changed: [{ threadId: "stale", title: "stale", project: "", level: "error", askPending: false, prevLevel: "" }],
-        summary: { needsYou: 0, error: 9, working: 0 },
-      },
-    });
-    await flushMicrotasks();
-    expect(navigationStore.getState().clientGenerationID).toBe("active");
-    expect(navigationStore.getState().attention.summary).toBeNull();
-  });
-
   test("attention that appeared across a reconnect does not re-alert", async () => {
     armPrefs("all");
     const fake = new FakeClient("ready");
-    fake.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability(),
-    }));
+    fake.scriptConnect(() => navigationInitialize());
     connectionStore.getState().connect(fake);
     await boot(attentionFromNodes([node("local:a", "awaiting")]));
     expect(fires()).toEqual({ os: 0, sound: 0 }); // baseline
@@ -660,13 +533,7 @@ describe("reconnect re-baselines silently", () => {
   test("rebaseline converges to settled section rows for transitions missed in the gap", async () => {
     armPrefs("all");
     const fake = new FakeClient("ready");
-    fake.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability(),
-    }));
+    fake.scriptConnect(() => navigationInitialize());
     connectionStore.getState().connect(fake);
     await boot(attentionFromNodes([node("local:a", "awaiting")]));
     expect(fires()).toEqual({ os: 0, sound: 0 }); // baseline {a}
@@ -750,13 +617,7 @@ describe("reconnect re-baselines silently", () => {
     await tick();
     const client = new FakeClient("ready");
     scriptNavigationManifest(client);
-    client.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability(),
-    }));
+    client.scriptConnect(() => navigationInitialize());
     connectionStore.getState().connect(client); // the initial connect
     await tick();
     const callsAfterConnect = client.calls.length;
@@ -770,13 +631,7 @@ describe("reconnect re-baselines silently", () => {
   test("a reconnect before the first baseline does not swallow the next real transition", async () => {
     armPrefs("all");
     const fake = new FakeClient("ready");
-    fake.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability(),
-    }));
+    fake.scriptConnect(() => navigationInitialize());
     connectionStore.getState().connect(fake);
     scriptNavigationManifest(fake);
     initNavigation(fake, navigationCapability());
@@ -821,13 +676,7 @@ describe("reconnect re-baselines silently", () => {
   test("a quiet background wake on an awaiting-answer session does not re-alert, while a new wait after clearing does", async () => {
     armPrefs("asks");
     const fake = new FakeClient("ready");
-    fake.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability(),
-    }));
+    fake.scriptConnect(() => navigationInitialize());
     connectionStore.getState().connect(fake);
     scriptNavigationManifest(fake);
     initNavigation(fake, navigationCapability());

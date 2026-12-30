@@ -1,18 +1,13 @@
 package hub
 
 // Shared helpers for the live, disposable-host-side SSH checks (the credential
-// push check, app_host_push_credentials_e2e_test.go, and the settings-UI
-// acceptance check, app_host_settings_ui_e2e_test.go). Each check owns its own
-// run directory, config root, hub port, and cleanup; only the mechanics of
-// staging a build onto the host, launching that build's hub detached, and
-// waiting for its health endpoint are shared, so the two checks cannot drift
-// apart in how they treat a real host.
-//
-// These were extracted verbatim from the push check (component 07c) when the
-// settings-UI check (component 07b) needed the same mechanism; the push check
-// now calls them here rather than carrying its own copies. The non-mutation
-// guard (its path selection and its before/after comparison) lives here too, so
-// the two live checks cannot drift apart in what they prove was left untouched.
+// push check, app_host_push_credentials_e2e_test.go, and the compatible-connect
+// check, app_host_compatible_connect_e2e_test.go). Each check owns its own run
+// directory, config root, hub port, and cleanup; only the mechanics of building
+// a binary for the host's target, launching a hub detached, and waiting for its
+// health endpoint are shared, so the checks cannot drift apart in how they treat
+// a real host. The non-mutation guard (its path selection and its before/after
+// comparison) lives here too.
 
 import (
 	"fmt"
@@ -20,80 +15,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/execsupport/shellquote"
 )
 
-// hostTargetBuild caches, per target, the staged host binary once per test
-// binary: two live checks staging the same target share one `go build`. The
-// build runs OUTSIDE the lock (a per-key single-flight), so building one target
-// never serialises another, and only the staged binary's PATH is kept — the
-// bytes stay on disk rather than resident in the test binary.
-var hostTargetBuild struct {
-	mu      sync.Mutex
-	entries map[string]*hostTargetBuildEntry
-}
-
-// hostTargetBuildEntry is one target's single-flight build: once runs the
-// `go build` a single time, and path/err carry its result to every caller.
-type hostTargetBuildEntry struct {
-	once sync.Once
-	path string
-	err  error
-}
-
-// stageHostTargetBinary cross-compiles this checkout's ./cmd/evener, unstamped,
-// for the host's target and returns its bytes. It is deliberately unstamped so
-// its reported version matches the controller's own unstamped test build
-// ("dev"): the version ladder compares the strings, so a stamped artifact would
-// be refused rather than bridged to. The build is cached once per target per
-// test binary, by PATH: a caller for a target already built re-reads the staged
-// file instead of rebuilding, and the binary is never held resident between
-// calls.
-func stageHostTargetBinary(t *testing.T, goos, goarch string) []byte {
-	t.Helper()
-	path := hostTargetBinaryPath(t, goos, goarch)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read staged binary %s: %v", path, err)
-	}
-	return data
-}
-
-// hostTargetBinaryPath returns the path of the staged host binary for the
-// target, building it once (per key) on first use. The single-flight lives per
-// key, so two callers for the SAME target share one build while callers for
-// different targets never block one another.
-func hostTargetBinaryPath(t *testing.T, goos, goarch string) string {
-	t.Helper()
-	key := goos + "-" + goarch
-	hostTargetBuild.mu.Lock()
-	if hostTargetBuild.entries == nil {
-		hostTargetBuild.entries = map[string]*hostTargetBuildEntry{}
-	}
-	entry, ok := hostTargetBuild.entries[key]
-	if !ok {
-		entry = &hostTargetBuildEntry{}
-		hostTargetBuild.entries[key] = entry
-	}
-	hostTargetBuild.mu.Unlock()
-	entry.once.Do(func() {
-		entry.path, entry.err = buildHostTargetBinary(goos, goarch, key)
-	})
-	if entry.err != nil {
-		t.Fatalf("stage the disposable-host binary: %v", entry.err)
-	}
-	return entry.path
-}
-
 // buildHostTargetBinary compiles ./cmd/evener for the target into a per-target
-// directory under the test root and returns the staged path. It takes no
-// testing.T: it runs inside a single-flight once that another test's caller may
-// be waiting on, so it reports failure through the returned error rather than
-// failing a test out from under whichever goroutine owns it.
+// directory under the test root and returns the staged path. key names that
+// directory, so builds with different ldflags for one target stay apart. It
+// takes no testing.T and reports failure through the returned error.
 func buildHostTargetBinary(goos, goarch, key string, ldflags ...string) (string, error) {
 	repoRoot, err := filepath.Abs("../..")
 	if err != nil {

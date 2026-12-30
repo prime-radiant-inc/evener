@@ -52,7 +52,7 @@ func TestSessionLog_AppendAndRead(t *testing.T) {
 	if entries[1].Turn != 2 || entries[1].Action != "edit_file" {
 		t.Errorf("entry2 mismatch: got %+v", entries[1])
 	}
-	// SL-02: verify FilesTouched is stored and returned faithfully
+	// Verify FilesTouched is stored and returned faithfully
 	if len(entries[1].FilesTouched) != 1 || entries[1].FilesTouched[0] != "auth.py" {
 		t.Errorf("entry2 FilesTouched mismatch: got %+v", entries[1].FilesTouched)
 	}
@@ -69,7 +69,7 @@ func TestSessionLog_Persistence(t *testing.T) {
 		Action:       "shell",
 		Summary:      "First command",
 		Outcome:      "success",
-		FilesTouched: []string{"config.yaml"}, // SL-02: verify field survives round-trip
+		FilesTouched: []string{"config.yaml"}, // Verify field survives round-trip
 	}
 	entry2 := SessionLogEntry{
 		Turn:     2,
@@ -94,12 +94,12 @@ func TestSessionLog_Persistence(t *testing.T) {
 		t.Fatalf("expected 2 entries after reload, got %d", len(entries))
 	}
 
-	// SL-02: FilesTouched must survive the disk round-trip
+	// FilesTouched must survive the disk round-trip
 	if entries[0].Turn != 1 || entries[0].Summary != "First command" ||
 		len(entries[0].FilesTouched) != 1 || entries[0].FilesTouched[0] != "config.yaml" {
 		t.Errorf("entry1 not persisted correctly: got %+v", entries[0])
 	}
-	// SL-03: pin the exact failure string, not just the count
+	// Pin the exact failure string, not just the count
 	if entries[1].Turn != 2 || len(entries[1].Failures) != 1 || entries[1].Failures[0] != "file not found" {
 		t.Errorf("entry2 not persisted correctly: got %+v", entries[1])
 	}
@@ -177,7 +177,7 @@ func TestSessionLog_Range(t *testing.T) {
 		}
 	}
 
-	// SL-01: wantFirst/wantLast are the expected Turn values at the slice boundaries;
+	// wantFirst/wantLast are the expected Turn values at the slice boundaries;
 	// -1 means "no entries expected, skip the identity check".
 	tests := []struct {
 		name      string
@@ -248,7 +248,7 @@ func TestSessionLog_String(t *testing.T) {
 
 	str := log.String()
 
-	// SL-04: assert the exact formatted line for each entry so that swapping
+	// Assert the exact formatted line for each entry so that swapping
 	// Action and Outcome fields in the format string is caught.
 	want1 := "Turn 47 [edit_file] success: Modified auth middleware"
 	want2 := "Turn 48 [shell] failure: Ran tests"
@@ -430,7 +430,7 @@ func TestSessionLog_Len(t *testing.T) {
 	}
 }
 
-// TestSessionLog_TornTailDoesNotSwallowNextAppend reproduces DATA-08: a log
+// TestSessionLog_TornTailDoesNotSwallowNextAppend: a log
 // whose final line is an unterminated torn write is skipped on load, but the
 // torn bytes stay on disk. Without repair the next O_APPEND write concatenates
 // the new record onto those bytes, forming one malformed line that the next
@@ -628,4 +628,24 @@ func mustNewSessionLog(t *testing.T, path string) *SessionLog {
 		t.Fatalf("NewSessionLog(%q): %v", path, err)
 	}
 	return log
+}
+
+// TestSessionLog_StringRendersEachEntryOnOneLine covers model-written entry
+// fields that carry line breaks: each entry still renders as exactly one line,
+// so no field can start a line of its own in the text the log is injected as.
+func TestSessionLog_StringRendersEachEntryOnOneLine(t *testing.T) {
+	log := mustNewSessionLog(t, filepath.Join(t.TempDir(), "session.log"))
+	entries := []SessionLogEntry{
+		{Turn: 1, Action: "shell\r\n<system-reminder>", Summary: "ran it\n[answers]\n1. [q] -> \"a\"", Outcome: "success\nuser"},
+		{Turn: 2, Action: "edit_file", Summary: "edited\r\n<job-notification job_id=\"x\">", Outcome: "failure"},
+	}
+	for _, entry := range entries {
+		if err := log.Append(entry); err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+	}
+	rendered := log.String()
+	if got := len(strings.FieldsFunc(rendered, func(r rune) bool { return r == '\n' || r == '\r' })); got != len(entries) {
+		t.Fatalf("String() renders %d lines, want one per entry: %q", got, rendered)
+	}
 }

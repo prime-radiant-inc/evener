@@ -6,6 +6,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
 // These tests enforce the rule stated on EnvelopeSampling
@@ -47,7 +51,7 @@ type envelopeSamplingLock struct {
 func (l envelopeSamplingLock) String() string { return l.owner + "." + l.field }
 
 // envelopeSamplingForbiddenLocks is every agent mutex an envelope sample must
-// never block on. eventsMu is held as a READER because that is what the emit
+// never block on. eventStream.mu is held as a READER because that is what the emit
 // path holds at the blocking send; a sampler taking it for reading is harmless,
 // one taking it for writing wedges exactly like the rest.
 var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
@@ -55,13 +59,13 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.childCommittedSendMu.Lock()
 		return s.childCommittedSendMu.Unlock
 	}},
-	{owner: "Session", field: "closeCtxMu", hold: func(s *Session) func() {
-		s.closeCtxMu.Lock()
-		return s.closeCtxMu.Unlock
+	{owner: "closeDeadline", field: "budgetMu", hold: func(s *Session) func() {
+		s.shutdown.budgetMu.Lock()
+		return s.shutdown.budgetMu.Unlock
 	}},
-	{owner: "Session", field: "eventsMu", hold: func(s *Session) func() {
-		s.eventsMu.RLock()
-		return s.eventsMu.RUnlock
+	{owner: "eventStream", field: "mu", hold: func(s *Session) func() {
+		s.stream.mu.RLock()
+		return s.stream.mu.RUnlock
 	}},
 	{owner: "Session", field: "goalUpdateMu", hold: func(s *Session) func() {
 		s.goalUpdateMu.Lock()
@@ -139,9 +143,9 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.outputReductionMu.Lock()
 		return s.outputReductionMu.Unlock
 	}},
-	{owner: "Session", field: "drainAbandonedMu", hold: func(s *Session) func() {
-		s.drainAbandonedMu.Lock()
-		return s.drainAbandonedMu.Unlock
+	{owner: "children.Drain", field: "Mutex", hold: func(s *Session) func() {
+		s.delegateDrain.Lock()
+		return s.delegateDrain.Unlock
 	}},
 	{owner: "Session", field: "laneEvidenceMu", hold: func(s *Session) func() {
 		s.laneEvidenceMu.Lock()
@@ -158,7 +162,7 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		return func() {
 			sub.mu.Unlock()
 			s.subagents.mu.Lock()
-			delete(s.subagents.subs, sub.id)
+			s.subagents.children.Remove(sub.id)
 			s.subagents.mu.Unlock()
 		}
 	}},
@@ -171,7 +175,7 @@ var envelopeSamplingPermittedLocks = map[string]string{
 	"Session.mu": "the emit path re-acquires it (emit -> activeCausalProvenance), " +
 		"so holding it across an emit self-deadlocks on the first execution; its read " +
 		"lock is a leaf that never emits (TestSessionReadLockIsALeaf)",
-	"Session.executionFrontierMu": "the recorded listener takes only this leaf and releases it before emitting; " +
+	"executionAnnouncements.mu": "the recorded listener takes only this leaf and releases it before emitting; " +
 		"sampling takes Session.mu then this leaf, so no reverse edge can cycle",
 	"Session.delegateExclusionsMu": "it guards the two name sets the delegate tool ceiling subtracts, " +
 		"and the one roster decision rendered from them, which no envelope sample reads or derives " +
@@ -256,6 +260,10 @@ func TestEverySamplingRelevantMutexIsClassified(t *testing.T) {
 		typ  reflect.Type
 	}{
 		{"Session", reflect.TypeFor[Session]()},
+		{"closeDeadline", reflect.TypeFor[closeDeadline]()},
+		{"children.Drain", reflect.TypeFor[children.Drain]()},
+		{"eventStream", reflect.TypeFor[eventStream]()},
+		{"executionAnnouncements", reflect.TypeFor[conversation.ExecutionAnnouncements]()},
 		{"subagent", reflect.TypeFor[subagent]()},
 	}
 
@@ -317,8 +325,8 @@ func callSamplerUnderHeldLock(t *testing.T, sess *Session, method, lockName stri
 			"That is the daemon wedge: this method runs on the authoritative consumer's drain "+
 			"goroutine, so a sample that waits on a lock an emitter holds stops the drain, fills "+
 			"the event buffer, blocks the emitter inside that same critical section, and leaves "+
-			"the session unclosable (the blocked send holds eventsMu.RLock; Close needs "+
-			"eventsMu.Lock). Sample a value the session already published, or move the read out "+
+			"the session unclosable (the blocked send holds eventStream.mu.RLock; Close needs "+
+			"eventStream.mu.Lock). Sample a value the session already published, or move the read out "+
 			"from under %s.\n\n%s", method, samplerBudget, lockName, lockName, goroutineDump())
 		return false
 	}
@@ -354,9 +362,13 @@ func callEnvelopeSamplingMethod(sess *Session, method string) {
 func mutexFieldNames(typ reflect.Type) []string {
 	mutex := reflect.TypeFor[sync.Mutex]()
 	rwMutex := reflect.TypeFor[sync.RWMutex]()
+	// Blocking on a traced lock is blocking on the mutex it wraps.
+	traced := reflect.TypeFor[locktrace.Mutex]()
+	tracedRW := reflect.TypeFor[tracedRWMutex]()
 	var names []string
 	for field := range typ.Fields() {
-		if field.Type == mutex || field.Type == rwMutex {
+		switch field.Type {
+		case mutex, rwMutex, traced, tracedRW:
 			names = append(names, field.Name)
 		}
 	}

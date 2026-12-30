@@ -5,11 +5,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"primeradiant.com/evener/internal/e2ecap"
 	"primeradiant.com/evener/internal/testwait"
@@ -234,13 +237,80 @@ func spawnGrandchildSleep(ctx context.Context, t *testing.T, executor PipeArgvEx
 // pipeChildRunning reports whether pid is still running. A killed grandchild
 // reparented to an unreaping container PID 1 may remain a zombie, for which
 // `kill -0` still succeeds; treat missing processes and zombies as terminated.
-func pipeChildRunning(pid int) bool {
+// pipeChildState reports whether ps can see the pid as a live non-zombie
+// process. ps exits nonzero when its pid filter matches nothing, so that is
+// a confirmed absence; any other failure (ps missing, a sandbox refusing
+// inspection) is an inspection error the caller must not read as absence.
+func pipeChildState(pid int) (bool, error) {
 	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
-		return false
+		if _, ok := errors.AsType[*exec.ExitError](err); ok {
+			return false, nil
+		}
+		return false, err
 	}
 	stat := strings.TrimSpace(string(out))
-	return stat != "" && !strings.HasPrefix(stat, "Z")
+	return stat != "" && !strings.HasPrefix(stat, "Z"), nil
+}
+
+// pipeChildRunning reports whether the pid looks live; an inspection failure
+// reads as not running.
+func pipeChildRunning(pid int) bool {
+	running, err := pipeChildState(pid)
+	return err == nil && running
+}
+
+// waitForBackgroundChildGone polls the pid file a fixture's background
+// command wrote until that process is gone (a zombie cannot write either), so
+// a test asserting a background writer stopped waits for the writer's actual
+// death rather than sleeping a fixed settle window.
+func waitForBackgroundChildGone(t *testing.T, pidPath string) {
+	t.Helper()
+	var pid int
+	testwait.UntilSeen(t, "background child to be gone", func() (bool, string) {
+		if pid == 0 {
+			raw, err := os.ReadFile(pidPath)
+			if err != nil {
+				return false, err.Error()
+			}
+			parsed, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil || parsed <= 0 {
+				return false, "pid " + strconv.Quote(string(raw))
+			}
+			pid = parsed
+		}
+		running, inspectErr := pipeChildState(pid)
+		if inspectErr != nil {
+			return false, "ps inspection: " + inspectErr.Error()
+		}
+		if running {
+			return false, "pid " + strconv.Itoa(pid) + " still running"
+		}
+		return true, ""
+	})
+}
+
+// awaitRecordedBackgroundChild waits until the fixture's background child is
+// writing its heartbeat and the leader has recorded the child's pid. The pid
+// write is the leader's next command after the `&`, so under load the
+// child's first heartbeat byte can appear before the leader has recorded
+// anything; stopping or cancelling at that point would kill the leader
+// before the pid file exists and leave waitForBackgroundChildGone nothing to
+// wait on.
+func awaitRecordedBackgroundChild(t *testing.T, heartbeat string) {
+	t.Helper()
+	testwait.Until(t, "the background child to be writing and recorded", func() bool {
+		info, statErr := os.Stat(heartbeat)
+		if statErr != nil || info.Size() == 0 {
+			return false
+		}
+		raw, readErr := os.ReadFile(heartbeat + ".pid")
+		if readErr != nil {
+			return false
+		}
+		pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
+		return parseErr == nil && pid > 0
+	})
 }
 
 func assertGrandchildReaped(t *testing.T, handle *PipeHandle, reader *bufio.Reader, childPID int, reason string) {
@@ -279,6 +349,91 @@ func TestSpawnPipeArgv_KillTerminatesProcessGroup(t *testing.T) {
 
 	handle.Kill()
 	assertGrandchildReaped(t, handle, reader, childPID, "Kill")
+}
+
+func TestCleanupStopsAPipedProcess(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh test")
+	}
+	local := NewLocalExecutionEnvironment(t.TempDir())
+	grace := time.Duration(0)
+	local.terminationGrace = &grace
+	handle, err := local.SpawnPipeArgv(context.Background(), "/bin/sh", []string{"-c", "trap '' TERM; echo READY; read line"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		handle.Kill()
+		_, _ = handle.Wait()
+		_ = handle.Stdin.Close()
+		_ = handle.Stdout.Close()
+		_ = handle.Stderr.Close()
+	})
+	if _, err := bufio.NewReader(handle.Stdout).ReadString('\n'); err != nil {
+		t.Fatalf("read the ready line: %v", err)
+	}
+
+	local.Cleanup()
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_, _ = handle.Wait()
+	}()
+	testwait.Receive(t, "the piped process to stop", stopped)
+}
+
+// Cleanup asks a piped process to stop, and kills it only once the grace ends.
+// Cleanup runs on a fake clock, which stands still while the test reads from the
+// child: however slow the child is, the grace can't end before it has answered.
+func TestCleanupLetsAPipedProcessStopItself(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh test")
+	}
+	local := NewLocalExecutionEnvironment(t.TempDir())
+	// The stop request goes to cat too, but the shell can swallow it while it is
+	// still starting cat, which then runs on until the kill. So cat holds no stdout,
+	// whose end tells the test that the shell is done.
+	handle, err := local.SpawnPipeArgv(context.Background(), "/bin/sh",
+		[]string{"-c", "exec 3<&0; trap 'echo STOPPED; exit 7' TERM; cat <&3 >/dev/null & echo READY; wait"},
+		[]string{"PATH=" + os.Getenv("PATH")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		handle.Kill()
+		_, _ = handle.Wait()
+		_ = handle.Stdin.Close()
+		_ = handle.Stdout.Close()
+		_ = handle.Stderr.Close()
+	})
+	// A child that is never asked would block the read below for good.
+	giveUp := time.AfterFunc(testwait.Budget(t), handle.Kill)
+	defer giveUp.Stop()
+	stdout := bufio.NewReader(handle.Stdout)
+	if line, err := stdout.ReadString('\n'); err != nil || line != "READY\n" {
+		t.Fatalf("first output = %q, %v, want the ready line", line, err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		cleaned := make(chan struct{})
+		go func() {
+			defer close(cleaned)
+			local.Cleanup()
+		}()
+		rest, err := io.ReadAll(stdout)
+		if err != nil || string(rest) != "STOPPED\n" {
+			t.Errorf("output after Cleanup = %q, %v, want the child's answer to the stop request", rest, err)
+		}
+		<-cleaned
+	})
+
+	// Waited for only now, so the child's process id is still its own when
+	// Cleanup sends the kill.
+	if code, err := handle.Wait(); err != nil || code != 7 {
+		t.Errorf("Wait = (%d, %v), want the child's own exit code 7", code, err)
+	}
 }
 
 func TestSpawnPipeArgv_CancelledContext(t *testing.T) {

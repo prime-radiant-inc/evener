@@ -39,7 +39,7 @@ type transcriptWindowLine struct {
 // or a range covering the whole document), leaving the caller's full scan to
 // answer with its warning and whole-document behavior.
 func loadTranscriptWindow(ctx context.Context, path, spec string) (transcriptWindow, bool, error) {
-	file, err := openDoctorTranscriptFile(path)
+	file, err := openTranscriptFile(ctx, path)
 	if err != nil {
 		return transcriptWindow{}, false, fmt.Errorf("read transcript %s: %w", path, err)
 	}
@@ -99,7 +99,7 @@ func windowLineIndex(lines []transcriptWindowLine, turn int) int {
 // compaction fold copy is dropped before it reaches the line list, exactly as
 // the recorded view drops it.
 func skimTranscriptWindowEntries(ctx context.Context, r io.Reader) ([]transcriptWindowLine, error) {
-	reader := bufio.NewReaderSize(r, 64*1024)
+	reader := bufio.NewReaderSize(transcript.SettledReader(r), 64*1024)
 	var lineBuf transcript.LineBuffer
 	headerRead := false
 	turn := 0

@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testswap"
 )
 
 // runningTestManager builds a manager whose running handler is wired the way
@@ -123,15 +124,9 @@ func TestHostRunningSelfReportsLaunchAndRestartState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = launch
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousLaunchErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubLaunchEntrypoint, launch)
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
 	m := runningTestManager(t, hostRunningConfig{
 		freeSpace:         func(string) (uint64, error) { return 1 << 40, nil },

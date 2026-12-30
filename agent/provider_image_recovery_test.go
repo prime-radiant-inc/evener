@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -24,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -136,7 +136,7 @@ func TestProviderImageRecovery(t *testing.T) {
 				return map[string]any{"result": "effect-sentinel"}, nil
 			})
 			collect := drainEvents(sess)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: bounded loopback script, only a hang reaches this deadline.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.ProcessInput(ctx, "user-sentinel", []ImageAttachment{input}); err != nil {
 				t.Fatal(err)
@@ -144,7 +144,7 @@ func TestProviderImageRecovery(t *testing.T) {
 			meta, path := sess.Meta(), sess.TranscriptPath()
 			// The attachment lands under the session scratch, which a disposable
 			// scratch removes at Close; read it while the session is still open.
-			storedPath := filepath.Join(sessionScratchDir(t, sess), uploadsSubdir, sanitizeAttachmentFilename(input.Name, input.MediaType))
+			storedPath := expectedAttachmentPath(t, sess, input)
 			stored, readErr := os.ReadFile(storedPath)
 			sess.Close()
 			evs := collect()
@@ -152,7 +152,7 @@ func TestProviderImageRecovery(t *testing.T) {
 				t.Fatalf("tool effects = %#v, want one original input", toolInputs)
 			}
 			providerRecoveryHistory(t, sess.history, original)
-			_, entries, skipped, err := readTranscript(context.Background(), path, "")
+			_, entries, skipped, err := transcriptview.ReadTranscript(context.Background(), path, "")
 			if err != nil || skipped != 0 {
 				t.Fatalf("transcript read: skipped=%d err=%v", skipped, err)
 			}

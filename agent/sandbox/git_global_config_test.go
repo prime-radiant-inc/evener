@@ -35,169 +35,6 @@ func gitGlobalConfigFiles(t *testing.T) (home, dotfile, xdgFile string) {
 	return home, dotfile, xdgFile
 }
 
-// TestRestrictedGrantsGlobalGitConfigToSpawnedOnly is the resolver half of the
-// 2026-08-07 ruling: a restricted session's SPAWNED processes may read the
-// user's global git config (git fatals on a present-but-unreadable one), while
-// the model's file tools stay confined to the worktree — the model gains no
-// browse grant over anything in the home directory.
-func TestRestrictedGrantsGlobalGitConfigToSpawnedOnly(t *testing.T) {
-	t.Parallel()
-	home, dotfile, xdgFile := gitGlobalConfigFiles(t)
-	cwd := mainRepo(t)
-	host := darwinHostWithGitGlobalConfig(xdgFile, dotfile)
-	host.Home = home
-
-	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	for _, f := range []string{xdgFile, dotfile} {
-		if !slices.Contains(rp.Spawned.ReadRoots, f) {
-			t.Errorf("restricted spawned read roots must include global git config %q, got %v", f, rp.Spawned.ReadRoots)
-		}
-		if slices.Contains(rp.FileTool.ReadRoots, f) {
-			t.Errorf("global git config %q must NOT reach the file-tool layer: %v", f, rp.FileTool.ReadRoots)
-		}
-	}
-	// File-exact: the grant is the config FILES, never the directories holding
-	// them — a home read (or a whole ~/.config read) is exactly what the ruling
-	// did not authorize.
-	for _, dir := range []string{home, filepath.Join(home, ".config"), filepath.Dir(xdgFile)} {
-		if slices.Contains(rp.Spawned.ReadRoots, dir) {
-			t.Errorf("the grant must stay file-exact, but directory %q became a read root: %v", dir, rp.Spawned.ReadRoots)
-		}
-	}
-}
-
-// TestGlobalGitConfigNeverWidensTheWriteSurface pins the READ-ONLY half of the
-// ruling: the grant must leave both layers' write roots and the protected git
-// surfaces byte-identical. The anti-hook-planting argument in docs/internals/sandbox-internals.md
-// rests on config being unWRITABLE, not on it being unreadable.
-func TestGlobalGitConfigNeverWidensTheWriteSurface(t *testing.T) {
-	t.Parallel()
-	home, dotfile, xdgFile := gitGlobalConfigFiles(t)
-	cwd := mainRepo(t)
-	bare := darwinSeatbeltHost()
-	bare.Home = home
-	granted := darwinHostWithGitGlobalConfig(xdgFile, dotfile)
-	granted.Home = home
-
-	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
-		without, err := Resolve(SandboxPolicy{Mode: mode}, bare, cwd)
-		if err != nil {
-			t.Fatalf("Resolve(%v, no global config): %v", mode, err)
-		}
-		with, err := Resolve(SandboxPolicy{Mode: mode}, granted, cwd)
-		if err != nil {
-			t.Fatalf("Resolve(%v, global config): %v", mode, err)
-		}
-		if !slices.Equal(without.Spawned.WriteRoots, with.Spawned.WriteRoots) {
-			t.Errorf("%v: the grant changed the spawned write surface:\n without: %v\n with:    %v", mode, without.Spawned.WriteRoots, with.Spawned.WriteRoots)
-		}
-		if !slices.Equal(without.FileTool.WriteRoots, with.FileTool.WriteRoots) {
-			t.Errorf("%v: the grant changed the file-tool write surface:\n without: %v\n with:    %v", mode, without.FileTool.WriteRoots, with.FileTool.WriteRoots)
-		}
-		if !slices.Equal(without.FileTool.ReadRoots, with.FileTool.ReadRoots) {
-			t.Errorf("%v: the grant changed the file-tool read surface:\n without: %v\n with:    %v", mode, without.FileTool.ReadRoots, with.FileTool.ReadRoots)
-		}
-		if !slices.Equal(without.Git.ProtectedPaths, with.Git.ProtectedPaths) {
-			t.Errorf("%v: the grant changed the protected git surfaces:\n without: %v\n with:    %v", mode, without.Git.ProtectedPaths, with.Git.ProtectedPaths)
-		}
-		if !slices.Equal(without.MaskedPaths, with.MaskedPaths) {
-			t.Errorf("%v: the grant changed the denylist:\n without: %v\n with:    %v", mode, without.MaskedPaths, with.MaskedPaths)
-		}
-	}
-}
-
-// TestGlobalGitConfigIsRestrictedModeOnly: the other modes' spawned layer already
-// reads anywhere-minus-the-denylist, so this grant must add nothing there (a
-// stray root list would turn ReadAnywhere into a roots-only surface for a
-// backend that consults ReadRoots). The list is not empty by mode alone: the
-// session's InfraReadRoots (#6208) ride in Spawned.ReadRoots in these modes
-// too, but this policy configures none, so it must still resolve empty.
-func TestGlobalGitConfigIsRestrictedModeOnly(t *testing.T) {
-	t.Parallel()
-	home, dotfile, xdgFile := gitGlobalConfigFiles(t)
-	cwd := mainRepo(t)
-	host := darwinHostWithGitGlobalConfig(xdgFile, dotfile)
-	host.Home = home
-
-	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite} {
-		rp, err := Resolve(SandboxPolicy{Mode: mode}, host, cwd)
-		if err != nil {
-			t.Fatalf("Resolve(%v): %v", mode, err)
-		}
-		if len(rp.Spawned.ReadRoots) != 0 {
-			t.Errorf("%v spawned read roots must stay empty (ReadAnywhere), got %v", mode, rp.Spawned.ReadRoots)
-		}
-	}
-}
-
-// TestGlobalGitConfigLosesToTheDenylist pins the precedence that keeps the grant
-// safe: a global config file the denylist covers never survives as a read root.
-// The live counterpart (TestSeatbeltLiveGitCredentialsStayMasked) proves the same
-// thing against the real kernel for ~/.git-credentials, the file a readable
-// `credential.helper` line points at.
-func TestGlobalGitConfigLosesToTheDenylist(t *testing.T) {
-	t.Parallel()
-	home, dotfile, _ := gitGlobalConfigFiles(t)
-	cwd := mainRepo(t)
-	host := darwinHostWithGitGlobalConfig(dotfile)
-	host.Home = home
-
-	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted, DenylistAdd: []string{dotfile}}, host, cwd)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	if slices.Contains(rp.Spawned.ReadRoots, dotfile) {
-		t.Errorf("a denylisted global git config must never survive as a read root: %v", rp.Spawned.ReadRoots)
-	}
-}
-
-// TestGlobalGitConfigRefusesSharedTrees proves the grant reuses the RootGuard: a
-// configured config path that names the home directory, an ancestor of it, or a
-// one-component path is refused outright rather than granted. Such a value would
-// hand a spawned process a whole multi-tenant tree, and the denylist could not
-// catch it — filterMasked drops roots at or BENEATH a masked path, and these sit
-// ABOVE them.
-func TestGlobalGitConfigRefusesSharedTrees(t *testing.T) {
-	t.Parallel()
-	home, dotfile, _ := gitGlobalConfigFiles(t)
-	cwd := mainRepo(t)
-	host := darwinHostWithGitGlobalConfig(home, filepath.Dir(home), "/etc", dotfile)
-	host.Home = home
-
-	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	for _, refused := range []string{home, filepath.Dir(home)} {
-		if slices.Contains(rp.Spawned.ReadRoots, refused) {
-			t.Errorf("the guard must refuse shared tree %q, got read roots %v", refused, rp.Spawned.ReadRoots)
-		}
-	}
-	if !slices.Contains(rp.Spawned.ReadRoots, dotfile) {
-		t.Errorf("the legitimate config file must still be granted: %v", rp.Spawned.ReadRoots)
-	}
-}
-
-// TestResolveWithoutGlobalGitConfigStillStarts: a host where neither global
-// config file exists contributes nothing, and that must resolve normally — a
-// missing path is never a session-start failure.
-func TestResolveWithoutGlobalGitConfigStillStarts(t *testing.T) {
-	t.Parallel()
-	cwd := mainRepo(t)
-	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, darwinSeatbeltHost(), cwd)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	for _, want := range defaultSystemReadRoots {
-		if !slices.Contains(rp.Spawned.ReadRoots, want) {
-			t.Fatalf("system read root %q missing: %v", want, rp.Spawned.ReadRoots)
-		}
-	}
-}
-
 // gitConfigProbeSystem answers the calls probeGitGlobalConfigPaths makes: a home
 // directory, an environment, and a real on-disk existence test.
 type gitConfigProbeSystem struct {
@@ -301,6 +138,11 @@ func TestProbeGitGlobalConfigPaths(t *testing.T) {
 			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_GLOBAL": envDir}}, home: home},
 			want:   nil,
 		},
+		{
+			name:   "GIT_CONFIG_GLOBAL on the null device contributes nothing",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull}}, home: home},
+			want:   nil,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -388,6 +230,11 @@ func TestProbeGitSystemConfigPaths(t *testing.T) {
 			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": ""}}, home: home},
 			want:   nil,
 		},
+		{
+			name:   "an override on the null device contributes nothing",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": os.DevNull}}, home: home},
+			want:   nil,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -440,55 +287,37 @@ func TestGitConfigFileOverrideRejectsAParentAfterASymlink(t *testing.T) {
 	}
 }
 
-// TestRestrictedGrantsGitConfigOverridesToSpawnedOnly pins the resolver half of
-// the GIT_CONFIG_GLOBAL/GIT_CONFIG_SYSTEM fix: both overrides reach the spawned
-// layer (git must read the file the environment names) and neither reaches the
-// file tools, which stay confined to the worktree.
-func TestRestrictedGrantsGitConfigOverridesToSpawnedOnly(t *testing.T) {
-	t.Parallel()
-	home, dotfile, _ := gitGlobalConfigFiles(t)
-	systemConfig := filepath.Join(home, "gitconfig-system")
-	if err := os.WriteFile(systemConfig, []byte("[user]\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cwd := mainRepo(t)
-	host := darwinHostWithGitGlobalConfig(dotfile)
-	host.Home = home
-	host.GitSystemConfigPaths = []string{systemConfig}
-
-	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	for _, f := range []string{dotfile, systemConfig} {
-		if !slices.Contains(rp.Spawned.ReadRoots, f) {
-			t.Errorf("restricted spawned read roots must include git config %q, got %v", f, rp.Spawned.ReadRoots)
+// TestNullDeviceGitConfigAddsNoRestrictedReadRoot pins the portable boundary of
+// the Linux admission failure: Git config overrides naming /dev/null contribute
+// no restricted read root and no bwrap bind. Every sandbox already provides
+// /dev/null; binding it earlier is shadowed by --dev, which admission then
+// reports as a mount mismatch. The probe uses hostProbeSystem's real filesystem
+// check so restoring its /dev/null admission fails this test.
+func TestNullDeviceGitConfigAddsNoRestrictedReadRoot(t *testing.T) {
+	assertNoNullDeviceReadRoot := func(t *testing.T, host HostFacts) {
+		t.Helper()
+		cwd := canonicalTempDir(t)
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeRestricted, Network: new(true)}, host, cwd)
+		if slices.Contains(rp.Spawned.ReadRoots, os.DevNull) {
+			t.Errorf("/dev/null must not be a restricted read root: %v", rp.Spawned.ReadRoots)
 		}
-		if slices.Contains(rp.FileTool.ReadRoots, f) {
-			t.Errorf("git config %q must NOT reach the file-tool layer: %v", f, rp.FileTool.ReadRoots)
+		if args := buildBwrapArgv(rp, SessionDirs{}, cwd); hasSeq(args, "--ro-bind", os.DevNull, os.DevNull) {
+			t.Errorf("/dev/null must not be bound before --dev: %v", args)
 		}
 	}
-}
-
-// TestGitSystemConfigOverrideLosesToTheDenylist pins that the env-named system
-// file is subject to the same denylist precedence as the global files: a
-// denylisted entry never survives as a spawned read root.
-func TestGitSystemConfigOverrideLosesToTheDenylist(t *testing.T) {
-	t.Parallel()
-	home, dotfile, _ := gitGlobalConfigFiles(t)
-	systemConfig := filepath.Join(home, "gitconfig-system")
-	if err := os.WriteFile(systemConfig, []byte("[user]\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	host := darwinHostWithGitGlobalConfig(dotfile)
-	host.Home = home
-	host.GitSystemConfigPaths = []string{systemConfig}
-
-	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted, DenylistAdd: []string{systemConfig}}, host, mainRepo(t))
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	if slices.Contains(rp.Spawned.ReadRoots, systemConfig) {
-		t.Errorf("a denylisted system git config must never survive as a read root: %v", rp.Spawned.ReadRoots)
-	}
+	t.Run("GIT_CONFIG_GLOBAL", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		host := bwrapHost()
+		host.Home = t.TempDir()
+		host.GitGlobalConfigPaths = probeGitGlobalConfigPaths(hostProbeSystem{})
+		assertNoNullDeviceReadRoot(t, host)
+	})
+	t.Run("GIT_CONFIG_SYSTEM", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "0")
+		host := bwrapHost()
+		host.Home = t.TempDir()
+		host.GitSystemConfigPaths = probeGitSystemConfigPaths(hostProbeSystem{})
+		assertNoNullDeviceReadRoot(t, host)
+	})
 }

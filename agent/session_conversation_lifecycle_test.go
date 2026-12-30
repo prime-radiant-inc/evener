@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"reflect"
@@ -8,17 +9,17 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
 
 func conversationLifecycleResponse(req llm.Request) llm.Response {
-	call := communicateCall("lifecycle-output", "opaque-result-483")
-	return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}}
+	return agenttest.ToolCallResponse(communicateCall("lifecycle-output", "opaque-result-483"))
 }
 
 func newConversationLifecycleSession(t *testing.T) *Session {
@@ -31,9 +32,7 @@ func newConversationLifecycleSession(t *testing.T) *Session {
 	}, withConfig(cfg), withStateDir(t.TempDir()))
 	s.client.Register(newFakeAdapter("openai", agenttest.RepeatSteps(conversationLifecycleResponse, 4)...))
 	for i := range 4 {
-		if _, err := s.ProcessInput(context.Background(), fmt.Sprintf("opaque-seed-%d", i), nil); err != nil {
-			t.Fatal(err)
-		}
+		sendOneUserInput(t, s, fmt.Sprintf("opaque-seed-%d", i))
 	}
 	s.contextMgr.PreserveRecentTurns = 0
 	return s
@@ -42,15 +41,8 @@ func newConversationLifecycleSession(t *testing.T) *Session {
 func restoreConversationLifecycleSession(t *testing.T, s *Session) *Session {
 	t.Helper()
 	s.Close()
-	meta, err := schema.LoadSessionMeta(s.stateDir, s.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := llm.NewClient()
-	restored, err := RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(s.stateDir), meta, RestoreSessionConfig{StateDir: s.stateDir})
-	if err != nil {
-		t.Fatal(err)
-	}
+	meta := loadMetaForTest(t, s)
+	restored := restoreConversationSession(t, s.stateDir, meta, llm.NewClient())
 	t.Cleanup(restored.Close)
 	return restored
 }
@@ -68,7 +60,7 @@ func TestConversationProvenance_FailedSelectionLifecycle(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				id := s.clientMutations.snapshot().Journal[params.ClientMutationID].ConversationInputIDs[0]
+				id := s.clientMutations.Snapshot().Journal[params.ClientMutationID].ConversationInputIDs[0]
 				state := s.ConversationProvenance()
 				if slices.Contains(state.RetiredInputs, id) || appwire.ConversationOutputEligible(state, old) {
 					t.Fatal("accepted selection was retired or failed to fence old output")
@@ -79,13 +71,13 @@ func TestConversationProvenance_FailedSelectionLifecycle(t *testing.T) {
 				}
 				check := func() {
 					t.Helper()
-					journal := s.clientMutations.snapshot()
+					journal := s.clientMutations.Snapshot()
 					record := journal.Journal[params.ClientMutationID]
-					if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "failed" || len(record.Payload) != 0 || len(journal.PendingExecutions) != 0 {
+					if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "failed" || len(record.Payload) != 0 || len(journal.PendingExecutions) != 0 {
 						t.Fatalf("selection did not terminalize: %+v", record)
 					}
 					canonical, failures := 0, 0
-					for _, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+					for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 						if entry.Turn.OriginalOrdinal != nil {
 							continue
 						}
@@ -120,14 +112,12 @@ func TestConversationProvenance_FailedSelectionLifecycle(t *testing.T) {
 					check()
 				}
 				s.client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
-					if !conversationRequestContains(req, "opaque-fresh-382") || conversationRequestContains(req, "opaque-failed-729") {
+					if !agenttest.RequestContainsUserMarker(req, "opaque-fresh-382") || agenttest.RequestContainsUserMarker(req, "opaque-failed-729") {
 						t.Error("fresh request omitted its input or consumed failed selection")
 					}
 					return conversationLifecycleResponse(req)
 				}))
-				if _, err := s.ProcessInput(context.Background(), "opaque-fresh-382", nil); err != nil {
-					t.Fatal(err)
-				}
+				sendOneUserInput(t, s, "opaque-fresh-382")
 				state = s.ConversationProvenance()
 				output := interruptedConversationOutput(t, s)
 				if !slices.Contains(state.RetiredInputs, id) || !appwire.ConversationOutputEligible(state, output) {
@@ -140,7 +130,7 @@ func TestConversationProvenance_FailedSelectionLifecycle(t *testing.T) {
 
 func requireConversationSummary(t *testing.T, s *Session) {
 	t.Helper()
-	for _, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnSummary && entry.Turn.OriginalOrdinal == nil {
 			return
 		}
@@ -149,12 +139,16 @@ func requireConversationSummary(t *testing.T, s *Session) {
 }
 
 func TestConversationProvenance_FoldDuringDispatchedRequest(t *testing.T) {
-	t.Parallel()
 	for _, fold := range []string{"summary", "summary-tail", "checkpoint"} {
 		for _, incorporate := range []bool{false, true} {
 			for _, retry := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/incorporated=%t/retry=%t", fold, incorporate, retry), func(t *testing.T) {
-					t.Parallel()
+					var summaryLog *bytes.Buffer
+					if fold == "checkpoint" {
+						summaryLog = captureSummaryLog(t)
+					} else {
+						t.Parallel()
+					}
 					s := newConversationLifecycleSession(t)
 					if fold == "summary-tail" {
 						s.contextMgr.PreserveRecentTurns = 6
@@ -177,12 +171,12 @@ func TestConversationProvenance_FoldDuringDispatchedRequest(t *testing.T) {
 							attempts = 2
 						}
 						if calls > attempts {
-							if !conversationRequestContains(req, "opaque-later-682") {
+							if !agenttest.RequestContainsUserMarker(req, "opaque-later-682") {
 								t.Fatal("pending correction did not reach subsequent request")
 							}
 							return conversationLifecycleResponse(req), nil
 						}
-						if !conversationRequestContains(req, "opaque-dispatched-471") || conversationRequestContains(req, "opaque-later-682") {
+						if !agenttest.RequestContainsUserMarker(req, "opaque-dispatched-471") || agenttest.RequestContainsUserMarker(req, "opaque-later-682") {
 							t.Fatal("actual dispatched request input set changed")
 						}
 						if calls == 1 {
@@ -203,8 +197,11 @@ func TestConversationProvenance_FoldDuringDispatchedRequest(t *testing.T) {
 							}
 							compacting = false
 							if fold == "checkpoint" {
+								if got := len(summaryFailureLogRecords(t, summaryLog.Bytes())); got != 1 {
+									t.Fatalf("summary failure records = %d, want 1", got)
+								}
 								found := false
-								for _, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+								for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 									found = found || (entry.Turn.Kind == schema.TurnCheckpoint && entry.Turn.ConversationCoverageRef != "")
 								}
 								if !found {
@@ -214,7 +211,7 @@ func TestConversationProvenance_FoldDuringDispatchedRequest(t *testing.T) {
 								requireConversationSummary(t, s)
 							}
 							copies, corrections := 0, 0
-							for _, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+							for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 								if entry.Turn.OriginalOrdinal != nil {
 									copies++
 								} else if slices.Contains(entry.Turn.ConversationInputIDs, "client:later-correction") {
@@ -233,12 +230,9 @@ func TestConversationProvenance_FoldDuringDispatchedRequest(t *testing.T) {
 								return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 503, "retry", nil, nil)
 							}
 						}
-						call := communicateCall("dispatched-output", "opaque-output-571")
-						return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}}, nil
+						return agenttest.ToolCallResponse(communicateCall("dispatched-output", "opaque-output-571")), nil
 					}})
-					if _, err := s.ProcessInput(context.Background(), "opaque-dispatched-471", nil); err != nil {
-						t.Fatal(err)
-					}
+					sendOneUserInput(t, s, "opaque-dispatched-471")
 					wantCalls := 1
 					if retry {
 						wantCalls = 2
@@ -250,7 +244,7 @@ func TestConversationProvenance_FoldDuringDispatchedRequest(t *testing.T) {
 						t.Fatalf("provider attempts=%d want=%d", calls, wantCalls)
 					}
 					var output *appwire.ConversationOutputProvenance
-					for index, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+					for index, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 						if entry.Turn.Communicate != nil && entry.Turn.Communicate.CallID == "dispatched-output" {
 							item, ok := apptranscript.CommunicateItem(entry.Turn.TurnID, index, entry.Turn)
 							if ok {
@@ -272,7 +266,7 @@ func TestConversationProvenance_FoldDuringDispatchedRequest(t *testing.T) {
 							t.Error("old response inherited correction admitted after dispatch")
 						}
 						previous := ""
-						for _, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+						for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 							if entry.Turn.OriginalOrdinal != nil {
 								continue
 							}
@@ -291,9 +285,7 @@ func TestConversationProvenance_FoldDuringDispatchedRequest(t *testing.T) {
 							check()
 						}
 						s.client.Register(newFakeAdapter("openai", conversationLifecycleResponse))
-						if _, err := s.ProcessInput(context.Background(), "opaque-next-593-"+recovery, nil); err != nil {
-							t.Fatal(err)
-						}
+						sendOneUserInput(t, s, "opaque-next-593-"+recovery)
 						state := s.ConversationProvenance()
 						fresh := interruptedConversationOutput(t, s)
 						coverage, ok := appwire.ResolveConversationFrontier(state, fresh.FrontierID)
@@ -325,10 +317,10 @@ func TestConversationProvenance_FailedIncorporatedInputRemainsRequired(t *testin
 			calls := 0
 			s.client.Register(&conversationRetryAdapter{fakeAdapter: &fakeAdapter{name: "openai"}, complete: func(req llm.Request) (llm.Response, error) {
 				calls++
-				if !conversationRequestContains(req, "opaque-incorporated-173") {
+				if !agenttest.RequestContainsUserMarker(req, "opaque-incorporated-173") {
 					t.Error("failed provider request never consumed admitted input")
 				}
-				record := s.clientMutations.snapshot().Journal[params.ClientMutationID]
+				record := s.clientMutations.Snapshot().Journal[params.ClientMutationID]
 				if record.ExecutionState != "incorporated" || slices.Contains(s.ConversationProvenance().RetiredInputs, record.ConversationInputIDs[0]) {
 					t.Fatal("pending or retryable incorporated input was retired")
 				}
@@ -342,13 +334,13 @@ func TestConversationProvenance_FailedIncorporatedInputRemainsRequired(t *testin
 			}
 			check := func() {
 				t.Helper()
-				record := s.clientMutations.snapshot().Journal[params.ClientMutationID]
-				if record.ExecutionState != "failed" || record.OperationState != clientMutationOperationTerminal {
+				record := s.clientMutations.Snapshot().Journal[params.ClientMutationID]
+				if record.ExecutionState != "failed" || record.OperationState != mutationstore.OperationTerminal {
 					t.Fatalf("canonical input did not terminalize failed: %+v", record)
 				}
 				id := record.ConversationInputIDs[0]
 				canonical := 0
-				for _, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+				for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 					if entry.Turn.OriginalOrdinal == nil && slices.Contains(entry.Turn.ConversationInputIDs, id) {
 						canonical++
 					}
@@ -371,9 +363,7 @@ func TestConversationProvenance_FailedIncorporatedInputRemainsRequired(t *testin
 				check()
 			}
 			s.client.Register(newFakeAdapter("openai", conversationLifecycleResponse))
-			if _, err := s.ProcessInput(context.Background(), "opaque-recovery-184", nil); err != nil {
-				t.Fatal(err)
-			}
+			sendOneUserInput(t, s, "opaque-recovery-184")
 			if !appwire.ConversationOutputEligible(s.ConversationProvenance(), interruptedConversationOutput(t, s)) {
 				t.Fatal("fresh response after canonical failure is ineligible")
 			}
@@ -395,15 +385,15 @@ func TestConversationProvenance_UnsettledAndRejectedAdmission(t *testing.T) {
 		if _, err := s.AcceptClientMutationSteer(refused); err == nil {
 			t.Fatal("input accepted while interrupt fence was pending")
 		}
-		before := s.clientMutations.snapshot()
-		if before.Journal["inflight-stop"].OperationState != clientMutationOperationInFlight || before.Journal[refused.ClientMutationID].OperationState != clientMutationOperationRejected || before.Journal["pending-start"].ExecutionState != "accepted" {
+		before := s.clientMutations.Snapshot()
+		if before.Journal["inflight-stop"].OperationState != mutationstore.OperationInFlight || before.Journal[refused.ClientMutationID].OperationState != mutationstore.OperationRejected || before.Journal["pending-start"].ExecutionState != "accepted" {
 			t.Fatal("real unsettled/rejected admission states not reached")
 		}
 		state := s.ConversationProvenance()
 		if !state.Authoritative || slices.Contains(state.RetiredInputs, "client:pending-start") || slices.Contains(state.AdmittedInputs, "client:"+refused.ClientMutationID) || len(state.RetiredInputs) != 0 || appwire.ConversationOutputEligible(state, old) {
 			t.Fatalf("unsettled input retired or rejected input reclassified: %+v", state)
 		}
-		if !reflect.DeepEqual(before, s.clientMutations.snapshot()) {
+		if !reflect.DeepEqual(before, s.clientMutations.Snapshot()) {
 			t.Fatal("provenance projection mutated the admission journal")
 		}
 	}); err != nil {

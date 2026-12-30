@@ -15,17 +15,89 @@ struct InlineText: View {
     @Environment(\.readingCodeScale) private var codeScale
     @Environment(\.readingCodeDynamicType) private var codeSize
     @Environment(\.markdownInk) private var ink
-    @Environment(\.markdownLinks) private var links
 
     var body: some View {
-        let styled = InlineStyling.styled(links(text), in: style, codeSize: codeSize, textScale: textScale, codeScale: codeScale)
-        Text(styled)
-            .passageLine(in: styled)
-            .textStyle(style)
-            .foregroundStyle(ink)
-            .tint(Theme.accentInk)
-            .markdownSelection()
-            .streamingCaret(trailsCaret)
+        LinkedMarkdown(text) { linked in
+            let styled = InlineStyling.styled(linked, in: style, codeSize: codeSize, textScale: textScale, codeScale: codeScale)
+            Text(styled)
+                .passageLine(in: styled)
+                .textStyle(style)
+                .foregroundStyle(ink)
+                .tint(Theme.accentInk)
+                .markdownSelection()
+                .streamingCaret(trailsCaret)
+        }
+    }
+}
+
+/// File links can arrive after the first draw. A streaming edit, a Find mark
+/// or a change of session invalidates the result before the next draw.
+public struct MarkdownFileScan: Sendable {
+    package struct Key: Equatable, Sendable {
+        let source: AttributedString
+        let context: [String?]
+    }
+
+    package struct Result: Sendable {
+        fileprivate let key: Key
+        fileprivate let linked: AttributedString
+    }
+
+    package let key: Key
+    private let authored: @Sendable (AttributedString) -> AttributedString
+    private let link: @Sendable (AttributedString) -> AttributedString
+
+    public init(
+        source: AttributedString, context: [String?],
+        authored: @escaping @Sendable (AttributedString) -> AttributedString,
+        link: @escaping @Sendable (AttributedString) -> AttributedString
+    ) {
+        key = Key(source: source, context: context)
+        self.authored = authored
+        self.link = link
+    }
+
+    @concurrent
+    package func run() async -> Result? {
+        guard !Task.isCancelled else { return nil }
+        let linked = link(key.source)
+        guard !Task.isCancelled else { return nil }
+        return Result(key: key, linked: linked)
+    }
+
+    func text(using result: Result?, resolving links: (AttributedString) -> AttributedString = { $0 }) -> AttributedString {
+        // An ID in a filename must not become an entity link while the scan is pending.
+        guard let result, result.key == key else { return authored(key.source) }
+        return links(result.linked)
+    }
+
+    package func allowsSplit(using result: Result?) -> Bool {
+        guard let result, result.key == key else { return false }
+        return result.linked == key.source
+    }
+}
+
+/// Resolve authored links immediately. Keep the same
+/// view in place while SwiftUI cancels scans for superseded text.
+public struct LinkedMarkdown<Content: View>: View {
+    private let source: AttributedString
+    private let content: (AttributedString) -> Content
+    @Environment(\.markdownLinks) private var links
+    @Environment(\.markdownFileScan) private var fileScan
+    @State private var result: MarkdownFileScan.Result?
+
+    public init(_ source: AttributedString, @ViewBuilder content: @escaping (AttributedString) -> Content) {
+        self.source = source
+        self.content = content
+    }
+
+    public var body: some View {
+        let scan = fileScan(source)
+        content(scan?.text(using: result, resolving: links) ?? links(source))
+            .task(id: scan?.key) {
+                guard let scan, let linked = await scan.run(), !Task.isCancelled else { return }
+                result = linked
+            }
     }
 }
 
@@ -61,6 +133,7 @@ extension EnvironmentValues {
     @Entry var selectsMarkdown = true
     /// Standalone Markdown opens external URLs. A session adds its documents and entities.
     @Entry public var markdownLinks: @MainActor @Sendable (AttributedString) -> AttributedString = MarkdownLinks.externalOnly
+    @Entry public var markdownFileScan: @MainActor @Sendable (AttributedString) -> MarkdownFileScan? = { _ in nil }
     /// The ink Markdown prose is set in. A block quote sets its own.
     @Entry public var markdownInk: Color = Theme.ink
     /// The ink of Markdown's first three heading levels; deeper headings

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -147,8 +149,8 @@ type serveServer interface {
 	// SetProcessingTurn publishes a running execution's TurnID; serve
 	// installs it as each session's execution-started func.
 	SetProcessingTurn(string)
+	SetCompacting(threadID string, running bool)
 	SetState(string)
-	SetCancelFunc(context.CancelFunc)
 	SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions)
 	RecordDescendantAppEvent(string, events.SessionEvent)
 	// WireTranscriptHistory installs a session's recorded-entry hooks into
@@ -225,14 +227,11 @@ type serveDeps struct {
 	// runContext derives the run's lifetime from the signal context. Its cancel
 	// is what thread/shutdown and retirement call to start the exit path, so it
 	// is injectable for a test that must gate exactly that call.
-	runContext      func(context.Context) (context.Context, context.CancelFunc)
-	startCPUProfile func(string) (func(), error)
-	startTrace      func(string) (func(), error)
-	startLivePprof  func(log *slog.Logger) (indexURL string, stop func(), err error)
-	register        func(*rvreg.Registration, string, rendezvous.Entry) error
-	// resolveTCPAddr selects the concrete address a tokenless hostname binds
-	// before the session exists; the same address is passed to listen.
-	resolveTCPAddr   func(network, address string) (*net.TCPAddr, error)
+	runContext       func(context.Context) (context.Context, context.CancelFunc)
+	startCPUProfile  func(string) (func(), error)
+	startTrace       func(string) (func(), error)
+	startLivePprof   func(log *slog.Logger) (indexURL string, stop func(), err error)
+	register         func(*rvreg.Registration, string, rendezvous.Entry) error
 	serveHTTP        func(*http.Server, net.Listener) error
 	provisionSandbox func(*execenv.LocalExecutionEnvironment, *agent.SessionConfig, string) error
 	newClearSession  func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, agent.SessionConfig) (*agent.Session, error)
@@ -243,14 +242,11 @@ type serveDeps struct {
 	prepareAppIdentity func(sourceID, threadID, ref, transcriptPath string) (server.PreparedAppIdentity, error)
 	updateIdentity     func(*rvreg.Registration, string, string) error
 	observeCallbacks   func(serveCallbackObserver)
-	// reclaimScratch removes the session scratch that daemons now gone
-	// retained, for a serve working in the directory it is handed — the one
-	// resolved from --dir, so the reclaim reads the workspace the daemon
-	// allocates against. Only the production entry point sets it, because
-	// reclaiming belongs to a real daemon start: tests drive runServe and
-	// runServeWithDeps, and the nil they leave here is what keeps a test run
-	// off the developer's own scratch bases.
-	reclaimScratch func(workingDir string)
+	// reclaimScratch removes the session scratch that daemons now gone retained.
+	// Only the production entry point sets it, because reclaiming belongs to a
+	// real daemon start: tests drive runServe and runServeWithDeps, and the nil
+	// they leave here is what keeps a test run off the developer's own temp dir.
+	reclaimScratch func()
 	// retirementClock is the retirement controller's sole source of time.
 	// Nil means agent.RealRetirementClock(); tests inject a fake to drive the
 	// idle deadline deterministically.
@@ -310,7 +306,6 @@ func defaultServeDeps() serveDeps {
 			return lc.Listen(ctx, network, addr)
 		},
 		newServer:         func(cfg server.ServerConfig) serveServer { return server.NewServer(cfg) },
-		resolveTCPAddr:    net.ResolveTCPAddr,
 		newDelegateDriver: newACPDelegateDriver,
 		// The daemon registers as the session's AUTHORITATIVE consumer rather
 		// than ranging over Events(): its projection is the sole authority for
@@ -395,21 +390,6 @@ func (e *startupInterruptedError) Error() string {
 
 func (e *startupInterruptedError) Unwrap() error { return e.err }
 
-// armInterruptRunner arms the mutation runner and the server's cancel func in
-// the one order an accepted interrupt needs: the runner first.
-//
-// The interrupt path does not consult the server cancel func; it calls
-// serveBridge.cancelAndWaitMutationRunner, which reads the runner fields under
-// mutationRunnerMu and then waits for runnerDone before it finalizes the fence.
-// Armed cancel-first, a Stop accepted between the two statements finds the runner
-// fields still nil, returns without waiting, finalizes the fence and clears it --
-// and the claimed turn then runs the very turn the user stopped. One definition,
-// so the three arming sites cannot drift into three different orders.
-func armInterruptRunner(setRunner, setCancel func()) {
-	setRunner()
-	setCancel()
-}
-
 func runServeWithDeps(args []string, deps serveDeps) error {
 	logOut := deps.diagnosticOut()
 	// Every [serve] line goes through a bounded spool. The daemon's stderr is a
@@ -430,11 +410,14 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	appReplaySize := fs.Int("app-replay-size", 0, "AppWire notification replay ring size (default 1000)")
 	nonInteractive := fs.Bool("non-interactive", false, "mark this daemon session as headless/non-interactive")
 	managerMode := fs.Bool("manager", false, "start this session as a Manager of the sessions its hub can reach (a start-time property; persisted with the session)")
+	sessionSpawning := fs.Bool("session-spawning", false, "allow this native root session to start independent child sessions (a start-time property; persisted with the session)")
 	peerMessaging := fs.Bool("peer-messaging", false, "offer the tools for listing and messaging this hub's other sessions (the Hub passes its peer_messaging setting)")
 	pluginRoot := fs.String("plugin-root", "", "internal plugin registry root override")
 	agentsDoc := fs.String("agents-doc", "", "personal AGENTS.md loaded ahead of project docs (default: <user config root>/AGENTS.md)")
 	var modelFallbacks cmdutil.StringSliceFlag
 	fs.Var(&modelFallbacks, "model-fallback", "fallback model (provider/model) tried on permanent provider errors (repeatable)")
+	var projectMCPConfigs stringSliceFlag
+	fs.Var(&projectMCPConfigs, "project-mcp-config", "an --mcp-config `file` that the project's launch settings named; its servers start only once it is approved (repeatable)")
 	daemonIdleTimeout := fs.Duration("daemon-idle-timeout", 0, "retire this daemon after continuous proven inactivity (default: 0 = automatic retirement disabled; the Hub passes its configured value)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(logOut, "Usage: evener serve [flags]\n\n")
@@ -499,32 +482,25 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if err != nil {
 		return err
 	}
-	// The caller's directory is only the fallback: a resume that selects a
-	// different workspace must sweep that one alone, once.
-	callerWd := wd
-	reclaimScratch := func(dir string) {
-		if deps.reclaimScratch != nil {
-			deps.reclaimScratch(dir)
-		}
-	}
 	runDir, err := serveRunDirectory(*runDirFlag)
 	if err != nil {
 		return err
 	}
 	stateDirExplicit := *lf.stateDir != "" || envvars.EVENERStateDir.Getenv() != ""
 	resuming := *lf.resume != "" || *lf.resumeLast
+	if deps.reclaimScratch != nil {
+		deps.reclaimScratch()
+	}
 	var resumedMeta schema.SessionMeta
 	if resuming {
 		resolution, metaErr := resolveResumeBucketAndMeta(deps.resolveMeta, sd, *lf.resume, *lf.resumeLast,
 			*lf.resume != "" && !*lf.resumeLast && !stateDirExplicit)
 		if metaErr != nil {
-			reclaimScratch(callerWd)
 			return metaErr
 		}
 		resumedMeta, sd = resolution.meta, resolution.stateDir
 		wd, project, err = adoptResumedWorkingDir(resolution, explicitWorkDir, wd, project)
 		if err != nil {
-			reclaimScratch(callerWd)
 			return err
 		}
 		if *lf.resume == "" && *lf.resumeLast && resumedMeta.IsSubagent {
@@ -533,16 +509,13 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			}
 		}
 		if err := refuseBareDelegateResume(resumedMeta, sd); err != nil {
-			reclaimScratch(callerWd)
 			return err
 		}
 		profile, err := acpbridge.ProfileForSession(sd, resumedMeta)
 		if err != nil {
-			reclaimScratch(callerWd)
 			return err
 		}
 		if *acpHarness != "" && *acpHarness != profile {
-			reclaimScratch(callerWd)
 			return errors.New("cannot change harness when resuming a thread")
 		}
 		*acpHarness = profile
@@ -603,6 +576,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				codeMode:           *lf.codeMode,
 				toolMode:           *lf.toolMode,
 				commitProvenance:   *lf.commitProvenance,
+				worktreeDir:        *lf.worktreeDir,
 				sandbox:            *lf.sandbox,
 				sandboxNet:         *lf.sandboxNet,
 				stateDirExplicit:   *lf.stateDir != "",
@@ -613,10 +587,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize, acpConfigOptions, envvars.EVENERACPDiagnosticFile.Getenv(), fullCfg)
 	}
 	configuredHubToken := envvars.EVENERHubToken.Getenv()
-	bindAddr, err := checkServeTokenAddress(*addr, configuredHubToken, deps.resolveTCPAddr)
-	if err != nil {
-		return err
-	}
 	resolvePlugins := deps.resolvePlugins
 	if resolvePlugins == nil {
 		resolvePlugins = func(ctx context.Context, explicit []string, enabled *[]string) (plugins.LaunchPluginResolution, error) {
@@ -659,7 +629,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	}
 	defer stopPprof()
 
-	reclaimScratch(wd)
 	seedMarketplaces := deps.seedMarketplaces
 	if seedMarketplaces == nil {
 		seedMarketplaces = func(ctx context.Context) error {
@@ -779,6 +748,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		AgentName:                   *lf.agentName,
 		SkillsDirs:                  []string(lf.skillsDirs),
 		MCPConfigFiles:              []string(lf.mcpConfigs),
+		ProjectMCPConfigFiles:       []string(projectMCPConfigs),
 		MCPInline:                   []string(lf.mcpServers),
 		ApproveProjectMCP:           projectMCPApproval(*lf.trustProjectMCP),
 		PluginDirs:                  resolvedPlugins.SelectedDirs,
@@ -790,12 +760,14 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		PreloadTools:                []string(lf.preloadTools),
 		NonInteractive:              *nonInteractive,
 		Manager:                     *managerMode,
+		SessionSpawning:             *sessionSpawning,
 		PeerMessaging:               *peerMessaging,
 		SystemPromptAsUser:          *lf.systemPromptAsUser,
 		ModelFallbacks:              []string(modelFallbacks),
 		OpenAIResponsesContinuation: settings.openAIResponsesContinuation,
 		ProviderIdleTimeout:         *lf.providerIdleTimeout,
 		CommitProvenance:            commitProvenance,
+		WorktreeDir:                 *lf.worktreeDir,
 		ResolveProfile:              cmdutil.BuildResolveProfile(client),
 		StartupModelListing:         startupListing,
 	}
@@ -840,6 +812,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 
 	var sess *agent.Session
 	if resuming {
+		userMCPConfigs := slices.DeleteFunc(slices.Clone(sessionCfg.MCPConfigFiles), func(path string) bool {
+			return slices.Contains(sessionCfg.ProjectMCPConfigFiles, path)
+		})
 		endRestorePacing := paceGCForRestore(debug.SetGCPercent, debug.FreeOSMemory)
 		sess, err = deps.restoreSession(client, profile, env, resumedMeta, agent.RestoreSessionConfig{
 			MemoryStateRoot:             sessionCfg.MemoryStateRoot,
@@ -848,6 +823,8 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			StateDir:                    sd,
 			MCPOAuthStoreRoot:           mcpOAuthStoreRoot,
 			ApproveProjectMCP:           sessionCfg.ApproveProjectMCP,
+			UserMCPConfigFiles:          userMCPConfigs,
+			ProjectMCPConfigFiles:       sessionCfg.ProjectMCPConfigFiles,
 			RendezvousDir:               runDir,
 			Project:                     project,
 			NonInteractiveLaunch:        *nonInteractive,
@@ -861,6 +838,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			ProviderIdleTimeout:         *lf.providerIdleTimeout,
 			CompactAtPercent:            *lf.compactAtPercent,
 			CommitProvenance:            *lf.commitProvenance,
+			WorktreeDir:                 *lf.worktreeDir,
 			PreloadTools:                sessionCfg.PreloadTools,
 			PeerMessaging:               *peerMessaging,
 			CodeMode:                    explicitBoolFlag(fs, "code-mode", *lf.codeMode),
@@ -922,18 +900,13 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// thread/clear replacement serves above it (see the clear func).
 	var servedBootGeneration atomic.Uint64
 	servedBootGeneration.Store(startGeneration)
-	listener, err := listenServe(ctx, deps.listen, bindAddr, runDir)
+	listener, err := listenServe(ctx, deps.listen, *addr, runDir)
 	if err != nil {
 		sess.Close()
 		return fmt.Errorf("listen %s: %w", *addr, err)
 	}
 
-	hubToken, err := resolveServeHubToken(listener, configuredHubToken)
-	if err != nil {
-		sess.Close()
-		listener.Close() //nolint:errcheck // returning the token refusal; the close error is not actionable
-		return err
-	}
+	hubToken := resolveServeHubToken(configuredHubToken)
 	listenerLifetime, err := daemonprocess.PrepareListenerLifetime(sd, sess.ID())
 	if err != nil {
 		sess.Close()
@@ -954,7 +927,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// history/updated extends. Preparation is the only fallible half; a
 	// transcript that belongs to another session is one this daemon must not
 	// serve.
-	workspaceRef := appwire.Ref{SourceID: "local", ThreadID: sess.ID()}.String()
+	workspaceRef := cmp.Or(sess.Meta().WorkspaceRef, appwire.LocalRef(sess.ID()).String())
 	prepared, err := deps.prepareAppIdentity("local", sess.ID(), workspaceRef, sess.TranscriptPath())
 	if err != nil {
 		sess.Close()
@@ -1027,12 +1000,10 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	}
 
 	// Input processing loop. Each turn runs under a per-turn cancellable
-	// context that is wired into the server's interrupt handler so POST
-	// /interrupt actually cancels the in-flight turn. Clearing it after the
-	// turn finishes answers "is a cancel armed right now" and nothing more:
-	// capabilities.interrupt reports the harness's support (the retry-safe
-	// turn/interrupt handler installed at startup, #1375), so a cleared cancel
-	// does not withdraw Stop.
+	// context held by the bridge's mutation runner, which is what
+	// turn/interrupt cancels. capabilities.interrupt reports the harness's
+	// support (the turn/interrupt handler installed at startup), so clearing
+	// the runner after a turn does not withdraw Stop.
 	inputLoopDone := make(chan struct{})
 	go func() {
 		defer close(inputLoopDone)
@@ -1051,11 +1022,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				drainCtx, cancelDrain := context.WithCancel(root)
 				drainCtx = agent.WithQueuedInputDrainOnInterruptHandler(drainCtx, root, nextTurnCtx)
 				currentCancel = cancelDrain
-				// Arm the cancel BEFORE publishing processing, matching the two
-				// other arming sites below. Published first, this turn is
-				// announced as running while nothing can stop it, and a
-				// capability set sampled in between says exactly that (5gdv).
-				srv.SetCancelFunc(cancelDrain)
+				// Arm the runner before publishing processing, as the arming
+				// sites below do. Published first, this turn is announced as
+				// running while a Stop would find nothing to cancel.
 				bridge.setMutationRunner(cancelDrain, runnerDone)
 				srv.SetProcessing(true)
 				return drainCtx, cancelDrain
@@ -1064,17 +1033,12 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			currentCancel = cancelTurn
 			turnCtx = agent.WithQueuedInputDrainOnInterruptHandler(turnCtx, ctx, nextTurnCtx)
 			if !msg.ClientMutationStart && !msg.QueuedInput {
-				// The runner first, then the server cancel: the interrupt path
-				// does not read srv.SetCancelFunc, it calls
-				// cancelAndWaitMutationRunner, which reads these runner fields
-				// and waits on runnerDone before finalizing the fence. Armed the
-				// other way round, a Stop accepted between the two statements
-				// finds the fields still nil, returns without waiting, finalizes
-				// the fence and clears it -- and the turn then runs anyway.
-				armInterruptRunner(
-					func() { bridge.setMutationRunner(cancelTurn, runnerDone) },
-					func() { srv.SetCancelFunc(cancelTurn) },
-				)
+				// Armed before anything announces the turn: the interrupt path
+				// calls cancelAndWaitMutationRunner, which reads these runner
+				// fields and waits on runnerDone before finalizing the fence. A
+				// Stop that found them nil would return without waiting, clear
+				// the fence, and the turn would then run anyway.
+				bridge.setMutationRunner(cancelTurn, runnerDone)
 				if !holdServeStateForAwaitingWake(msg.Kind, sess.HasPendingAsk()) {
 					srv.SetProcessing(true)
 				}
@@ -1091,12 +1055,8 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 					//
 					// The runner is armed first for the reason the interrupt path
 					// waits on it: cancelAndWaitMutationRunner reads these fields
-					// and then waits for runnerDone before finalizing the fence,
-					// and it never consults srv.SetCancelFunc.
-					armInterruptRunner(
-						func() { bridge.setMutationRunner(cancelTurn, runnerDone) },
-						func() { srv.SetCancelFunc(cancelTurn) },
-					)
+					// and then waits for runnerDone before finalizing the fence.
+					bridge.setMutationRunner(cancelTurn, runnerDone)
 					// The execution the claim admits publishes its own TurnID
 					// through SetProcessingTurn (WireTranscriptHistory) before
 					// its first entry is recorded.
@@ -1109,7 +1069,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 					// armed for it rather than leave a Stop pointed at a turn
 					// that will never start.
 					bridge.clearMutationRunner(runnerDone)
-					srv.SetCancelFunc(nil)
 				}
 			} else if msg.QueuedInput {
 				// Arm before the claim, the way the start path does: a queued
@@ -1118,10 +1077,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				// must find a runner to cancel. Armed after the claim, the Stop
 				// finalizes the unincorporated claim with nothing to cancel and
 				// the input is lost.
-				armInterruptRunner(
-					func() { bridge.setMutationRunner(cancelTurn, runnerDone) },
-					func() { srv.SetCancelFunc(cancelTurn) },
-				)
+				bridge.setMutationRunner(cancelTurn, runnerDone)
 				result, processed, processErr = sess.ProcessPendingUserInput(turnCtx, func(string) {
 					srv.SetProcessing(true)
 				})
@@ -1130,7 +1086,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 					// armed for it rather than leave a Stop pointed at a turn
 					// that will never start.
 					bridge.clearMutationRunner(runnerDone)
-					srv.SetCancelFunc(nil)
 				}
 			} else {
 				result, processErr = sess.ProcessInputKind(turnCtx, msg.Text, nil, msg.Kind)
@@ -1139,7 +1094,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			// (SESSION_START, SESSION_END): ending processing publishes what
 			// they stated.
 			srv.SetProcessing(false)
-			srv.SetCancelFunc(nil)
 			currentCancel()
 			close(runnerDone)
 			bridge.clearMutationRunner(runnerDone)
@@ -1170,6 +1124,12 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// only after a successful rendezvous registration) returns. Nil means no
 	// loop was started, so the shutdown path has nothing to join.
 	var retirementLoopDone chan struct{}
+	takeBackConversation := func() {
+		sess := live.session()
+		if err := schema.TakeBackConversation(sd, workspaceRef, sess.Meta()); err != nil {
+			serveLogf(diagOut, sess.ID(), "another session keeps its claim on %s: %v", workspaceRef, err)
+		}
+	}
 	drain := func() error {
 		<-inputLoopDone
 		// The idle-retirement loop is not part of the HTTP server or the input
@@ -1180,7 +1140,16 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			<-retirementLoopDone
 		}
 		live.closeForShutdown()
+		if live.claimLeft.Load() {
+			takeBackConversation()
+		}
 		return nil
+	}
+	// A daemon that died inside a thread/clear, or could not undo one, left the
+	// replacement's claim standing. This daemon serves the conversation, so what
+	// is written to it from here on must stay in view once the daemon is gone.
+	if resuming {
+		takeBackConversation()
 	}
 	if err := deps.register(rvRegistration, runDir, rvEntry); err != nil {
 		serveLogf(diagOut, live.session().ID(), "rendezvous write failed: %v", err)

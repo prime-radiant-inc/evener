@@ -1,11 +1,13 @@
 package hub
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 )
 
@@ -123,5 +125,24 @@ func BenchmarkHubKnowsRef(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestSourceForThreadWithoutARefResolvesTheLocalSource(t *testing.T) {
+	registry := appsource.NewRegistry()
+	if _, err := sourceForThread(registry, "", ""); !errors.Is(err, appsource.ErrSourceNotFound) {
+		t.Fatalf("sourceForThread with no local source = %v, want ErrSourceNotFound", err)
+	}
+	local := &scriptedAppSource{id: "local"}
+	registry.Add(local)
+	for _, tc := range []struct{ ref, threadID string }{
+		{"", ""},
+		{"", "id"},
+		{appwire.Ref{SourceID: "local", ThreadID: "id"}.String(), ""},
+	} {
+		got, err := sourceForThread(registry, tc.ref, tc.threadID)
+		if err != nil || got != local {
+			t.Fatalf("sourceForThread(%q, %q) = %v, %v, want the local source", tc.ref, tc.threadID, got, err)
+		}
 	}
 }

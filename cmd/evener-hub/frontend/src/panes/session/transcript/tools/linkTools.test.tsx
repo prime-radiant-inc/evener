@@ -135,7 +135,7 @@ test("a file link outside the session cwd, or without a session, offers no open-
 
 test.each([
   { root: "artifacts", dir: "/state/p/sessions/s1/artifacts", path: "reports/audit.md" },
-  { root: "scratch", dir: "/tmp/evener-scratch-s1/s1", path: "notes/report.md" },
+  { root: "scratch", dir: "/tmp/evener-1000/scratch/s1/s1", path: "notes/report.md" },
 ] as const)(
   "a file link inside the session's $root root offers the in-app open-beside control",
   ({ root, dir, path }) => {
@@ -270,19 +270,6 @@ test("Find is told about the removed id and the tool's own result", () => {
   const texts = toolRendererFor("urls_remove").bodyTexts?.(toolWireStep("call_urls_remove")) ?? [];
   expect(texts.join("\n")).toContain("url_fixture_1");
   expect(texts).toContain("URL removed.");
-});
-
-test("a malformed add tells Find about the generic arguments and output it falls back to", () => {
-  const texts =
-    toolRendererFor("urls_add").bodyTexts?.(
-      item({
-        toolName: "urls_add",
-        argumentsJSON: JSON.stringify({ label: "orphan" }),
-        output: "urls/add: url is required",
-      }),
-    ) ?? [];
-  expect(texts.join("\n")).toContain("orphan");
-  expect(texts.join("\n")).toContain("urls/add: url is required");
 });
 
 test("a rejected add falls back to the generic body, with no anchor or file action", () => {

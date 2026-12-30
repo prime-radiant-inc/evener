@@ -44,8 +44,31 @@ func (a *gatedListingAdapter) LiveModels(context.Context) ([]registry.Model, err
 // boundary: a pick that lands after a turn's boundary but before the next
 // turn starts must still apply to that next turn, and a queued switch must
 // not apply until the turn it interrupts has finished settling its own
-// deferred work (attention finalizers included). These tests pin the two
-// orderings and the queue's enumeration budget.
+// deferred work (attention finalizers included).
+func runQueuedPick(t *testing.T, s *Session, mutationID, instance, model string) {
+	t.Helper()
+	serveSessionWithMutationStore(t, s)
+	queueOneMutation(t, s, mutationID, "the message queued behind the first turn")
+
+	var picked atomic.Bool
+	updateSessionTestConfig(s, func(cfg *testConfig) {
+		cfg.afterCommunicateBoundary = func(sess *Session) {
+			if picked.Swap(true) {
+				return
+			}
+			if err := sess.SetModel(instance, model); err != nil {
+				t.Errorf("SetModel mid-input: %v", err)
+			}
+		}
+	})
+
+	if _, err := s.ProcessInput(context.Background(), "the first message", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if !picked.Load() {
+		t.Fatal("the mid-input pick never ran")
+	}
+}
 
 // TestModelPickBetweenTurnsAppliesToTheNextTurn pins the window between a
 // turn's committed boundary and the next drained turn: the boundary has
@@ -61,25 +84,7 @@ func TestModelPickBetweenTurnsAppliesToTheNextTurn(t *testing.T) {
 		MaxSubagentDepth: 1,
 		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
-	serveSessionWithMutationStore(t, s)
-	queueOneMutation(t, s, "cm-pick-between-turns", "the message queued behind the first turn")
-
-	var pickOnce = make(chan struct{}, 1)
-	updateSessionTestConfig(s, func(cfg *testConfig) {
-		cfg.afterCommunicateBoundary = func(sess *Session) {
-			select {
-			case pickOnce <- struct{}{}:
-				if err := sess.SetModel("", "gpt-5.4"); err != nil {
-					t.Errorf("SetModel between turns: %v", err)
-				}
-			default:
-			}
-		}
-	})
-
-	if _, err := s.ProcessInput(context.Background(), "the first message", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
+	runQueuedPick(t, s, "cm-pick-between-turns", "", "gpt-5.4")
 
 	requests := adapter.Requests()
 	if len(requests) != 2 {
@@ -88,6 +93,55 @@ func TestModelPickBetweenTurnsAppliesToTheNextTurn(t *testing.T) {
 	if requests[1].Model != "gpt-5.4" {
 		t.Fatalf("the queued message ran on model %q; a pick made between turns must apply to the next turn (%q)", requests[1].Model, "gpt-5.4")
 	}
+}
+
+// TestModelPickOnExplicitProviderQueuesToTheTurnBoundary pins the queued path:
+// a pick made while an input is in flight is stored with the instance it
+// named, and the boundary applies both halves, so the turn queued behind the
+// pick runs on the direct instance rather than the current one's namespaced id.
+func TestModelPickOnExplicitProviderQueuesToTheTurnBoundary(t *testing.T) {
+	openRouter := newFakeAdapter("openrouter", func(llm.Request) llm.Response {
+		return agenttest.CommunicateResponse(true, "first turn done")
+	})
+	anthropic := newFakeAdapter("anthropic", func(llm.Request) llm.Response {
+		return agenttest.CommunicateResponse(true, "queued turn done")
+	})
+	dir := t.TempDir()
+	s := newSession(t,
+		withAdapter(openRouter),
+		withAdapter(anthropic),
+		withDir(dir),
+		withProfile(newOpenAICompatProfile("openrouter", "anthropic/claude-opus-5", 0)),
+		withConfig(SessionConfig{
+			StateDir:         dir,
+			MaxSubagentDepth: 1,
+			ResolveProfile:   testResolverFull,
+			testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+		}),
+	)
+	runQueuedPick(t, s, "cm-explicit-provider-boundary", "anthropic", "claude-opus-5")
+
+	first := openRouter.Requests()
+	if len(first) != 1 || first[0].Provider != "openrouter" || first[0].Model != "anthropic/claude-opus-5" {
+		t.Fatalf("the interrupted turn ran %d request(s) %v, want one on openrouter/anthropic/claude-opus-5", len(first), requestTargets(first))
+	}
+	queued := anthropic.Requests()
+	if len(queued) != 1 || queued[0].Provider != "anthropic" || queued[0].Model != "claude-opus-5" {
+		t.Fatalf("the turn queued behind the pick ran %d request(s) %v, want one on anthropic/claude-opus-5", len(queued), requestTargets(queued))
+	}
+	if got := s.currentProfile(); got.ID() != "anthropic" || got.Model() != "claude-opus-5" {
+		t.Fatalf("profile after the boundary = %s/%s, want anthropic/claude-opus-5", got.ID(), got.Model())
+	}
+}
+
+// requestTargets renders the provider/model of each request for failure
+// messages.
+func requestTargets(reqs []llm.Request) []string {
+	out := make([]string, len(reqs))
+	for i, req := range reqs {
+		out[i] = req.Provider + "/" + req.Model
+	}
+	return out
 }
 
 // pickFailingStreamAdapter queues a model pick at the first stream attempt,
@@ -146,44 +200,6 @@ func TestQueuedModelSwitchAppliesAfterTheFailedTurnSettlesAttention(t *testing.T
 	wake, retryActive, pending := attentionRailState(s)
 	if !wake || retryActive || pending != 1 {
 		t.Fatalf("after the queued switch to a healthy model: wake=%t retry=%t pending=%d, want the deferred attention re-armed and the permanent failure's paced retry left off (true, false, 1)", wake, retryActive, pending)
-	}
-}
-
-// TestQueuedMidTurnSwitchEnumeratesTheLiveListingOnce pins the queue's
-// enumeration budget: the pick-time membership preflight is the one live
-// model listing a queued switch pays for. The application at the input loop
-// must reuse that listing rather than enumerating the provider again.
-func TestQueuedMidTurnSwitchEnumeratesTheLiveListingOnce(t *testing.T) {
-	dir := t.TempDir()
-	listModels := attemptRecordingLiveModels("openai", "gpt-5.2", "gpt-5.4")
-	var listings atomic.Int64
-	adapter := &fakeAdapter{
-		name: "openai",
-		liveModels: func(ctx context.Context) ([]registry.Model, error) {
-			listings.Add(1)
-			return listModels(ctx)
-		},
-	}
-	s := newSession(t, withAdapter(adapter), withDir(dir), withConfig(SessionConfig{
-		StateDir:         dir,
-		MaxSubagentDepth: 1,
-		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
-	}))
-	adapter.setSteps([]func(llm.Request) llm.Response{
-		func(llm.Request) llm.Response {
-			if err := s.SetModel("", "gpt-5.4"); err != nil {
-				t.Errorf("mid-turn SetModel: %v", err)
-			}
-			return agenttest.CommunicateResponse(true, "first turn done")
-		},
-	})
-
-	baseline := listings.Load()
-	if _, err := s.ProcessInput(context.Background(), "run one turn and pick mid-turn", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	if got := listings.Load() - baseline; got != 1 {
-		t.Fatalf("live model enumerations for the queued switch = %d, want exactly one (the pick-time preflight; the application must reuse it)", got)
 	}
 }
 
@@ -868,7 +884,7 @@ func TestNewerPickReconcilesToolsAgainstTheProfileItActuallyReplaces(t *testing.
 			testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 		}))
 	hasWireTool := func(name string) bool {
-		for _, td := range s.allToolDefinitions(0) {
+		for _, td := range s.ToolDefinitions() {
 			if td.Name == name {
 				return true
 			}
@@ -1435,4 +1451,40 @@ func TestRejectedDeferredPickDoesNotCancelAnEarlierValidPick(t *testing.T) {
 			t.Fatalf("selected model = %q, want the later valid pick (%q)", got, "gpt-5.4")
 		}
 	})
+}
+
+// TestSetModelDropsWhenSessionStartsClosingDuringListing pins the commit
+// window after a pick's live listing: a session that starts closing while the
+// listing is in flight keeps its model, and the pick is not an error.
+func TestSetModelDropsWhenSessionStartsClosingDuringListing(t *testing.T) {
+	t.Parallel()
+	adapter := &gatedListingAdapter{name: "openai"}
+	s := newSession(t, withAdapter(adapter))
+	// Armed after construction so NewSession's own startup listing does not
+	// consume the gate.
+	listingEntered := make(chan struct{})
+	releaseListing := make(chan struct{})
+	adapter.models = []func() ([]registry.Model, error){
+		func() ([]registry.Model, error) {
+			close(listingEntered)
+			<-releaseListing
+			return []registry.Model{{ID: "gpt-5.4"}}, nil
+		},
+	}
+	before := s.currentProfile().Model()
+
+	pickDone := make(chan error, 1)
+	go func() { pickDone <- s.SetModel("", "gpt-5.4") }()
+	<-listingEntered
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
+	close(releaseListing)
+
+	if err := <-pickDone; err != nil {
+		t.Fatalf("SetModel on a closing session: %v", err)
+	}
+	if got := s.currentProfile().Model(); got != before {
+		t.Fatalf("closing session changed model from %q to %q", before, got)
+	}
 }

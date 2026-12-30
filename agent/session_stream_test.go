@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/llm"
 )
 
@@ -39,8 +40,6 @@ func nextModelRetryEvent(t *testing.T, sess *Session) events.ModelRetryData {
 				t.Fatalf("event data = %T, want events.ModelRetryData", ev.Data)
 			}
 			return data
-		// TRIPWIRE: in-process session with no registered adapter, no real
-		// I/O; only fires on a genuine hang.
 		case <-time.After(30 * time.Second):
 			t.Fatal("timed out waiting for EventModelRetry")
 			return events.ModelRetryData{}
@@ -56,9 +55,9 @@ func TestEmitModelRetry_AttemptCapIsPolicyBudgetBeforeConsumePhaseFailure(t *tes
 	sess := newRetryEmitTestSession(t)
 	policy := llm.RetryPolicy{MaxRetries: 10}
 	req := llm.Request{Model: "gpt-5.2"}
-	group := &groupRecord{}
-	group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: errors.New("429")}, nil)
-	group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: errors.New("429")}, nil)
+	group := &model.Group{}
+	group.Observe(model.Attempt{Phase: llm.PhaseOpen, Err: errors.New("429")}, nil)
+	group.Observe(model.Attempt{Phase: llm.PhaseOpen, Err: errors.New("429")}, nil)
 
 	onRetry := sess.emitModelRetry(policy, req, group)
 	onRetry(errors.New("429"), 2, time.Second)
@@ -77,8 +76,8 @@ func TestEmitModelRetry_AttemptCapDropsToFailFastAfterOnConsumePhaseFailure(t *t
 	sess := newRetryEmitTestSession(t)
 	policy := llm.RetryPolicy{MaxRetries: 10}
 	req := llm.Request{Model: "gpt-5.2"}
-	group := &groupRecord{}
-	group.observe(attemptRecord{Phase: llm.PhaseConsume, Err: errors.New("truncated")}, nil)
+	group := &model.Group{}
+	group.Observe(model.Attempt{Phase: llm.PhaseConsume, Err: errors.New("truncated")}, nil)
 
 	onRetry := sess.emitModelRetry(policy, req, group)
 	onRetry(errors.New("truncated"), 1, time.Second)
@@ -98,8 +97,8 @@ func TestEmitModelRetry_AttemptCapDropsToFailFastAfterOnSilentStall(t *testing.T
 	sess := newRetryEmitTestSession(t)
 	policy := llm.RetryPolicy{MaxRetries: 10}
 	req := llm.Request{Model: "gpt-5.2"}
-	group := &groupRecord{}
-	group.observe(attemptRecord{Phase: llm.PhaseSilentStall, Err: errors.New("stalled")}, nil)
+	group := &model.Group{}
+	group.Observe(model.Attempt{Phase: llm.PhaseSilentStall, Err: errors.New("stalled")}, nil)
 
 	onRetry := sess.emitModelRetry(policy, req, group)
 	onRetry(errors.New("stalled"), 1, time.Second)
@@ -116,8 +115,8 @@ func TestEmitModelRetry_WallBudgetedRateLimitReportsNoAttemptDenominator(t *test
 	policy := llm.RetryPolicy{MaxRetries: 10, RateLimitWallBudget: 30 * time.Minute}
 	req := llm.Request{Model: "gpt-5.2"}
 	err429 := llm.ErrorFromHTTPStatus("bedrock", 429, "Too many tokens", nil, nil)
-	group := &groupRecord{}
-	group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: err429}, nil)
+	group := &model.Group{}
+	group.Observe(model.Attempt{Phase: llm.PhaseOpen, Err: err429}, nil)
 
 	onRetry := sess.emitModelRetry(policy, req, group)
 	onRetry(err429, 14, time.Minute)
@@ -137,8 +136,8 @@ func TestEmitModelRetry_NonRateLimitKeepsAttemptDenominatorUnderWallBudget(t *te
 	policy := llm.RetryPolicy{MaxRetries: 10, RateLimitWallBudget: 30 * time.Minute}
 	req := llm.Request{Model: "gpt-5.2"}
 	err503 := llm.ErrorFromHTTPStatus("bedrock", 503, "unavailable", nil, nil)
-	group := &groupRecord{}
-	group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: err503}, nil)
+	group := &model.Group{}
+	group.Observe(model.Attempt{Phase: llm.PhaseOpen, Err: err503}, nil)
 
 	onRetry := sess.emitModelRetry(policy, req, group)
 	onRetry(err503, 2, time.Second)
@@ -157,7 +156,7 @@ func TestEmitModelRetry_GroupElapsedMSIsMonotonic(t *testing.T) {
 	sess := newRetryEmitTestSession(t)
 	policy := llm.RetryPolicy{MaxRetries: 10}
 	req := llm.Request{Model: "gpt-5.2"}
-	group := &groupRecord{}
+	group := &model.Group{}
 
 	onRetry := sess.emitModelRetry(policy, req, group)
 	onRetry(errors.New("429"), 1, time.Second)

@@ -22,7 +22,8 @@ import (
 //
 // Where each is read: ID, Name and ForkLabel build the title
 // (nodeTitle); ParentSessionID, IsSubagent and ForkLabel place the row
-// (nestedSessionIDs, nodeKind); WorktreePath, WorktreeManaged,
+// (nestedSessionIDs, nodeKind); WorkspaceRef is the ref the row carries and the
+// session it stands for (conversationSessions); WorktreePath, WorktreeManaged,
 // WorktreeRestoreRoot and EnvInfo.WorkingDir resolve the project
 // (EffectiveWorkingDir); EnvInfo.GitBranch is the branch; EnvInfo.GitOriginURL
 // identifies the repository projects coalesce by; Origin classifies test
@@ -33,7 +34,7 @@ import (
 // restart-required ownership walk; MCPToolsEnabled lets an archived navigation
 // row advertise the session's MCP surface tools.
 var shownMetaFields = []string{
-	"ID", "Name", "ForkLabel", "ParentSessionID", "IsSubagent",
+	"ID", "Name", "ForkLabel", "ParentSessionID", "IsSubagent", "WorkspaceRef",
 	"Origin", "Model", "Manager", "MCPToolsEnabled", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
 	"TurnCount", "AcceptedInputTurns", "ObservedBy",
 	"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot",

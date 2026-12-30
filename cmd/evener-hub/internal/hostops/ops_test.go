@@ -57,156 +57,308 @@ func createPairRecord(t *testing.T, store *Store, host string, kind Kind, client
 	return done
 }
 
-// TestLookupOperationReplaysTheCurrentPairRecord is §4's replay: a same-key
-// record whose pinned pair equals the registry's current pair is returned.
-func TestLookupOperationReplaysTheCurrentPairRecord(t *testing.T) {
-	store, _ := openTestStore(t)
-	record := createPairRecord(t, store, "h1", KindDeploy, "op-1", 7, "inc-h1")
-
-	got, hit, err := store.LookupOperation(opQuery("h1", KindDeploy, "op-1", 7, "inc-h1"))
-	if err != nil || !hit {
-		t.Fatalf("LookupOperation = (%+v, %v, %v), want a hit", got, hit, err)
+// TestLookupOperationDedupArms is the dedup table over the replay, superseded,
+// stale-entry and conflicting-reuse arms.
+func TestLookupOperationDedupArms(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name         string
+		setup        func(t *testing.T) (*Store, OperationDedupQuery, Record)
+		wantConflict bool
+		wantPruned   bool
+		checkHit     bool
+		wantHit      bool
+		wantID       bool
+		wantState    State
+	}{
+		{
+			name: "replays the current pair record",
+			setup: func(t *testing.T) (*Store, OperationDedupQuery, Record) {
+				store, _ := openTestStore(t)
+				record := createPairRecord(t, store, "h1", KindDeploy, "op-1", 7, "inc-h1")
+				return store, opQuery("h1", KindDeploy, "op-1", 7, "inc-h1"), record
+			},
+			checkHit: true, wantHit: true, wantID: true, wantState: StateComplete,
+		},
+		{
+			name: "refuses cross-host reuse",
+			setup: func(t *testing.T) (*Store, OperationDedupQuery, Record) {
+				store, _ := openStoreWithRawMirror(t, map[string]Boundary{
+					"h2": {Generation: 7, IncarnationID: "inc-h2", PresenceEpoch: 1},
+				}, nil)
+				createPairRecord(t, store, "h2", KindDeploy, "op-1", 7, "inc-h2")
+				return store, opQuery("h1", KindDeploy, "op-1", 7, "inc-h1"), Record{}
+			},
+			wantConflict: true,
+		},
+		{
+			name: "refuses deploy-versus-restart reuse",
+			setup: func(t *testing.T) (*Store, OperationDedupQuery, Record) {
+				store, _ := openTestStore(t)
+				createPairRecord(t, store, "h1", KindDeploy, "op-1", 7, "inc-h1")
+				return store, opQuery("h1", KindRestart, "op-1", 7, "inc-h1"), Record{}
+			},
+			wantConflict: true,
+		},
+		{
+			name: "never matches a host-removed record",
+			setup: func(t *testing.T) (*Store, OperationDedupQuery, Record) {
+				store, _ := openTestStore(t)
+				outcome, err := store.Create(OperationCreateRequest{
+					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, BootID: "test-boot",
+				})
+				if err != nil {
+					t.Fatalf("Create: %v", err)
+				}
+				if _, err := store.Transition(outcome.Record.ID, StateComplete, func(r *Record) {
+					r.Result = &Result{OK: true, Message: "done"}
+					r.HostRemoved = true
+				}); err != nil {
+					t.Fatalf("Transition: %v", err)
+				}
+				return store, opQuery("h1", KindDeploy, "op-1", 7, "inc-h1"), Record{}
+			},
+			wantConflict: true, checkHit: true, wantHit: false,
+		},
+		{
+			name: "returns the newest superseded record",
+			setup: func(t *testing.T) (*Store, OperationDedupQuery, Record) {
+				store, _ := openTestStore(t)
+				createPairRecord(t, store, "h1", KindDeploy, "op-1", 7, "inc-h1")
+				second := createPairRecord(t, store, "h1", KindDeploy, "op-1", 8, "inc-h1b")
+				return store, opQuery("h1", KindDeploy, "op-1", 9, "inc-h1c"), second
+			},
+			checkHit: true, wantHit: true, wantID: true,
+		},
+		{
+			name: "refuses a stale intended pair",
+			setup: func(t *testing.T) (*Store, OperationDedupQuery, Record) {
+				store, _ := openTestStore(t)
+				createPairRecord(t, store, "h1", KindDeploy, "op-1", 8, "inc-h1b")
+				intended := OperationPair{Generation: 6, IncarnationID: "inc-h1a"}
+				query := opQuery("h1", KindRestart, "op-1", 9, "inc-h1c")
+				query.Intended = &intended
+				return store, query, Record{}
+			},
+			wantPruned: true, checkHit: true, wantHit: false,
+		},
+		{
+			name: "replays the intended superseded pair",
+			setup: func(t *testing.T) (*Store, OperationDedupQuery, Record) {
+				store, _ := openTestStore(t)
+				record := createPairRecord(t, store, "h1", KindRestart, "op-1", 7, "inc-h1")
+				intended := OperationPair{Generation: 7, IncarnationID: "inc-h1"}
+				query := opQuery("h1", KindRestart, "op-1", 8, "inc-h1b")
+				query.Intended = &intended
+				return store, query, record
+			},
+			checkHit: true, wantHit: true, wantID: true,
+		},
+		{
+			name: "opens fresh on the current pair after re-add",
+			setup: func(t *testing.T) (*Store, OperationDedupQuery, Record) {
+				store, _ := openTestStore(t)
+				outcome, err := store.Create(OperationCreateRequest{
+					ClientOperationID: "op-1", Host: "h1", Kind: KindRestart, Pair: OperationPair{Generation: 7, IncarnationID: "inc-old"}, BootID: "test-boot",
+				})
+				if err != nil {
+					t.Fatalf("Create: %v", err)
+				}
+				if _, err := store.Transition(outcome.Record.ID, StateFailed, func(r *Record) {
+					r.Result = &Result{OK: false, Message: "lost"}
+					r.HostRemoved = true
+				}); err != nil {
+					t.Fatalf("Transition: %v", err)
+				}
+				intended := OperationPair{Generation: 8, IncarnationID: "inc-new"}
+				query := opQuery("h1", KindRestart, "op-1", 8, "inc-new")
+				query.Intended = &intended
+				return store, query, Record{}
+			},
+			checkHit: true, wantHit: false,
+		},
 	}
-	if got.ID != record.ID || got.State != StateComplete {
-		t.Fatalf("replay = %+v, want record %s in state complete", got, record.ID)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store, query, wantRecord := tc.setup(t)
+			got, hit, err := store.LookupOperation(query)
+			switch {
+			case tc.wantConflict:
+				if _, ok := errors.AsType[*ConflictingOperationIDError](err); !ok {
+					t.Fatalf("LookupOperation error = %v, want ConflictingOperationIDError", err)
+				}
+			case tc.wantPruned:
+				var stale *StaleEntryError
+				if !errors.As(err, &stale) || stale.Binding != StaleBindingPrunedGeneration {
+					t.Fatalf("LookupOperation error = %v, want a pruned-generation StaleEntryError", err)
+				}
+			default:
+				if err != nil {
+					t.Fatalf("LookupOperation: %v", err)
+				}
+			}
+			if tc.checkHit && hit != tc.wantHit {
+				t.Fatalf("LookupOperation hit = %v, want %v", hit, tc.wantHit)
+			}
+			if tc.wantID && got.ID != wantRecord.ID {
+				t.Fatalf("replay id = %s, want %s", got.ID, wantRecord.ID)
+			}
+			if tc.wantState != "" && got.State != tc.wantState {
+				t.Fatalf("replay = %+v, want record %s in state %s", got, wantRecord.ID, tc.wantState)
+			}
+		})
 	}
 }
 
-// TestLookupOperationRefusesCrossHostReuse is §12's conflicting-reuse row: a
-// current-generation record of a different host refuses the reuse.
-func TestLookupOperationRefusesCrossHostReuse(t *testing.T) {
-	store, _ := openStoreWithRawMirror(t, map[string]Boundary{
-		"h2": {Generation: 7, IncarnationID: "inc-h2", PresenceEpoch: 1},
-	}, nil)
-	createPairRecord(t, store, "h2", KindDeploy, "op-1", 7, "inc-h2")
-
-	_, _, err := store.LookupOperation(opQuery("h1", KindDeploy, "op-1", 7, "inc-h1"))
-	if _, ok := errors.AsType[*ConflictingOperationIDError](err); !ok {
-		t.Fatalf("LookupOperation error = %v, want ConflictingOperationIDError", err)
+// TestConsumeTokenAndCreateRefusesWithoutConsuming is the refusal table over
+// the consume's token and epoch refusals: each keeps the token row and creates
+// only what the store already held.
+func TestConsumeTokenAndCreateRefusesWithoutConsuming(t *testing.T) {
+	t.Parallel()
+	defaultProbe := ProbeEpochRequest{
+		Host: "h1", BootID: "boot-1", Generation: 7, IncarnationID: "inc-h1",
 	}
-}
-
-// TestLookupOperationRefusesDeployVersusRestartReuse is the same row for a
-// current-generation record of a different kind.
-func TestLookupOperationRefusesDeployVersusRestartReuse(t *testing.T) {
-	store, _ := openTestStore(t)
-	createPairRecord(t, store, "h1", KindDeploy, "op-1", 7, "inc-h1")
-
-	_, _, err := store.LookupOperation(opQuery("h1", KindRestart, "op-1", 7, "inc-h1"))
-	if _, ok := errors.AsType[*ConflictingOperationIDError](err); !ok {
-		t.Fatalf("LookupOperation error = %v, want ConflictingOperationIDError", err)
+	cases := []struct {
+		name  string
+		setup func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error)
+	}{
+		{
+			name: "refuses an expired token without consuming",
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
+				store, _, clock := openClockStore(t)
+				token := mustMint(t, store, mintDefaults("h1", clock.now()))
+				if _, err := store.PersistProbeEpoch(defaultProbe); err != nil {
+					t.Fatalf("PersistProbeEpoch: %v", err)
+				}
+				clock.advance(DefaultTokenTTL)
+				return store, OperationCreateRequest{
+					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy,
+					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: token.Value,
+				}, token.Value, true, 0, "", ErrTokenExpired
+			},
+		},
+		{
+			name: "refuses a superseded token",
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
+				store, _, clock := openClockStore(t)
+				first := mustMint(t, store, mintDefaults("h1", clock.now()))
+				second := mustMint(t, store, mintDefaults("h1", clock.now()))
+				if _, err := store.PersistProbeEpoch(defaultProbe); err != nil {
+					t.Fatalf("PersistProbeEpoch: %v", err)
+				}
+				return store, OperationCreateRequest{
+					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy,
+					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: first.Value,
+				}, second.Value, true, 0, "", ErrTokenSuperseded
+			},
+		},
+		{
+			name: "refuses a mismatched token",
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
+				store, _, clock := openClockStore(t)
+				token := mustMint(t, store, mintDefaults("h1", clock.now()))
+				if _, err := store.PersistProbeEpoch(defaultProbe); err != nil {
+					t.Fatalf("PersistProbeEpoch: %v", err)
+				}
+				return store, OperationCreateRequest{
+					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy,
+					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: "not-a-token",
+				}, token.Value, true, 0, "", ErrTokenMismatched
+			},
+		},
+		{
+			name: "refuses a concurrent terminal operation",
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
+				store, _, clock := openClockStore(t)
+				token := mustMint(t, store, mintDefaults("h1", clock.now()))
+				if _, err := store.PersistProbeEpoch(defaultProbe); err != nil {
+					t.Fatalf("PersistProbeEpoch: %v", err)
+				}
+				sequenceBefore := store.Sequence()
+				other := createPairRecord(t, store, "h1", KindRestart, "op-other", 7, "inc-h1")
+				return store, OperationCreateRequest{
+					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy,
+					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: token.Value, SequenceBefore: sequenceBefore,
+				}, token.Value, true, 1, other.ID, nil
+			},
+		},
+		{
+			name: "refuses an unpromotable epoch",
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
+				store, _, clock := openClockStore(t)
+				token := mustMint(t, store, mintDefaults("h1", clock.now()))
+				return store, OperationCreateRequest{
+					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy,
+					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: token.Value,
+				}, token.Value, true, 0, "", ErrProbeEpochUnavailable
+			},
+		},
+		{
+			name: "refuses a pair-mismatched epoch",
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
+				store, _, clock := openClockStore(t)
+				token := mustMint(t, store, mintDefaults("h1", clock.now()))
+				if _, err := store.PersistProbeEpoch(ProbeEpochRequest{
+					Host: "h1", BootID: "boot-1", Generation: 8, IncarnationID: "inc-other",
+				}); err != nil {
+					t.Fatalf("PersistProbeEpoch: %v", err)
+				}
+				return store, OperationCreateRequest{
+					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy,
+					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: token.Value,
+				}, token.Value, true, 0, "", ErrProbeEpochUnavailable
+			},
+		},
+		{
+			name: "reads a replayed consumed token as missing",
+			setup: func(t *testing.T) (*Store, OperationCreateRequest, string, bool, int, string, error) {
+				store, _, clock := openClockStore(t)
+				token := mustMint(t, store, mintDefaults("h1", clock.now()))
+				if _, err := store.PersistProbeEpoch(defaultProbe); err != nil {
+					t.Fatalf("PersistProbeEpoch: %v", err)
+				}
+				if _, err := store.ConsumeTokenAndCreateOperation(OperationCreateRequest{
+					ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy,
+					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: token.Value,
+				}); err != nil {
+					t.Fatalf("ConsumeTokenAndCreateOperation: %v", err)
+				}
+				if _, err := store.PersistProbeEpoch(defaultProbe); err != nil {
+					t.Fatalf("PersistProbeEpoch: %v", err)
+				}
+				return store, OperationCreateRequest{
+					ClientOperationID: "op-2", Host: "h1", Kind: KindDeploy,
+					Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, TokenValue: token.Value,
+				}, "", false, 1, "", ErrTokenMissing
+			},
+		},
 	}
-}
-
-// TestLookupOperationNeverMatchesAHostRemovedRecord pins §4's "a host-removed
-// record never matches a dedup lookup": the current-pair host-removed record is
-// a conflicting reuse, never a replay.
-func TestLookupOperationNeverMatchesAHostRemovedRecord(t *testing.T) {
-	store, _ := openTestStore(t)
-	outcome, err := store.Create(OperationCreateRequest{
-		ClientOperationID: "op-1", Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 7, IncarnationID: "inc-h1"}, BootID: "test-boot",
-	})
-	if err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	if _, err := store.Transition(outcome.Record.ID, StateComplete, func(r *Record) {
-		r.Result = &Result{OK: true, Message: "done"}
-		r.HostRemoved = true
-	}); err != nil {
-		t.Fatalf("Transition: %v", err)
-	}
-
-	_, hit, err := store.LookupOperation(opQuery("h1", KindDeploy, "op-1", 7, "inc-h1"))
-	if _, ok := errors.AsType[*ConflictingOperationIDError](err); !ok {
-		t.Fatalf("LookupOperation error = %v, want ConflictingOperationIDError", err)
-	}
-	if hit {
-		t.Fatal("a host-removed record matched a dedup lookup")
-	}
-}
-
-// TestLookupOperationReturnsTheNewestSupersededRecord is §4's superseded arm
-// for a request that names no intended pair: the newest retained
-// superseded-generation record comes back, never a fresh operation.
-func TestLookupOperationReturnsTheNewestSupersededRecord(t *testing.T) {
-	store, _ := openTestStore(t)
-	first := createPairRecord(t, store, "h1", KindDeploy, "op-1", 7, "inc-h1")
-	second := createPairRecord(t, store, "h1", KindDeploy, "op-1", 8, "inc-h1b")
-
-	got, hit, err := store.LookupOperation(opQuery("h1", KindDeploy, "op-1", 9, "inc-h1c"))
-	if err != nil || !hit {
-		t.Fatalf("LookupOperation = (%+v, %v, %v), want the newest retained record", got, hit, err)
-	}
-	if got.ID != second.ID {
-		t.Fatalf("replay id = %s, want the newest retained %s (first was %s)", got.ID, second.ID, first.ID)
-	}
-}
-
-// TestLookupOperationRefusesAStaleIntendedPair is the same arm for a request
-// that names an intended pair older than current and matching no retained
-// record: §11's pruned-generation stale-entry.
-func TestLookupOperationRefusesAStaleIntendedPair(t *testing.T) {
-	store, _ := openTestStore(t)
-	createPairRecord(t, store, "h1", KindDeploy, "op-1", 8, "inc-h1b")
-
-	intended := OperationPair{Generation: 6, IncarnationID: "inc-h1a"}
-	query := opQuery("h1", KindRestart, "op-1", 9, "inc-h1c")
-	query.Intended = &intended
-	_, hit, err := store.LookupOperation(query)
-	var stale *StaleEntryError
-	if !errors.As(err, &stale) || stale.Binding != StaleBindingPrunedGeneration {
-		t.Fatalf("LookupOperation error = %v, want a pruned-generation StaleEntryError", err)
-	}
-	if hit {
-		t.Fatal("a stale intended pair reported a dedup hit")
-	}
-}
-
-// TestLookupOperationReplaysTheIntendedSupersededPair pins the lost-response
-// retry: a request repeating the old pair replays the retained record.
-func TestLookupOperationReplaysTheIntendedSupersededPair(t *testing.T) {
-	store, _ := openTestStore(t)
-	record := createPairRecord(t, store, "h1", KindRestart, "op-1", 7, "inc-h1")
-
-	intended := OperationPair{Generation: 7, IncarnationID: "inc-h1"}
-	query := opQuery("h1", KindRestart, "op-1", 8, "inc-h1b")
-	query.Intended = &intended
-	got, hit, err := store.LookupOperation(query)
-	if err != nil || !hit {
-		t.Fatalf("LookupOperation = (%+v, %v, %v), want the retained record", got, hit, err)
-	}
-	if got.ID != record.ID {
-		t.Fatalf("replay id = %s, want %s", got.ID, record.ID)
-	}
-}
-
-// TestLookupOperationOpensFreshOnTheCurrentPairAfterReAdd pins the clean-slate
-// re-add path: the removed incarnation's records are history, and a request
-// naming the re-added pair opens fresh rather than replaying them.
-func TestLookupOperationOpensFreshOnTheCurrentPairAfterReAdd(t *testing.T) {
-	store, _ := openTestStore(t)
-	outcome, err := store.Create(OperationCreateRequest{
-		ClientOperationID: "op-1", Host: "h1", Kind: KindRestart, Pair: OperationPair{Generation: 7, IncarnationID: "inc-old"}, BootID: "test-boot",
-	})
-	if err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	if _, err := store.Transition(outcome.Record.ID, StateFailed, func(r *Record) {
-		r.Result = &Result{OK: false, Message: "lost"}
-		r.HostRemoved = true
-	}); err != nil {
-		t.Fatalf("Transition: %v", err)
-	}
-
-	intended := OperationPair{Generation: 8, IncarnationID: "inc-new"}
-	query := opQuery("h1", KindRestart, "op-1", 8, "inc-new")
-	query.Intended = &intended
-	got, hit, err := store.LookupOperation(query)
-	if err != nil {
-		t.Fatalf("LookupOperation: %v", err)
-	}
-	if hit {
-		t.Fatalf("a reuse after re-add replayed %+v", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store, request, wantToken, wantTokenPresent, wantRecords, wantConcurrentID, wantErr := tc.setup(t)
+			_, err := store.ConsumeTokenAndCreateOperation(request)
+			if wantConcurrentID != "" {
+				var concurrent *ConcurrentTerminalOpError
+				if !errors.As(err, &concurrent) || concurrent.ID != wantConcurrentID {
+					t.Fatalf("ConsumeTokenAndCreateOperation error = %v, want a concurrent-terminal-op naming %s", err, wantConcurrentID)
+				}
+			} else if !errors.Is(err, wantErr) {
+				t.Fatalf("ConsumeTokenAndCreateOperation error = %v, want errors.Is(%v)", err, wantErr)
+			}
+			row, ok := store.OutstandingToken("h1")
+			if wantTokenPresent {
+				if !ok || row.Value != wantToken {
+					t.Fatalf("the refusal disturbed the token row: %+v (present %v), want %s", row, ok, wantToken)
+				}
+			} else if ok {
+				t.Fatalf("the refusal left a token row: %+v", row)
+			}
+			if got := store.Records(); len(got) != wantRecords {
+				t.Fatalf("the refusal left %d records, want %d: %+v", len(got), wantRecords, got)
+			}
+		})
 	}
 }
 
@@ -257,122 +409,6 @@ func TestConsumeTokenAndCreatePromotesTheEpochInOneWrite(t *testing.T) {
 	}
 	if row, ok := reloaded.ProbeEpoch("h1"); ok {
 		t.Fatalf("the promoted probe epoch row survived: %+v", row)
-	}
-}
-
-// TestConsumeTokenAndCreateRefusesExpiredTokenWithoutConsuming pins the
-// at-or-before-now arm: the refusal leaves the token row and creates no record.
-func TestConsumeTokenAndCreateRefusesExpiredTokenWithoutConsuming(t *testing.T) {
-	store, _, clock := openClockStore(t)
-	token := mustMint(t, store, mintDefaults("h1", clock.now()))
-	if _, err := store.PersistProbeEpoch(ProbeEpochRequest{
-		Host: "h1", BootID: "boot-1", Generation: 7, IncarnationID: "inc-h1",
-	}); err != nil {
-		t.Fatalf("PersistProbeEpoch: %v", err)
-	}
-	clock.advance(DefaultTokenTTL)
-
-	_, err := store.ConsumeTokenAndCreateOperation(OperationCreateRequest{
-		ClientOperationID: "op-1",
-		Host:              "h1",
-		Kind:              KindDeploy,
-		Pair:              OperationPair{Generation: 7, IncarnationID: "inc-h1"},
-		TokenValue:        token.Value,
-	})
-	if !errors.Is(err, ErrTokenExpired) {
-		t.Fatalf("ConsumeTokenAndCreateOperation error = %v, want ErrTokenExpired", err)
-	}
-	if row, ok := store.OutstandingToken("h1"); !ok || row.Value != token.Value {
-		t.Fatalf("the expired refusal consumed the token: %+v", row)
-	}
-	if got := store.Records(); len(got) != 0 {
-		t.Fatalf("the expired refusal created records: %+v", got)
-	}
-}
-
-// TestConsumeTokenAndCreateRefusesSupersededToken pins the changed-nonce arm.
-func TestConsumeTokenAndCreateRefusesSupersededToken(t *testing.T) {
-	store, _, clock := openClockStore(t)
-	first := mustMint(t, store, mintDefaults("h1", clock.now()))
-	second := mustMint(t, store, mintDefaults("h1", clock.now()))
-	if _, err := store.PersistProbeEpoch(ProbeEpochRequest{
-		Host: "h1", BootID: "boot-1", Generation: 7, IncarnationID: "inc-h1",
-	}); err != nil {
-		t.Fatalf("PersistProbeEpoch: %v", err)
-	}
-
-	_, err := store.ConsumeTokenAndCreateOperation(OperationCreateRequest{
-		ClientOperationID: "op-1",
-		Host:              "h1",
-		Kind:              KindDeploy,
-		Pair:              OperationPair{Generation: 7, IncarnationID: "inc-h1"},
-		TokenValue:        first.Value,
-	})
-	if !errors.Is(err, ErrTokenSuperseded) {
-		t.Fatalf("ConsumeTokenAndCreateOperation error = %v, want ErrTokenSuperseded", err)
-	}
-	if row, ok := store.OutstandingToken("h1"); !ok || row.Value != second.Value {
-		t.Fatalf("the superseded refusal disturbed the current row: %+v", row)
-	}
-	if got := store.Records(); len(got) != 0 {
-		t.Fatalf("the superseded refusal created records: %+v", got)
-	}
-}
-
-// TestConsumeTokenAndCreateRefusesAMismatchedToken pins the value-outside-the-
-// wire-shape arm: nothing is consumed and nothing is created.
-func TestConsumeTokenAndCreateRefusesAMismatchedToken(t *testing.T) {
-	store, _, clock := openClockStore(t)
-	token := mustMint(t, store, mintDefaults("h1", clock.now()))
-	if _, err := store.PersistProbeEpoch(ProbeEpochRequest{
-		Host: "h1", BootID: "boot-1", Generation: 7, IncarnationID: "inc-h1",
-	}); err != nil {
-		t.Fatalf("PersistProbeEpoch: %v", err)
-	}
-
-	_, err := store.ConsumeTokenAndCreateOperation(OperationCreateRequest{
-		ClientOperationID: "op-1",
-		Host:              "h1",
-		Kind:              KindDeploy,
-		Pair:              OperationPair{Generation: 7, IncarnationID: "inc-h1"},
-		TokenValue:        "not-a-token",
-	})
-	if !errors.Is(err, ErrTokenMismatched) {
-		t.Fatalf("ConsumeTokenAndCreateOperation error = %v, want ErrTokenMismatched", err)
-	}
-	if row, ok := store.OutstandingToken("h1"); !ok || row.Value != token.Value {
-		t.Fatalf("the mismatched refusal consumed the token: %+v", row)
-	}
-}
-
-// TestConsumeTokenAndCreateRefusesAConcurrentTerminalOp pins the step-(3) scan
-// folded into the consume's locked read: a terminal operation above the caller's
-// pre-probe sequence refuses, token unconsumed and no record.
-func TestConsumeTokenAndCreateRefusesAConcurrentTerminalOp(t *testing.T) {
-	store, _, clock := openClockStore(t)
-	token := mustMint(t, store, mintDefaults("h1", clock.now()))
-	if _, err := store.PersistProbeEpoch(ProbeEpochRequest{
-		Host: "h1", BootID: "boot-1", Generation: 7, IncarnationID: "inc-h1",
-	}); err != nil {
-		t.Fatalf("PersistProbeEpoch: %v", err)
-	}
-	sequenceBefore := store.Sequence()
-	other := createPairRecord(t, store, "h1", KindRestart, "op-other", 7, "inc-h1")
-
-	_, err := store.ConsumeTokenAndCreateOperation(OperationCreateRequest{
-		ClientOperationID: "op-1",
-		Host:              "h1",
-		Kind:              KindDeploy,
-		Pair:              OperationPair{Generation: 7, IncarnationID: "inc-h1"},
-		TokenValue:        token.Value,
-		SequenceBefore:    sequenceBefore,
-	})
-	var concurrent *ConcurrentTerminalOpError
-	if !errors.As(err, &concurrent) || concurrent.ID != other.ID {
-		t.Fatalf("ConsumeTokenAndCreateOperation error = %v, want a concurrent-terminal-op naming %s", err, other.ID)
-	}
-	if row, ok := store.OutstandingToken("h1"); !ok || row.Value != token.Value {
-		t.Fatalf("the concurrent-terminal refusal consumed the token: %+v", row)
 	}
 }
 
@@ -595,92 +631,6 @@ func TestAppendProgressIsBounded(t *testing.T) {
 	got, _ := store.Record(record.ID)
 	if len(got.Progress) != MaxProgressEntries {
 		t.Fatalf("progress entries = %d, want the %d cap", len(got.Progress), MaxProgressEntries)
-	}
-}
-
-// TestConsumeAndCreateRefusesAnUnpromotableEpoch pins the promotion's own
-// precondition: a deploy whose probe epoch row is missing never consumes the
-// token and never creates a record.
-func TestConsumeAndCreateRefusesAnUnpromotableEpoch(t *testing.T) {
-	store, _, clock := openClockStore(t)
-	token := mustMint(t, store, mintDefaults("h1", clock.now()))
-	_, err := store.ConsumeTokenAndCreateOperation(OperationCreateRequest{
-		ClientOperationID: "op-1",
-		Host:              "h1",
-		Kind:              KindDeploy,
-		Pair:              OperationPair{Generation: 7, IncarnationID: "inc-h1"},
-		TokenValue:        token.Value,
-	})
-	if !errors.Is(err, ErrProbeEpochUnavailable) {
-		t.Fatalf("ConsumeTokenAndCreateOperation error = %v, want ErrProbeEpochUnavailable", err)
-	}
-	if row, ok := store.OutstandingToken("h1"); !ok || row.Value != token.Value {
-		t.Fatalf("the refused consume disturbed the token: %+v", row)
-	}
-	if got := store.Records(); len(got) != 0 {
-		t.Fatalf("the refused consume created records: %+v", got)
-	}
-}
-
-// TestConsumeAndCreateRefusesAPairMismatchedEpoch pins the promotion's binding
-// check: an epoch row bound to another pair is never promoted.
-func TestConsumeAndCreateRefusesAPairMismatchedEpoch(t *testing.T) {
-	store, _, clock := openClockStore(t)
-	token := mustMint(t, store, mintDefaults("h1", clock.now()))
-	if _, err := store.PersistProbeEpoch(ProbeEpochRequest{
-		Host: "h1", BootID: "boot-1", Generation: 8, IncarnationID: "inc-other",
-	}); err != nil {
-		t.Fatalf("PersistProbeEpoch: %v", err)
-	}
-	_, err := store.ConsumeTokenAndCreateOperation(OperationCreateRequest{
-		ClientOperationID: "op-1",
-		Host:              "h1",
-		Kind:              KindDeploy,
-		Pair:              OperationPair{Generation: 7, IncarnationID: "inc-h1"},
-		TokenValue:        token.Value,
-	})
-	if !errors.Is(err, ErrProbeEpochUnavailable) {
-		t.Fatalf("ConsumeTokenAndCreateOperation error = %v, want ErrProbeEpochUnavailable", err)
-	}
-}
-
-// TestConsumedTokenReplayedWithANewOperationIDReadsTokenMissing pins §12's
-// consumed-then-replayed row through the consume-and-create path: the row is
-// gone, so a replay with a new operation ID is a token-missing refusal.
-func TestConsumedTokenReplayedWithANewOperationIDReadsTokenMissing(t *testing.T) {
-	store, _, clock := openClockStore(t)
-	token := mustMint(t, store, mintDefaults("h1", clock.now()))
-	if _, err := store.PersistProbeEpoch(ProbeEpochRequest{
-		Host: "h1", BootID: "boot-1", Generation: 7, IncarnationID: "inc-h1",
-	}); err != nil {
-		t.Fatalf("PersistProbeEpoch: %v", err)
-	}
-	if _, err := store.ConsumeTokenAndCreateOperation(OperationCreateRequest{
-		ClientOperationID: "op-1",
-		Host:              "h1",
-		Kind:              KindDeploy,
-		Pair:              OperationPair{Generation: 7, IncarnationID: "inc-h1"},
-		TokenValue:        token.Value,
-	}); err != nil {
-		t.Fatalf("ConsumeTokenAndCreateOperation: %v", err)
-	}
-	if _, err := store.PersistProbeEpoch(ProbeEpochRequest{
-		Host: "h1", BootID: "boot-1", Generation: 7, IncarnationID: "inc-h1",
-	}); err != nil {
-		t.Fatalf("PersistProbeEpoch: %v", err)
-	}
-	_, err := store.ConsumeTokenAndCreateOperation(OperationCreateRequest{
-		ClientOperationID: "op-2",
-		Host:              "h1",
-		Kind:              KindDeploy,
-		Pair:              OperationPair{Generation: 7, IncarnationID: "inc-h1"},
-		TokenValue:        token.Value,
-	})
-	if !errors.Is(err, ErrTokenMissing) {
-		t.Fatalf("replayed consume error = %v, want ErrTokenMissing", err)
-	}
-	if got := store.Records(); len(got) != 1 {
-		t.Fatalf("records = %d, want the one consumed record", len(got))
 	}
 }
 

@@ -26,37 +26,16 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 )
 
-// failingTeardownManager is a seam whose RemoveHost/UpdateHost always refuses —
-// the post-commit teardown failure the commit-point rule is about. The
-// hubHostManager's manager seam is an *sshconn.Manager in production and a nil
-// in tests, so the failure is injected through the manager-less path instead:
-// flakyRegistry refuses Remove for the named host.
-type flakyRegistry struct {
-	*hostreg.Registry
+// remnantTeardownControls drives the teardown seam of newRemnantFixture:
+// refuseRemove makes it fail, and removeCalls counts its invocations.
+type remnantTeardownControls struct {
 	refuseRemove atomic.Bool
 	removeCalls  atomic.Int64
 }
 
-func newFlakyRegistry(t *testing.T, entries []hostreg.Host) *flakyRegistry {
-	t.Helper()
-	reg, err := hostreg.New(entries)
-	if err != nil {
-		t.Fatalf("hostreg.New: %v", err)
-	}
-	return &flakyRegistry{Registry: reg}
-}
-
-func (r *flakyRegistry) Remove(name string) error {
-	r.removeCalls.Add(1)
-	if r.refuseRemove.Load() {
-		return errors.New("injected teardown failure")
-	}
-	return r.Registry.Remove(name)
-}
-
-// newRemnantFixture boots a manager whose registry refuses removals on demand,
-// so a commit-point failure can be produced without a live host.
-func newRemnantFixture(t *testing.T, declared ...hostreg.Host) (*hubHostManager, *flakyRegistry, string) {
+// newRemnantFixture boots a manager whose teardown refuses on demand, so a
+// commit-point failure can be produced without a live host.
+func newRemnantFixture(t *testing.T, declared ...hostreg.Host) (*hubHostManager, *remnantTeardownControls, string) {
 	t.Helper()
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "hub.toml")
@@ -68,19 +47,23 @@ func newRemnantFixture(t *testing.T, declared ...hostreg.Host) (*hubHostManager,
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	hosts := newFlakyRegistry(t, hostRegistryEntries(cfg))
-	m := newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{}, configPath, hosts.Registry, silentLogger())
+	reg, err := hostreg.New(hostRegistryEntries(cfg))
+	if err != nil {
+		t.Fatalf("hostreg.New: %v", err)
+	}
+	controls := &remnantTeardownControls{}
+	m := newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{}, configPath, reg, silentLogger())
 	// The teardown the handlers run is swapped for one the test drives: the
 	// commit-point rule is about a teardown that fails after the commit landed,
 	// and no live host exists here to fail on its own.
 	m.testOnlyTeardown = func(_ context.Context, _ string) error {
-		hosts.removeCalls.Add(1)
-		if hosts.refuseRemove.Load() {
+		controls.removeCalls.Add(1)
+		if controls.refuseRemove.Load() {
 			return errors.New("injected teardown failure")
 		}
 		return nil
 	}
-	return m, hosts, configPath
+	return m, controls, configPath
 }
 
 // TestHostRemoveTeardownFailureCommitsWithRemnant pins §16's commit-point
@@ -647,11 +630,7 @@ func TestHostMutationCollisionDroppedAdoptsTheHandEdit(t *testing.T) {
 		result, err := m.UpdateResult(context.Background(), req)
 		done <- outcome{result: result, err: err}
 	}()
-	select {
-	case <-parked:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the edit never reached its post-commit window")
-	}
+	testwait.Receive(t, "the edit's post-commit window", parked)
 	// The hand edit: the operator rewrites the entry the commit staged.
 	handEdited := []byte("[[hosts]]\nname = \"side\"\nssh = \"hand.example\"\n")
 	if err := os.WriteFile(configPath, handEdited, 0o600); err != nil {
@@ -741,11 +720,7 @@ func TestHostMutationCollisionDroppedHandEditDeletion(t *testing.T) {
 		result, _ := m.UpdateResult(context.Background(), req)
 		done <- result
 	}()
-	select {
-	case <-parked:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the edit never reached its post-commit window")
-	}
+	testwait.Receive(t, "the edit's post-commit window", parked)
 	// The hand edit deletes the name (and carries nothing else, so no tombstone
 	// is minted by the hub).
 	deleted := []byte("addr = \"127.0.0.1:9180\"\n")
@@ -1495,11 +1470,7 @@ func TestHostMutationFinalizeKeepsAConcurrentSiblingCommit(t *testing.T) {
 			_, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side"))
 			outer <- err
 		}()
-		select {
-		case <-parked:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the outer mutation never reached its post-commit window")
-		}
+		testwait.Receive(t, "the outer mutation's post-commit window", parked)
 		if _, err := m.Update(context.Background(), updateRequest(t, m, "keep", appwire.HostEntry{Address: "keep2.example"})); err != nil {
 			t.Fatalf("concurrent Update(keep) inside the window: %v", err)
 		}
@@ -1549,11 +1520,7 @@ func TestHostMutationFinalizeKeepsAConcurrentSiblingCommit(t *testing.T) {
 			_, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side"))
 			outer <- err
 		}()
-		select {
-		case <-parked:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the outer mutation never reached its post-commit window")
-		}
+		testwait.Receive(t, "the outer mutation's post-commit window", parked)
 		if _, err := m.Remove(context.Background(), removeRequest(t, m, "keep")); err != nil {
 			t.Fatalf("concurrent Remove(keep) inside the window: %v", err)
 		}
@@ -2033,7 +2000,8 @@ func TestHostUpdateReplayAfterOrphanFinalizationDoesNotRestage(t *testing.T) {
 func TestHostUpdateFailureArmNamesItsOpenRemnant(t *testing.T) {
 	m, _, _ := newRemnantFixture(t)
 	m.testOnlyTeardown = func(context.Context, string) error { return errors.New("injected rebind failure") }
-	result, err := m.UpdateResult(context.Background(), updateRequest(t, m, "side", appwire.HostEntry{Address: "edited.example"}))
+	request := updateRequest(t, m, "side", appwire.HostEntry{Address: "edited.example"})
+	result, err := m.UpdateResult(context.Background(), request)
 	if err != nil {
 		t.Fatalf("Update = %v", err)
 	}
@@ -2045,15 +2013,9 @@ func TestHostUpdateFailureArmNamesItsOpenRemnant(t *testing.T) {
 	if arm.Host.OpenRemnantID != arm.RemnantID {
 		t.Fatalf("immediate arm row = %+v, want openRemnantId %q", arm.Host, arm.RemnantID)
 	}
-	// The replay renders the same row fields.
-	replay, err := m.UpdateResult(context.Background(), updateRequestFor("side", 0, "", appwire.HostEntry{Address: "edited.example"}))
-	if err == nil {
-		// A fresh keyed update over the fenced name refuses `remnant-open`; the
-		// recorded replay is what a lost-response retry carries, so ask with the
-		// original key.
-		t.Fatalf("a fresh keyed update = %+v, want the fence refusal", replay)
-	}
-	replayed, err := m.receiptArmForTest(arm.RemnantID)
+	// The retry of a lost response carries the original request, and renders the
+	// same row fields.
+	replayed, err := m.UpdateResult(context.Background(), request)
 	if err != nil {
 		t.Fatalf("replay = %v", err)
 	}
@@ -2067,35 +2029,6 @@ func TestHostUpdateFailureArmNamesItsOpenRemnant(t *testing.T) {
 		t.Fatalf("escalation age present before the bound: immediate %+v replay %+v",
 			arm.Host.EscalationAgeSec, replayed.HostMutationTeardownFailure.Host.EscalationAgeSec)
 	}
-}
-
-// receiptArmForTest renders one remnant's recorded outcome through the same
-// replay arm a lost-response retry receives — the dedup lookup plus receiptArm —
-// so a test can compare the immediate response's row fields with the replay's.
-func (m *hubHostManager) receiptArmForTest(remnantID string) (appwire.HostMutationResult, error) {
-	remnant, ok := m.cfg.store.remnantByID(remnantID)
-	if !ok {
-		return appwire.HostMutationResult{}, teardownUnknownKeyRefusal(remnantID)
-	}
-	scope, ok := parseHostReceiptScopedKey(remnant.MutationKey)
-	if !ok {
-		return appwire.HostMutationResult{}, appwire.InvalidParams("the remnant carries no scoped receipt key")
-	}
-	current, currentKnown := m.currentHostIdentity(scope.Name)
-	hit, err := m.lookupHostMutationReceipt(hostReceiptQuery{
-		MutationID:   scope.MutationID,
-		Name:         scope.Name,
-		Kind:         scope.Kind,
-		Current:      current,
-		CurrentKnown: currentKnown,
-	})
-	if err != nil {
-		return appwire.HostMutationResult{}, err
-	}
-	if hit == nil {
-		return appwire.HostMutationResult{}, appwire.InvalidParams("no recorded receipt for the remnant")
-	}
-	return m.receiptArm(hit, scope.Kind), nil
 }
 
 // TestHostReAddStagedMarkerSurvivesItsOwnWrite pins roborev's Medium on the
@@ -2195,7 +2128,8 @@ func TestHostReAddStagedMarkerSurvivesItsOwnWrite(t *testing.T) {
 func TestHostUpdateRepairKeepsTheCommittedGeneration(t *testing.T) {
 	m, _, _ := newRemnantFixture(t)
 	m.testOnlyTeardown = func(context.Context, string) error { return errors.New("injected rebind failure") }
-	result, err := m.UpdateResult(context.Background(), updateRequest(t, m, "side", appwire.HostEntry{Address: "edited.example"}))
+	request := updateRequest(t, m, "side", appwire.HostEntry{Address: "edited.example"})
+	result, err := m.UpdateResult(context.Background(), request)
 	if err != nil {
 		t.Fatalf("Update = %v", err)
 	}
@@ -2234,12 +2168,12 @@ func TestHostUpdateRepairKeepsTheCommittedGeneration(t *testing.T) {
 	}
 	// The original mutationId replays its recorded outcome rather than refusing
 	// stale against a generation no record holds.
-	replay, err := m.UpdateResult(context.Background(), updateRequestFor("side", committed.Generation, committed.IncarnationID, appwire.HostEntry{Address: "edited.example"}))
+	replay, err := m.UpdateResult(context.Background(), request)
 	if err != nil {
 		t.Fatalf("replay = %v", err)
 	}
-	if replay.HostMutationCommitted == nil && replay.HostMutationTeardownFailure == nil {
-		t.Fatalf("replay = %+v, want the recorded outcome", replay)
+	if replay.HostMutationCommitted == nil || replay.HostMutationCommitted.Host.Generation != committed.Generation {
+		t.Fatalf("replay = %+v, want the recorded edit at generation %d", replay, committed.Generation)
 	}
 }
 

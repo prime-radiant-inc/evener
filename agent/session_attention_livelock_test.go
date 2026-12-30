@@ -7,6 +7,10 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -97,7 +101,7 @@ func armOneRootAttention(t *testing.T, s *Session, delegateID, attentionID strin
 func attentionRailState(s *Session) (wake, retryActive bool, pending int) {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	return s.rootAttentionWake, s.rootAttentionRetry.active, len(s.rootAttentionWakeIDs)
+	return s.rootAttentionWake, s.rootAttentionRetry.Active(), len(s.rootAttentionWakeIDs)
 }
 
 // A permanent provider failure must not re-arm the paced retry. A 401 cannot
@@ -130,7 +134,7 @@ func TestRootAttentionPermanentFailureDoesNotReArmThePacedRetry(t *testing.T) {
 
 	// Nothing fires later either: advancing far past the retry's ceiling
 	// must not produce another wake.
-	clk.Advance(3 * jobNotificationRetryMaxDelay)
+	clk.Advance(3 * backoff.MaxDelay)
 	clk.Drain()
 	wake, retryActive, pending = attentionRailState(s)
 	if retryActive {
@@ -170,7 +174,7 @@ func TestRootAttentionTransientFailureKeepsThePacedRetry(t *testing.T) {
 	}
 
 	// The retry fires and asks for another wake.
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	wake, retryActive, pending := attentionRailState(s)
 	if retryActive {
@@ -239,7 +243,7 @@ func TestRootAttentionTransientRetryAfterAPauseReadsWorking(t *testing.T) {
 	}
 
 	before := notifies.Load()
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	if notifies.Load() == before {
 		t.Fatal("the paced retry fired without waking the session")
@@ -305,7 +309,7 @@ func TestStopParksRootDelegateAttentionUntilReEngagement(t *testing.T) {
 	}
 
 	// The cancelled retry's stale firing wakes nothing.
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	wake, _, _ = attentionRailState(s)
 	if wake {
@@ -389,7 +393,7 @@ func TestRootAttentionAbortedTurnKeepsThePacedRetry(t *testing.T) {
 	if pending != 1 {
 		t.Fatalf("pending attention ids = %d, want 1", pending)
 	}
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	if _, retryActive, _ = attentionRailState(s); retryActive {
 		t.Fatal("the paced retry is still armed after firing")
@@ -580,7 +584,7 @@ func TestReplayedStopParksWhileASteeringHoldStands(t *testing.T) {
 	}
 
 	// The asymmetric hold: steering standing, queue released.
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld = false
 		snapshot.SteeringHeld = true
 		return nil
@@ -629,9 +633,9 @@ func TestStaleWatchTickDoesNotPhantomOpenTheParkedGate(t *testing.T) {
 
 	// A watch tick whose timer does not exist: queued raw, dropped by the
 	// deliverability filter.
-	s.enqueueJobNotification(jobNotification{
-		Kind:    jobNotificationKindWatch,
-		Status:  jobNotificationEventWatch,
+	s.enqueueJobNotification(delivery.JobNotification{
+		Kind:    delivery.JobNotificationKindWatch,
+		Status:  delivery.JobNotificationEventWatch,
 		WatchID: "ghost-timer",
 	})
 
@@ -683,9 +687,9 @@ func TestParkedRailRunsAJobCarryingWakeAndDeliversItsAttention(t *testing.T) {
 	// A watch frame with no timer identity is deliverable by construction:
 	// the deliverability filter only demands timer liveness for named ticks.
 	beforeEnqueue := notifies.Load()
-	s.enqueueJobNotificationAndNotify(jobNotification{
-		Kind:   jobNotificationKindWatch,
-		Status: jobNotificationEventWatch,
+	s.enqueueJobNotificationAndNotify(delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindWatch,
+		Status: delivery.JobNotificationEventWatch,
 		JobID:  "live-watch",
 	})
 	if got := notifies.Load(); got != beforeEnqueue+1 {
@@ -698,11 +702,11 @@ func TestParkedRailRunsAJobCarryingWakeAndDeliversItsAttention(t *testing.T) {
 
 	// The turn ran and succeeded, which the consumption proves: a successful
 	// notification turn resolves its begin snapshot.
-	fold, err := readDelegateAttentionFold(transcriptPath(dir, s.ID()), s.ID())
+	fold, err := attentionfold.Read(transcriptPath(dir, s.ID()), s.ID())
 	if err != nil {
 		t.Fatalf("read fold: %v", err)
 	}
-	if pending := fold.pendingIDs(); len(pending) != 0 {
+	if pending := fold.PendingIDs(); len(pending) != 0 {
 		t.Fatalf("the job turn left its begin-snapshot attention unresolved: %v", pending)
 	}
 	wake, retryActive, pending := attentionRailState(s)
@@ -878,7 +882,7 @@ func TestAttentionRailParkedIsAProjectionOfTheDurableHolds(t *testing.T) {
 	}
 	// The hold arrives through the store only — the way a Stop's admission
 	// writes it — with no park call.
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld = true
 		return nil
 	}); err != nil {
@@ -887,7 +891,7 @@ func TestAttentionRailParkedIsAProjectionOfTheDurableHolds(t *testing.T) {
 	if !s.rootAttentionRailParked() {
 		t.Fatal("a standing durable hold must park the rail with no in-memory park write; a stored flag could disagree with the holds")
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld = false
 		return nil
 	}); err != nil {

@@ -43,7 +43,6 @@ func launchSchemaDelegate(t *testing.T, schema map[string]any, expectChild bool)
 	)
 	adapter.script("SCHEMA-CHILD", func(llm.Request) llm.Response { return agenttest.FinalResponse("pass") })
 	root := newMessagingRoot(t, adapter, nil)
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	if _, err := root.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}

@@ -62,11 +62,11 @@ func (s *Session) worktreeUnlock(ctx context.Context, id string) (WorktreeUnlock
 // control-env and quiescence handling without the disposal ladder.
 func (s *Session) unlockDelegateLane(ctx context.Context, lane delegateLaneAdmission) (WorktreeUnlockResult, error) {
 	id, state, lanePath, metaDir := lane.id, lane.state, lane.lanePath, lane.metaDir
-	if !laneWorktreePresent(lanePath) {
+	if !worktree.CheckoutPresent(lanePath) {
 		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s lane at %s is not present", id, lanePath)
 	}
 
-	sc, scErr := worktree.ReadSidecar(metaDir, id)
+	sc, scErr := lane.record, lane.recordErr
 	if scErr != nil {
 		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s sidecar unreadable; cannot resolve its git control environment: %w", id, scErr)
 	}
@@ -117,14 +117,15 @@ func (s *Session) unlockDelegateLane(ctx context.Context, lane delegateLaneAdmis
 		sub = rechecked
 	}
 
-	locked, reason, lockErr := lockStateOf(run, lanePath)
+	entry, lockErr := worktree.ReadEntry(run, lanePath)
 	if lockErr != nil {
 		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s lock state could not be verified: %w", id, lockErr)
 	}
-	if !locked {
+	if !entry.Locked {
 		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s lane at %s is not locked with its own evener:dlg: marker (unlocked); refusing: %w", id, lanePath, errWorktreeLaneLockNotOwned)
 	}
-	if worktree.Decide(worktree.EvUnlockDelegate, worktree.ClassifyReason(reason, s.id, id)) != worktree.ActUnlock {
+	reason := entry.LockReason
+	if worktree.Decide(worktree.EvUnlockDelegate, entry.LockState(s.id, id)) != worktree.ActUnlock {
 		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s lane at %s is not locked with its own evener:dlg: marker (%s); refusing: %w", id, lanePath, reason, errWorktreeLaneLockNotOwned)
 	}
 	// Decide established that the lock is this delegate's own marker. The
@@ -157,6 +158,7 @@ func (s *Session) unlockDelegateLane(ctx context.Context, lane delegateLaneAdmis
 		}
 		s.subagents.removeSession(state.descriptor.ChildSessionID, released)
 		s.delegateController.detachReleasedLaneRuntime(id, released)
+		s.publishReleasedWatchActivity(released)
 		evicted = true
 	}
 

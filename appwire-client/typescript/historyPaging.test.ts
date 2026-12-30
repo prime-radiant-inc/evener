@@ -8,13 +8,8 @@ afterEach(() => vi.useRealTimers());
 
 test("coalesces requests and satisfies demand only when the cursor advances", async () => {
   let cursor: string | null = "page-1";
-  let finish: (() => void) | undefined;
-  const load = vi.fn(
-    () =>
-      new Promise<void>((resolve) => {
-        finish = resolve;
-      }),
-  );
+  const pending = deferred<void>();
+  const load = vi.fn(() => pending.promise);
   const paging = new HistoryPaging(() => cursor, load);
   const leave = paging.activate("reader");
   const one = paging.request();
@@ -23,7 +18,7 @@ test("coalesces requests and satisfies demand only when the cursor advances", as
   await Promise.resolve();
   expect(load).toHaveBeenCalledTimes(1);
   cursor = "page-2";
-  finish?.();
+  pending.resolve();
   await one;
   expect(paging.getSnapshot()).toMatchObject({ loading: false, pending: false, error: null });
   expect(vi.getTimerCount()).toBe(0);
@@ -180,21 +175,16 @@ test("paces unresolved fulfilled pages and cannot lose demand after any retry co
 });
 
 test("a failure settling while inactive preserves demand until an active reader returns", async () => {
-  let reject: ((error: Error) => void) | undefined;
   let cursor: string | null = "page";
-  const load = vi.fn(
-    () =>
-      new Promise<void>((_, fail) => {
-        reject = fail;
-      }),
-  );
+  const pending = deferred<void>();
+  const load = vi.fn(() => pending.promise);
   const paging = new HistoryPaging(() => cursor, load);
   const leave = paging.activate("reader");
   const request = paging.request();
   const failed = expect(request).rejects.toThrow("temporary");
   await Promise.resolve();
   leave();
-  reject?.(new Error("temporary"));
+  pending.reject(new Error("temporary"));
   await failed;
   await vi.advanceTimersByTimeAsync(600_000);
   expect(load).toHaveBeenCalledTimes(1);
@@ -258,13 +248,8 @@ test("lets a settled page's subscriber demand the next cursor immediately", asyn
 
 test("retains demand when history is released while a page finishes", async () => {
   let cursor: string | null | undefined = "page";
-  let finish: (() => void) | undefined;
-  const load = vi.fn(
-    () =>
-      new Promise<void>((resolve) => {
-        finish = resolve;
-      }),
-  );
+  const pending = deferred<void>();
+  const load = vi.fn(() => pending.promise);
   const paging = new HistoryPaging(() => cursor, load);
   const leave = paging.activate("reader");
   const request = paging.request();
@@ -272,7 +257,7 @@ test("retains demand when history is released while a page finishes", async () =
   await Promise.resolve();
   leave();
   cursor = undefined;
-  finish?.();
+  pending.resolve();
   await outcome;
   expect(paging.getSnapshot()).toMatchObject({ pending: true, error: null });
   cursor = "page";
@@ -354,20 +339,15 @@ test("cancelling Find stops its retries without discarding a reader's demand", a
 });
 
 test("a failure after the last consumer cancels cannot resurrect demand", async () => {
-  let reject: ((error: Error) => void) | undefined;
-  const load = vi.fn(
-    () =>
-      new Promise<void>((_, fail) => {
-        reject = fail;
-      }),
-  );
+  const pending = deferred<void>();
+  const load = vi.fn(() => pending.promise);
   const paging = new HistoryPaging(() => "page", load);
   const leave = paging.activate("find");
   const request = paging.request("find");
   const outcome = expect(request).rejects.toThrow();
   await Promise.resolve();
   paging.cancel("find");
-  reject?.(new Error("temporary"));
+  pending.reject(new Error("temporary"));
   await outcome;
   await vi.advanceTimersByTimeAsync(600_000);
   expect(load).toHaveBeenCalledTimes(1);
@@ -394,13 +374,8 @@ test("one view jumping live preserves a different view's pending browse demand",
 });
 
 test("a reader joining an in-flight cancelled Find owns recovery of its late failure", async () => {
-  let reject: ((error: Error) => void) | undefined;
-  const load = vi.fn(
-    () =>
-      new Promise<void>((_, fail) => {
-        reject = fail;
-      }),
-  );
+  const pending = deferred<void>();
+  const load = vi.fn(() => pending.promise);
   const paging = new HistoryPaging(() => "page", load);
   const leave = paging.activate("reader");
   const leaveFind = paging.activate("find");
@@ -411,7 +386,7 @@ test("a reader joining an in-flight cancelled Find owns recovery of its late fai
   const reader = paging.retryNow("reader");
   expect(reader).toBe(find);
   expect(paging.getSnapshot().pending).toBe(true);
-  reject?.(new Error("temporary"));
+  pending.reject(new Error("temporary"));
   await outcome;
   expect(paging.getSnapshot().pending).toBe(true);
   paging.cancel("reader");

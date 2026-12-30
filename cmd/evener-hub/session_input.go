@@ -60,6 +60,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 	retryAfterResume := func() (appwire.TurnStartResponse, error) {
 		resolved = false
 		resp, err := attemptStart()
+		noteDelivery(cfg, params.Ref, params.ThreadID, err)
 		if err == nil {
 			return resp, nil
 		}
@@ -88,6 +89,18 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 		return resp, err
 	}
 	resumeParams := appwire.ThreadResumeParams{Ref: params.Ref, Session: params.ThreadID, Automatic: params.RequireIdle}
+	// A scheduled start is no waiting message: its schedule decides when to ask
+	// again.
+	resumeSession := func() error {
+		resume := func() error {
+			_, err := resumeTurnStartThread(ctx, cfg, sources, resumeParams)
+			return err
+		}
+		if params.RequireIdle {
+			return resume()
+		}
+		return resumeForWaitingMessage(ctx, cfg, params.Ref, params.ThreadID, resume)
+	}
 	handleResumeErr := func(resumeErr error) (appwire.TurnStartResponse, error) {
 		if params.RequireIdle && (isSessionRecoveryAdmissionError(resumeErr) || isResumeRequiredWireError(resumeErr) || isDaemonRestartRequiredError(resumeErr)) {
 			return appwire.TurnStartResponse{}, resumeErr
@@ -97,6 +110,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 
 	resp, err := attemptStart()
 	if err == nil {
+		noteDelivery(cfg, params.Ref, params.ThreadID, nil)
 		return resp, nil
 	}
 	initialPreDispatch = !resolved
@@ -112,7 +126,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 				return appwire.TurnStartResponse{}, missingErr
 			}
 		}
-		if _, resumeErr := resumeTurnStartThread(ctx, cfg, sources, resumeParams); resumeErr != nil {
+		if resumeErr := resumeSession(); resumeErr != nil {
 			return handleResumeErr(resumeErr)
 		}
 		return retryAfterResume()
@@ -127,10 +141,8 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 			// retirement/lifecycle "retiring" refusal, an ownership or roster
 			// error, an admission fence -- and its ownership-group fence can
 			// name a sibling alias, so hand it the same treatment as every
-			// other resume failure (see mutationResumeFailureError): the
-			// deletion outcome only when it is this caller's own target's, and
-			// otherwise the blocked-unknown envelope carrying the caller's id,
-			// rather than an unnamed error the client can never correlate.
+			// other resume failure (see mutationResumeFailureError), rather than
+			// an unnamed error the client can never correlate.
 			return handleResumeErr(resumeErr)
 		}
 		return retryAfterResume()
@@ -151,7 +163,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 	if !isSessionUnavailableError(err) {
 		return appwire.TurnStartResponse{}, err
 	}
-	if _, resumeErr := resumeTurnStartThread(ctx, cfg, sources, resumeParams); resumeErr != nil {
+	if resumeErr := resumeSession(); resumeErr != nil {
 		return handleResumeErr(resumeErr)
 	}
 	return retryAfterResume()
@@ -226,9 +238,21 @@ func (o *sessionOperations) Steer(ctx context.Context, params appwire.TurnSteerP
 	if err := requireClientMutationID(params.ClientMutationID); err != nil {
 		return appwire.TurnSteerResponse{}, err
 	}
-	resp, err := relayOwnedMutation(ctx, cfg, sources, params.Ref, params.ThreadID, params.ClientMutationID, func(source appsource.Source) (appwire.TurnSteerResponse, error) {
-		if err := prepareInputMode(ctx, source, params.Ref, params.ThreadID, params.Input, params.ExpectedAskRevision, params.ExpectedAskBootGeneration, nil); err != nil {
+	ref := params.Ref
+	if ref == "" && params.ThreadID != "" {
+		ref = localAppRef(params.ThreadID)
+	}
+	// The client steered a turn it still showed at work. The words are the
+	// user's and belong in the session even if its daemon has stopped since,
+	// so steer resumes it as Queue does. The daemon runs a turn for steering
+	// it accepts while idle.
+	resp, err := withSessionResume(ctx, cfg, sources, ref, params.ClientMutationID, nil, func() (appwire.TurnSteerResponse, error) {
+		source, err := sourceForThread(sources, params.Ref, params.ThreadID)
+		if err != nil {
 			return appwire.TurnSteerResponse{}, err
+		}
+		if err := prepareInputMode(ctx, source, params.Ref, params.ThreadID, params.Input, params.ExpectedAskRevision, params.ExpectedAskBootGeneration, nil); err != nil {
+			return appwire.TurnSteerResponse{}, refusedBeforeSend(params.ClientMutationID, err)
 		}
 		return source.SteerTurn(ctx, params)
 	})
@@ -262,7 +286,7 @@ func (o *sessionOperations) Queue(ctx context.Context, params appwire.TurnQueueP
 			return appwire.TurnQueueResponse{}, err
 		}
 		if err := prepareInputMode(ctx, source, params.Ref, "", params.Input, params.ExpectedAskRevision, params.ExpectedAskBootGeneration, nil); err != nil {
-			return appwire.TurnQueueResponse{}, err
+			return appwire.TurnQueueResponse{}, refusedBeforeSend(params.ClientMutationID, err)
 		}
 		return source.QueueTurn(ctx, params)
 	})

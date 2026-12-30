@@ -83,14 +83,16 @@ export function decideSteerRoute(opts: {
 //          route; the daemon would accept a steer while idle but it lands in
 //          the next turn.
 //   drain  turn/drainAsSteer and turn/promoteQueuedAsSteer: steer && (active
-//          || resting with a non-empty queue). A Stop parks the daemon's queue
-//          (agent/session_client_mutation.go QueueHeld); the entries stay and
-//          the session reports resting with a queue, which an unparked queue
-//          never does (agent/session_state.go WireState upgrades resting to
-//          active on pending queued work). A drain or promote is one of the
-//          runs that releases it (agent/session_client_mutation_queue.go,
-//          no status precondition). Resting only: awaiting with a queue is the
-//          ask boundary and that queue runs next on its own.
+//          || resting with a non-empty queue). A session reports resting with
+//          a queue in two cases (agent/session_state.go WireState upgrades
+//          resting to active on any other pending queued work). A Stop parked
+//          the queue (agent/session_client_mutation.go QueueHeld): a drain or
+//          promote is one of the runs that releases it
+//          (agent/session_client_mutation_queue.go, no status precondition).
+//          Or the session cannot record its transcript
+//          (agent/session_fail_closed.go): the queue runs by itself once it
+//          can. The wire does not say which. Resting only: awaiting with a
+//          queue is the ask boundary and that queue runs next on its own.
 //   queue  turn/queue: active && queue.
 //   send   turn/start: !active && send. The composer routes Send through
 //          deriveSendQueueAvailability instead, which folds in its own
@@ -129,8 +131,8 @@ type ControlCapabilities = Partial<Pick<ThreadCapabilities, "steer" | "interrupt
 
 // A session resting between turns: idle, or resting on a failed turn (the
 // daemon reports systemError from a failed turn until the next turn starts;
-// agent/session_state.go RestingWireState). A queue a Stop parked is the
-// user's to release from either.
+// agent/session_state.go RestingWireState). A queue left at rest is the user's
+// to release from either.
 export function isSessionResting(statusType: string): boolean {
   return statusType === "idle" || statusType === "systemError";
 }
@@ -179,10 +181,12 @@ export function isTurnActive(statusType: string): boolean {
   return statusType === "active";
 }
 
-// A Stop parks the queue: the session rests with messages still queued, which
-// an unparked queue never does (a queue behind a running turn or a pending
-// question is waiting, not parked). The one statement of that rule, for the
-// controls here and for surfaces that show a parked queue.
+// The session rests with messages still queued: a Stop parked them, or the
+// session cannot record its transcript and runs them by itself once it can.
+// Nothing here tells the two apart, so a surface must not blame a Stop. (A
+// queue behind a running turn or a pending question is waiting, not parked.)
+// The one statement of that rule, for the controls here and for surfaces that
+// show a parked queue.
 export function isQueueParked(statusType: string, queueDepth: number): boolean {
   return isSessionResting(statusType) && queueDepth > 0;
 }

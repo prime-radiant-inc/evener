@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolname"
 	"primeradiant.com/evener/agent/plugin"
@@ -26,7 +27,7 @@ import (
 // sessions that never read it at all. A consumer whose state would be
 // permanently wrong if it missed an event must use ConsumeEventsLossless
 // instead.
-func (s *Session) Events() <-chan events.SessionEvent { return s.events }
+func (s *Session) Events() <-chan events.SessionEvent { return s.stream.queue }
 
 // ConsumeEventsLossless makes consume the session's authoritative consumer:
 // every event is delivered to it, in order, until the session closes.
@@ -74,7 +75,7 @@ func (s *Session) Events() <-chan events.SessionEvent { return s.events }
 // cmd/evener/serve.go is deliberately that shape -- one --verbose tee outlives N
 // drains across /clear, so the session cannot own the sink's lifetime and the
 // wait has to live at the caller that joins them. So unlike
-// authoritativeConsumer above, the unsafe state here is still spellable; what
+// the consumer registration, the unsafe state here is still spellable; what
 // the parameter buys is that choosing it is a visible decision at the call site
 // instead of an absent return nobody reads.
 //
@@ -82,28 +83,7 @@ func (s *Session) Events() <-chan events.SessionEvent { return s.events }
 // function, which is a visible decision; nil would be the discardable return in
 // another costume.
 func (s *Session) ConsumeEventsLossless(consume func(events.SessionEvent), onDrained func()) {
-	if onDrained == nil {
-		panic("agent: ConsumeEventsLossless requires an onDrained callback; pass func() {} if nothing needs tearing down")
-	}
-	s.eventsMu.Lock()
-	if s.eventsClosed {
-		s.eventsMu.Unlock()
-		onDrained()
-		return
-	}
-	if s.authoritativeConsumer {
-		s.eventsMu.Unlock()
-		panic("agent: session already has an authoritative event consumer")
-	}
-	s.authoritativeConsumer = true
-	s.eventsMu.Unlock()
-
-	go func() {
-		defer onDrained()
-		for ev := range s.events {
-			consume(ev)
-		}
-	}()
+	s.stream.consumeLossless(consume, onDrained)
 }
 
 // emitSessionStartEnvelope emits EventSessionStart and then flushes every
@@ -282,7 +262,7 @@ func (s *Session) emit(data events.EventData) {
 // sendEventContext for why adoption is the contract and what it costs to
 // copy the stamp a second time.
 func (s *Session) emitWithProvenance(data events.EventData, p *provenance.Causal) {
-	if s == nil || s.events == nil {
+	if s == nil || s.stream.queue == nil {
 		return
 	}
 	data, ev := s.sendEvent(data, p)
@@ -319,7 +299,7 @@ func (s *Session) emitContext(ctx context.Context, data events.EventData) {
 // already fired. The budget teardown needs would be spent immediately after a
 // correctly bounded publication.
 func (s *Session) emitWithProvenanceContext(ctx context.Context, data events.EventData, p *provenance.Causal) {
-	if s == nil || s.events == nil {
+	if s == nil || s.stream.queue == nil {
 		return
 	}
 	data, ev := s.sendEventOnContext(ctx, data, p)
@@ -482,7 +462,7 @@ func (s *Session) recordHookCompletionTurn(bound context.Context, warn func(even
 // (b) — for the invalid-matcher diagnostic — recurse, since the Notification
 // dispatch re-enters the matcher that produced the warning.
 func (s *Session) emitDiagnosticWarning(data events.WarningData) {
-	if s == nil || s.events == nil {
+	if s == nil || s.stream.queue == nil {
 		return
 	}
 	s.sendEvent(data, s.activeCausalProvenance())
@@ -492,7 +472,7 @@ func (s *Session) emitDiagnosticWarning(data events.WarningData) {
 // nil bound is the session's ordinary publication path, unchanged: no caller
 // deadline, so the send observes whatever close budget is current when it sends.
 func (s *Session) emitDiagnosticWarningContext(ctx context.Context, data events.WarningData) {
-	if s == nil || s.events == nil {
+	if s == nil || s.stream.queue == nil {
 		return
 	}
 	s.sendEventOnContext(ctx, data, s.activeCausalProvenance())
@@ -653,7 +633,7 @@ var ObserveCloseDrainRetryBudget func(live bool)
 // sendEventContext is the bounded variant used by shutdown's terminal
 // boundary. An authoritative consumer normally provides backpressure so the
 // event cannot be lost; when that consumer is wedged, the close deadline must
-// release eventsMu so teardown can close the stream and preserve the durable
+// release eventStream.mu so teardown can close the stream and preserve the durable
 // closed state.
 //
 // The delivered envelope ADOPTS p: it is not copied again here. Copying it a
@@ -668,134 +648,7 @@ func (s *Session) sendEventContext(ctx context.Context, data events.EventData, p
 	ev := events.New(data)
 	ev.SessionID = s.id
 	ev.Provenance = p
-	// eventsMu makes the send mutually exclusive with Close()'s close(s.events).
-	// emit is called from caller-owned goroutines the session cannot join
-	// (the client-mutation queue handlers, the ProcessInput loop), so the lock — not a recover()
-	// — is what guarantees we never send on a closed channel. Delivery of detached
-	// emitters' events before teardown is ensured separately by the WaitGroups.
-
-	// closeSignal is minted once and never replaced, so the hot path only has
-	// to read it. Taking the exclusive lock on every event to find it already
-	// there serialized emission on the same lock close needs to publish the
-	// shared deadline; only a session's first emitter upgrades to mint it.
-	s.closeCtxMu.RLock()
-	closeSignal := s.closeSignal
-	s.closeCtxMu.RUnlock()
-	if closeSignal == nil {
-		s.closeCtxMu.Lock()
-		if s.closeSignal == nil {
-			s.closeSignal = make(chan struct{})
-		}
-		closeSignal = s.closeSignal
-		s.closeCtxMu.Unlock()
-	}
-	s.eventsMu.RLock()
-	open := !s.eventsClosed
-	delivered := false
-	if open {
-		s.closeCtxMu.RLock()
-		closeCtx := s.closeCtx
-		s.closeCtxMu.RUnlock()
-		// Until a close publishes its budget, the session's own lifetime is the
-		// ONLY thing that can release a send parked below: the caller's context
-		// is context.Background() for every ordinary emit, and closeSignal is
-		// closed off that same unpublished budget. The goroutine parked there
-		// can be the daemon's input loop, and shutdown waits for that loop
-		// before it reaches the call that would publish either -- so without
-		// this arm the wait and the publisher wait on each other.
-		//
-		// A published budget SUPERSEDES the lifetime as the wait's own ceiling,
-		// but it never replaces the CALLER's cancellation: a caller that supplied
-		// a bound -- the close drain, a hook's lifecycle send, a watch
-		// invalidation -- must be able to release its own send, or a stalled
-		// consumer holds a caller whose budget already expired. Replacing the
-		// caller's context with the close budget is what let a bounded
-		// publication spend the whole cascade. So the caller's Done stays armed
-		// on every wait below, and the budget only takes over the LIFETIME's
-		// seat.
-		//
-		// A budget published while the send is already parked is handled on the
-		// arm itself: close publishes and then cancels the session context a few
-		// statements later, so an already-parked send sees the lifetime end with
-		// a fresh budget in hand and must come back to that budget rather than
-		// drop an event it still has its whole window to deliver.
-		// callerDone is armed on EVERY wait below. budgetDone is the published
-		// close budget, nil when none is published; lifetimeDone is the session's
-		// own lifetime, which stands in for a budget until one is published. Both
-		// are nil channels when not in force, and a nil channel never fires.
-		callerDone := ctx.Done()
-		var budgetDone, lifetimeDone <-chan struct{}
-		if closeCtx != nil {
-			budgetDone = closeCtx.Done()
-		} else {
-			lifetimeDone = s.sessionContext().Done()
-		}
-		select {
-		case s.events <- ev:
-			delivered = true
-		default:
-			// The buffer is full, and what to do about it depends entirely on
-			// whether anything is reading.
-			//
-			// With an authoritative consumer attached, a drop is permanent
-			// corruption: the daemon's in-memory projection is the sole
-			// authority for turn reads, so an event that never arrives is
-			// absent from every thread/read for the life of the identity and
-			// nothing re-derives it. Wait instead. The wait is bounded by the
-			// consumer's own work, which is memory plus at most one jobs.jsonl
-			// read per turn.
-			//
-			// With nothing reading, waiting is not backpressure, it is a
-			// permanent wedge. That is the normal case, not an edge: every
-			// subagent and delegate has an unread channel by design, because a
-			// child reaches its parent through synchronous callbacks instead.
-			// For them the drop is the only behaviour that is not a deadlock.
-			//
-			// SCOPE OF THE WAIT, because it is wider than it looks: this blocks
-			// holding eventsMu.RLock, and Close() needs eventsMu.Lock to close
-			// the channel. So a consumer that stops draining does not merely
-			// stall emission — the session can no longer be TORN DOWN either,
-			// and Close()'s sendersWG.Wait() never returns. That is the trade
-			// against silent projection corruption, and it is why the consumer's
-			// per-event work is bounded on purpose (server.BridgeEvent).
-			if s.authoritativeConsumer {
-				if observe := s.testOnlyBlockedSendEntered; observe != nil {
-					observe()
-				}
-				select {
-				case s.events <- ev:
-					delivered = true
-				case <-callerDone:
-				case <-budgetDone:
-				case <-lifetimeDone:
-					// The lifetime ended under this send. If a close published
-					// its budget in the meantime, that budget owns the event
-					// exactly as it would for a send that arrived after the
-					// publication, so re-park on it. At daemon shutdown there
-					// is none and none is possible -- the call that would
-					// publish one waits on the goroutine parked here -- so that
-					// path still leaves immediately.
-					s.closeCtxMu.RLock()
-					published := s.closeCtx
-					s.closeCtxMu.RUnlock()
-					if published != nil {
-						if observe := s.testOnlyBlockedSendEntered; observe != nil {
-							observe()
-						}
-						select {
-						case s.events <- ev:
-							delivered = true
-						case <-callerDone:
-						case <-published.Done():
-						case <-closeSignal:
-						}
-					}
-				case <-closeSignal:
-				}
-			}
-		}
-	}
-	s.eventsMu.RUnlock()
+	open, delivered := s.stream.send(ctx, s.sessionContext(), &s.shutdown, ev)
 	if open && events.KindOf(data) == events.EventWarning {
 		s.logSummaryFailure(data)
 	}
@@ -807,7 +660,7 @@ func (s *Session) sendEventContext(ctx context.Context, data events.EventData, p
 		// The introduction must reach every synchronous route before held
 		// first-record signals can follow it. An unread child channel may drop
 		// even though its parent received the start. Release before job fan-out.
-		s.publishFrontierStartup(open && (delivered || forwarded))
+		s.announcements.ReleaseStartup(s.sessionContext(), open && (delivered || forwarded))
 	}
 	return data, ev, open && delivered
 }
@@ -880,7 +733,7 @@ func (s *Session) emitCloseDrainWarnings(ctx context.Context, hookCtx context.Co
 // published on it, and so it is released on every path -- including one where
 // the session publishes nothing at all.
 func (s *Session) emitCloseDrainWarningsReleasing(ctx context.Context, hookCtx context.Context, warnings []events.WarningData, hook closeWarningHook, releasePublish func()) {
-	if s == nil || s.events == nil {
+	if s == nil || s.stream.queue == nil {
 		if releasePublish != nil {
 			releasePublish()
 		}
@@ -1158,9 +1011,7 @@ func (s *Session) fireNotificationHookBounded(dispatch, publication context.Cont
 // cancellation instead of holding the shutdown budget for its full timeout.
 func (s *Session) notificationHookBaseContext() context.Context {
 	ctx := s.sessionContext()
-	s.closeCtxMu.RLock()
-	closeCtx := s.closeCtx
-	s.closeCtxMu.RUnlock()
+	closeCtx := s.shutdown.current()
 	if closeCtx != nil {
 		ctx = closeCtx
 	}
@@ -1308,27 +1159,26 @@ func (s *Session) toolHookInput(event plugin.HookEvent, call llm.ToolCallData, r
 // recorder's groups, so reading them here needs no further synchronization.
 func (s *Session) settleFailedRound(terminalErr error) {
 	rec := s.roundSalvageRecorder()
-	kind := classifySettlement(rec, terminalErr)
-	if kind == settleNone {
-		return
-	}
 	// The group's model/provider are read out here, while BestSalvage's interior
 	// pointer is known live, so nothing downstream holds a pointer into the
-	// recorder's groups.
-	var salvaged, model, provider string
-	if kind == settleSalvageAndSteering {
-		if partial, from := rec.BestSalvage(); from != nil {
-			salvaged, model, provider = salvageText(partial), from.Model, from.Provider
-		}
+	// recorder's groups. The salvage text is rendered for the gate and the
+	// composer alike; only a salvage-and-steering settlement persists it.
+	var salvaged, salvageModel, provider string
+	if partial, from := rec.BestSalvage(); from != nil {
+		salvaged, salvageModel, provider = model.SalvageText(partial), from.Model, from.Provider
+	}
+	kind := model.ClassifySettlement(rec, terminalErr, len(salvaged))
+	if kind == model.SettleNone {
+		return
 	}
 	// Composed before anything is persisted: a round with nothing a template can
 	// honestly describe settles nothing at all, rather than leaving a salvaged
 	// draft standing with no explanation of where it came from.
-	steering := composeFailureSteering(rec, terminalErr, len(salvaged), s.resultToolName())
+	steering := model.ComposeFailureSteering(rec, terminalErr, len(salvaged), s.resultToolName())
 	if steering == "" {
 		return
 	}
-	if salvaged != "" && !s.persistAndEmitSalvage(salvaged, model, provider) {
+	if kind == model.SettleSalvageAndSteering && salvaged != "" && !s.persistAndEmitSalvage(salvaged, salvageModel, provider) {
 		return
 	}
 	s.appendSteeringTurn(steering, events.SteeringKindProviderFailure)
@@ -1390,14 +1240,14 @@ func (s *Session) settleInterruptedRound() {
 	// it — which the next turn re-arms, so an ended turn defers that recovery
 	// rather than retiring it. Keyed on the salvage-producing group, exactly as
 	// classifySettlement keys it.
-	if contentFilterKilledGroup(from) {
+	if from.ContentFilterKilled() {
 		return
 	}
-	salvaged, model, provider := salvageText(partial), from.Model, from.Provider
+	salvaged, salvageModel, provider := model.SalvageText(partial), from.Model, from.Provider
 	if salvaged == "" {
 		return
 	}
-	if !s.persistAndEmitSalvage(salvaged, model, provider) {
+	if !s.persistAndEmitSalvage(salvaged, salvageModel, provider) {
 		return
 	}
 	s.appendSteeringTurn(interruptSalvageSteering, events.SteeringKindInterruptedSalvage)

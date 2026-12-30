@@ -1,16 +1,15 @@
 // One reader for "where does this file name a module, and how".
 //
-// Four tools in this repo answer that question -- the SDK import rewriter, the
-// value-import derivation, the package-test gate's graph walk, and the native
-// scripts' resolution check. Each grew its own AST sweep, and each missed a
+// Three tools in this repo answer that question -- the SDK import rewriter, the
+// value-import derivation and the package-test gate's graph walk. Each grew its own AST sweep, and each missed a
 // different form: a no-substitution template literal, a require(), a vi.mock(),
 // a specifier on the line after the call that opens it. A form nobody reads is
 // a form that slips past every one of them in silence, so they read from here
 // instead.
 //
 // `ts` is a parameter rather than an import: these callers resolve TypeScript
-// from four different places (the frontend's node_modules, the package's own,
-// mobile-native's, and the frontend's again by Vite alias), and a bare import
+// from three different places (the frontend's node_modules, the package's own,
+// and the frontend's again by Vite alias), and a bare import
 // here would pick the wrong one or none.
 
 // The call names that take a module specifier as their first argument and are

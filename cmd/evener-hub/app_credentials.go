@@ -21,7 +21,7 @@ const (
 	credentialTestEndpointMessage      = "The provider endpoint could not be reached. Check the endpoint and network connection."
 	credentialTestConfigurationMessage = "Provider configuration could not be loaded. Check the instance settings."
 	credentialTestUnsupportedMessage   = "This provider does not support harmless credential verification."
-	credentialTestNoModelsMessage      = "The credentials work, but the account offers no models Evener can use. Check the subscription or plan."
+	credentialTestNoModelsMessage      = "The credentials work, but no models are available. Check which models are enabled in Evener and which ones your account can access."
 	credentialTestSupersededMessage    = "Credentials changed while this check was running. Refresh and check again."
 )
 
@@ -121,7 +121,8 @@ func (c *hubAuthController) TestCredentials(ctx context.Context, params appwire.
 	c.credentialTests[key] = call
 	c.credentialTestMu.Unlock()
 
-	call.result, call.err = c.runCredentialTest(ctx, name, asserted, loader)
+	// The callers that join this probe are still there when this one leaves.
+	call.result, call.err = c.runCredentialTest(context.WithoutCancel(ctx), name, asserted, loader)
 	c.credentialTestMu.Lock()
 	if current := c.credentialTests[key]; current == call {
 		delete(c.credentialTests, key)
@@ -234,7 +235,7 @@ func (c *hubAuthController) runCredentialTest(ctx context.Context, name, asserte
 		return credentialTestResponse(name, appwire.AuthTestStatusUnsupported, credentialTestUnsupportedMessage), nil
 	}
 	if !listing.Usable && client.Registry().LiveListingAuthoritative(name) {
-		return credentialTestResponse(name, appwire.AuthTestStatusUnsupported, credentialTestNoModelsMessage), nil
+		return credentialTestResponse(name, appwire.AuthTestStatusNoUsableModels, credentialTestNoModelsMessage), nil
 	}
 	return credentialTestResponse(name, appwire.AuthTestStatusSuccess, credentialTestSuccessMessage), nil
 }

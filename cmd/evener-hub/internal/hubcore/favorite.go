@@ -140,20 +140,17 @@ func (s *FavoriteStore) Favorites() (map[ArchiveKey]bool, error) {
 	if err != nil {
 		return out, err
 	}
-	rows, err := db.Query(`SELECT source, kind, id, favorited FROM favorite`) //nolint:noctx // local file DB
+	rows, err := db.Query(`SELECT source, kind, id FROM favorite WHERE favorited = 1`) //nolint:noctx // local file DB
 	if err != nil {
 		return out, err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var source, k, id string
-		var flag int
-		if err := rows.Scan(&source, &k, &id, &flag); err != nil {
+		if err := rows.Scan(&source, &k, &id); err != nil {
 			return out, err
 		}
-		if flag == 1 {
-			out[ArchiveKey{Kind: k, ID: id, Source: source}] = true
-		}
+		out[ArchiveKey{Kind: k, ID: id, Source: source}] = true
 	}
 	return out, rows.Err()
 }

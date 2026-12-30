@@ -7,33 +7,16 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// --- clientAdapter tests ---
-
 // Verify that clientAdapter implements promptHookClient at compile time.
 var _ promptHookClient = clientAdapter{}
 
-// --- clientAdapter ---
-
-func TestClientAdapter_Generate(t *testing.T) {
-	// Create a mock llm.Client using a fake adapter
-	client := llm.NewClient()
-	adapter := clientAdapter{client}
-
-	// We can't easily test a real call without a provider, but we can verify
-	// that the adapter method exists and the type assertions work.
-	_ = adapter
-
-	// Verify the interface is satisfied (compile-time check above is sufficient,
-	// but let's also check at runtime).
-	var iface promptHookClient = adapter
-	_ = iface
-}
-
-func TestClientAdapter_Generate_DelegatesToComplete(t *testing.T) {
-	// This test verifies that clientAdapter.Generate delegates to Client.Complete.
-	// We need a provider that the Client can dispatch to.
+// TestClientAdapterGenerate verifies that clientAdapter.Generate delegates to
+// the wrapped client's Complete. The promptHookClient check is the package-level
+// compile-time assertion above.
+func TestClientAdapterGenerate(t *testing.T) {
 	calls := 0
-	fakeAdapter := &fakeProviderAdapter{
+	client := llm.NewClient()
+	client.Register(&fakeProviderAdapter{
 		name: "fake",
 		completeFn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
 			calls++
@@ -44,11 +27,7 @@ func TestClientAdapter_Generate_DelegatesToComplete(t *testing.T) {
 				},
 			}, nil
 		},
-	}
-
-	client := llm.NewClient()
-	client.Register(fakeAdapter)
-
+	})
 	ca := clientAdapter{client}
 	resp, err := ca.Generate(context.Background(), llm.Request{
 		Model:    "any-model",

@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // BindAppsDir creates a private authoring root under the trusted project state directory.
@@ -17,7 +18,7 @@ func (e *LocalExecutionEnvironment) BindAppsDir(state, rel string) error {
 	if !fs.ValidPath(rel) || rel == "." || e.apps != nil {
 		return fs.ErrInvalid
 	}
-	if err := os.MkdirAll(state, 0700); err != nil {
+	if err := fsatomic.MkdirAll(state, 0700); err != nil {
 		return err
 	}
 	state, err := filepath.Abs(state)
@@ -61,7 +62,7 @@ func (e *LocalExecutionEnvironment) installAppsDir(f *os.File) error {
 			}
 		}
 		if e.Wrapper != nil {
-			w, err := applyWrapperPolicy(e.Wrapper, p)
+			w, err := e.Wrapper.WithPolicy(p)
 			if err != nil {
 				return err
 			}

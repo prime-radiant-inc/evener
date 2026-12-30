@@ -70,6 +70,7 @@ func newStructuralFixture(t testing.TB, includeVariant byte) structuralFixture {
 		// must refuse it rather than attempt a host filesystem glob.
 		include = "../*.conf"
 	}
+	writeStructuralFile(t, filepath.Join(mainGit, "HEAD"), "ref: refs/heads/main\n")
 	writeStructuralFile(t, filepath.Join(mainGit, "config"), "[include]\npath = "+include+"\n")
 	writeStructuralFile(t, filepath.Join(mainGit, "config.worktree"), "[core]\nrepositoryformatversion = 0\n")
 	writeStructuralFile(t, filepath.Join(fixture.main, "included.conf"), "[includeIf \"gitdir:*\"]\npath = nested.conf\n")
@@ -77,6 +78,7 @@ func newStructuralFixture(t testing.TB, includeVariant byte) structuralFixture {
 	writeStructuralFile(t, filepath.Join(fixture.root, "outside.conf"), "[core]\neditor = true\n")
 	writeStructuralFile(t, filepath.Join(submoduleGit, "config"), "[core]\nrepositoryformatversion = 0\n")
 	writeStructuralFile(t, filepath.Join(fixture.linked, ".git"), "gitdir: "+linkedGit+"\n")
+	writeStructuralFile(t, filepath.Join(linkedGit, "gitdir"), filepath.Join(fixture.linked, ".git")+"\n")
 	writeStructuralFile(t, filepath.Join(fixture.submodule, ".git"), "gitdir: "+submoduleGit+"\n")
 	writeStructuralFile(t, filepath.Join(fixture.malformed, ".git"), "not a gitdir pointer\n")
 	if err := os.Symlink(mainGit, filepath.Join(fixture.symlinked, ".git")); err != nil {
@@ -90,36 +92,6 @@ func writeStructuralFile(t testing.TB, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write structural fixture %q: %v", path, err)
 	}
-}
-
-// structuralReRootLanes creates the linked-worktree shape that ReRoot operates
-// on. The parent main checkout and both lanes are siblings under one temp root;
-// all git metadata is materialized directly, not through an external command.
-func structuralReRootLanes(t testing.TB) (main, laneA, laneB string) {
-	t.Helper()
-	root := identifier.ResolveClean(t.TempDir())
-	main = filepath.Join(root, "main")
-	laneA = filepath.Join(root, "lane-a")
-	laneB = filepath.Join(root, "lane-b")
-	common := filepath.Join(main, ".git")
-	for _, dir := range []string{
-		filepath.Join(common, "objects"),
-		filepath.Join(common, "refs"),
-		filepath.Join(common, "logs"),
-		filepath.Join(common, "hooks"),
-		filepath.Join(common, "worktrees", "lane-a"),
-		filepath.Join(common, "worktrees", "lane-b"),
-		laneA,
-		laneB,
-	} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatalf("mkdir structural re-root fixture %q: %v", dir, err)
-		}
-	}
-	writeStructuralFile(t, filepath.Join(common, "config"), "[core]\nrepositoryformatversion = 0\n")
-	writeStructuralFile(t, filepath.Join(laneA, ".git"), "gitdir: "+filepath.Join(common, "worktrees", "lane-a")+"\n")
-	writeStructuralFile(t, filepath.Join(laneB, ".git"), "gitdir: "+filepath.Join(common, "worktrees", "lane-b")+"\n")
-	return main, laneA, laneB
 }
 
 func FuzzSandboxStructuralContract(f *testing.F) {
@@ -136,7 +108,9 @@ func FuzzSandboxStructuralContract(f *testing.F) {
 			}
 			return
 		}
-		if variant%3 == 2 && (cwd == fixture.main || cwd == fixture.linked || cwd == fixture.symlinked) {
+		// The symlinked checkout is granted nothing at its git dir outside, so
+		// the glob beside that git dir reaches nothing writable from there.
+		if variant%3 == 2 && (cwd == fixture.main || cwd == fixture.linked) {
 			if err == nil {
 				t.Fatalf("writable include glob %q resolved as %+v", cwd, layout)
 			}

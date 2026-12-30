@@ -165,9 +165,10 @@ export function onConnectionReplacedOrRecovered(handler: () => void): () => void
     const replaced = client !== null && next.client !== null && next.client !== client;
     client = next.client;
     state = next.state;
-    // A client already reconnecting has been ready before - that is what
-    // reconnecting means - so a store that meets the flap mid-way still treats
-    // the ready that follows it as a recovery.
+    // A client already reconnecting may have been ready before, so a store that
+    // meets the flap mid-way treats the ready that follows as a recovery. A
+    // first connection that took several dials passes here too, and costs one
+    // more read.
     if (next.state === "reconnecting") {
       seenReady = true;
       return;

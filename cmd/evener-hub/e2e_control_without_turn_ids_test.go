@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -384,15 +385,11 @@ func TestE2E_SteerAfterAStopReachesTheModelAndTheTranscript(t *testing.T) {
 	next.RespondToolCall("communicate", communicateArgs("steer after stop done"))
 }
 
-// TestE2E_QueuePreconditionsStillRefuseAStaleClient is the other side of
-// deleting a precondition: the two that name a real object have to keep biting.
-// expectedQueueRevision on drainAsSteer and expectedEntryId on
-// promoteQueuedAsSteer are what stop a client working from a stale queue
-// snapshot from steering the wrong message into the model, and a refactor that
-// removed a precondition is exactly when they would be lost by accident.
-//
-// Each refusal is paired with the same call made against the CURRENT snapshot,
-// so a daemon that refuses everything fails here too.
+// TestE2E_QueuePreconditionsStillRefuseAStaleClient verifies that
+// expectedQueueRevision on drainAsSteer refuses a client working from a stale
+// queue snapshot so it never blindly steers messages queued since its read,
+// while expectedEntryId on promoteQueuedAsSteer names one specific message and
+// never steers another message in its place once consumed.
 func TestE2E_QueuePreconditionsStillRefuseAStaleClient(t *testing.T) {
 	stack, provider := startE2EHubStack(t)
 
@@ -423,17 +420,18 @@ func TestE2E_QueuePreconditionsStillRefuseAStaleClient(t *testing.T) {
 	}
 	staleEntryID := first.Receipt.QueueEntryIDs[0]
 
-	if _, err := clientRequest[appwire.TurnQueueResponse](ctx, client, appwire.MethodTurnQueue, appwire.TurnQueueParams{
+	second, err := clientRequest[appwire.TurnQueueResponse](ctx, client, appwire.MethodTurnQueue, appwire.TurnQueueParams{
 		Ref:                ref,
 		ClientMutationID:   newMutationID(t),
 		ExpectedInstanceID: localInstanceIDForTestRef(ref),
 		Input:              []appwire.InputItem{{Type: "text", Text: "EVENER-E2E-QUEUED-SECOND"}},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("turn/queue (second): %v", err)
 	}
 	current := awaitQueueDepth(ctx, t, client, ref, 2)
 	if current.Revision == staleSnapshot.Revision {
-		t.Fatalf("the queue revision did not move across two queued messages (%d); the drain precondition cannot be tested",
+		t.Fatalf("the queue revision did not move across two queued messages (%d); a stale snapshot cannot be tested",
 			current.Revision)
 	}
 
@@ -444,9 +442,12 @@ func TestE2E_QueuePreconditionsStillRefuseAStaleClient(t *testing.T) {
 		ExpectedInstanceID:    localInstanceIDForTestRef(ref),
 		ExpectedQueueRevision: staleSnapshot.Revision,
 	})
-	requireConflict(t, err, "revision",
-		"turn/drainAsSteer accepted expectedQueueRevision %d while the queue is at %d: a stale client just steered messages it never saw",
-		staleSnapshot.Revision, current.Revision)
+	var wire appwire.WireError
+	if !errors.As(err, &wire) || wire.Code != appwire.CodeConflict {
+		t.Fatalf("turn/drainAsSteer with expectedQueueRevision %d while queue is at %d: err=%v, want CodeConflict",
+			staleSnapshot.Revision, current.Revision, err)
+	}
+	awaitQueueDepth(ctx, t, client, ref, 2)
 
 	// --- promoteQueuedAsSteer against an entry that has been consumed ---------
 	// Cancelling the head is how a real client's snapshot goes stale without the
@@ -469,37 +470,38 @@ func TestE2E_QueuePreconditionsStillRefuseAStaleClient(t *testing.T) {
 		t.Fatalf("the cancelled entry %q is still at index 0; the stale-snapshot fixture did not form", staleEntryID)
 	}
 
-	_, err = clientRequest[appwire.TurnPromoteQueuedAsSteerResponse](ctx, client, appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{
+	gone, err := clientRequest[appwire.TurnPromoteQueuedAsSteerResponse](ctx, client, appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{
 		Ref:                ref,
 		ClientMutationID:   newMutationID(t),
 		ExpectedInstanceID: localInstanceIDForTestRef(ref),
 		Index:              0,
 		ExpectedEntryID:    staleEntryID,
 	})
-	requireConflict(t, err, "no longer matches",
-		"turn/promoteQueuedAsSteer accepted expectedEntryId %q while index 0 holds %q: the wrong message just went to the model",
-		staleEntryID, liveEntryID)
-
-	// --- the same two calls, made honestly, must still work -------------------
-	if _, err := clientRequest[appwire.TurnPromoteQueuedAsSteerResponse](ctx, client, appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{
-		Ref:                ref,
-		ClientMutationID:   newMutationID(t),
-		ExpectedInstanceID: localInstanceIDForTestRef(ref),
-		Index:              0,
-		ExpectedEntryID:    liveEntryID,
-	}); err != nil {
-		t.Fatalf("turn/promoteQueuedAsSteer with the live entry id %q was refused, so the refusals above prove nothing: %v", liveEntryID, err)
+	if err != nil {
+		t.Fatalf("turn/promoteQueuedAsSteer of a message that is gone: %v", err)
 	}
-	drained := awaitQueueDepth(ctx, t, client, ref, 0)
-	if _, err := clientRequest[appwire.TurnDrainAsSteerResponse](ctx, client, appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{
+	if gone.Receipt.TurnID != "" || len(gone.Receipt.ConsumedClientMutationIDs) != 0 {
+		t.Fatalf("turn/promoteQueuedAsSteer of %q took %q for turn %q while index 0 holds %q: the wrong message just went to the model",
+			staleEntryID, gone.Receipt.ConsumedClientMutationIDs, gone.Receipt.TurnID, liveEntryID)
+	}
+	if left := awaitQueueDepth(ctx, t, client, ref, 1); left.IDs[0] != liveEntryID {
+		t.Fatalf("queue holds %q, want the live entry %q untouched", left.IDs[0], liveEntryID)
+	}
+
+	// --- drainAsSteer with the current revision succeeds ----------------------
+	drained, err := clientRequest[appwire.TurnDrainAsSteerResponse](ctx, client, appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{
 		Ref:                   ref,
 		ClientMutationID:      newMutationID(t),
 		ExpectedInstanceID:    localInstanceIDForTestRef(ref),
-		ExpectedQueueRevision: drained.Revision,
-		Input:                 []appwire.InputItem{{Type: "text", Text: "EVENER-E2E-DRAIN-WITH-CURRENT-REVISION"}},
-	}); err != nil {
-		t.Fatalf("turn/drainAsSteer with the current revision %d was refused, so the refusal above proves nothing: %v", drained.Revision, err)
+		ExpectedQueueRevision: afterCancel.Revision,
+	})
+	if err != nil {
+		t.Fatalf("turn/drainAsSteer with current revision %d: %v", afterCancel.Revision, err)
 	}
+	if !slices.Equal(drained.Receipt.ConsumedClientMutationIDs, []string{second.Receipt.ClientMutationID}) {
+		t.Fatalf("turn/drainAsSteer took %q, want the message that still waited, %q", drained.Receipt.ConsumedClientMutationIDs, second.Receipt.ClientMutationID)
+	}
+	awaitQueueDepth(ctx, t, client, ref, 0)
 
 	round1.RespondToolCall("communicate", communicateArgs("precondition turn done"))
 }
@@ -807,24 +809,4 @@ func readTranscriptTurns(ctx context.Context, client *appwire.Client, ref, items
 		cursor = page.NextCursor
 	}
 	return turns, nil
-}
-
-// requireConflict fails unless err is the daemon's Conflict carrying want,
-// which is how a test tells "the precondition refused this" apart from "the
-// call failed for some other reason and the assertion passed anyway".
-func requireConflict(t *testing.T, err error, want, format string, args ...any) {
-	t.Helper()
-	if err == nil {
-		t.Fatalf(format, args...)
-	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("want an appwire Conflict mentioning %q, got a non-wire error: %v", want, err)
-	}
-	if wire.Code != appwire.CodeConflict {
-		t.Fatalf("want an appwire Conflict (%d) mentioning %q, got code %d: %v", appwire.CodeConflict, want, wire.Code, err)
-	}
-	if !strings.Contains(wire.Message, want) {
-		t.Fatalf("the refusal does not name the precondition that fired: want a message containing %q, got %q", want, wire.Message)
-	}
 }

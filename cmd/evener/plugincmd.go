@@ -41,7 +41,6 @@ type pluginLaunchResolver interface {
 }
 
 var newPluginManager = func() pluginManager { return plugins.NewManager("") }
-var parsePluginMarketplaceSource = parseMarketplaceSourceArg
 
 func runPlugin(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	// Saying how the command works reaches nothing under the config root, so
@@ -110,25 +109,22 @@ func runPluginMarketplace(args []string, stdout, stderr io.Writer) error {
 	case "add":
 		fs := flag.NewFlagSet("marketplace add", flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		yes := fs.Bool("yes", false, "skip the trust confirmation")
+		yes := fs.Bool("yes", false, "confirm trust in the marketplace source")
 		gitRef := fs.String("ref", "", "git branch or tag to check out")
 		replace := fs.Bool("replace", false, "replace the source of an already-registered marketplace")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		srcArg, err := requireSingleArg(fs,
-			"usage: evener plugin marketplace add [--ref <branch|tag>] [--replace] [--yes] <url|owner/repo|path>",
-			"source", "marketplace add --ref <branch|tag> [--replace] <source>")
+			"usage: evener plugin marketplace add --yes [--ref <branch|tag>] [--replace] <url|owner/repo|path>",
+			"source", "plugin marketplace add --yes [--ref <branch|tag>] [--replace] <source>")
 		if err != nil {
 			return err
 		}
 		if strings.HasPrefix(*gitRef, "refs/") {
 			return errors.New("--ref takes a branch or tag name, not a fully qualified ref")
 		}
-		src, err := parsePluginMarketplaceSource(srcArg)
-		if err != nil {
-			return err
-		}
+		src := parseMarketplaceSourceArg(srcArg)
 		if *gitRef != "" {
 			if !src.Kind.HasRemote() {
 				return errors.New("--ref applies only to git sources, not a local directory")
@@ -243,16 +239,19 @@ func renderCatalog(w io.Writer, cat plugins.Catalog, asJSON bool) error {
 }
 
 // parseMarketplaceSourceArg maps a CLI arg to a Source: "owner/repo" → github,
-// "https://…"/"git@…" → url, an existing local path → directory.
-func parseMarketplaceSourceArg(arg string) (plugins.Source, error) {
+// HTTP(S) or git@ → URL, other inputs → directory. Use an absolute local path
+// since the store keeps the supplied path across working directories.
+// For a directory at the filesystem root, include a trailing slash.
+// The one-slash test would classify /plugins as GitHub shorthand.
+func parseMarketplaceSourceArg(arg string) plugins.Source {
 	switch {
 	case strings.HasPrefix(arg, "https://"), strings.HasPrefix(arg, "http://"), strings.HasPrefix(arg, "git@"):
-		return plugins.Source{Kind: plugins.SourceURL, URL: arg}, nil
+		return plugins.Source{Kind: plugins.SourceURL, URL: arg}
 	case strings.Count(arg, "/") == 1 && !strings.Contains(arg, ":") && !strings.HasPrefix(arg, "."):
-		return plugins.Source{Kind: plugins.SourceGitHub, Repo: arg}, nil
+		return plugins.Source{Kind: plugins.SourceGitHub, Repo: arg}
 	default:
 		// treat as a local directory path
-		return plugins.Source{Kind: plugins.SourceDirectory, Path: arg}, nil
+		return plugins.Source{Kind: plugins.SourceDirectory, Path: arg}
 	}
 }
 
@@ -450,11 +449,11 @@ func runPluginLifecycle(verb string, args []string, _ io.Reader, stdout, stderr 
 	case "install":
 		fs := flag.NewFlagSet("install", flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		yes := fs.Bool("yes", false, "skip the confirmation prompt")
+		yes := fs.Bool("yes", false, "confirm trust in the plugin")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
-		spec, err := requireSingleArg(fs, "usage: evener plugin install [--yes] <plugin>@<marketplace>",
+		spec, err := requireSingleArg(fs, "usage: evener plugin install --yes <plugin>@<marketplace>",
 			"plugin spec", "plugin install --yes <plugin>@<marketplace>")
 		if err != nil {
 			return err
@@ -663,23 +662,17 @@ func runPluginDoctor(args []string, stdout, stderr io.Writer) error {
 	return err
 }
 
-// checkNowResult is runPluginCheckNow's --json shape. It intentionally does
-// not reuse appwire.PluginCheckNowResponse: that type's Updated is a flat
-// "<plugin>@<marketplace>" ref list matching the hub RPC's wire contract,
-// which this CLI-only verb has no need to match.
+// checkNowResult reports changed plugin references and any combined error.
+// The hub's PluginCheckNowResponse uses a list of errors instead.
 type checkNowResult struct {
 	Updated []string `json:"updated"`
 	Error   string   `json:"error,omitempty"`
 }
 
-// runPluginCheckNow is `evener plugin check-now` (design spec §9.1): manually
-// triggers one auto-upgrade pass — upgrading every installed, git-backed
-// plugin with autoUpgrade enabled — right now instead of waiting for the hub
-// daemon's timer. The hub already exposes this on demand via the
-// evener/plugin/checkNow RPC, but nothing reachable from the CLI did; a user
-// running evener without the hub (or wanting a scriptable check) had no way to
-// trigger it. Failures are reported alongside successes rather than aborting
-// the report, matching Manager.UpdateAutoUpgrade's own failure-isolation.
+// runPluginCheckNow runs the upgrade step for opted-in plugins using the
+// local catalogs. The hub's checkNow also refreshes marketplaces first.
+// This command reports partial failures alongside upgrades and can return
+// success even when a plugin failed. Check the JSON error field.
 func runPluginCheckNow(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("check-now", flag.ContinueOnError)
 	fs.SetOutput(stderr)

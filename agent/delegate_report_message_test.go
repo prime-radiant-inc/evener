@@ -8,8 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/turn"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -71,13 +75,7 @@ func TestDelegateReportMessageSurvivesDeliveryRecovery(t *testing.T) {
 			plan := plans.deliveries[0]
 			assertDelegateReportMessage(t, delegateFinish{packet: &pending[0].Packet}, report, output)
 			ownerPath := transcriptPath(c.stateDir, "root-session")
-			writer, err := transcript.NewWriter(ownerPath, transcript.Header{SessionID: "root-session"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := writer.Close(); err != nil {
-				t.Fatal(err)
-			}
+			transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 			receiver := coldDelegateDeliveryReceiver{stateDir: c.stateDir, transcriptRef: "local:root-session", now: c.now}
 			if _, err := deliverDelegatePacket(plan, receiver); err != nil {
 				t.Fatal(err)
@@ -129,20 +127,20 @@ func TestDelegateReportMessageSurvivesDeliveryRecovery(t *testing.T) {
 			if len(entries) != wantEntries {
 				t.Fatalf("owner transcript entries = %d, want %d", len(entries), wantEntries)
 			}
-			fold, err := readDelegateAttentionFold(ownerPath, "root-session")
+			fold, err := attentionfold.Read(ownerPath, "root-session")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if inline {
-				if len(fold.content) != 0 {
-					t.Fatalf("inline delivery also notified owner: %#v", fold.content)
+				if len(fold.Content) != 0 {
+					t.Fatalf("inline delivery also notified owner: %#v", fold.Content)
 				}
 				return
 			}
-			if len(fold.content) != 1 {
-				t.Fatalf("owner report count = %d", len(fold.content))
+			if len(fold.Content) != 1 {
+				t.Fatalf("owner report count = %d", len(fold.Content))
 			}
-			content := fold.content[delegateAttentionID("dlg_target/delivery/1")].Text()
+			content := fold.Content[delegateAttentionID("dlg_target/delivery/1")].Text()
 			_, body, ok := strings.Cut(content, ">")
 			if !ok {
 				t.Fatal("notification has no body")
@@ -237,7 +235,7 @@ func TestDelegateReportMessageShapes(t *testing.T) {
 				}
 				reason := ""
 				if !tc.valid {
-					reason = structuredResultReasonSchemaValidationFailed
+					reason = "schema_validation_failed"
 				}
 				if packet.StructuredResultReason != reason {
 					t.Fatalf("reason = %q, want %q", packet.StructuredResultReason, reason)
@@ -285,7 +283,7 @@ func TestDelegateReportMessageReusedRuntime(t *testing.T) {
 	})
 	// Exhaust the input and its one delegate nudge's bare-text retries without
 	// reporting, then fail the following generation at the provider boundary.
-	for range 2 * (maxBareTextRetries + 1) {
+	for range 2 * (turn.MaxBareTextRetries + 1) {
 		fixture.adapter.appendSteps(func(llm.Request) llm.Response {
 			return llm.Response{Message: llm.Assistant("Unreported generation")}
 		})

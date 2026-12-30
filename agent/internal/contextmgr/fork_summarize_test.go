@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/sessionlog"
@@ -276,5 +277,60 @@ func TestForkSummarize_LLMError(t *testing.T) {
 	_, err := forkSummarize(context.Background(), newAuxCaller(client), profile, turns, 1)
 	if err == nil {
 		t.Fatal("expected error when LLM returns error, got nil")
+	}
+}
+
+// Models often wrap the JSON entry in a markdown code fence despite being told
+// not to: the fence is stripped and the entry still reaches the log.
+func TestForkSummarize_AcceptsAFencedReply(t *testing.T) {
+	entryJSON, _ := json.Marshal(sessionlog.SessionLogEntry{Action: "shell", Summary: "FENCED_ENTRY_SENTINEL", Outcome: "success"})
+	client := llm.NewClient()
+	client.Register(&stubSummarizeAdapter{
+		name: "openai",
+		respFn: func(llm.Request) (llm.Response, error) {
+			return llm.Response{Message: llm.Assistant("```json\n" + string(entryJSON) + "\n```")}, nil
+		},
+	})
+
+	got, err := forkSummarize(context.Background(), newAuxCaller(client), NewOpenAIProfile("gpt-5.2"), []schema.Turn{
+		{Kind: schema.TurnAssistant, Message: llm.Assistant("worked")},
+	}, 4)
+	if err != nil {
+		t.Fatalf("forkSummarize: %v", err)
+	}
+	if got.Summary != "FENCED_ENTRY_SENTINEL" || got.Turn != 4 {
+		t.Fatalf("entry = %+v, want the fenced entry stamped with turn 4", got)
+	}
+}
+
+// The fork summarizer sees what the action ran and how it ended: the tool
+// call's arguments and the result's content reach its prompt, and a failed
+// result reads differently from a successful one with the same content.
+func TestBuildSummarizePrompt_CarriesToolCallsAndFlagsFailedResults(t *testing.T) {
+	call := schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{
+		Role: llm.RoleAssistant,
+		Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+			ID:        "c1",
+			Name:      "shell",
+			Arguments: json.RawMessage(`{"command":"echo ARGUMENT_SENTINEL"}`),
+		}}},
+	}}
+	promptFor := func(isError bool) string {
+		return buildSummarizePrompt([]schema.Turn{
+			call,
+			{Kind: schema.TurnToolResults, Message: llm.ToolResultNamed("c1", "shell", "RESULT_SENTINEL", isError)},
+		})
+	}
+
+	succeeded, failed := promptFor(false), promptFor(true)
+	for name, prompt := range map[string]string{"success": succeeded, "failure": failed} {
+		for _, want := range []string{"ARGUMENT_SENTINEL", "RESULT_SENTINEL"} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("%s prompt lacks %s:\n%s", name, want, prompt)
+			}
+		}
+	}
+	if succeeded == failed {
+		t.Fatal("a failed tool result renders the same as a successful one")
 	}
 }

@@ -85,7 +85,7 @@ type WebConfig struct {
 	AvailabilityProbe func(context.Context) (bool, error)
 	ResumeLocks       *ResumeLocks   // shared session ownership and recovery authority; web construction loads from HubStateRoot when nil
 	DeletionStore     *DeletionStore // host-authoritative deletion fences; production persists this under HubStateRoot
-	PastPerPage       int            // results per page for /past; defaults to 50 when zero
+	PastPerPage       int            // past_results_per_page for Settings, independent of search limits
 	// NavigationCacheBytes is the byte budget for the navigation delta
 	// history; zero uses the service default (64 MiB).
 	NavigationCacheBytes int64
@@ -277,6 +277,15 @@ type WebConfig struct {
 	// agent.ReapSessionBackgroundJobs). Nil when not wired.
 	ReapSessionJobs func(stateDir, sessionID string, skip func(sessionID string) bool) int
 
+	// ResumeKilledSessionsOnBoot opts into unattended re-execution of turns
+	// interrupted mid-flight when a daemon died (hub.toml resume_killed_sessions_on_boot).
+	ResumeKilledSessionsOnBoot bool
+
+	// RestartCrashed starts the session of a daemon that has left for good
+	// again when it crashed with accepted input still to run, off the caller's
+	// path. The web server sets it; nil in a config that never met one.
+	RestartCrashed func(gone LiveEntry)
+
 	RelayHooks RelayLifecycleHooks // test-only relay lifecycle seams; nil in production
 
 	// Log receives the hub's operational log lines. Nil writes them to
@@ -308,7 +317,7 @@ type WebConfig struct {
 }
 
 // CreationIdempotencyAvailable reports whether the creation store opened cleanly
-// and can accept keyed thread/start mutations.
+// and can accept keyed thread/start and thread/fork mutations.
 func (c WebConfig) CreationIdempotencyAvailable() bool {
 	return c.CreationStore != nil && c.CreationStoreErr == nil
 }

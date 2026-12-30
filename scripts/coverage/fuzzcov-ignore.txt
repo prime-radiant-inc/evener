@@ -18,7 +18,7 @@
 primeradiant.com/evener/fuzz/promoter  # evener-agnostic toolkit core (failure->regression promoter); decodes its own jobs.jsonl shape, exercised by the fuzz module's own unit tests, not a evener wire surface
 primeradiant.com/evener/cmd/evener-fuzz-harvest  # the corpus harvester that PRODUCES fuzz seeds; tooling, not a shipped runtime decode surface
 primeradiant.com/evener/tools/tool-fluency/cmd/evener-fluency  # dev/eval tool, not shipped runtime
-primeradiant.com/evener/cmd/evener-fuzzcov  # the fuzz coverage reporter itself; parses go coverage profiles (its own tooling), not a evener runtime/wire decode surface
+primeradiant.com/evener/cmd/evener-fuzzcov  # the fuzz gap gate itself; decodes its own target registry and package listing, not a evener runtime/wire decode surface
 primeradiant.com/evener/fuzz/typegen  # fuzz test-helper: ValueFromBytes reflect-marshals then json.Unmarshals into a caller's type to GENERATE fuzz inputs, not a evener runtime decode surface
 primeradiant.com/evener/fuzz/aliascheck  # fuzz test-helper: reflects over a value and its copy to find shared mutable storage, and populates values to give a missed copy something to alias; a toolkit for writing oracles, not a evener runtime decode surface
 primeradiant.com/evener/test/e2e/fakellm  # e2e test helper: a fake LLM HTTP server decoding the request bodies its own harness sends it, standing in for a provider so the stack tests stay offline; not a evener runtime/wire decode surface

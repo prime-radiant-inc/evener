@@ -50,8 +50,6 @@ func taskToolSchedulingHook(t *testing.T, name string) (hook, wait, release func
 	}
 	wait = func() {
 		t.Helper()
-		// TRIPWIRE: five seconds is far above the expected in-process hook signal;
-		// only a missing scheduling signal should reach this timeout.
 		timer := time.NewTimer(5 * time.Second)
 		defer timer.Stop()
 		select {

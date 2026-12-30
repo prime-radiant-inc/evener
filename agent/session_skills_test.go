@@ -49,7 +49,7 @@ func TestBuildPromptDataHasUseSkillTracksCallableDefinitions(t *testing.T) {
 				// A pre-cache/legacy session has no final definitions. This is the
 				// only direct assignment here; the other cases exercise the real
 				// registry restriction and rebuildToolDefsCache lifecycle below.
-				s.cachedToolDefs = nil
+				s.toolAdvert = s.toolAdvert.Cleared()
 			} else {
 				rebuildPromptToolCacheForTest(s, tc.keep...)
 			}
@@ -95,7 +95,7 @@ func TestUseSkill_ReturnsBody(t *testing.T) {
 
 	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(root), withConfig(SessionConfig{}))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err := sess.ProcessInput(ctx, "greet Jesse", nil)
 	if err != nil {
@@ -153,7 +153,7 @@ func TestUseSkill_InlineMentionPreservesUserInput(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, input, nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -284,7 +284,7 @@ func TestUseSkill_EmitsEvent(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err := sess.ProcessInput(ctx, "deploy", nil)
 	if err != nil {

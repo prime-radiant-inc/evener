@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -82,17 +84,14 @@ func TestSubagentSeesFailingInputExcerpt(t *testing.T) {
 		<-drainDone
 	}()
 
-	// TRIPWIRE: parent and child adapters are scripted in-process calls with no
-	// real I/O; this normally completes in well under a second. 30s only fires
-	// on a genuine hang.
 	ctx := tripwireCtx(t)
 	res := sess.createDelegate(ctx, delegateArgs{Task: "write the report", DelegationAllowance: new(0)})
 	if res.Err != nil {
 		t.Fatalf("createDelegate: %v (status=%s reason=%s)", res.Err, res.Status, res.Reason)
 	}
-	_, childID, err := decodeRef(res.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(res.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", res.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", res.TranscriptRef, err)
 	}
 	child := sess.subagents.get(childID)
 	if child == nil {
@@ -148,9 +147,9 @@ func TestSubagentSeesFailingInputExcerpt(t *testing.T) {
 	childTranscriptPath := schema.SessionTranscriptPath(stateDir, childID)
 	childLines := readTranscriptLines(t, childTranscriptPath)
 	requireTranscriptRawArguments(t, childLines, truncatedArgs)
-	_, childEntries, _, err := readTranscript(context.Background(), childTranscriptPath, "")
+	_, childEntries, _, err := transcriptview.ReadTranscript(context.Background(), childTranscriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	childCall, ok := findToolCallInHistory(ResumeHistory(childEntries), "call_truncated")
 	if !ok {
@@ -230,17 +229,14 @@ func TestSubagentUnquotedKeyToolCallRecoversAndExecutes(t *testing.T) {
 		<-drainDone
 	}()
 
-	// TRIPWIRE: parent and child adapters are scripted in-process calls with no
-	// real I/O; this normally completes in well under a second. 30s only fires
-	// on a genuine hang.
 	ctx := tripwireCtx(t)
 	res := sess.createDelegate(ctx, delegateArgs{Task: "track the child task", DelegationAllowance: new(0)})
 	if res.Err != nil {
 		t.Fatalf("createDelegate: %v (status=%s reason=%s)", res.Err, res.Status, res.Reason)
 	}
-	_, childID, err := decodeRef(res.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(res.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", res.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", res.TranscriptRef, err)
 	}
 	child := sess.subagents.get(childID)
 	if child == nil {
@@ -298,9 +294,9 @@ func TestSubagentUnquotedKeyToolCallRecoversAndExecutes(t *testing.T) {
 	childTranscriptPath := schema.SessionTranscriptPath(stateDir, childID)
 	childLines := readTranscriptLines(t, childTranscriptPath)
 	requireTranscriptRawArguments(t, childLines, unquotedArgs)
-	_, childEntries, _, err := readTranscript(context.Background(), childTranscriptPath, "")
+	_, childEntries, _, err := transcriptview.ReadTranscript(context.Background(), childTranscriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	childCall, ok := findToolCallInHistory(ResumeHistory(childEntries), "call_unq")
 	if !ok {

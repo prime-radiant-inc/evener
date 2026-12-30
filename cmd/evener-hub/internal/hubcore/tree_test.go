@@ -11,7 +11,6 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -54,127 +53,47 @@ func TestBuildTreeCanonicalProjectAggregation(t *testing.T) {
 	}
 }
 
-func TestBuildTreeClearReplacementUsesStableWorkspaceRef(t *testing.T) {
+// The replacement keeps the conversation's one row after its daemon has ended:
+// the saved record names the conversation, and the session that was cleared does
+// not come back beside it or in its place.
+func TestBuildTreeEndedClearReplacementKeepsTheConversationsRow(t *testing.T) {
 	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{{
-		ID:             "old-instance",
-		CreatedAt:      now,
-		UpdatedAt:      now,
-		OriginalPrompt: "old prompt",
-		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/workspace"},
-	}}
-	live := []LiveEntry{{
-		Entry: rendezvous.Entry{
-			SourceID:     "local",
-			SessionID:    "new-instance",
-			WorkspaceRef: "local:old-instance",
-			WorkingDir:   "/workspace",
-		},
-		SessionID: "new-instance",
-		Status:    appwire.ThreadStatusIdle,
-	}}
-	projects := map[string]identifier.Project{
-		"/workspace": {ID: "project", CanonicalPath: "/workspace"},
+	meta := func(id, workspaceRef string, created time.Time) schema.SessionMeta {
+		return schema.SessionMeta{
+			ID: id, WorkspaceRef: workspaceRef, CreatedAt: created, UpdatedAt: created, OriginalPrompt: id,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/workspace"},
+		}
+	}
+	metas := []schema.SessionMeta{
+		meta("opened", "", now.Add(-3*time.Hour)),
+		// Every replacement keeps its claim, so the newest one decides.
+		meta("between", "local:opened", now.Add(-2*time.Hour)),
+		meta("current", "local:opened", now.Add(-time.Hour)),
+	}
+	projects := map[string]identifier.Project{"/workspace": {ID: "project", CanonicalPath: "/workspace"}}
+	rows := func(decisions map[ArchiveKey]bool) map[string]string {
+		tree := BuildTreeAt(metas, nil, decisions, now, projects)
+		refs := map[string]string{}
+		for _, project := range append(tree.Projects, tree.ArchivedProjects...) {
+			for _, tier := range []string{"current", "recent", "archived"} {
+				nodes, _ := project.TierRows(tier)
+				for _, node := range nodes {
+					refs[node.ID] = tier + " " + node.Ref
+				}
+			}
+		}
+		return refs
 	}
 
-	tree := BuildTreeAt(metas, live, nil, now, projects)
-	if len(tree.Live) != 1 || tree.Live[0].ID != "new-instance" || tree.Live[0].Ref != "local:old-instance" {
-		t.Fatalf("live replacement = %#v, want new instance with stable ref", tree.Live)
+	if got := rows(nil); len(got) != 1 || got["current"] != "current local:opened" {
+		t.Errorf("rows = %v, want the newest replacement alone under the conversation's ref", got)
 	}
-	if len(tree.Projects) != 1 {
-		t.Fatalf("projects = %#v, want one project", tree.Projects)
-	}
-	sessions := allSessions(tree.Projects[0])
-	if len(sessions) != 1 || sessions[0].ID != "new-instance" || sessions[0].Ref != "local:old-instance" {
-		t.Fatalf("project replacement = %#v, want only new instance with stable ref", sessions)
-	}
-	if sessions[0].Title == "old prompt" {
-		t.Fatalf("project replacement inherited retired title: %#v", sessions[0])
-	}
-
-	live[0].probedName = "replacement-name"
-	tree = BuildTreeAt(metas, live, nil, now, nil)
-	if len(tree.Projects) != 1 {
-		t.Fatalf("unresolved replacement projects = %#v, want the live replacement to retain its project row", tree.Projects)
-	}
-	sessions = allSessions(tree.Projects[0])
-	if len(sessions) != 1 || sessions[0].ID != "new-instance" {
-		t.Fatalf("unresolved project replacement = %#v, want only new instance", sessions)
-	}
-	if sessions[0].Title != live[0].probedName || tree.Live[0].Title != live[0].probedName {
-		t.Fatalf("unindexed replacement titles: project=%q live=%q", sessions[0].Title, tree.Live[0].Title)
+	// A person archives the row they see, which the client names by its ref.
+	archived := map[ArchiveKey]bool{{Kind: "session", ID: NormalizeDecisionSessionID("local:opened")}: true}
+	if got := rows(archived); got["current"] != "archived local:opened" {
+		t.Errorf("rows = %v, want the archived conversation in the archived tier", got)
 	}
 }
-
-// A replaced daemon's NeedsYou row must carry the same stable workspace ref as
-// its Live and project rows. The NeedsYou node literal omitted Ref, so
-// navigationNodeRef fell back to the new instance ID; a client that matches
-// Needs-you membership to rows by ref then missed the session.
-func TestBuildTreeClearReplacementNeedsYouUsesStableWorkspaceRef(t *testing.T) {
-	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{{
-		ID:             "old-instance",
-		CreatedAt:      now,
-		UpdatedAt:      now,
-		OriginalPrompt: "old prompt",
-		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/workspace"},
-	}}
-	live := []LiveEntry{{
-		Entry: rendezvous.Entry{
-			SourceID:     "local",
-			SessionID:    "new-instance",
-			WorkspaceRef: "local:old-instance",
-			WorkingDir:   "/workspace",
-		},
-		SessionID:  "new-instance",
-		Status:     appwire.ThreadStatusAwaiting,
-		PendingAsk: true,
-	}}
-	projects := map[string]identifier.Project{
-		"/workspace": {ID: "project", CanonicalPath: "/workspace"},
-	}
-
-	tree := BuildTreeAt(metas, live, nil, now, projects)
-	if len(tree.NeedsYou) != 1 || tree.NeedsYou[0].ID != "new-instance" || tree.NeedsYou[0].Ref != "local:old-instance" {
-		t.Fatalf("needs-you replacement = %#v, want new instance with stable ref", tree.NeedsYou)
-	}
-	if len(tree.Live) != 1 || tree.Live[0].Ref != "local:old-instance" {
-		t.Fatalf("live replacement ref = %#v, want local:old-instance", tree.Live)
-	}
-}
-
-func TestBuildTreeDoesNotUseCrossSourceWorkspaceRef(t *testing.T) {
-	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{{
-		ID:        "old-instance",
-		CreatedAt: now,
-		UpdatedAt: now,
-		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/workspace"},
-	}}
-	live := []LiveEntry{{
-		Entry: rendezvous.Entry{
-			SourceID:     "local",
-			SessionID:    "new-instance",
-			WorkspaceRef: "other:old-instance",
-			WorkingDir:   "/workspace",
-		},
-		SessionID: "new-instance",
-		Status:    appwire.ThreadStatusIdle,
-	}}
-	projects := map[string]identifier.Project{
-		"/workspace": {ID: "project", CanonicalPath: "/workspace"},
-	}
-
-	tree := BuildTreeAt(metas, live, nil, now, projects)
-	if len(tree.Live) != 1 || tree.Live[0].Ref != "" {
-		t.Fatalf("cross-source live ref = %#v, want the instance ID fallback", tree.Live)
-	}
-	sessions := allSessions(tree.Projects[0])
-	if len(sessions) != 2 {
-		t.Fatalf("cross-source metadata = %#v, want both independent sessions", sessions)
-	}
-}
-
 func TestBuildTreeLiveAndNeedsYouUseCanonicalProjectName(t *testing.T) {
 	const workingDir = "/srv/evener/cmd"
 	project := identifier.Project{ID: "project-evener", CanonicalPath: "/srv/evener"}
@@ -344,7 +263,7 @@ func runHubTestGit(t *testing.T, dir string, args ...string) {
 	}
 }
 
-func fuzzScenarioBuildTree_GroupsByProjectWithSubagentsAndForks(t *testing.T) {
+func TestBuildTree_GroupsByProjectWithSubagentsAndForks(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		// Active branch — newer, holds the original session's name. Top-level.
@@ -429,171 +348,7 @@ func fuzzScenarioBuildTree_GroupsByProjectWithSubagentsAndForks(t *testing.T) {
 		t.Errorf("rollup: %q", proj.RollupState)
 	}
 }
-
-func fuzzScenarioBuildTree_ProjectsRunningSubagentOnChild(t *testing.T) {
-	now := time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{
-		{ID: "01PARENT", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		{ID: "01CHILD", CreatedAt: now, UpdatedAt: now, ParentSessionID: "01PARENT", IsSubagent: true, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-	}
-	live := []LiveEntry{{
-		PID:                1,
-		SessionID:          "01PARENT",
-		Status:             appwire.ThreadStatusIdle,
-		RunningSubagentIDs: []string{"01CHILD"},
-	}}
-
-	tree := buildTreeAtResolved(metas, live, nil, now)
-	if len(tree.Projects) != 1 {
-		t.Fatalf("projects = %d, want 1", len(tree.Projects))
-	}
-	project := tree.Projects[0]
-	sessions := allSessions(project)
-	if len(sessions) != 1 || len(sessions[0].Children) != 0 {
-		t.Fatalf("sessions = %+v, want one parent with no children", sessions)
-	}
-	if sessions[0].State != "idle" {
-		t.Fatalf("parent state = %q, want idle", sessions[0].State)
-	}
-	// The child is listed (in-process, resumable) but the daemon carried no
-	// state for it. Liveness is not activity: an old daemon or a settled
-	// delegate with no carried state folds to idle, not active.
-	if project.RollupState != "idle" || project.RollupLive != 0 || project.Expanded {
-		t.Fatalf("project rollup = state %q live %d expanded %v, want idle/0/false", project.RollupState, project.RollupLive, project.Expanded)
-	}
-
-	tree = buildTreeAtResolved(metas, []LiveEntry{{PID: 1, SessionID: "01PARENT", Status: appwire.ThreadStatusIdle}}, nil, now)
-	project = tree.Projects[0]
-	if project.RollupState != "idle" || project.RollupLive != 0 || project.Expanded {
-		t.Fatalf("stopped child projection = rollup %q/%d expanded %v", project.RollupState, project.RollupLive, project.Expanded)
-	}
-}
-
-// A live parent's RunningSubagentIDs is a liveness set: every non-closed
-// in-process descendant is listed, working or settled. When the daemon
-// carries the descendant's own projected status (RunningSubagentStates), the
-// project rollup must use THAT state instead of blanket "active". An ID with
-// no carried state (old daemon, legacy job discovery) must NOT read as
-// active: liveness alone is not activity, and a settled-but-resumable
-// delegate that the daemon failed to carry a state for would otherwise keep
-// the project working forever, inflating the working count.
-func fuzzScenarioBuildTree_RunningSubagentUsesCarriedState(t *testing.T) {
-	now := time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{
-		{ID: "01PARENT", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		{ID: "01IDLE", CreatedAt: now, UpdatedAt: now, ParentSessionID: "01PARENT", IsSubagent: true, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		{ID: "01BUSY", CreatedAt: now, UpdatedAt: now, ParentSessionID: "01PARENT", IsSubagent: true, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		{ID: "01NOSTATE", CreatedAt: now, UpdatedAt: now, ParentSessionID: "01PARENT", IsSubagent: true, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-	}
-	live := []LiveEntry{{
-		PID:                   1,
-		SessionID:             "01PARENT",
-		Status:                appwire.ThreadStatusIdle,
-		RunningSubagentIDs:    []string{"01IDLE", "01BUSY", "01NOSTATE"},
-		RunningSubagentStates: map[string]string{"01IDLE": "idle", "01BUSY": "active"},
-	}}
-
-	tree := buildTreeAtResolved(metas, live, nil, now)
-	if len(tree.Projects) != 1 {
-		t.Fatalf("projects = %d, want 1", len(tree.Projects))
-	}
-	project := tree.Projects[0]
-	sessions := allSessions(project)
-	if len(sessions) != 1 || len(sessions[0].Children) != 0 {
-		t.Fatalf("sessions = %+v, want one parent with no children", sessions)
-	}
-	// One genuinely working child keeps the project live; the idle and
-	// no-state ones must not inflate the working count.
-	if project.RollupState != "active" || project.RollupLive != 1 {
-		t.Errorf("project rollup = state %q live %d, want active/1", project.RollupState, project.RollupLive)
-	}
-
-	// With every child idle, nothing is working: the project goes quiet.
-	live[0].RunningSubagentStates = map[string]string{"01IDLE": "idle", "01BUSY": "idle", "01NOSTATE": "idle"}
-	tree = buildTreeAtResolved(metas, live, nil, now)
-	project = tree.Projects[0]
-	if project.RollupState != "idle" || project.RollupLive != 0 || project.Expanded {
-		t.Errorf("all-idle rollup = state %q live %d expanded %v, want idle/0/false", project.RollupState, project.RollupLive, project.Expanded)
-	}
-}
-
-func TestBuildTree_RunningSubagentUsesCarriedState(t *testing.T) {
-	fuzzScenarioBuildTree_RunningSubagentUsesCarriedState(t)
-}
-
-func fuzzScenarioBuildTree_UsesGeneratedNameForSessionTitle(t *testing.T) {
-	tree := buildTree([]schema.SessionMeta{{
-		ID:             "01NAMED",
-		Name:           "Launch Config Cheap Model",
-		OriginalPrompt: "unrelated original prompt",
-		UpdatedAt:      time.Now(),
-	}}, nil)
-	if len(tree.Projects) != 1 || len(allSessions(tree.Projects[0])) != 1 {
-		t.Fatalf("unexpected tree shape: %#v", tree)
-	}
-	if got := allSessions(tree.Projects[0])[0].Title; got != "Launch Config Cheap Model" {
-		t.Fatalf("session title = %q, want generated name", got)
-	}
-}
-
-func fuzzScenarioBuildTree_TruncatesLongOriginalPromptTitles(t *testing.T) {
-	long := strings.Repeat("é", 5000) // multi-byte runes: truncation must be rune-safe
-	tree := buildTree([]schema.SessionMeta{{
-		ID:             "01LONG",
-		OriginalPrompt: long,
-		UpdatedAt:      time.Now(),
-	}}, nil)
-	if len(tree.Projects) != 1 || len(allSessions(tree.Projects[0])) != 1 {
-		t.Fatalf("unexpected tree shape: %#v", tree)
-	}
-	got := allSessions(tree.Projects[0])[0].Title
-	if want := strings.Repeat("é", 199) + "…"; got != want {
-		t.Fatalf("title = %d runes (%.30q...), want 200 runes including ellipsis", len([]rune(got)), got)
-	}
-}
-
-func fuzzScenarioBuildTree_TruncatesLongForkBaseTitleKeepingLabel(t *testing.T) {
-	long := strings.Repeat("x", 300)
-	tree := buildTree([]schema.SessionMeta{{
-		ID:             "01LONGFORK",
-		OriginalPrompt: long,
-		ForkLabel:      "before TDD",
-		UpdatedAt:      time.Now(),
-	}}, nil)
-	got := allSessions(tree.Projects[0])[0].Title
-	if want := strings.Repeat("x", 199) + "… · before TDD"; got != want {
-		t.Fatalf("fork title = %q, want truncated base plus label", got)
-	}
-}
-
-func fuzzScenarioBuildTree_ShortTitleNotTruncated(t *testing.T) {
-	tree := buildTree([]schema.SessionMeta{{
-		ID:             "01SHORT",
-		OriginalPrompt: strings.Repeat("a", 200),
-		UpdatedAt:      time.Now(),
-	}}, nil)
-	if got := allSessions(tree.Projects[0])[0].Title; got != strings.Repeat("a", 200) {
-		t.Fatalf("title = %q, want untouched 200-rune title", got)
-	}
-}
-
-func fuzzScenarioBuildTree_UsesGeneratedNameForForkBaseTitle(t *testing.T) {
-	tree := buildTree([]schema.SessionMeta{{
-		ID:             "01FORK",
-		Name:           "Generated Base",
-		OriginalPrompt: "original base",
-		ForkLabel:      "before TDD",
-		UpdatedAt:      time.Now(),
-	}}, nil)
-	if len(tree.Projects) != 1 || len(allSessions(tree.Projects[0])) != 1 {
-		t.Fatalf("unexpected tree shape: %#v", tree)
-	}
-	if got := allSessions(tree.Projects[0])[0].Title; got != "Generated Base · before TDD" {
-		t.Fatalf("fork title = %q, want generated name plus label", got)
-	}
-}
-
-func fuzzScenarioBuildTree_AttentionSortsLive(t *testing.T) {
+func TestBuildTree_AttentionSortsLive(t *testing.T) {
 	// Three live sessions: idle, awaiting, processing.
 	// Live should sort: awaiting, processing, idle.
 	now := time.Now()
@@ -634,12 +389,12 @@ func fuzzScenarioBuildTree_AttentionSortsLive(t *testing.T) {
 	}
 }
 
-// fuzzScenarioLiveTier_ApprovalRanksWithAwaiting: the Live tier sorts by
+// TestLiveTier_ApprovalRanksWithAwaiting: the Live tier sorts by
 // attention, and an approval waits on a person the way a question does while
 // its session keeps reporting "active" (the escalation blocks mid-turn), so
 // it sorts with the awaiting rows, ahead of the working ones. A failure still
 // ranks first, pending approval or not, and every row keeps its real state.
-func fuzzScenarioLiveTier_ApprovalRanksWithAwaiting(t *testing.T) {
+func TestLiveTier_ApprovalRanksWithAwaiting(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01WORKING", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/alpha"}},
@@ -665,7 +420,7 @@ func fuzzScenarioLiveTier_ApprovalRanksWithAwaiting(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_OrdersProjectSessionsByCreatedTitleAndID(t *testing.T) {
+func TestBuildTree_OrdersProjectSessionsByCreatedTitleAndID(t *testing.T) {
 	updated := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		{ID: "02wMz5Txv2enqVTitaig6F", CreatedAt: updated.Add(-2 * time.Hour), UpdatedAt: updated, OriginalPrompt: "beta task",
@@ -698,7 +453,7 @@ func fuzzScenarioBuildTree_OrdersProjectSessionsByCreatedTitleAndID(t *testing.T
 	}
 }
 
-func fuzzScenarioBuildTree_OrdersLiveRowsWithoutMetasByStartedAtAndID(t *testing.T) {
+func TestBuildTree_OrdersLiveRowsWithoutMetasByStartedAtAndID(t *testing.T) {
 	base := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	live := []LiveEntry{
 		{PID: 1, StartedAt: base.Add(-time.Hour), SessionID: "02wMz5Txv2enqVTitaig6F", Status: appwire.ThreadStatusIdle},
@@ -718,7 +473,7 @@ func fuzzScenarioBuildTree_OrdersLiveRowsWithoutMetasByStartedAtAndID(t *testing
 	}
 }
 
-func fuzzScenarioBuildTree_OrdersMixedLiveRowsByMergedMetadata(t *testing.T) {
+func TestBuildTree_OrdersMixedLiveRowsByMergedMetadata(t *testing.T) {
 	base := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{{
 		ID:             "01META",
@@ -745,7 +500,7 @@ func fuzzScenarioBuildTree_OrdersMixedLiveRowsByMergedMetadata(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_NoProjectFallback(t *testing.T) {
+func TestBuildTree_NoProjectFallback(t *testing.T) {
 	// A meta with empty WorkingDir — project name "(no project)".
 	now := time.Now()
 	metas := []schema.SessionMeta{
@@ -789,7 +544,7 @@ func fuzzScenarioBuildTree_NoProjectFallback(t *testing.T) {
 // TreeProject.WorkingDir) under its restore root, not the worktree path —
 // else it lands under a phantom project named after the worktree leaf
 // (e.g. "dlg_01H...").
-func fuzzScenarioBuildTree_GroupsByRestoreRootWhenWorktreeActive(t *testing.T) {
+func TestBuildTree_GroupsByRestoreRootWhenWorktreeActive(t *testing.T) {
 	now := time.Now()
 	root := t.TempDir()
 	restoreRoot := filepath.Join(root, "evener-hub")
@@ -826,7 +581,7 @@ func fuzzScenarioBuildTree_GroupsByRestoreRootWhenWorktreeActive(t *testing.T) {
 // TestBuildTree_PathEnteredNonManagedWorktreeAlsoGroupsByRestoreRoot proves
 // the non-managed by-path case migrates too — spec §7 is explicit that both
 // switch modes swap the env and so must both use the restore root.
-func fuzzScenarioBuildTree_PathEnteredNonManagedWorktreeAlsoGroupsByRestoreRoot(t *testing.T) {
+func TestBuildTree_PathEnteredNonManagedWorktreeAlsoGroupsByRestoreRoot(t *testing.T) {
 	now := time.Now()
 	root := t.TempDir()
 	restoreRoot := filepath.Join(root, "evener-hub")
@@ -898,7 +653,7 @@ func projectNames(ps []TreeProject) []string {
 	return names
 }
 
-func fuzzScenarioBuildTreeSessionTiersAndProjectOrder(t *testing.T) {
+func TestBuildTreeSessionTiersAndProjectOrder(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	mk := func(id, proj string, createdAgo, updatedAgo time.Duration) schema.SessionMeta {
 		return schema.SessionMeta{ID: id, CreatedAt: now.Add(-createdAgo), UpdatedAt: now.Add(-updatedAgo),
@@ -932,7 +687,7 @@ func fuzzScenarioBuildTreeSessionTiersAndProjectOrder(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTreeArchivedProjectPlacement(t *testing.T) {
+func TestBuildTreeArchivedProjectPlacement(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	mk := func(id, proj string, updatedAgo time.Duration) schema.SessionMeta {
 		return schema.SessionMeta{ID: id, CreatedAt: now.Add(-updatedAgo), UpdatedAt: now.Add(-updatedAgo),
@@ -967,7 +722,7 @@ func fuzzScenarioBuildTreeArchivedProjectPlacement(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTreeManualSessionArchiveAndUnarchive(t *testing.T) {
+func TestBuildTreeManualSessionArchiveAndUnarchive(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	mk := func(id string, updatedAgo time.Duration) schema.SessionMeta {
 		return schema.SessionMeta{ID: id, CreatedAt: now.Add(-updatedAgo), UpdatedAt: now.Add(-updatedAgo),
@@ -992,7 +747,7 @@ func fuzzScenarioBuildTreeManualSessionArchiveAndUnarchive(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTreeE2eProjectsClassifyByRecency(t *testing.T) {
+func TestBuildTreeE2eProjectsClassifyByRecency(t *testing.T) {
 	// The evener-e2e-* prefix bucket is gone: a fresh e2e project flows through
 	// the normal model (active, classified by age), and a stale one auto-archives.
 	now := time.Unix(1_700_000_000, 0)
@@ -1012,173 +767,7 @@ func fuzzScenarioBuildTreeE2eProjectsClassifyByRecency(t *testing.T) {
 		t.Fatalf("stale e2e project should be archived, got %v", got)
 	}
 }
-
-// fuzzScenarioBuildTree_RollupCapsNestedSubagentToActive: issue #2557. A
-// project's rollup takes the worst state anywhere in each top-level
-// session's task tree, but a descendant (any depth) may only ever raise
-// that state to "active" — never to an attention state. A nested
-// (grandchild) delegate resting errored, as #2514 projects a failed last
-// turn, must not turn an otherwise idle coordinator's project red; the same
-// delegate genuinely working (active) does keep the project working.
-func fuzzScenarioBuildTree_RollupCapsNestedSubagentToActive(t *testing.T) {
-	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{
-		{ID: "01COORD", CreatedAt: now, UpdatedAt: now,
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		{ID: "01DELEGATE", CreatedAt: now, UpdatedAt: now, IsSubagent: true, ParentSessionID: "01COORD",
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		{ID: "01GRANDDELEGATE", CreatedAt: now, UpdatedAt: now, IsSubagent: true, ParentSessionID: "01DELEGATE",
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-	}
-	live := []LiveEntry{{
-		PID:                1,
-		SessionID:          "01COORD",
-		Status:             appwire.ThreadStatusIdle,
-		RunningSubagentIDs: []string{"01DELEGATE", "01GRANDDELEGATE"},
-		RunningSubagentStates: map[string]string{
-			"01DELEGATE":      "idle",
-			"01GRANDDELEGATE": appwire.ThreadStatusSystemError,
-		},
-	}}
-
-	project := projectByName(t, buildTreeAtResolved(metas, live, nil, now), "evener")
-	if project.RollupState != "idle" {
-		t.Errorf("rollup state = %q, want idle (the errored grandchild must NOT turn the project red)", project.RollupState)
-	}
-	if project.RollupAttn != 0 {
-		t.Errorf("rollup attn = %d, want 0 (a nested delegate's errored state must not raise it)", project.RollupAttn)
-	}
-	if project.RollupLive != 0 || project.Expanded {
-		t.Errorf("rollup live=%d expanded=%v, want 0/false (coordinator idle, delegate resting)", project.RollupLive, project.Expanded)
-	}
-
-	// The same nested delegate genuinely working keeps the project active.
-	live[0].RunningSubagentStates = map[string]string{
-		"01DELEGATE":      "idle",
-		"01GRANDDELEGATE": appwire.ThreadStatusActive,
-	}
-	project = projectByName(t, buildTreeAtResolved(metas, live, nil, now), "evener")
-	if project.RollupState != "active" {
-		t.Errorf("rollup state = %q, want active (nested delegate is working)", project.RollupState)
-	}
-	if project.RollupLive != 1 {
-		t.Errorf("rollup live = %d, want 1", project.RollupLive)
-	}
-	if project.RollupAttn != 0 {
-		t.Errorf("rollup attn = %d, want 0", project.RollupAttn)
-	}
-}
-
-func TestBuildTree_RollupCapsNestedSubagentToActive(t *testing.T) {
-	fuzzScenarioBuildTree_RollupCapsNestedSubagentToActive(t)
-}
-
-// fuzzScenarioBuildTree_RollupCoordinatorErrorStillCounts: issue #2557. Only
-// a top-level session's own state may raise its project's rollup into an
-// attention state. A coordinator that is itself errored must still turn the
-// project red and count once toward RollupAttn. The delegate under it is
-// genuinely active — the one state that raises a task tree's rollup at
-// all — to prove the errored coordinator's own state is never downgraded
-// (or double-counted) by a child that legitimately ranks below it.
-func fuzzScenarioBuildTree_RollupCoordinatorErrorStillCounts(t *testing.T) {
-	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{
-		{ID: "01FAILEDCOORD", CreatedAt: now, UpdatedAt: now,
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		{ID: "01ACTIVEDELEGATE", CreatedAt: now, UpdatedAt: now, IsSubagent: true, ParentSessionID: "01FAILEDCOORD",
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-	}
-	live := []LiveEntry{
-		{PID: 1, SessionID: "01FAILEDCOORD", Status: appwire.ThreadStatusSystemError},
-		{PID: 2, SessionID: "01ACTIVEDELEGATE", Status: appwire.ThreadStatusActive},
-	}
-
-	project := projectByName(t, buildTreeAtResolved(metas, live, nil, now), "evener")
-	if project.RollupState != "errored" {
-		t.Errorf("rollup state = %q, want errored (the coordinator itself failed, and an active child must not downgrade that)", project.RollupState)
-	}
-	if project.RollupAttn != 1 {
-		t.Errorf("rollup attn = %d, want 1 (unchanged: the coordinator's own state still counts in full)", project.RollupAttn)
-	}
-	if project.RollupLive != 0 {
-		t.Errorf("rollup live = %d, want 0 (the active child must not ALSO count toward live once the coordinator's errored state wins)", project.RollupLive)
-	}
-}
-
-func TestBuildTree_RollupCoordinatorErrorStillCounts(t *testing.T) {
-	fuzzScenarioBuildTree_RollupCoordinatorErrorStillCounts(t)
-}
-
-// fuzzScenarioBuildTree_RollupIgnoresChildAwaiting: issue #2557. A direct
-// child's awaiting state — not only a nested grandchild's — must not raise
-// the project's rollup into an attention state either.
-func fuzzScenarioBuildTree_RollupIgnoresChildAwaiting(t *testing.T) {
-	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{
-		{ID: "01COORD2", CreatedAt: now, UpdatedAt: now,
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		{ID: "01ASKINGCHILD", CreatedAt: now, UpdatedAt: now, IsSubagent: true, ParentSessionID: "01COORD2",
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-	}
-	live := []LiveEntry{
-		{PID: 1, SessionID: "01COORD2", Status: appwire.ThreadStatusIdle},
-		{PID: 2, SessionID: "01ASKINGCHILD", Status: appwire.ThreadStatusAwaiting},
-	}
-
-	project := projectByName(t, buildTreeAtResolved(metas, live, nil, now), "evener")
-	if project.RollupAttn != 0 {
-		t.Errorf("rollup attn = %d, want 0 (a child's awaiting state must not raise it)", project.RollupAttn)
-	}
-	if project.RollupState != "idle" {
-		t.Errorf("rollup state = %q, want the coordinator's own idle state, not the child's awaiting", project.RollupState)
-	}
-}
-
-func TestBuildTree_RollupIgnoresChildAwaiting(t *testing.T) {
-	fuzzScenarioBuildTree_RollupIgnoresChildAwaiting(t)
-}
-
-// fuzzScenarioBuildTree_RollupNestedRunningJobsCountAsActive: issue #2557's
-// fix shape lets a descendant raise the rollup to "active" via running jobs
-// as well as via its own active state. A grandchild whose own projected
-// state is idle, but which is running a non-agent job (shell, watch), must
-// still keep the project working — the RunningJobs check in
-// includeDescendants applies at every depth, not only to the top-level
-// session.
-func fuzzScenarioBuildTree_RollupNestedRunningJobsCountAsActive(t *testing.T) {
-	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{
-		{ID: "01COORD3", CreatedAt: now, UpdatedAt: now,
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		{ID: "01QUIETDELEGATE", CreatedAt: now, UpdatedAt: now, IsSubagent: true, ParentSessionID: "01COORD3",
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		{ID: "01BUSYGRANDDELEGATE", CreatedAt: now, UpdatedAt: now, IsSubagent: true, ParentSessionID: "01QUIETDELEGATE",
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-	}
-	live := []LiveEntry{
-		{PID: 1, SessionID: "01COORD3", Status: appwire.ThreadStatusIdle},
-		{PID: 2, SessionID: "01QUIETDELEGATE", Status: appwire.ThreadStatusIdle},
-		{PID: 3, SessionID: "01BUSYGRANDDELEGATE", Status: appwire.ThreadStatusIdle,
-			RunningJobs: []appwire.EvenerJobInfo{{JobID: "job-running", JobType: "shell", Status: "running"}}},
-	}
-
-	project := projectByName(t, buildTreeAtResolved(metas, live, nil, now), "evener")
-	if project.RollupState != "active" {
-		t.Errorf("rollup state = %q, want active (a nested grandchild's running job keeps the project working)", project.RollupState)
-	}
-	if project.RollupLive != 1 {
-		t.Errorf("rollup live = %d, want 1", project.RollupLive)
-	}
-	if project.RollupAttn != 0 {
-		t.Errorf("rollup attn = %d, want 0", project.RollupAttn)
-	}
-}
-
-func TestBuildTree_RollupNestedRunningJobsCountAsActive(t *testing.T) {
-	fuzzScenarioBuildTree_RollupNestedRunningJobsCountAsActive(t)
-}
-
-func fuzzScenarioBuildTree_RollupMagnitudeCountsLiveAndAttention(t *testing.T) {
+func TestBuildTree_RollupMagnitudeCountsLiveAndAttention(t *testing.T) {
 	// mockup #10 spine: a project header carries a *magnitude* rollup
 	// (how many are live vs. how many need you), not a single ambiguous dot.
 	now := time.Now()
@@ -1213,12 +802,12 @@ func fuzzScenarioBuildTree_RollupMagnitudeCountsLiveAndAttention(t *testing.T) {
 	}
 }
 
-// fuzzScenarioBuildTree_RollupCountsAnApprovalAsAttention: a session blocked
+// TestBuildTree_RollupCountsAnApprovalAsAttention: a session blocked
 // on an approval keeps reporting "active", yet its task needs a person, so
 // the project header counts it in RollupAttn (not RollupLive) and its dot
 // goes to the needs-you "awaiting". A failed task keeps "errored" whether or
 // not an approval is also pending.
-func fuzzScenarioBuildTree_RollupCountsAnApprovalAsAttention(t *testing.T) {
+func TestBuildTree_RollupCountsAnApprovalAsAttention(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01WORK", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
@@ -1241,7 +830,7 @@ func fuzzScenarioBuildTree_RollupCountsAnApprovalAsAttention(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_NeedsYouAggregatesAwaitingAcrossProjects(t *testing.T) {
+func TestBuildTree_NeedsYouAggregatesAwaitingAcrossProjects(t *testing.T) {
 	// mockup #11 rec: a single "Needs you" tier that aggregates every awaiting
 	// session across all projects, oldest-first, hidden when nothing awaits.
 	now := time.Now()
@@ -1278,7 +867,7 @@ func fuzzScenarioBuildTree_NeedsYouAggregatesAwaitingAcrossProjects(t *testing.T
 	}
 }
 
-func fuzzScenarioBuildTree_NeedsYouEmptyWhenNothingAwaits(t *testing.T) {
+func TestBuildTree_NeedsYouEmptyWhenNothingAwaits(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01LIVE", UpdatedAt: now, OriginalPrompt: "working",
@@ -1322,7 +911,7 @@ func TestBuildTree_PlainAwaitingLeavesNeedsYou(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_KeepsRepeatedTitlesAsPlainRows(t *testing.T) {
+func TestBuildTree_KeepsRepeatedTitlesAsPlainRows(t *testing.T) {
 	// Session titles are agentic and not expected to repeat, so equal titles
 	// are never folded: N ended same-titled sessions are N plain rows.
 	now := time.Now()
@@ -1350,6 +939,8 @@ func fuzzScenarioBuildTree_KeepsRepeatedTitlesAsPlainRows(t *testing.T) {
 	}
 }
 
+// A fork original that a live continuation superseded is nested under it, so
+// its open question is in neither the needs-you tier nor the attention count.
 func TestBuildTree_ExcludesNestedForkFromNeedsYou(t *testing.T) {
 	now := time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
@@ -1358,12 +949,15 @@ func TestBuildTree_ExcludesNestedForkFromNeedsYou(t *testing.T) {
 	}
 	live := []LiveEntry{
 		{PID: 1, SessionID: "branch", Status: appwire.ThreadStatusActive},
-		{PID: 2, SessionID: "fork", Status: appwire.ThreadStatusAwaiting},
+		{PID: 2, SessionID: "fork", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
 	}
 
 	tree := buildTreeAtResolved(metas, live, nil, now)
 	if len(tree.NeedsYou) != 0 {
 		t.Fatalf("nested fork leaked into NeedsYou: %#v", tree.NeedsYou)
+	}
+	if _, sum := DeriveAttention(metas, live, nil); sum.NeedsYou+sum.Error != 0 {
+		t.Fatalf("attention summary = %+v, want the nested fork left out as the tree leaves it out", sum)
 	}
 	if len(tree.Projects) != 1 || len(tree.Projects[0].Current) != 1 {
 		t.Fatalf("tree = %#v, want one top-level branch", tree)
@@ -1439,51 +1033,7 @@ func TestBuildTree_MalformedSubagentLineageTerminatesWithoutRows(t *testing.T) {
 		t.Fatalf("live = %#v, want no rows for the subagents", tree.Live)
 	}
 }
-
-func fuzzScenarioBuildTree_OrdersProjectsByName(t *testing.T) {
-	// Projects are emitted in name order. The clock order below deliberately
-	// disagrees with the name order, so a recency sort cannot pass this.
-	now := time.Unix(1_700_000_000, 0)
-	mk := func(id, proj string, createdAgo, updatedAgo time.Duration) schema.SessionMeta {
-		return schema.SessionMeta{ID: id, CreatedAt: now.Add(-createdAgo), UpdatedAt: now.Add(-updatedAgo),
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/" + proj}}
-	}
-	metas := []schema.SessionMeta{
-		mk("01R1", "zulu", 10*time.Minute, 10*time.Minute),
-		mk("01R2", "alpha", 3*time.Hour, 3*time.Hour),
-		mk("01R3", "mike", 2*time.Hour, 2*time.Hour),
-	}
-	tree := buildTreeAtResolved(metas, nil, map[ArchiveKey]bool{}, now)
-	got := projectNames(tree.Projects)
-	want := []string{"alpha", "mike", "zulu"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("project order = %v, want %v", got, want)
-	}
-}
-
-func fuzzScenarioBuildTree_OrdersProjectsByNameNotLastActivity(t *testing.T) {
-	// A project's position does not move when its sessions are touched. The
-	// project touched moments ago is named "zulu" and the stale project is
-	// named "alpha"; name order puts alpha first even though zulu is the
-	// more recently active one.
-	now := time.Unix(1_700_000_000, 0)
-	mk := func(id, proj string, createdAgo, updatedAgo time.Duration) schema.SessionMeta {
-		return schema.SessionMeta{ID: id, CreatedAt: now.Add(-createdAgo), UpdatedAt: now.Add(-updatedAgo),
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/" + proj}}
-	}
-	metas := []schema.SessionMeta{
-		mk("01OLD", "zulu", 30*24*time.Hour, 1*time.Minute),
-		mk("02wMz5Txv1C3Hut0M8GCeB", "alpha", 10*time.Minute, 10*time.Minute),
-	}
-	tree := buildTreeAtResolved(metas, nil, map[ArchiveKey]bool{}, now)
-	got := projectNames(tree.Projects)
-	want := []string{"alpha", "zulu"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("project order = %v, want %v (must order by name, not activity)", got, want)
-	}
-}
-
-func fuzzScenarioBuildTree_ExpandedOnlyForLiveProjects(t *testing.T) {
+func TestBuildTree_ExpandedOnlyForLiveProjects(t *testing.T) {
 	// A project auto-expands only when it has a live (working) or awaiting
 	// (needs-you) session — RollupLive > 0 || RollupAttn > 0. Idle-only and
 	// archived projects stay collapsed.
@@ -1525,7 +1075,7 @@ func fuzzScenarioBuildTree_ExpandedOnlyForLiveProjects(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_ExpandedForAwaitingProject(t *testing.T) {
+func TestBuildTree_ExpandedForAwaitingProject(t *testing.T) {
 	// An awaiting (needs-you) session counts toward RollupAttn, which auto-expands.
 	now := time.Now()
 	metas := []schema.SessionMeta{
@@ -1541,7 +1091,7 @@ func fuzzScenarioBuildTree_ExpandedForAwaitingProject(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_CapsSessionsPerTierWithOverflowCounts(t *testing.T) {
+func TestBuildTree_CapsSessionsPerTierWithOverflowCounts(t *testing.T) {
 	// Each tier is capped at maxSidebarSessionsPerTier; the overflow count is
 	// recorded so the sidebar can show a "+N older" note instead of every row.
 	now := time.Unix(1_700_000_000, 0)
@@ -1570,7 +1120,7 @@ func fuzzScenarioBuildTree_CapsSessionsPerTierWithOverflowCounts(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_NoOverflowWhenUnderCap(t *testing.T) {
+func TestBuildTree_NoOverflowWhenUnderCap(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	metas := []schema.SessionMeta{
 		{ID: "01A", OriginalPrompt: "a", CreatedAt: now, UpdatedAt: now,
@@ -1583,7 +1133,7 @@ func fuzzScenarioBuildTree_NoOverflowWhenUnderCap(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildProjectTree_ReturnsSingleProjectTiers(t *testing.T) {
+func TestBuildProjectTree_ReturnsSingleProjectTiers(t *testing.T) {
 	// The lazy-load helper rebuilds one canonical project's tiers from the full meta
 	// set, ignoring sessions from other projects.
 	now := time.Unix(1_700_000_000, 0)
@@ -1631,7 +1181,7 @@ func fuzzScenarioBuildProjectTree_ReturnsSingleProjectTiers(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildProjectTree_FindsArchivedProject(t *testing.T) {
+func TestBuildProjectTree_FindsArchivedProject(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	gammaDir := filepath.Join(t.TempDir(), "gamma")
 	if err := os.MkdirAll(gammaDir, 0o755); err != nil {
@@ -1655,7 +1205,7 @@ func fuzzScenarioBuildProjectTree_FindsArchivedProject(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildProjectTree_UsesCanonicalIDForSameBasename(t *testing.T) {
+func TestBuildProjectTree_UsesCanonicalIDForSameBasename(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	root := t.TempDir()
 	olderDir := filepath.Join(root, "older", "shared")
@@ -1691,7 +1241,7 @@ func fuzzScenarioBuildProjectTree_UsesCanonicalIDForSameBasename(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildProjectTree_UnknownProjectReturnsFalse(t *testing.T) {
+func TestBuildProjectTree_UnknownProjectReturnsFalse(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	metas := []schema.SessionMeta{
 		{ID: "a", OriginalPrompt: "a", CreatedAt: now, UpdatedAt: now,
@@ -1702,7 +1252,7 @@ func fuzzScenarioBuildProjectTree_UnknownProjectReturnsFalse(t *testing.T) {
 	}
 }
 
-func fuzzScenarioClassifySession(t *testing.T) {
+func TestClassifySession(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	yes, no := true, false
 	cases := []struct {
@@ -1729,7 +1279,7 @@ func fuzzScenarioClassifySession(t *testing.T) {
 	}
 }
 
-func fuzzScenarioNormalizeState(t *testing.T) {
+func TestNormalizeState(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"", "idle"},
 		{"awaiting", "awaiting"},
@@ -1740,6 +1290,8 @@ func fuzzScenarioNormalizeState(t *testing.T) {
 		{"closed", "ended"},
 		{"notLoaded", "notLoaded"},
 		{"ended", "ended"},
+		{"errored", "errored"},
+		{"future-live-status", "notLoaded"},
 		{"unknown", "notLoaded"},
 	}
 	for _, c := range cases {
@@ -1749,52 +1301,7 @@ func fuzzScenarioNormalizeState(t *testing.T) {
 	}
 }
 
-func fuzzScenarioAttentionRank(t *testing.T) {
-	cases := []struct {
-		in            string
-		ask, approval bool
-		want          int
-	}{
-		{"awaiting", true, false, 4},
-		{"active", false, true, 4},
-		{"active", false, false, 3},
-		{"warning", false, false, 2},
-		// Finished turns rest with idle, not at the old awaiting rank.
-		{"awaiting", false, false, 1},
-		{"idle", false, false, 1},
-		{"ended", false, false, 0},
-		{"unknown", false, false, 0},
-	}
-	for _, c := range cases {
-		if got := hubapi.AttentionRank(c.in, c.ask, c.approval, false); got != c.want {
-			t.Errorf("hubapi.AttentionRank(%q, %v, %v) = %d, want %d", c.in, c.ask, c.approval, got, c.want)
-		}
-	}
-}
-
-func fuzzScenarioRollupRank(t *testing.T) {
-	cases := []struct {
-		in            string
-		ask, approval bool
-		want          int
-	}{
-		{"awaiting", true, false, 4},
-		{"active", false, true, 4},
-		{"warning", false, false, 3},
-		{"active", false, false, 2},
-		{"awaiting", false, false, 1},
-		{"idle", false, false, 1},
-		{"ended", false, false, 0},
-		{"unknown", false, false, 0},
-	}
-	for _, c := range cases {
-		if got := hubapi.RollupRank(c.in, c.ask, c.approval, false); got != c.want {
-			t.Errorf("hubapi.RollupRank(%q, %v, %v) = %d, want %d", c.in, c.ask, c.approval, got, c.want)
-		}
-	}
-}
-
-func fuzzScenarioAgeString(t *testing.T) {
+func TestAgeString(t *testing.T) {
 	// AgeString calls time.Since internally so we keep inputs well within each
 	// bucket (≥10s of margin). The 59s boundary cannot be reliably tested
 	// without clock injection — use 45s (15s margin) to stay in "now".
@@ -1822,7 +1329,7 @@ func fuzzScenarioAgeString(t *testing.T) {
 	}
 }
 
-func fuzzScenarioShortID(t *testing.T) {
+func TestShortID(t *testing.T) {
 	if got := ShortID("01A"); got != "01A" {
 		t.Errorf("ShortID(01A) = %q, want 01A", got)
 	}
@@ -1839,7 +1346,7 @@ func fuzzScenarioShortID(t *testing.T) {
 	}
 }
 
-func fuzzScenarioNodeTitle_EmptyBaseWithForkLabel(t *testing.T) {
+func TestNodeTitle_EmptyBaseWithForkLabel(t *testing.T) {
 	m := schema.SessionMeta{ID: "", Name: "", OriginalPrompt: ""}
 	got := nodeTitle(m, "fork")
 	if got != "" {
@@ -1879,7 +1386,7 @@ func fuzzScenarioNodeTitle_EmptyBaseWithForkLabel(t *testing.T) {
 // The fix belongs here and not in SessionDisplayName: eight other callers
 // (agent tools, transcript render, appwire preview) rely on its bare-ID last
 // resort, and the rail is the only surface with a one-line budget.
-func fuzzScenarioNodeTitle_UnnamedSessionKeepsTheShortForm(t *testing.T) {
+func TestNodeTitle_UnnamedSessionKeepsTheShortForm(t *testing.T) {
 	const id = "033vq9Kif27AzZgnbjr55t" // a real 22-char UUIDv7 base62 payload
 
 	unnamed := schema.SessionMeta{ID: id}
@@ -1921,7 +1428,7 @@ func fuzzScenarioNodeTitle_UnnamedSessionKeepsTheShortForm(t *testing.T) {
 // the same title in both. This is the assertion that would have caught the
 // reported symptom, which nodeTitle's unit test alone cannot see - the live
 // tier reaches ShortID by a completely separate line of code.
-func fuzzScenarioBuildTree_UnnamedSessionTitleSurvivesItsMetaLanding(t *testing.T) {
+func TestBuildTree_UnnamedSessionTitleSurvivesItsMetaLanding(t *testing.T) {
 	const id = "033vq9Kif27AzZgnbjr55t"
 	now := time.Date(2026, 7, 25, 20, 0, 0, 0, time.UTC)
 	live := []LiveEntry{{
@@ -1961,7 +1468,7 @@ func fuzzScenarioBuildTree_UnnamedSessionTitleSurvivesItsMetaLanding(t *testing.
 	}
 }
 
-func fuzzScenarioCompareOrderText(t *testing.T) {
+func TestCompareOrderText(t *testing.T) {
 	if got := compareOrderText("alpha", "beta"); got != -1 {
 		t.Errorf("compareOrderText(alpha, beta) = %d, want -1", got)
 	}
@@ -1976,7 +1483,7 @@ func fuzzScenarioCompareOrderText(t *testing.T) {
 	}
 }
 
-func fuzzScenarioOrderUpdatedAt(t *testing.T) {
+func TestOrderUpdatedAt(t *testing.T) {
 	now := time.Now()
 	if got := OrderUpdatedAt(now.Add(time.Hour), now); got != now.Add(time.Hour) {
 		t.Errorf("OrderUpdatedAt(updated, created) = %v, want updated", got)
@@ -1986,7 +1493,7 @@ func fuzzScenarioOrderUpdatedAt(t *testing.T) {
 	}
 }
 
-func fuzzScenarioOrderCreatedAt(t *testing.T) {
+func TestOrderCreatedAt(t *testing.T) {
 	now := time.Now()
 	if got := OrderCreatedAt(now.Add(time.Hour), now); got != now.Add(time.Hour) {
 		t.Errorf("OrderCreatedAt(created, updated) = %v, want created", got)
@@ -1996,16 +1503,7 @@ func fuzzScenarioOrderCreatedAt(t *testing.T) {
 	}
 }
 
-func fuzzScenarioAttentionRanks_Errored(t *testing.T) {
-	if hubapi.AttentionRank("errored", false, false, false) <= hubapi.AttentionRank("awaiting", true, false, false) {
-		t.Fatal("errored must outrank awaiting")
-	}
-	if hubapi.RollupRank("errored", false, false, false) <= hubapi.RollupRank("awaiting", true, false, false) {
-		t.Fatal("RollupRank: errored must outrank awaiting")
-	}
-}
-
-func fuzzScenarioNeedsYou_AdmitsErroredAndWarning_RanksErroredFirst(t *testing.T) {
+func TestNeedsYou_AdmitsErroredAndWarning_RanksErroredFirst(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01AWAIT", UpdatedAt: now.Add(-1 * time.Hour), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}},
@@ -2031,17 +1529,17 @@ func fuzzScenarioNeedsYou_AdmitsErroredAndWarning_RanksErroredFirst(t *testing.T
 	}
 }
 
-func fuzzScenarioNeedsYou_ArchivedLiveAwaitingExcluded(t *testing.T) {
+func TestNeedsYou_ArchivedLiveAwaitingExcluded(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{{ID: "01ARCH", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	live := []LiveEntry{{PID: 1, SessionID: "01ARCH", Status: appwire.ThreadStatusAwaiting}}
+	live := []LiveEntry{{PID: 1, SessionID: "01ARCH", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
 	tree := buildTreeResolved(metas, live, map[ArchiveKey]bool{{Kind: "session", ID: "01ARCH"}: true})
 	if len(tree.NeedsYou) != 0 {
 		t.Fatalf("archived live awaiting session must not appear in NeedsYou; got %d", len(tree.NeedsYou))
 	}
 }
 
-func fuzzScenarioCoBasenameProjectsAreDistinctNodes(t *testing.T) {
+func TestCoBasenameProjectsAreDistinctNodes(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	root := t.TempDir()
 	aFoo := filepath.Join(root, "a", "foo")
@@ -2077,7 +1575,7 @@ func fuzzScenarioCoBasenameProjectsAreDistinctNodes(t *testing.T) {
 	}
 }
 
-func fuzzScenarioNoProjectKeyIsStable(t *testing.T) {
+func TestNoProjectKeyIsStable(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	metas := []schema.SessionMeta{{ID: "01A", CreatedAt: now, UpdatedAt: now}}
 	tree := buildTreeAtResolved(metas, nil, map[ArchiveKey]bool{}, now)
@@ -2086,7 +1584,7 @@ func fuzzScenarioNoProjectKeyIsStable(t *testing.T) {
 	}
 }
 
-func fuzzScenarioProjectArchiveDecisionUsesCanonicalID(t *testing.T) {
+func TestProjectArchiveDecisionUsesCanonicalID(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	root := t.TempDir()
 	aFoo := filepath.Join(root, "a", "foo")
@@ -2169,7 +1667,7 @@ func TestTreeSnapshotClonesAuthoritativeTierRows(t *testing.T) {
 	}
 }
 
-func fuzzScenarioAllTestSessionsFollowArchiveStatus(t *testing.T) {
+func TestAllTestSessionsFollowArchiveStatus(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	root := t.TempDir()
 	dir := func(name string) string {
@@ -2194,34 +1692,10 @@ func fuzzScenarioAllTestSessionsFollowArchiveStatus(t *testing.T) {
 	}
 }
 
-func fuzzScenarioNeedsYou_CarriesAskPendingFromLiveEntry(t *testing.T) {
-	now := time.Now()
-	metas := []schema.SessionMeta{{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	live := []LiveEntry{{PID: 1, SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
-	tree := buildTree(metas, live)
-	if len(tree.NeedsYou) != 1 || !tree.NeedsYou[0].AskPending {
-		t.Fatalf("NeedsYou node must carry AskPending=true, got %+v", tree.NeedsYou)
-	}
-}
-
-// TestLiveTier_CarriesAskPendingFromLiveEntry guards against the live-tier
-// TreeNode builder silently dropping AskPending: a session that's ask-pending
-// in NeedsYou must show the same marker in the flat Live rail, or the sidebar
-// disagrees with itself about the same session.
-func fuzzScenarioLiveTier_CarriesAskPendingFromLiveEntry(t *testing.T) {
-	now := time.Now()
-	metas := []schema.SessionMeta{{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	live := []LiveEntry{{PID: 1, SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
-	tree := buildTree(metas, live)
-	if len(tree.Live) != 1 || !tree.Live[0].AskPending {
-		t.Fatalf("Live node must carry AskPending=true, got %+v", tree.Live)
-	}
-}
-
-// fuzzScenarioLiveTier_LiveOnlyLeafCarriesApprovalPending: a live session the
+// TestLiveTier_LiveOnlyLeafCarriesApprovalPending: a live session the
 // past index has not caught up with is built as a meta-less leaf, and that
 // builder carries the approval too.
-func fuzzScenarioLiveTier_LiveOnlyLeafCarriesApprovalPending(t *testing.T) {
+func TestLiveTier_LiveOnlyLeafCarriesApprovalPending(t *testing.T) {
 	live := []LiveEntry{{PID: 1, SessionID: "01NOMETA", Status: appwire.ThreadStatusActive, PendingEscalation: true}}
 	tree := buildTree(nil, live)
 	if len(tree.Live) != 1 || !tree.Live[0].ApprovalPending {
@@ -2229,9 +1703,9 @@ func fuzzScenarioLiveTier_LiveOnlyLeafCarriesApprovalPending(t *testing.T) {
 	}
 }
 
-// fuzzScenarioLiveTier_LiveOnlyLeafCarriesTheFirstApproval: the meta-less leaf
+// TestLiveTier_LiveOnlyLeafCarriesTheFirstApproval: the meta-less leaf
 // builder names the oldest pending card's tool and target too.
-func fuzzScenarioLiveTier_LiveOnlyLeafCarriesTheFirstApproval(t *testing.T) {
+func TestLiveTier_LiveOnlyLeafCarriesTheFirstApproval(t *testing.T) {
 	live := []LiveEntry{{PID: 1, SessionID: "01NOMETA", Status: appwire.ThreadStatusActive, PendingEscalation: true, PendingEscalations: []appwire.SandboxEscalationRequested{
 		{EscalationID: "esc_1", Tool: "write_file", Kind: "file_tool", DeniedPath: "/home/me/sites/docs/index.md"},
 		{EscalationID: "esc_2", Tool: "edit_file", Kind: "file_tool", DeniedPath: "/etc/hosts"},
@@ -2242,28 +1716,10 @@ func fuzzScenarioLiveTier_LiveOnlyLeafCarriesTheFirstApproval(t *testing.T) {
 	}
 }
 
-// TestProjectTier_CarriesAskPendingFromLiveEntry guards against the
-// per-project TreeNode builder silently dropping AskPending: the same
-// ask-pending session rendered under its project (Current tier) must carry
-// the marker too, or the project row disagrees with its NeedsYou tile.
-func fuzzScenarioProjectTier_CarriesAskPendingFromLiveEntry(t *testing.T) {
-	now := time.Now()
-	metas := []schema.SessionMeta{{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	live := []LiveEntry{{PID: 1, SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
-	tree := buildTree(metas, live)
-	if len(tree.Projects) != 1 {
-		t.Fatalf("expected 1 project, got %d: %+v", len(tree.Projects), tree.Projects)
-	}
-	sessions := allSessions(tree.Projects[0])
-	if len(sessions) != 1 || !sessions[0].AskPending {
-		t.Fatalf("project session node must carry AskPending=true, got %+v", sessions)
-	}
-}
-
 // A pending question is the only awaiting condition that earns a Needs-you
 // row: a turn that merely ended on needs_response is finished and stays in
 // Live, out of the triage tier and its bands (#2629).
-func fuzzScenarioNeedsYou_PlainAwaitingLeavesTheNeedsResponseBand(t *testing.T) {
+func TestNeedsYou_PlainAwaitingLeavesTheNeedsResponseBand(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01OLD_YOURMOVE", UpdatedAt: now.Add(-3 * time.Hour), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}},
@@ -2297,12 +1753,12 @@ func fuzzScenarioNeedsYou_PlainAwaitingLeavesTheNeedsResponseBand(t *testing.T) 
 	}
 }
 
-// fuzzScenarioNeedsYou_ApprovalSharesTheQuestionBand pins the spec's one
+// TestNeedsYou_ApprovalSharesTheQuestionBand pins the spec's one
 // ordering (principle 1, section 7.1): failed first, then the sessions blocked
 // on a person, questions and approvals together and oldest waiting first
 // (#4093). The approval's session keeps reporting "active" (the escalation
 // blocks mid-turn), so only its ApprovalPending can place it.
-func fuzzScenarioNeedsYou_ApprovalSharesTheQuestionBand(t *testing.T) {
+func TestNeedsYou_ApprovalSharesTheQuestionBand(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01ASK", UpdatedAt: now.Add(-1 * time.Hour), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}},
@@ -2326,7 +1782,7 @@ func fuzzScenarioNeedsYou_ApprovalSharesTheQuestionBand(t *testing.T) {
 	}
 }
 
-// fuzzScenarioNeedsYou_PendingEscalationUnifiesWithAttentionSummary is the
+// TestNeedsYou_PendingEscalationUnifiesWithAttentionSummary is the
 // wave-6 wire-honesty regression: attention.go's AttentionSummary already
 // promoted a live, top-level, active session with a pending sandbox-
 // exemption escalation (M7) into needs_you, but BuildTree's needs-you tier
@@ -2337,7 +1793,7 @@ func fuzzScenarioNeedsYou_ApprovalSharesTheQuestionBand(t *testing.T) {
 // summary can't drift apart again. 01SUB (subagent) and 01ARCH (manually
 // archived) prove the promotion is additive, not a widening of who's
 // tier-eligible in the first place.
-func fuzzScenarioNeedsYou_PendingEscalationUnifiesWithAttentionSummary(t *testing.T) {
+func TestNeedsYou_PendingEscalationUnifiesWithAttentionSummary(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{
 		{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}},
@@ -2368,57 +1824,7 @@ func fuzzScenarioNeedsYou_PendingEscalationUnifiesWithAttentionSummary(t *testin
 	}
 }
 
-func TestNeedsYou_PendingEscalationUnifiesWithAttentionSummary(t *testing.T) {
-	fuzzScenarioNeedsYou_PendingEscalationUnifiesWithAttentionSummary(t)
-}
-
-// fuzzScenarioNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary is the
-// round-4-review regression: the escalation-promotion unification (above)
-// shared *which states count*, but left *which sessions are even eligible*
-// as two independent copies. DeriveAttention (attention.go) excluded only
-// IsSubagent; BuildTree's needs-you tier also excludes a fork-superseded
-// parent — the snapshotted original of an edited message (ForkLabel set),
-// nested under the active branch that superseded it (see
-// TestBuildTree_ExcludesNestedForkFromNeedsYou). So a live, awaiting,
-// non-subagent, ForkLabel'd parent with a live active continuation was
-// counted by AttentionSummary (badge) but absent from needs_you[] (list) —
-// same bug class, different axis. Both now derive eligibility from the same
-// nestedSessionIDs + tierEligible calls, so a session can't be top-level to
-// one and nested to the other.
-func fuzzScenarioNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary(t *testing.T) {
-	now := time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{
-		// "branch" is the active continuation: it forked from "fork" (edited a
-		// message), so it carries ParentSessionID but no ForkLabel of its own.
-		{ID: "branch", ParentSessionID: "fork", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		// "fork" is the snapshotted original — superseded, renders nested under
-		// "branch" — but it's still live and awaiting.
-		{ID: "fork", ForkLabel: "before edit", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-	}
-	live := []LiveEntry{
-		{PID: 1, SessionID: "branch", Status: appwire.ThreadStatusActive},
-		{PID: 2, SessionID: "fork", Status: appwire.ThreadStatusAwaiting},
-	}
-
-	tree := buildTreeAtResolved(metas, live, nil, now)
-	if len(tree.NeedsYou) != 0 {
-		t.Fatalf("nested fork leaked into NeedsYou: %#v", tree.NeedsYou)
-	}
-
-	_, sum := DeriveAttention(metas, live, nil)
-	if sum.NeedsYou != 0 {
-		t.Fatalf("summary = %+v, want NeedsYou:0 (the fork-superseded parent is nested, not tier-eligible — same exclusion as the tree)", sum)
-	}
-	if got, want := len(tree.NeedsYou), sum.NeedsYou+sum.Error; got != want {
-		t.Fatalf("tree.NeedsYou has %d entries but the summary counts %d (needsYou+error) for the same inputs — the tier and the badge disagree", got, want)
-	}
-}
-
-func TestNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary(t *testing.T) {
-	fuzzScenarioNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary(t)
-}
-
-// fuzzScenarioNeedsYou_ProjectArchiveUnifiesWithAttentionSummary: archiving a
+// TestNeedsYou_ProjectArchiveUnifiesWithAttentionSummary: archiving a
 // project is a clearing verb for every session under it, and the Live tier
 // already reads that fact (LiveSessionArchived consults the project decision).
 // The attention summary and the needs-you tier read the session decision only,
@@ -2426,7 +1832,7 @@ func TestNeedsYou_ForkSupersededParentUnifiesWithAttentionSummary(t *testing.T) 
 // and band lit after its Live row was gone — a session nothing can show the
 // reader still claiming to need them. All three now consult the same archive
 // facts.
-func fuzzScenarioNeedsYou_ProjectArchiveUnifiesWithAttentionSummary(t *testing.T) {
+func TestNeedsYou_ProjectArchiveUnifiesWithAttentionSummary(t *testing.T) {
 	now := time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC)
 	const path = "/srv/archived/alpha"
 	projects := map[string]identifier.Project{path: {ID: "proj-alpha", CanonicalPath: path}}
@@ -2454,10 +1860,6 @@ func fuzzScenarioNeedsYou_ProjectArchiveUnifiesWithAttentionSummary(t *testing.T
 	}
 }
 
-func TestNeedsYou_ProjectArchiveUnifiesWithAttentionSummary(t *testing.T) {
-	fuzzScenarioNeedsYou_ProjectArchiveUnifiesWithAttentionSummary(t)
-}
-
 func TestRootIndexTopLevelExcludesNestedAndForkRows(t *testing.T) {
 	roots := NewRootIndex([]schema.SessionMeta{
 		{ID: "top"},
@@ -2479,5 +1881,242 @@ func TestRootIndexTopLevelExcludesNestedAndForkRows(t *testing.T) {
 	}
 	if !roots.TopLevel("orphan-fork") {
 		t.Fatalf("orphan fork should remain top-level")
+	}
+}
+
+// TestTreeTiers_CarryAskPendingFromLiveEntry pins that every row builder
+// carries the entry's ask-pending flag: a session asking for an answer shows
+// the marker on its NeedsYou, Live and project rows alike.
+func TestTreeTiers_CarryAskPendingFromLiveEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		check func(t *testing.T, tree Tree)
+	}{
+		{
+			name: "needs you",
+			check: func(t *testing.T, tree Tree) {
+				if len(tree.NeedsYou) != 1 || !tree.NeedsYou[0].AskPending {
+					t.Fatalf("NeedsYou node must carry AskPending=true, got %+v", tree.NeedsYou)
+				}
+			},
+		},
+		{
+			name: "live",
+			check: func(t *testing.T, tree Tree) {
+				if len(tree.Live) != 1 || !tree.Live[0].AskPending {
+					t.Fatalf("Live node must carry AskPending=true, got %+v", tree.Live)
+				}
+			},
+		},
+		{
+			name: "project",
+			check: func(t *testing.T, tree Tree) {
+				if len(tree.Projects) != 1 {
+					t.Fatalf("expected 1 project, got %d: %+v", len(tree.Projects), tree.Projects)
+				}
+				sessions := allSessions(tree.Projects[0])
+				if len(sessions) != 1 || !sessions[0].AskPending {
+					t.Fatalf("project session node must carry AskPending=true, got %+v", sessions)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			metas := []schema.SessionMeta{{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
+			live := []LiveEntry{{PID: 1, SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
+			tc.check(t, buildTree(metas, live))
+		})
+	}
+}
+
+func TestBuildTree_Titles(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		meta schema.SessionMeta
+		want string
+	}{
+		{
+			name: "generated name",
+			meta: schema.SessionMeta{ID: "01NAMED", Name: "Launch Config Cheap Model", OriginalPrompt: "unrelated original prompt"},
+			want: "Launch Config Cheap Model",
+		},
+		{
+			name: "long original prompt truncated rune-safe",
+			meta: schema.SessionMeta{ID: "01LONG", OriginalPrompt: strings.Repeat("é", 5000)},
+			want: strings.Repeat("é", 199) + "…",
+		},
+		{
+			name: "long fork base keeps label",
+			meta: schema.SessionMeta{ID: "01LONGFORK", OriginalPrompt: strings.Repeat("x", 300), ForkLabel: "before TDD"},
+			want: strings.Repeat("x", 199) + "… · before TDD",
+		},
+		{
+			name: "short title untouched",
+			meta: schema.SessionMeta{ID: "01SHORT", OriginalPrompt: strings.Repeat("a", 200)},
+			want: strings.Repeat("a", 200),
+		},
+		{
+			name: "generated fork base",
+			meta: schema.SessionMeta{ID: "01FORK", Name: "Generated Base", OriginalPrompt: "original base", ForkLabel: "before TDD"},
+			want: "Generated Base · before TDD",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.meta.UpdatedAt = time.Now()
+			tree := buildTree([]schema.SessionMeta{tc.meta}, nil)
+			if len(tree.Projects) != 1 || len(allSessions(tree.Projects[0])) != 1 {
+				t.Fatalf("unexpected tree shape: %#v", tree)
+			}
+			if got := allSessions(tree.Projects[0])[0].Title; got != tc.want {
+				t.Fatalf("title = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildTree_ClearReplacementRows(t *testing.T) {
+	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
+	metas := []schema.SessionMeta{{
+		ID:             "old-instance",
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		OriginalPrompt: "old prompt",
+		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/workspace"},
+	}}
+	projects := map[string]identifier.Project{
+		"/workspace": {ID: "project", CanonicalPath: "/workspace"},
+	}
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "live and project rows keep the workspace ref",
+			run: func(t *testing.T) {
+				live := []LiveEntry{{
+					Entry: rendezvous.Entry{
+						SourceID:     "local",
+						SessionID:    "new-instance",
+						WorkspaceRef: "local:old-instance",
+						WorkingDir:   "/workspace",
+					},
+					SessionID: "new-instance",
+					Status:    appwire.ThreadStatusIdle,
+				}}
+				tree := BuildTreeAt(metas, live, nil, now, projects)
+				if len(tree.Live) != 1 || tree.Live[0].ID != "new-instance" || tree.Live[0].Ref != "local:old-instance" {
+					t.Fatalf("live replacement = %#v, want new instance with stable ref", tree.Live)
+				}
+				if len(tree.Projects) != 1 {
+					t.Fatalf("projects = %#v, want one project", tree.Projects)
+				}
+				sessions := allSessions(tree.Projects[0])
+				if len(sessions) != 1 || sessions[0].ID != "new-instance" || sessions[0].Ref != "local:old-instance" {
+					t.Fatalf("project replacement = %#v, want only new instance with stable ref", sessions)
+				}
+				if sessions[0].Title == "old prompt" {
+					t.Fatalf("project replacement inherited retired title: %#v", sessions[0])
+				}
+				live[0].probedName = "replacement-name"
+				tree = BuildTreeAt(metas, live, nil, now, nil)
+				if len(tree.Projects) != 1 {
+					t.Fatalf("unresolved replacement projects = %#v, want the live replacement to retain its project row", tree.Projects)
+				}
+				sessions = allSessions(tree.Projects[0])
+				if len(sessions) != 1 || sessions[0].ID != "new-instance" {
+					t.Fatalf("unresolved project replacement = %#v, want only new instance", sessions)
+				}
+				if sessions[0].Title != live[0].probedName || tree.Live[0].Title != live[0].probedName {
+					t.Fatalf("unindexed replacement titles: project=%q live=%q", sessions[0].Title, tree.Live[0].Title)
+				}
+			},
+		},
+		{
+			name: "needs you row keeps the workspace ref",
+			run: func(t *testing.T) {
+				live := []LiveEntry{{
+					Entry: rendezvous.Entry{
+						SourceID:     "local",
+						SessionID:    "new-instance",
+						WorkspaceRef: "local:old-instance",
+						WorkingDir:   "/workspace",
+					},
+					SessionID:  "new-instance",
+					Status:     appwire.ThreadStatusAwaiting,
+					PendingAsk: true,
+				}}
+				tree := BuildTreeAt(metas, live, nil, now, projects)
+				if len(tree.NeedsYou) != 1 || tree.NeedsYou[0].ID != "new-instance" || tree.NeedsYou[0].Ref != "local:old-instance" {
+					t.Fatalf("needs-you replacement = %#v, want new instance with stable ref", tree.NeedsYou)
+				}
+				if len(tree.Live) != 1 || tree.Live[0].Ref != "local:old-instance" {
+					t.Fatalf("live replacement ref = %#v, want local:old-instance", tree.Live)
+				}
+			},
+		},
+		{
+			name: "cross-source workspace ref is ignored",
+			run: func(t *testing.T) {
+				live := []LiveEntry{{
+					Entry: rendezvous.Entry{
+						SourceID:     "local",
+						SessionID:    "new-instance",
+						WorkspaceRef: "other:old-instance",
+						WorkingDir:   "/workspace",
+					},
+					SessionID: "new-instance",
+					Status:    appwire.ThreadStatusIdle,
+				}}
+				tree := BuildTreeAt(metas, live, nil, now, projects)
+				if len(tree.Live) != 1 || tree.Live[0].Ref != "" {
+					t.Fatalf("cross-source live ref = %#v, want the instance ID fallback", tree.Live)
+				}
+				sessions := allSessions(tree.Projects[0])
+				if len(sessions) != 2 {
+					t.Fatalf("cross-source metadata = %#v, want both independent sessions", sessions)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+func TestBuildTree_ProjectOrder(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	mk := func(id, proj string, createdAgo, updatedAgo time.Duration) schema.SessionMeta {
+		return schema.SessionMeta{ID: id, CreatedAt: now.Add(-createdAgo), UpdatedAt: now.Add(-updatedAgo),
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/" + proj}}
+	}
+	for _, tc := range []struct {
+		name  string
+		metas []schema.SessionMeta
+		want  []string
+	}{
+		{
+			name: "name order",
+			metas: []schema.SessionMeta{
+				mk("01R1", "zulu", 10*time.Minute, 10*time.Minute),
+				mk("01R2", "alpha", 3*time.Hour, 3*time.Hour),
+				mk("01R3", "mike", 2*time.Hour, 2*time.Hour),
+			},
+			want: []string{"alpha", "mike", "zulu"},
+		},
+		{
+			name: "name order ignores last activity",
+			metas: []schema.SessionMeta{
+				mk("01OLD", "zulu", 30*24*time.Hour, 1*time.Minute),
+				mk("02wMz5Txv1C3Hut0M8GCeB", "alpha", 10*time.Minute, 10*time.Minute),
+			},
+			want: []string{"alpha", "zulu"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := buildTreeAtResolved(tc.metas, nil, map[ArchiveKey]bool{}, now)
+			if got := projectNames(tree.Projects); strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("project order = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

@@ -124,8 +124,10 @@ test("scope title eligibility preserves navigation fallback and resumes live-nam
   expect.soft(result.current).toBe(renamedNavigationTitle);
   rerender({ eligible: true });
   expect(result.current).toBe(liveTitle);
-  act(() => threadsStore.setState({ threads: new Map([[ref, { ...model, name: "" }]]) }));
-  expect(result.current).toBe(renamedNavigationTitle);
+  for (const name of ["session a1B2c3", ""]) {
+    act(() => threadsStore.setState({ threads: new Map([[ref, { ...model, name }]]) }));
+    expect(result.current).toBe(renamedNavigationTitle);
+  }
   act(() => installFocusedScope(ref));
   expect(result.current).toBe(fallback);
 });

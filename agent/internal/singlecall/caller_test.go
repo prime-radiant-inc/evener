@@ -23,11 +23,13 @@ import (
 )
 
 type recordingAdapter struct {
-	provider string
-	respond  func(ctx context.Context, req llm.Request) (llm.Response, error)
+	provider  string
+	respond   func(ctx context.Context, req llm.Request) (llm.Response, error)
+	buildBody func(req llm.Request, res registry.Resolved) (map[string]any, error)
 
 	mu       sync.Mutex
 	requests []llm.Request
+	bodies   []map[string]any
 }
 
 func staticProfile(p *provider.Profile) func() *provider.Profile {
@@ -37,6 +39,25 @@ func staticProfile(p *provider.Profile) func() *provider.Profile {
 func (a *recordingAdapter) Name() string { return a.provider }
 
 func (a *recordingAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if a.buildBody != nil {
+		res, err := llm.EmbeddedRegistry().Resolve(a.provider + "/" + req.Model)
+		if err != nil {
+			return llm.Response{}, err
+		}
+		body, err := a.buildBody(req, res)
+		if err != nil {
+			return llm.Response{}, err
+		}
+		a.mu.Lock()
+		a.requests = append(a.requests, req)
+		a.bodies = append(a.bodies, body)
+		fn := a.respond
+		a.mu.Unlock()
+		if fn != nil {
+			return fn(ctx, req)
+		}
+		return llm.Response{Provider: a.provider, Model: req.Model, Message: llm.Assistant("ok")}, nil
+	}
 	a.mu.Lock()
 	a.requests = append(a.requests, req)
 	fn := a.respond
@@ -61,104 +82,18 @@ func (a *recordingAdapter) Requests() []llm.Request {
 	return append([]llm.Request(nil), a.requests...)
 }
 
-// chatBodyAdapter dispatches through the real Chat Completions request builder
-// for the route it serves, so a request the wire adapter cannot emit fails
-// before any canned reply is returned.
-type chatBodyAdapter struct {
-	provider string
-	respond  func(ctx context.Context, req llm.Request) (llm.Response, error)
-
-	mu       sync.Mutex
-	requests []llm.Request
-	bodies   []map[string]any
-}
-
-func (a *chatBodyAdapter) Name() string { return a.provider }
-
-func (a *chatBodyAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
-	res, err := llm.EmbeddedRegistry().Resolve(a.provider + "/" + req.Model)
-	if err != nil {
-		return llm.Response{}, err
-	}
-	body, err := chatcompletions.DefaultProtocol.BuildBody(req, res)
-	if err != nil {
-		return llm.Response{}, err
-	}
-	a.mu.Lock()
-	a.requests = append(a.requests, req)
-	a.bodies = append(a.bodies, body)
-	fn := a.respond
-	a.mu.Unlock()
-	if fn != nil {
-		return fn(ctx, req)
-	}
-	return llm.Response{Provider: a.provider, Model: req.Model, Message: llm.Assistant("ok")}, nil
-}
-
-func (a *chatBodyAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
-	return nil, llm.ErrStreamUnsupported
-}
-
-func (a *chatBodyAdapter) Requests() []llm.Request {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]llm.Request(nil), a.requests...)
-}
-
-func (a *chatBodyAdapter) Bodies() []map[string]any {
+func (a *recordingAdapter) Bodies() []map[string]any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]map[string]any(nil), a.bodies...)
 }
 
-// responsesBodyAdapter dispatches through the real Responses request builder
-// for the route it serves, so a request the wire adapter cannot emit fails
-// before any canned reply is returned.
-type responsesBodyAdapter struct {
-	provider string
-	respond  func(ctx context.Context, req llm.Request) (llm.Response, error)
-
-	mu       sync.Mutex
-	requests []llm.Request
-	bodies   []map[string]any
+func chatBody(req llm.Request, res registry.Resolved) (map[string]any, error) {
+	return chatcompletions.DefaultProtocol.BuildBody(req, res)
 }
 
-func (a *responsesBodyAdapter) Name() string { return a.provider }
-
-func (a *responsesBodyAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
-	res, err := llm.EmbeddedRegistry().Resolve(a.provider + "/" + req.Model)
-	if err != nil {
-		return llm.Response{}, err
-	}
-	body, err := responses.DefaultProtocol.BuildBody(llm.ShapeRequest(req, res), res)
-	if err != nil {
-		return llm.Response{}, err
-	}
-	a.mu.Lock()
-	a.requests = append(a.requests, req)
-	a.bodies = append(a.bodies, body)
-	fn := a.respond
-	a.mu.Unlock()
-	if fn != nil {
-		return fn(ctx, req)
-	}
-	return llm.Response{Provider: a.provider, Model: req.Model, Message: llm.Assistant("ok")}, nil
-}
-
-func (a *responsesBodyAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
-	return nil, llm.ErrStreamUnsupported
-}
-
-func (a *responsesBodyAdapter) Requests() []llm.Request {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]llm.Request(nil), a.requests...)
-}
-
-func (a *responsesBodyAdapter) Bodies() []map[string]any {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]map[string]any(nil), a.bodies...)
+func responsesBody(req llm.Request, res registry.Resolved) (map[string]any, error) {
+	return responses.DefaultProtocol.BuildBody(llm.ShapeRequest(req, res), res)
 }
 
 type recordingSink struct {
@@ -181,12 +116,38 @@ func (s *recordingSink) AppendSettlement(_ context.Context, rec apilog.APIAttemp
 	return nil
 }
 
+func (s *recordingSink) WrapComplete(next llm.CompleteFunc) llm.CompleteFunc {
+	return func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		return next(ctx, req)
+	}
+}
+
+func (s *recordingSink) WrapStream(next llm.StreamFunc) llm.StreamFunc {
+	return func(ctx context.Context, req llm.Request) (llm.Stream, error) {
+		return next(ctx, req)
+	}
+}
+
+func (s *recordingSink) snapshot() ([]apilog.APIAttemptRecord, []apilog.APIAttemptGroupSettlement) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.attempts), slices.Clone(s.settlements)
+}
+
 func clientWith(adapters ...llm.ProviderAdapter) *llm.Client {
 	c := llm.NewClient()
 	for _, a := range adapters {
 		c.Register(a)
 	}
 	return c
+}
+
+func newCaller(profile *provider.Profile, adapters ...llm.ProviderAdapter) *singlecall.Caller {
+	cfg := singlecall.Config{Client: clientWith(adapters...)}
+	if profile != nil {
+		cfg.Profile = staticProfile(profile)
+	}
+	return singlecall.New(cfg)
 }
 
 // testResolveRoute mirrors production route resolution closely enough for the
@@ -646,69 +607,44 @@ func TestCallerSchemaValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid json returns SchemaValidationError and preserves billed Usage", func(t *testing.T) {
+	t.Run("validation failures return SchemaValidationError and preserve billed Usage", func(t *testing.T) {
 		t.Parallel()
-		adapter := &recordingAdapter{
-			provider: "openai",
-			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
-				return llm.Response{
-					Provider: "openai",
-					Model:    req.Model,
-					Message:  llm.Assistant("not valid json"),
-					Usage:    llm.Usage{InputTokens: 45, OutputTokens: 15, TotalTokens: 60},
-				}, nil
-			},
+		cases := []struct {
+			name               string
+			reply              string
+			input, output, all int
+		}{
+			{name: "invalid json", reply: "not valid json", input: 45, output: 15, all: 60},
+			{name: "schema mismatch", reply: `{"ok":"not-a-bool"}`, input: 33, output: 7, all: 40},
 		}
-		caller := singlecall.New(singlecall.Config{
-			Client:  clientWith(adapter),
-			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
-		})
-
-		res := caller.Query(context.Background(), singlecall.Request{
-			Prompt: "return json",
-			Schema: okSchema,
-		})
-		if _, ok := errors.AsType[*singlecall.SchemaValidationError](res.Err); !ok {
-			t.Fatalf("Err = %v, want *singlecall.SchemaValidationError", res.Err)
-		}
-		if res.Data != nil {
-			t.Fatalf("Data = %#v, want nil on validation failure", res.Data)
-		}
-		if res.Usage.InputTokens != 45 || res.Usage.OutputTokens != 15 || res.Usage.TotalTokens != 60 {
-			t.Fatalf("Usage = %+v, want preserved billed usage 45/15/60", res.Usage)
-		}
-	})
-
-	t.Run("schema mismatch returns SchemaValidationError and preserves billed Usage", func(t *testing.T) {
-		t.Parallel()
-		adapter := &recordingAdapter{
-			provider: "openai",
-			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
-				return llm.Response{
-					Provider: "openai",
-					Model:    req.Model,
-					Message:  llm.Assistant(`{"ok":"not-a-bool"}`),
-					Usage:    llm.Usage{InputTokens: 33, OutputTokens: 7, TotalTokens: 40},
-				}, nil
-			},
-		}
-		caller := singlecall.New(singlecall.Config{
-			Client:  clientWith(adapter),
-			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
-		})
-
-		res := caller.Query(context.Background(), singlecall.Request{
-			Prompt: "return json",
-			Schema: okSchema,
-		})
-		if _, ok := errors.AsType[*singlecall.SchemaValidationError](res.Err); !ok {
-			t.Fatalf("Err = %v, want *singlecall.SchemaValidationError", res.Err)
-		}
-		if res.Data != nil {
-			t.Fatalf("Data = %#v, want nil on schema mismatch", res.Data)
-		}
-		if res.Usage.TotalTokens != 40 {
-			t.Fatalf("Usage = %+v, want TotalTokens=40", res.Usage)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				adapter := &recordingAdapter{
+					provider: "openai",
+					respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
+						return llm.Response{
+							Provider: "openai",
+							Model:    req.Model,
+							Message:  llm.Assistant(tc.reply),
+							Usage:    llm.Usage{InputTokens: tc.input, OutputTokens: tc.output, TotalTokens: tc.all},
+						}, nil
+					},
+				}
+				res := newCaller(provider.NewOpenAIProfile("gpt-5.2"), adapter).Query(context.Background(), singlecall.Request{
+					Prompt: "return json",
+					Schema: okSchema,
+				})
+				if _, ok := errors.AsType[*singlecall.SchemaValidationError](res.Err); !ok {
+					t.Fatalf("Err = %v, want *singlecall.SchemaValidationError", res.Err)
+				}
+				if res.Data != nil {
+					t.Fatalf("Data = %#v, want nil on validation failure", res.Data)
+				}
+				if res.Usage.InputTokens != tc.input || res.Usage.OutputTokens != tc.output || res.Usage.TotalTokens != tc.all {
+					t.Fatalf("Usage = %+v, want preserved billed usage %d/%d/%d", res.Usage, tc.input, tc.output, tc.all)
+				}
+			})
 		}
 	})
 
@@ -888,8 +824,9 @@ func TestCallerScalarSchemaOnJSONObjectFallbackRoute(t *testing.T) {
 
 	t.Run("boolean schema omits response_format and carries the schema in the system prompt", func(t *testing.T) {
 		t.Parallel()
-		adapter := &chatBodyAdapter{
-			provider: "moonshotai",
+		adapter := &recordingAdapter{
+			buildBody: chatBody,
+			provider:  "moonshotai",
 			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
 				return llm.Response{Provider: "moonshotai", Model: req.Model, Message: llm.Assistant("true")}, nil
 			},
@@ -927,8 +864,9 @@ func TestCallerScalarSchemaOnJSONObjectFallbackRoute(t *testing.T) {
 	t.Run("string enum schema repairs one invalid reply with response_format still omitted", func(t *testing.T) {
 		t.Parallel()
 		var calls int
-		adapter := &chatBodyAdapter{
-			provider: "moonshotai",
+		adapter := &recordingAdapter{
+			buildBody: chatBody,
+			provider:  "moonshotai",
 			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
 				calls++
 				if calls == 1 {
@@ -969,8 +907,9 @@ func TestCallerScalarSchemaOnJSONObjectFallbackRoute(t *testing.T) {
 
 	t.Run("object schema keeps native json_schema so the adapter's json_object fallback still applies", func(t *testing.T) {
 		t.Parallel()
-		adapter := &chatBodyAdapter{
-			provider: "moonshotai",
+		adapter := &recordingAdapter{
+			buildBody: chatBody,
+			provider:  "moonshotai",
 			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
 				return llm.Response{Provider: "moonshotai", Model: req.Model, Message: llm.Assistant(`{"ok":true}`)}, nil
 			},
@@ -1077,8 +1016,9 @@ func TestCallerScalarSchemaOnJSONObjectFallbackRoute(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				adapter := &chatBodyAdapter{
-					provider: "moonshotai",
+				adapter := &recordingAdapter{
+					buildBody: chatBody,
+					provider:  "moonshotai",
 					respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
 						return llm.Response{Provider: "moonshotai", Model: req.Model, Message: llm.Assistant(tc.reply)}, nil
 					},
@@ -1114,8 +1054,9 @@ func TestCallerScalarSchemaOnJSONObjectFallbackRoute(t *testing.T) {
 		if routeRes.Protocol != registry.ProtocolOpenAIResponses {
 			t.Fatalf("openai/gpt-5.4-pro protocol = %q, want %q", routeRes.Protocol, registry.ProtocolOpenAIResponses)
 		}
-		adapter := &responsesBodyAdapter{
-			provider: "openai",
+		adapter := &recordingAdapter{
+			buildBody: responsesBody,
+			provider:  "openai",
 			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
 				return llm.Response{Provider: "openai", Model: req.Model, Message: llm.Assistant("true")}, nil
 			},
@@ -1165,8 +1106,9 @@ func TestCallerScalarSchemaOnJSONObjectFallbackRoute(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve openai/gpt-5.4-pro: %v", err)
 		}
-		adapter := &responsesBodyAdapter{
-			provider: "openai",
+		adapter := &recordingAdapter{
+			buildBody: responsesBody,
+			provider:  "openai",
 			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
 				return llm.Response{Provider: "openai", Model: req.Model, Message: llm.Assistant(`{"ok":true}`)}, nil
 			},
@@ -1212,8 +1154,9 @@ func TestCallerScalarSchemaOnJSONObjectFallbackRoute(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve openai/gpt-5.2: %v", err)
 		}
-		adapter := &responsesBodyAdapter{
-			provider: "openai",
+		adapter := &recordingAdapter{
+			buildBody: responsesBody,
+			provider:  "openai",
 			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
 				return llm.Response{Provider: "openai", Model: req.Model, Message: llm.Assistant("true")}, nil
 			},

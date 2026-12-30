@@ -11,7 +11,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -45,7 +45,7 @@ func TestWebSearch_GoogleSessionRegistersNoFunctionToolAndDispatchesNoSideGround
 	if sess.reg.Get("web_search") != nil {
 		t.Fatal("ProtocolGoogle session registered legacy web_search function tool")
 	}
-	for _, td := range sess.allToolDefinitions(0) {
+	for _, td := range sess.ToolDefinitions() {
 		if td.Name == "web_search" {
 			t.Fatal("ProtocolGoogle session advertised legacy web_search function tool")
 		}
@@ -88,14 +88,6 @@ func TestWebSearch_ExpandHistoryOmitsGoogleGroundingAndLegacyToolPairs(t *testin
 		}
 
 		tpath := schema.SessionTranscriptPath(stateDir, sessionID)
-		tw, err := transcript.NewWriter(tpath, transcript.Header{
-			SessionID: sessionID,
-			ProfileID: "google",
-			Model:     "gemini-3-pro",
-		})
-		if err != nil {
-			t.Fatalf("transcript.NewWriter: %v", err)
-		}
 
 		legacyArgs := json.RawMessage(`{"query":"secret grounded query"}`)
 		mcpArgs := json.RawMessage(`{"query":"mcp query"}`)
@@ -180,14 +172,7 @@ func TestWebSearch_ExpandHistoryOmitsGoogleGroundingAndLegacyToolPairs(t *testin
 				},
 			}),
 		}
-		for _, turn := range seededTurns {
-			if _, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-				t.Fatalf("Record turn: %v", err)
-			}
-		}
-		if err := tw.Close(); err != nil {
-			t.Fatalf("tw.Close: %v", err)
-		}
+		transcripttest.SeedTranscript(t, stateDir, meta, seededTurns...)
 
 		prefixBytes, err := os.ReadFile(tpath)
 		if err != nil {
@@ -300,36 +285,6 @@ func TestWebSearch_ExpandHistoryOmitsGoogleGroundingAndLegacyToolPairs(t *testin
 		}
 		if !bytes.HasPrefix(afterBytes, prefixBytes) {
 			t.Fatal("transcript prefix on disk was modified; historical turns must remain untouched on disk")
-		}
-	})
-
-	t.Run("google web_search ineligible even on same-protocol replay", func(t *testing.T) {
-		t.Parallel()
-		turns := []schema.Turn{{
-			Kind: schema.TurnAssistant,
-			Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-				{Kind: llm.ContentWebSearch, WebSearch: &llm.WebSearchData{Query: "q"}},
-				{Kind: llm.ContentText, Text: "grounded text"},
-			}},
-			ResponseProvider: "google",
-			ResponseProtocol: registry.ProtocolGoogle,
-		}}
-		scope := replayScope{
-			Instance:   "google",
-			Model:      "gemini-3-pro",
-			Protocol:   registry.ProtocolGoogle,
-			boundaries: turnBoundaries{inFlight: len(turns)},
-			protocolOf: func(string) string { return registry.ProtocolGoogle },
-		}
-		if scope.webSearchReplayEligible(turns[0]) {
-			t.Fatal("webSearchReplayEligible returned true for ProtocolGoogle producer")
-		}
-		out := expandHistory(turns, scope)
-		if hasContentKind(out, llm.ContentWebSearch) {
-			t.Fatal("ContentWebSearch replayed on same-protocol ProtocolGoogle expandHistory")
-		}
-		if len(out) != 1 || strings.TrimSpace(out[0].Text()) == "" || strings.Contains(out[0].Text(), "grounded text") {
-			t.Fatalf("expanded text = %q, want non-empty omitted replacement without original grounded text", out[0].Text())
 		}
 	})
 

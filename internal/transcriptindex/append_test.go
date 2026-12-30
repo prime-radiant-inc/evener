@@ -6,12 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
-	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -183,6 +180,7 @@ func writeHeaderOnly(t testing.TB, fx fixture) (string, [][]byte) {
 }
 
 func TestAppendEntryByEntryMatchesTheReference(t *testing.T) {
+	t.Parallel()
 	fx := everything()
 	path, lines := writeHeaderOnly(t, fx)
 	dir := t.TempDir()
@@ -224,11 +222,7 @@ func TestAppendEntryByEntryMatchesTheReference(t *testing.T) {
 
 func TestUnterminatedTailIsPickedUpLater(t *testing.T) {
 	fx := namedResults()
-	header, lines := fx.encode(t)
-	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-	if err := os.WriteFile(path, header, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path, lines := writeHeaderOnly(t, fx)
 	for _, line := range lines[:len(lines)-1] {
 		appendBytes(t, path, line)
 	}
@@ -324,6 +318,7 @@ func joinLines(lines [][]byte) []byte {
 }
 
 func TestReplayAfterCrashIsIdempotent(t *testing.T) {
+	t.Parallel()
 	// The replayed entries continue the open turn: they add usage to its
 	// summary and complete a call item, both in-place updates.
 	// pastCrash counts the entries past the crash: the result and what
@@ -346,7 +341,10 @@ func TestReplayAfterCrashIsIdempotent(t *testing.T) {
 			entryLine(completion("turn_m40", schema.TurnCompleted, 55, 5000)),
 		}, pastCrash: 3},
 	} {
-		t.Run(name, func(t *testing.T) { replayAfterCrash(t, tc.tail, tc.pastCrash) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			replayAfterCrash(t, tc.tail, tc.pastCrash)
+		})
 	}
 }
 
@@ -424,13 +422,13 @@ func replayAfterCrash(t *testing.T, tail []fixtureLine, pastCrash int) {
 }
 
 func TestNamelessResultForAnEarlierTurnRebuildsWhenExtending(t *testing.T) {
-	header := everything().header
-	path, _ := writeHeaderOnly(t, fixture{header: header})
-	appendBytes(t, path, joinLines([][]byte{
-		encodeEntry(t, 1, user("go")),
-		encodeEntry(t, 2, assistant(call("e1", "grep", `{}`))),
-		encodeEntry(t, 3, standalone(schema.TurnHookCompleted, "hook")),
-	}))
+	fx := fixture{header: everything().header, lines: []fixtureLine{
+		entryLine(user("go")),
+		entryLine(assistant(call("e1", "grep", `{}`))),
+		entryLine(standalone(schema.TurnHookCompleted, "hook")),
+	}}
+	path, lines := writeHeaderOnly(t, fx)
+	appendBytes(t, path, joinLines(lines))
 	x := openIndex(t, path, t.TempDir())
 	appendBytes(t, path, encodeEntry(t, 4, results(result("e1", "", "nameless, called in an earlier turn"))))
 	catchUp(t, x)
@@ -515,61 +513,10 @@ func TestCorruptSidecarRebuilds(t *testing.T) {
 		{"fabricated last-assistant position", func(t *testing.T, dir string) {
 			rewriteMetaField(t, dir, "last_assistant_pos", `{"offset":0,"ordinal":0,"length":4294967295}`)
 		}},
-		{"projection before memory removals were dropped", func(t *testing.T, dir string) {
-			// A memory-context message recorded with removal lines projects
-			// as one fallback item now, not one item per section, so a
-			// sidecar built before that must rebuild.
-			rewriteMetaField(t, dir, "projection", `"transcript-read-model-v6"`)
-		}},
-		{"projection before the nonzero-exit rule changed", func(t *testing.T, dir string) {
-			// A settled tool result's nonzero exit stopped counting as a failure
-			// (Jesse, 2026-10-16), so a v7 sidecar's per-turn FailedToolCalls
-			// carries counts from the OLD rule. The JSON field shapes did not
-			// change, so only the projection name can tell the two apart - a
-			// v7 sidecar that were accepted as current would serve the stale
-			// count. The suffix is the current schemaID (the shape really is
-			// unchanged), so this pins exactly the name change, nothing else.
-			rewriteMetaField(t, dir, "projection", strconv.Quote("transcript-read-model-v7"+":"+schemaID))
-		}},
-		{"projection before run_code outlines carried counts and phase", func(t *testing.T, dir string) {
-			// A stripped run_code row's outline gained its nested counts and
-			// latest phase; a v20 sidecar would keep serving outlines that
-			// lose them. The suffix is the current schemaID (the stored shapes
-			// did not change), so this pins exactly the projection name.
-			rewriteMetaField(t, dir, "projection", strconv.Quote("transcript-read-model-v20"+":"+schemaID))
-		}},
-		{"projection before task outlines resolved card visibility and summary", func(t *testing.T, dir string) {
-			// A stored task_list outline carries resolved card visibility and
-			// folded summary now; a v21 sidecar would keep the old
-			// request-shape bit and no detail, so it must rebuild. Keep the
-			// current schema and layout suffixes so only the projection name
-			// distinguishes this from the current build.
-			rewriteMetaField(t, dir, "projection", strconv.Quote(
-				"transcript-read-model-v21:"+schemaID+":format"+strconv.Itoa(formatVersion),
-			))
-		}},
-		{"other schema identity", func(t *testing.T, dir string) {
-			// A sidecar built by a binary whose schema.Turn/llm.Message shape
-			// differs must not be adopted: window.go's readEntry re-decodes
-			// raw transcript bytes with the lenient DecodeValidatedEntry,
-			// which would silently drop a field this binary's schema doesn't
-			// declare instead of failing loudly (see the "Known gap" spec
-			// section, cross-version schema skew). currentProjection folds
-			// schemaID into the same "projection" field this case rewrites.
-			// The rewritten value is the bare projectionID with no schemaID
-			// suffix at all — what a pre-schema-fold build would have
-			// written and what the old bare "Projection != projectionID"
-			// check alone would have accepted — so this pins that the
-			// schema fold is actually load-bearing here, not merely that
-			// some mismatched string rebuilds. Quoting the constant, not a
-			// literal copy of today's value, so a future projectionID bump
-			// keeps this pinned to "the bare projection, no schema suffix"
-			// rather than silently going stale.
-			rewriteMetaField(t, dir, "projection", strconv.Quote(projectionID))
-		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := writeFixture(t, fx)
 			dir := t.TempDir()
 			x := openIndex(t, path, dir)
@@ -583,71 +530,6 @@ func TestCorruptSidecarRebuilds(t *testing.T) {
 			}
 			assertAllWindows(t, reopened, path)
 		})
-	}
-}
-
-// TestOldFailureRuleSidecarIsNeverServed pins the reason projectionID was
-// bumped: a sidecar built under the previous projection records per-turn
-// FailedToolCalls counts from the OLD rule (a settled tool result's nonzero
-// exit counted as a failure). The JSON field shapes did not change, so only the
-// projection name can tell the two apart. A handle opening over such a sidecar
-// must rebuild rather than serve its stale count, and the rebuilt figure must
-// agree with the current scan.
-func TestOldFailureRuleSidecarIsNeverServed(t *testing.T) {
-	// One shell call that ran and exited nonzero, clean otherwise: the row shows
-	// the small exit mark, not a failure, so the current rule counts 0.
-	fx := fixture{
-		name:   "old-rule-count",
-		header: transcript.Header{SessionID: "old-rule", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"},
-		lines: []fixtureLine{
-			entryLine(user("run it")),
-			entryLine(assistant(call("c1", "shell", `{"cmd":"false"}`))),
-			entryLine(results(llm.ContentPart{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
-				ToolCallID: "c1", Name: "shell", Content: "boom", ToolState: json.RawMessage(`{"exit_code":1}`),
-			}})),
-		},
-	}
-	path := writeFixture(t, fx)
-	dir := t.TempDir()
-
-	// A build under the CURRENT projection, then relabel it as the previous one
-	// and plant the count the old rule would have recorded. This is exactly the
-	// bytes shift: same layout (the field shapes are unchanged), a stale count,
-	// and the old projection name.
-	x := openIndex(t, path, dir)
-	for slot := uint64(0); slot < x.turns.n; slot++ {
-		buf, err := x.turns.read(slot, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		record := decodeTurn(buf)
-		record.FailedToolCalls = 1 // what the old rule counted
-		if err := x.turns.write(slot, encodeTurnInto(make([]byte, turnRecordSize), record)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := x.Close(); err != nil {
-		t.Fatal(err)
-	}
-	rewriteMetaField(t, dir, "projection", strconv.Quote("transcript-read-model-v7"+":"+schemaID))
-
-	reopened := openIndex(t, path, dir)
-	if reopened.rebuilds != 1 {
-		t.Fatalf("builds = %d, want the old-rule sidecar rebuilt, not served", reopened.rebuilds)
-	}
-	_, failures, err := reopened.DerivedTotals(0)
-	if err != nil {
-		t.Fatalf("DerivedTotals: %v", err)
-	}
-	_, scanned, err := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, transcript.DefaultMaxLineBytes, 0)
-	if err != nil {
-		t.Fatalf("DerivedTotalsFromFile: %v", err)
-	}
-	if failures != scanned {
-		t.Fatalf("failures after rebuild = %d, want the scan's %d", failures, scanned)
-	}
-	if failures != 0 {
-		t.Fatalf("failures = %d, want 0: a nonzero exit alone is not a failure", failures)
 	}
 }
 

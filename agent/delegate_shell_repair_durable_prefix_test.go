@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -179,8 +180,8 @@ func TestDelegateShellRepairLeavesCallbackWatchForRestoreFromRunningJob(t *testi
 		t.Fatalf("callback watch after running-job repair = %#v, want left active for restore", watch)
 	}
 
-	var notified []jobNotification
-	restartJobManager(t, c.stateDir, "child-dlg_target", func(n jobNotification) {
+	var notified []delivery.JobNotification
+	restartJobManager(t, c.stateDir, "child-dlg_target", func(n delivery.JobNotification) {
 		notified = append(notified, n)
 	})
 	notices := watchChannelNotices(notified)

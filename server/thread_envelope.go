@@ -1,6 +1,8 @@
 package server
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
@@ -58,7 +60,12 @@ type threadEnvelope struct {
 	// queue/pending sample was read at from one snapshot. Older samples are
 	// dropped so a delayed refresh cannot restore a retired pending mutation.
 	queueSampleRevision uint64
-	Tasks               *appwire.TaskAggregate
+	// pendingMutationsGeneration counts the moves of PendingMutations.
+	pendingMutationsGeneration uint64
+	// pendingMutationsAnnouncedGeneration is the last one subscribers were
+	// told of.
+	pendingMutationsAnnouncedGeneration uint64
+	Tasks                               *appwire.TaskAggregate
 	// TaskStoreOwnerSessionID is projection routing state. It never enters
 	// EvenerThread or any other public AppWire shape.
 	TaskStoreOwnerSessionID string
@@ -148,6 +155,13 @@ type threadEnvelope struct {
 	// meta. Like Access it is fixed when the session starts, so the seed at
 	// identity install is the sample that matters: nothing can move it later.
 	Manager bool
+	// SessionSpawning is the session's persisted start-time child-session
+	// spawning allowance, sampled beside Manager from its meta.
+	SessionSpawning bool
+	// DisableMemory and NonInteractive are the session's persisted start-time
+	// memory and headless settings, sampled beside Manager from its meta.
+	DisableMemory  bool
+	NonInteractive bool
 }
 
 // ThreadEnvelopeSource supplies the live session values the thread envelope
@@ -235,6 +249,9 @@ const facetAll = facetContext | facetDiagnostics | facetQueue | facetTasks |
 	facetGoal | facetWork | facetFailures | facetAsk | facetEscalations |
 	facetReasoning | facetVision | facetMeta | facetTurnFailure | facetFrontier
 
+// facetMeters is the facets metersLocked reads.
+const facetMeters = facetContext | facetWork
+
 // facetsByEvent maps a session event to the envelope facets it can have moved.
 //
 // THIS TABLE IS THE FRESHNESS CONTRACT. A facet is current exactly when every
@@ -317,10 +334,12 @@ var facetsByEvent = map[events.EventKind]envelopeFacet{
 	// is worth having; not because the ordering guarantee applies.
 	events.EventToolCallEnd: facetFailures | facetAsk | facetTasks | facetContext,
 
-	// A model response moves cumulative usage and context pressure. Compaction
+	// A model response moves cumulative usage and context pressure; a side call,
+	// which can run with no turn around it, moves usage alone. Compaction
 	// rewrites history outright, and an idle /compact has no turn boundary to
 	// rescue the preview it can change.
 	events.EventAssistantTextEnd:  facetContext | facetWork | facetTurnFailure | facetFrontier,
+	events.EventSubLMUsage:        facetWork,
 	events.EventCommunicate:       facetContext,
 	events.EventContextCompaction: facetContext | facetMeta,
 	events.EventCompactionTurn:    facetContext,
@@ -622,6 +641,9 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 			next.LastMessage = meta.LastMessage
 			next.Access = appwire.SessionAccess(meta.Config.Sandbox, meta.Config.SandboxNet)
 			next.Manager = meta.Manager
+			next.SessionSpawning = meta.Config.SessionSpawning
+			next.DisableMemory = meta.Config.DisableMemory
+			next.NonInteractive = meta.Config.NonInteractive
 		}
 		if facets&facetGoal != 0 {
 			if meta.Goal != nil {
@@ -678,8 +700,56 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 		urlsStale := s.appEnvelope.urlsCarrierGeneration != urlsCarrierGeneration
 		s.appEnvelope.assign(assignFacets, next, cwdStale, notesStale, urlsStale)
 	}
+	generation := s.appEnvelope.pendingMutationsGeneration
+	announced := s.appEnvelope.pendingMutationsAnnouncedGeneration
 	s.mu.Unlock()
 	s.commitConversationProvenance(threadID, sourceID, ref, sourceGeneration, next.ConversationProvenance)
+	if generation == announced {
+		return
+	}
+	// An input that left the set because a turn took it is in the transcript.
+	// Tell clients once history shows it there, so it is never in neither.
+	announce := func() { s.announcePendingMutations(threadID, sourceID, ref, generation) }
+	if history := s.appHistories.get(threadID); history == nil || !history.publishAfterRecorded(announce) {
+		announce()
+	}
+}
+
+// announcePendingMutations tells subscribers which accepted inputs wait, at
+// most once per generation of the installed set. The set is read inside the
+// commit, so a frame never carries an older one than a read answered before it.
+// A generation that a later one overtook is not announced: the later set can
+// lack an input that history does not show yet, and its own announcement waits
+// for that.
+func (s *Server) announcePendingMutations(threadID, sourceID, ref string, generation uint64) {
+	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.appThreadID != threadID || s.appSourceID != sourceID ||
+			s.appEnvelope.pendingMutationsGeneration != generation || s.appEnvelope.pendingMutationsAnnouncedGeneration == generation {
+			return nil
+		}
+		s.appEnvelope.pendingMutationsAnnouncedGeneration = generation
+		return []appserver.SequencedNotification{s.appNotifier.Record(ref, appwire.NotifyPendingMutationsChanged, appwire.PendingMutationsChangedParams{
+			ThreadID: threadID, Ref: ref, PendingMutations: withoutImageBytes(s.appEnvelope.PendingMutations),
+		})}
+	})
+}
+
+// withoutImageBytes is a copy of pending for a push, never nil. Every move of the
+// set goes whole to every subscriber and stays in the replay history, so the
+// bytes of its images travel only in the reads, which answer with pending itself.
+func withoutImageBytes(pending []appwire.PendingMutation) []appwire.PendingMutation {
+	pushed := append([]appwire.PendingMutation{}, pending...)
+	for i := range pushed {
+		pushed[i].Input = slices.Clone(pushed[i].Input)
+		for j := range pushed[i].Input {
+			if pushed[i].Input[j].Type == "image" {
+				pushed[i].Input[j].Data = nil
+			}
+		}
+	}
+	return pushed
 }
 
 // assign copies exactly the named facets out of next. notesStale and urlsStale
@@ -711,6 +781,9 @@ func (e *threadEnvelope) assign(facets envelopeFacet, next threadEnvelope, cwdSt
 		// The mutation-store revision orders concurrent queue/pending samples.
 		if next.queueSampleRevision >= e.queueSampleRevision {
 			e.Queue = next.Queue
+			if !slices.EqualFunc(e.PendingMutations, next.PendingMutations, func(a, b appwire.PendingMutation) bool { return reflect.DeepEqual(a, b) }) {
+				e.pendingMutationsGeneration++
+			}
 			e.PendingMutations = next.PendingMutations
 			e.queueSampleRevision = next.queueSampleRevision
 		}
@@ -776,5 +849,8 @@ func (e *threadEnvelope) assign(facets envelopeFacet, next threadEnvelope, cwdSt
 		e.LastMessage = next.LastMessage
 		e.Access = next.Access
 		e.Manager = next.Manager
+		e.SessionSpawning = next.SessionSpawning
+		e.DisableMemory = next.DisableMemory
+		e.NonInteractive = next.NonInteractive
 	}
 }

@@ -1,6 +1,6 @@
 # HTML app session boundaries
 
-This narrows the [HTML app design](../../../display-html.md). A person can publish and revisit an app in a conversation. An unattended run spends no context on that workflow.
+This narrows the [original HTML app design](https://github.com/prime-radiant-inc/evener/blob/d9b0fd5ae7c979b0ab6d6012a5a91b924ff8aba3/display-html.md). A person can publish and revisit an app in a conversation. An unattended run spends no context on that workflow.
 
 ## Approaches
 

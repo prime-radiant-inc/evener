@@ -77,6 +77,16 @@ type EvenerThread struct {
 	// session itself. It is not a runtime setting: nothing can turn it on or
 	// off after the session starts.
 	Manager bool `json:"manager,omitempty"`
+	// SessionSpawning is the session's start-time allowance to start
+	// independent child sessions, reported by the session itself. It is not a
+	// runtime setting: nothing can turn it on or off after the session starts.
+	SessionSpawning bool `json:"sessionSpawning,omitempty"`
+	// DisableMemory is the session's persisted memory opt-out, reported by the
+	// session itself. It is a start-time property.
+	DisableMemory bool `json:"disableMemory,omitempty"`
+	// NonInteractive is the session's persisted headless/non-interactive
+	// setting, reported by the session itself. It is a start-time property.
+	NonInteractive bool `json:"nonInteractive,omitempty"`
 	// ResumeRequired means recovery stopped this session and automatic actions
 	// must wait for an explicit thread/resume. Saved transcripts remain readable.
 	ResumeRequired bool `json:"resumeRequired,omitempty"`
@@ -129,6 +139,11 @@ type EvenerThread struct {
 	// value (Depth==0, Preview==nil) means "no queued messages".
 	Queue            QueueState        `json:"queue"`
 	PendingMutations []PendingMutation `json:"pendingMutations,omitempty"`
+	// WaitingInputUnknown says that this answer could not tell which accepted
+	// input still waits: no daemon answered for it, and its saved record could
+	// not be read or may be out of date. Queue and PendingMutations are then
+	// empty for want of an answer, and a client keeps the waiting input it shows.
+	WaitingInputUnknown bool `json:"waitingInputUnknown,omitempty"`
 	// MutationStateAuthoritative identifies a daemon snapshot that can settle
 	// uncertain sends. Saved transcript data cannot prove a mutation absent.
 	MutationStateAuthoritative bool `json:"mutationStateAuthoritative,omitempty"`
@@ -474,6 +489,9 @@ type QueueState struct {
 	IDs               []string `json:"ids,omitempty"`
 	ClientMutationIDs []string `json:"clientMutationIds,omitempty"`
 	Texts             []string `json:"texts,omitempty"`
+	// Actors names the sender at each queue position when any entry came
+	// from a Manager. The queue can arrive before PendingMutations.
+	Actors []SessionActor `json:"actors,omitempty"`
 	// SkillNames is FIFO-aligned with Preview and carries each entry's
 	// canonical skill selections (empty slice for an entry with none), so
 	// editing or returning a queued entry restores its chips instead of

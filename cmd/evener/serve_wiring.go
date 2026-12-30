@@ -56,7 +56,7 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 			return appwire.SessionStopResponse{Job: &result}, nil
 		})
 	}
-	srv.SetCompactFunc(func(ctx context.Context) error { return live.session().Compact(ctx) })
+	srv.SetCompactFunc(func(context.Context) error { return live.session().RequestCompaction() })
 	srv.SetGoalFunc(func(objective string) (bool, error) {
 		if strings.TrimSpace(objective) == "" {
 			return false, live.session().ClearGoal()
@@ -247,14 +247,20 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 			if !info.IsDir() {
 				return fmt.Errorf("clear: worktree lane %s is not a directory", lane)
 			}
-			clearWd = lane
+			clearWd = oldLane.Dir
 		}
 		clearCfg := sessionCfg
 		// A resumed daemon has no Manager launch flag; the session owns it.
 		clearCfg.Manager = oldMeta.Manager
+		// The replacement keeps the current session's persisted start-time
+		// spawning allowance rather than re-reading the launch flag.
+		clearCfg.SessionSpawning = oldMeta.Config.SessionSpawning
 		// The same holds for provenance: a resumed session owns the persisted
 		// mode, and clear replaces the session without re-reading launch config.
 		clearCfg.CommitProvenance = oldMeta.Config.CommitProvenance
+		if clearCfg.WorktreeDir == "" {
+			clearCfg.WorktreeDir = oldMeta.Config.WorktreeDir
+		}
 		// The disable-subagents choice is launch-only, so a resumed daemon's
 		// launch config never carries it. The current session's persisted
 		// metadata does, and the replacement must not re-enable delegation.
@@ -332,6 +338,25 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 			}
 			undoWorktreeLane = undo
 		}
+		// The replacement's own saved record says which conversation it serves,
+		// so that whoever resumes it, and a hub that finds no daemon, still
+		// reaches it under the ref every client holds. The cleared session keeps
+		// its own claim: the newest one stands, and the others say which sessions
+		// belong to the conversation.
+		abandonReplacement := func() {
+			if undoWorktreeLane != nil {
+				undoWorktreeLane()
+			}
+			if err := newSess.SetWorkspaceRef(""); err != nil {
+				live.claimLeft.Store(true) // the shutdown pass takes it back
+				serveLogf(deps.serveDiagnosticOut(), newSess.ID(), "abandoned replacement keeps its claim on %s: %v", workspaceRef, err)
+			}
+			newSess.Close() // disposes clearEnv
+		}
+		if err := newSess.SetWorkspaceRef(workspaceRef); err != nil {
+			abandonReplacement()
+			return fmt.Errorf("record workspace ref: %w", err)
+		}
 		// The rendezvous is the last fallible step and the daemon's public
 		// address for this thread. Moving it before the replacement means a
 		// client that discovers the new session id can always reach a daemon
@@ -343,16 +368,13 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 			closeSupersededSession(oldSess, true) // disposes oldEnv
 			if !bridge.waitForSessionBridgeDrain(oldSess.ID()) {
 				live.transitionMu.Unlock()
-				newSess.Close() // disposes clearEnv; old identity remains current
+				abandonReplacement() // old identity remains current
 				return errors.New("old session bridge did not drain before clear deadline")
 			}
 		}
 		if err := deps.updateIdentity(rvRegistration, newSess.ID(), clearWd); err != nil {
-			if undoWorktreeLane != nil {
-				undoWorktreeLane()
-			}
 			live.transitionMu.Unlock()
-			newSess.Close() // disposes clearEnv
+			abandonReplacement()
 			return fmt.Errorf("rendezvous update: %w", err)
 		}
 		// One projection commit swaps the live session, the daemon's identity,

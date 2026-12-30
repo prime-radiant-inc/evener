@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -29,14 +30,13 @@ func TestInterruptedSessionEndCarriesTheWireState(t *testing.T) {
 	_ = sess.reg.Register(tool.RegisteredTool{
 		Definition: llm.ToolDefinition{Name: "slow", Description: "Wait for cancellation."},
 		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
-			sess.enqueueJobNotification(jobNotification{JobID: "job_during_turn"})
+			sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_during_turn"})
 			started <- struct{}{}
 			<-ctx.Done()
 			return "", ctx.Err()
 		},
 	})
 	evs, mu, done := collectEvents(sess)
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	outer, cancelOuter := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelOuter()
 	turnCtx, cancelTurn := context.WithCancel(outer)

@@ -2,6 +2,7 @@
 package testfs
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -21,4 +22,16 @@ func CanonicalTempDir(t testing.TB) string {
 		t.Fatalf("resolve temp dir: %v", err)
 	}
 	return dir
+}
+
+// WriteFile writes content to path, creating any missing parent directories
+// with mode 0755 and the file with mode 0644, and fails the test on any error.
+func WriteFile(t testing.TB, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("create parent directories for %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
 }

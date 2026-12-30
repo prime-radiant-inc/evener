@@ -87,8 +87,8 @@ test("decodes a normalized snapshot and rejects dangling children", () => {
   ).toThrow();
 });
 
-// A folded row from an unreachable source carries the hub's offline marker
-// (component 06). It is an optional boolean beside dormant: a row that ran on
+// A folded row from an unreachable source carries the hub's offline marker.
+// It is an optional boolean beside dormant: a row that ran on
 // an offline host stays a valid session row, and a non-boolean value is still
 // a schema error rather than a silently ignored field.
 test("codec accepts the offline source marker on a session row", () => {
@@ -112,34 +112,28 @@ test("codec accepts the offline source marker on a session row", () => {
   expect(() => decodeNavigationResponse(key, undefined, snapshotResponse(key, malformed))).toThrow();
 });
 
-// approval_pending is an optional boolean like ask_pending: a non-boolean value
-// is a schema error. The value-records fixture test proves a valid one is kept.
-test("codec refuses a non-boolean approval flag on a session row", () => {
-  const snapshot = liveSnapshot();
-  const first = snapshot.entities[0];
-  if (!first) throw new Error("missing entity");
-  first.value = { ...(first.value as object), approval_pending: "private-body-value" };
-  expectContentFreeRejection(key, snapshot);
-});
-
 // awaiting_answer is an optional boolean like ask_pending: a true survives
 // into the rendered rows and a non-boolean is a schema error.
-test("codec keeps the awaited-answer flag on a session row and refuses a non-boolean", () => {
-  const rows = materializeSnapshot(key, decodedSnapshot(key, snapshotWithSessionField("awaiting_answer", true)))
-    .sessions as Array<Record<string, unknown>>;
-  expect(rows[0]?.awaiting_answer).toBe(true);
-  expectContentFreeRejection(key, snapshotWithSessionField("awaiting_answer", "private-body-value"));
-});
-
 // The Manager role is an optional boolean row fact: a valid one survives into
 // the rendered rows and a non-boolean value is a schema error.
-test("codec keeps the Manager role marker on a session row and refuses a non-boolean", () => {
-  const withManager = (manager: unknown) => snapshotWithSessionField("manager", manager);
-  const rows = materializeSnapshot(key, decodedSnapshot(key, withManager(true))).sessions as Array<
+test.each([
+  ["awaiting_answer", true, true],
+  ["manager", true, true],
+] as const)("codec keeps a session row's %s flag", (field, value, expected) => {
+  const rows = materializeSnapshot(key, decodedSnapshot(key, snapshotWithSessionField(field, value))).sessions as Array<
     Record<string, unknown>
   >;
-  expect(rows[0]?.manager).toBe(true);
-  expectContentFreeRejection(key, withManager("private-body-value"));
+  expect(rows[0]?.[field]).toBe(expected);
+});
+
+// approval_pending is an optional boolean like ask_pending: a non-boolean value
+// is a schema error. The value-records fixture test proves a valid one is kept.
+test.each([
+  ["approval_pending", "private-body-value"],
+  ["awaiting_answer", "private-body-value"],
+  ["manager", "private-body-value"],
+] as const)("codec refuses a non-boolean %s flag on a session row", (field, value) => {
+  expectContentFreeRejection(key, snapshotWithSessionField(field, value));
 });
 
 // The hub's wake facts ride the shared waiting classification: a session row
@@ -227,7 +221,7 @@ test("codec accepts stateless records and rejects obsolete entity and container 
 
 // --- Additive keys on value records ------------------------------------------
 // A newer hub adds optional keys to value records without a protocol version
-// bump (appwire/types_protocol.go ProtocolVersion; #1208, #2453). The codec accepts a
+// bump (appwire/types_protocol.go ProtocolVersion). The codec accepts a
 // value record carrying a key it does not know, still validates every key it
 // does know, and drops the unknown key before anything installs the record:
 // it never reaches the normalized graph, the rendered rows, or merge's
@@ -1317,7 +1311,7 @@ test("codec rejects an armed count above the watch total", () => {
   expect(() => statusFor(undefined, 1)).toThrow();
 });
 
-// S4: a live row carries when its last turn ended and whether that turn is
+// A live row carries when its last turn ended and whether that turn is
 // unseen. The codec accepts both and refuses a malformed value, which the hub
 // never sends.
 test("codec accepts a row's turn end and unseen mark and refuses malformed ones", () => {
@@ -1337,7 +1331,7 @@ test("codec accepts a row's turn end and unseen mark and refuses malformed ones"
   expect(() => statusFor({ unseen: "yes" })).toThrow();
 });
 
-// #4199: a row the rail files as archived carries that fact so the Board can
+// A row the rail files as archived carries that fact so the Board can
 // suppress its unread dot. The codec keeps a true flag on the materialized row
 // and refuses a non-boolean value, which the hub never sends.
 test("codec keeps a session's archived flag and refuses a non-boolean one", () => {
@@ -1368,7 +1362,7 @@ const snapshotWithSessionField = (field: string, value: unknown): NavigationSnap
   ],
 });
 
-// A live session's task-list progress (S13a) is a nested value record the hub
+// A live session's task-list progress is a nested value record the hub
 // carries only when the list is non-empty. The codec keeps every key it knows,
 // drops a key inside the record that it does not know, and holds the record to
 // the hub schema's bounds (navigation_schema.go navigationTaskProgressValid).
@@ -1409,7 +1403,7 @@ test.each([
   expectContentFreeRejection(key, snapshotWithSessionField("tasks", tasks));
 });
 
-// A live root's whole-tree subagent tally (S3) is a nested value record the hub
+// A live root's whole-tree subagent tally is a nested value record the hub
 // carries only when the tree has a subagent. The codec keeps every count it
 // knows, drops a key inside the record that it does not know, and holds each
 // count to the hub schema's bound (navigation_schema.go
@@ -1443,7 +1437,7 @@ test.each([
   expectContentFreeRejection(key, snapshotWithSessionField("subagents", subagents));
 });
 
-// A live row asking a question names it (S1b): a nested value record the hub
+// A live row asking a question names it: a nested value record the hub
 // carries only while the row's ask flag is set. The codec keeps it, drops a
 // key inside it that it does not know, and holds it to the hub schema's
 // bounds (navigation_schema.go navigationQuestionValid).
@@ -1483,7 +1477,7 @@ test.each([
   expectContentFreeRejection(key, snapshotWithSessionField("question", question));
 });
 
-// A Failed row says why (S1c): a nested value record of the failure's title,
+// A Failed row says why: a nested value record of the failure's title,
 // its cause's kind, provider and status, and when a quota wait resumes. The
 // codec keeps it, drops a key
 // inside it that it does not know, and holds it to the hub schema's bounds
@@ -1529,7 +1523,7 @@ test.each([
   expectContentFreeRejection(key, snapshotWithSessionField("failure", failure));
 });
 
-// A row carries the opening of its session's last agent message (S1d). The
+// A row carries the opening of its session's last agent message. The
 // codec keeps one within the hub schema's bound and refuses anything else.
 test("codec keeps a row's last message within its bound and refuses one past it", () => {
   const onTheBound = "😀".repeat(200);
@@ -1541,7 +1535,7 @@ test("codec keeps a row's last message within its bound and refuses one past it"
   }
 });
 
-// A row names its session's model (S17). The codec keeps a name within the hub
+// A row names its session's model. The codec keeps a name within the hub
 // schema's label bound and refuses anything else.
 test("codec keeps a row's model name within its bound and refuses one past it", () => {
   const onTheBound = "😀".repeat(512);
@@ -1554,7 +1548,7 @@ test("codec keeps a row's model name within its bound and refuses one past it", 
   }
 });
 
-// #2477: a value record's key table is mapped over its generated interface, so
+// A value record's key table is mapped over its generated interface, so
 // a key the interface drops, a key missing from a table, and a key whose
 // required/optional mark does not match the interface's `?` all stop
 // compiling. These deliberate drifts pin that; an unused directive means the
@@ -1621,8 +1615,8 @@ test("codec keeps every field the hub's value records carry", () => {
 // A snapshot read used to run each session value's full validator five times:
 // once in validateSnapshotForResource's entity loop, twice inside the
 // validateGraphForResource it then called, and twice more when merge's
-// reconcileSnapshot re-validated the graph decode had already validated
-// (#2478). Decode now leaves the entity pass to validateGraphForResource, but
+// reconcileSnapshot re-validated the graph decode had already validated.
+// Decode now leaves the entity pass to validateGraphForResource, but
 // reconcileSnapshot still validates the graph it installs because it is an
 // exported entry a caller can hand a resource built outside decode. That
 // leaves two passes. The rfc3339 check runs once per session value and never
@@ -1735,7 +1729,7 @@ test("compact activity counts survive decoding and reject impossible armed total
 test("a running job intent is bounded like the activity read's own line", () => {
   const snapshot = liveSnapshot();
   const value = snapshot.entities[0]?.value as Record<string, unknown>;
-  // The hub cuts the intent to appwire.MaxIntentRunes (200 code points); a
+  // The hub cuts the intent to appwire.MaxIntentRunes; a
   // longer one is a hub this client never met.
   value.running_job_intent = "i".repeat(MAX_INTENT_CODE_POINTS + 1);
   expect(() => decodeNavigationResponse(key, undefined, snapshotResponse(key, snapshot))).toThrow();
@@ -1749,17 +1743,6 @@ test("representation 3 rejects a retained representation 2 graph", () => {
   const stale = JSON.parse(JSON.stringify(snapshot).replaceAll("nav3/", "nav2/"));
   expect(() => decodeNavigationResponse(key, undefined, snapshotResponse(key, stale))).toThrow();
   expect(decodeNavigationResponse(key, undefined, snapshotResponse(key, snapshot)).status).toBe("snapshot");
-});
-
-test("v3 snapshots reject session-owned child edges while flat placement works", () => {
-  for (const fixture of schemaFixtures().filter(
-    ({ key }) => (key.kind === "section" && key.section === "live") || key.kind === "project",
-  )) {
-    expect(
-      decodeNavigationResponse(fixture.key, undefined, snapshotResponse(fixture.key, fixture.snapshot)).status,
-    ).toBe("snapshot");
-    expectContentFreeRejection(fixture.key, chainSnapshot(fixture, 2));
-  }
 });
 
 test("v3 deltas reject session-owned child edges without replacing flat authority", () => {

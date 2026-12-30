@@ -3,6 +3,7 @@ package oracle_test
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,14 +17,17 @@ import (
 // oracle.Reporter (Fatalf + Helper) — the minimal interface that lets a fake
 // stand in for *testing.T here.
 type fakeReporter struct {
-	failed bool
-	msg    string
+	failed  bool
+	msg     string
+	helpers int
+	fatals  int
 }
 
-func (r *fakeReporter) Helper() {}
+func (r *fakeReporter) Helper() { r.helpers++ }
 
 func (r *fakeReporter) Fatalf(format string, args ...any) {
 	r.failed = true
+	r.fatals++
 	// Record the first failure only; the combinators report at most once, but a
 	// misbehaving one that reported twice would be caught by this test's
 	// single-failure expectation regardless.
@@ -173,6 +177,163 @@ func TestAgreesWith(t *testing.T) {
 	assertFails(t, "buggy reference", func(r oracle.Reporter) {
 		oracle.AgreesWith(r, fast, buggy, "ABC", eqString)
 	})
+}
+
+// TestCombinatorsCallAndReportContract pins how often each combinator calls the
+// function under test and how it reports: Helper exactly once, Fatalf exactly
+// once on a violation (never on success), and a non-empty message naming the
+// violated oracle. A combinator that re-ran f, skipped a call, or kept going
+// after Fatalf on a non-aborting reporter would pass the pass/fail checks above
+// but fail here.
+func TestCombinatorsCallAndReportContract(t *testing.T) {
+	assertReport := func(t *testing.T, r *fakeReporter, wantFatals int) {
+		t.Helper()
+		if r.helpers != 1 {
+			t.Fatalf("Helper calls=%d, want 1", r.helpers)
+		}
+		if r.fatals != wantFatals {
+			t.Fatalf("Fatalf calls=%d, want %d", r.fatals, wantFatals)
+		}
+		if wantFatals == 1 && r.msg == "" {
+			t.Fatal("Fatalf did not identify the violated oracle")
+		}
+	}
+
+	fatalsIf := func(broken bool) int {
+		if broken {
+			return 1
+		}
+		return 0
+	}
+
+	t.Run("RoundTrip", func(t *testing.T) {
+		for _, tc := range []struct {
+			name                  string
+			encErr, decErr, lossy bool
+			wantDecCalls          int
+			wantFatals            int
+		}{
+			{name: "faithful", wantDecCalls: 1},
+			{name: "encode error", encErr: true, wantDecCalls: 0, wantFatals: 1},
+			{name: "decode error", decErr: true, wantDecCalls: 1, wantFatals: 1},
+			{name: "lossy decode", lossy: true, wantDecCalls: 1, wantFatals: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				encCalls, decCalls := 0, 0
+				enc := func(n int) (string, error) {
+					encCalls++
+					if tc.encErr {
+						return "", errBoom
+					}
+					return strconv.Itoa(n), nil
+				}
+				dec := func(s string) (int, error) {
+					decCalls++
+					if tc.decErr {
+						return 0, errBoom
+					}
+					n, err := strconv.Atoi(s)
+					if tc.lossy {
+						n++
+					}
+					return n, err
+				}
+				r := &fakeReporter{}
+				oracle.RoundTrip(r, enc, dec, 37, eqInt)
+				if encCalls != 1 || decCalls != tc.wantDecCalls {
+					t.Fatalf("call sequence: enc=%d dec=%d, want enc=1 dec=%d", encCalls, decCalls, tc.wantDecCalls)
+				}
+				assertReport(t, r, tc.wantFatals)
+			})
+		}
+	})
+
+	t.Run("Deterministic", func(t *testing.T) {
+		for _, broken := range []bool{false, true} {
+			calls := 0
+			r := &fakeReporter{}
+			oracle.Deterministic(r, func(n int) int {
+				calls++
+				if broken {
+					return n + calls
+				}
+				return n * n
+			}, 7, eqInt)
+			if calls != 2 {
+				t.Fatalf("broken=%v: calls=%d, want 2", broken, calls)
+			}
+			assertReport(t, r, fatalsIf(broken))
+		}
+	})
+
+	t.Run("Idempotent", func(t *testing.T) {
+		for _, broken := range []bool{false, true} {
+			calls := 0
+			r := &fakeReporter{}
+			oracle.Idempotent(r, func(s string) string {
+				calls++
+				if broken {
+					return s + "x"
+				}
+				return strings.TrimSpace(s)
+			}, " value ", eqString)
+			if calls != 2 {
+				t.Fatalf("broken=%v: calls=%d, want 2", broken, calls)
+			}
+			assertReport(t, r, fatalsIf(broken))
+		}
+	})
+
+	t.Run("Preserves", func(t *testing.T) {
+		for _, broken := range []bool{false, true} {
+			calls := 0
+			r := &fakeReporter{}
+			oracle.Preserves(r, func(s string) string {
+				calls++
+				if broken {
+					return s[1:]
+				}
+				b := []byte(s)
+				slices.Reverse(b)
+				return string(b)
+			}, "abcd", func(s string) int { return len(s) })
+			if calls != 1 {
+				t.Fatalf("broken=%v: calls=%d, want 1", broken, calls)
+			}
+			assertReport(t, r, fatalsIf(broken))
+		}
+	})
+
+	t.Run("AgreesWith", func(t *testing.T) {
+		for _, broken := range []bool{false, true} {
+			leftCalls, rightCalls := 0, 0
+			left := func(n int) int { leftCalls++; return n * 2 }
+			right := func(n int) int {
+				rightCalls++
+				if broken {
+					return n*2 + 1
+				}
+				return n + n
+			}
+			r := &fakeReporter{}
+			oracle.AgreesWith(r, left, right, 19, eqInt)
+			if leftCalls != 1 || rightCalls != 1 {
+				t.Fatalf("broken=%v: calls left=%d right=%d, want 1 and 1", broken, leftCalls, rightCalls)
+			}
+			assertReport(t, r, fatalsIf(broken))
+		}
+	})
+}
+
+// DeepEqual is a pure comparison: it matches structurally equal values, rejects
+// differing ones, and has no reporter to touch.
+func TestDeepEqualComparesStructurally(t *testing.T) {
+	if !oracle.DeepEqual([]int{1, 2}, []int{1, 2}) {
+		t.Fatal("DeepEqual rejected structurally equal slices")
+	}
+	if oracle.DeepEqual([]int{1, 2}, []int{2, 1}) {
+		t.Fatal("DeepEqual accepted slices that differ in order")
+	}
 }
 
 // TestReporterIsSatisfiedByTestingT documents (and compiles-checks) that a real

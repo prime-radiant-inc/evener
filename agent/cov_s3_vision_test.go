@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
@@ -61,33 +60,10 @@ func TestVisionPromptContractIsUnconditional(t *testing.T) {
 	}
 }
 
-// s3cov_visionSession wires a session whose fake adapter records the last vision
-// request and returns the scripted response.
-func s3cov_visionSession(t *testing.T, cfg SessionConfig, step func(req llm.Request) llm.Response) *Session {
-	t.Helper()
-	dir := t.TempDir()
-	if cfg.StateDir == "" {
-		cfg.StateDir = dir
-	}
-	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", step))
-	profile := NewOpenAIProfile("o3-mini")
-	sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(dir), cfg)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	t.Cleanup(func() { sess.Close() })
-	go func() {
-		for range sess.Events() {
-		}
-	}()
-	return sess
-}
-
 func TestS3Cov_DescribeImage_EmptyData(t *testing.T) {
 	t.Parallel()
 	called := false
-	sess := s3cov_visionSession(t, SessionConfig{}, func(req llm.Request) llm.Response {
+	sess := newVisionSession(t, SessionConfig{}, func(req llm.Request) llm.Response {
 		called = true
 		return llm.Response{Message: llm.Assistant("x")}
 	})
@@ -102,7 +78,7 @@ func TestS3Cov_DescribeImage_EmptyData(t *testing.T) {
 func TestS3Cov_DescribeImage_ExplorerSkips(t *testing.T) {
 	t.Parallel()
 	called := false
-	sess := s3cov_visionSession(t, SessionConfig{AgentName: "explorer"}, func(req llm.Request) llm.Response {
+	sess := newVisionSession(t, SessionConfig{AgentName: "explorer"}, func(req llm.Request) llm.Response {
 		called = true
 		return llm.Response{Message: llm.Assistant("x")}
 	})
@@ -115,7 +91,7 @@ func TestS3Cov_DescribeImage_ExplorerSkips(t *testing.T) {
 func TestS3Cov_DescribeImage_PDFDocumentPart(t *testing.T) {
 	t.Parallel()
 	var sawDocument bool
-	sess := s3cov_visionSession(t, SessionConfig{}, func(req llm.Request) llm.Response {
+	sess := newVisionSession(t, SessionConfig{}, func(req llm.Request) llm.Response {
 		for _, m := range req.Messages {
 			for _, p := range m.Content {
 				if p.Kind == llm.ContentDocument && p.Document != nil {
@@ -165,7 +141,7 @@ func TestS3Cov_DescribeImage_ErrorReturnsEmpty(t *testing.T) {
 func TestS3Cov_DescribeImage_DoesNotPinDetail(t *testing.T) {
 	t.Parallel()
 	var detail string
-	sess := s3cov_visionSession(t, SessionConfig{}, func(req llm.Request) llm.Response {
+	sess := newVisionSession(t, SessionConfig{}, func(req llm.Request) llm.Response {
 		for _, m := range req.Messages {
 			for _, p := range m.Content {
 				if p.Kind == llm.ContentImage && p.Image != nil {

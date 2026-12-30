@@ -140,25 +140,12 @@ func pageWindowTestTurns(selected []appwire.Turn, window appwire.ThreadTurnWindo
 	return selected[start:], selected[:start]
 }
 
-func TestManagerWindowReadWalksBoundedUpstreamPages(t *testing.T) {
-	const sessionID = "bounded-window-upstream"
-	const ref = "local:" + sessionID
-	const upstreamCap = 12 << 10
-	const budget = 16 << 10
-
-	daemon := &boundedWindowDaemon{capBytes: upstreamCap}
-	for i := range 12 {
-		id := fmt.Sprintf("turn-%02d", i+1)
-		position := appwire.ThreadItemPosition{Entry: uint64(i + 1)}
-		daemon.turns = append(daemon.turns, appwire.Turn{
-			ID: id, Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFragment,
-			Items: []appwire.ThreadItem{{
-				ID: id + "-message", Type: "userMessage", TurnID: id, TranscriptKey: id + "-message",
-				Text: strings.Repeat(fmt.Sprintf("%02d", i+1), 2_000), Position: &position, Version: 1,
-			}},
-		})
-	}
-	httpServer := httptest.NewServer(daemon.handler(sessionID, ref))
+// newWindowReadHub serves handler from a test HTTP server, points a local
+// daemon source at it, and builds the source registry, hub config, server,
+// session operations and manager caller the window-read tests invoke.
+func newWindowReadHub(t *testing.T, handler http.Handler, sessionID, ref string) (*sessionOperations, appwire.ManagerView) {
+	t.Helper()
+	httpServer := httptest.NewServer(handler)
 	t.Cleanup(httpServer.Close)
 
 	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
@@ -179,24 +166,27 @@ func TestManagerWindowReadWalksBoundedUpstreamPages(t *testing.T) {
 	server := appserver.NewServer(appserver.ServerConfig{})
 	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
 	caller := appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}
+	return owner, caller
+}
 
-	page := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{
+// managerWindowRead sends one turn-window read for ref and returns the
+// response's turns page.
+func managerWindowRead(t *testing.T, owner *sessionOperations, caller appwire.ManagerView, ref string, window appwire.ThreadTurnWindow, itemTypes []string, budget int) *appwire.ThreadHistoryTurnsListResponse {
+	t.Helper()
+	return managerInvoke(t, owner, caller, appwire.SessionOperationRequest{
 		Turns: &appwire.ThreadTurnsListParams{
 			Ref:               ref,
-			TurnWindow:        &appwire.ThreadTurnWindow{Latest: 12},
-			ItemTypes:         []string{"messages"},
+			TurnWindow:        &window,
+			ItemTypes:         itemTypes,
 			WindowBudgetBytes: budget,
 		},
 	}).Turns
-	if page == nil {
-		t.Fatal("Manager windowed read returned no turns page")
-	}
-	if daemon.pageCalls < 2 {
-		t.Fatalf("hub read %d upstream window page(s), want more than one bounded page", daemon.pageCalls)
-	}
-	if daemon.maxResponseBytes > upstreamCap {
-		t.Fatalf("upstream page response is %d bytes, transfer cap %d", daemon.maxResponseBytes, upstreamCap)
-	}
+}
+
+// assertWithinBudget checks that the response reports the requested window
+// budget and that its encoded turns fit in that budget.
+func assertWithinBudget(t *testing.T, page *appwire.ThreadHistoryTurnsListResponse, budget int) {
+	t.Helper()
 	if page.Window == nil || page.Window.EffectiveBudgetBytes != budget {
 		t.Fatalf("window result = %+v, want the requested %d-byte budget", page.Window, budget)
 	}
@@ -206,97 +196,125 @@ func TestManagerWindowReadWalksBoundedUpstreamPages(t *testing.T) {
 	}
 	if len(encoded) > page.Window.EffectiveBudgetBytes {
 		t.Fatalf("served page is %d bytes, budget %d", len(encoded), page.Window.EffectiveBudgetBytes)
-	}
-	if len(page.Data) < 3 {
-		t.Fatalf("served %d turn(s), want the page filled from the walked pages", len(page.Data))
-	}
-	if page.Window.WithheldTurns == 0 || page.Window.ContinuationCursor == "" {
-		t.Fatalf("window result = %+v, want the unwalked turns withheld with a continuation", page.Window)
-	}
-	for _, turn := range page.Data {
-		for _, item := range turn.Items {
-			if item.Type != "userMessage" {
-				t.Fatalf("served item type %q, want only messages", item.Type)
-			}
-		}
 	}
 }
 
-func TestManagerSinceWindowReadWalksBoundedUpstreamPages(t *testing.T) {
-	const sessionID = "bounded-since-upstream"
-	const ref = "local:" + sessionID
+// assertWithinUpstreamCap checks that the largest upstream response stayed
+// within the transfer cap.
+func assertWithinUpstreamCap(t *testing.T, responseBytes, capBytes int) {
+	t.Helper()
+	if responseBytes > capBytes {
+		t.Fatalf("upstream page response is %d bytes, transfer cap %d", responseBytes, capBytes)
+	}
+}
+
+func TestManagerWindowReadWalksBoundedUpstreamPages(t *testing.T) {
 	const upstreamCap = 12 << 10
 	const budget = 16 << 10
-
-	daemon := &boundedWindowDaemon{capBytes: upstreamCap}
-	for i := range 13 {
-		id := fmt.Sprintf("turn-%02d", i)
-		position := appwire.ThreadItemPosition{Entry: uint64(i + 1)}
-		daemon.turns = append(daemon.turns, appwire.Turn{
-			ID: id, Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFragment,
-			Items: []appwire.ThreadItem{{
-				ID: id + "-message", Type: "userMessage", TurnID: id, TranscriptKey: id + "-message",
-				Text: strings.Repeat(fmt.Sprintf("%02d", i), 2_000), Position: &position, Version: 1,
-			}},
-		})
-	}
-	httpServer := httptest.NewServer(daemon.handler(sessionID, ref))
-	t.Cleanup(httpServer.Close)
-
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(httpServer.URL, "http"),
-				SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
-				WorkspaceRef: ref, InstanceID: sessionID,
+	tests := []struct {
+		name              string
+		sessionID         string
+		turnCount         int
+		firstTurnNumber   int
+		turnWindow        appwire.ThreadTurnWindow
+		itemTypes         []string
+		itemType          string
+		minTurns          int
+		firstTurnID       string
+		trimmedEnd        string
+		noPageMessage     string
+		tooFewMessage     func([]appwire.Turn) string
+		firstTurnMessage  func([]appwire.Turn) string
+		trimmedEndMessage string
+	}{
+		{
+			name:            "latest window serves from turn-10 with oldest trimmed",
+			sessionID:       "bounded-window-upstream",
+			turnCount:       12,
+			firstTurnNumber: 1,
+			turnWindow:      appwire.ThreadTurnWindow{Latest: 12},
+			itemTypes:       []string{"messages"},
+			itemType:        "userMessage",
+			minTurns:        3,
+			firstTurnID:     "turn-10",
+			trimmedEnd:      "oldest",
+			noPageMessage:   "Manager windowed read returned no turns page",
+			tooFewMessage: func(turns []appwire.Turn) string {
+				return fmt.Sprintf("served %d turn(s), want the page filled from the walked pages", len(turns))
 			},
-			SessionID:         sessionID,
-			CapabilitiesKnown: true,
-			Capabilities:      appwire.ThreadCapabilities{WindowRead: true},
-		}}
-	}, httpServer.Client())
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{})
-	server := appserver.NewServer(appserver.ServerConfig{})
-	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
-	caller := appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}
-
-	page := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{
-		Turns: &appwire.ThreadTurnsListParams{
-			Ref:               ref,
-			TurnWindow:        &appwire.ThreadTurnWindow{Since: "turn-00", Limit: 12},
-			ItemTypes:         []string{"messages"},
-			WindowBudgetBytes: budget,
+			firstTurnMessage: func(turns []appwire.Turn) string {
+				return fmt.Sprintf("served turns = %v, want the page to start with turn-10", turnIDsFromTurns(turns))
+			},
+			trimmedEndMessage: "trimmed end = %q, want oldest",
 		},
-	}).Turns
-	if page == nil {
-		t.Fatal("Manager since window returned no turns page")
+		{
+			name:            "since window serves from turn-01 with newest trimmed",
+			sessionID:       "bounded-since-upstream",
+			turnCount:       13,
+			firstTurnNumber: 0,
+			turnWindow:      appwire.ThreadTurnWindow{Since: "turn-00", Limit: 12},
+			itemTypes:       []string{"messages"},
+			itemType:        "userMessage",
+			minTurns:        2,
+			firstTurnID:     "turn-01",
+			trimmedEnd:      "newest",
+			noPageMessage:   "Manager since window returned no turns page",
+			tooFewMessage: func(turns []appwire.Turn) string {
+				return fmt.Sprintf("served turns start at %+v, want the oldest unseen turn first", turns)
+			},
+			firstTurnMessage: func(turns []appwire.Turn) string {
+				return fmt.Sprintf("served turns start at %+v, want the oldest unseen turn first", turns)
+			},
+			trimmedEndMessage: "trimmed end = %q, want newest",
+		},
 	}
-	if daemon.pageCalls < 2 {
-		t.Fatalf("hub read %d upstream window page(s), want more than one bounded page", daemon.pageCalls)
-	}
-	if daemon.maxResponseBytes > upstreamCap {
-		t.Fatalf("upstream page response is %d bytes, transfer cap %d", daemon.maxResponseBytes, upstreamCap)
-	}
-	if page.Window == nil || page.Window.EffectiveBudgetBytes != budget {
-		t.Fatalf("window result = %+v, want the requested %d-byte budget", page.Window, budget)
-	}
-	encoded, err := json.Marshal(page.Data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(encoded) > page.Window.EffectiveBudgetBytes {
-		t.Fatalf("served page is %d bytes, budget %d", len(encoded), page.Window.EffectiveBudgetBytes)
-	}
-	if len(page.Data) < 2 || page.Data[0].ID != "turn-01" {
-		t.Fatalf("served turns start at %+v, want the oldest unseen turn first", page.Data)
-	}
-	if page.Window.WithheldTurns == 0 || page.Window.ContinuationCursor == "" {
-		t.Fatalf("window result = %+v, want the unwalked turns withheld with a continuation", page.Window)
-	}
-	if page.Window.TrimmedEnd != "newest" {
-		t.Fatalf("trimmed end = %q, want newest", page.Window.TrimmedEnd)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ref := "local:" + test.sessionID
+			daemon := &boundedWindowDaemon{capBytes: upstreamCap}
+			for i := range test.turnCount {
+				number := i + test.firstTurnNumber
+				id := fmt.Sprintf("turn-%02d", number)
+				position := appwire.ThreadItemPosition{Entry: uint64(i + 1)}
+				daemon.turns = append(daemon.turns, appwire.Turn{
+					ID: id, Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFragment,
+					Items: []appwire.ThreadItem{{
+						ID: id + "-message", Type: test.itemType, TurnID: id, TranscriptKey: id + "-message",
+						Text: strings.Repeat(fmt.Sprintf("%02d", number), 2_000), Position: &position, Version: 1,
+					}},
+				})
+			}
+			owner, caller := newWindowReadHub(t, daemon.handler(test.sessionID, ref), test.sessionID, ref)
+
+			page := managerWindowRead(t, owner, caller, ref, test.turnWindow, test.itemTypes, budget)
+			if page == nil {
+				t.Fatal(test.noPageMessage)
+			}
+			if daemon.pageCalls < 2 {
+				t.Fatalf("hub read %d upstream window page(s), want more than one bounded page", daemon.pageCalls)
+			}
+			assertWithinUpstreamCap(t, daemon.maxResponseBytes, upstreamCap)
+			assertWithinBudget(t, page, budget)
+			if len(page.Data) < test.minTurns {
+				t.Fatal(test.tooFewMessage(page.Data))
+			}
+			if len(page.Data) == 0 || page.Data[0].ID != test.firstTurnID {
+				t.Fatal(test.firstTurnMessage(page.Data))
+			}
+			if page.Window.WithheldTurns == 0 || page.Window.ContinuationCursor == "" {
+				t.Fatalf("window result = %+v, want the unwalked turns withheld with a continuation", page.Window)
+			}
+			for _, turn := range page.Data {
+				for _, item := range turn.Items {
+					if item.Type != test.itemType {
+						t.Fatalf("served item type %q, want only messages", item.Type)
+					}
+				}
+			}
+			if page.Window.TrimmedEnd != test.trimmedEnd {
+				t.Fatalf(test.trimmedEndMessage, page.Window.TrimmedEnd)
+			}
+		})
 	}
 }
 
@@ -412,55 +430,17 @@ func TestManagerWindowReadResumesInsideAnOversizedTurn(t *testing.T) {
 			Text: strings.Repeat(strconv.Itoa(i), 4<<10), Position: &position, Version: 1,
 		})
 	}
-	httpServer := httptest.NewServer(daemon.handler(sessionID, ref))
-	t.Cleanup(httpServer.Close)
+	owner, caller := newWindowReadHub(t, daemon.handler(sessionID, ref), sessionID, ref)
 
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(httpServer.URL, "http"),
-				SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
-				WorkspaceRef: ref, InstanceID: sessionID,
-			},
-			SessionID:         sessionID,
-			CapabilitiesKnown: true,
-			Capabilities:      appwire.ThreadCapabilities{WindowRead: true},
-		}}
-	}, httpServer.Client())
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{})
-	server := appserver.NewServer(appserver.ServerConfig{})
-	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
-	caller := appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}
-
-	page := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{
-		Turns: &appwire.ThreadTurnsListParams{
-			Ref:               ref,
-			TurnWindow:        &appwire.ThreadTurnWindow{Latest: 1},
-			ItemTypes:         []string{"messages"},
-			WindowBudgetBytes: budget,
-		},
-	}).Turns
+	page := managerWindowRead(t, owner, caller, ref, appwire.ThreadTurnWindow{Latest: 1}, []string{"messages"}, budget)
 	if page == nil {
 		t.Fatal("Manager windowed read returned no turns page")
 	}
 	if daemon.pageCalls < 2 || daemon.resumeCalls < 1 {
 		t.Fatalf("hub read %d page(s) with %d intra-turn resume(s), want the rest of the oversized turn", daemon.pageCalls, daemon.resumeCalls)
 	}
-	if daemon.maxResponseBytes > upstreamCap {
-		t.Fatalf("upstream page response is %d bytes, transfer cap %d", daemon.maxResponseBytes, upstreamCap)
-	}
-	if page.Window == nil || page.Window.EffectiveBudgetBytes != budget {
-		t.Fatalf("window result = %+v, want the requested %d-byte budget", page.Window, budget)
-	}
-	encoded, err := json.Marshal(page.Data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(encoded) > page.Window.EffectiveBudgetBytes {
-		t.Fatalf("served page is %d bytes, budget %d", len(encoded), page.Window.EffectiveBudgetBytes)
-	}
+	assertWithinUpstreamCap(t, daemon.maxResponseBytes, upstreamCap)
+	assertWithinBudget(t, page, budget)
 	if len(page.Data) != 1 || page.Data[0].ID != "turn-1" {
 		t.Fatalf("served turns = %v, want the one selected turn", turnIDsFromTurns(page.Data))
 	}
@@ -495,36 +475,9 @@ func TestManagerWindowReadKeepsGatheredPageWhenDaemonRefusesResume(t *testing.T)
 			Text: strings.Repeat("x", 2<<10), Position: &position, Version: 1,
 		})
 	}
-	httpServer := httptest.NewServer(daemon.handler(sessionID, ref))
-	t.Cleanup(httpServer.Close)
+	owner, caller := newWindowReadHub(t, daemon.handler(sessionID, ref), sessionID, ref)
 
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(httpServer.URL, "http"),
-				SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
-				WorkspaceRef: ref, InstanceID: sessionID,
-			},
-			SessionID:         sessionID,
-			CapabilitiesKnown: true,
-			Capabilities:      appwire.ThreadCapabilities{WindowRead: true},
-		}}
-	}, httpServer.Client())
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{})
-	server := appserver.NewServer(appserver.ServerConfig{})
-	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
-	caller := appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}
-
-	page := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{
-		Turns: &appwire.ThreadTurnsListParams{
-			Ref:               ref,
-			TurnWindow:        &appwire.ThreadTurnWindow{Latest: 1},
-			ItemTypes:         []string{"messages"},
-			WindowBudgetBytes: budget,
-		},
-	}).Turns
+	page := managerWindowRead(t, owner, caller, ref, appwire.ThreadTurnWindow{Latest: 1}, []string{"messages"}, budget)
 	if page == nil {
 		t.Fatal("Manager windowed read returned no turns page")
 	}
@@ -607,35 +560,9 @@ func TestManagerWindowReadGathersPagesUnderFencedSnapshots(t *testing.T) {
 			}},
 		})
 	}
-	httpServer := httptest.NewServer(daemon.fencedWindowHandler(t, sessionID, ref))
-	t.Cleanup(httpServer.Close)
+	owner, caller := newWindowReadHub(t, daemon.fencedWindowHandler(t, sessionID, ref), sessionID, ref)
 
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(httpServer.URL, "http"),
-				SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
-				WorkspaceRef: ref, InstanceID: sessionID,
-			},
-			SessionID:         sessionID,
-			CapabilitiesKnown: true,
-			Capabilities:      appwire.ThreadCapabilities{WindowRead: true},
-		}}
-	}, httpServer.Client())
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{})
-	server := appserver.NewServer(appserver.ServerConfig{})
-	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
-	caller := appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}
-
-	page := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{
-		Turns: &appwire.ThreadTurnsListParams{
-			Ref:               ref,
-			TurnWindow:        &appwire.ThreadTurnWindow{Latest: 12},
-			WindowBudgetBytes: budget,
-		},
-	}).Turns
+	page := managerWindowRead(t, owner, caller, ref, appwire.ThreadTurnWindow{Latest: 12}, nil, budget)
 	if page == nil {
 		t.Fatal("Manager windowed read returned no turns page")
 	}

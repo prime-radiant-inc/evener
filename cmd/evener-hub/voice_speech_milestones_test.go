@@ -51,9 +51,7 @@ CREATE TRIGGER count_speech_update AFTER UPDATE ON voice_speech BEGIN UPDATE spe
 			const reply = "milestone-reply-631"
 			f.admit(t, "milestone-input-631", false)
 			f.next(t).RespondToolCall("communicate", communicateArgs(reply))
-			start := voiceJourneyEvent(t, f.device, "speech_start")
-			peer := f.openSpeaker(t)
-			delivery := f.speechRequest(t, peer, start, reply)
+			peer, delivery := voiceStartSpeech(t, f, reply)
 			checkWrites("delivery start", true)
 			const response, first, second = "milestone-response", "milestone-first", "milestone-second"
 			const samples = 240

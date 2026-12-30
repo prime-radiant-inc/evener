@@ -13,9 +13,12 @@ note is saved, the server removes terminal control characters, turns `\r\n` and
 start and end, keeps at most one blank line in a row, and limits the note to
 1000 characters, without leaving a space or line break at the end. The web
 Notes panel and the phone's Notes & links sheet show the saved lines as
-written. The web's collapsed notes summary keeps the lines but clamps to three,
-and the phone's notes bar joins the lines into one line. Link labels are
-single-line, so their line breaks become spaces.
+written. The web's collapsed notes summary keeps the lines but clamps to three.
+Link labels are single-line, so their line breaks become spaces.
+
+The session publishes both notes and the link list as [one saved snapshot](../../agent/internal/notes/state.go).
+While a save is pending, `notes_read` and the agent's context still see the
+previous snapshot. A failed save leaves that snapshot in place.
 
 The model sees both notes in its shared-notes context and in `notes_read`
 output as `Human:` and `Agent:` fields. Continuation lines of a multi-line note
@@ -60,7 +63,15 @@ A saved response only acknowledges the draft that was submitted. Typing while an
 
 If a save is refused, the panel keeps your draft and shows the error. Edit or refocus and leave the field to schedule another attempt. An uncertain transport outcome stays in the durable outbox and reconnects using the same request identity, rather than sending a second independent notification. A blocked outcome waits for session recovery. Submitted drafts survive reload through that outbox; edits not yet submitted are browser-memory drafts and do not survive a full reload.
 
-A save will not proceed if the session ends, loses notes capability, or changes instance before its deadline. Read-only sessions continue to show saved notes; links live in the Overview sidebar's Links tab.
+Tabs of one browser share that outbox, and any of them can send the save. A tab that shows a waiting save it did not send keeps showing it until the save no longer waits and the session's note has arrived; it then shows the session's note, without calling the save its own, and follows later changes. A save that merely disappears from the outbox is not reported as saved, and text typed in a tab is kept until the session holds it; text typed over such a save becomes an unsaved draft once the save is settled. A canceled or refused save shown in another tab ends the same way once a newer save replaces it.
+
+A save that falls due waits until the session is open, connected and takes notes, and is then sent once, unless the session changed during the wait as described below. The iPhone app sends a kept note under the same condition. The words stay in the draft meanwhile, and the panel says "Not saved yet." instead of an error; focusing the editor takes the waiting save back, so only the newest words are saved. A waiting save survives closing the panel but, like other unsent edits, not a full reload. A session that has ended or was deleted refuses the save instead.
+
+A waiting save belongs to the conversation and the note it fell due against. If the conversation is cleared during the wait, the save is not sent into the new one: the draft keeps its words and the panel says "Not saved. This conversation was cleared." If your saved note is changed on another device or in another tab during the wait, the newer note stays, the draft keeps its words, and the panel says "Not saved. The note was changed elsewhere." A session's note that already holds the draft's words, or those of its own earlier save, is no such change. Neither notice is final: leaving the editor again, with or without an edit, schedules a new save into the conversation as it is then. A session this tab has not read when the save falls due gives no conversation to compare, so the save goes to the one it reads. A change during the 10 seconds before the save falls due does not stop it.
+
+The panel's error gives the hub's own reason when it refused the save. A failure in the browser itself is reported without its technical text.
+
+While a session cannot take notes, its panel is read-only: it continues to show saved notes, and a draft that differs from your saved note stays readable in its place, with the error if its save failed. The collapsed summary follows the same rule. A draft with every word removed leaves the saved note in view. When the session takes notes again, the editor returns with the same draft. Links live in the Overview sidebar's Links tab.
 
 ## Transcript updates
 

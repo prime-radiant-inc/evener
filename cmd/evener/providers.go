@@ -588,7 +588,7 @@ func parseCredentialHeaders(pairs []string) (map[string]string, error) {
 			return nil, fmt.Errorf("--credential-header: %w", err)
 		}
 		if err := registry.CheckCredentialHeaderValue(v); err != nil {
-			return nil, fmt.Errorf("--credential-header %s: %w (a value is an auth scheme word and $VARIABLE references, as in %s=Bearer $PORTKEY_KEY)", k, err, k)
+			return nil, fmt.Errorf("--credential-header %s: %w (a value is an auth scheme word and $VARIABLE references, as in %s=Bearer $PORTKEY_API_KEY)", k, err, k)
 		}
 	}
 	return headers, nil

@@ -346,7 +346,7 @@ func writeDefinitionFile(path string, def Definition) error {
 	if err != nil {
 		return fmt.Errorf("encode schedule %s: %w", def.ID, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), stateDirMode); err != nil {
+	if err := fsatomic.MkdirAll(filepath.Dir(path), stateDirMode); err != nil {
 		return fmt.Errorf("create schedule dir: %w", err)
 	}
 	if err := fsatomic.Write(path, data, stateFileMode); err != nil && !errors.Is(err, fsatomic.ErrPublished) {

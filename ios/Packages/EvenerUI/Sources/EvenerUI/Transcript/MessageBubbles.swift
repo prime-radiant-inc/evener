@@ -1,3 +1,4 @@
+import AppWireTypes
 import EvenerCore
 import EvenerDesign
 import EvenerMarkdown
@@ -13,7 +14,39 @@ private enum BubbleMetrics {
     static let leadingRoom: CGFloat = 44
 }
 
-/// A message the person sent, as the thread recorded it.
+private extension SessionActor {
+    var assigningAgent: String? { kind == "agent" ? agentRef : nil }
+
+    @MainActor @ViewBuilder var assignmentCaption: some View {
+        if let assigningAgent {
+            Text("Assigned by \(assigningAgent)", comment: "Under an assigned task. The placeholder is the assigning agent’s reference.")
+                .textStyle(.caption)
+                .foregroundStyle(Theme.inkTertiary)
+        }
+    }
+}
+
+struct ManagerSenderLink: View {
+    let ref: String
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        Button { app.router.push(.session(ref: ref)) } label: {
+            HStack(spacing: 4) {
+                Text("Manager · \(ref)", comment: "The session that sent a message. Opens that conversation.")
+                    .textStyle(.caption)
+                Image(systemName: "chevron.forward").accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.accentInk)
+            .frame(minHeight: Metrics.minimumTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("message.manager.\(ref)")
+    }
+}
+
+/// A message the person sent or a task another agent assigned.
 struct PersonBubble: View, Equatable {
     let message: UserMessage
     /// The words Find looks for, marked where they stand; "" for none.
@@ -39,20 +72,23 @@ struct PersonBubble: View, Equatable {
                 .deliveredMessageBubble()
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
                 .messageMenu(text: message.text, fork: forkAction)
-            if message.steered {
-                Text("Sent while the agent worked", comment: "Under a message the person steered into a running turn.")
-                    .textStyle(.caption)
-                    .foregroundStyle(Theme.inkTertiary)
-            }
+            message.actor?.assignmentCaption.accessibilityHidden(true)
         }
         .padding(.leading, BubbleMetrics.leadingRoom)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("You: \(message.text)", comment: "VoiceOver label of a message the person sent. The placeholder is the message."))
+        .accessibilityLabel(Text(voiceOverLabel), isEnabled: message.actor?.managerSessionRef == nil)
         .accessibilityIdentifier("transcript.row.user")
         .alert("Couldn’t fork this message", isPresented: Binding(
             get: { forkError != nil }, set: { if !$0 { forkError = nil } })
         ) { Button("OK") {} } message: { Text(verbatim: forkError ?? "") }
+    }
+
+    var voiceOverLabel: LocalizedStringResource {
+        if let assigningAgent = message.actor?.assigningAgent {
+            return LocalizedStringResource("Agent \(assigningAgent): \(message.text)", comment: "VoiceOver label of an assigned task. The placeholders are the assigning agent’s reference and the task.")
+        }
+        return LocalizedStringResource("You: \(message.text)", comment: "VoiceOver label of a message the person sent. The placeholder is the message.")
     }
 
     private var forkAction: (() -> Void)? {
@@ -74,14 +110,19 @@ struct PersonBubble: View, Equatable {
 struct PendingBubble: View, Equatable {
     let pending: PendingRow
     let model: ThreadModel?
+    let composer: ComposerStore
+    @State private var notDiscarded = false
 
     nonisolated static func == (lhs: PendingBubble, rhs: PendingBubble) -> Bool {
-        lhs.pending == rhs.pending && lhs.model == rhs.model
+        lhs.pending == rhs.pending && lhs.model == rhs.model && lhs.composer === rhs.composer
     }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous)
+        // Read here, in the body, so that a change draws this equatable view again.
+        let canDiscard = isLocal && composer.actions(for: pending).contains(.remove)
         VStack(alignment: .trailing, spacing: 4) {
+            if let ref = pending.managerRef { ManagerSenderLink(ref: ref) }
             VStack(alignment: .leading, spacing: 5) {
                 if !pending.text.isEmpty {
                     Text(verbatim: pending.text)
@@ -93,6 +134,20 @@ struct PendingBubble: View, Equatable {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .overlay { shape.strokeBorder(Theme.edge, style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
+                .contentShape(.contextMenuPreview, shape)
+                .contextMenu {
+                    if canDiscard {
+                        Button(role: .destructive, action: discard) {
+                            Label {
+                                Text("Discard", comment: "Action on a message that only this phone holds: drop it.")
+                            } icon: {
+                                Image(systemName: "trash")
+                            }
+                        }
+                        .accessibilityIdentifier("transcript.pending.discard")
+                    }
+                }
+            pending.actor?.assignmentCaption
             Label {
                 state
             } icon: {
@@ -103,15 +158,35 @@ struct PendingBubble: View, Equatable {
         }
         .padding(.leading, BubbleMetrics.leadingRoom)
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: pending.managerRef == nil ? .combine : .contain)
         .accessibilityIdentifier("transcript.pending")
+        .alert("Couldn't save that on this iPhone", isPresented: $notDiscarded) { Button("OK") {} }
+    }
+
+    /// The message is this phone's own or the session's pending input, not an
+    /// entry of the session's queue, whose actions are the dock's.
+    private var isLocal: Bool {
+        if case .pending = pending.origin { return true }
+        return false
+    }
+
+    private func discard() {
+        Task {
+            do {
+                try await composer.remove(pending)
+            } catch WaitingMessageError.unavailable {
+                // It went out before the press landed.
+            } catch {
+                notDiscarded = true
+            }
+        }
     }
 
     private var symbol: String {
         switch pending.state {
+        case _ where pending.awaitsHistory: "clock"
         case .sending: "arrow.up.circle"
-        case .queued: "clock"
-        case .held: "pause.circle"
+        case .queued, .nextTurn, .held: "clock"
         case .uncertain: "questionmark.circle"
         }
     }
@@ -119,9 +194,11 @@ struct PendingBubble: View, Equatable {
     private var state: Text {
         let words: Text =
             switch pending.state {
+            case _ where pending.awaitsHistory: Text("Conversation couldn’t load")
             case .sending: Text("Sending", comment: "Under a message on its way to the hub.")
             case .queued: Text("Queued", comment: "Under a message waiting in the session's queue for the turn to end.")
-            case .held: Text("Held in the queue", comment: "Under a queued message of a session that is at rest.")
+            case .nextTurn: Text("Delivers with the next turn", comment: "Under a message the session has while no turn runs.")
+            case .held: Text("Queued · sends with the next turn", comment: "Under a queued message while the session rests.")
             case .uncertain: Text("Sent, not confirmed", comment: "Under a message that went out with no answer from the hub yet.")
             }
         guard pending.attachmentCount > 0 else { return words }

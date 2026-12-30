@@ -80,9 +80,9 @@ func (e *LocalExecutionEnvironment) resolveWrite(path string) (string, error) {
 
 // ensureWritePath imposes no workspace boundary on unrestricted off sessions.
 // Confined policies permit the workspace root and, only after that check fails,
-// the one scratch root already allocated to this environment. The scratch
-// fallback is used on platforms without the fd layer; Linux and macOS
-// route matching operations through scratchSandboxFor first. It deliberately
+// the session scratch and temp directories already allocated to this
+// environment. That fallback is used on platforms without the fd layer; Linux and
+// macOS route matching operations through scratchSandboxFor first. It deliberately
 // uses symlink-aware best-effort canonicalization and never treats a
 // caller-supplied absolute path as a grant.
 func (e *LocalExecutionEnvironment) ensureWritePath(abs string) error {
@@ -92,8 +92,10 @@ func (e *LocalExecutionEnvironment) ensureWritePath(abs string) error {
 	if err := e.ensureUnderRoot(abs); err == nil {
 		return nil
 	}
-	if scratch := e.allocatedSessionScratchPath(); scratch != "" && pathWithinRoot(abs, scratch) {
-		return nil
+	for _, dir := range e.sessionDirPaths().List() {
+		if pathWithinRoot(abs, dir) {
+			return nil
+		}
 	}
 	return fmt.Errorf("is outside working directory %q", e.RootDir)
 }
@@ -157,6 +159,18 @@ func (e *LocalExecutionEnvironment) ReadablePath(tool, path string) (string, err
 	default:
 		return "", fs.deny(tool, abs, denyReasonOutsideRead)
 	}
+}
+
+// CheckReadableFile verifies that an already-opened file's canonical kernel
+// path is readable under the active file-tool policy. An unconfined
+// environment allows the file without inspecting it.
+func (e *LocalExecutionEnvironment) CheckReadableFile(tool, path string, f *os.File) error {
+	fs := e.sandbox()
+	if fs == nil {
+		return nil
+	}
+	defer fs.release()
+	return fs.checkReadableFile(tool, path, f)
 }
 
 // EnsureUnderRoot validates an already-resolved absolute path against the working

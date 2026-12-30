@@ -9,24 +9,6 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 )
 
-// writeJobsEvents appends events to a session's jobs.jsonl via the real Store,
-// so the on-disk bytes are exactly what evener writes.
-func writeJobsEvents(t testing.TB, jobsPath string, events []jobstore.Event) {
-	t.Helper()
-	st, err := jobstore.OpenNoSync(jobsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range events {
-		if err := st.Append(e); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func key(visible, watchID, target, sendTo, gen string) jobstore.WatchSendKey {
 	return jobstore.WatchSendKey{
 		VisibleSessionID:        visible,
@@ -113,97 +95,141 @@ func findWatch(r WatchReport, watchID string) *WatchView {
 	return nil
 }
 
-func TestWatches_CoalescingCollapse(t *testing.T) {
+// Not parallel: rows share one fixture built once.
+func TestWatches_Report(t *testing.T) {
 	base, sid := watchesFixture(t)
 	r, err := Watches(t.Context(), base, sid, WatchOpts{})
 	if err != nil {
 		t.Fatalf("Watches: %v", err)
 	}
-	w1 := findWatch(r, "w1")
-	if w1 == nil {
-		t.Fatal("w1 missing from report")
-	}
-	if w1.PendingLines != 5 {
-		t.Errorf("PendingLines = %d, want 5 (raw pending events)", w1.PendingLines)
-	}
-	if w1.DistinctDeliveries != 3 {
-		t.Errorf("DistinctDeliveries = %d, want 3 (d1 delivered, d2 dropped, d3 evicted)", w1.DistinctDeliveries)
-	}
-	if w1.Delivered != 1 || w1.Dropped != 1 || w1.Evicted != 1 {
-		t.Errorf("terminal breakdown = %d/%d/%d, want 1/1/1", w1.Delivered, w1.Dropped, w1.Evicted)
-	}
-	if !w1.Coalesced {
-		t.Error("Coalesced should be true (5 pending lines collapsed to 3 deliveries)")
-	}
-}
-
-func TestWatches_Registration(t *testing.T) {
-	base, sid := watchesFixture(t)
-	r, _ := Watches(t.Context(), base, sid, WatchOpts{})
-	w1 := findWatch(r, "w1")
-	if w1.Generation != "g1" || w1.OwnerSessionID != "obs" || w1.VisibleSessionID != "worker" {
-		t.Errorf("registration not surfaced: %+v", w1)
-	}
-	if w1.Target != "job:j1" || w1.SendTo != "obs" || w1.Condition != "output_match" {
-		t.Errorf("registration config not surfaced: %+v", w1)
-	}
-	if !w1.Active {
-		t.Error("w1 should be active (registered, not cleared)")
-	}
-}
-
-func TestWatches_DroppedAndEvictedHaveTerminalAndReason(t *testing.T) {
-	base, sid := watchesFixture(t)
-	r, _ := Watches(t.Context(), base, sid, WatchOpts{})
-	w1 := findWatch(r, "w1")
-	var dropped, evicted *DeliveryView
-	for i := range w1.Deliveries {
-		switch w1.Deliveries[i].Terminal {
-		case "dropped":
-			dropped = &w1.Deliveries[i]
-		case "evicted":
-			evicted = &w1.Deliveries[i]
-		}
-	}
-	if dropped == nil || dropped.DiagnosticReason != "send_to gone" {
-		t.Errorf("dropped delivery missing/without reason: %+v", dropped)
-	}
-	if evicted == nil {
-		t.Error("evicted delivery missing")
-	}
-}
-
-func TestWatches_BreakerTelemetryFromStamps(t *testing.T) {
-	base, sid := watchesFixture(t)
-	r, _ := Watches(t.Context(), base, sid, WatchOpts{})
-	w2 := findWatch(r, "w2")
-	if w2 == nil {
-		t.Fatal("w2 missing")
-	}
-	// The deepest stamped self-influence is the runaway drop's depth 8.
-	if w2.MaxSelfInfluenceDepth != 8 {
-		t.Errorf("MaxSelfInfluenceDepth = %d, want 8 (the runaway drop's stamp)", w2.MaxSelfInfluenceDepth)
-	}
-	if w2.RunawayDrops != 1 {
-		t.Errorf("RunawayDrops = %d, want 1", w2.RunawayDrops)
-	}
-	// A healthy delivery carries no self-influence; the breaker stamps it 0.
-	for _, d := range w2.Deliveries {
-		if d.DeliveryID == "dh" && d.SelfInfluenceDepth != 0 {
-			t.Errorf("healthy delivery dh has SelfInfluenceDepth = %d, want 0", d.SelfInfluenceDepth)
-		}
-	}
-}
-
-func TestWatches_HealthyWatchHasNoSelfInfluence(t *testing.T) {
-	base, sid := watchesFixture(t)
-	r, _ := Watches(t.Context(), base, sid, WatchOpts{})
-	w1 := findWatch(r, "w1")
-	if w1.MaxSelfInfluenceDepth != 0 {
-		t.Errorf("w1 MaxSelfInfluenceDepth = %d, want 0", w1.MaxSelfInfluenceDepth)
-	}
-	if w1.RunawayDrops != 0 {
-		t.Errorf("w1 RunawayDrops = %d, want 0", w1.RunawayDrops)
+	for _, tc := range []struct {
+		name  string
+		check func(t *testing.T)
+	}{
+		{
+			name: "coalescing collapse",
+			check: func(t *testing.T) {
+				w1 := findWatch(r, "w1")
+				if w1 == nil {
+					t.Fatal("w1 missing from report")
+				}
+				if w1.PendingLines != 5 {
+					t.Errorf("PendingLines = %d, want 5 (raw pending events)", w1.PendingLines)
+				}
+				if w1.DistinctDeliveries != 3 {
+					t.Errorf("DistinctDeliveries = %d, want 3 (d1 delivered, d2 dropped, d3 evicted)", w1.DistinctDeliveries)
+				}
+				if w1.Delivered != 1 || w1.Dropped != 1 || w1.Evicted != 1 {
+					t.Errorf("terminal breakdown = %d/%d/%d, want 1/1/1", w1.Delivered, w1.Dropped, w1.Evicted)
+				}
+				if !w1.Coalesced {
+					t.Error("Coalesced should be true (5 pending lines collapsed to 3 deliveries)")
+				}
+			},
+		},
+		{
+			name: "registration",
+			check: func(t *testing.T) {
+				w1 := findWatch(r, "w1")
+				if w1.Generation != "g1" || w1.OwnerSessionID != "obs" || w1.VisibleSessionID != "worker" {
+					t.Errorf("registration not surfaced: %+v", w1)
+				}
+				if w1.Target != "job:j1" || w1.SendTo != "obs" || w1.Condition != "output_match" {
+					t.Errorf("registration config not surfaced: %+v", w1)
+				}
+				if !w1.Active {
+					t.Error("w1 should be active (registered, not cleared)")
+				}
+			},
+		},
+		{
+			name: "dropped and evicted have terminal and reason",
+			check: func(t *testing.T) {
+				w1 := findWatch(r, "w1")
+				var dropped, evicted *DeliveryView
+				for i := range w1.Deliveries {
+					switch w1.Deliveries[i].Terminal {
+					case "dropped":
+						dropped = &w1.Deliveries[i]
+					case "evicted":
+						evicted = &w1.Deliveries[i]
+					}
+				}
+				if dropped == nil || dropped.DiagnosticReason != "send_to gone" {
+					t.Errorf("dropped delivery missing/without reason: %+v", dropped)
+				}
+				if evicted == nil {
+					t.Error("evicted delivery missing")
+				}
+			},
+		},
+		{
+			name: "breaker telemetry from stamps",
+			check: func(t *testing.T) {
+				w2 := findWatch(r, "w2")
+				if w2 == nil {
+					t.Fatal("w2 missing")
+				}
+				// The deepest stamped self-influence is the runaway drop's depth 8.
+				if w2.MaxSelfInfluenceDepth != 8 {
+					t.Errorf("MaxSelfInfluenceDepth = %d, want 8 (the runaway drop's stamp)", w2.MaxSelfInfluenceDepth)
+				}
+				if w2.RunawayDrops != 1 {
+					t.Errorf("RunawayDrops = %d, want 1", w2.RunawayDrops)
+				}
+				// A healthy delivery carries no self-influence; the breaker stamps it 0.
+				for _, d := range w2.Deliveries {
+					if d.DeliveryID == "dh" && d.SelfInfluenceDepth != 0 {
+						t.Errorf("healthy delivery dh has SelfInfluenceDepth = %d, want 0", d.SelfInfluenceDepth)
+					}
+				}
+			},
+		},
+		{
+			name: "healthy watch has no self influence",
+			check: func(t *testing.T) {
+				w1 := findWatch(r, "w1")
+				if w1.MaxSelfInfluenceDepth != 0 {
+					t.Errorf("w1 MaxSelfInfluenceDepth = %d, want 0", w1.MaxSelfInfluenceDepth)
+				}
+				if w1.RunawayDrops != 0 {
+					t.Errorf("w1 RunawayDrops = %d, want 0", w1.RunawayDrops)
+				}
+			},
+		},
+		{
+			name: "render surfaces coalescing and breaker telemetry",
+			check: func(t *testing.T) {
+				out := RenderWatches(r)
+				for _, tc := range []struct {
+					name  string
+					parts []string
+				}{
+					{name: "coalescing indicator", parts: []string{"coalescing collapsed"}},
+					{name: "breaker telemetry", parts: []string{"breaker:", "FIRED", "runaway"}},
+					{name: "distinct deliveries", parts: []string{"deliveries:", "3 distinct"}},
+				} {
+					if !renderedLineContainsAll(out, tc.parts...) {
+						t.Errorf("render missing %s (%s on one line); got:\n%s", tc.name, strings.Join(tc.parts, " / "), out)
+					}
+				}
+				w1 := watchViewByID(t, r, "w1")
+				w2 := watchViewByID(t, r, "w2")
+				if !w1.Coalesced {
+					t.Fatalf("fixture w1 Coalesced = false, want true")
+				}
+				if w1.DistinctDeliveries == 0 {
+					t.Fatalf("fixture w1 DistinctDeliveries = 0, want a delivery count to render")
+				}
+				if w2.RunawayDrops == 0 {
+					t.Fatalf("fixture w2 RunawayDrops = 0, want the fired fuse")
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t)
+		})
 	}
 }
 
@@ -226,34 +252,76 @@ func TestWatches_WatchIDFilter(t *testing.T) {
 	}
 }
 
-func TestWatches_RenderMentionsCoalescingAndBreaker(t *testing.T) {
-	base, sid := watchesFixture(t)
-	r, _ := Watches(t.Context(), base, sid, WatchOpts{})
-	out := RenderWatches(r)
-	if !strings.Contains(out, "coalescing collapsed") {
-		t.Error("render should note coalescing on w1")
+func watchViewByID(t *testing.T, r WatchReport, id string) WatchView {
+	t.Helper()
+	for _, w := range r.Watches {
+		if w.WatchID == id {
+			return w
+		}
 	}
-	if !strings.Contains(out, "breaker:") {
-		t.Errorf("render should show the breaker line; got:\n%s", out)
-	}
-	if !strings.Contains(out, "runaway") {
-		t.Errorf("render should flag w2's fired runaway fuse; got:\n%s", out)
-	}
-	if !strings.Contains(out, "3 distinct") {
-		t.Errorf("render should show distinct delivery count; got:\n%s", out)
-	}
+	t.Fatalf("watch %q not found in report (%d watches)", id, len(r.Watches))
+	return WatchView{}
 }
 
-func TestEmptyWatchesMessage(t *testing.T) {
-	cases := map[string]string{
-		"":                    "no watches recorded",
-		"self-loops":          "no watches where the runaway fuse fired (self-influence is bounded)",
-		"watch:w9":            "watch w9 not found in this session",
-		"self-loops,watch:w9": "no watches where the runaway fuse fired (self-influence is bounded)",
+func renderedLineContainsAll(output string, parts ...string) bool {
+	for line := range strings.SplitSeq(output, "\n") {
+		matches := true
+		for _, part := range parts {
+			if !strings.Contains(line, part) {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			return true
+		}
 	}
-	for filtered, want := range cases {
+	return false
+}
+
+func TestRenderWatches_EmptyReportReflectsFilter(t *testing.T) {
+	t.Parallel()
+	const selfLoopsMessage = "no watches where the runaway fuse fired (self-influence is bounded)"
+	for filtered, want := range map[string]string{
+		"":                    "no watches recorded",
+		"self-loops":          selfLoopsMessage,
+		"watch:w9":            "watch w9 not found in this session",
+		"self-loops,watch:w9": selfLoopsMessage,
+	} {
 		if got := emptyWatchesMessage(filtered); got != want {
 			t.Errorf("emptyWatchesMessage(%q) = %q, want %q", filtered, got, want)
+		}
+	}
+	base := t.TempDir()
+	writeSession(t, stateHomeBucket(base, hash1), sidA)
+	var unfiltered string
+	for _, tc := range []struct {
+		name string
+		opts WatchOpts
+		want string
+	}{
+		{name: "unfiltered", opts: WatchOpts{}, want: "no watches recorded"},
+		{name: "self-loops", opts: WatchOpts{SelfLoopsOnly: true}, want: selfLoopsMessage},
+		{name: "missing watch", opts: WatchOpts{WatchID: "w9"}, want: "watch w9 not found in this session"},
+		{name: "combined", opts: WatchOpts{SelfLoopsOnly: true, WatchID: "w9"}, want: selfLoopsMessage},
+	} {
+		r, err := Watches(t.Context(), base, sidA, tc.opts)
+		if err != nil {
+			t.Fatalf("Watches(%s): %v", tc.name, err)
+		}
+		if len(r.Watches) != 0 {
+			t.Fatalf("Watches(%s) = %d watches, want none", tc.name, len(r.Watches))
+		}
+		out := RenderWatches(r)
+		if !renderedLineContainsAll(out, tc.want) {
+			t.Errorf("%s empty render missing %q; got:\n%s", tc.name, tc.want, out)
+		}
+		if tc.name == "unfiltered" {
+			unfiltered = out
+			continue
+		}
+		if out == unfiltered {
+			t.Errorf("a %s empty result must not render like a session with no watches:\n%s", tc.name, unfiltered)
 		}
 	}
 }

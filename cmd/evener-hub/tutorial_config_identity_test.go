@@ -2,15 +2,12 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -54,31 +51,8 @@ func TestTutorialConfigRunningIdentityBeforePromptSave(t *testing.T) {
 		}
 		awaitActiveTurn(ctx, t, client, started.Thread.Evener.Ref, "")
 		state := filepath.Join(stack.home, "state")
-		var disk *schema.SessionMeta
-		err = filepath.WalkDir(state, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() || !strings.HasSuffix(path, ".meta.json") {
-				return nil
-			}
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			var meta schema.SessionMeta
-			if err := json.Unmarshal(b, &meta); err != nil {
-				return err
-			}
-			if meta.ID == started.Thread.SessionID {
-				disk = &meta
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if disk == nil || disk.OriginalPrompt != "" {
+		disk, _ := configMeta(t, state, started.Thread.SessionID)
+		if disk.OriginalPrompt != "" {
 			t.Fatalf("expected pre-input disk snapshot, got %+v", disk)
 		}
 		t.Logf("live session exists and is active, disk OriginalPrompt=%q", disk.OriginalPrompt)

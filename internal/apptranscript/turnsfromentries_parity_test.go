@@ -50,29 +50,94 @@ func largeEntryProjectionFixture(t testing.TB) (string, transcript.Header, []tra
 	return path, rw.Header(), entries
 }
 
-func largeEntryProjector(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
+func largeEntryProjector(turn schema.Turn, turnID string, _ int) []appwire.ThreadItem {
 	return []appwire.ThreadItem{{Type: "userMessage", ID: turnID, TurnID: turnID, Text: turn.Message.Content[0].Text}}
 }
 
-func TestItemTurnsFromEntriesLargeFixtureParity(t *testing.T) {
-	path, header, entries := largeEntryProjectionFixture(t)
-	fileProj, err := ItemTurnProjectionFromFile(path, 1<<30, largeEntryProjector)
+func singlePassFileFixture(t testing.TB) (string, transcript.Header, []transcript.Entry) {
+	t.Helper()
+	path := writeSinglePassFixture(t)
+	w, entries, err := transcript.OpenWriterForSession(path, "th_single")
 	if err != nil {
-		t.Fatalf("ItemTurnProjectionFromFile: %v", err)
+		t.Fatalf("OpenWriterForSession: %v", err)
 	}
-	fileTurns := fileProj.Turns
-	if err := os.Remove(path); err != nil {
+	header := w.Header()
+	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	entryTurns, err := itemTurnsFromEntries(header, entries, largeEntryProjector)
-	if err != nil {
-		t.Fatalf("itemTurnsFromEntries: %v", err)
+	return path, header, entries
+}
+
+// TestItemTurnsFromFileMatchesEntriesProjection holds the differential cases:
+// the file projection must equal itemTurnsFromEntries over the same transcript's
+// decoded header and entries, including the prelude turn and entry ids.
+func TestItemTurnsFromFileMatchesEntriesProjection(t *testing.T) {
+	tests := []struct {
+		name                   string
+		maxLineBytes           int
+		fixture                func(testing.TB) (string, transcript.Header, []transcript.Entry)
+		project                EntryProjector
+		wantNonEmpty           bool
+		wantPrelude            bool
+		wantEntriesPlusPrelude bool
+		dumpDiverge            bool
+	}{
+		{
+			name:                   "large fixture",
+			maxLineBytes:           1 << 30,
+			fixture:                largeEntryProjectionFixture,
+			project:                largeEntryProjector,
+			wantEntriesPlusPrelude: true,
+		},
+		{
+			name:         "single pass fixture",
+			maxLineBytes: 1 << 20,
+			fixture:      singlePassFileFixture,
+			project:      singlePassProjector,
+			wantNonEmpty: true,
+			wantPrelude:  true,
+			dumpDiverge:  true,
+		},
 	}
-	if len(entryTurns) != len(entries)+1 {
-		t.Fatalf("got %d turns for %d entries and system prelude", len(entryTurns), len(entries))
-	}
-	if !reflect.DeepEqual(fileTurns, entryTurns) {
-		t.Fatal("file and in-memory projections differ")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path, header, entries := tt.fixture(t)
+			fileProj, err := ItemTurnProjectionFromFile(path, tt.maxLineBytes, tt.project)
+			if err != nil {
+				t.Fatalf("ItemTurnProjectionFromFile: %v", err)
+			}
+			fileTurns := fileProj.Turns
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			entryTurns, err := itemTurnsFromEntries(header, entries, tt.project)
+			if err != nil {
+				t.Fatalf("itemTurnsFromEntries: %v", err)
+			}
+			if tt.wantNonEmpty && len(fileTurns) == 0 {
+				t.Fatal("fixture projected to zero turns; differential proof is vacuous")
+			}
+			if !reflect.DeepEqual(fileTurns, entryTurns) {
+				if tt.dumpDiverge {
+					t.Fatalf("turns diverge:\nfile:    %#v\nentries: %#v", fileTurns, entryTurns)
+				}
+				t.Fatal("file and in-memory projections differ")
+			}
+			if tt.wantEntriesPlusPrelude && len(entryTurns) != len(entries)+1 {
+				t.Fatalf("got %d turns for %d entries and system prelude", len(entryTurns), len(entries))
+			}
+			if tt.wantPrelude {
+				sawPrelude := false
+				for _, turn := range fileTurns {
+					if turn.ID == appwire.SystemPreludeTurnID {
+						sawPrelude = true
+					}
+				}
+				if !sawPrelude {
+					t.Fatalf("single-pass read dropped the prelude turn; turn ids: %v", turnIDs(fileTurns))
+				}
+			}
+		})
 	}
 }
 

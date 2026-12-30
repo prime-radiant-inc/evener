@@ -1,14 +1,12 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -154,32 +152,52 @@ func TestE2E_VoiceArmBindsExistingManager(t *testing.T) {
 	if err != nil || binding.Active {
 		t.Fatal("Disarm did not persist binding retirement")
 	}
-}
 
-func voiceTestPost(ctx context.Context, t *testing.T, stack hubStack, path, token string, body any) (int, []byte) {
-	t.Helper()
-	raw, err := json.Marshal(body)
-	if err != nil {
+	// Signing a paired device out ends the voice session it armed, whose socket
+	// presents only the scoped grant.
+	var pairing appwire.MobilePairingResponse
+	if err := client.Request(ctx, appwire.MethodEvenerMobilePairing, appwire.MobilePairingParams{Origin: "http://192.0.2.1:9180"}, &pairing); err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+stack.addr+path, bytes.NewReader(raw))
-	if err != nil {
+	phone := linkSecret(pairing.AuthURL, "http://192.0.2.1:9180")
+	status, raw = voiceTestPost(ctx, t, stack, "/api/voice/arm", phone, body)
+	if status != http.StatusOK {
+		t.Fatalf("Arm with a device secret: status %d, want 200", status)
+	}
+	var paired voiceArmResponse
+	if err := json.Unmarshal(raw, &paired); err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
+	headers.Set("Authorization", "Bearer "+paired.Grant)
+	headers.Set("X-Evener-Voice-Binding", paired.BindingID)
+	headers.Set("X-Evener-Voice-Epoch", paired.Epoch)
+	headers.Set("X-Evener-Voice-Device", "installation-two")
+	device = voiceJourneyConnect(ctx, t, "ws://"+stack.addr+paired.SocketPath, headers)
+	defer func() { _ = device.CloseNow() }()
+	if _, _, err := device.Read(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = response.Body.Close() }()
-	raw, err = io.ReadAll(io.LimitReader(response.Body, 64<<10))
-	if err != nil {
+	signIns := listSignIns(t, client)
+	if len(signIns) != 1 {
+		t.Fatalf("sign-ins = %+v, want the paired device", signIns)
+	}
+	if err := client.Request(ctx, appwire.MethodEvenerSignInRevoke, appwire.SignInRevokeParams{ID: signIns[0].ID}, &appwire.EmptyResponse{}); err != nil {
 		t.Fatal(err)
 	}
-	return response.StatusCode, raw
+	for {
+		if _, _, err = device.Read(ctx); err != nil {
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		t.Fatal("a signed-out device kept its voice session")
+	}
+	if conn, response, err := websocket.Dial(ctx, "ws://"+stack.addr+paired.SocketPath, &websocket.DialOptions{HTTPHeader: headers}); err == nil {
+		_ = conn.CloseNow()
+		t.Fatal("a signed-out device reopened its voice session")
+	} else if response == nil || response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("reopened voice session: %v, want 401", err)
+	}
 }
 
 // An Arm that names no provider uses the hub's OpenAI instance, not its

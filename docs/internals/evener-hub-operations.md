@@ -24,8 +24,7 @@ moves to a Unix socket when the daemon next restarts. Remote hosts are reached
 through their own hub, which dials its daemons by these same rules.
 
 When `EVENER_HUB_TOKEN` is unset, a direct `evener serve` mints a per-daemon
-token the same way; a non-loopback `--addr` requires an explicit token and
-refuses to start without one. The hub serves a strict content security policy. When you expose it
+token the same way, whatever its `--addr`. The hub serves a strict content security policy. When you expose it
 further, put it behind an SSH tunnel, VPN or private-network firewall, or an
 authenticated reverse proxy — the token is a bearer capability, not a per-user
 login system.
@@ -39,45 +38,47 @@ receives a retryable session-unavailable result while shutdown holds the lock.
 
 ## Runtime directories
 
-Evener creates runtime and config directories on first use, not at
-install time. Paths below use the XDG defaults; when those variables are
-unset, the corresponding defaults are under `$HOME/.local/state` and
-`$HOME/.config`.
+Evener creates directories as needed. The default locations below use
+the service user's [config and state roots](../../envvars/userdirs/userdirs.go).
+An absolute `XDG_CONFIG_HOME` or `XDG_STATE_HOME` selects the corresponding
+base. Otherwise Evener uses `.config` or `.local/state` under the home
+directory. On Unix, an unset or empty `HOME` falls back to the account
+database. A relative `HOME` supplies no usable home directory. The roots
+append `evener` to the bases. By default `hub_state_root` uses the
+state root.
 
-- `${XDG_STATE_HOME:-$HOME/.local/state}/evener/run` holds each live daemon's
+- `<state-root>/run` holds each live daemon's
   rendezvous file — a small JSON document, named by PID, that tells the hub
   how to reach and authenticate to that daemon — plus per-daemon logs.
-- `${XDG_STATE_HOME:-$HOME/.local/state}/evener/projects/*` is durable per-project
+- `<state-root>/projects/*` is durable per-project
   Evener state and saved transcripts.
-- `${XDG_STATE_HOME:-$HOME/.local/state}/evener/index.db` holds durable
+- `<state-root>/index.db` holds durable
   past-session state: user archive/favorite/pin/seen decisions and hub
   identity. Its rebuildable session-search mirror is the sibling
   `index.db.session-search.db`. Neither is the message-search `search.db`
   under `hub_state_root`.
-- `${XDG_STATE_HOME:-$HOME/.local/state}/evener/auth-token` is the hub's
+- `<hub_state_root>/auth-token` is the hub's
   capability token (see above).
 - `<hub_state_root>/schedules/` stores hub-owned scheduled job definitions
   (`<id>.toml`) and run state. See [Scheduled jobs](../schedules.md).
-- `${XDG_STATE_HOME:-$HOME/.local/state}/evener/acp-harnesses.toml` and
-  `${XDG_STATE_HOME:-$HOME/.local/state}/evener/harness-diagnostics/` hold the
-  host's external ACP harness profile configuration and per-profile launch
-  failure diagnostics (under the service user's XDG-derived state root, not
-  `hub_state_root`). See [External harnesses](../external-harnesses.md).
+- The service account's XDG state root holds
+  [external harnesses](../external-harnesses.md) independently of
+  `hub_state_root`. Manual profiles and tool grants live in
+  `acp-harnesses.toml`. Settings saves enabled IDs in
+  `acp-harnesses-managed.toml` and installs connectors under
+  `harnesses/<id>/`. Check `harness-diagnostics/<id>.json` for
+  the latest recorded launch failure. A sign-in request during a
+  turn leaves a separate marker under `acp-turn-observations/`
+  keyed by profile fingerprint. See [harness diagnostics](acp-diagnostics.md).
 - `<hub_state_root>/attached-hosts/state.json` records remote hosts that reached
   attached state so the hub can reconnect them automatically at startup. See
   [Remote hub operations](../evener-hub-remote-operations.md).
-- `${XDG_CONFIG_HOME:-$HOME/.config}/evener/skills` and
-  `${XDG_CONFIG_HOME:-$HOME/.config}/evener/plugins` are user extension roots
+- `<config-root>/skills` and
+  `<config-root>/plugins` are user extension roots
   created by Evener startup.
-- `${XDG_CONFIG_HOME:-$HOME/.config}/evener/AGENTS.md` is your personal
-  standing instructions file. Newly launched sessions load it at session start
-  into their launch system prompt ahead of the repo's own instruction docs —
-  AGENTS.md plus whichever sibling the model's surface reads (CLAUDE.md,
-  GEMINI.md) — while resumed sessions preserve their recorded launch prompt
-  verbatim, and Settings → AGENTS.md in the web UI edits it in place.
-  Hub-spawned sessions receive the hub's own path (`--agents-doc`) the way they
-  receive the plugin root, so a per-launch `XDG_CONFIG_HOME` override cannot
-  make Settings and sessions disagree about the file.
+- `<config-root>/AGENTS.md` holds the host's
+  [personal instructions](#personal-and-project-instructions). Edit it in
+  **Settings → Agent setup → AGENTS.md**.
 
 Extension discovery and enablement have separate rules. Use [Extensions](../extensions.md) to choose a source; `skills_dirs` and `plugin_dirs` add explicit launch sources, while installed plugins have their own enabled-by-default state.
 
@@ -92,71 +93,272 @@ The hub matches a relative `state_glob` from its working directory. Preview read
 forks and deletion use the matched project directory, even when the working
 directory name contains glob characters such as brackets.
 
+## Personal and project instructions
+
+The personal file follows the host's user config root. A hub launch
+passes its absolute path to the native [daemon](../../cmd/evener-hub/spawn.go)
+with `--agents-doc`. Setting `XDG_CONFIG_HOME` for the child therefore
+leaves it on the file the host editor uses. `EVENER_LAUNCH_CONFIG_ROOT`
+moves launch configuration only. Without an explicit path, the daemon
+uses its own default user config root. A relative path yields no personal
+file. If the hub cannot resolve a config root, its editor refuses reads
+and writes.
+
+### Which text reaches the model
+
+[Session initialization](../../agent/session_init.go) normally
+reuses recorded instructions on native resume. It can update app and
+sandbox disclosures without rereading those files. A fresh render, including a
+restore without a saved prompt, calls the [instruction loader](../../agent/project_docs.go).
+It places a readable, nonblank personal file first. It resolves the
+working directory and walks down from the Git root, or checks just the
+working directory outside Git. At each level it tries the files in
+[model surface order](../../agent/provider/profile.go).
+
+| Native surface | Files in order |
+| --- | --- |
+| OpenAI | `AGENTS.md`, `.codex/instructions.md` |
+| Anthropic | `CLAUDE.md`, `AGENTS.md` |
+| Google | `GEMINI.md`, `AGENTS.md` |
+| Generic | `AGENTS.md` |
+
+The personal file gets 32,768 input bytes. All project files share
+a separate 32,768 bytes. A file that fits exactly stays intact.
+On overflow the loader backs up to a UTF-8 boundary, appends a personal
+or project truncation marker, and omits later files in that group.
+The `instruction_docs_truncated` warning reports the affected files
+after session start. The [renderer](../../agent/session_prompts.go)
+omits both groups for `explorer` to save context. For other native roles
+the [template](../../agent/prompts/system.md.tmpl) labels each block by
+path. `tildeCollapse` abbreviates a personal path under the home
+directory returned by `os.UserHomeDir`. On Linux without `HOME`,
+config lookup can still succeed through the account database, but
+the prompt can show the full path.
+
+An [external harness](../../cmd/evener/serve_acp.go) in traditional
+mode manages its prompt. In Full mode Evener builds a new
+[tools host](../../cmd/evener/serve_acp_full.go) and passes its prompt
+to the adapter. Reopening that host can reread instructions. This
+profile checks `AGENTS.md` alone for project files. The hub's ACP
+launch and resume paths skip `--agents-doc`. A direct `evener serve`
+launch in Full mode can supply that option. On resume the saved
+`AgentsDocPath` fills an empty option, even through the hub. Without
+either value the personal file follows the daemon's user config root.
+
+### How an edit reaches disk
+
+The host's [AppWire handlers](../../cmd/evener-hub/app_rpc_agents_doc.go)
+serialize reads and saves. `evener/settings/agentsDoc/get` takes `{}`
+and returns `path`, `exists`, and `content`. A missing file returns
+`exists: false` and empty text. `evener/settings/agentsDoc/set` takes
+`content` and replaces the entire file, including any final newline.
+There is no revision check. The last write wins.
+
+- The writer follows a resolvable symlink. A missing target causes
+  replacement at the configured path, so saving over a dangling file
+  link replaces that link. Other resolution errors stop the save.
+- The writer creates missing parent directories, writes and syncs a
+  temporary file in the target directory, closes it, then renames it
+  over the destination. It sets mode `0644` even if the previous file
+  had stricter permissions.
+- After rename the store reads back the file and publishes
+  `evener/settings/agentsDoc/changed` in commit order with the same
+  fields as a read. If the read fails, it broadcasts the text it
+  wrote and returns an error to the caller. A failure before rename
+  sends no change. Read again before retrying an uncertain save.
+
+The [editor](../../cmd/evener-hub/frontend/src/panes/settings/sections/agentsDoc.tsx)
+uses the selected host's store. Switching hosts drops the draft.
+A clean editor adopts a received change. If it matches the draft, the
+draft becomes clean. A change differing from both draft and baseline
+leaves the draft visible with **Load current**. This button adopts
+the [store's copy](../../cmd/evener-hub/frontend/src/stores/agentsDoc.ts)
+without a disk read. **Revert** restores the edit baseline. A failed
+refresh with a cached document offers **Reload**. Reopen the section
+after an initial read failure or to pick up an outside edit. Editing
+the file on disk alone sends no notification. An unsaved draft can
+still overwrite a newer version. Copy the draft before leaving and
+compare before saving.
+
+For a regression check, use a disposable home and repository with
+distinct instructions. Compare the native launch prompt before and
+after a save, on resume, and in a fresh session. Check both size
+limits independently. Cover two writers, a read failure after rename,
+and changing hosts with a draft. Start with the [loader](../../agent/project_docs_test.go)
+and [hub](../../cmd/evener-hub/app_rpc_agents_doc_test.go) tests.
+
 ## API request logging
 
+The hub passes `--api-log on` or `--api-log off` to each `evener serve`
+process it starts. An explicit launch setting wins in either direction.
+Otherwise `applyHubAPILogDefault` uses `api_log` from `hub.toml` (default
+`false`). The `evener/launch/resolve` preview reports `hub` provenance
+for this default. The hub requires `launch-check` to advertise `api-log`
+so an older binary cannot silently enable recording.
 
-`api_log` controls the hub's default for durable API-request logging on the
-`evener serve` daemons it spawns: `true` passes `--api-log on`, recording every
-provider request and response body to the session's
-`<state-dir>/sessions/<SID>.api.jsonl` for post-mortem inspection. It defaults to
-`false` because those records grow with every model call. The hub's value is
-always passed explicitly (`--api-log on` or `--api-log off`) rather than left to
-the spawned binary's own default, so the opt-out cannot be defeated by an older
-`evener` on `PATH` that still records by default. The hub also refuses to launch
-a binary whose `launch-check` does not advertise the `api-log` flag (see
-`launch_flags` in the launch contract), reporting an upgrade error up front
-instead of letting the launch die on the unknown flag. It is a floor, not a
-force: launch config layers that set `api_log` explicitly (either direction)
-win over the hub-wide value. The `evener/launch/resolve` preview reports the
-same floor (provenance `hub`), so what the Launch settings show matches what a
-spawned session actually runs with.
+A running daemon keeps its setting across hub restarts. When the hub
+spawns a replacement for a saved session, `resumeRequestForConfig` can
+resolve launch files again. A failed resolution leaves the hub default
+in effect. A one-time override on the original launch may therefore
+differ from the setting on resume.
+
+See [Provider attempts](../../llm/apilog/README.md) for the private file,
+its role in session ownership even with logging off, and the limits of
+request and response capture.
 
 ## Session plugin selection
 
-Plugin selection is a new-session control. The default state leaves the
-selection omitted, so the session uses every otherwise-loadable plugin from the
-resolved explicit directories and installed plugins marked enabled by default.
-Every installed plugin appears in the list, including ones whose default is off.
-Choosing an individual plugin, **All**, or **None** changes the launch to an
-explicit allow-list of manifest names, and an off-by-default plugin named there
-loads for that session; **None** sends an explicit empty list and loads no
-plugins. This control does not change persistent plugin state — the plugin
-detail's **Enabled by default** switch does.
+[Choose plugins for one session](../extensions.md#choose-plugins-for-one-session)
+describes the controls. A new native session starts with one decision
+per **manifest name**. Excluding a plugin keeps its hooks, skills,
+commands, delegate roles, and MCP servers out of session initialization.
+It leaves independent sources alone. The resolver still reads candidates
+to validate them. Selection provides no isolation from untrusted files.
 
-In the desktop new-session pane, the summary appears between the working
-directory/model/effort controls and Advanced options:
+### Preserve presence across the launch boundary
 
-```text
-Plugins for this session
-5 of 6 will load · session only                                      v
-```
+| `launchOverrides.enabledPlugins` | CLI | Effect |
+| --- | --- | --- |
+| absent | no flag | Use explicit directories and installations enabled by default |
+| `[]` | `--enabled-plugins=` | Select no plugins |
+| `["one","two"]` | `--enabled-plugins=one,two` | Load only those names, even if off by default |
 
-Expanding it shows a filter, **All** and **None** actions, one accessible switch
-per candidate, source metadata (marketplace or directory), component counts,
-and any preview diagnostics. Diagnostics identify invalid or duplicate
-candidates without hiding the remaining valid rows. A stale or unavailable
-explicit selection is a blocking error that must be corrected before Start.
+`internal/launchconfig` appends `plugin_dirs` across layers.
+The `enabled_plugins` schema row has no defaultable layer.
+`evener/launch/setLayer` rejects a selection and the TOML resolver
+diagnoses that key. Keep the pointer to a list through AppWire
+conversion, merge, and argument construction. A present list replaces
+the previous value. Collapsing an empty list into an omitted field can
+start a hook the user turned off.
 
-On mobile, the **Plugins — N of M** row below the existing launch settings opens
-a sheet with the same filter, actions, metadata, and diagnostics. The sheet
-stays open while switches are changed; **Done** applies the selection and
-**Cancel** restores the selection from before the sheet opened.
+`cmd/evener/plugin_selection_flag.go` trims each comma-separated
+name, accepts lowercase ASCII letters and digits separated into words
+by single hyphens, and rejects duplicates and empty elements. Repeated
+flags append. A blank value marks the flag present without clearing
+earlier names. Send exact names in the AppWire array.
 
-The launcher previews the effective candidates for the current working directory
-and launch overrides. While inspection is pending it shows `Inspecting
-plugins…`; a failed inspection shows `Couldn't inspect plugins` with retry and
-never invents a zero count. Preview diagnostics are nonblocking candidate
-warnings, while missing names in an explicit allow-list remain blocking and
-are revalidated at Start.
+### Resolve each name once
 
-The selection applies only to the session being created. After a successful
-Start, the new-session form resets to the current defaults; a failed Start keeps
-the explicit selection for correction. The created session stores its resolved
-plugin directories, so resumes, forks, asides, direct children/subagents, and
-durable delegates inherit the same plugin set. `--resume` and `--resume-last`
-restore that frozen set rather than accepting a replacement; `--resume-with`
-creates a new session and may choose a new set. Global enable/disable changes do
-not mutate an existing session.
+`internal/plugins/resolve.go` tries these sources in order.
+
+1. Explicit plugin roots in the order supplied.
+2. Installed entries enabled by default, then other installed entries.
+   Each group keeps registry list order by plugin and marketplace.
+3. A bundled plugin only when the selection asks for its name and
+   no previous candidate supplied it. An ordinary preview therefore
+   cannot offer every bundle through **All**.
+
+The first loadable manifest wins. Match its name even when the catalog
+key differs. The installed version can come from the registry. A broken
+copy doesn't reserve a name. A loadable copy with a skipped component
+does. Keep diagnostics for skips and duplicate paths. A disabled
+installation can satisfy an explicit name, including a name also
+shipped in the binary. A list fixes which names may load. It cannot
+pin their sources or prevent an upgrade between inspection and start.
+
+An unresolved store root leaves explicit roots available
+with a diagnostic. A failure listing installations returns a partial
+result and an error. Cancellation and deadlines stop the launch.
+For other listing failures the direct CLI and worker warn and can
+continue with omitted or empty selection. The hub rejects a listing
+failure for any explicit selection, including `[]`, in native
+`thread/start` and `evener/spawn/slashCatalog`. An empty, duplicate,
+or unresolved *name* produces a selection error. `ValidateSelection`
+reports these in name order. Candidate warnings alone do not veto a
+launch.
+
+### Preview, validate, and load
+
+- `evener/plugin/preview` takes `cwd` and `launchOverrides` on the
+  target host. `prepareLaunchPreview` handles a directory that doesn't
+  yet exist. The controller calls `PreviewForLaunch` and returns
+  `plugins`, `diagnostics`, and `selectionErrors`. A listing failure can
+  fail the RPC. Preview runs no plugin code. It can create a bundled
+  store and lock, stage and remove a private copy, and report a
+  conflicting destination or failed cleanup. It leaves a conflicting
+  bundle in place.
+- `evener/spawn/slashCatalog` also takes `harness`. For Evener it
+  resolves the draft, merges commands, and discovers skills. Check
+  `available` and `userInvocable` for the menu. A foreign harness
+  gets an empty catalog. This call uses `ResolveForLaunch`, so it
+  can publish a requested bundle even though it starts no session.
+  The draft catalog calls `plugin.SkillSources` even when
+  `EVENER_NO_USER_SKILLS=1` suppresses plugin skills at native startup.
+  In that environment a draft can advertise a skill the session lacks.
+- Native `thread/start` rechecks the working directory, settings,
+  model, and selection before spawning. The child receives the
+  explicit directories, selection, and store root. The hub keeps
+  registry paths out of `--plugin-dir` so the child can resolve the
+  selection again. Otherwise a default installation could acquire
+  the priority of an explicit path.
+- An external ACP start through the hub rejects native overrides.
+  The web picker applies to Evener. A fresh `evener serve --acp-harness`
+  with a Full profile can take plugin flags for its Evener tool host.
+  Traditional mode rejects nondefault plugin flags.
+- Native `SessionConfig.PluginDirs` records the selected directories.
+  Normal resume, fork, aside, and native child and delegate snapshots
+  carry those directories. A historical snapshot without plugins
+  stays empty. Loading the files again can expose edits or skip a
+  broken copy. A directory supplied on the CLI can remain relative in
+  the snapshot and resolve under a different working directory on
+  resume. Changing an installation default leaves saved paths intact. `--resume` and `--resume-last` reject `--enabled-plugins`.
+  `--resume-with` builds a new aside and replaces its directories
+  with a fresh resolution.
+
+Resolve the selection **before sandbox setup**. `SessionInfraRoots` passes
+`PluginDirs` to the [sandbox root checks](../../agent/internal/sandboxinfra/roots.go)
+to derive read and execution grants for hooks and servers. Waiting until
+`initPlugins` to filter the list could grant access for plugins the
+user excluded. Keep this ordering even when an independent sandbox
+rule already allows access to the same files.
+
+### Keep the picker in sync
+
+Keep the browser's **Plugins** count visible before Advanced. Users
+need to see what may run before sending the first prompt. A count
+shows selected candidates. It cannot predict startup failures. Open
+the panel for switches, sources, component details, and diagnostics.
+Older hubs may supply only component counts.
+
+`spawnPluginSelectionState.ts` starts from the preview defaults.
+A switch, **All**, or **None** creates an explicit list. Reconciliation
+orders it by candidate and retains missing names so the user can
+remove them. A failed refresh cannot clear known issues. With a
+retained response the panel permits removals and retry. Without a
+response the browser shows inspection progress or an error. A local
+start waits for a pending explicit preview and blocks on known issues.
+A remote launch can submit despite that state. `scopedHostRead.ts`
+routes preview through the selected host, which validates again at
+start. A host change or a switch to an unsupported harness clears
+the browser selection. A failed start keeps the draft and a successful
+start resets the submitted selection unless the user edited it meanwhile.
+
+The mobile web sheet stages changes until **Done**. Dismissing or
+canceling it discards the edits. Native iOS uses `LaunchOptionsView`
+when the working directory is set. Its toggles update `LaunchStore`
+directly. **Use project defaults** restores omission. Both clients
+must preserve the distinction between an empty list and defaults.
+
+### Check the owning session
+
+The web palette gets controller defaults from `evener/command/list`.
+It filters plugin commands against the active session's reported
+plugin names. Missing diagnostics hide plugin commands for an active
+session. Without an active session the palette keeps the full list.
+A filter cannot add a command from a plugin enabled just for one
+session. The web composer's `Composer.tsx`
+merges built-ins with the owning session model's commands and skills.
+The SDK's separate `createSessionCommandCatalog` reads
+`thread.evener.diagnostics` from `thread/read` and checks the returned
+reference. Neither substitutes global commands for missing session
+commands. An omitted `plugins` inventory
+means unknown. An empty array reports no loaded plugins.
+
+For regression coverage, start with `internal/plugins/resolve_test.go`,
+`cmd/evener-hub/app_threadlifecycle_plugin_test.go`,
+`agent/plugin_selection_snapshot_test.go`, and `Spawn.plugins.test.tsx`.
+The [plugin scenario](../../test/scenarios/dev-plugin-superpowers-brainstorming.md)
+compares a draft with the live session using an isolated plugin.
 
 ## Restart
 
@@ -178,12 +380,14 @@ hub endpoint --json` reports the new boot once the replacement is healthy. The
 listener binds before the mirror rewrite, so how large the search mirror is
 never delays a restart's serving window.
 
-Under systemd, set `KillMode=process` in the unit's `[Service]` section:
+Under systemd, set `KillMode=process` and `OOMPolicy=continue` in the unit's
+`[Service]` section:
 
 ```ini
 [Service]
 ExecStart=/usr/local/bin/evener hub --config /etc/evener/hub.toml
 KillMode=process
+OOMPolicy=continue
 ```
 
 Run the restart as the service user with the unit's config path and
@@ -200,12 +404,22 @@ which detaches them from the hub's terminal but not its cgroup, so
 `systemctl restart` would kill active daemons mid-turn. `KillMode=process`
 signals only the hub, so the daemons keep running.
 
+The shared cgroup also counts when the kernel kills a daemon for lack of memory:
+systemd's default `OOMPolicy=stop` then stops the whole unit, the hub included.
+With `OOMPolicy=continue` the hub stays up and starts that session again if it
+had messages to run.
+
 A hub that starts under a systemd service whose KillMode would kill those
 daemons anyway says so in its startup log, once per unit and mode; a later
 boot that finds the mode safe clears the note, so a regression warns again.
 
-Sessions stopped by such a restart do not have to stay stopped. With
-`resume_killed_sessions_on_boot = true`, the hub records a durable live-set of
+A session whose daemon was killed outright with unstarted accepted messages
+comes back by itself in every configuration (see [a session that crashed with
+messages to run](../product/message-recovery.md#a-session-that-crashed-with-messages-to-run)).
+`resume_killed_sessions_on_boot = true` opts into unattended re-execution of
+interrupted turns and adds the others that a restart stopped: crashed sessions
+whose turn was already mid-run, daemons that ended on SIGTERM, and sessions
+without a message to run. With it on, the hub records a durable live-set of
 the sessions it believes live, and each boot resumes exactly the rows whose
 daemon it finds gone: a leftover rendezvous file whose process the shared
 verifier says is not the daemon (a hard kill, a machine freeze, a power loss,
@@ -218,18 +432,18 @@ follows how the daemon died: a turn still running when a hard kill took the
 daemon is reclaimed by the replacement daemon and continues on its own,
 while a turn interrupted by the serving daemon's supervisor SIGTERM is
 likewise preserved for the replacement daemon to reclaim and continue; an
-explicit Stop still settles the turn as cleanly interrupted. The knob is off by default, because an
-unattended resume can repeat a side-effectful tool call whose external effect
-already happened ([handle completion, cancellation and
+explicit Stop still settles the turn as cleanly interrupted. A turn that
+continues, here as after a crash, can repeat a side-effectful tool call whose
+external effect already happened ([handle completion, cancellation and
 retries](../automation.md#handle-completion-cancellation-and-retries)). The
-live-set is recorded only while the knob is on, and a boot with the knob off
-discards it, so sessions that stopped before the knob was enabled are never
-resumed. The set freezes when the hub begins shutting down, so a daemon whose
-departure is observed in that window — it died with the hub, not before it —
-stays recorded for the next boot to adjudicate. Sessions that stopped while a
-hub was watching are not recorded, and
-force-stopped sessions are never resurrected: the resume goes through the same
-automatic path a user action's retry uses, so every fence that governs an
+knob is off by default. The live-set is recorded only while the knob is on, and
+a boot with the knob off discards it, so sessions that stopped before the knob
+was enabled are never resumed. The set freezes when the hub begins shutting
+down, so a daemon whose departure is observed in that window — it died with the
+hub, not before it — stays recorded for the next boot to adjudicate. Sessions
+that stopped while a hub was watching are not recorded, and force-stopped
+sessions are never resurrected: the resume goes through the same automatic path
+a user action's retry uses, so every fence that governs an
 ordinary resume governs these too.
 
 A supervisor that cannot scope its stop signal to one process should send
@@ -237,6 +451,91 @@ A supervisor that cannot scope its stop signal to one process should send
 the replacement. If the replacement can start before the old hub releases
 `hub.lock`, pass `--wait-lock <duration>` (for example, `--wait-lock 30s`) so
 startup waits for the lock instead of failing immediately.
+
+## Automatic plugin upgrades
+
+The hub can fetch Git content before the first browser connects.
+[Startup](../../cmd/evener-hub/hub_startup.go) seeds marketplace
+registrations before starting [maintenance](../../cmd/evener-hub/main_background.go).
+[Seeding](../../internal/plugins/seed.go) writes unfetched pointers
+for `claude-plugins-official` and `superpowers-marketplace` only when
+`known_marketplaces.json` is missing. An existing empty map preserves
+the operator's decision to remove them. In an isolated test, use a
+temporary account and plugin root. To avoid startup network traffic
+from this loop, set `plugin_auto_upgrade = false` before starting the
+hub.
+
+### Choose the operation
+
+| Caller | Catalog work | Installed content |
+| --- | --- | --- |
+| Hub timer or `evener/plugin/checkNow` | Refresh all registrations | Try opted-in upgrades |
+| `evener plugin check-now` | Use the manager's catalog lookup without the initial sweep | Try opted-in upgrades |
+| `evener/plugin/checkUpdates` | Can refresh eligible catalogs and compare revisions | No installation |
+| `evener plugin upgrade --all` | Use the manager's catalog lookup | Try upgrades regardless of opt-in |
+
+The [hub settings](../../cmd/evener-hub/config.go) gate only the timer
+and its initial pass. Startup seeding and garbage collection are
+independent. A manual pass can run even when automatic passes are off.
+By default the [loop](../../cmd/evener-hub/app_plugin_autoupgrade.go)
+runs once immediately. It starts a 12-hour ticker after the first pass
+finishes. The loop runs each pass synchronously and stops the ticker on
+cancellation. Positive intervals below one minute become one minute.
+Zero or negative intervals select 12 hours.
+
+### Follow one pass
+
+1. List marketplaces on the same manager the hub serves. A list error
+   ends the pass. [Refresh](../../internal/plugins/marketplaces.go)
+   each name in sorted order. This can clone a previously unused
+   source. Reuse an intact pin and restore a damaged one at the pin.
+   A directory refresh counts as changed. A timestamp-only write
+   leaves update checks and subscribers alone.
+2. Log individual refresh errors and continue. A failed refresh can
+   leave the previous catalog available. The
+   [manager](../../internal/plugins/autoupgrade.go) enumerates installed
+   pairs in sorted order. A pair added after enumeration can wait for
+   the next pass.
+3. Under the store lock, [reread the installation](../../internal/plugins/install.go)
+   and check `autoUpgrade` and the recorded source. `enabled` controls
+   default selection only. Check consent and compare revisions inside
+   the same lock so concurrent passes cannot both report the same
+   change. Honor an opt-out recorded before a pair's turn.
+4. Skip direct directory sources. A relative source in a directory
+   marketplace also yields no new revision while used in place.
+   A relative source in a Git marketplace can change after refresh.
+   A changed staged revision must pass validation before publication.
+   Keep prior published directories for live and resumable sessions.
+   Repoint the registry and preserve both switches.
+5. Report only changed revisions for the automatic pass. Explicit
+   `UpdateAll` can count a successful no-op. Per-plugin failures do
+   not undo earlier changes or prevent later attempts. The hub logs
+   errors and reports `errors` alongside `updated` when applicable.
+   The [CLI](../../cmd/evener/plugincmd.go) can exit successfully with
+   a warning or a nonempty JSON `error`. Inspect both fields.
+
+[Store callbacks](../../cmd/evener-hub/app_rpc.go) trigger
+`evener/marketplace/updated` and `evener/plugin/updated` for their
+respective changes. A catalog refresh can notify clients even when
+no plugin changed. Reread the affected list. A lost
+[remote checkNow response](../../cmd/evener-hub/app_host_admin.go)
+can leave the outcome unknown. Inspect the selected host before retrying.
+
+### Maintain the agent workflow
+
+The bundled `operating-evener` skill's
+[plugin reference](../../internal/bundled/skills/operating-evener/references/plugins.md)
+covers inspection, trust, installation, updates, and removal.
+Keep these procedures on the CLI and Settings so agents use the same
+registry, validation, and locks as people. Avoid copying directories
+into a guessed search path, pulling into a published revision, or
+deleting a cache entry by hand. Keep credential handling separate.
+Test the [bundled reference list](../../internal/bundled/bundled_test.go),
+[concurrent passes](../../internal/plugins/autoupgrade_test.go),
+[manual checks](../../cmd/evener-hub/app_plugin_autoupgrade_test.go),
+and [notifications](../../cmd/evener-hub/plugin_store_broadcast_test.go).
+Include two runs against the same revision, a failed source alongside
+a working one, and a disabled installation with automatic upgrades on.
 
 ## Updating the hub from Settings
 
@@ -268,6 +567,15 @@ staged on disk:
   `hub.lock` flock and listener are released by the exec and re-acquired by
   the new process. A root-owned installation without a writable lock file is
   restarted with the final digest check alone.
+- From an installation until the hub restarts, the running hub starts new and
+  resumed sessions with the new binary: it fixes only the path of the binary at
+  its own start, not the file behind it. Within one AppWire protocol version
+  those sessions work under the old hub. Across a change of the protocol version
+  the new binary refuses the hub's launch check, so the hub can start and resume
+  no session until it restarts; running sessions go on. A message to a stopped
+  session then stays on the client that sent it, shown as being sent or waiting
+  without the reason, and is delivered once by itself after the restart. A new
+  session is refused with the reason and its text stays in the form.
 - **Review `<offer>` instead** appears as a collapsed disclosure when a staged
   update is waiting for restart, letting you inspect or install the channel
   offer instead of restarting into the staged binary.
@@ -745,4 +1053,3 @@ it is repaired. A host that does not advertise `FeatureSet.HostProvisionV1` (or
 answers `CodeMethodNotFound` to `evener/host/provision/inspect`) returns an
 empty plan with `remoteSupportsBundle: false` and a warning directing the
 operator to deploy the latest build before provisioning.
-

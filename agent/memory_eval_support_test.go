@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/responses"
@@ -37,11 +38,12 @@ type memoryEvalStage struct {
 var memoryRecallStages = []memoryEvalStage{{"A", 8}, {"B", 10}}
 var memoryCorrectionStages = []memoryEvalStage{{"A", 8}, {"B", 12}, {"C", 10}}
 
-// Capture before TestMain replaces HOME. Trimpath removes the compiled-in root,
-// and a directly launched installed Go does not export GOROOT to its tests.
-// Let Go resolve the exact compiling version offline; the fallback serves the
-// module cache so an ambient Go older than the pin can select it without a fetch.
-var memoryEvalToolchainRoot, memoryEvalToolchainError = memoryEvalCaptureToolchain()
+// TestMain pins the caller's caches and isolates Go telemetry before resolving
+// the compiling toolchain. No test may change the environment before this probe.
+var (
+	memoryEvalToolchainRoot string
+	errMemoryEvalToolchain  error
+)
 
 func memoryEvalCaptureToolchain() (string, error) {
 	root := runtime.GOROOT() //nolint:staticcheck // SA1019: this local verifier intentionally selects its compiling Go installation, not a relocated binary's PATH toolchain.
@@ -52,7 +54,6 @@ func memoryEvalCaptureToolchain() (string, error) {
 // test binary from its compiled-in root, and falls back to PATH Go when the
 // binary was trimmed and carries none.
 func memoryEvalResolveToolchain(compiledRoot string) (string, error) {
-	// TRIPWIRE: offline go env normally returns immediately, twenty seconds only detects a wedged process.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	goBinary, selection, proxy := "go", runtime.Version(), "off"
@@ -452,14 +453,14 @@ func memoryEvalLocal(t *testing.T, home, workspace, scratch string) *execenv.Loc
 	memoryEvalRequireHost(t, false, facts)
 	facts.Home = home
 	net := false
-	if memoryEvalToolchainError != nil {
-		t.Fatal(memoryEvalToolchainError)
+	if errMemoryEvalToolchain != nil {
+		t.Fatal(errMemoryEvalToolchain)
 	}
 	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, Network: &net, ExtraReadRoots: []string{memoryEvalToolchainRoot}}, facts, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := sandbox.NewWrapper(rp, facts.BwrapPath, scratch)
+	w, err := sandbox.NewWrapper(rp, facts.BwrapPath, sandbox.SessionDirs{Scratch: scratch})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +475,7 @@ func memoryEvalRequireHost(t *testing.T, live bool, facts sandbox.HostFacts) {
 	t.Helper()
 	if facts.OS != "linux" || !facts.BwrapCapable || facts.BwrapPath == "" {
 		if !live {
-			t.Skip("offline memory isolation qualification requires working Linux bwrap")
+			sandboxtest.SkipWithoutBwrap(t, "offline memory isolation qualification requires working Linux bwrap")
 		}
 		t.Fatal("memory eval requires working Linux bwrap, no isolation fallback")
 	}

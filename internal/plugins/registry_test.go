@@ -68,3 +68,48 @@ func TestLoadRegistry_RejectsUnknownVersion(t *testing.T) {
 		t.Fatal("expected error for unsupported schema version 99")
 	}
 }
+
+func TestLoadRegistry_AFileWithNoPluginsMapLoadsWithAnEmptyOne(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "installed_plugins.json")
+	if err := os.WriteFile(p, []byte(`{"version":2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := LoadRegistry(p)
+	if err != nil {
+		t.Fatalf("LoadRegistry: %v", err)
+	}
+	if r.Plugins == nil {
+		t.Fatal("Plugins is nil; callers write into it")
+	}
+}
+
+func TestLoadRegistry_RejectsMalformedJSON(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "installed_plugins.json")
+	if err := os.WriteFile(p, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRegistry(p); err == nil {
+		t.Fatal("LoadRegistry accepted malformed JSON")
+	}
+}
+
+func TestSaveRegistry_FailsWhereTheStoreCannotBeCreated(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveRegistry(filepath.Join(blocker, "installed_plugins.json"), Registry{}); err == nil {
+		t.Fatal("SaveRegistry succeeded below a regular file")
+	}
+}
+
+func TestSaveRegistry_WritesAnEmptyPluginsObjectForANilMap(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "installed_plugins.json")
+	if err := SaveRegistry(p, Registry{}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := LoadRegistry(p)
+	if err != nil || r.Version != 2 || r.Plugins == nil {
+		t.Fatalf("LoadRegistry = %+v, %v; want version 2 and a non-nil map", r, err)
+	}
+}

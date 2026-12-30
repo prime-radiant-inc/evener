@@ -197,6 +197,7 @@ func assertLaterStopAdmitted(ctx context.Context, t *testing.T, c *Controller, d
 // TestReconcileClosesResumabilityForASettledNonResumableChild: reconciliation
 // closes a settled idle child's resumability with no_resume.
 func TestReconcileClosesResumabilityForASettledNonResumableChild(t *testing.T) {
+	t.Parallel()
 	driver := newGatedStopDriver()
 	opts := controllerOptions(t, driver)
 	childID := identifier.MustNewDelegateID()
@@ -227,6 +228,7 @@ func TestReconcileClosesResumabilityForASettledNonResumableChild(t *testing.T) {
 // and later stops are admitted again. The journal may hold an open run under
 // the stop or the stopped run's settlement without the completion.
 func TestReconcileCompletesAStrandedStopFence(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, requestID string
 		journal         func(*testing.T, Options, string) uint64

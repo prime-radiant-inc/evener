@@ -1,5 +1,3 @@
-//go:build !short
-
 package agent
 
 import (
@@ -32,8 +30,7 @@ import (
 //
 // This one uses the package's shared stdio MCP server fixture, the same real
 // server the initMCP integration tests drive, so the CLI-only tool comes from a
-// real MCP registration rather than a stub. Building a subprocess is why it
-// carries the !short tag, like the other fixtures this package compiles.
+// real MCP registration rather than a stub.
 func TestDelegateToolCeilingOmitsToolsTheChildCannotRegister(t *testing.T) {
 	t.Parallel()
 	bin := intg_buildMCPServer(t)
@@ -245,11 +242,6 @@ func TestShadowedCLIMCPEntryIsNeverContacted(t *testing.T) {
 		t.Fatalf("root did not register the effective CLI entry's tool, so the shadow never existed")
 	}
 
-	// The marker must be able to appear, or "no marker" proves nothing. Run the
-	// fallback script directly and require it to leave the marker this time: the
-	// assertion above is only meaningful once the mechanism is shown live.
-	// TRIPWIRE: this bounds a fixture script that writes one file, so 30s sits far
-	// above the expected time and only fires if the process is wedged.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	control := exec.CommandContext(ctx, script)

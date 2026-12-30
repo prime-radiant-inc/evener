@@ -6,9 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/spf13/afero"
-
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -91,12 +90,12 @@ func TestMintRunningTurnIDNamesAnAgentStartedTurn(t *testing.T) {
 	if refusal != turnNameMinted {
 		t.Fatalf("refusal = %v for a successful mint, want turnNameMinted", refusal)
 	}
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != turnID {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != turnID {
 		t.Fatalf("durable ActiveTurnID = %q, want the minted %q", got, turnID)
 	}
 
 	s.releaseRunningTurnID(turnID)
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("durable ActiveTurnID after release = %q, want empty", got)
 	}
 }
@@ -118,14 +117,14 @@ func TestGoalContinuationTurnReleasesItsTurnID(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after the goal turn ended, want it released", got)
 	}
 }
 
 // TestReleaseRunningTurnIDLeavesAnotherOwnersTurnAlone pins the identity guard,
 // which is load-bearing on a real interrupt path rather than defensive: an
-// interrupted agent turn has its slot cleared by finalizeClientMutationInterrupt
+// interrupted agent turn has its slot cleared by admission.FinalizeInterrupt
 // while the turn is still unwinding, and a turn/start accepted in that window
 // writes its own id. An unconditional release would then wipe that client
 // mutation's compare-and-commit target, and every control aimed at the user's
@@ -141,18 +140,18 @@ func TestReleaseRunningTurnIDLeavesAnotherOwnersTurnAlone(t *testing.T) {
 		t.Fatal("mintRunningTurnID returned empty; the test needs a minted id to release")
 	}
 	// The interrupt clears the slot mid-unwind, and a client turn/start claims it.
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		return nil
 	}); err != nil {
 		t.Fatalf("hand the slot to a client mutation: %v", err)
 	}
-	theirs := s.clientMutations.snapshot().ActiveTurnID
+	theirs := s.clientMutations.Snapshot().ActiveTurnID
 
 	s.releaseRunningTurnID(mine)
 
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != theirs {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != theirs {
 		t.Fatalf("releasing %q left ActiveTurnID = %q, want the client mutation's %q untouched", mine, got, theirs)
 	}
 }
@@ -167,14 +166,14 @@ func TestMintRunningTurnIDRefusesWhenATurnIsAlreadyNamed(t *testing.T) {
 	t.Parallel()
 	s := newTestSessionForEnvctx(t)
 	serveSessionWithMutationStore(t, s)
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		return nil
 	}); err != nil {
 		t.Fatalf("seed an already-named turn: %v", err)
 	}
-	owned := s.clientMutations.snapshot().ActiveTurnID
+	owned := s.clientMutations.Snapshot().ActiveTurnID
 
 	got, refusal := s.mintRunningTurnID()
 	if got != "" {
@@ -186,7 +185,7 @@ func TestMintRunningTurnIDRefusesWhenATurnIsAlreadyNamed(t *testing.T) {
 	if refusal != turnNameHeld {
 		t.Fatalf("refusal = %v for an owned slot, want turnNameHeld", refusal)
 	}
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != owned {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != owned {
 		t.Fatalf("ActiveTurnID = %q, want the owner's %q left untouched", got, owned)
 	}
 }
@@ -199,8 +198,8 @@ func TestMintRunningTurnIDRefusesUnderAnInterruptFence(t *testing.T) {
 	t.Parallel()
 	s := newTestSessionForEnvctx(t)
 	serveSessionWithMutationStore(t, s)
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{
 			ClientMutationID: "cm-1", ExpectedTurnID: "turn_m1",
 		}
 		return nil
@@ -216,67 +215,5 @@ func TestMintRunningTurnIDRefusesUnderAnInterruptFence(t *testing.T) {
 	// for that, so the stand-down needs to tell the two apart (kata ajg5).
 	if refusal != turnNameFenced {
 		t.Fatalf("refusal = %v under a pending interrupt, want turnNameFenced", refusal)
-	}
-}
-
-// TestLoadClearsARunningTurnNoPendingExecutionOwns is the crash guard: an
-// ungraceful exit mid-turn must not brick every future turn/start. Without
-// it a record-less ActiveTurnID survives restart with nothing left that can
-// clear it, and AcceptClientMutationStart's "turn is already active" guard rejects every later turn forever.
-func TestLoadClearsARunningTurnNoPendingExecutionOwns(t *testing.T) {
-	t.Parallel()
-	const sessionID = "sess-crash"
-	dir := t.TempDir()
-	fs := afero.NewMemMapFs()
-
-	seeded := newEmptyClientMutationSnapshot(sessionID)
-	seeded.NextTurnSequence = 7
-	seeded.ActiveTurnID = appwire.ClientMutationTurnID(7)
-	if _, err := saveClientMutationSnapshotFS(fs, dir, sessionID, seeded, clientMutationWriteEffect, clientMutationFaults{}); err != nil {
-		t.Fatalf("seed snapshot: %v", err)
-	}
-
-	loaded, err := loadClientMutationSnapshotFS(fs, dir, sessionID)
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if loaded.ActiveTurnID != "" {
-		t.Fatalf("ActiveTurnID survived a restart as %q; a running turn is not durable state", loaded.ActiveTurnID)
-	}
-	if loaded.NextTurnSequence != 7 {
-		t.Fatalf("NextTurnSequence = %d, want 7 — the counter must stay monotonic", loaded.NextTurnSequence)
-	}
-}
-
-// TestLoadKeepsARunningTurnAPendingExecutionOwns is the other half: an id a
-// pending execution still names is a turn/start the restore path reclaims and
-// re-runs, so clearing it would lose the client's compare-and-commit target.
-func TestLoadKeepsARunningTurnAPendingExecutionOwns(t *testing.T) {
-	t.Parallel()
-	const sessionID = "sess-owned"
-	dir := t.TempDir()
-	fs := afero.NewMemMapFs()
-
-	turnID := appwire.ClientMutationTurnID(3)
-	seeded := newEmptyClientMutationSnapshot(sessionID)
-	seeded.NextTurnSequence = 3
-	seeded.ActiveTurnID = turnID
-	seeded.PendingExecutions["cm-owner"] = appwire.PendingMutation{
-		ClientMutationID: "cm-owner",
-		Method:           clientMutationMethodStart,
-		ExecutionState:   "accepted",
-		TurnID:           turnID,
-		ProjectionState:  appwire.MutationProjectionPending,
-	}
-	if _, err := saveClientMutationSnapshotFS(fs, dir, sessionID, seeded, clientMutationWriteEffect, clientMutationFaults{}); err != nil {
-		t.Fatalf("seed snapshot: %v", err)
-	}
-
-	loaded, err := loadClientMutationSnapshotFS(fs, dir, sessionID)
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if loaded.ActiveTurnID != turnID {
-		t.Fatalf("ActiveTurnID = %q, want the pending execution's %q preserved", loaded.ActiveTurnID, turnID)
 	}
 }

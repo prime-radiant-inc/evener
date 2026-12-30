@@ -2,46 +2,40 @@ package agent
 
 import (
 	"context"
-	"sync"
+	"slices"
+	"sync/atomic"
 	"testing"
-	"time"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm"
 )
 
-// TestStopParksPendingUserSteering is the #174 rail: a Stop that lands at a
-// turn boundary is Applied, and without the SteeringHeld gate the still-OPEN
-// steering rail restarts the session and delivers the steer to the model
-// anyway. The steer must stay parked -- no model round, no restart -- until the
-// user asks for something to run.
-//
-// The steer stays in PendingExecutions/SteeringOrder where it already durably
-// lives, so its causal provenance is never at risk (issue #146, Option C —
-// park in place). Delivery stays a steering injection, not a converted new
-// instruction.
-func TestStopParksPendingUserSteering(t *testing.T) {
-	t.Parallel()
-	sess := newQueuePersistTestSession(t, t.TempDir())
-	defer sess.Close()
-	serveSession(t, sess)
-
-	// A turn is running, the user steers it, and the steer has not been injected
-	// yet -- injection happens at a round boundary, so this is the state during
-	// any long tool call.
-	turnID := runningStartTurn(t, sess, "running-turn", "do the thing")
+func acceptMidRoundSteer(t *testing.T, sess *Session) {
+	t.Helper()
 	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
 		ClientMutationID: "steer-mid-round",
-		Input:            []appwire.InputItem{{Type: "text", Text: "actually do it this way"}},
+		Input:            []appwire.InputItem{{Type: "text", Text: parkedSteerText}},
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationSteer: %v", err)
 	}
+}
+
+func stopWithPendingSteer(t *testing.T, sess *Session, turnID, stopID string) {
+	t.Helper()
 	if !sess.hasPendingUserSteering() {
 		t.Fatal("the steer did not land as pending user steering; this test is not in the state it means to be")
 	}
 
 	cancels := 0
 	response, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-over-pending-steering",
+		ClientMutationID: stopID,
 	}, func() { cancels++ })
 	if err != nil {
 		t.Fatalf("Stop with a steer in flight was refused: %v", err)
@@ -57,28 +51,46 @@ func TestStopParksPendingUserSteering(t *testing.T) {
 	}
 
 	// The gate is set: the steer is parked behind SteeringHeld.
-	if !sess.clientMutations.steeringHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("Stop did not set SteeringHeld; the steering rail is still open and the steer will be delivered anyway")
 	}
+}
+
+// A long tool call leaves the steer pending until the next round boundary.
+func parkMidRoundSteer(t *testing.T, sess *Session, stopID string) {
+	t.Helper()
+	turnID := runningStartTurn(t, sess, "running-turn", "do the thing")
+	acceptMidRoundSteer(t, sess)
+	stopWithPendingSteer(t, sess, turnID, stopID)
+}
+
+func countPendingInputWakes(sess *Session) func() int32 {
+	var wakes atomic.Int32
+	sess.SetPendingUserInputWakeFunc(func() { wakes.Add(1) })
+	return wakes.Load
+}
+
+// Stop parks an uninjected steer in place with its causal provenance intact.
+// It must not restart the session until the user asks for something to run.
+func TestStopParksPendingUserSteering(t *testing.T) {
+	t.Parallel()
+	sess := newQueuePersistTestSession(t, t.TempDir())
+	defer sess.Close()
+	serveSession(t, sess)
+	parkMidRoundSteer(t, sess, "stop-over-pending-steering")
 
 	// The pending-user-input wake is what would restart the session to deliver
 	// the steer. Install it AFTER the Stop so the count reflects only post-Stop
 	// wakes: at install time the steer is pending and the gate is set, so a
 	// wake that respects the gate fires zero times here.
-	var mu sync.Mutex
-	wakes := 0
-	sess.SetPendingUserInputWakeFunc(func() {
-		mu.Lock()
-		wakes++
-		mu.Unlock()
-	})
+	wakeCount := countPendingInputWakes(sess)
 
 	// The steer is still durably pending -- it never moved storage, so its
 	// causal provenance is intact (issue #146).
 	if !sess.hasPendingUserSteering() {
 		t.Fatal("the Stop consumed the user's steering: they typed it, it never reached the model, and it is gone")
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if pending, ok := snapshot.PendingExecutions["steer-mid-round"]; !ok || pending.ExecutionState != "accepted" {
 		t.Fatalf("the parked steer is not still accepted in PendingExecutions: %#v", snapshot.PendingExecutions)
 	}
@@ -87,11 +99,9 @@ func TestStopParksPendingUserSteering(t *testing.T) {
 	// the session and deliver the steer to the model anyway -- the open
 	// steering rail this gate exists to close.
 	sess.wakeForPendingSteering()
-	mu.Lock()
-	if wakes != 0 {
+	if wakes := wakeCount(); wakes != 0 {
 		t.Fatalf("wakeForPendingSteering fired %d time(s) while SteeringHeld is set; the parked steer restarts the session", wakes)
 	}
-	mu.Unlock()
 
 	// claimSteeringCarrierTurn must refuse to claim while held: claiming would
 	// hand the steer to a turn the Stop just ended.
@@ -115,25 +125,7 @@ func TestTurnStartReleasesTheParkedSteer(t *testing.T) {
 	defer sess.Close()
 	serveSession(t, sess)
 
-	runningStartTurn(t, sess, "running-turn", "do the thing")
-	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
-		ClientMutationID: "steer-mid-round",
-		Input:            []appwire.InputItem{{Type: "text", Text: "actually do it this way"}},
-	}); err != nil {
-		t.Fatalf("AcceptClientMutationSteer: %v", err)
-	}
-	cancels := 0
-	if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-over-pending-steering",
-	}, func() { cancels++ }); err != nil {
-		t.Fatalf("Stop with a steer in flight was refused: %v", err)
-	}
-	if cancels != 1 {
-		t.Fatalf("Stop cancelled %d times, want exactly 1", cancels)
-	}
-	if !sess.clientMutations.steeringHeld() {
-		t.Fatal("precondition: Stop did not set SteeringHeld")
-	}
+	parkMidRoundSteer(t, sess, "stop-over-pending-steering")
 
 	// The user speaks again. turn/start is the user asking for something to
 	// run, so the wait the Stop started is over -- for the queue AND the steer.
@@ -145,25 +137,17 @@ func TestTurnStartReleasesTheParkedSteer(t *testing.T) {
 	}
 
 	// The gate is cleared.
-	if sess.clientMutations.steeringHeld() {
+	if sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("turn/start did not clear SteeringHeld; the parked steer stays parked even after the user asked for a turn to run")
 	}
 
 	// wakeForPendingSteering now fires again -- the steer is no longer parked,
 	// so the opening turn will drain it at its boundary.
-	var mu sync.Mutex
-	wakes := 0
-	sess.SetPendingUserInputWakeFunc(func() {
-		mu.Lock()
-		wakes++
-		mu.Unlock()
-	})
+	wakeCount := countPendingInputWakes(sess)
 	sess.wakeForPendingSteering()
-	mu.Lock()
-	if wakes == 0 {
+	if wakeCount() == 0 {
 		t.Fatal("wakeForPendingSteering did not fire after SteeringHeld was cleared; the parked steer is never delivered")
 	}
-	mu.Unlock()
 }
 
 // TestStopParksPendingUserSteering_GuardMutation pins that the SteeringHeld
@@ -179,30 +163,8 @@ func TestStopParksPendingUserSteering_GuardMutation(t *testing.T) {
 	defer sess.Close()
 	serveSession(t, sess)
 
-	runningStartTurn(t, sess, "running-turn", "do the thing")
-	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
-		ClientMutationID: "steer-mid-round",
-		Input:            []appwire.InputItem{{Type: "text", Text: "actually do it this way"}},
-	}); err != nil {
-		t.Fatalf("AcceptClientMutationSteer: %v", err)
-	}
-	cancels := 0
-	if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-over-pending-steering",
-	}, func() { cancels++ }); err != nil {
-		t.Fatalf("Stop with a steer in flight was refused: %v", err)
-	}
-	if !sess.clientMutations.steeringHeld() {
-		t.Fatal("precondition: Stop did not set SteeringHeld")
-	}
-
-	var mu sync.Mutex
-	wakes := 0
-	sess.SetPendingUserInputWakeFunc(func() {
-		mu.Lock()
-		wakes++
-		mu.Unlock()
-	})
+	parkMidRoundSteer(t, sess, "stop-over-pending-steering")
+	wakeCount := countPendingInputWakes(sess)
 
 	// This is the call site the guard protects: the interrupt's tail calls it
 	// unconditionally, and so does every steer/drain/promote path. With the guard
@@ -210,9 +172,7 @@ func TestStopParksPendingUserSteering_GuardMutation(t *testing.T) {
 	// steer restarts the session.
 	sess.wakeForPendingSteering()
 
-	mu.Lock()
-	defer mu.Unlock()
-	if wakes != 0 {
+	if wakes := wakeCount(); wakes != 0 {
 		t.Fatalf("the SteeringHeld guard in wakeForPendingSteering is missing: the wake fired %d time(s) while the steer is parked, restarting the session and delivering the steer the user just stopped", wakes)
 	}
 }
@@ -230,22 +190,7 @@ func TestTurnStartClearMutation(t *testing.T) {
 	defer sess.Close()
 	serveSession(t, sess)
 
-	runningStartTurn(t, sess, "running-turn", "do the thing")
-	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
-		ClientMutationID: "steer-mid-round",
-		Input:            []appwire.InputItem{{Type: "text", Text: "actually do it this way"}},
-	}); err != nil {
-		t.Fatalf("AcceptClientMutationSteer: %v", err)
-	}
-	cancels := 0
-	if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-over-pending-steering",
-	}, func() { cancels++ }); err != nil {
-		t.Fatalf("Stop with a steer in flight was refused: %v", err)
-	}
-	if !sess.clientMutations.steeringHeld() {
-		t.Fatal("precondition: Stop did not set SteeringHeld")
-	}
+	parkMidRoundSteer(t, sess, "stop-over-pending-steering")
 
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "start-after-stop",
@@ -254,7 +199,7 @@ func TestTurnStartClearMutation(t *testing.T) {
 		t.Fatalf("turn/start after the Stop: %v", err)
 	}
 
-	if sess.clientMutations.steeringHeld() {
+	if sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("the SteeringHeld clear on turn/start is missing: the gate stays set after the user asked for a turn to run, so the parked steer is never delivered")
 	}
 }
@@ -272,36 +217,24 @@ func TestASecondSteerReleasesThePark(t *testing.T) {
 	defer sess.Close()
 	serveSession(t, sess)
 
-	runningStartTurn(t, sess, "running-turn", "do the thing")
+	turnID := runningStartTurn(t, sess, "running-turn", "do the thing")
 	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
 		ClientMutationID: "steer-one",
 		Input:            []appwire.InputItem{{Type: "text", Text: "first redirect"}},
 	}); err != nil {
 		t.Fatalf("first steer: %v", err)
 	}
-	if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-over-steering",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
-	if !sess.clientMutations.steeringHeld() || !sess.clientMutations.queueHeld() {
-		t.Fatal("precondition: Stop did not park both the steering and the queue")
+	stopWithPendingSteer(t, sess, turnID, "stop-over-steering")
+	if !sess.clientMutations.Committed().QueueHeld {
+		t.Fatal("precondition: Stop did not park the queue")
 	}
 
-	var mu sync.Mutex
-	wakes := 0
-	sess.SetPendingUserInputWakeFunc(func() {
-		mu.Lock()
-		wakes++
-		mu.Unlock()
-	})
+	wakeCount := countPendingInputWakes(sess)
 	// Installing the wake while both holds are set must not fire: a parked
 	// rail waits on the user, not on the daemon.
-	mu.Lock()
-	if wakes != 0 {
+	if wakes := wakeCount(); wakes != 0 {
 		t.Fatalf("installing the pending-input wake fired %d time(s) while the Stop's holds were set", wakes)
 	}
-	mu.Unlock()
 
 	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
 		ClientMutationID: "steer-two",
@@ -310,17 +243,15 @@ func TestASecondSteerReleasesThePark(t *testing.T) {
 		t.Fatalf("second steer: %v", err)
 	}
 
-	if sess.clientMutations.steeringHeld() {
+	if sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("a second steer left SteeringHeld set: the user spoke again and the parked steering still waits on them")
 	}
-	if sess.clientMutations.queueHeld() {
+	if sess.clientMutations.Committed().QueueHeld {
 		t.Fatal("a second steer left QueueHeld set: the message the Stop parked stays parked after the user re-engaged")
 	}
-	mu.Lock()
-	if wakes == 0 {
+	if wakeCount() == 0 {
 		t.Fatal("the second steer did not wake the runnable steering; the user's re-engagement would sit undelivered")
 	}
-	mu.Unlock()
 }
 
 // TestDrainAsSteerReleasesTheParkedSteer is drainAsSteer's half of "sending
@@ -333,24 +264,15 @@ func TestDrainAsSteerReleasesTheParkedSteer(t *testing.T) {
 	defer sess.Close()
 	serveSession(t, sess)
 
+	turnID := runningStartTurn(t, sess, "running-turn", "do the thing")
 	queueOneMutation(t, sess, "queued-behind", "and then this")
-	runningStartTurn(t, sess, "running-turn", "do the thing")
-	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
-		ClientMutationID: "steer-mid-round",
-		Input:            []appwire.InputItem{{Type: "text", Text: "actually do it this way"}},
-	}); err != nil {
-		t.Fatalf("steer: %v", err)
-	}
-	if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-over-both",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
-	if !sess.clientMutations.steeringHeld() || !sess.clientMutations.queueHeld() {
-		t.Fatal("precondition: Stop did not park both the queue and the steer")
+	acceptMidRoundSteer(t, sess)
+	stopWithPendingSteer(t, sess, turnID, "stop-over-both")
+	if !sess.clientMutations.Committed().QueueHeld {
+		t.Fatal("precondition: Stop did not park the queue")
 	}
 
-	revision := sess.clientMutations.snapshot().QueueRevision
+	revision := sess.clientMutations.Snapshot().QueueRevision
 	if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "drain-after-stop",
 		ExpectedQueueRevision: revision,
@@ -358,7 +280,7 @@ func TestDrainAsSteerReleasesTheParkedSteer(t *testing.T) {
 		t.Fatalf("drainAsSteer: %v", err)
 	}
 
-	if sess.clientMutations.steeringHeld() {
+	if sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("drainAsSteer left SteeringHeld set: the user asked for the queue to run, and the parked steer should release with it")
 	}
 }
@@ -371,21 +293,12 @@ func TestPromoteQueuedAsSteerReleasesTheParkedSteer(t *testing.T) {
 	defer sess.Close()
 	serveSession(t, sess)
 
+	turnID := runningStartTurn(t, sess, "running-turn", "do the thing")
 	queueOneMutation(t, sess, "queued-behind", "and then this")
-	runningStartTurn(t, sess, "running-turn", "do the thing")
-	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
-		ClientMutationID: "steer-mid-round",
-		Input:            []appwire.InputItem{{Type: "text", Text: "actually do it this way"}},
-	}); err != nil {
-		t.Fatalf("steer: %v", err)
-	}
-	if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-over-both",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
-	if !sess.clientMutations.steeringHeld() || !sess.clientMutations.queueHeld() {
-		t.Fatal("precondition: Stop did not park both the queue and the steer")
+	acceptMidRoundSteer(t, sess)
+	stopWithPendingSteer(t, sess, turnID, "stop-over-both")
+	if !sess.clientMutations.Committed().QueueHeld {
+		t.Fatal("precondition: Stop did not park the queue")
 	}
 
 	if _, err := sess.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
@@ -395,7 +308,7 @@ func TestPromoteQueuedAsSteerReleasesTheParkedSteer(t *testing.T) {
 		t.Fatalf("promoteQueuedAsSteer: %v", err)
 	}
 
-	if sess.clientMutations.steeringHeld() {
+	if sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("promoteQueuedAsSteer left SteeringHeld set: the user picked something to run now, and the parked steer should release with it")
 	}
 }
@@ -413,27 +326,13 @@ func TestAHeldSteerSurvivesRestart(t *testing.T) {
 	id := sess.ID()
 	serveSession(t, sess)
 
-	runningStartTurn(t, sess, "running-turn", "do the thing")
-	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
-		ClientMutationID: "steer-mid-round",
-		Input:            []appwire.InputItem{{Type: "text", Text: "actually do it this way"}},
-	}); err != nil {
-		t.Fatalf("steer: %v", err)
-	}
-	if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-over-steering",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
-	if !sess.clientMutations.steeringHeld() {
-		t.Fatal("precondition: Stop did not set SteeringHeld")
-	}
+	parkMidRoundSteer(t, sess, "stop-over-steering")
 	sess.Close()
 
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
 
-	if !restored.clientMutations.steeringHeld() {
+	if !restored.clientMutations.Committed().SteeringHeld {
 		t.Fatal("SteeringHeld did NOT survive a restart: the parked steer will be delivered on the next wake after restore")
 	}
 	if !restored.hasPendingUserSteering() {
@@ -456,18 +355,7 @@ func TestParkedSteerStillProjectsAsAccepted(t *testing.T) {
 	defer sess.Close()
 	serveSession(t, sess)
 
-	runningStartTurn(t, sess, "running-turn", "do the thing")
-	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
-		ClientMutationID: "steer-mid-round",
-		Input:            []appwire.InputItem{{Type: "text", Text: "actually do it this way"}},
-	}); err != nil {
-		t.Fatalf("steer: %v", err)
-	}
-	if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-over-steering",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
+	parkMidRoundSteer(t, sess, "stop-over-steering")
 
 	_, pending := sess.ClientMutationProjection()
 	var found *appwire.PendingMutation
@@ -495,27 +383,9 @@ func TestDrainJobTreeDoesNotHangWithAHeldSteer(t *testing.T) {
 	defer sess.Close()
 	serveSession(t, sess)
 
-	runningStartTurn(t, sess, "running-turn", "do the thing")
-	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
-		ClientMutationID: "steer-mid-round",
-		Input:            []appwire.InputItem{{Type: "text", Text: "actually do it this way"}},
-	}); err != nil {
-		t.Fatalf("steer: %v", err)
-	}
-	if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-over-steering",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
-	if !sess.clientMutations.steeringHeld() {
-		t.Fatal("precondition: Stop did not set SteeringHeld")
-	}
+	parkMidRoundSteer(t, sess, "stop-over-steering")
 
-	// TRIPWIRE: this test awaits the real completion signal (done, below) --
-	// the bound is a hang guard only, sized well above the sub-millisecond
-	// work this session actually has (no managed jobs, no delegates), so it
-	// fires only if DrainJobTree genuinely wedges.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
 	defer cancel()
 	done := make(chan struct{})
 	var result string
@@ -562,20 +432,14 @@ func TestStopWithNothingToParkLeavesTheSteeringRailOpen(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if sess.clientMutations.steeringHeld() {
+	if sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("a Stop with no pending user steering armed SteeringHeld: the gate now parks whatever the user steers next, which is not what the Stop cancelled")
 	}
 
 	// The pending-user-input wake is the only thing that runs a steer with no
 	// turn to land in. Install it after the Stop so the count reflects only
 	// the steer sent afterwards.
-	var mu sync.Mutex
-	wakes := 0
-	sess.SetPendingUserInputWakeFunc(func() {
-		mu.Lock()
-		wakes++
-		mu.Unlock()
-	})
+	wakeCount := countPendingInputWakes(sess)
 
 	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
 		ClientMutationID: "steer-after-the-stop",
@@ -584,9 +448,7 @@ func TestStopWithNothingToParkLeavesTheSteeringRailOpen(t *testing.T) {
 		t.Fatalf("steer after the Stop: %v", err)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
-	if wakes == 0 {
+	if wakeCount() == 0 {
 		t.Fatal("nothing woke for a steer sent after the Stop: the daemon accepted it and it will never reach the model or the transcript")
 	}
 }
@@ -609,7 +471,7 @@ func TestARestoredHoldOverAnEmptyRailIsReleased(t *testing.T) {
 	if err := sess.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.SteeringHeld = true
 		return nil
 	}); err != nil {
@@ -623,7 +485,7 @@ func TestARestoredHoldOverAnEmptyRailIsReleased(t *testing.T) {
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
 
-	if restored.clientMutations.steeringHeld() {
+	if restored.clientMutations.Committed().SteeringHeld {
 		t.Fatal("a persisted hold naming no pending steering survived restore: every steer this session accepts from here is parked behind it and never delivered")
 	}
 
@@ -653,12 +515,7 @@ func TestStopParksSteeringPoppedButNotYetIncorporated(t *testing.T) {
 	serveSession(t, sess)
 
 	runningStartTurn(t, sess, "running-turn", "do the thing")
-	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
-		ClientMutationID: "steer-mid-round",
-		Input:            []appwire.InputItem{{Type: "text", Text: "actually do it this way"}},
-	}); err != nil {
-		t.Fatalf("steer: %v", err)
-	}
+	acceptMidRoundSteer(t, sess)
 
 	// The window itself: popped, transcript entry not yet appended.
 	msg, ok := sess.popSteeringHead()
@@ -668,7 +525,7 @@ func TestStopParksSteeringPoppedButNotYetIncorporated(t *testing.T) {
 	if msg.ClientMutationID != "steer-mid-round" {
 		t.Fatalf("popSteeringHead took %q, want the user's steer", msg.ClientMutationID)
 	}
-	if state := sess.clientMutations.snapshot().PendingExecutions["steer-mid-round"].ExecutionState; state != "accepted" {
+	if state := sess.clientMutations.Snapshot().PendingExecutions["steer-mid-round"].ExecutionState; state != "accepted" {
 		t.Fatalf("the popped steer reads %q, want accepted; this test is not in the window it means to be", state)
 	}
 
@@ -677,7 +534,7 @@ func TestStopParksSteeringPoppedButNotYetIncorporated(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if !sess.clientMutations.steeringHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("a Stop landing while the steer was popped but not yet incorporated armed no hold: the steer the user stopped is delivered on the next wake anyway")
 	}
 	sess.Close()
@@ -688,7 +545,7 @@ func TestStopParksSteeringPoppedButNotYetIncorporated(t *testing.T) {
 	if !restored.hasPendingUserSteering() {
 		t.Fatal("restore did not queue the never-appended steer; this test no longer covers the window it names")
 	}
-	if !restored.clientMutations.steeringHeld() {
+	if !restored.clientMutations.Committed().SteeringHeld {
 		t.Fatal("the hold did not survive the restart, so the steer is delivered on the next wake")
 	}
 	if claimedID, ok := restored.claimSteeringCarrierTurn(); ok {
@@ -731,24 +588,250 @@ func TestStopOnACarrierParksItsUnrecordedSteerAndTheHoldNamesIt(t *testing.T) {
 		t.Fatalf("the Stop cancelled turn %q, want the carrier turn %q; the exclusion this test names would not apply", response.Receipt.TurnID, carrier)
 	}
 	// No append ever landed here, so the steer is still accepted in the
-	// store at finalization: the Stop parks it (reconcileClientSteering rule
+	// store at finalization: the Stop parks it (ReconcileSteering rule
 	// 2). The hold names that steer -- it is not the hold naming nothing
 	// that #710 forbids.
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if state := snapshot.PendingExecutions["steer-with-no-turn"].ExecutionState; state != "accepted" {
 		t.Fatalf("the carrier's steer reads %q after the Stop, want accepted", state)
 	}
 	if !snapshot.SteeringHeld {
 		t.Fatal("the Stop finalized without parking the steer the carrier never recorded: the next wake would deliver what the user just stopped")
 	}
-	if !snapshotHasPendingUserSteering(&snapshot) {
+	if !slices.Contains(snapshot.SteeringOrder, "steer-with-no-turn") {
 		t.Fatal("the hold names nothing: exactly the hold #710 forbids")
 	}
 }
 
-// claimSteeringCarrierTurn is the tests' shorthand for claimSteeringCarrierInput
-// when only the reserved turn id the claim published matters.
-func (s *Session) claimSteeringCarrierTurn() (turnID string, ok bool) {
-	carrier, _ := s.claimSteeringCarrierInput()
-	return carrier.StableTurnID, carrier.SteeringCarrier
+// runNoticeTurn ends a background job and runs the wake its notice sends.
+func runNoticeTurn(t *testing.T, s *Session) {
+	t.Helper()
+	enqueueCompletedJobNotification(t, s, "job_ended")
+	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
+	}
+}
+
+// A job's notice begins a turn after a Stop. Neither its start nor a round
+// boundary may take the steer the Stop parked, and the session rests after it.
+func TestNoticeTurnLeavesTheParkedSteer(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(agenttest.CommunicateCallArgs("report", map[string]any{"content": "so far", "next": "send_and_continue"}))
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("read the notice") },
+	)
+	s := newTestSessionForEnvctx(t, withAdapter(adapter))
+	serveSessionWithMutationStore(t, s)
+	steerThenStop(t, s)
+
+	runNoticeTurn(t, s)
+	if n := len(adapter.Requests()); n != 2 {
+		t.Fatalf("the notice's turn made %d model requests, want its two rounds", n)
+	}
+	for i, req := range adapter.Requests() {
+		if requestContainsText(req, parkedSteerText) {
+			t.Fatalf("model request %d of the notice's turn carries the parked steer", i+1)
+		}
+	}
+	requireSteerParked(t, s)
+	if got := s.WireState(); got != string(SessionIdle) {
+		t.Fatalf("WireState = %q, want %q", got, SessionIdle)
+	}
+}
+
+// One notice costs one model request: the parked steer begins no turn of its
+// own, at the end of the notice's turn or at a wake that brings no news.
+func TestNoticeBesideAParkedSteerCostsOneRequest(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", repeatFinalResponse(4, "read the notice")...)
+	s := newTestSessionForEnvctx(t, withAdapter(adapter))
+	serveSessionWithMutationStore(t, s)
+	steerThenStop(t, s)
+
+	runNoticeTurn(t, s)
+	for range 3 {
+		// The notice of a job no record names has nothing to deliver.
+		s.enqueueJobNotification(delivery.JobNotification{JobID: "job_unknown", JobType: "shell", Status: "completed"})
+		if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+			t.Fatalf("wake without news: %v", err)
+		}
+	}
+	if n := len(adapter.Requests()); n != 1 {
+		t.Fatalf("one notice cost %d model requests, want 1", n)
+	}
+	requireSteerParked(t, s)
+}
+
+// A person who writes while the notice's turn runs ends the wait, and the next
+// round takes the steer ahead of steering accepted after it.
+func TestWritingDuringANoticeTurnReleasesTheParkedSteer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		write func(*Session) error
+		want  []string
+	}{
+		{"queue", func(s *Session) error {
+			_, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "wrote", Input: []appwire.InputItem{{Type: "text", Text: "go on"}}})
+			return err
+		}, []string{"steer-parked"}},
+		{"steer", func(s *Session) error {
+			_, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: "wrote", Input: []appwire.InputItem{{Type: "text", Text: "go on"}}})
+			return err
+		}, []string{"steer-parked", "wrote"}},
+		{"promote", func(s *Session) error {
+			snapshot := s.clientMutations.Snapshot()
+			_, err := s.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
+				ClientMutationID: "wrote", ExpectedEntryID: snapshot.InputQueue[0].ID,
+			})
+			return err
+		}, []string{"steer-parked", "wrote"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var s *Session
+			var wrote error
+			adapter := newFakeAdapter("openai", append([]func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response {
+					wrote = tc.write(s)
+					return agenttest.ToolCallResponse(agenttest.CommunicateCallArgs("report", map[string]any{"content": "so far", "next": "send_and_continue"}))
+				},
+			}, repeatFinalResponse(4, "done")...)...)
+			s = newTestSessionForEnvctx(t, withAdapter(adapter))
+			serveSessionWithMutationStore(t, s)
+			steerThenStop(t, s, "queued-before-stop")
+
+			runNoticeTurn(t, s)
+			if wrote != nil {
+				t.Fatalf("%s during the notice's turn: %v", tc.name, wrote)
+			}
+			requests := adapter.Requests()
+			if len(requests) < 2 || requestContainsText(requests[0], parkedSteerText) || !requestContainsText(requests[1], parkedSteerText) {
+				t.Fatalf("the steer did not arrive with the round after the person wrote (%d requests)", len(requests))
+			}
+			if got := deliveredSteers(s); !slices.Equal(got, tc.want) {
+				t.Fatalf("delivered steers = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// What nobody parked passes a parked steer: the daemon's own steering and a
+// human-note edit, which the store keeps under a mutation id too. The steer
+// left behind lends the turn no lineage.
+func TestUnparkedSteeringPassesAParkedSteer(t *testing.T) {
+	t.Parallel()
+	s := newQueuePersistTestSession(t, t.TempDir())
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+	steerThenStop(t, s)
+	if _, err := s.SetHumanNote("note-edit", "remember the milk"); err != nil {
+		t.Fatalf("SetHumanNote: %v", err)
+	}
+	s.mu.Lock()
+	queued := s.inbox.SteeringSnapshot()
+	for i := range queued {
+		if queued[i].ClientMutationID == "steer-parked" {
+			queued[i].Provenance = provenance.WithSessionMessage(nil, "local:other", "lineage")
+		}
+	}
+	s.inbox.ReplaceSteering(queued)
+	s.mu.Unlock()
+	if err := s.steerKind("a task changed", events.SteeringKindNotification); err != nil {
+		t.Fatalf("daemon steering: %v", err)
+	}
+
+	if !s.hasPendingSteering() {
+		t.Fatal("steering that nobody parked does not count as deliverable")
+	}
+	s.injectDrainedSteering()
+	if got := deliveredSteers(s); !slices.Equal(got, []string{"note-edit"}) {
+		t.Fatalf("delivered client steering = %v, want the note alone", got)
+	}
+	if s.activeCausalProvenance() != nil {
+		t.Fatal("the steer left behind lent its lineage to the turn")
+	}
+	if s.hasPendingSteering() {
+		t.Fatal("the parked steer counts as deliverable")
+	}
+	requireSteerParked(t, s)
+}
+
+// A daemon that dies while the notice's turn runs leaves the steer parked, and
+// the person's next message carries it once.
+func TestAParkedSteerSurvivesACrashDuringANoticeTurn(t *testing.T) {
+	t.Parallel()
+	crashed := t.TempDir()
+	var s *Session
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+		if err := s.autoSaveMeta(); err != nil {
+			t.Errorf("save the metadata of the running turn: %v", err)
+		}
+		copyCrashImage(t, s.stateDir, crashed)
+		return agenttest.FinalResponse("read the notice")
+	})
+	s = newTestSessionForEnvctx(t, withAdapter(adapter))
+	serveSessionWithMutationStore(t, s)
+	steerThenStop(t, s)
+	runNoticeTurn(t, s)
+
+	restored := restoreWithScriptedModel(t, crashed, s.ID())
+	requireSteerParked(t, restored)
+	if restored.hasPendingSteering() {
+		t.Fatal("the restored steer counts as deliverable while it is parked")
+	}
+	if _, err := restored.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "start-after-crash",
+		Input:            []appwire.InputItem{{Type: "text", Text: "carry on"}},
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if _, _, err := restored.ProcessClientMutationStart(context.Background(), nil); err != nil {
+		t.Fatalf("ProcessClientMutationStart: %v", err)
+	}
+	if got := deliveredSteers(restored); !slices.Equal(got, []string{"steer-parked"}) {
+		t.Fatalf("delivered steers = %v, want the parked one once", got)
+	}
+}
+
+// A Stop can land after a carrier turn opened and before it takes its steer.
+// The steer stays parked, and the turn ends as a stopped one, not as a failed
+// delivery.
+func TestStopBeforeACarrierTakesItsSteerIsNoFailure(t *testing.T) {
+	t.Parallel()
+	s := newQueuePersistTestSession(t, t.TempDir())
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+	if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
+		ClientMutationID: "steer-parked",
+		Input:            []appwire.InputItem{{Type: "text", Text: parkedSteerText}},
+	}); err != nil {
+		t.Fatalf("steer: %v", err)
+	}
+	carrier, err := s.claimSteeringCarrierInput()
+	if err != nil || !carrier.SteeringCarrier {
+		t.Fatalf("claim the carrier: %+v, %v", carrier, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
+		ClientMutationID: "stop-the-carrier",
+	}, cancel); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+
+	if err := s.acceptSteeringCarrierInput(ctx, queuedClientMutationIdentity{
+		ClientMutationID: carrier.ClientMutationID, StableTurnID: carrier.StableTurnID, SteeringCarrier: true,
+	}); err != nil {
+		t.Fatalf("the stopped carrier reports %v", err)
+	}
+	s.mu.Lock()
+	failed := slices.ContainsFunc(s.history, func(turn schema.Turn) bool { return turn.Kind == schema.TurnFailure })
+	s.mu.Unlock()
+	if failed {
+		t.Fatal("the stopped carrier is recorded as a failed turn")
+	}
+	requireSteerParked(t, s)
 }

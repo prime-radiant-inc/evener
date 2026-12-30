@@ -22,7 +22,7 @@
 // loads this barrel as CommonJS (the package is `"type": "commonjs"`), and
 // Node's static named-export analysis cannot see the names through a star
 // re-export, so `import { relativeAge } from .../state/navigation` fails at
-// load time under tsx while every Vite/Metro consumer stays green.
+// load time under tsx while every Vite consumer stays green.
 export type {
   DecodedNavigationResponse,
   NavigationGraph,
@@ -111,6 +111,7 @@ export {
   selectDisplaySources,
   selectExpanded,
   selectGlobalRows,
+  selectListedPinSectionIDs,
   selectLiveRows,
   selectLocation,
   selectNeedsYouCount,

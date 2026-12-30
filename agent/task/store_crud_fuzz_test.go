@@ -2,7 +2,10 @@ package task
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -31,11 +34,13 @@ import (
 //     done/cancelled, and the slice is strictly ID-sorted.
 //   - CurrentInProgress agrees with the scan: it reports a task iff one is
 //     in_progress, and the reported task is in_progress.
-//   - durable atomicity: when a mutating call returns an error it must not have
-//     written to disk (the validation-rejection paths return before save), so the
-//     on-disk bytes are unchanged across a failed Append/Update.
+//   - atomicity: a rejected Append or Update changes neither the list in memory
+//     nor the bytes on disk.
 //   - successful Append count: a successful Append of K items grows the list by
 //     exactly K.
+//   - persistence: the file reloaded into a fresh store equals the live tasks,
+//     and the tasks directory holds the task file and nothing else (no
+//     temporary file survives a save).
 //
 // SAFETY: pure in-memory + a t.TempDir-sandboxed JSON file. No network, no
 // subprocess, no writes outside the sandbox.
@@ -44,6 +49,9 @@ func FuzzTaskStore(f *testing.F) {
 	f.Add([]byte{opAppend, 3, 0, opUpdate, 1, 2, 0, opUpdate, 2, 1, 0, opPopulate, 2})
 	f.Add([]byte{opPopulate, 3, opUpdate, 1, 2, 0, opAppend, 1, 1, 1})
 	f.Add([]byte{opAppend, 1, 0, opAppend, 1, 1, 1, opUpdateDep, 2, 1, 1, opUpdateDep, 1, 1, 2})
+	// One batch starts task 1 and then gives task 2 a dependency that does not
+	// exist, so the whole batch is rejected.
+	f.Add([]byte{opAppend, 1, 0, 0, opUpdateDep, 1, 0, 1, 0, 1, 0, 1, 3})
 	f.Add([]byte{})
 
 	f.Fuzz(func(t *testing.T, program []byte) {
@@ -64,10 +72,10 @@ func FuzzTaskStore(f *testing.F) {
 			switch op {
 			case opAppend:
 				inputs := r.taskInputs(created)
-				diskBefore := readFileBytes(s.path)
+				listBefore, diskBefore := s.View(), readFileBytes(s.path)
 				added, err := s.Append(inputs)
 				if err != nil {
-					assertDiskUnchanged(t, s.path, diskBefore, "Append")
+					assertUnchanged(t, s, listBefore, diskBefore, "Append")
 					break
 				}
 				if len(added) != len(inputs) {
@@ -79,12 +87,9 @@ func FuzzTaskStore(f *testing.F) {
 					break
 				}
 				updates := r.taskUpdates(created, op == opUpdateDep)
-				diskBefore := readFileBytes(s.path)
+				listBefore, diskBefore := s.View(), readFileBytes(s.path)
 				if _, err := s.Update(updates); err != nil {
-					// NOTE: Update can half-apply a status change in memory when a
-					// later DependsOn validation fails, but it returns before save();
-					// the durable contract (disk unchanged on error) still holds.
-					assertDiskUnchanged(t, s.path, diskBefore, "Update")
+					assertUnchanged(t, s, listBefore, diskBefore, "Update")
 				}
 			case opPopulate:
 				n := int(r.next()%4) + 1
@@ -104,13 +109,18 @@ func FuzzTaskStore(f *testing.F) {
 		}
 
 		// The persisted state must itself satisfy the structural invariants when
-		// reloaded into a fresh store (Load round-trip soundness).
+		// reloaded into a fresh store (Load round-trip soundness), and must equal
+		// the live state the store holds.
 		reloaded := NewTaskStore(dir, "fuzz")
 		reloaded.path = s.path
 		if err := reloaded.Load(); err != nil {
 			t.Fatalf("reload of persisted tasks failed: %v", err)
 		}
 		checkTaskInvariants(t, reloaded)
+		if live, got := normalizeTaskTimes(s.View()), normalizeTaskTimes(reloaded.View()); !reflect.DeepEqual(live, got) {
+			t.Fatalf("reloaded tasks differ from the live tasks:\n live %+v\n got  %+v", live, got)
+		}
+		requireOnlyTaskFile(t, s.path)
 	})
 }
 
@@ -168,21 +178,10 @@ func (r *opReader) taskUpdates(created int, withDeps bool) []TaskUpdate {
 	n := int(r.next()%3) + 1
 	updates := make([]TaskUpdate, n)
 	statuses := []TaskStatus{TaskOpen, TaskInProgress, TaskDone, TaskCancelled, "bogus"}
-	// KNOWN BUG (see final report / the half-apply repro): Update is not atomic
-	// when a DependsOn validation fails mid-batch — an already-applied in_progress
-	// status survives the rejection, so a dep-bearing update that sets in_progress
-	// can leave two tasks in_progress in memory (and persist it on the next save).
-	// To keep this fuzzer green while still driving validateDependencies through
-	// Update's success and failure paths, dep-bearing updates avoid in_progress.
-	depSafe := []TaskStatus{TaskOpen, TaskDone, TaskCancelled, "bogus"}
 	for i := range updates {
-		pool := statuses
-		if withDeps {
-			pool = depSafe
-		}
 		u := TaskUpdate{
 			ID:     int(r.next())%(created+1) + 1,
-			Status: pool[int(r.next())%len(pool)],
+			Status: statuses[int(r.next())%len(statuses)],
 		}
 		if withDeps {
 			ndeps := int(r.next() % 3)
@@ -287,6 +286,25 @@ func checkTaskInvariants(t *testing.T, s *TaskStore) {
 	}
 }
 
+// requireOnlyTaskFile fails if the task file's directory holds anything but the
+// task file itself, such as a temporary file a save left behind. A store that
+// never saved has no directory.
+func requireOnlyTaskFile(t *testing.T, path string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("read the tasks directory: %v", err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != filepath.Base(path) {
+			t.Fatalf("tasks directory holds %q beside the task file", entry.Name())
+		}
+	}
+}
+
 func readFileBytes(path string) []byte {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -295,10 +313,12 @@ func readFileBytes(path string) []byte {
 	return data
 }
 
-func assertDiskUnchanged(t *testing.T, path string, before []byte, op string) {
+func assertUnchanged(t *testing.T, s *TaskStore, list []Task, disk []byte, op string) {
 	t.Helper()
-	after := readFileBytes(path)
-	if !bytes.Equal(before, after) {
+	if after := s.View(); !reflect.DeepEqual(after, list) {
+		t.Fatalf("%s returned an error but changed the task list:\n got %+v\nwant %+v", op, after, list)
+	}
+	if !bytes.Equal(readFileBytes(s.path), disk) {
 		t.Fatalf("%s returned an error but mutated the on-disk task file", op)
 	}
 }

@@ -155,6 +155,7 @@ func newIntsCache(t *testing.T, name string, bound int, lines []int, calls *[]in
 }
 
 func TestCache_FirstGetReadsFromZero(t *testing.T) {
+	t.Parallel()
 	path := newIntsFile(t, "nums.txt", []int{1, 2, 3})
 	var calls []int64
 	c := New[intsFold](8)
@@ -177,6 +178,7 @@ func TestCache_FirstGetReadsFromZero(t *testing.T) {
 // Get's Result.Offset reported — never 0 — so the underlying reader only
 // ever sees bytes appended since the last successful read.
 func TestCache_SecondGetReadsOnlyTheAppendedDelta(t *testing.T) {
+	t.Parallel()
 	var calls []int64
 	path, c, ctx, extend := newIntsCache(t, "nums.txt", 8, []int{1, 2, 3}, &calls)
 
@@ -214,6 +216,7 @@ func TestCache_SecondGetReadsOnlyTheAppendedDelta(t *testing.T) {
 // extend call happens at all -- not even an incremental one over zero new
 // bytes.
 func TestCache_RepeatedGetWithNoChangeDoesNotCallExtend(t *testing.T) {
+	t.Parallel()
 	var calls []int64
 	path, c, ctx, extend := newIntsCache(t, "nums.txt", 8, []int{1, 2, 3}, &calls)
 
@@ -228,125 +231,11 @@ func TestCache_RepeatedGetWithNoChangeDoesNotCallExtend(t *testing.T) {
 	}
 }
 
-// TestCache_ShrunkFileForcesFullRescanAndBumpsEpoch covers crux test (c):
-// a rewritten/shrunk journal must force a full rescan (fromOffset=0) that
-// produces the CORRECT result for the new content, and the epoch must bump
-// so a continuation minted against the old content is detectably stale.
-func TestCache_ShrunkFileForcesFullRescanAndBumpsEpoch(t *testing.T) {
-	var calls []int64
-	path, c, ctx, extend := newIntsCache(t, "nums.txt", 8, []int{1, 2, 3, 4, 5}, &calls)
-
-	first, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("first Get: %v", err)
-	}
-	if first.Value.sum != 15 {
-		t.Fatalf("first sum = %d, want 15", first.Value.sum)
-	}
-
-	writeLines(t, path, []int{9}) // shrink + wholly different content
-
-	second, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("second Get: %v", err)
-	}
-	if second.Value.sum != 9 || second.Value.lines != 1 {
-		t.Fatalf("second value = %+v, want sum=9 lines=1 -- the rescan must reflect the NEW content, not merge with the old", second.Value)
-	}
-	if calls[len(calls)-1] != 0 {
-		t.Fatalf("last call fromOffset = %d, want 0 (a shrink must force a full rescan)", calls[len(calls)-1])
-	}
-	if second.Epoch == first.Epoch {
-		t.Fatalf("epoch = %d, want it to differ from the first Get's %d after a shrink invalidated the cached fold", second.Epoch, first.Epoch)
-	}
-}
-
-// TestCache_SameSizeDifferentMTimeRewriteForcesFullRescanAndBumpsEpoch is the
-// jobstore.Store fileCursor's documented "residual" scenario applied to a
-// read-only cache: a foreign rewrite that happens to land on the exact same
-// byte count as before is still detected via mtime, forces a full rescan,
-// and bumps epoch.
-func TestCache_SameSizeDifferentMTimeRewriteForcesFullRescanAndBumpsEpoch(t *testing.T) {
-	var calls []int64
-	path, c, ctx, extend := newIntsCache(t, "nums.txt", 8, []int{1, 2}, &calls) // "1\n2\n" == 4 bytes
-
-	first, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("first Get: %v", err)
-	}
-
-	laterMTime := mustStat(t, path).ModTime().Add(2 * time.Second)
-	writeLines(t, path, []int{3, 4}) // "3\n4\n" -- same 4 bytes, different content
-	if err := os.Chtimes(path, laterMTime, laterMTime); err != nil {
-		t.Fatal(err)
-	}
-
-	second, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("second Get: %v", err)
-	}
-	if second.Value.sum != 7 {
-		t.Fatalf("second sum = %d, want 7 (3+4) -- must reflect the rewritten content, not the stale cached '1+2'", second.Value.sum)
-	}
-	if calls[len(calls)-1] != 0 {
-		t.Fatalf("last call fromOffset = %d, want 0", calls[len(calls)-1])
-	}
-	if second.Epoch == first.Epoch {
-		t.Fatalf("epoch unchanged (%d) across a same-size rewrite, want it bumped", first.Epoch)
-	}
-}
-
-// TestCache_GrowthWithUnchangedMTimeReadsFromZeroWithoutBumpingEpoch covers
-// the mtime-can't-resolve-growth case jobstore.Store's fileCursor documents:
-// on a coarse-mtime filesystem, a real append can leave mtime looking
-// unchanged. The cache cannot trust an incremental extend in that case (it
-// might double-count bytes it already has), so it must fall back to a full
-// reread -- but since this is only ambiguous, not a proven rewrite, a
-// client's already-issued continuation is still safe (append-only order is
-// unaffected), so epoch must NOT bump.
-func TestCache_GrowthWithUnchangedMTimeReadsFromZeroWithoutBumpingEpoch(t *testing.T) {
-	path := newIntsFile(t, "nums.txt", []int{1, 2})
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	frozenMTime := info.ModTime()
-	var calls []int64
-	c := New[intsFold](8)
-	ctx := context.Background()
-	extend := countingLineExtend(t, &calls)
-
-	first, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("first Get: %v", err)
-	}
-
-	appendLines(t, path, []int{3})
-	// Force mtime back to what it was before the append, simulating a
-	// filesystem whose write-time granularity is too coarse to show it moved.
-	if err := os.Chtimes(path, frozenMTime, frozenMTime); err != nil {
-		t.Fatal(err)
-	}
-
-	second, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("second Get: %v", err)
-	}
-	if second.Value.sum != 6 || second.Value.lines != 3 {
-		t.Fatalf("second value = %+v, want sum=6 lines=3 (1+2+3) -- a full reread must still recover all the data", second.Value)
-	}
-	if calls[len(calls)-1] != 0 {
-		t.Fatalf("last call fromOffset = %d, want 0 (growth without a resolvable mtime change must fall back to a full reread)", calls[len(calls)-1])
-	}
-	if second.Epoch != first.Epoch {
-		t.Fatalf("epoch changed (%d -> %d) on an ambiguous-but-plausibly-safe append, want it unchanged since a continuation minted against the old data is still valid", first.Epoch, second.Epoch)
-	}
-}
-
 // TestCache_ConcurrentGetsCoalesceToOneExtendCall is crux test (f)'s shape at
 // the cache-package level: N concurrent Get calls for the same path must
 // share a single extend call, not N redundant ones. Run with -race.
 func TestCache_ConcurrentGetsCoalesceToOneExtendCall(t *testing.T) {
+	t.Parallel()
 	path := newIntsFile(t, "nums.txt", []int{1, 2, 3})
 	var extendCalls atomic.Int64
 	release := make(chan struct{})
@@ -406,6 +295,7 @@ func TestCache_ConcurrentGetsCoalesceToOneExtendCall(t *testing.T) {
 // append and holds the pre-append fold; the waiter stats after the append,
 // joins that flight, and must read again rather than accept it.
 func TestCache_WaiterThatObservedNewerBytesRereadsTheJoinedFlight(t *testing.T) {
+	t.Parallel()
 	path := newIntsFile(t, "nums.txt", []int{1, 2})
 	c := New[intsFold](8)
 	ctx := context.Background()
@@ -471,6 +361,7 @@ func TestCache_WaiterThatObservedNewerBytesRereadsTheJoinedFlight(t *testing.T) 
 // the cache: a later, successful Get for the same path must retry from
 // scratch rather than replaying the error or a partial result forever.
 func TestCache_ExtendErrorIsNotCached(t *testing.T) {
+	t.Parallel()
 	path := newIntsFile(t, "nums.txt", []int{1, 2})
 	sentinel := errors.New("boom")
 	attempt := 0
@@ -501,6 +392,7 @@ func TestCache_ExtendErrorIsNotCached(t *testing.T) {
 // it: a continuation counted over the replaced value cannot be applied to the
 // new one.
 func TestCache_ExtendRestartAdvancesTheGeneration(t *testing.T) {
+	t.Parallel()
 	path := newIntsFile(t, "nums.txt", []int{1})
 	c := New[intsFold](8)
 	ctx := context.Background()
@@ -540,6 +432,7 @@ func TestCache_ExtendRestartAdvancesTheGeneration(t *testing.T) {
 // with a max of 2 entries, touching a third path must evict the least
 // recently used one, forcing its next Get to be a fresh (fromOffset=0) read.
 func TestCache_EvictsLeastRecentlyUsedBeyondBound(t *testing.T) {
+	t.Parallel()
 	pathA := newIntsFile(t, "a.txt", []int{1})
 	pathB := newIntsFile(t, "b.txt", []int{2})
 	pathC := newIntsFile(t, "c.txt", []int{3})
@@ -575,6 +468,7 @@ func TestCache_EvictsLeastRecentlyUsedBeyondBound(t *testing.T) {
 // existing missing-file contract (no error, empty result) so callers that
 // already handle "session has no journal yet" the same way keep working.
 func TestCache_MissingFileReadsAsZeroValueWithoutError(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "missing.txt")
 	c := New[intsFold](8)
 	extend := func(ctx context.Context, path string, fromOffset int64, prior intsFold) (intsFold, int64, bool, error) {
@@ -598,6 +492,7 @@ func TestCache_MissingFileReadsAsZeroValueWithoutError(t *testing.T) {
 // rewrite. Epoch bookkeeping must survive eviction of the (potentially
 // large) cached value.
 func TestCache_EvictionDoesNotHideAnInterveningRewriteFromEpoch(t *testing.T) {
+	t.Parallel()
 	pathA := newIntsFile(t, "a.txt", []int{1, 2, 3})
 	pathB := newIntsFile(t, "b.txt", []int{9})
 	var calls []int64
@@ -638,6 +533,7 @@ func TestCache_EvictionDoesNotHideAnInterveningRewriteFromEpoch(t *testing.T) {
 // owner; a coalesced waiter with its own healthy context must get the real
 // result.
 func TestCache_CanceledOwnerDoesNotPoisonAHealthyWaiter(t *testing.T) {
+	t.Parallel()
 	path := newIntsFile(t, "nums.txt", []int{1, 2, 3})
 	ownerCtx, cancelOwner := context.WithCancel(context.Background())
 	entered := make(chan struct{})
@@ -693,147 +589,6 @@ func TestCache_CanceledOwnerDoesNotPoisonAHealthyWaiter(t *testing.T) {
 	}
 }
 
-// TestCache_SameSizeSameMTimeRewriteIsDetectedViaTailProbe proves a
-// same-size, same-mtime rewrite cannot be an undetectable silent stale
-// hit: without a tail probe, Get's own early-return "true hit" path would
-// never even reach refresh's staleness switch. A cheap tail probe closes
-// this: the bytes at the cached offset must still match what was last
-// observed before a hit is trusted.
-func TestCache_SameSizeSameMTimeRewriteIsDetectedViaTailProbe(t *testing.T) {
-	path := newIntsFile(t, "nums.txt", []int{1, 2}) // "1\n2\n" == 4 bytes
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	frozenMTime := info.ModTime()
-	var calls []int64
-	c := New[intsFold](8)
-	ctx := context.Background()
-	extend := countingLineExtend(t, &calls)
-
-	first, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("first Get: %v", err)
-	}
-
-	writeLines(t, path, []int{3, 4}) // same 4 bytes, different content
-	if err := os.Chtimes(path, frozenMTime, frozenMTime); err != nil {
-		t.Fatal(err)
-	}
-
-	second, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("second Get: %v", err)
-	}
-	if second.Value.sum != 7 {
-		t.Fatalf("second sum = %d, want 7 (3+4) -- a same-size, same-mtime rewrite must not be served as a stale hit", second.Value.sum)
-	}
-	if calls[len(calls)-1] != 0 {
-		t.Fatalf("last call fromOffset = %d, want 0 (a same-size same-mtime rewrite must force a full rescan)", calls[len(calls)-1])
-	}
-	if second.Epoch == first.Epoch {
-		t.Fatalf("epoch unchanged (%d) across a same-size same-mtime rewrite the tail probe should have caught", first.Epoch)
-	}
-}
-
-// TestCache_GrowingRewriteWithUnchangedMTimeBumpsEpoch proves growth with
-// an unresolvable (unchanged) mtime must never be treated unconditionally
-// as a safe append with epoch left unbumped, even when the growth is
-// actually a truncate-and-rewrite-larger that happens to coincide with the
-// old mtime bucket. Unlike TestCache_GrowthWithUnchangedMTimeReadsFromZeroWithoutBumpingEpoch
-// (a genuine append, where epoch correctly stays put), this constructs the
-// untested sibling: a rewrite whose old prefix does NOT survive.
-func TestCache_GrowingRewriteWithUnchangedMTimeBumpsEpoch(t *testing.T) {
-	path := newIntsFile(t, "nums.txt", []int{1, 2}) // "1\n2\n" == 4 bytes
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	frozenMTime := info.ModTime()
-	var calls []int64
-	c := New[intsFold](8)
-	ctx := context.Background()
-	extend := countingLineExtend(t, &calls)
-
-	first, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("first Get: %v", err)
-	}
-
-	// Truncate and replace with different, LARGER content -- not an
-	// append: the old prefix does not survive.
-	writeLines(t, path, []int{30, 40, 50})
-	if err := os.Chtimes(path, frozenMTime, frozenMTime); err != nil {
-		t.Fatal(err)
-	}
-
-	second, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("second Get: %v", err)
-	}
-	if second.Value.sum != 120 || second.Value.lines != 3 {
-		t.Fatalf("second value = %+v, want sum=120 lines=3 (30+40+50) -- the full reread itself must still recover the new content", second.Value)
-	}
-	if second.Epoch == first.Epoch {
-		t.Fatalf("epoch unchanged (%d) across a growing rewrite whose old prefix did NOT survive -- a continuation minted against the old 4-byte content would wrongly pass its staleness check against this entirely different content", first.Epoch)
-	}
-}
-
-// TestCache_GrowingRewriteWithChangedMTimeIsDetectedViaTailProbe proves
-// growth where mtime DID change cannot be trusted as a safe append without
-// verification: refresh's default case must not hand extend the OLD cached
-// (prior, fromOffset) pair unverified, the same as its
-// TestCache_GrowingRewriteWithUnchangedMTimeBumpsEpoch sibling (same-mtime
-// growth), which already runs the tail probe. A truncate-and-replace with
-// different, LARGER content and a genuinely later
-// mtime is indistinguishable from a real append using (size, mtime) alone --
-// "mtime moved forward" is exactly what a real writer's progress looks like
-// too. This constructs exactly that case: without the probe, extend
-// resumes from the stale offset and reads into the middle of the new
-// file's unrelated bytes, welding a nonsense fold (neither the old value
-// nor the new file's true content) instead of forcing a clean full rescan.
-func TestCache_GrowingRewriteWithChangedMTimeIsDetectedViaTailProbe(t *testing.T) {
-	path := newIntsFile(t, "nums.txt", []int{1, 2}) // "1\n2\n" == 4 bytes
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	firstMTime := info.ModTime()
-	var calls []int64
-	c := New[intsFold](8)
-	ctx := context.Background()
-	extend := countingLineExtend(t, &calls)
-
-	first, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("first Get: %v", err)
-	}
-
-	// Truncate and replace with different, LARGER content -- not an
-	// append: the old prefix does not survive. Unlike the unchanged-mtime
-	// sibling, give this a genuinely LATER mtime: the exact case
-	// (size, mtime) alone cannot distinguish from a real append.
-	writeLines(t, path, []int{30, 40, 50})
-	laterMTime := firstMTime.Add(time.Second)
-	if err := os.Chtimes(path, laterMTime, laterMTime); err != nil {
-		t.Fatal(err)
-	}
-
-	second, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("second Get: %v", err)
-	}
-	if second.Value.sum != 120 || second.Value.lines != 3 {
-		t.Fatalf("second value = %+v, want sum=120 lines=3 (30+40+50) -- an unverified resume from the stale offset welds the old fold onto a misaligned read of the new content instead of a clean full rescan", second.Value)
-	}
-	if calls[len(calls)-1] != 0 {
-		t.Fatalf("last call fromOffset = %d, want 0 (a growing rewrite with a changed mtime must still be probed, not trusted outright, and a mismatch must force a full rescan)", calls[len(calls)-1])
-	}
-	if second.Epoch == first.Epoch {
-		t.Fatalf("epoch unchanged (%d) across a growing rewrite with a different mtime whose old prefix did NOT survive -- a continuation minted against the old 4-byte content would wrongly pass its staleness check against this entirely different content", first.Epoch)
-	}
-}
-
 // TestCache_DeletedFileEpochSurvivesAcrossRecreation proves dropping a
 // deleted path's epochState outright must not happen: doing so would let a
 // path that later reappears start back at epoch 0 -- indistinguishable
@@ -844,6 +599,7 @@ func TestCache_GrowingRewriteWithChangedMTimeIsDetectedViaTailProbe(t *testing.T
 // path is read completely fresh but its epoch still records that the file
 // underneath the path changed identity.
 func TestCache_DeletedFileEpochSurvivesAcrossRecreation(t *testing.T) {
+	t.Parallel()
 	var calls []int64
 	path, c, ctx, extend := newIntsCache(t, "nums.txt", 8, []int{1, 2}, &calls)
 
@@ -903,6 +659,7 @@ func (i tornStatInfo) ModTime() time.Time { return i.mod }
 // then refused for a journal that was only appended to. The tail probe tells
 // the two apart, so it decides here as it does in every other ambiguous case.
 func TestCache_TornAppendStatKeepsTheGeneration(t *testing.T) {
+	t.Parallel()
 	var calls []int64
 	path, c, ctx, extend := newIntsCache(t, "nums.txt", 8, []int{1, 2}, &calls)
 	folded, err := c.Get(ctx, path, extend)
@@ -936,56 +693,6 @@ func TestCache_TornAppendStatKeepsTheGeneration(t *testing.T) {
 	}
 }
 
-// TestCache_SameSizeRewriteKeepingItsTailBumpsTheGeneration pins the other
-// half of the same-size rule. The tail probe alone cannot separate a torn
-// append from a rewrite that happens to land on the same length AND leave the
-// probed trailing bytes intact -- a journal rewritten at the same size with
-// the same last record is exactly that. Keeping the generation there accepts
-// an outstanding continuation whose ResumeIndex now points into content that
-// changed underneath it. A second stat settles it: a torn append has finished
-// by the time it is taken and reports the larger size, while a rewrite still
-// reports the same one.
-func TestCache_SameSizeRewriteKeepingItsTailBumpsTheGeneration(t *testing.T) {
-	original := make([]int, 0, 40)
-	for v := 10; v < 50; v++ {
-		original = append(original, v)
-	}
-	var calls []int64
-	path, c, ctx, extend := newIntsCache(t, "nums.txt", 8, original, &calls)
-	folded, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("first Get: %v", err)
-	}
-	if folded.Value.sum != 1180 {
-		t.Fatalf("first fold summed %d, want 1180", folded.Value.sum)
-	}
-
-	// Same line count and same line width, so the same total size; only the
-	// leading lines change, which leaves the last 66 bytes -- more than the
-	// 64 the probe reads -- byte-identical.
-	rewritten := make([]int, len(original))
-	copy(rewritten, original)
-	for i := range 18 {
-		rewritten[i] = 99
-	}
-	writeLines(t, path, rewritten)
-	stamp := time.Unix(1_000_000, 0)
-	if err := os.Chtimes(path, stamp, stamp); err != nil {
-		t.Fatal(err)
-	}
-
-	after, err := c.Get(ctx, path, extend)
-	if err != nil {
-		t.Fatalf("Get after a same-size rewrite: %v", err)
-	}
-	if after.Epoch != folded.Epoch+1 {
-		t.Fatalf("generation = %d after a same-size rewrite that kept its trailing bytes, want %d -- the fold this cache held is gone, so a continuation keyed to it must not be accepted", after.Epoch, folded.Epoch+1)
-	}
-	if after.Value.sum != 2629 {
-		t.Fatalf("value = %+v, want the rewritten content read in full (sum 2629)", after.Value)
-	}
-}
-
 // TestCache_TornStatAppendRecordsTheSizeItActuallyFolded pins what a torn
 // stat leaves behind. The fold reads the whole appended file, so the state
 // this cache publishes has to describe the content it consumed -- recording
@@ -995,6 +702,7 @@ func TestCache_SameSizeRewriteKeepingItsTailBumpsTheGeneration(t *testing.T) {
 // has already reached, and a same-size rewrite underneath is served from the
 // stale fold with its generation intact.
 func TestCache_TornStatAppendRecordsTheSizeItActuallyFolded(t *testing.T) {
+	t.Parallel()
 	original := make([]int, 0, 40)
 	for v := 10; v < 50; v++ {
 		original = append(original, v)
@@ -1072,6 +780,7 @@ func TestCache_TornStatAppendRecordsTheSizeItActuallyFolded(t *testing.T) {
 // is gone. Growth alone is not evidence the fold survived, so the probe is
 // asked again once the length is known.
 func TestCache_RewriteInsideTheSecondStatWindowBumpsTheGeneration(t *testing.T) {
+	t.Parallel()
 	original := make([]int, 0, 40)
 	for v := 10; v < 50; v++ {
 		original = append(original, v)
@@ -1138,6 +847,7 @@ func TestCache_RewriteInsideTheSecondStatWindowBumpsTheGeneration(t *testing.T) 
 // with an mtime it does not, reads that as a same-size rewrite, and discards
 // a fold nothing invalidated.
 func TestCache_AppendDuringTheFoldRecordsAMatchingMtime(t *testing.T) {
+	t.Parallel()
 	path := newIntsFile(t, "nums.txt", []int{1, 2})
 	var calls []int64
 	c := New[intsFold](8)
@@ -1183,6 +893,7 @@ func TestCache_AppendDuringTheFoldRecordsAMatchingMtime(t *testing.T) {
 // leaves it where it was, so a hit decided on that stale length returns a
 // fold that is missing everything the append added.
 func TestCache_AppendRacingTheStatIsNotServedFromTheCachedFold(t *testing.T) {
+	t.Parallel()
 	original := make([]int, 0, 40)
 	for v := 10; v < 50; v++ {
 		original = append(original, v)
@@ -1249,6 +960,7 @@ func mustStat(t *testing.T, path string) os.FileInfo {
 // again: a generation that moves on every request refuses every continuation
 // on the request that carries it.
 func TestCache_DeletedPathReportsOneStableGeneration(t *testing.T) {
+	t.Parallel()
 	var calls []int64
 	path, c, ctx, extend := newIntsCache(t, "nums.txt", 8, []int{1, 2}, &calls)
 	folded, err := c.Get(ctx, path, extend)
@@ -1342,6 +1054,7 @@ func TestCache_DeletedPathReportsOneStableGeneration(t *testing.T) {
 // nothing is retained — and a zero-value Cache is the simplest way to reach
 // it, so it must not depend on a field only New fills in.
 func TestCache_ZeroValueReadsWithoutCaching(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nums.txt")
 	writeLines(t, path, []int{1, 2, 3})
@@ -1367,5 +1080,170 @@ func TestCache_ZeroValueReadsWithoutCaching(t *testing.T) {
 	}
 	if !missing.Absent {
 		t.Fatal("a missing path must read as absent even with caching disabled")
+	}
+}
+
+func TestCache_FileChangeRescanAndGeneration(t *testing.T) {
+	t.Parallel()
+	original := make([]int, 0, 40)
+	for v := 10; v < 50; v++ {
+		original = append(original, v)
+	}
+	tests := []struct {
+		name               string
+		initial            []int
+		wantFirstSum       int
+		mutate             func(t *testing.T, path string, firstMTime time.Time)
+		wantSum            int
+		wantLines          int
+		wantLastOffsetZero bool
+		wantEpoch          string
+	}{
+		{
+			name:         "shrunk file forces full rescan and bumps epoch",
+			initial:      []int{1, 2, 3, 4, 5},
+			wantFirstSum: 15,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				writeLines(t, path, []int{9})
+			},
+			wantSum:            9,
+			wantLines:          1,
+			wantLastOffsetZero: true,
+			wantEpoch:          "moved",
+		},
+		{
+			name:         "same size different mtime rewrite forces full rescan and bumps epoch",
+			initial:      []int{1, 2},
+			wantFirstSum: 3,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				laterMTime := firstMTime.Add(2 * time.Second)
+				writeLines(t, path, []int{3, 4})
+				if err := os.Chtimes(path, laterMTime, laterMTime); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantSum:            7,
+			wantLines:          2,
+			wantLastOffsetZero: true,
+			wantEpoch:          "moved",
+		},
+		{
+			name:         "growth with unchanged mtime reads from zero without bumping epoch",
+			initial:      []int{1, 2},
+			wantFirstSum: 3,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				appendLines(t, path, []int{3})
+				if err := os.Chtimes(path, firstMTime, firstMTime); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantSum:            6,
+			wantLines:          3,
+			wantLastOffsetZero: true,
+			wantEpoch:          "same",
+		},
+		{
+			name:         "same size same mtime rewrite is detected via tail probe",
+			initial:      []int{1, 2},
+			wantFirstSum: 3,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				writeLines(t, path, []int{3, 4})
+				if err := os.Chtimes(path, firstMTime, firstMTime); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantSum:            7,
+			wantLines:          2,
+			wantLastOffsetZero: true,
+			wantEpoch:          "moved",
+		},
+		{
+			name:         "growing rewrite with unchanged mtime bumps epoch",
+			initial:      []int{1, 2},
+			wantFirstSum: 3,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				writeLines(t, path, []int{30, 40, 50})
+				if err := os.Chtimes(path, firstMTime, firstMTime); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantSum:   120,
+			wantLines: 3,
+			wantEpoch: "moved",
+		},
+		{
+			name:         "growing rewrite with changed mtime is detected via tail probe",
+			initial:      []int{1, 2},
+			wantFirstSum: 3,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				laterMTime := firstMTime.Add(time.Second)
+				writeLines(t, path, []int{30, 40, 50})
+				if err := os.Chtimes(path, laterMTime, laterMTime); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantSum:            120,
+			wantLines:          3,
+			wantLastOffsetZero: true,
+			wantEpoch:          "moved",
+		},
+		{
+			name:         "same size rewrite keeping its tail bumps the generation",
+			initial:      original,
+			wantFirstSum: 1180,
+			mutate: func(t *testing.T, path string, firstMTime time.Time) {
+				rewritten := make([]int, len(original))
+				copy(rewritten, original)
+				for i := range 18 {
+					rewritten[i] = 99
+				}
+				writeLines(t, path, rewritten)
+				stamp := time.Unix(1_000_000, 0)
+				if err := os.Chtimes(path, stamp, stamp); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantSum:   2629,
+			wantLines: 40,
+			wantEpoch: "next",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []int64
+			path, c, ctx, extend := newIntsCache(t, "nums.txt", 8, tt.initial, &calls)
+			first, err := c.Get(ctx, path, extend)
+			if err != nil {
+				t.Fatalf("first Get: %v", err)
+			}
+			if first.Value.sum != tt.wantFirstSum {
+				t.Fatalf("first sum = %d, want %d", first.Value.sum, tt.wantFirstSum)
+			}
+			tt.mutate(t, path, mustStat(t, path).ModTime())
+			second, err := c.Get(ctx, path, extend)
+			if err != nil {
+				t.Fatalf("second Get: %v", err)
+			}
+			if second.Value.sum != tt.wantSum || second.Value.lines != tt.wantLines {
+				t.Fatalf("second value = %+v, want sum=%d lines=%d", second.Value, tt.wantSum, tt.wantLines)
+			}
+			if tt.wantLastOffsetZero && calls[len(calls)-1] != 0 {
+				t.Fatalf("last call fromOffset = %d, want 0 (a detected change must force a full rescan)", calls[len(calls)-1])
+			}
+			switch tt.wantEpoch {
+			case "same":
+				if second.Epoch != first.Epoch {
+					t.Fatalf("epoch changed (%d -> %d), want unchanged", first.Epoch, second.Epoch)
+				}
+			case "moved":
+				if second.Epoch == first.Epoch {
+					t.Fatalf("epoch unchanged (%d), want it bumped", first.Epoch)
+				}
+			case "next":
+				if second.Epoch != first.Epoch+1 {
+					t.Fatalf("generation = %d, want %d", second.Epoch, first.Epoch+1)
+				}
+			}
+		})
 	}
 }

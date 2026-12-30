@@ -1,10 +1,6 @@
-// PluginDetailSheet: the plugin's detail editor the collection-page law gives
-// every plugin row - a right-side sheet on desktop, a bottom sheet on mobile.
-// The mode derives from the installed list (the pair alone is the wire
-// address), so a plugin that installs or is removed while its sheet is open
-// re-modes in place; an editor whose subject vanished closes itself. The one
-// catalog-mode Install lives in the footer and routes to the section's shared
-// confirm; the row owns nothing but its target.
+// An installed entry takes precedence over its catalog entry. An install
+// changes the open sheet in place. Removing that installation closes it.
+// Only the catalog sheet offers Install, with confirmation in PluginsSection.
 
 import { marketplaceSourceLabel } from "@evener/appwire-client";
 import { pluginComponentsKey } from "@evener/appwire-client/state/extensions";
@@ -134,8 +130,8 @@ export function PluginDetailSheet({ target, open, onClose, onInstall }: PluginDe
     }
   }, [open, target, store, cache]);
 
-  // Lazy components read for the Contents block: installed mode only (a
-  // catalog sheet shows no Contents - spec decision 2). fetchPluginComponents
+  // Lazy components read for the Contents block: installed mode only (the
+  // catalog carries no inventory). fetchPluginComponents
   // no-ops for keys the cache already holds.
   useEffect(() => {
     if (open && target !== null && mode === "installed") {

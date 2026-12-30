@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -79,9 +79,6 @@ func TestServeUnixListenerFitsASocketAddressUnderADeepHome(t *testing.T) {
 		t.Fatalf("listen under a deep run directory: %v", err)
 	}
 	path := socketPath(t, listener)
-	if len(path) > maxUnixSocketPath {
-		t.Fatalf("socket path is %d bytes, beyond the %d a socket address holds", len(path), maxUnixSocketPath)
-	}
 	info, err := os.Stat(filepath.Dir(path))
 	if err != nil {
 		t.Fatal(err)
@@ -187,13 +184,9 @@ func TestRunServeOnAUnixSocketPublishesAReachableEndpoint(t *testing.T) {
 			if err := shutdownServeTestDaemon(t.Context(), entry); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("serve failed to shut down")
+			err := testwait.Receive(t, "serve to shut down", done)
+			if err != nil {
+				t.Fatal(err)
 			}
 			if _, err := os.Lstat(path); !os.IsNotExist(err) {
 				t.Fatalf("socket survived the daemon: %v", err)

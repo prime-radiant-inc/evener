@@ -103,7 +103,6 @@ func TestFallbackChain_PermanentErrorTriesNextModel(t *testing.T) {
 		}
 	}()
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hi", nil)
@@ -184,7 +183,6 @@ func TestFallbackChain_SkipsEntryWhoseResolverFails(t *testing.T) {
 	}()
 	resolverFails.Store(true)
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hi", nil)
@@ -242,7 +240,6 @@ func TestFallbackChain_EndpointFallbackErrorTriesNextModel(t *testing.T) {
 		}
 	}()
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hi", nil)
@@ -321,7 +318,6 @@ func TestFallbackChain_UsesSnapshotEffortClampedToFallback(t *testing.T) {
 		}
 	}()
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
@@ -376,7 +372,6 @@ func TestFallbackChain_ExhaustionReturnsLastError(t *testing.T) {
 		}
 	}()
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err = sess.ProcessInput(ctx, "hi", nil)
@@ -439,7 +434,6 @@ func TestFallbackChain_RetryableSkipsFallback(t *testing.T) {
 		}
 	}()
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
@@ -516,7 +510,6 @@ func TestFallbackChain_EmptyFallbacksNoEffect(t *testing.T) {
 		}
 	}()
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
@@ -574,7 +567,6 @@ func TestFallbackChain_RetryAfterBeyondMaxDelayFallsBack(t *testing.T) {
 		}
 	}()
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {

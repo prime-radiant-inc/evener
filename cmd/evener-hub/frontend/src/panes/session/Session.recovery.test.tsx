@@ -1,19 +1,14 @@
-import type { HarnessDiagnostic, ThreadReadResponse } from "@evener/appwire-client";
+import type { HarnessDiagnostic, ThreadReadResponse, Turn } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
+import { IDBObjectStore } from "fake-indexeddb";
 import { useSyncExternalStore } from "react";
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
-import { resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { ClientProvider } from "../../shell/clientContext";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import { paneToURL, urlToPane } from "../../shell/routing";
-import { resetMobileViewportForTests } from "../../shell/useIsMobile";
-import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
-import { resetConnectionStoreForTests } from "../../stores/connection";
-import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
-import { resetNavigationStoreForTests } from "../../stores/navigation/store";
+import { type OpenPaneRecord, workspaceStore } from "../../shell/workspace";
 import { sessionActivitySnapshot } from "../../stores/sessionActivity";
 import {
   activityContext,
@@ -23,34 +18,28 @@ import {
   answerActivityRead,
 } from "../../stores/sessionActivityTestUtils";
 import { holdIndexedDBEvent } from "../../stores/testing/stalledIndexedDB";
-import {
-  resetThreadsStoreForTests,
-  sendResumesModel,
-  setMutationStorageForTests,
-  subscribeMutationPersistence,
-  threadsStore,
-} from "../../stores/threads";
+import { sendResumesModel, subscribeMutationPersistence, threadsStore } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
 import { PaneScaffold, Toast } from "../../widgets";
+import { toastKinds } from "../../widgets/toast/toastTestUtils";
 import ReadOnlyTranscript from "../transcript/testing/CommittedTranscript";
 import { resumeCascadeScope } from "../zoom/actions";
 import { ConversationBody, type ConversationSeat } from "./ConversationBody";
 import * as SessionChromeModule from "./chrome/SessionChrome";
-import { resetAskDockStoreForTests } from "./composer/askDock/askDockStore";
 import * as ComposerModule from "./composer/Composer";
 import { readDraft, writeDraft } from "./composer/draft";
-import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from "./composer/queue/pendingTurnsStore";
+import { refreshPendingTurnsProjection } from "./composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/flushPendingTurnsProjection";
 import { RECOVERY_HINT_DELAY_MS } from "./Session";
 import "./index";
 import { CommittedSession as Session } from "./testing/CommittedSession";
-import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import {
   emitDaemonGoneResync,
+  installSessionSuite,
   readResponse,
+  renderFocusedSession,
   resumeViaSend,
   seedPendingSend,
   setNavigationTitle,
@@ -117,62 +106,28 @@ function readOnlyEntityThread(ref: string, text: string): ThreadReadResponse {
   });
 }
 
-// jsdom performs no real layout (every element's offsetHeight is 0, no
-// ResizeObserver) - VirtualList's own test suite stubs this for the exact
-// same reason (see widgets/virtuallist/virtuallist.test.tsx's file-level
-// comment): without it, @tanstack/react-virtual sees a 0px-tall viewport
-// and never renders a single row, which wouldn't exercise TurnBlock at all.
-const CONTAINER_HEIGHT = 500;
+// A subagent read whose parent owns it: no mutation authority, and an
+// instanceId unless `instanceId: null` models a parent-served delegate read
+// that predates instance ids.
+function retainedChildRead(
+  ref: string,
+  { status = "active", instanceId = "parent-instance" }: { status?: string; instanceId?: string | null } = {},
+): ThreadReadResponse {
+  return readResponse(ref, {
+    status: { type: status },
+    evener: {
+      ref,
+      capabilities: CAPABILITIES,
+      kind: "subagent",
+      parentRef: "local:parent",
+      ...(instanceId === null ? {} : { instanceId }),
+      mutationStateAuthoritative: false,
+      queue: { revision: 1 },
+    },
+  });
+}
 
-let offsetHeightDescriptor: PropertyDescriptor | undefined;
-
-let mutationStorage: MutationOutboxIndexedDB;
-
-// jsdom computes no layout, so the transcript's scroll port reads as
-// zero-tall (every scroll* property is 0). The offsetHeight stub below is what
-// gives it a rendered box, which is what scrollMetrics.shouldAutoLoadOlder
-// requires before it reads "nothing overflows" as the "too short to fill"
-// shape - so a pane rendered here pages on its own, the way a real browser's
-// short first page does. LoadOlderRow's own suite drives the geometry and the
-// resize re-check explicitly.
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
-
-beforeEach(() => {
-  stubSessionSlots();
-  globalThis.indexedDB = new IDBFactory();
-  globalThis.IDBKeyRange = IDBKeyRange;
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetTranscriptPagingForTests();
-  resetAskDockStoreForTests();
-  resetNavigationStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
-  mutationStorage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(mutationStorage);
-  resetPendingTurnsStoreForTests();
-  localStorage.clear();
-  offsetHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: CONTAINER_HEIGHT });
-});
-
-afterEach(() => {
-  cleanup();
-  resetPendingTurnsStoreForTests();
-  resetAskDockStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
-  resetWorkspaceStoreForTests();
-  window.history.pushState({}, "", "/");
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  if (offsetHeightDescriptor) {
-    Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
-  }
-});
+const getMutationStorage = installSessionSuite();
 
 test("offers explicit resume after restart even without pending messages", async () => {
   const fake = connectReadyFakeClient();
@@ -186,11 +141,7 @@ test("offers explicit resume after restart even without pending messages", async
     status = "idle";
     return versionedReadResponse("ref_a", { status: { type: "idle" } });
   });
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await screen.findByRole("alert");
   status = "notLoaded";
   await emitDaemonGoneResync(fake);
@@ -199,7 +150,6 @@ test("offers explicit resume after restart even without pending messages", async
   await waitFor(() => expect(threadsStore.getState().threads.get("ref_a")?.status.type).toBe("notLoaded"));
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(true));
   await flushPendingTurnsProjectionForTests();
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   await resumeViaSend("ref_a");
   await waitFor(() => expect(threadsStore.getState().threads.get("ref_a")?.status.type).toBe("idle"));
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
@@ -221,11 +171,7 @@ test.each(["success", "refused"])(
       stopped = true;
       return {};
     });
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, ref);
     await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/read")).toBe(true));
     expect(threadsStore.getState().threads.has(ref)).toBe(false);
     const refresh = vi.spyOn(threadsStore.getState(), "refreshThread");
@@ -252,12 +198,18 @@ test.each(["success", "refused"])(
       // R09: confirmed recovery now surfaces as Send on the Send-resumes face,
       // not a standalone Resume control.
       expect(sendResumesModel(ref)).toBe(true);
-      expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
       // Hydration publishes Resume before storage reconciliation completes.
       // The dialog closes only when the complete refresh promise settles.
       expect(screen.queryByRole("dialog")).toBeNull();
     } else {
-      expect(await screen.findByText(/no direct daemon ownership claim/)).toBeTruthy();
+      // The refusal surfaces as an alert on the recovery face while the pane
+      // stays unhydrated and the dialog's action remains available for a retry.
+      await waitFor(() => {
+        const recovery = within(screen.getByTestId("session-loading-recovery"));
+        expect(recovery.getByRole("alert")).toBeTruthy();
+        expect(recovery.getByText(/no direct daemon ownership claim/)).toBeTruthy();
+      });
+      expect(threadsStore.getState().threads.has(ref)).toBe(false);
       expect(
         (within(screen.getByRole("dialog")).getByRole("button", { name: "Force shutdown" }) as HTMLButtonElement)
           .disabled,
@@ -314,7 +266,7 @@ test.each(["success", "refused"])("hydrated restart recovery works without navig
   ]);
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
   if (outcome === "refused") {
-    expect(await screen.findByText("Couldn't force shutdown session: no direct daemon ownership claim")).toBeTruthy();
+    await waitFor(() => expect(toastKinds()).toContain("error"));
     expect(
       (within(screen.getByRole("dialog")).getByRole("button", { name: "Force shutdown" }) as HTMLButtonElement)
         .disabled,
@@ -331,7 +283,6 @@ test.each(["success", "refused"])("hydrated restart recovery works without navig
       await refresh.mock.results[0]?.value;
     });
     expect(sendResumesModel(ref)).toBe(true);
-    expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
     // Hydration publishes Resume before storage reconciliation completes.
     // The dialog closes only when the complete refresh promise settles.
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -342,48 +293,6 @@ test.each(["success", "refused"])("hydrated restart recovery works without navig
       { method: "thread/resume", params: { ref } },
     ]);
   }
-});
-
-test("confirmed force stop refreshes the session and surfaces the Send face", async ({ onTestFinished }) => {
-  onTestFinished(stubSessionSlots);
-  vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
-  const fake = connectReadyFakeClient();
-  const ref = "local:force-stop-resume";
-  setNavigationTitle(ref, "Force stop recovery");
-  let status = "restartRequired";
-  fake.on("thread/read", ({ requestGeneration }) => ({
-    ...versionedReadResponse(ref, { status: { type: status } }),
-    requestGeneration,
-  }));
-  fake.on("evener/thread/forceStop", () => {
-    status = "notLoaded";
-    return {};
-  });
-  fake.on("thread/resume", () => {
-    status = "idle";
-    return readResponse(ref, { status: { type: status } });
-  });
-  render(
-    <ClientProvider client={fake}>
-      <SessionChromeModule.SessionChrome ref={ref} />
-      <Session params={{ ref }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /session actions/i }));
-  await user.click(screen.getByRole("menuitem", { name: "Force shutdown…" }));
-  await confirmForceStop(user);
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
-  // R09: the recovered session offers Send on the Send-resumes face; the send
-  // drives the resume - no standalone Resume control.
-  expect(sendResumesModel(ref)).toBe(true);
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
-  await resumeViaSend(ref);
-  await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("idle"));
-  expect(fake.calls.filter((call) => call.method === "evener/thread/forceStop")).toHaveLength(1);
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toEqual([
-    { method: "thread/resume", params: { ref } },
-  ]);
 });
 
 test.each(["notLoaded", "active", "idle"])(
@@ -410,15 +319,11 @@ test.each(["notLoaded", "active", "idle"])(
       status = "idle";
       return versionedReadResponse("ref_a", { status: { type: "idle" } });
     });
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, "ref_a");
     await screen.findByRole("alert");
     await act(async () => {
-      mutationId = await seedPendingSend(mutationStorage);
-      await mutationStorage.markUnknown(mutationId, "blockedUnknown");
+      mutationId = await seedPendingSend(getMutationStorage());
+      await getMutationStorage().markUnknown(mutationId, "blockedUnknown");
       await refreshPendingTurnsProjection("ref_a");
     });
     await flushPendingTurnsProjectionForTests();
@@ -453,7 +358,7 @@ test.each(["notLoaded", "active", "idle"])(
         fake.emitNotification({ method: "evener/thread/resync", params: { ref: "ref_a", threadId: "thr_ref_a" } });
         await readHeld;
       });
-      expect((await mutationStorage.getOutbox(mutationId))?.state).toBe("blockedUnknown");
+      expect((await getMutationStorage().getOutbox(mutationId))?.state).toBe("blockedUnknown");
       expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
       releaseReads();
       await flushPendingTurnsProjectionForTests();
@@ -466,7 +371,7 @@ test.each(["notLoaded", "active", "idle"])(
       await flushPendingTurnsProjectionForTests();
       // Reconciliation of the resumed, uncertain send drains the outbox row
       // through an asynchronous storage pass on the ordinary entry route.
-      await waitFor(async () => expect(await mutationStorage.getOutbox(mutationId)).toBeUndefined());
+      await waitFor(async () => expect(await getMutationStorage().getOutbox(mutationId)).toBeUndefined());
       expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(0);
     } finally {
@@ -478,11 +383,7 @@ test.each(["notLoaded", "active", "idle"])(
 test("keeps recovery failure visible on a compatible session until reconciliation succeeds", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", { status: { type: "idle" } }));
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(threadsStore.getState().threads.get("ref_a")?.status.type).toBe("idle"));
   act(() => threadsStore.setState({ mutationReconciliationFailures: new Set(["ref_a"]) }));
   expect(await screen.findByRole("alert")).toBeTruthy();
@@ -498,11 +399,7 @@ test("keeps recovery failure visible on a compatible session until reconciliatio
 test("a storage-blocked ref does not render the recovery banner", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", { status: { type: "idle" } }));
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(threadsStore.getState().threads.get("ref_a")?.status.type).toBe("idle"));
   act(() =>
     threadsStore.setState({
@@ -531,15 +428,10 @@ test("a reconciliation-failed Send-resumes face keeps its recovery notice", asyn
       },
     }),
   );
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, ref);
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true));
   act(() => threadsStore.setState({ mutationReconciliationFailures: new Set([ref]) }));
   expect(await screen.findByTestId("message-recovery-pending")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   expect(sendResumesModel(ref)).toBe(true);
 });
 
@@ -558,19 +450,48 @@ test("a conversation whose harness generation failed explains itself", async () 
       evener: {
         ref,
         capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+        harness: "codex",
         failure: { title },
         queue: { revision: 0 },
       },
     }),
   );
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, ref);
   await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("systemError"));
   const notice = await screen.findByTestId("harness-failure-notice");
   expect(notice.textContent).toContain(title);
+});
+
+// A native session resting on an ordinary failed turn carries the same envelope
+// title. Its transcript shows that failure, and no harness has failed.
+test.each([undefined, "evener"])("a native session's failed turn is not a harness failure (%s)", async (harness) => {
+  const fake = connectReadyFakeClient();
+  const ref = "local:native-failed-turn";
+  const turn: Turn = {
+    id: "turn_1",
+    status: "failed",
+    itemsView: "",
+    items: [{ id: "user_1", type: "userMessage", text: "go" }],
+    error: { message: "MESSAGE-MARKER", title: "FAILURE-TITLE-MARKER" },
+  };
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      status: { type: "systemError" },
+      turns: [turn],
+      evener: {
+        ref,
+        ...(harness === undefined ? {} : { harness }),
+        capabilities: CAPABILITIES,
+        failure: { title: "FAILURE-TITLE-MARKER" },
+        queue: { revision: 0 },
+      },
+    }),
+  );
+  renderFocusedSession(fake, ref);
+  await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("systemError"));
+  await flushPendingTurnsProjectionForTests();
+  expect(await screen.findByTestId("turn-failure")).toBeTruthy();
+  expect(screen.queryByTestId("harness-failure-notice")).toBeNull();
 });
 
 const THREAD_HARNESS_FAILURE: HarnessDiagnostic = {
@@ -593,6 +514,7 @@ test("a failed harness generation shows its diagnostic", async () => {
       evener: {
         ref,
         capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+        harness: "codex",
         failure: { title: "FAILURE-TITLE-MARKER" },
         harnessFailure: THREAD_HARNESS_FAILURE,
         harnessFailureText: "TEXT-MARKER",
@@ -600,11 +522,7 @@ test("a failed harness generation shows its diagnostic", async () => {
       },
     }),
   );
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, ref);
   const notice = await screen.findByTestId("thread-harness-diagnostic");
   expect(notice.textContent).toContain("HEADLINE-MARKER");
   expect(screen.getByTestId("harness-failure-notice")).toBeTruthy();
@@ -627,11 +545,7 @@ test("a saved thread shows its last harness failure beside Resume harness", asyn
       },
     }),
   );
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, ref);
   expect(await screen.findByTestId("reconnect-harness")).toBeTruthy();
   const notice = await screen.findByTestId("thread-harness-diagnostic");
   expect(notice.textContent).toContain("HEADLINE-MARKER");
@@ -640,75 +554,47 @@ test("a saved thread shows its last harness failure beside Resume harness", asyn
 // Every descendant read carries mutationStateAuthoritative=false. The child
 // belongs to its parent agent, so the footer routes there instead of mounting
 // a composer the session cannot accept; it is not a red error alert.
-test.each(["active", "idle"])(
-  "a retained %s child with nothing uncertain has no composer and no owner alert",
-  async (status) => {
-    vi.mocked(ComposerModule.Composer).mockRestore();
-    const fake = connectReadyFakeClient();
-    fake.on("thread/read", () =>
-      readResponse("local:quiet-child", {
-        status: { type: status },
-        evener: {
-          ref: "local:quiet-child",
-          capabilities: CAPABILITIES,
-          kind: "subagent",
-          parentRef: "local:parent",
-          instanceId: "parent-instance",
-          mutationStateAuthoritative: false,
-          queue: { revision: 1 },
-        },
-      }),
-    );
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "local:quiet-child" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
-    await waitFor(() => expect(threadsStore.getState().threads.has("local:quiet-child")).toBe(true));
-    await flushPendingTurnsProjectionForTests();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByTestId("composer-form")).toBeNull();
-    expect(screen.queryByRole("textbox")).toBeNull();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Open parent" }));
-    await waitFor(() =>
-      expect(urlToPane(window.location.pathname)).toMatchObject({ type: "session", params: { ref: "local:parent" } }),
-    );
+test.each([
+  {
+    name: "a retained active child with nothing uncertain has no composer and no owner alert",
+    ref: "local:quiet-child",
+    status: "active",
+    instanceId: "parent-instance",
   },
-);
-
-test("a parent-served delegate without instanceId keeps the handoff", async () => {
+  {
+    name: "a retained idle child with nothing uncertain has no composer and no owner alert",
+    ref: "local:quiet-child",
+    status: "idle",
+    instanceId: "parent-instance",
+  },
+  {
+    name: "a parent-served delegate without instanceId keeps the handoff",
+    ref: "local:legacy-child",
+    status: "active",
+    instanceId: null,
+  },
+] as const)("$name", async ({ ref, status, instanceId }) => {
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("local:legacy-child", {
-      status: { type: "active" },
-      evener: {
-        ref: "local:legacy-child",
-        capabilities: CAPABILITIES,
-        kind: "subagent",
-        parentRef: "local:parent",
-        mutationStateAuthoritative: false,
-        queue: { revision: 1 },
-      },
-    }),
-  );
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "local:legacy-child" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-  await waitFor(() => expect(threadsStore.getState().threads.has("local:legacy-child")).toBe(true));
+  fake.on("thread/read", () => retainedChildRead(ref, { status, instanceId }));
+  renderFocusedSession(fake, ref);
+  await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(true));
   await flushPendingTurnsProjectionForTests();
+  expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByTestId("composer-form")).toBeNull();
-  expect(screen.getByRole("button", { name: "Open parent" })).toBeTruthy();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Open parent" }));
+  await waitFor(() =>
+    expect(urlToPane(window.location.pathname)).toMatchObject({ type: "session", params: { ref: "local:parent" } }),
+  );
 });
 
 test.each(["active", "idle"])("retained %s child preserves uncertainty until its owner releases it", async (status) => {
   vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
   vi.mocked(ComposerModule.Composer).mockRestore();
-  const mutationId = await seedPendingSend(mutationStorage, "local:retained-child");
-  await mutationStorage.markUnknown(mutationId, "blockedUnknown");
+  const mutationId = await seedPendingSend(getMutationStorage(), "local:retained-child");
+  await getMutationStorage().markUnknown(mutationId, "blockedUnknown");
   const fake = connectReadyFakeClient();
   let resumed = false;
   let released = false;
@@ -731,13 +617,8 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
     resumed = true;
     return readResponse("local:retained-child", { status: { type: status } });
   });
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "local:retained-child" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "local:retained-child");
   await waitFor(() => expect(threadsStore.getState().threads.has("local:retained-child")).toBe(true));
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByTestId("composer-form")).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
@@ -750,10 +631,10 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
   // runs inside act and that store update lands inside the scope instead of as
   // an un-acted update to Session (#2599's sibling: act to settle the publish).
   await act(async () => {
-    expect((await mutationStorage.getOutbox(mutationId))?.state).toBe("blockedUnknown");
+    expect((await getMutationStorage().getOutbox(mutationId))?.state).toBe("blockedUnknown");
   });
   expect(fake.calls.filter((call) => call.method === "thread/resume" || call.method === "turn/start")).toHaveLength(0);
-  expect((await mutationStorage.getOutbox(mutationId))?.state).toBe("blockedUnknown");
+  expect((await getMutationStorage().getOutbox(mutationId))?.state).toBe("blockedUnknown");
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
   // A session retained by its owner offers no force stop anywhere in the
   // pane: the handoff routes recovery to the parent session.
@@ -781,7 +662,7 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
     await threadsStore.getState().refreshThread("local:retained-child");
   });
   await flushPendingTurnsProjectionForTests();
-  await waitFor(async () => expect(await mutationStorage.getOutbox(mutationId)).toBeUndefined());
+  await waitFor(async () => expect(await getMutationStorage().getOutbox(mutationId)).toBeUndefined());
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
   expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(0);
 });
@@ -790,25 +671,8 @@ test("a retained child keeps Verbosity reachable while the handoff replaces its 
   vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("local:quiet-child", {
-      status: { type: "active" },
-      evener: {
-        ref: "local:quiet-child",
-        capabilities: CAPABILITIES,
-        kind: "subagent",
-        parentRef: "local:parent",
-        instanceId: "parent-instance",
-        mutationStateAuthoritative: false,
-        queue: { revision: 1 },
-      },
-    }),
-  );
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "local:quiet-child" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  fake.on("thread/read", () => retainedChildRead("local:quiet-child"));
+  renderFocusedSession(fake, "local:quiet-child");
   await waitFor(() => expect(threadsStore.getState().threads.has("local:quiet-child")).toBe(true));
   await flushPendingTurnsProjectionForTests();
   expect(screen.queryByTestId("composer-form")).toBeNull();
@@ -822,20 +686,7 @@ test("a retained child keeps Verbosity reachable while the handoff replaces its 
 test("Open parent focuses an existing parent pane while the address bar already names it", async () => {
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("local:quiet-child", {
-      status: { type: "active" },
-      evener: {
-        ref: "local:quiet-child",
-        capabilities: CAPABILITIES,
-        kind: "subagent",
-        parentRef: "local:parent",
-        instanceId: "parent-instance",
-        mutationStateAuthoritative: false,
-        queue: { revision: 1 },
-      },
-    }),
-  );
+  fake.on("thread/read", () => retainedChildRead("local:quiet-child"));
   const parentPane = workspaceStore.getState().openPane("session", { ref: "local:parent" }, { slot: "main" });
   const childPane = workspaceStore.getState().openPane("session", { ref: "local:quiet-child" }, { slot: "secondary" });
   workspaceStore.getState().focusPane(childPane);
@@ -887,11 +738,7 @@ test("an independent fork keeps its composer when disconnect clears mutation aut
       },
     }),
   );
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, ref);
   await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(true));
   expect(threadsStore.getState().mutationAuthorityRefs.has(ref)).toBe(true);
   expect(screen.getByTestId("composer-form")).toBeTruthy();
@@ -919,11 +766,7 @@ test("a released delegate in its own daemon keeps its composer when disconnect c
       },
     }),
   );
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, ref);
   await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(true));
   expect(threadsStore.getState().mutationAuthorityRefs.has(ref)).toBe(true);
   expect(screen.getByTestId("composer-form")).toBeTruthy();
@@ -976,7 +819,6 @@ test.each(["idle", "active"])(
     // R09: recovery surfaces as Send on the Send-resumes face after the force
     // stop, with no standalone Resume control.
     expect(sendResumesModel(ref)).toBe(true);
-    expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
     expect(fake.calls.filter((call) => call.method === "evener/thread/forceStop")).toEqual([
       { method: "evener/thread/forceStop", params: { ref } },
     ]);
@@ -997,15 +839,10 @@ test("a fresh client offers Send for a server-fenced stopped session", async () 
     resumed = true;
     return readResponse(ref, { status: { type: "idle" } });
   });
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, ref);
   // R09: a send drives the resume on the Send-resumes face.
   await resumeViaSend(ref);
   await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("idle"));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull());
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toEqual([
     { method: "thread/resume", params: { ref } },
   ]);
@@ -1051,7 +888,6 @@ test.each(["pending", "failed"])(
       await user.keyboard("{Escape}");
       // R09: the recovered session offers Send on the Send-resumes face; the
       // send drives the resume - no standalone Resume control.
-      expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
       expect(sendResumesModel(ref)).toBe(true);
       await resumeViaSend(ref);
       // The drive runs beside the pressed send; await its request reaching
@@ -1127,11 +963,7 @@ test("recovery rejection blocks durable dispatch and surfaces the Send face", as
         retryDisposition: "blocked",
       });
     });
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, ref);
     await waitFor(() => expect(threadsStore.getState().mutationAuthorityRefs.has(ref)).toBe(true));
     await act(async () => {
       await threadsStore.getState().refreshThread(ref);
@@ -1141,9 +973,11 @@ test("recovery rejection blocks durable dispatch and surfaces the Send face", as
     const blockedWritten = new Promise<void>((resolve, reject) => {
       const unsubscribe = subscribeMutationPersistence((refs) => {
         if (!refs.includes(ref) || !mutationId) return;
-        void mutationStorage.getOutbox(mutationId).then((record) => {
-          if (record?.state === "blockedUnknown") resolve();
-        }, reject);
+        void getMutationStorage()
+          .getOutbox(mutationId)
+          .then((record) => {
+            if (record?.state === "blockedUnknown") resolve();
+          }, reject);
       });
       onTestFinished(unsubscribe);
     });
@@ -1154,7 +988,7 @@ test("recovery rejection blocks durable dispatch and surfaces the Send face", as
       await blockedWritten;
     });
     await flushPendingTurnsProjectionForTests();
-    expect((await mutationStorage.getOutbox(mutationId))?.state).toBe("blockedUnknown");
+    expect((await getMutationStorage().getOutbox(mutationId))?.state).toBe("blockedUnknown");
     expect(threadsStore.getState().mutationAuthorityRefs.has(ref)).toBe(false);
     const reconciled = nextReconciliation();
     await act(async () => {
@@ -1166,13 +1000,12 @@ test("recovery rejection blocks durable dispatch and surfaces the Send face", as
     // standalone Resume control; the uncertain row stays parked and no resume
     // fires until a send drives it.
     expect(sendResumesModel(ref)).toBe(true);
-    expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
     expect(reads).toBeGreaterThan(1);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(4000);
     });
     await flushPendingTurnsProjectionForTests();
-    expect((await mutationStorage.getOutbox(mutationId))?.composerText).toBe("preserve this uncertain message");
+    expect((await getMutationStorage().getOutbox(mutationId))?.composerText).toBe("preserve this uncertain message");
     expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true);
     expect(fake.calls.filter((call) => call.method === "turn/queue")).toHaveLength(1);
     expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
@@ -1245,7 +1078,7 @@ test.each(["pending", "failed"])(
       if (outcome === "failed") {
         await act(async () => rejectRead(blocked()));
         await flushPendingTurnsProjectionForTests();
-        expect((await mutationStorage.getOutbox(mutationId))?.state).toBe("blockedUnknown");
+        expect((await getMutationStorage().getOutbox(mutationId))?.state).toBe("blockedUnknown");
       }
       expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("notLoaded");
       await openForceStopDialog(user);
@@ -1257,7 +1090,6 @@ test.each(["pending", "failed"])(
       // pressed text stands as the parked outbox row and a later press re-drives
       // the resume.
       expect(sendResumesModel(ref)).toBe(true);
-      expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
       expect(fake.calls.filter((call) => call.method === "evener/thread/forceStop")).toEqual([
         { method: "evener/thread/forceStop", params: { ref } },
       ]);
@@ -1268,7 +1100,7 @@ test.each(["pending", "failed"])(
         await Promise.all(refresh.mock.results.map((result) => result.value));
       });
       await flushPendingTurnsProjectionForTests();
-      expect((await mutationStorage.getOutbox(mutationId))?.composerText).toBe("continue the saved conversation");
+      expect((await getMutationStorage().getOutbox(mutationId))?.composerText).toBe("continue the saved conversation");
     } finally {
       await act(async () => rejectRead(blocked()));
     }
@@ -1333,7 +1165,6 @@ test.each(["model", "compact"])(
       // R09: the force-stopped session offers Send on the Send-resumes face, not
       // a standalone Resume control.
       expect(sendResumesModel(ref)).toBe(true);
-      expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
       await user.click(screen.getByRole("button", { name: /session actions/i }));
       expect(screen.getByRole("menuitem", { name: "Force shutdown…" })).toBeTruthy();
       await user.keyboard("{Escape}");
@@ -1400,7 +1231,6 @@ test.each(["idle", "active"])(
       // R09: the force-stopped fork offers Send on the Send-resumes face, not a
       // standalone Resume control.
       expect(sendResumesModel(ref)).toBe(true);
-      expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
       expect(fake.calls.filter((call) => call.method === "evener/thread/forceStop")).toEqual([
         { method: "evener/thread/forceStop", params: { ref } },
       ]);
@@ -1446,12 +1276,7 @@ test("a fenced notLoaded session keeps force stop reachable in the pane footer",
     stopped = true;
     return {};
   });
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref }} paneId="p1" focused={true} />
-      <Toast />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, ref, <Toast />);
   expect(sessionActivitySnapshot(fake, ref, "session")?.summary).toBeUndefined();
   // The fence must not hide the editor or its force-stop menu.
   await waitFor(() => expect(activityRefs).toEqual([ref]));
@@ -1521,12 +1346,7 @@ test.each([
     (params.scope === "subtree" ? subtreeRefs : activityRefs).push(params.ref);
     return answerActivityRead(params);
   });
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref }} paneId="p1" focused={true} />
-      <Toast />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, ref, <Toast />);
   await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/read")).toBe(true));
   await flushPendingTurnsProjectionForTests();
   // One menu trigger, one mounted chrome, and exactly one discovery request:

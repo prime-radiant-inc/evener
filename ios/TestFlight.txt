@@ -1,11 +1,13 @@
-Hyphens and quotes now stay as you type them, everywhere in Evener. The iPhone keyboard used to turn two hyphens into a dash and curl your quotes, so a command you sent could fail and Find could not look for a flag. Try it: type --verbose in a message, then in Find.
+While Evener is working in a long conversation, look for the activity line just below the title. Scroll back to read older messages. The line should disappear without moving the text. Return to the bottom while work continues and it should reappear. Warnings stay visible.
 
-Find now marks a match inside a diff in a reply, on the line where it is. Before, it showed the matching line under the diff. Try it: search for a word in the changed lines of a diff.
+Open and close Find. The title should stay small and in the same place. Open the Session details menu to find the project at the top.
 
-When you close Find near the end of a conversation and open a step, the step now stays where you tapped it. Before, it could jump up by its own height. Try it: search for a word in the last reply, close Find, and open the step above it.
+To sign in with a one-time link, run evener hub login-url on an up-to-date hub your iPhone can reach. Paste the fresh link on the pairing screen. Keep the link private.
 
-Searching again after you close Find now starts from where you are reading. Before, it could jump to the last match in the conversation. Try it: find a word, go back a few matches, close Find, then search for the word again.
+If Compact context times out, Evener now checks whether compaction started or finished before showing an error.
 
-Known issues: Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. A code block inside a list or a quote can still fold as you step through its matches.
+If Project defaults lists an unreadable configuration file, expand it. You should see an explanation and no option to trust it. If a watch has an invalid interval, you should still be able to open it in Watches.
+
+Known issues: When your iPhone is connected directly to a host's hub, a message from a session on the controller still shows a link to that session. The link does not open yet. Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. A code block inside a list or a quote can still fold as you step through its matches.
 
 Evener requires iOS 27.1 or later.

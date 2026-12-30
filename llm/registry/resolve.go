@@ -488,8 +488,9 @@ func (r *Registry) ResolveFallbackListing(ref string) (Resolved, error) {
 }
 
 // ResolveLiveCandidateListing resolves like ResolveLiveCandidate at facts
-// depth, so judging a live listing's candidates runs no credential command
-// (spec §10.1).
+// depth, so judging a live listing's candidates runs no credential command.
+// ErrModelDisabled also returns the facts needed to judge whether the row
+// would be supported if the user enabled it.
 func (r *Registry) ResolveLiveCandidateListing(ref string) (Resolved, error) {
 	return r.resolveMode(ref, resolveFacts, false, true)
 }
@@ -497,7 +498,7 @@ func (r *Registry) ResolveLiveCandidateListing(ref string) (Resolved, error) {
 func (r *Registry) resolveMode(ref string, depth resolveDepth, includeLive, allowCodexCandidate bool) (Resolved, error) {
 	pr := ParseRef(ref)
 	if pr.Model == "" {
-		return Resolved{}, fmt.Errorf("%q: empty model reference", ref)
+		return Resolved{}, fmt.Errorf("%q: %w", ref, ErrEmptyModelReference)
 	}
 	var warnings []string
 	if pr.Instance == "" {
@@ -954,7 +955,11 @@ func (r *Registry) resolveOnMode(rec *record, ref Ref, warnings []string, depth 
 		return Resolved{}, err
 	}
 	if BoolValue(res.Model.Disabled) {
-		return Resolved{}, fmt.Errorf("%s/%s: %w (set by %s)", rec.name, ref.Model, ErrModelDisabled, res.Provenance["Disabled"])
+		err := fmt.Errorf("%s/%s: %w (set by %s)", rec.name, ref.Model, ErrModelDisabled, res.Provenance["Disabled"])
+		if depth == resolveFacts && allowCodexCandidate {
+			return res, err
+		}
+		return Resolved{}, err
 	}
 	return res, nil
 }
@@ -2405,3 +2410,6 @@ func (r *Registry) ResolveCatalog(id, model string) (Resolved, error) {
 	}
 	return r.resolveOn(rec, Ref{Instance: id, Model: model}, warnings)
 }
+
+// ErrEmptyModelReference reports a model reference with no model half.
+var ErrEmptyModelReference = errors.New("empty model reference")

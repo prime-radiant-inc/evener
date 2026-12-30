@@ -9,8 +9,7 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-// TestingT is the subset of *testing.T the contract harness needs, allowing
-// callers like recordingT to intercept failures when verifying oracle rejections.
+// TestingT is the subset of *testing.T the contract harness needs.
 type TestingT interface {
 	Helper()
 	Errorf(format string, args ...any)
@@ -76,54 +75,81 @@ func ContractCases() []ContractCase {
 		})
 	}
 
-	// --- bwrap tier: every mode, net on/off, all run. ---
-	for _, net := range []bool{true, false} {
-		cases = append(cases,
-			modeCase("read-only", sandbox.ModeReadOnly, net, bwrap, sandbox.MainCheckout, sandbox.BackendBwrap, sandbox.CacheNone, sandbox.ReadAnywhere, sandbox.ReadAnywhere, false),
-			modeCase("workspace-write", sandbox.ModeWorkspaceWrite, net, bwrap, sandbox.MainCheckout, sandbox.BackendBwrap, sandbox.CacheOverlay, sandbox.ReadAnywhere, sandbox.ReadAnywhere, true),
-			modeCase("restricted", sandbox.ModeRestricted, net, bwrap, sandbox.MainCheckout, sandbox.BackendBwrap, sandbox.CacheSessionPrivate, sandbox.ReadWorktreeOnly, sandbox.ReadWorktreeOnly, true),
-		)
+	networks := []bool{true, false}
+	type modeSpec struct {
+		name          string
+		mode          sandbox.Mode
+		backend       sandbox.Backend
+		cache         sandbox.CacheStrategy
+		fileRead      sandbox.ReadScope
+		spawnRead     sandbox.ReadScope
+		worktreeWrite bool
 	}
-	cases = append(cases,
-		// workspace-write on a bwrap host WITHOUT overlay support → session-private cache.
-		modeCase("workspace-write-no-overlay", sandbox.ModeWorkspaceWrite, true, bwrapNoOverlay, sandbox.MainCheckout, sandbox.BackendBwrap, sandbox.CacheSessionPrivate, sandbox.ReadAnywhere, sandbox.ReadAnywhere, true),
-	)
+	appendModeCases := func(prefix string, host sandbox.HostFacts, nets []bool, modes []modeSpec) {
+		for _, net := range nets {
+			for _, spec := range modes {
+				cases = append(cases, modeCase(prefix+spec.name, spec.mode, net, host, sandbox.MainCheckout, spec.backend, spec.cache, spec.fileRead, spec.spawnRead, spec.worktreeWrite))
+			}
+		}
+	}
+
+	// --- bwrap tier: every mode, net on/off, all run. ---
+	appendModeCases("", bwrap, networks, []modeSpec{
+		{"read-only", sandbox.ModeReadOnly, sandbox.BackendBwrap, sandbox.CacheNone, sandbox.ReadAnywhere, sandbox.ReadAnywhere, false},
+		{"workspace-write", sandbox.ModeWorkspaceWrite, sandbox.BackendBwrap, sandbox.CacheOverlay, sandbox.ReadAnywhere, sandbox.ReadAnywhere, true},
+		{"restricted", sandbox.ModeRestricted, sandbox.BackendBwrap, sandbox.CacheSessionPrivate, sandbox.ReadWorktreeOnly, sandbox.ReadWorktreeOnly, true},
+	})
+	// workspace-write on a bwrap host WITHOUT overlay support → session-private cache.
+	appendModeCases("", bwrapNoOverlay, []bool{true}, []modeSpec{
+		{"workspace-write-no-overlay", sandbox.ModeWorkspaceWrite, sandbox.BackendBwrap, sandbox.CacheSessionPrivate, sandbox.ReadAnywhere, sandbox.ReadAnywhere, true},
+	})
 
 	// --- refusal tiers: every sandboxed mode × net cell refuses, so no refusal
 	// cell (esp. net=off) can be silently dropped and let a backend resolve it. ---
 
-	// non-bwrap linux + windows: no usable backend at all → every sandboxed cell
-	// refuses with no backend that would satisfy it. The Linux tier exercises both
-	// git shapes: the full mode × net product on a main checkout, plus a linked
-	// worktree cell so both layouts are covered.
-	cases = append(cases, refuseTier("no-backend/linux", bare, sandbox.MainCheckout, "")...)
-	cases = append(cases, refuseCase("no-backend/linux/restricted-linked", sandbox.ModeRestricted, true, bare, sandbox.LinkedWorktree, ""))
-	cases = append(cases, refuseTier("no-backend/windows", windows, sandbox.MainCheckout, "")...)
-
-	// --- darwin + Seatbelt: deny-capable, full matrix; cache always session-private. ---
-	for _, net := range []bool{true, false} {
-		cases = append(cases,
-			modeCase("seatbelt/read-only", sandbox.ModeReadOnly, net, seatbelt, sandbox.MainCheckout, sandbox.BackendSeatbelt, sandbox.CacheNone, sandbox.ReadAnywhere, sandbox.ReadAnywhere, false),
-			modeCase("seatbelt/workspace-write", sandbox.ModeWorkspaceWrite, net, seatbelt, sandbox.MainCheckout, sandbox.BackendSeatbelt, sandbox.CacheSessionPrivate, sandbox.ReadAnywhere, sandbox.ReadAnywhere, true),
-			modeCase("seatbelt/restricted", sandbox.ModeRestricted, net, seatbelt, sandbox.MainCheckout, sandbox.BackendSeatbelt, sandbox.CacheSessionPrivate, sandbox.ReadWorktreeOnly, sandbox.ReadWorktreeOnly, true),
-		)
+	// non-bwrap linux + windows have no usable backend at all, and darwin without
+	// sandbox-exec names sandbox-exec as its required backend. The Linux tier
+	// exercises both git shapes: the full mode × net product on a main checkout,
+	// plus a linked worktree cell so both layouts are covered.
+	type refusalMode struct {
+		mode sandbox.Mode
+		name string
 	}
-	// darwin without sandbox-exec: every cell refuses naming sandbox-exec.
-	cases = append(cases, refuseTier("darwin-bare", darwinBare, sandbox.MainCheckout, "sandbox-exec")...)
-
-	return cases
-}
-
-// refuseTier generates the full sandboxed mode × net refusal product for a host
-// tier that cannot enforce any sandboxed mode, so every refusal cell is asserted.
-func refuseTier(namePrefix string, host sandbox.HostFacts, ws sandbox.WorkspaceKind, requiredBackend string) []ContractCase {
-	var out []ContractCase
-	for _, m := range []sandbox.Mode{sandbox.ModeReadOnly, sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted} {
-		for _, net := range []bool{true, false} {
-			out = append(out, refuseCase(namePrefix+"/"+m.String(), m, net, host, ws, requiredBackend))
+	type refusalTier struct {
+		prefix          string
+		host            sandbox.HostFacts
+		workspace       sandbox.WorkspaceKind
+		requiredBackend string
+		nets            []bool
+		modes           []refusalMode
+	}
+	refusalModes := []refusalMode{
+		{sandbox.ModeReadOnly, "read-only"},
+		{sandbox.ModeWorkspaceWrite, "workspace-write"},
+		{sandbox.ModeRestricted, "restricted"},
+	}
+	refusalTiers := []refusalTier{
+		{"no-backend/linux", bare, sandbox.MainCheckout, "", networks, refusalModes},
+		{"no-backend/linux", bare, sandbox.LinkedWorktree, "", []bool{true}, []refusalMode{{sandbox.ModeRestricted, "restricted-linked"}}},
+		{"no-backend/windows", windows, sandbox.MainCheckout, "", networks, refusalModes},
+		{"darwin-bare", darwinBare, sandbox.MainCheckout, "sandbox-exec", networks, refusalModes},
+	}
+	for _, tier := range refusalTiers {
+		for _, m := range tier.modes {
+			for _, net := range tier.nets {
+				cases = append(cases, refuseCase(tier.prefix+"/"+m.name, m.mode, net, tier.host, tier.workspace, tier.requiredBackend))
+			}
 		}
 	}
-	return out
+
+	// --- darwin + Seatbelt: deny-capable, full matrix; cache always session-private. ---
+	appendModeCases("seatbelt/", seatbelt, networks, []modeSpec{
+		{"read-only", sandbox.ModeReadOnly, sandbox.BackendSeatbelt, sandbox.CacheNone, sandbox.ReadAnywhere, sandbox.ReadAnywhere, false},
+		{"workspace-write", sandbox.ModeWorkspaceWrite, sandbox.BackendSeatbelt, sandbox.CacheSessionPrivate, sandbox.ReadAnywhere, sandbox.ReadAnywhere, true},
+		{"restricted", sandbox.ModeRestricted, sandbox.BackendSeatbelt, sandbox.CacheSessionPrivate, sandbox.ReadWorktreeOnly, sandbox.ReadWorktreeOnly, true},
+	})
+
+	return cases
 }
 
 func backendTag(h sandbox.HostFacts) string {
@@ -160,24 +186,19 @@ func netTag(net bool) string {
 }
 
 // AssertResolve runs the golden ContractCases() table against resolve, materializing
-// a real git workspace of each case's kind. It asserts the exact refusal-or-resolution
+// one real git workspace of each kind the cases name. It asserts the exact refusal-or-resolution
 // per the spec floor matrix AND the universal containment invariants (an enforced
 // policy masks the pseudo-fs floor; no granted root is at/under a masked path).
 func AssertResolve(t TestingT, resolve ResolveFunc) {
-	assertResolveWith(t, resolve, MaterializeWorkspace)
-}
-
-// contractWorkspaceMaterializer is the external filesystem/Git boundary the
-// resolver contract needs. Production tests use MaterializeWorkspace; an offline
-// caller can provide the same structural .git layouts directly under a temp root.
-// Keeping this boundary explicit lets the contract assertions exercise the real
-// resolver without requiring an ambient Git binary.
-type contractWorkspaceMaterializer func(TestingT, sandbox.WorkspaceKind) string
-
-func assertResolveWith(t TestingT, resolve ResolveFunc, materialize contractWorkspaceMaterializer) {
 	t.Helper()
+	// Resolving only reads the workspace, so the cases of one kind share it.
+	workspaces := map[sandbox.WorkspaceKind]string{}
 	for _, tc := range ContractCases() {
-		cwd := materialize(t, tc.Workspace)
+		cwd, ok := workspaces[tc.Workspace]
+		if !ok {
+			cwd = MaterializeWorkspace(t, tc.Workspace)
+			workspaces[tc.Workspace] = cwd
+		}
 		host := tc.Host
 		net := tc.Net
 		rp, err := resolve(sandbox.SandboxPolicy{Mode: tc.Mode, Network: &net}, host, cwd)
@@ -245,8 +266,9 @@ func assertResolution(t TestingT, tc ContractCase, rp sandbox.ResolvedPolicy, cw
 	if got := rootGrants(rp.Spawned.WriteRoots, cwd); got != tc.WantWorktreeWrite {
 		t.Errorf("case %s: Spawned worktree-writable = %v, want %v (roots: %v)", tc.Name, got, tc.WantWorktreeWrite, rp.Spawned.WriteRoots)
 	}
-	if !rp.SessionTmp {
-		t.Errorf("case %s: enforced policy must provision a session tmp", tc.Name)
+	dirs := sandbox.SessionDirs{Scratch: "/session-scratch", Tmp: "/session-tmp"}
+	if env := sandbox.ApplyEnvFloor(nil, rp, dirs, cwd); !slices.Contains(env, "TMPDIR="+dirs.Tmp) {
+		t.Errorf("case %s: an enforced spawn must get the session's temp directory as TMPDIR, got %v", tc.Name, env)
 	}
 
 	// Denylist floor: an enforced policy masks the pseudo-fs floor AND every
@@ -343,18 +365,8 @@ func ReRootCases() []ReRootCase {
 // real main checkout and two linked worktrees (no mocks; skips when git is
 // unavailable).
 func AssertReRoot(t TestingT, cases []ReRootCase) {
-	assertReRootWith(t, cases, materializeReRootLanes)
-}
-
-// contractReRootMaterializer is the external Git-layout boundary for the
-// re-root contract. The production implementation below shells out to Git;
-// offline callers can materialize the equivalent linked-worktree pointers
-// directly beneath their own temp root.
-type contractReRootMaterializer func(TestingT) (main, laneA, laneB string)
-
-func assertReRootWith(t TestingT, cases []ReRootCase, materialize contractReRootMaterializer) {
 	t.Helper()
-	main, laneA, laneB := materialize(t)
+	main, laneA, laneB := materializeReRootLanes(t)
 
 	for _, tc := range cases {
 		host := tc.Host
@@ -416,29 +428,16 @@ func assertRerooted(t TestingT, tc ReRootCase, rerooted *sandbox.ResolvedPolicy,
 	}
 }
 
-// contractGitRunner is the external git boundary used by the contract
-// materializers.
-type contractGitRunner func(TestingT, string, ...string)
-
-func defaultGitRunner(t TestingT) contractGitRunner {
-	requireGitHarness(t)
-	return gitHarness
-}
-
 func materializeReRootLanes(t TestingT) (main, laneA, laneB string) {
 	t.Helper()
-	return materializeReRootLanesWith(t, defaultGitRunner(t))
-}
-
-func materializeReRootLanesWith(t TestingT, run contractGitRunner) (main, laneA, laneB string) {
-	t.Helper()
+	requireGitHarness(t)
 	main = identifier.ResolveClean(t.TempDir())
-	run(t, main, "init", "-q")
-	run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	gitHarness(t, main, "init", "-q")
+	gitHarness(t, main, "commit", "-q", "--allow-empty", "-m", "init")
 	laneA = main + "-a"
 	laneB = main + "-b"
-	run(t, main, "worktree", "add", "-q", laneA)
-	run(t, main, "worktree", "add", "-q", laneB)
+	gitHarness(t, main, "worktree", "add", "-q", laneA)
+	gitHarness(t, main, "worktree", "add", "-q", laneB)
 	laneA = identifier.ResolveClean(laneA)
 	laneB = identifier.ResolveClean(laneB)
 	return main, laneA, laneB
@@ -451,32 +450,21 @@ func MaterializeWorkspace(t TestingT, kind sandbox.WorkspaceKind) string {
 	t.Helper()
 	switch kind {
 	case sandbox.NonGit:
-		return materializeWorkspaceWith(t, kind, nil)
-	case sandbox.MainCheckout, sandbox.LinkedWorktree:
-		return materializeWorkspaceWith(t, kind, defaultGitRunner(t))
-	default:
-		t.Fatalf("MaterializeWorkspace: unsupported kind %v", kind)
-		return ""
-	}
-}
-
-func materializeWorkspaceWith(t TestingT, kind sandbox.WorkspaceKind, run contractGitRunner) string {
-	t.Helper()
-	switch kind {
-	case sandbox.NonGit:
 		return identifier.ResolveClean(t.TempDir())
 	case sandbox.MainCheckout:
+		requireGitHarness(t)
 		root := identifier.ResolveClean(t.TempDir())
-		run(t, root, "init", "-q")
+		gitHarness(t, root, "init", "-q")
 		return root
 	case sandbox.LinkedWorktree:
+		requireGitHarness(t)
 		main := identifier.ResolveClean(t.TempDir())
-		run(t, main, "init", "-q")
-		run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+		gitHarness(t, main, "init", "-q")
+		gitHarness(t, main, "commit", "-q", "--allow-empty", "-m", "init")
 		// A sibling path derived from the unique temp `main`, so repeated
 		// LinkedWorktree materializations in one run never collide.
 		wt := main + "-wt"
-		run(t, main, "worktree", "add", "-q", wt)
+		gitHarness(t, main, "worktree", "add", "-q", wt)
 		return identifier.ResolveClean(wt)
 	default:
 		t.Fatalf("MaterializeWorkspace: unsupported kind %v", kind)

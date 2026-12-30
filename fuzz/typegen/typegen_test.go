@@ -430,12 +430,11 @@ func FuzzRegistrySemanticRoundTrip(f *testing.F) {
 	})
 }
 
-// exerciseTypegenSurface keeps the fuzz seed corpus accountable for the whole
-// type-to-schema bridge, including registry misses and reflection cases that
-// random structured values cannot discover on their own.
-func exerciseTypegenSurface(t *testing.T, data []byte) {
-	t.Helper()
-
+// TestTypegenSurface covers the whole type-to-schema bridge, including registry
+// misses and reflection cases that random structured values cannot discover on
+// their own. None of it depends on fuzz input, so it runs once here instead of
+// on every fuzz iteration.
+func TestTypegenSurface(t *testing.T) {
 	types := []reflect.Type{
 		nil,
 		reflect.TypeFor[string](),
@@ -464,9 +463,6 @@ func exerciseTypegenSurface(t *testing.T, data []byte) {
 	if got := GeneratorForType(reflect.TypeFor[string](), schemagen.Valid).Example(0); reflect.TypeOf(got).Kind() != reflect.String {
 		t.Fatalf("GeneratorForType(string) produced %T", got)
 	}
-	if _, ok := ValueFromBytes[cleanStruct](data, schemagen.Valid); !ok {
-		t.Fatal("ValueFromBytes rejected a valid cleanStruct")
-	}
 	if _, ok := ValueFromBytes[string]([]byte{1, 0}, schemagen.Adjacent); ok {
 		t.Fatal("ValueFromBytes accepted an adjacent wrong-type string")
 	}
@@ -482,12 +478,6 @@ func exerciseTypegenSurface(t *testing.T, data []byte) {
 	if _, ok := reg.Schema("missing"); ok {
 		t.Fatal("missing schema reported present")
 	}
-	if _, ok := reg.Value("literal", schemagen.Valid, schemagen.NewByteSource(data)); !ok {
-		t.Fatal("registered literal value missing")
-	}
-	if _, ok := reg.Value("missing", schemagen.Valid, schemagen.NewByteSource(data)); ok {
-		t.Fatal("missing value reported present")
-	}
 	if reg.Generator("literal", schemagen.Valid) == nil {
 		t.Fatal("registered literal generator missing")
 	}
@@ -496,6 +486,24 @@ func exerciseTypegenSurface(t *testing.T, data []byte) {
 	}
 	if got := reg.Names(); !reflect.DeepEqual(got, []string{"holder", "literal"}) {
 		t.Fatalf("registry names = %v", got)
+	}
+}
+
+// exerciseTypegenSurface checks the byte-driven entry points of the bridge:
+// generating a typed value and registry lookups both consume the fuzz bytes.
+func exerciseTypegenSurface(t *testing.T, data []byte) {
+	t.Helper()
+
+	if _, ok := ValueFromBytes[cleanStruct](data, schemagen.Valid); !ok {
+		t.Fatal("ValueFromBytes rejected a valid cleanStruct")
+	}
+	reg := NewRegistry()
+	reg.RegisterSchema("literal", map[string]any{"type": "string"})
+	if _, ok := reg.Value("literal", schemagen.Valid, schemagen.NewByteSource(data)); !ok {
+		t.Fatal("registered literal value missing")
+	}
+	if _, ok := reg.Value("missing", schemagen.Valid, schemagen.NewByteSource(data)); ok {
+		t.Fatal("missing value reported present")
 	}
 }
 

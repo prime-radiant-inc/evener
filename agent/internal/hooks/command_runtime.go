@@ -110,8 +110,18 @@ func (r systemCommandHookRuntime) outputCaptureCapBytes() int {
 	return maxHookOutputBytes
 }
 
-func runSystemCommandHookProcess(_ context.Context, _ commandHookInvocation, cmd *exec.Cmd) error {
-	return cmd.Run()
+// runSystemCommandHookProcess runs the hook, admitting a sandboxed one
+// (sandbox.Admit) before it can run anything.
+func runSystemCommandHookProcess(ctx context.Context, _ commandHookInvocation, cmd *exec.Cmd) error {
+	startErr := cmd.Start()
+	if err := sandbox.Admit(ctx, cmd); err != nil && startErr == nil {
+		_ = cmd.Wait()
+		return err
+	}
+	if startErr != nil {
+		return startErr
+	}
+	return cmd.Wait()
 }
 
 func (r systemCommandHookRuntime) Run(ctx context.Context, invocation commandHookInvocation) (hookResult, error) {
@@ -126,22 +136,30 @@ func (r systemCommandHookRuntime) Run(ctx context.Context, invocation commandHoo
 	cmd.Stdin = bytes.NewReader(invocation.InputJSON)
 	cmd.Dir = invocation.Dir
 	cmd.Env = invocation.Env
+	// Own the hook's whole process tree, not just the direct command. A hook is a
+	// user's shell command, so one that backgrounds a job leaves a descendant that
+	// CommandContext's default single-process kill would not reach; placing the
+	// hook in its own process group lets cancellation signal the whole group. It is
+	// set before Confine, which may adjust it for the sandbox launcher.
+	cmd.SysProcAttr = procgroup.SysProcAttr()
 
 	// In a sandboxed session, kernel-confine the hook and its descendants to the
 	// session policy and raise the sandbox env floor on top of the secret scrub.
-	// The hook inherits no evener fds beyond stdio: the only extra fd is
-	// Confine's private child-env channel, released below once the hook ends.
+	// The hook inherits no evener fds beyond stdio: the only extra fds are
+	// Confine's private ones, which Admit releases once the hook starts.
 	if sbx := invocation.SandboxWrapper; sbx != nil {
 		// The floor must judge npm's project config from the directory the hook
 		// is confined to, not the session's launch dir.
 		workingDir := sbx.Policy().Git.WorktreeRoot
-		cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, sbx.Policy(), sbx.SessionTmp(), workingDir)
+		cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, sbx.Policy(), sbx.SessionDirs(), workingDir)
 		// Confine wraps the argv and, for Seatbelt, sets cmd.Dir to the worktree
 		// (sandbox-exec has no chdir flag, unlike bwrap's --chdir).
 		if err := sbx.Confine(cmd, workingDir); err != nil {
 			return hookResult{}, err
 		}
-		defer sandbox.ReleaseChildEnv(cmd)
+		// A run that never started the hook still releases Confine's fds;
+		// after a run that admitted it, this does nothing.
+		defer func() { _ = sandbox.Admit(ctx, cmd) }()
 	}
 
 	// Capped captures drain the whole stream, so a flooding hook still runs to
@@ -152,11 +170,6 @@ func (r systemCommandHookRuntime) Run(ctx context.Context, invocation commandHoo
 	cmd.Stderr = stderr
 	cmd.WaitDelay = commandHookWaitDelay
 
-	// Own the hook's whole process tree, not just the direct command. A hook is a
-	// user's shell command, so one that backgrounds a job leaves a descendant that
-	// CommandContext's default single-process kill would not reach; placing the
-	// hook in its own process group lets cancellation signal the whole group.
-	cmd.SysProcAttr = procgroup.SysProcAttr()
 	// os/exec calls Cancel at the context deadline from the goroutine Start
 	// spawns, so Process is set then; the nil check keeps the kill safe without
 	// depending on that stdlib contract.

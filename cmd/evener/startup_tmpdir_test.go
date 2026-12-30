@@ -35,15 +35,15 @@ func TestMainWithDepsDropsDeadTMPDIRBeforeDispatch(t *testing.T) {
 }
 
 // A hub or serve daemon outlives the session that launched it. Its TMPDIR can
-// name a live session temp container or scratch tree that the session's
+// name a live session temp directory or scratch tree that the session's
 // teardown reclaims, so the daemon must not keep one even though it exists.
 func TestMainWithDepsDropsSessionScopedTMPDIRForDaemons(t *testing.T) {
 	tests := []struct {
 		command string
 		dir     string
 	}{
-		{command: "hub", dir: filepath.Join("evener-sandbox-1234", "tmp")},
-		{command: "serve", dir: filepath.Join("evener-scratch-root", "session")},
+		{command: "hub", dir: filepath.Join("evener-1000", "tmp", "session")},
+		{command: "serve", dir: filepath.Join("evener-1000", "scratch", "root", "session")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.command, func(t *testing.T) {
@@ -62,7 +62,7 @@ func TestMainWithDepsDropsSessionScopedTMPDIRForDaemons(t *testing.T) {
 // The interactive session itself must keep its session temp dir: it is the
 // sandbox contract for the commands the session runs.
 func TestMainWithDepsKeepsSessionScopedTMPDIRForSessionCommands(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "evener-sandbox-1234", "tmp")
+	dir := filepath.Join(t.TempDir(), "evener-1000", "tmp", "session")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

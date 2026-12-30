@@ -8,8 +8,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -158,7 +158,7 @@ func mainWithDeps(deps mainDeps) {
 		return
 	}
 
-	// An inherited TMPDIR can name a session temp container that has already
+	// An inherited TMPDIR can name a session temp directory that has already
 	// been deleted. Nothing below may inherit it. Placed after the version
 	// query, which needs no temp dir.
 	tmpdir := envvars.TmpDir.Getenv()
@@ -167,7 +167,7 @@ func mainWithDeps(deps mainDeps) {
 	}
 
 	// A hub or serve daemon outlives the session that launched it. Its TMPDIR
-	// can name a live session temp container or scratch tree that the
+	// can name a live session temp directory or scratch tree that the
 	// session's teardown reclaims, so the daemon must not keep one even
 	// though it exists right now.
 	if len(deps.args) > 0 && (deps.args[0] == "hub" || deps.args[0] == "serve") &&
@@ -217,31 +217,37 @@ func mainWithDeps(deps mainDeps) {
 		return
 	}
 
-	var cpuStop func()
+	// Both profilers write their data when stopped, and deps.exit is os.Exit,
+	// which skips deferred calls. Every exit from here on goes through exit.
+	var profileStops []func()
+	stopProfiles := func() {
+		for _, stop := range slices.Backward(profileStops) {
+			stop()
+		}
+		profileStops = nil
+	}
+	defer stopProfiles()
+	exit := func(code int) {
+		stopProfiles()
+		deps.exit(code)
+	}
 	if *flags.cpuProfile != "" {
 		stop, err := deps.startCPU(*flags.cpuProfile)
 		if err != nil {
 			_, _ = fmt.Fprintf(deps.stderr, "evener: %v\n", err)
-			deps.exit(1)
+			exit(1)
 			return
 		}
-		cpuStop = stop
+		profileStops = append(profileStops, stop)
 	}
-	var traceStop func()
 	if *flags.traceFile != "" {
 		stop, err := deps.startTrace(*flags.traceFile)
 		if err != nil {
 			_, _ = fmt.Fprintf(deps.stderr, "evener: %v\n", err)
-			deps.exit(1)
+			exit(1)
 			return
 		}
-		traceStop = stop
-	}
-	if cpuStop != nil {
-		defer cpuStop()
-	}
-	if traceStop != nil {
-		defer traceStop()
+		profileStops = append(profileStops, stop)
 	}
 
 	isResume := *flags.resume != "" || *flags.resumeWith != "" || *flags.resumeLast || *flags.listSessions
@@ -255,12 +261,12 @@ func mainWithDeps(deps mainDeps) {
 		} else {
 			fs.Usage()
 		}
-		deps.exit(1)
+		exit(1)
 		return
 	}
 	if *flags.runTimeout < 0 {
 		_, _ = fmt.Fprintf(deps.stderr, "evener: invalid --timeout %s: must be non-negative\n", flags.runTimeout.String())
-		deps.exit(2)
+		exit(2)
 		return
 	}
 
@@ -310,6 +316,7 @@ func mainWithDeps(deps mainDeps) {
 		sandboxMode:                 *flags.sandbox,
 		sandboxNet:                  *flags.sandboxNet,
 		commitProvenance:            *flags.commitProvenance,
+		worktreeDir:                 *flags.worktreeDir,
 		apiLog:                      *flags.apiLog,
 		preloadTools:                []string(flags.preloadTools),
 		codeMode:                    *flags.codeMode,
@@ -328,7 +335,7 @@ func mainWithDeps(deps mainDeps) {
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.stderr, "evener: %v\n", err)
 		cancel()
-		deps.exit(1)
+		exit(1)
 		return
 	}
 }
@@ -454,7 +461,7 @@ func runServeWithScratchReclaim(args []string) error {
 
 func dispatchCLICommand(args []string, stdin io.Reader, stdout, stderr io.Writer) (bool, string, error) {
 	return dispatchCLICommandWith(args, stdin, stdout, stderr, cliCommandRunners{
-		serve: runServeDaemon,
+		serve: runServeWithScratchReclaim,
 		launchCheck: func(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 			return launchcheck.RunLaunchCheck(args, stdout, stderr)
 		},
@@ -465,7 +472,6 @@ func dispatchCLICommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 		install: runInstall,
 		plugin:  runPlugin,
 		hub: func(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-			defer startQuietRelease()()
 			// The hub's attach subcommand bridges AppWire over this process's
 			// stdin/stdout, so they must be threaded through rather than dropped:
 			// nil makes it fall back to os.Stdin/os.Stdout, which breaks callers
@@ -494,14 +500,6 @@ func dispatchCLICommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 		mcp:          runMCP,
 		acpMCPHelper: runACPMCPHelper,
 	})
-}
-
-// runServeDaemon is the serve subcommand of a process that exists to host one
-// session, so it may set that process's limits.
-func runServeDaemon(args []string) error {
-	limitServeProcs(runtime.GOMAXPROCS)
-	defer startQuietRelease()()
-	return runServeWithScratchReclaim(args)
 }
 
 type cliCommandRunners struct {

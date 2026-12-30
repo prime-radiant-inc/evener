@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MermaidDiagram as FromBarrel } from "..";
 import { widthBucketFor } from "../internal/widthBucket";
 import { MermaidDiagram } from "./index";
@@ -108,6 +108,13 @@ function pendingPlaceholderHeight(): string | undefined {
 }
 
 describe("MermaidDiagram size reservation", () => {
+  // Measurements are cached per color scheme, and these cases use dark.
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", (media: string) =>
+      Object.assign(new EventTarget(), { media, matches: media === "(prefers-color-scheme: dark)" }),
+    );
+  });
+
   it("reserves a 180px loading box before any diagram has been measured", () => {
     renderPort.impl = () => new Promise<string>(() => {});
     render(<MermaidDiagram source={"graph TD; A-->B"} />);

@@ -15,6 +15,6 @@ var errSeatbeltUnavailable = errors.New("sandbox: the seatbelt backend is only a
 // seatbeltWrap is the non-darwin stub: it refuses rather than returning an
 // unconfined argv, so a seatbelt policy can never silently run without
 // confinement on a host that cannot enforce it.
-func seatbeltWrap(_ []string, _ ResolvedPolicy, _, _ string) ([]string, error) {
+func seatbeltWrap(_ []string, _ ResolvedPolicy, _ SessionDirs, _ string) ([]string, error) {
 	return nil, errSeatbeltUnavailable
 }

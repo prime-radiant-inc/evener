@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // runWebSocketKeepalive pings the peer every interval and cancels the
@@ -171,11 +172,7 @@ func TestServeWebSocketPingsIdleReaderWhileBusyRPCHandlerRuns(t *testing.T) {
 		_, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: "local:th_held"})
 		result <- err
 	}()
-	select {
-	case <-handlerStarted:
-	case <-time.After(time.Second):
-		t.Fatal("ordinary RPC handler did not become ready")
-	}
+	testwait.Receive(t, "the ordinary RPC handler to become ready", handlerStarted)
 
 	// Drive the actual ServeWebSocket keepalive goroutine while HandleMessage is
 	// held busy in a handler goroutine. A slow read dispatches on its own
@@ -211,13 +208,9 @@ func TestServeWebSocketPingsIdleReaderWhileBusyRPCHandlerRuns(t *testing.T) {
 		}
 	}
 
-	select {
-	case err := <-result:
-		if err != nil {
-			t.Fatalf("held RPC failed after exact release: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("held RPC did not complete after exact release")
+	err = testwait.Receive(t, "the held RPC to complete after exact release", result)
+	if err != nil {
+		t.Fatalf("held RPC failed after exact release: %v", err)
 	}
 	// Receiving the RPC response does not order the send goroutine against the
 	// receive loop's next readerAvailable transition, so drive controlled ticks
@@ -240,11 +233,7 @@ func TestServeWebSocketPingsIdleReaderWhileBusyRPCHandlerRuns(t *testing.T) {
 		}
 	}
 
-	select {
-	case <-idlePingSeen:
-	case <-time.After(time.Second):
-		t.Fatal("idle keepalive never attempted a native ping")
-	}
+	testwait.Receive(t, "the idle keepalive's native ping", idlePingSeen)
 }
 
 func TestServeWebSocketPushesNotificationsToSubscribedThread(t *testing.T) {
@@ -277,23 +266,19 @@ func TestServeWebSocketPushesNotificationsToSubscribedThread(t *testing.T) {
 		Status:   appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
 	})
 
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyThreadStatusChanged {
-			t.Fatalf("method=%q", got.Method)
-		}
-		var params appwire.ThreadStatusChangedParams
-		if err := json.Unmarshal(got.Params, &params); err != nil {
-			t.Fatalf("unmarshal params: %v", err)
-		}
-		if params.ThreadID != "th_1" {
-			t.Fatalf("params.ThreadID=%q, want %q", params.ThreadID, "th_1")
-		}
-		if params.Status.Type != appwire.ThreadStatusActive {
-			t.Fatalf("params.Status.Type=%q, want %q", params.Status.Type, appwire.ThreadStatusActive)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for notification")
+	got := testwait.Receive(t, "the notification", client.Notifications())
+	if got.Method != appwire.NotifyThreadStatusChanged {
+		t.Fatalf("method=%q", got.Method)
+	}
+	var params appwire.ThreadStatusChangedParams
+	if err := json.Unmarshal(got.Params, &params); err != nil {
+		t.Fatalf("unmarshal params: %v", err)
+	}
+	if params.ThreadID != "th_1" {
+		t.Fatalf("params.ThreadID=%q, want %q", params.ThreadID, "th_1")
+	}
+	if params.Status.Type != appwire.ThreadStatusActive {
+		t.Fatalf("params.Status.Type=%q, want %q", params.Status.Type, appwire.ThreadStatusActive)
 	}
 }
 

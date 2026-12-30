@@ -3,6 +3,7 @@ package agent
 import (
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -25,101 +26,6 @@ func (e *cleanupCountingEnv) Cleanup() {
 
 func (e *cleanupCountingEnv) count() int32 { return e.cleanups.Load() }
 
-func TestSubagentManager_TrackGetRemove(t *testing.T) {
-	t.Parallel()
-	m := newSubagentManager(0)
-
-	if got := m.get("missing"); got != nil {
-		t.Fatalf("get on empty manager: got %v, want nil", got)
-	}
-
-	a := &subagent{id: "a"}
-	b := &subagent{id: "b"}
-	m.track(a)
-	m.track(b)
-
-	if got := m.get("a"); got != a {
-		t.Fatalf("get(a): got %v, want %v", got, a)
-	}
-	if got := m.get("b"); got != b {
-		t.Fatalf("get(b): got %v, want %v", got, b)
-	}
-
-	m.remove("a")
-	if got := m.get("a"); got != nil {
-		t.Fatalf("get(a) after remove: got %v, want nil", got)
-	}
-	if got := m.get("b"); got != b {
-		t.Fatalf("get(b) after removing a: got %v, want %v", got, b)
-	}
-}
-
-func TestSubagentManager_BeginReconstructionWaitsForPendingBeforePublishedChild(t *testing.T) {
-	t.Parallel()
-	m := newSubagentManager(0)
-	childID := "child"
-	published := &subagent{id: childID}
-	pending := &subagentReconstruction{done: make(chan struct{})}
-	m.subs[childID] = published
-	m.reconstructing[childID] = pending
-
-	existing, gotPending, started, err := m.beginReconstruction(childID)
-	if err != nil {
-		t.Fatalf("beginReconstruction returned error: %v", err)
-	}
-	if existing != nil {
-		t.Fatalf("existing = %p, want nil while reconstruction is pending", existing)
-	}
-	if gotPending != pending {
-		t.Fatalf("pending = %p, want %p", gotPending, pending)
-	}
-	if started {
-		t.Fatal("started = true, want false while reconstruction is pending")
-	}
-}
-
-func TestSubagentManager_DrainForCloseReturnsAllAndClears(t *testing.T) {
-	t.Parallel()
-	m := newSubagentManager(0)
-
-	want := map[string]*subagent{
-		"a": {id: "a"},
-		"b": {id: "b"},
-		"c": {id: "c"},
-	}
-	for _, sub := range want {
-		m.track(sub)
-	}
-
-	drained := m.drainForClose()
-	if len(drained) != len(want) {
-		t.Fatalf("drainForClose returned %d entries, want %d", len(drained), len(want))
-	}
-	seen := map[string]bool{}
-	for _, sub := range drained {
-		if want[sub.id] != sub {
-			t.Fatalf("drainForClose returned unexpected subagent for id %q", sub.id)
-		}
-		seen[sub.id] = true
-	}
-	for id := range want {
-		if !seen[id] {
-			t.Fatalf("drainForClose did not return subagent %q", id)
-		}
-	}
-
-	// The map must be cleared: a subsequent get returns nil and a second
-	// drain returns nothing.
-	for id := range want {
-		if got := m.get(id); got != nil {
-			t.Fatalf("get(%q) after drain: got %v, want nil", id, got)
-		}
-	}
-	if again := m.drainForClose(); len(again) != 0 {
-		t.Fatalf("second drainForClose returned %d entries, want 0", len(again))
-	}
-}
-
 // spawnCompletedChild spawns a non-blocking child that completes immediately and
 // waits for its result, returning the child's agent_id. The session's adapter must
 // supply a finalResponse step for the child's single run.
@@ -135,7 +41,7 @@ func spawnCompletedChild(t *testing.T, sess *Session, callPrefix, task string) s
 func countTracked(m *subagentManager) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return len(m.subs)
+	return m.children.Len()
 }
 
 // trackSyntheticChild tracks a hand-built child record. status is always a run
@@ -206,15 +112,69 @@ func TestParentClose_DrainsAll(t *testing.T) {
 }
 
 // TestNewSubagentManagerCapPinsDefault2048 pins the retained-terminal default at
-// 2048 and the explicit-override path of the constructor.
+// 2048 and the explicit override in the session configuration.
 func TestNewSubagentManagerCapPinsDefault2048(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
-	if m.maxRetainedTerminal != 2048 {
-		t.Fatalf("default cap = %d, want 2048", m.maxRetainedTerminal)
+	var cfg SessionConfig
+	cfg.applyDefaults()
+	if cfg.MaxRetainedTerminal != 2048 {
+		t.Fatalf("default cap = %d, want 2048", cfg.MaxRetainedTerminal)
 	}
-	m = newSubagentManager(7)
-	if m.maxRetainedTerminal != 7 {
-		t.Fatalf("explicit cap = %d, want 7", m.maxRetainedTerminal)
+	cfg = SessionConfig{MaxRetainedTerminal: 7}
+	cfg.applyDefaults()
+	if cfg.MaxRetainedTerminal != 7 {
+		t.Fatalf("explicit cap = %d, want 7", cfg.MaxRetainedTerminal)
 	}
+}
+
+// terminalStatus reports whether a status is a finished run outcome
+// (completed|failed|cancelled|exhausted) — one with a result to surface.
+func terminalStatus(status SubagentStatus) bool {
+	return status.IsTerminal()
+}
+
+// Parent close joins in-flight child reconstructions through
+// waitForReconstructions. Other joins in the close path also hold Close open for
+// as long as a restore runs, so only a direct call shows whether this one waits.
+func TestSubagentManagerWaitForReconstructionsBlocksUntilPendingFinishes(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		m := newSubagentManager(nil)
+		_, pending, leader, err := m.beginReconstruction("child")
+		if err != nil || !leader {
+			t.Fatalf("beginReconstruction = leader:%v err:%v, want leader", leader, err)
+		}
+
+		m.drainForClose()
+		var returned atomic.Bool
+		go func() {
+			m.waitForReconstructions()
+			returned.Store(true)
+		}()
+		// Every goroutine in the bubble is blocked: the waiter can only be
+		// parked on the pending reconstruction.
+		synctest.Wait()
+		if returned.Load() {
+			t.Fatal("waitForReconstructions returned while a reconstruction was pending")
+		}
+
+		m.finishReconstruction("child", pending, nil, nil)
+		synctest.Wait()
+		if !returned.Load() {
+			t.Fatal("waitForReconstructions did not return after the reconstruction finished")
+		}
+	})
+}
+
+func TestSubagentManagerWaitForReconstructionsReturnsWhenNothingPending(t *testing.T) {
+	t.Parallel()
+	m := newSubagentManager(nil)
+	m.waitForReconstructions()
+
+	_, pending, _, err := m.beginReconstruction("child")
+	if err != nil {
+		t.Fatalf("beginReconstruction: %v", err)
+	}
+	m.finishReconstruction("child", pending, nil, nil)
+	m.waitForReconstructions()
 }

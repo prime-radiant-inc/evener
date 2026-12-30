@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
@@ -192,8 +193,7 @@ func TestSession_EventSystem_NaturalCompletion_EmitsUserAndAssistantTextEventsIn
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("hello") }))
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if out, err := sess.ProcessInput(ctx, "hi", nil); err != nil || strings.TrimSpace(out) != "hello" {
 		t.Fatalf("ProcessInput: out=%q err=%v", out, err)
 	}
@@ -237,8 +237,7 @@ func TestSession_EventSystem_UserInputCarriesTurnIndex(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	sessID := sess.ID()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "first", nil); err != nil {
 		t.Fatalf("ProcessInput #1: %v", err)
 	}
@@ -266,9 +265,9 @@ func TestSession_EventSystem_UserInputCarriesTurnIndex(t *testing.T) {
 	}
 
 	tpath := schema.SessionTranscriptPath(dir, sessID)
-	_, entries, _, err := readTranscript(context.Background(), tpath, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	var transcriptTurns []int
 	for i, e := range entries {
@@ -296,8 +295,7 @@ func TestSession_EventSystem_ToolCall_EmitsStartDeltaEnd(t *testing.T) {
 	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("ok") }))
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if out, err := sess.ProcessInput(ctx, "write", nil); err != nil || strings.TrimSpace(out) != "ok" {
 		t.Fatalf("ProcessInput: out=%q err=%v", out, err)
 	}
@@ -352,8 +350,7 @@ func TestSession_MaxTurns_StopsAcrossInputsAndEmitsEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	// First input should succeed (turn 1 of 1).
 	_, err = sess.ProcessInput(ctx, "first input", nil)
@@ -385,8 +382,7 @@ func TestSession_MultipleSequentialInputs_Work(t *testing.T) {
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if out, err := sess.ProcessInput(ctx, "one", nil); err != nil || strings.TrimSpace(out) != "first" {
 		t.Fatalf("first: out=%q err=%v", out, err)
 	}
@@ -447,8 +443,7 @@ func TestSession_Steer_IsInjectedAfterCurrentToolRound(t *testing.T) {
 		},
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	type result struct {
 		out string
@@ -562,8 +557,7 @@ func TestSession_ReasoningEffort_PassedThroughAndCanChange(t *testing.T) {
 		},
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	done := make(chan error, 1)
 	go func() {
@@ -714,8 +708,7 @@ func TestSession_ContextWindowAwareness_DoesNotWarnUnderThreshold(t *testing.T) 
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withProfile(withContextWindow(namedInstanceProfile("tiny", "openai", "m"), 1_000_000)), withDir(dir), withConfig(SessionConfig{}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, strings.Repeat("a", 40), nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -741,8 +734,7 @@ func TestSession_ContextWindowAwareness_DoesNotWarnForLargeImageBytes(t *testing
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withProfile(withContextWindow(namedInstanceProfile("tiny", "openai", "m"), 262_144)), withDir(dir), withConfig(SessionConfig{}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "describe this image", []ImageAttachment{{
 		MediaType: "image/png",
 		Data:      bytes.Repeat([]byte{0x89}, 1_500_000),
@@ -798,8 +790,7 @@ func TestSession_AbortSignal_KeepsSessionAliveAndEmitsInterruptedSessionEnd(t *t
 
 	// Per-turn cancel modeled on cmd/evener/serve.go: outer ctx stays alive,
 	// only the turn ctx is cancelled.
-	outerCtx, outerCancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer outerCancel()
+	outerCtx := tripwireCtx(t)
 	turnCtx, cancelTurn := context.WithCancel(outerCtx)
 
 	done := make(chan error, 1)
@@ -820,8 +811,6 @@ func TestSession_AbortSignal_KeepsSessionAliveAndEmitsInterruptedSessionEnd(t *t
 		if err == nil {
 			t.Fatalf("expected abort error, got nil")
 		}
-	// TRIPWIRE: abort is observed and returned in-process with no real
-	// I/O; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("ProcessInput did not abort promptly")
 	}
@@ -939,11 +928,10 @@ func TestSession_AbortThenFollowup(t *testing.T) {
 			return "", ctx.Err()
 		},
 	})
-	drainSessionEvents(sess)
+	drainEvents(sess)
 	defer sess.Close()
 
-	outerCtx, outerCancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer outerCancel()
+	outerCtx := tripwireCtx(t)
 
 	// Turn 1: start and interrupt.
 	turn1Ctx, cancel1 := context.WithCancel(outerCtx)
@@ -963,8 +951,6 @@ func TestSession_AbortThenFollowup(t *testing.T) {
 		if err == nil {
 			t.Fatalf("turn 1: expected abort error, got nil")
 		}
-	// TRIPWIRE: abort is observed and returned in-process with no real
-	// I/O; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("turn 1: ProcessInput did not abort promptly")
 	}
@@ -1037,8 +1023,7 @@ func TestSession_AbortDrainsQueuedInputWithFreshContext(t *testing.T) {
 		}
 	}()
 
-	outerCtx, outerCancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer outerCancel()
+	outerCtx := tripwireCtx(t)
 	turnCtx, cancelTurn := context.WithCancel(outerCtx)
 	turnCtx = WithQueuedInputDrainOnInterrupt(turnCtx, outerCtx)
 	done := make(chan struct {
@@ -1071,8 +1056,6 @@ func TestSession_AbortDrainsQueuedInputWithFreshContext(t *testing.T) {
 		if !strings.Contains(got.out, "queued turn completed") {
 			t.Fatalf("ProcessInput output=%q, want queued turn completion", got.out)
 		}
-	// TRIPWIRE: abort is observed and returned in-process with no real
-	// I/O; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("ProcessInput did not drain queued input after interrupt")
 	}
@@ -1107,11 +1090,10 @@ func TestSession_AbortErrorDrainsQueuedInputWithFreshContext(t *testing.T) {
 	}))
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	drainSessionEvents(sess)
+	drainEvents(sess)
 	defer sess.Close()
 
-	outerCtx, outerCancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer outerCancel()
+	outerCtx := tripwireCtx(t)
 	turnCtx, cancelTurn := context.WithCancel(outerCtx)
 	turnCtx = WithQueuedInputDrainOnInterrupt(turnCtx, outerCtx)
 	done := make(chan struct {
@@ -1145,8 +1127,6 @@ func TestSession_AbortErrorDrainsQueuedInputWithFreshContext(t *testing.T) {
 		if !strings.Contains(got.out, "queued turn completed after abort error") {
 			t.Fatalf("ProcessInput output=%q, want queued abort-error turn completion", got.out)
 		}
-	// TRIPWIRE: abort is observed and returned in-process with no real
-	// I/O; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("ProcessInput did not drain queued input after abort error")
 	}
@@ -1441,8 +1421,7 @@ func TestSession_LLMTransientErrors_RetryWithBackoff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -1494,7 +1473,7 @@ func TestSession_Subagent_AutoNudgeExplicitBuiltinSubagent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 	defer sess.Close()
 
 	agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "survey the project", AgentType: "subagent"})
@@ -1554,8 +1533,7 @@ func TestSession_ShellTool_UsesDefaultTimeout(t *testing.T) {
 	env := &captureEnv{wd: "/tmp"}
 	sess := newSession(t, withClient(c), withEnv(env), withConfig(SessionConfig{}))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "run", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -1592,8 +1570,7 @@ func TestSession_ShellTool_CapsTimeoutToMaxCommandTimeoutMS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "run", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -1626,8 +1603,7 @@ func TestSession_ShellTool_TimeoutAppendsMessageToToolResult(t *testing.T) {
 
 	env := &timeoutEnv{wd: dir}
 	sess := newSession(t, withClient(c), withEnv(env), withConfig(SessionConfig{}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "run", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -1665,41 +1641,6 @@ func TestSession_ShellTool_TimeoutAppendsMessageToToolResult(t *testing.T) {
 	}
 }
 
-// TestProcessInput_ToolChoiceIsNeverForced pins the decision that evener asks for
-// a tool call rather than forcing one. Forcing is unsafe against the arbitrary
-// gateways and models evener targets: a model that cannot honor a forcing
-// tool_choice has no legal way to stop, and glm-5.2-vision demonstrably runs
-// away under it (measured 3/3 non-terminating responses, 83-373 tool calls, no
-// finish_reason, against 3/3 clean single-call responses under "auto").
-//
-// The result-tool contract this used to enforce on the wire is enforced in
-// software instead, by decideNoToolCalls' bare-text steering and the delegate
-// communicate nudge — see TestBareText_RedirectsToCommunicate.
-//
-// Reverting session_model_call.go's ToolChoice to "required", or to any named
-// tool, fails this test.
-func TestProcessInput_ToolChoiceIsNeverForced(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		if req.ToolChoice == nil {
-			t.Fatalf("expected an explicit tool_choice, got nil")
-		}
-		if req.ToolChoice.Mode != "auto" {
-			t.Fatalf("tool_choice.Mode = %q, want %q (forcing is unsafe: see doc comment)", req.ToolChoice.Mode, "auto")
-		}
-		resp := agenttest.FinalResponse("done")
-		resp.Finish = llm.FinishReason{Reason: "stop"}
-		return resp
-	})
-	c.Register(f)
-
-	dir := t.TempDir()
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	drainSessionEvents(sess)
-	_, _ = sess.ProcessInput(context.Background(), "hello", nil)
-}
-
 func TestProcessInput_DrainsSteeringBeforeFirstLLMCall(t *testing.T) {
 	t.Parallel()
 	c := llm.NewClient()
@@ -1715,7 +1656,7 @@ func TestProcessInput_DrainsSteeringBeforeFirstLLMCall(t *testing.T) {
 
 	dir := t.TempDir()
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
 	// Queue steering BEFORE ProcessInput
 	sess.Steer("do it differently")
@@ -1793,8 +1734,7 @@ func TestLoopDetection_PatternLength2(t *testing.T) {
 		detected <- found
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err = sess.ProcessInput(ctx, "test", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -1824,7 +1764,7 @@ func TestProviderOptions_PassedToLLMRequest(t *testing.T) {
 	dir := t.TempDir()
 	sess := newSession(t, withClient(c), withProfile(profile), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
 	_, err := sess.ProcessInput(context.Background(), "hello", nil)
 	if err != nil {
@@ -1896,7 +1836,7 @@ func TestMaxTurns_CountsConversationTurns(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	defer sess.Close()
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
 	// First input (turn 1): should work (even with tool round)
 	_, err = sess.ProcessInput(context.Background(), "first", nil)
@@ -1928,10 +1868,9 @@ func TestAssistantTurn_CapturesUsageAndResponseID(t *testing.T) {
 
 	dir := t.TempDir()
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -1963,11 +1902,11 @@ func TestSession_GracefulShutdown_ClosesSubagents(t *testing.T) {
 
 	dir := t.TempDir()
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
 	// Create a sub-session and manually register it as a subagent.
 	subSess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	drainSessionEvents(subSess)
+	drainEvents(subSess)
 
 	sub := &subagent{
 		id:   "test-sub",
@@ -1998,8 +1937,7 @@ func TestSession_GracefulShutdown_SessionEndIncludesStateAndTurns(t *testing.T) 
 
 	dir := t.TempDir()
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -2047,8 +1985,7 @@ func TestSession_ToolResults_AggregatedIntoSingleTurn(t *testing.T) {
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	_, err := sess.ProcessInput(ctx, "write two files", nil)
 	if err != nil {
@@ -2106,8 +2043,7 @@ func TestSession_ToolResults_ContainsAllCallIDs(t *testing.T) {
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	_, err := sess.ProcessInput(ctx, "write two files", nil)
 	if err != nil {
@@ -2167,8 +2103,7 @@ func TestSession_ToolResults_SingleCallAlsoAggregated(t *testing.T) {
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	_, err := sess.ProcessInput(ctx, "write file", nil)
 	if err != nil {
@@ -2220,30 +2155,17 @@ func TestSession_ToolNameMapping_ReverseDispatch(t *testing.T) {
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
-	var evs []events.SessionEvent
-	var mu sync.Mutex
-	done := make(chan struct{})
-	go func() {
-		for ev := range sess.Events() {
-			mu.Lock()
-			evs = append(evs, ev)
-			mu.Unlock()
-		}
-		close(done)
-	}()
+	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "run a command", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
 	// Verify tool call events use the canonical name "shell" (not "exec_command").
-	mu.Lock()
-	defer mu.Unlock()
 	var toolStartNames, toolEndNames []string
 	for _, ev := range evs {
 		if d, ok := ev.Data.(events.ToolCallStartData); ok {
@@ -2307,29 +2229,16 @@ func TestSession_ToolNameMapping_EventsUseCanonicalName(t *testing.T) {
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
-	var evs []events.SessionEvent
-	var mu sync.Mutex
-	done := make(chan struct{})
-	go func() {
-		for ev := range sess.Events() {
-			mu.Lock()
-			evs = append(evs, ev)
-			mu.Unlock()
-		}
-		close(done)
-	}()
+	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "search files", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
-	mu.Lock()
-	defer mu.Unlock()
 	sawCanonical := false
 	for _, ev := range evs {
 		var name string
@@ -2379,29 +2288,16 @@ func TestSession_ToolIntent_IncludedInToolCallStartEvent(t *testing.T) {
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
-	var evs []events.SessionEvent
-	var mu sync.Mutex
-	done := make(chan struct{})
-	go func() {
-		for ev := range sess.Events() {
-			mu.Lock()
-			evs = append(evs, ev)
-			mu.Unlock()
-		}
-		close(done)
-	}()
+	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "list files", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
-	mu.Lock()
-	defer mu.Unlock()
 	for _, ev := range evs {
 		if d, ok := ev.Data.(events.ToolCallStartData); ok {
 			if d.Description == "List project files" {
@@ -2412,199 +2308,79 @@ func TestSession_ToolIntent_IncludedInToolCallStartEvent(t *testing.T) {
 	t.Fatal("TOOL_CALL_START event should include description field from tool intent")
 }
 
-func TestSession_ReadBeforeWrite_WarnsOnUnreadFile(t *testing.T) {
+// A write to an existing file the session never read carries the guard's warning
+// ahead of the write's result; a write after a read, or of a new file, does not.
+func TestSession_ReadBeforeWrite(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	// Pre-create the file so it's not a new file.
-	if err := os.WriteFile(filepath.Join(dir, "existing.txt"), []byte("original"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// LLM writes to existing.txt without reading it first.
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		call := llm.ToolCallData{
-			ID:        "c1",
-			Name:      "write_file",
-			Arguments: json.RawMessage(`{"file_path":"existing.txt","content":"new content"}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	var evs []events.SessionEvent
-	var mu sync.Mutex
-	done := make(chan struct{})
-	go func() {
-		for ev := range sess.Events() {
-			mu.Lock()
-			evs = append(evs, ev)
-			mu.Unlock()
-		}
-		close(done)
-	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
-	if _, err := sess.ProcessInput(ctx, "write the file", nil); err != nil {
-		t.Fatal(err)
-	}
-	sess.Close()
-	<-done
-
-	// Check that the tool output contains a warning about writing to an unread file.
-	mu.Lock()
-	defer mu.Unlock()
-	for _, ev := range evs {
-		if d, ok := ev.Data.(events.ToolCallEndData); ok && d.ToolName == "write_file" {
-			output := toolCallEndOutput(ev)
-			if strings.Contains(output, "WARNING") && strings.Contains(output, "not been read") {
-				return // success
+	const content = "new content"
+	for _, tc := range []struct {
+		name      string
+		exists    bool
+		readFirst bool
+		wantWarn  bool
+	}{
+		{name: "existing file never read", exists: true, wantWarn: true},
+		{name: "existing file read first", exists: true, readFirst: true},
+		{name: "new file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "target.txt")
+			if tc.exists {
+				if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
-	}
-	t.Fatal("expected WARNING about writing to unread file")
-}
-
-func TestSession_ReadBeforeWrite_NoWarningAfterRead(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	if err := os.WriteFile(filepath.Join(dir, "existing.txt"), []byte("original"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// LLM reads the file first, then writes to it.
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		call := llm.ToolCallData{
-			ID:        "c1",
-			Name:      "read_file",
-			Arguments: json.RawMessage(`{"file_path":"existing.txt"}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		call := llm.ToolCallData{
-			ID:        "c2",
-			Name:      "write_file",
-			Arguments: json.RawMessage(`{"file_path":"existing.txt","content":"new content"}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	var evs []events.SessionEvent
-	var mu sync.Mutex
-	done := make(chan struct{})
-	go func() {
-		for ev := range sess.Events() {
-			mu.Lock()
-			evs = append(evs, ev)
-			mu.Unlock()
-		}
-		close(done)
-	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
-	if _, err := sess.ProcessInput(ctx, "read then write", nil); err != nil {
-		t.Fatal(err)
-	}
-	sess.Close()
-	<-done
-
-	mu.Lock()
-	defer mu.Unlock()
-	for _, ev := range evs {
-		if d, ok := ev.Data.(events.ToolCallEndData); ok && d.ToolName == "write_file" {
-			output := toolCallEndOutput(ev)
-			if strings.Contains(output, "WARNING") {
-				t.Fatal("should not warn about write after read")
+			var sess *Session
+			var warning string
+			var steps []func(llm.Request) llm.Response
+			if tc.readFirst {
+				steps = append(steps, func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "c1", Name: "read_file", Arguments: json.RawMessage(`{"file_path":"target.txt"}`)})
+				})
 			}
-		}
-	}
-}
+			steps = append(steps, func(llm.Request) llm.Response {
+				// Sampled before the write runs: afterwards the guard counts the
+				// file as known.
+				warning = sess.fileToolTracker(sess.currentEnv()).ReadBeforeWriteWarning("target.txt")
+				return agenttest.ToolCallResponse(llm.ToolCallData{ID: "c2", Name: "write_file", Arguments: json.RawMessage(`{"file_path":"target.txt","content":"` + content + `"}`)})
+			}, func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
+			c := llm.NewClient()
+			c.Register(newFakeAdapter("openai", steps...))
+			sess = newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
-func TestSession_ReadBeforeWrite_NewFileNoWarning(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	// Do NOT pre-create the file — it's a new file.
-
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		call := llm.ToolCallData{
-			ID:        "c1",
-			Name:      "write_file",
-			Arguments: json.RawMessage(`{"file_path":"brand_new.txt","content":"new content"}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	var evs []events.SessionEvent
-	var mu sync.Mutex
-	done := make(chan struct{})
-	go func() {
-		for ev := range sess.Events() {
-			mu.Lock()
-			evs = append(evs, ev)
-			mu.Unlock()
-		}
-		close(done)
-	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
-	if _, err := sess.ProcessInput(ctx, "create new file", nil); err != nil {
-		t.Fatal(err)
-	}
-	sess.Close()
-	<-done
-
-	mu.Lock()
-	defer mu.Unlock()
-	for _, ev := range evs {
-		if d, ok := ev.Data.(events.ToolCallEndData); ok && d.ToolName == "write_file" {
-			output := toolCallEndOutput(ev)
-			if strings.Contains(output, "WARNING") {
-				t.Fatal("should not warn when creating a new file")
+			var writes []events.ToolCallEndData
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for ev := range sess.Events() {
+					if d, ok := ev.Data.(events.ToolCallEndData); ok && d.ToolName == "write_file" {
+						writes = append(writes, d)
+					}
+				}
+			}()
+			if _, err := sess.ProcessInput(t.Context(), "write the file", nil); err != nil {
+				t.Fatal(err)
 			}
-		}
+			sess.Close()
+			<-done
+
+			if (warning != "") != tc.wantWarn {
+				t.Fatalf("guard warning = %q, want one: %t", warning, tc.wantWarn)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != content {
+				t.Fatalf("file = %q (%v), want %q", got, err, content)
+			}
+			// The same write again reports the plain result.
+			plain, err := sess.currentEnv().WriteFile("target.txt", content)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(writes) != 1 || writes[0].Error != "" || writes[0].Output != warning+plain {
+				t.Fatalf("write_file results = %+v, want one reading %q", writes, warning+plain)
+			}
+		})
 	}
 }
 
@@ -2626,8 +2402,7 @@ func TestSession_ReasoningEffort_MediumPassedThrough(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -2676,8 +2451,7 @@ func TestSession_TaskListUpdateEscalatesReasoningEffort(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -2724,8 +2498,7 @@ func TestSession_TaskList_AppendAndUpdate_EmitToolStateSnapshots(t *testing.T) {
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "go", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -2804,8 +2577,7 @@ func TestSession_ReasoningEffort_EmptyGetsDefaultEffort(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -2843,8 +2615,7 @@ func TestSession_ReasoningEffort_DisableAliasIsExplicitOff(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -2991,31 +2762,6 @@ func TestSession_Subagent_SharedFilesystem(t *testing.T) {
 	t.Fatal("subagent did not receive parent-written file content via shared filesystem")
 }
 
-func TestDetectLoop_Patterns(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name   string
-		sigs   []string
-		window int
-		want   bool
-	}{
-		{"len1_match", []string{"A", "A", "A", "A"}, 4, true},
-		{"len2_match", []string{"A", "B", "A", "B", "A", "B"}, 6, true},
-		{"len3_match", []string{"A", "B", "C", "A", "B", "C"}, 6, true},
-		{"no_pattern", []string{"A", "B", "C", "D", "E", "F"}, 6, false},
-		{"too_short", []string{"A", "A"}, 4, false},
-		{"len1_window4", []string{"X", "X", "A", "A", "A", "A"}, 4, true},
-		{"len2_window6", []string{"X", "A", "B", "A", "B", "A", "B"}, 6, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := detectLoop(tt.sigs, tt.window); got != tt.want {
-				t.Fatalf("detectLoop(%v, %d) = %v, want %v", tt.sigs, tt.window, got, tt.want)
-			}
-		})
-	}
-}
-
 // GAP-2.16: Round limit returns typed exhaustion and preserves partial text.
 func TestSession_RoundLimit_ReturnsTypedErrorAndPartialOutput(t *testing.T) {
 	t.Parallel()
@@ -3023,7 +2769,7 @@ func TestSession_RoundLimit_ReturnsTypedErrorAndPartialOutput(t *testing.T) {
 
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return toolMsg("1", "round one") }, func(req llm.Request) llm.Response { return toolMsg("2", "round two") })
 	sess := newRoundLimitSession(t, 2, f)
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
 	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "loop", nil)
@@ -3052,11 +2798,10 @@ func TestSession_TurnLimit_UsesGreaterEqual(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	// Turn 1 succeeds.
 	_, err = sess.ProcessInput(ctx, "first", nil)
@@ -3092,11 +2837,10 @@ func TestSession_TurnLimit_ReturnsTypedError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	// Turn 1 succeeds.
 	_, err = sess.ProcessInput(ctx, "first", nil)
@@ -3167,7 +2911,7 @@ func TestSession_Subagent_AutoNudgeOnEmptyResponseExhaustion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 	defer sess.Close()
 
 	agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "survey the project"})

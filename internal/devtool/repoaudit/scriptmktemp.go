@@ -58,7 +58,6 @@ func mktempEscapesTMPDIR(call string) bool {
 // the list should only ever get shorter.
 var mktempAllowedScripts = map[string]bool{
 	"e2e-cover.sh":         true,
-	"fuzz-bisect.sh":       true,
 	"fuzz-gap-check.sh":    true,
 	"fuzz-oracle-audit.sh": true,
 	"fuzz-triage.sh":       true,
@@ -205,9 +204,6 @@ var recursiveDeleteAllowedLines = map[string]int{
 	// expansion (`rm -rf "\$dir"`) to reach the reader verbatim. Nothing
 	// runs it; a human reviews each entry and removes it by hand (kata gmpr).
 	"scripts/ops/report-tmp-debris.sh": 1,
-	// Per-scenario corpus scratch reclaimed inside the provider loop; the
-	// suite-level guard cannot express "remove this one, keep the rest".
-	"scripts/fuzz/fuzz-drive.sh": 2,
 	// The coverage runner keeps the pid-suffixed name-first/trap-first/mkdir
 	// pattern instead of scratch_dir: the trap exists before the directory
 	// can, so a signal in the window abandons nothing (measured 0/150 leaks

@@ -20,6 +20,7 @@
 # name. Every cmd/ entry gets a line so a stray hand-build can never be
 # committed (a 3.9 MB evener-fuzzregistry once was).
 /evener-dev
+/evener-dev-gate
 /evener-fuzz-harvest
 /evener-fuzzcov
 /evener-fuzzregistry

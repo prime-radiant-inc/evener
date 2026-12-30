@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/argrepair"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/apptranscript"
@@ -150,10 +151,13 @@ func listSessions(ctx context.Context, buckets []bucket, stateRoot string, opts 
 			}
 			row, err := sessionRow(ctx, b, paths, meta, delegates)
 			if err != nil {
-				// A cancelled read is the operation stopping, not a
-				// session that could not be read.
+				// A cancelled read or sandbox denial stops the sweep rather
+				// than recording a session that could not be read.
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return SessionsResult{}, ctxErr
+				}
+				if _, denied := sandbox.AsDenied(err); denied {
+					return SessionsResult{}, err
 				}
 				res.Unreadable = append(res.Unreadable, UnreadableSession{
 					SessionID:     meta.ID,

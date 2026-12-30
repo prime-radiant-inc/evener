@@ -1,13 +1,9 @@
 # Shared gitleaks ruleset for evener.
 #
-# Used by `make secret-scan` (whole repo) and `make fuzz-corpus-scan` (the fuzz
-# seed corpora the harvester writes). The harvester's write-time barrier shells
-# out to the same engine, so the writer and the repo gate cannot drift.
-#
-# It extends gitleaks' built-in rules and allowlists the deliberately-planted
-# FAKE secrets in the fuzz test fixtures (which prove the scrubber strips a real
-# key) plus the shape-scrubbed seed corpora (all placeholders / structural enum
-# values — never real secrets by construction).
+# scripts/ops/gitleaks-scan.sh uses these rules for the working tree
+# (make secret-scan), changes since the merge base (make lint-changed),
+# and seed directories (corpus mode). The harvester invokes gitleaks
+# separately without an explicit --config.
 
 title = "evener"
 
@@ -38,11 +34,8 @@ regexes = [
   '''delegation-qualification-secret-[0-9a-f]+''', # deliberately-planted marker value the ACP delegation leak test carries to the child env, cmd/evener/serve_acp_delegation_leak_test.go
 ]
 
-# The seed corpora are deliberately NOT path-allowlisted: that would make
-# `make fuzz-corpus-scan` (which points gitleaks AT testdata/fuzz) a no-op. The
-# corpora are shape-scrubbed (placeholders / structural enums), and the regexes
-# above allowlist the few deliberately-planted fake keys, so the corpus scan
-# genuinely verifies no real secret was committed.
+# Keep seed directories in scope. Allow only known fixture values so
+# gitleaks can still detect leaks in harvested seeds.
 # docs/superpowers/** are internal design/planning docs that carry illustrative
 # example keys (e.g. the package path "internal/hubapi" the generic rule trips on).
 paths = [
@@ -124,14 +117,6 @@ paths = [
 id = "generic-api-key"
 
 # Cytoscape's atlas debug counters are property reads, not a credential.
-[[rules.allowlists]]
-description = "generated Mermaid vendor atlas counters"
-condition = "AND"
-regexTarget = "match"
-paths = ['''^mobile-native/src/generated/mermaidPage\.ts$''']
-regexes = ['''^p\.keyCount,v=p\.atlasCount;$''']
-
-# The same counters in the iPhone app's vendored mermaid build.
 [[rules.allowlists]]
 description = "iOS vendored Mermaid atlas counters"
 condition = "AND"

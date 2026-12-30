@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -57,12 +56,8 @@ func TestEndpointOverlappingStarterChild(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			conn, err := net.DialTimeout("tcp", record.BoundAddr, 2*time.Second)
+			conn, _, err := hubendpoint.DialLocal(ctx, origin, record)
 			if err != nil {
-				return err
-			}
-			if err := hubendpoint.VerifyLocalConn(ctx, conn, origin, record); err != nil {
-				_ = conn.Close()
 				return err
 			}
 			_ = conn.Close()
@@ -125,6 +120,9 @@ func TestEndpointChildEnvironmentsPreserveWarmCaches(t *testing.T) {
 			if got := os.Getenv(key); got != want {
 				t.Errorf("fixture %s = %q, want %q", key, got, want)
 			}
+		}
+		if got := os.Getenv("EVENER_OFFLINE"); got != "1" {
+			t.Errorf("fixture EVENER_OFFLINE = %q: a hub started here would fetch the model catalog", got)
 		}
 	})
 	for name, build := range map[string]func(string) []string{

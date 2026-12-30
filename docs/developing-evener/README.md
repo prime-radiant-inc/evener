@@ -17,8 +17,8 @@ Keep those references current when changing the behavior they describe.
 - **[linting.md](linting.md)** — the static checks that gate merges without
   running tests: formatting, generated-output freshness, compile floors, and
   the repo secret scan.
-- **[coverage.md](coverage.md)** — why a default-gate coverage number is two
-  tracks, not one, and what it does and doesn't mean.
+- **[coverage.md](coverage.md)** — `make coverage` and its row per area, the
+  nightly numbers, and what a number does and doesn't mean.
 - **[fuzzing.md](fuzzing.md)** — the front door to evener's fuzzing toolkit:
   the `testing.F`/`rapid.Check` targets, coverage, gating, and regression
   promotion.
@@ -37,6 +37,8 @@ Keep those references current when changing the behavior they describe.
 - **[system-prompting.md](system-prompting.md):** designing, gating,
   disclosing, and testing Evener's system prompt, tool surface, bundled
   skills, and runtime tool results.
+- **[Doctor runbooks](doctor-runbooks.md)** — how the CLI and agent read
+  saved records, run checks, and report incomplete evidence.
 - **[environment.md](environment.md)** — every environment variable evener
   reads, keyed to the `envvars` package that's their source of truth.
 - **[config-knobs.md](config-knobs.md)** — generated: every environment
@@ -44,6 +46,8 @@ Keep those references current when changing the behavior they describe.
   knob nothing reads is visible.
 - **[worktrees.md](worktrees.md)** — the `manage_worktree` tool and delegate
   worktree isolation: what a worktree is for here and how it's cleaned up.
+- **[debugging.md](debugging.md)** — choose evidence for a symptom, test a
+  suspected cause, and rebuild the affected clients and services.
 - **[agentic-testing.md](agentic-testing.md)** — the practical guide for
   running a `test/scenarios/` card against a live `evener hub` + `evener`:
   hermetic workdirs, the setup checklist, and recipes for common scenario
@@ -51,8 +55,8 @@ Keep those references current when changing the behavior they describe.
 - **[agent-test-serial-prefix.md](agent-test-serial-prefix.md)** — measured
   cost of the `agent` package's serial-prefix tests and why most of that
   time is stuck rather than parallelizable.
-- **[performance-profiling.md](performance-profiling.md)** — tools for
-  measuring and optimizing evener's per-round framework overhead.
+- **[performance-profiling.md](performance-profiling.md)** — measure round times,
+  capture profiles, and compare heap growth across turns.
 - **[memory-efficiency.md](memory-efficiency.md)** — how to bound retained
   heap, peak memory, and allocation churn: cache and queue budgets, reference
   versus payload retention, Go slice and conversion traps, web client
@@ -66,9 +70,10 @@ Keep those references current when changing the behavior they describe.
 - **[tutorial-tours.md](tutorial-tours.md)** — how the CLI and web tutorial
   screenshots are executed, retained, and reviewed as a proposed asset patch.
   The 24-row matrix excludes native, which remains deferred.
-- **[../../docs-site/README.md](../../docs-site/README.md)** — the publisher for the
-  public guide: the publication manifest, link and export rules, and the
-  GitHub Pages workflow. Edit chapters in `docs/`, never in `.generated/`.
+- [Writing and checking Evener documentation](documentation.md) explains
+  where each topic belongs and how to verify it.
+- [Website and publisher](../../docs-site/README.md) covers the publication
+  manifest, links, Markdown exports, and the GitHub Pages workflow.
 - **[conventions/](conventions/)** — naming conventions for serialized
   identifiers, working in the `go.work` multi-module workspace, running
   a fleet of agents against this repo without them stepping on each other, and
@@ -76,9 +81,10 @@ Keep those references current when changing the behavior they describe.
 
 ## Documentation
 
-The public guide is built from canonical Markdown in `docs/`. Only pages listed
-in `docs-site/publication.json` are published; everything else stays in the
-repository. The site tracks `main`.
+The site tracks `main`. [The manifest](../../docs-site/publication.json) selects
+product pages, guide chapters in `docs/`, `UPGRADING.md`, and references from
+the built-in operating skill. Edit the source named there. The build replaces
+`docs-site/.generated/`.
 
 From the repository root, install the site dependencies and Chromium before
 running the documentation gate. Never run `npm ci` through a symlinked
@@ -97,16 +103,16 @@ part of `make merge-approval-gate`. CI runs the same build plus the tutorial
 tours and browser checks in
 `.github/workflows/docs.yml`.
 
-To preview the site, see [docs-site/README.md](../../docs-site/README.md). For a
-single page's rules: one H1, ordinary Markdown and GFM tables, no raw HTML
-components, and local links that resolve from the canonical source path. A link
-to an unpublished file resolves to GitHub on `main` rather than failing, so a
-page can cite an implementation file without making it public.
+To preview the site, see [docs-site/README.md](../../docs-site/README.md). Use one H1,
+ordinary Markdown, and GFM tables for guide chapters. Resolve local links from
+the source file. Links to unlisted source files take readers to the
+public repository on GitHub.
 
 ## First contribution
 
-Install the Go release named by the `toolchain` line in `go.work`, Node 22 or
-newer, npm, Git, and Python 3 (`python3` on PATH). Start in an isolated checkout
+Install the Go release named by the `toolchain` line in `go.work`, Node 26 or a
+current Node 22 or 24 (the web unit tests need at least 22.22.2 or 24.15), npm,
+Git, and Python 3 (`python3` on PATH). Start in an isolated checkout
 so builds and installs do not disturb another contributor's worktree. For
 example, from an existing clone:
 
@@ -142,11 +148,9 @@ changing existing behavior. Reserve a bump for breaking wire changes or required
 behavior that mixed peers cannot provide safely; do not treat a catalog addition
 alone as a reason to raise the version.
 
-Import rules for the TypeScript trees: the web and native apps import the AppWire
-package by name (`@evener/appwire-client`), never by path, and native never
-imports `cmd/evener-hub/frontend/src`. Code both apps need goes in the package,
-as a framework-free store or function with a thin React binding in each app.
-`make lint-package-imports` enforces both.
+Import rule for the TypeScript trees: the web app imports the AppWire package by
+name (`@evener/appwire-client`), never by path. `make lint-package-imports`
+enforces it.
 
 A Go string enum that clients must share joins the generated TypeScript and
 Swift by adding a row to `StringEnums` in `internal/appwiregen/enums.go`: the
@@ -161,46 +165,48 @@ instead of being generated.
 
 `make hooks` sets `core.hooksPath=scripts/hooks` in the clone's shared git
 config, so every worktree runs its own checkout's hooks. The one hook today is
-`scripts/hooks/pre-commit`: it formats the staged TypeScript and re-stages it,
-so formatting never reaches review as a finding.
+`scripts/hooks/pre-commit`: it formats staged JavaScript, TypeScript, JSON, and
+JSONC files in the two trees below and stages the results.
 
-- `mobile-native/src` goes through mobile-native's Biome
-  (`format --write`); `cmd/evener-hub/frontend/src` and
-  `appwire-client/typescript` go through the frontend's (`check --write` with
-  the linter off, which also organizes imports). Each runs from its own tree
-  with its own config and pinned version, never from the repo root.
-- Only staged files are touched, and a tree with nothing staged costs nothing.
+- `cmd/evener-hub/frontend/src` and `appwire-client/typescript` go through the
+  frontend's Biome (`check --write` with the linter off, which also organizes
+  imports). It runs from the frontend directory with that tree's config and
+  pinned version, never from the repo root.
+- Only staged files are touched, and a commit with nothing staged there costs
+  nothing.
   A file with unstaged edits on top of its staged version is refused, because
   re-staging would sweep the edits into the commit.
-- A tree whose `node_modules` has no Biome fails the commit and prints the
-  command that installs it. It never skips.
-- It does nothing during a merge commit, where the index holds everything the
-  other side brought in. It only runs on branches that contain
+- If a staged file needs formatting and the frontend lacks Biome, the hook
+  stops the commit and prints the install command.
+- It skips formatting during a merge commit, where the index holds changes
+  from both sides. It only runs on branches that contain
   `scripts/hooks/`; on an older branch git finds no hooks directory and skips
   every hook without a message, so merge `origin/main` first.
-- The hook then runs `.git/hooks/pre-commit` if you have one. `make hooks`
+- Even during a merge, the hook chains to a separate executable
+  `.git/hooks/pre-commit` if present. `make hooks`
   refuses to run when another `core.hooksPath` is set or another hook is
-  installed in `.git/hooks`, since either would stop running.
+  installed in `.git/hooks` besides `pre-commit` (excluding sample hooks).
 
-The tests for both scripts are in `hooks_test.go` (part of `make test`); `EVENER_HOOKS_REAL_BIOME=1 go test -run PreCommitHook .` also runs the hook against the real frontend Biome.
+The tests for both scripts are in [`hooks_test.go`](../../test/repo/hooks_test.go) (part of `make test`); `EVENER_HOOKS_REAL_BIOME=1 go test -run PreCommitHook ./test/repo` also runs the hook against the real frontend Biome.
 
 ## Targets
 
 <!-- BEGIN GENERATED: make targets. Edit make/repo.mk, then run `make generate`. -->
 | Command | Summary | What it proves | Trigger | Requires | Fails when |
 | --- | --- | --- | --- | --- | --- |
-| `make docs-check` | Build and validate the public documentation site. | Every page in docs-site/publication.json parses with one H1, its local links and fragments resolve, published assets exist, committed tutorial evidence matches its manifest, and VitePress renders the site. Local links across the repository's non-archived Markdown resolve too. | Local pre-merge via make merge-approval-gate; CI's Documentation workflow runs the same check plus tutorial tours and browser checks. | Node 22, npm, Python 3, the docs-site and frontend installs (the site embeds a build of the browser workspace), and Playwright Chromium (install with `npm --prefix docs-site ci`, then `(cd docs-site && npx playwright install chromium)`). docs-site/node_modules must not be a symlink to another worktree's install. A real install newer than the lockfile is reused instead of reinstalled. | The publisher's tests fail, a manifest entry or link is invalid, a published asset or tutorial file is missing, or the build fails. Evidence whose relevant source bytes have changed warns rather than fails. |
+| `make docs-check` | Build and validate the public documentation site. | Each guide chapter has one H1. The publisher checks local links in maintained Markdown, validates tutorial evidence, builds the site and demo, and checks rendered links, assets, and page and export membership. | Local pre-merge via make merge-approval-gate; CI's Documentation workflow runs the same check plus tutorial tours and browser checks. | Node 22, npm, Python 3, the docs-site and frontend installs (the site embeds a build of the browser workspace), and Playwright Chromium (install with `npm --prefix docs-site ci`, then `(cd docs-site && npx playwright install chromium)`). docs-site/node_modules must not be a symlink to another worktree's install. A real install newer than the lockfile is reused instead of reinstalled. | The publisher's tests fail, a manifest entry or link is invalid, a published asset or tutorial file is missing, or the build fails. Evidence whose relevant source bytes have changed warns rather than fails. |
 
 ### Other targets
 
 | Command | Summary |
 | --- | --- |
-| `make tools` | Install the CI-pinned golangci-lint and gitleaks versions from .tool-versions, so a local make lint runs exactly what CI runs. |
+| `make tools` | Install the CI-pinned golangci-lint, gitleaks and shellcheck versions from .tool-versions, so a local make lint runs exactly what CI runs. |
 | `make tools-golangci` | Install the CI-pinned golangci-lint version from .tool-versions. |
 | `make tools-gitleaks` | Install the CI-pinned gitleaks version from .tool-versions. |
+| `make tools-shellcheck` | Install the CI-pinned shellcheck version from .tool-versions. |
 | `make hooks` | Install the checked-in git hooks (core.hooksPath=scripts/hooks): pre-commit formats staged TypeScript with each tree's own pinned Biome. |
 | `make refresh-model-catalog` | Replace the embedded models.dev snapshot in llm/registry/data/ with the current upstream and run the converter tests and overlay report. |
-| `make generate` | Run the appwire, maketargetsdoc and knobtable `go generate` directives: the AppWire protocol reference and frontend TypeScript declarations from appwire/protocol.go, the per-family make-target tables in docs/developing-evener/, and the configuration knob table. |
+| `make generate` | Regenerate the AppWire reference, TypeScript and Swift bindings, TypeScript reasoning effort data, Make target tables, configuration reference, and gate selection script. |
 | `make clean` | Remove the built binaries from the repo root. |
 | `make help` | Print every make target, grouped by family, with its one-line summary. |
 <!-- END GENERATED -->

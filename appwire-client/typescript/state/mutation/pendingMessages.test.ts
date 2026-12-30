@@ -53,6 +53,19 @@ function recovery(
   });
 }
 
+function refusedPromote(id = "promote", overrides: Partial<MutationRecoveryRecord> = {}): MutationRecoveryRecord {
+  return recovery(id, "rejected", "turn/promoteQueuedAsSteer", "queued text", {
+    payload: { ref: "ref_a", clientMutationId: id, index: 0, expectedEntryId: "q1" },
+    optimisticDisplay: {
+      method: "turn/promoteQueuedAsSteer",
+      input: textInput("queued text"),
+      sourceMutationId: "m_source",
+    },
+    recoveryReason: "promote: queue index 0 out of range (depth 0)",
+    ...overrides,
+  });
+}
+
 function pending(id: string, method: string, text: string, overrides: Partial<PendingMutation> = {}): PendingMutation {
   return {
     clientMutationId: id,
@@ -75,6 +88,10 @@ function project(overrides: Partial<PendingMessagesInput> = {}) {
     isOwnMutationRecord: identity,
     ...overrides,
   });
+}
+
+function currentMutationState() {
+  return { mutationStateAuthoritative: true, mutationSnapshotCurrent: true };
 }
 
 test("a daemon queue row and its local pending row project as one message", () => {
@@ -107,7 +124,7 @@ test("a daemon queue row and its local pending row project as one message", () =
 test("a foreign text+image queue row carries the wire's image count", () => {
   // No local family: another client queued this entry, so the wire's
   // FIFO-aligned imageCounts is the only image evidence the projection
-  // can read (#6360). The preview grammar stays silent for a text-bearing
+  // can read. The preview grammar stays silent for a text-bearing
   // entry, so the count must come from the wire field or be lost.
   const model = threadModel({
     queue: {
@@ -257,8 +274,7 @@ test("an accepted source retires when a complete snapshot shows its queue entry 
   const rows = project({
     optimistic: [accepted("m1", "turn/queue", "queued", { queueEntryIds: ["q1"] })],
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
   });
   expect(rows).toEqual([]);
 });
@@ -322,8 +338,7 @@ test("a carried consumed row leaves once a current snapshot records the delivery
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -353,8 +368,7 @@ test("a carried row stays while the recorded mutation owns no queue entry", () =
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -389,8 +403,7 @@ test("a carried row leaves once a recorded mutation owns its queue entry", () =>
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -427,19 +440,17 @@ test("a refused promote does not render when its queue entry is already delivere
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     recovery: [
-      recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-        payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-        recoveryReason: "promote: queue index 0 out of range (depth 0)",
+      refusedPromote("promote", {
+        optimisticDisplay: { method: "turn/promoteQueuedAsSteer", input: textInput("queued text") },
       }),
     ],
   });
   expect(rows).toEqual([]);
 });
 
-// The settled state (roborev round 1): the winning drain incorporated, so
+// The settled state: the winning drain incorporated, so
 // pendingMutations no longer holds the consumer and its entry ownership
 // vanished with it. The transcript item that replaced the entry is all the
 // proof left, and it speaks in the consumed input's lineage - the entry's
@@ -468,21 +479,12 @@ test("a refused promote stays suppressed after its entry's consumer settles", ()
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     recovery: [
-      recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-        payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-        // The store-produced shape: the promote's optimistic display carries
-        // the promoted row's identity beside its input (threads.ts puts it
-        // there), not the payload.
-        optimisticDisplay: {
-          method: "turn/promoteQueuedAsSteer",
-          input: textInput("queued text"),
-          sourceMutationId: "m_source",
-        },
-        recoveryReason: "promote: queue index 0 out of range (depth 0)",
-      }),
+      // The store-produced shape: the promote's optimistic display carries
+      // the promoted row's identity beside its input (threads.ts puts it
+      // there), not the payload.
+      refusedPromote(),
     ],
   });
   expect(rows).toEqual([]);
@@ -492,7 +494,7 @@ test("a refused promote stays suppressed after its entry's consumer settles", ()
 // (compositionRevision above zero): delivery of the ORIGINAL entry must not
 // hide it - the row the reader sees is the edited text, not the delivered
 // message, and suppressing it would strand the composition with no surface
-// at all (roborev round 3, finding 1). The row renders as refused work.
+// at all. The row renders as refused work.
 test("an edited refused promote renders its own composition after its entry's source delivery", () => {
   const model = threadModel({
     queue: { depth: 0, revision: 6, ids: [] },
@@ -516,17 +518,9 @@ test("an edited refused promote renders its own composition after its entry's so
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     recovery: [
-      recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-        payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-        optimisticDisplay: {
-          method: "turn/promoteQueuedAsSteer",
-          input: textInput("queued text"),
-          sourceMutationId: "m_source",
-        },
-        recoveryReason: "promote: queue index 0 out of range (depth 0)",
+      refusedPromote("promote", {
         // The composer edited the refused row's text after the refusal.
         compositionRevision: 2,
       }),
@@ -540,7 +534,7 @@ test("an edited refused promote renders its own composition after its entry's so
 // userMessage's own clientMutationId, with no conversationInputIds (the
 // daemon's Go projection omits lineage for that path). The suppression and
 // the retirement evidence must both read THAT shape: the recorded item's own
-// identity is the proof the entry delivered (roborev round 5, finding 1).
+// identity is the proof the entry delivered.
 test("a refused promote suppresses through a recorded item's own mutation id, no lineage needed", () => {
   const model = threadModel({
     queue: { depth: 0, revision: 6, ids: [] },
@@ -565,19 +559,8 @@ test("a refused promote suppresses through a recorded item's own mutation id, no
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
-    recovery: [
-      recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-        payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-        optimisticDisplay: {
-          method: "turn/promoteQueuedAsSteer",
-          input: textInput("queued text"),
-          sourceMutationId: "m_source",
-        },
-        recoveryReason: "promote: queue index 0 out of range (depth 0)",
-      }),
-    ],
+    ...currentMutationState(),
+    recovery: [refusedPromote()],
   });
   expect(rows).toEqual([]);
 });
@@ -587,7 +570,7 @@ test("a refused promote suppresses through a recorded item's own mutation id, no
 // matches) consumed nothing. The message sits in the daemon's queue, so the
 // merged row must be the QUEUE's row - method, state, and controls included -
 // or the user's queued message renders as refused work with no Steer, Edit,
-// or Remove until something else delivers it (roborev round 8, finding 1).
+// or Remove until something else delivers it.
 test("a refused promote whose entry is still queued renders as the queue's row with its controls", () => {
   const model = threadModel({
     queue: {
@@ -603,19 +586,8 @@ test("a refused promote whose entry is still queued renders as the queue's row w
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
-    recovery: [
-      recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-        payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-        optimisticDisplay: {
-          method: "turn/promoteQueuedAsSteer",
-          input: textInput("queued text"),
-          sourceMutationId: "m_source",
-        },
-        recoveryReason: "promote: queue index 0 out of range (depth 1)",
-      }),
-    ],
+    ...currentMutationState(),
+    recovery: [refusedPromote("promote", { recoveryReason: "promote: queue index 0 out of range (depth 1)" })],
   });
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({
@@ -630,8 +602,7 @@ test("a refused promote whose entry is still queued renders as the queue's row w
 // Two distinct refused promotions of the same still-queued entry - two tabs
 // steering during the same index shift - leave two recoveries. The queue's
 // presentation must win for BOTH: each unedited recovery merges into the
-// queue row, and neither may render as a second refused row (roborev round
-// 10, finding 1).
+// queue row, and neither may render as a second refused row.
 test("two refused promotions of one still-queued entry leave one queue row, not a refused twin", () => {
   const model = threadModel({
     queue: {
@@ -645,21 +616,13 @@ test("two refused promotions of one still-queued entry leave one queue row, not 
     pendingMutations: [],
     turns: [],
   });
-  const refusedPromote = (id: string) =>
-    recovery(id, "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-      payload: { ref: "ref_a", clientMutationId: id, index: 0, expectedEntryId: "q1" },
-      optimisticDisplay: {
-        method: "turn/promoteQueuedAsSteer",
-        input: textInput("queued text"),
-        sourceMutationId: "m_source",
-      },
-      recoveryReason: "promote: queue index 0 out of range (depth 1)",
-    });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
-    recovery: [refusedPromote("promote_a"), refusedPromote("promote_b")],
+    ...currentMutationState(),
+    recovery: [
+      refusedPromote("promote_a", { recoveryReason: "promote: queue index 0 out of range (depth 1)" }),
+      refusedPromote("promote_b", { recoveryReason: "promote: queue index 0 out of range (depth 1)" }),
+    ],
   });
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({
@@ -677,8 +640,7 @@ test("a carried row stays while its recorded owner is still only pending", () =>
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -731,8 +693,7 @@ test("a carried row leaves on lineage alone when the promotion names no queue en
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -767,8 +728,7 @@ test("a carried row leaves once the daemon retires its input", () => {
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -800,8 +760,7 @@ test("a carried row stays while the daemon has retired a different input", () =>
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -844,8 +803,7 @@ test("an unrelated earlier turn does not make a canceled queue row look delivere
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     optimistic: [accepted("canceled-elsewhere", "turn/queue", "gone", { queueEntryIds: ["q1"] })],
   });
   expect(rows).toHaveLength(1);
@@ -869,8 +827,7 @@ test("a queue row canceled by Stop keeps its canceled state while the daemon sti
   } as Parameters<typeof threadModel>[0]);
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     optimistic: [accepted("m1", "turn/queue", "stopped", { queueEntryIds: ["q1"] })],
     // Stop leaves the outbox row behind in the canceled state; the optimistic
     // accepted copy is what the daemon already reflected.
@@ -895,8 +852,7 @@ test("an accepted source stays while the daemon still projects its queue entry",
   const rows = project({
     optimistic: [accepted("m1", "turn/queue", "queued", { queueEntryIds: ["q1"] })],
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
   });
   expect(rows).toHaveLength(1);
   expect(rows[0]?.queueEntryIds).toContain("q1");
@@ -919,8 +875,7 @@ test.each(["turn/promoteQueuedAsSteer", "turn/drainAsSteer"])(
     const rows = project({
       optimistic: [accepted("m2", method, "consuming", { queueEntryIds: ["q1"] })],
       model,
-      mutationStateAuthoritative: true,
-      mutationSnapshotCurrent: true,
+      ...currentMutationState(),
     });
     expect(rows).toHaveLength(1);
     expect(rows[0]?.id).toBe("m2");
@@ -1244,6 +1199,23 @@ test("a retargeted Stop-canceled row stays visible under the displayed ref", () 
   expect(rows[0]).toMatchObject({ id: "m1", ref: "ref_a", state: "canceled", text: "hello" });
 });
 
+test.each([
+  ["before", 1],
+  ["after", 3],
+])("a reopened send's row carries the live record when its retired copy sorts %s it", (_order, retiredSequence) => {
+  const retired = local("m_wire", "turn/start", "hello", { state: "superseded", intentSequence: retiredSequence });
+  const live = local("m_live", "turn/start", "hello", {
+    state: "blockedUnknown",
+    intentSequence: 2,
+    payload: { ref: "ref_a", input: textInput("hello"), clientMutationId: "m_wire" },
+  });
+  const outbox = [retired, live].sort((left, right) => left.intentSequence - right.intentSequence);
+  const rows = project({ outbox });
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ id: "m_wire", state: "uncertain", intentSequence: 2 });
+  expect(rows[0]?.outbox?.clientMutationId).toBe("m_live");
+});
+
 test("a Retry-minted row is suppressed by its wire id", () => {
   const record = local("fresh", "turn/start", "hello", {
     payload: { ref: "ref_a", input: textInput("hello"), clientMutationId: "m1" },
@@ -1338,13 +1310,14 @@ test("an edited recovery's text does not become the queued original's content", 
 
 test("a confirmed queue entry joins a later promotion to the same row", () => {
   const original = accepted("m1", "turn/queue", "queued", { queueEntryIds: ["q1"] });
+  const actor = { kind: "manager", managerRef: "local:manager-origin" };
   const model = threadModel({
     queue: { depth: 0, revision: 2 },
-    pendingMutations: [pending("m2", "turn/promoteQueuedAsSteer", "queued", { queueEntryIds: ["q1"] })],
+    pendingMutations: [pending("m2", "turn/promoteQueuedAsSteer", "queued", { queueEntryIds: ["q1"], actor })],
   });
   const rows = project({ optimistic: [original], model });
   expect(rows).toHaveLength(1);
-  expect(rows[0]).toMatchObject({ id: "m1", method: "promote", state: "steering", text: "queued" });
+  expect(rows[0]).toMatchObject({ id: "m1", method: "promote", state: "steering", text: "queued", actor });
 });
 
 test("a canceled promotion keeps its own row instead of merging with its expected queue entry", () => {
@@ -1375,6 +1348,7 @@ test("a canceled promotion keeps its own row instead of merging with its expecte
 });
 
 test("an in-flight promotion shows once in place of the queue row it expects", () => {
+  const actor = { kind: "manager", managerRef: "remote:manager-origin" };
   const promote = local("m2", "turn/promoteQueuedAsSteer", "steering", {
     payload: {
       ref: "ref_a",
@@ -1389,14 +1363,34 @@ test("an in-flight promotion shows once in place of the queue row it expects", (
       revision: 2,
       ids: ["q1"],
       clientMutationIds: ["m1"],
+      actors: [actor],
       texts: ["queued"],
       preview: ["queued"],
     },
   });
   const rows = project({ outbox: [promote], model });
   expect(rows).toHaveLength(1);
-  expect(rows[0]).toMatchObject({ id: "m2", method: "promote", queueEntryId: "q1" });
+  expect(rows[0]).toMatchObject({ id: "m2", method: "promote", queueEntryId: "q1", actor });
   expect(rows[0]?.queueEntryIds).toEqual(["q1"]);
+
+  const delivering = project({
+    outbox: [promote],
+    model: threadModel({ queue: { depth: 0, revision: 3, ids: [] }, pendingMutations: [] }),
+    consumedQueueEntries: [
+      {
+        entryId: "q1",
+        clientMutationId: "m1",
+        actor,
+        text: "queued",
+        textComplete: true,
+        imageCount: 0,
+        skillNames: [],
+        commandNames: [],
+      },
+    ],
+  });
+  expect(delivering).toHaveLength(1);
+  expect(delivering[0]).toMatchObject({ id: "m2", method: "promote", actor });
 });
 
 test.each([
@@ -1490,6 +1484,13 @@ test("authoritative pending input replaces the local preview for the same identi
   const rows = project({ outbox: [local("m1", "turn/steer", "old")], model });
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ id: "m1", text: "new", state: "steering" });
+});
+
+test("a pending start keeps the assigning agent separate from the task", () => {
+  const actor = { kind: "agent", agentRef: "east:parent", agentSessionId: "instance" };
+  const text = "Compare the two reports";
+  const model = threadModel({ pendingMutations: [pending("opening", "turn/start", text, { actor })] });
+  expect(project({ model })).toMatchObject([{ id: "opening", actor, text, displayText: text }]);
 });
 
 function dehydratedImageRecord(id = "m1"): MutationOutboxRecord {
@@ -1721,19 +1722,10 @@ test("a refused promote keeps the carried in-progress row while the handoff is u
       commandNames: [],
     },
   ];
-  const refused = recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-    payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-    optimisticDisplay: {
-      method: "turn/promoteQueuedAsSteer",
-      input: textInput("queued text"),
-      sourceMutationId: "m_source",
-    },
-    recoveryReason: "promote: queue index 0 out of range (depth 0)",
-  });
+  const refused = refusedPromote();
   const base = {
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries,
   };
 
@@ -1778,8 +1770,7 @@ test("a refused promote keeps the carried in-progress row while the handoff is u
   expect(
     project({
       model: recordedModel,
-      mutationStateAuthoritative: true,
-      mutationSnapshotCurrent: true,
+      ...currentMutationState(),
       consumedQueueEntries,
       recovery: [refused],
     }),
@@ -1801,19 +1792,10 @@ test("a refused promote for a removed entry still renders its refusal", () => {
       frontiers: [],
     },
   });
-  const refused = recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-    payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-    optimisticDisplay: {
-      method: "turn/promoteQueuedAsSteer",
-      input: textInput("queued text"),
-      sourceMutationId: "m_source",
-    },
-    recoveryReason: "promote: queue index 0 out of range (depth 0)",
-  });
+  const refused = refusedPromote();
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -1829,6 +1811,207 @@ test("a refused promote for a removed entry still renders its refusal", () => {
   });
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ id: "promote", method: "promote", state: "refused" });
+});
+
+// A queue two clients write into: entry `q_<id>` for each message, in the order
+// the session runs them.
+function sharedQueue(...ids: string[]) {
+  return {
+    queue: {
+      depth: ids.length,
+      revision: 1,
+      ids: ids.map((id) => `q_${id}`),
+      clientMutationIds: ids,
+      texts: ids,
+      preview: ids,
+    },
+    pendingMutations: ids.map((id) => pending(id, "turn/queue", id, { queueEntryIds: [`q_${id}`] })),
+  };
+}
+
+test("queued rows follow the session's queue, whichever client wrote them", () => {
+  const order = ["m22", "m23", "m25", "m24", "m26", "m29", "m30", "m31", "m32"];
+  const model = threadModel(sharedQueue(...order));
+  const optimistic = ["m31", "m24", "m30"].map((id) =>
+    accepted(id, "turn/queue", id, { createdAt: Number(id.slice(1)), queueEntryIds: [`q_${id}`] }),
+  );
+  expect(project({ model, optimistic }).map((row) => row.id)).toEqual(order);
+  // The same holds once a read has settled the durable copies away.
+  const submittedHere = new Map([
+    ["m24", 24],
+    ["m30", 30],
+    ["m31", 31],
+  ]);
+  expect(project({ model, submittedHere }).map((row) => row.id)).toEqual(order);
+});
+
+test("a row outside the queue stands around it by when it was written", () => {
+  // Time and queue position disagree here (own2 was written before own1), so
+  // only a position shared by every comparison yields one order.
+  const model = threadModel(sharedQueue("foreign1", "own1", "foreign2", "own2", "foreign3"));
+  const optimistic = [
+    accepted("own1", "turn/queue", "own1", { createdAt: 40 }),
+    accepted("own2", "turn/queue", "own2", { createdAt: 20 }),
+  ];
+  const outbox = [
+    local("unsent", "turn/queue", "unsent", { createdAt: 60, attempted: false }),
+    local("before", "turn/start", "before", { createdAt: 10, state: "blockedUnknown" }),
+  ];
+  const refused = [recovery("refused", "rejected", "turn/queue", "refused", { createdAt: 50 })];
+  const expected = ["foreign1", "before", "own1", "foreign2", "own2", "foreign3", "refused", "unsent"];
+  expect(project({ model, optimistic, outbox, recovery: refused }).map((row) => row.id)).toEqual(expected);
+  expect(
+    project({
+      model,
+      optimistic: [...optimistic].reverse(),
+      outbox: [...outbox].reverse(),
+      recovery: refused,
+    }).map((row) => row.id),
+  ).toEqual(expected);
+});
+
+test("a promotion in flight does not pull an unsent row into the queue", () => {
+  // The promotion's time is the press, not when its message was written.
+  const model = threadModel(sharedQueue("own", "foreign1", "foreign2"));
+  const rows = project({
+    model,
+    outbox: [
+      local("own", "turn/queue", "own", { createdAt: 10 }),
+      local("unsent", "turn/queue", "unsent", { createdAt: 20, attempted: false }),
+      local("promote", "turn/promoteQueuedAsSteer", "foreign1", {
+        createdAt: 30,
+        payload: { ref: "ref_a", input: textInput("foreign1"), expectedEntryId: "q_foreign1" },
+        queueEntryIds: ["q_foreign1"],
+      }),
+    ],
+  });
+  expect(rows.map((row) => row.queueEntryId ?? row.id)).toEqual(["q_own", "q_foreign1", "q_foreign2", "unsent"]);
+});
+
+test("a message the session has taken stands ahead of its queue", () => {
+  const { queue, pendingMutations } = sharedQueue("foreign2", "own2");
+  const consumed = (id: string) => ({
+    entryId: `q_${id}`,
+    clientMutationId: id,
+    text: id,
+    textComplete: true,
+    imageCount: 0,
+    skillNames: [],
+    commandNames: [],
+  });
+  const own2 = accepted("own2", "turn/queue", "own2", { createdAt: 20 });
+  // Consumed from the queue: this client's own message and another client's.
+  const carried = project({
+    model: threadModel({ queue, pendingMutations }),
+    optimistic: [own2, accepted("own1", "turn/queue", "own1", { createdAt: 30 })],
+    consumedQueueEntries: [consumed("foreign1"), consumed("own1")],
+  });
+  expect(carried.map((row) => row.id)).toEqual(["own1", "queue:q_foreign1", "foreign2", "own2"]);
+  // Named by the session as claimed, or as a steer that consumed its entry.
+  const taken = project({
+    model: threadModel({
+      queue,
+      pendingMutations: [
+        ...pendingMutations,
+        pending("send", "turn/start", "send", { executionState: "claimed" }),
+        pending("promote", "turn/promoteQueuedAsSteer", "foreign1", { queueEntryIds: ["q_foreign1"] }),
+      ],
+    }),
+    optimistic: [own2],
+    submittedHere: new Map([["send", 40]]),
+  });
+  expect(taken.map((row) => row.id)).toEqual(["send", "promote", "foreign2", "own2"]);
+  // Accepted, but not in a queue frame yet: nothing says it left the queue.
+  const arriving = project({
+    model: threadModel({ queue, pendingMutations }),
+    optimistic: [own2, accepted("own3", "turn/queue", "own3", { createdAt: 30, queueEntryIds: ["q_own3"] })],
+  });
+  expect(arriving.map((row) => row.id)).toEqual(["foreign2", "own2", "own3"]);
+});
+
+// The daemon numbers its queue entries in the order it accepted them.
+function numberedQueue(...entries: number[]) {
+  return {
+    queue: {
+      depth: entries.length,
+      revision: 1,
+      ids: entries.map((entry) => `queue_${entry}`),
+      clientMutationIds: entries.map((entry) => `m${entry}`),
+      texts: entries.map((entry) => `m${entry}`),
+      preview: entries.map((entry) => `m${entry}`),
+    },
+    pendingMutations: entries.map((entry) => numbered(entry)),
+  };
+}
+
+function numbered(entry: number, overrides: Partial<PendingMutation> = {}): PendingMutation {
+  return pending(`m${entry}`, "turn/queue", `m${entry}`, { queueEntryIds: [`queue_${entry}`], ...overrides });
+}
+
+test.each([
+  { name: "a later message", waiting: [7, 8], extra: numbered(9), expected: ["m7", "m8", "m9"] },
+  { name: "a number with more digits", waiting: [8, 9], extra: numbered(10), expected: ["m8", "m9", "m10"] },
+  {
+    name: "an id without a number",
+    waiting: [7, 8],
+    extra: numbered(9, { queueEntryIds: ["q_9_c0ffee"] }),
+    expected: ["m7", "m8", "m9"],
+  },
+])("an accepted message waits behind the queue until a frame lists it: $name", ({ waiting, extra, expected }) => {
+  const { queue, pendingMutations } = numberedQueue(...waiting);
+  // A foreign message, and this client's own with its receipt already here.
+  const foreign = threadModel({ queue, pendingMutations: [extra, ...pendingMutations] });
+  expect(project({ model: foreign }).map((row) => row.id)).toEqual(expected);
+  const optimistic = [
+    accepted(extra.clientMutationId, "turn/queue", "own", { createdAt: 50, queueEntryIds: extra.queueEntryIds }),
+  ];
+  expect(project({ model: foreign, optimistic }).map((row) => row.id)).toEqual(expected);
+});
+
+test("an accepted message does not pass an earlier unsent one while the queue is empty", () => {
+  const model = threadModel({ ...numberedQueue(), pendingMutations: [numbered(9)] });
+  const outbox = [local("unsent", "turn/queue", "unsent", { createdAt: 10, attempted: false })];
+  const submittedHere = new Map([["m9", 20]]);
+  expect(project({ model, outbox, submittedHere }).map((row) => row.id)).toEqual(["unsent", "m9"]);
+});
+
+test("a message that left the queue stands ahead of the later ones that still wait", () => {
+  const { queue, pendingMutations } = numberedQueue(9, 11);
+  const order = (...extra: PendingMutation[]) =>
+    project({ model: threadModel({ queue, pendingMutations: [...pendingMutations, ...extra] }) }).map((row) => row.id);
+  // The queue frame that dropped the entry came before the set that says who took it.
+  expect(order(numbered(8))).toEqual(["m8", "m9", "m11"]);
+  expect(order(numbered(10))).toEqual(["m10", "m9", "m11"]);
+  // A claim or a steer took its entry, whatever its number.
+  expect(order(numbered(12, { executionState: "claimed" }))).toEqual(["m12", "m9", "m11"]);
+  expect(order(pending("promote", "turn/promoteQueuedAsSteer", "m12", { queueEntryIds: ["queue_12"] }))).toEqual([
+    "promote",
+    "m9",
+    "m11",
+  ]);
+  expect(order(pending("drain", "turn/drainAsSteer", "both", { queueEntryIds: ["queue_8", "queue_12"] }))).toEqual([
+    "drain",
+    "m9",
+    "m11",
+  ]);
+});
+
+test("a consumed or carried entry stands ahead whatever its number", () => {
+  const { queue, pendingMutations } = numberedQueue(9);
+  const consumed = (entry: number) => ({
+    entryId: `queue_${entry}`,
+    clientMutationId: `m${entry}`,
+    text: `m${entry}`,
+    textComplete: true,
+    imageCount: 0,
+    skillNames: [],
+    commandNames: [],
+  });
+  const rows = project({
+    model: threadModel({ queue, pendingMutations: [...pendingMutations, numbered(10)] }),
+    consumedQueueEntries: [consumed(10), consumed(12)],
+  });
+  expect(rows.map((row) => row.queueEntryIds[0])).toEqual(["queue_10", "queue_12", "queue_9"]);
 });
 
 test("known submission times order first, unknown times after them", () => {
@@ -1879,4 +2062,46 @@ test("a refused promote's still-queued row previews from the recovery staging it
   });
   expect(rows[0]?.outbox).toBeUndefined();
   expect(rows[0]?.optimistic).toBeUndefined();
+});
+
+test("a shut-down session's unrun start and queued message both read as held", () => {
+  const pendingMutations = [
+    pending("m-queue", "turn/queue", "queued", { queueEntryIds: ["q1"] }),
+    pending("m-start", "turn/start", "accepted"),
+  ];
+  const queue = {
+    depth: 1,
+    revision: 3,
+    ids: ["q1"],
+    clientMutationIds: ["m-queue"],
+    texts: ["queued"],
+    preview: ["queued"],
+  };
+  const states = (type: string) =>
+    Object.fromEntries(
+      project({ model: threadModel({ status: { type }, queue, pendingMutations }) }).map((row) => [row.id, row.state]),
+    );
+  expect(states("notLoaded")).toEqual({ "m-queue": "held", "m-start": "held" });
+  expect(states("active")).toEqual({ "m-queue": "queued", "m-start": "sending" });
+});
+
+test("a start behind a parked message or steer goes with the next turn, after what it waits for", () => {
+  const start = pending("start", "turn/start", "from a program", { turnId: "turn_m3" });
+  const steer = pending("steer", "turn/steer", "steered", { turnId: "turn_m2" });
+  const states = (type: string, over: Parameters<typeof threadModel>[0]) =>
+    project({ model: threadModel({ status: { type }, ...over }) }).map((row) => [row.id, row.state]);
+  const queue = { depth: 1, revision: 1, ids: ["q1"], clientMutationIds: ["queued"], texts: ["queued"] };
+  const queued = pending("queued", "turn/queue", "queued", { queueEntryIds: ["q1"] });
+
+  const waiting = { queue, pendingMutations: [queued, start] };
+  expect(states("idle", waiting)).toEqual([
+    ["queued", "held"],
+    ["start", "held"],
+  ]);
+  expect(Object.fromEntries(states("active", waiting))).toEqual({ queued: "queued", start: "sending" });
+  expect(Object.fromEntries(states("idle", { pendingMutations: [start, steer] }))).toEqual({
+    start: "held",
+    steer: "steering",
+  });
+  expect(states("idle", { pendingMutations: [start] })).toEqual([["start", "sending"]]);
 });

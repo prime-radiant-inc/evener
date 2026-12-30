@@ -34,9 +34,7 @@ func TestE2E_VoiceSpeechReachesOlderHistoryPages(t *testing.T) {
 			message["next"] = "send_and_continue"
 			f.next(t).RespondToolCall("communicate", message)
 			if !reconnect {
-				start := voiceJourneyEvent(t, f.device, "speech_start")
-				peer = f.openSpeaker(t)
-				first = f.speechRequest(t, peer, start, "PAGED-FIRST-167")
+				peer, first = voiceStartSpeech(t, f, "PAGED-FIRST-167")
 				voiceCorrectionAudio(peer, first, "paged-first-response", "paged-first-audio", "AQACAA==")
 				voiceCorrectionDone(peer, first, "paged-first-response", "paged-first-audio")
 				f.expectFinishedAudio(t, first, "AQACAA==")

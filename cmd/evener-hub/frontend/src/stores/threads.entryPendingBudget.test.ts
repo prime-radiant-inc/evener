@@ -37,10 +37,10 @@ afterEach(() => {
 function connectClient(): FakeClient {
   const fake = connectReadyFakeClient((client) => {
     client.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
-    client.on("thread/read", (params) => ({
-      ...currentRead(params.ref ?? "local:buffer-budget"),
-      requestGeneration: params.requestGeneration,
-    }));
+    client.on("thread/read", (params) => {
+      const { requestGeneration: _generation, ...response } = currentRead(params.ref ?? "local:buffer-budget");
+      return { ...response };
+    });
     client.on("thread/unsubscribe", () => ({}));
   });
   return fake;
@@ -90,8 +90,8 @@ test.each([false, true])("completed recorded input has a bounded real resync buf
     await background.ready;
     await settleEntryTranscriptForTests(ref);
     if (pending) {
-      fake.on("thread/read", (params) =>
-        source.promise.then((result) => ({ ...result, requestGeneration: params.requestGeneration })),
+      fake.on("thread/read", () =>
+        source.promise.then(({ requestGeneration: _generation, ...result }) => ({ ...result })),
       );
       fake.emitNotification({ method: "evener/thread/resync", params: { ref, threadId: `thr_${ref}` } });
       await expect.poll(() => fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(2);

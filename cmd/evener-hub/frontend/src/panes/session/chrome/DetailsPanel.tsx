@@ -1,4 +1,4 @@
-// DetailsPanelBody: the About body shared by Overview, Sheet and pane. Goal
+// DetailsPanelBody: the About body shared by Overview and Details. Goal
 // and progress lead; usage, timing, workspace and identity follow. Launch
 // settings stay collapsed. Goal edits require an explicit Save or Clear so
 // blur never starts a turn.
@@ -270,8 +270,7 @@ function sessionInventoryRow(label: string, names: string[] | null, testId: stri
   );
 }
 
-/** Shared details body used by the Overview About tab, mobile Sheet, and
- * standalone Details pane. */
+/** Overview supplies activity counts. The standalone Details pane omits them. */
 export function DetailsPanelBody({
   model,
   now,

@@ -325,6 +325,10 @@ func (r *hubRelay) startAcknowledgedFanout(
 		processPending := func() {
 			captureRouteChange()
 			kept := pendingDeliveries[:0]
+			// A route can bind while this pass runs. Once one frame waits for
+			// a route, every later frame for that route waits with it, so
+			// none overtakes it. The binding wakes the next pass.
+			waiting := map[string]bool{}
 			for _, pending := range pendingDeliveries {
 				if pending.delivery.DaemonGone {
 					if serveDaemonGone(&pending) {
@@ -332,9 +336,17 @@ func (r *hubRelay) startAcknowledgedFanout(
 					}
 					continue
 				}
+				if waiting[pending.routingKey] {
+					kept = append(kept, pending)
+					continue
+				}
 				targets, wait := lookupTargets(pending.routingKey, pending.routing)
 				if wait {
+					waiting[pending.routingKey] = true
 					kept = append(kept, pending)
+					if observe := observeHubRelayPendingKept.Load(); observe != nil {
+						(*observe)()
+					}
 					continue
 				}
 				publishDelivery(pending.delivery, targets)
@@ -410,18 +422,14 @@ func (r *hubRelay) startAcknowledgedFanout(
 			publishDelivery(delivery, targets)
 		}
 		retireIdle := func() bool {
-			type idleCandidate struct {
-				relayKey string
-				state    *relayKeyState
-				commands int
-			}
 			r.mu.Lock()
 			active := r.canonical[handle.canonical] == handle && !handle.stopping
-			candidates := make([]idleCandidate, 0, len(handle.relayKeys))
+			candidates := make([]*relayKeyState, 0, len(handle.relayKeys))
 			if active {
 				for relayKey, state := range handle.relayKeys {
-					if r.relayed[relayKey] == handle && state.commands == 0 && !state.retiring {
-						candidates = append(candidates, idleCandidate{relayKey: relayKey, state: state, commands: state.commands})
+					if r.relayed[relayKey] == handle && state.commands == 0 && !state.retiring &&
+						r.server.SubscriberCount(relayKey) == 0 {
+						candidates = append(candidates, state)
 					}
 				}
 				if len(handle.relayKeys) == 0 && handle.commandOwners == 0 {
@@ -433,36 +441,25 @@ func (r *hubRelay) startAcknowledgedFanout(
 			if !active {
 				return true
 			}
-			idleCandidates := candidates[:0]
-			for _, candidate := range candidates {
-				if r.server.SubscriberCount(candidate.relayKey) == 0 {
-					idleCandidates = append(idleCandidates, candidate)
-				}
-			}
-			if len(idleCandidates) == 0 {
+			if len(candidates) == 0 {
 				return false
 			}
 			if r.cfg.RelayHooks.IdleExit != nil {
 				r.cfg.RelayHooks.IdleExit(handle.canonical.ThreadID)
 			}
-			revalidated := idleCandidates[:0]
-			for _, candidate := range idleCandidates {
-				if r.server.SubscriberCount(candidate.relayKey) == 0 {
-					revalidated = append(revalidated, candidate)
-				}
-			}
-			if len(revalidated) == 0 {
-				return false
-			}
 			r.mu.Lock()
 			removed := 0
 			if r.canonical[handle.canonical] == handle && !handle.stopping {
-				for _, candidate := range revalidated {
-					if r.relayed[candidate.relayKey] == handle &&
-						handle.relayKeys[candidate.relayKey] == candidate.state &&
-						candidate.state.commands == candidate.commands {
-						candidate.state.removeOnDrain = true
-						if r.removeRelayKeyStateLocked(handle, candidate.state) {
+				for _, state := range candidates {
+					// A command subscribes before it ends, and it ends under
+					// r.mu. So once no command runs, the count read here
+					// includes the subscribers that every ended one left.
+					if r.relayed[state.relayKey] == handle &&
+						handle.relayKeys[state.relayKey] == state &&
+						state.commands == 0 &&
+						r.server.SubscriberCount(state.relayKey) == 0 {
+						state.removeOnDrain = true
+						if r.removeRelayKeyStateLocked(handle, state) {
 							removed++
 						}
 					}

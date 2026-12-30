@@ -9,9 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
 
@@ -42,27 +40,6 @@ func (e *neverEndingShellExecutor) StreamCommand(_ context.Context, _, _ string,
 // both reach it, and from different goroutines, so the close is once-only.
 func (e *neverEndingShellExecutor) signal() {
 	e.once.Do(func() { close(e.signalled) })
-}
-
-// DetachSupported forwards the wrapped environment's answer. Optional
-// capabilities are type-asserted, and an embedded INTERFACE promotes only that
-// interface's own methods, so without this the wrapper silently answers
-// "cannot detach" for a plain local environment — and the scenario below would
-// assert against a message production never renders.
-func (e *shellExecutorEnvironment) DetachSupported() bool {
-	reporter, ok := e.ExecutionEnvironment.(execenv.DetachSupportReporter)
-	return ok && reporter.DetachSupported()
-}
-
-// installShellExecutorEnvironment routes the session's shell tool at executor,
-// leaving the rest of the execution environment real.
-func installShellExecutorEnvironment(t *testing.T, executor execenv.StreamingExecutor) {
-	t.Helper()
-	oldNewSession := runNewSession
-	runNewSession = func(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
-		return oldNewSession(client, profile, &shellExecutorEnvironment{ExecutionEnvironment: env, executor: executor}, cfg)
-	}
-	t.Cleanup(func() { runNewSession = oldNewSession })
 }
 
 // TestRunExitsWhenTheModelLeavesAServiceRunning is #297 end to end, through

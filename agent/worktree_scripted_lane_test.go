@@ -66,7 +66,12 @@ func newScriptedLaneRepoWithConfig(t *testing.T, cfg SessionConfig) *scriptedLan
 	t.Helper()
 	root := scriptedCanonicalDir(t, t.TempDir())
 	stateDir := scriptedCanonicalDir(t, t.TempDir())
-	if err := os.MkdirAll(filepath.Join(root, ".git", "worktrees"), 0o755); err != nil {
+	for _, dir := range []string{"worktrees", "objects", "refs"} {
+		if err := os.MkdirAll(filepath.Join(root, ".git", dir), 0o755); err != nil {
+			t.Fatalf("create scripted main git dir: %v", err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
 		t.Fatalf("create scripted main git dir: %v", err)
 	}
 
@@ -167,13 +172,23 @@ func (r *scriptedLaneRepo) failLockRunner() (*atomic.Bool, *scriptedLaneObserver
 	return &fail, obs
 }
 
+// laneMetaDir is the records directory holding the record of a lane that has one.
+func laneMetaDir(t *testing.T, s *Session, name, lanePath string) string {
+	t.Helper()
+	metaDir, _, err := worktree.LaneRecord(s.currentStateDir(), name, lanePath)
+	if err != nil {
+		t.Fatalf("laneRecord(%s, %s): %v", name, lanePath, err)
+	}
+	return metaDir
+}
+
 // ageBeyondGrace backdates a lane's sidecar mtime past laneGrace, so a residue
 // sweep considers it collectible. The sidecar is evener's own metadata and stays a
-// real file under the scripted boundary; lanePath locates its meta dir the same
-// way production does.
+// real file under the scripted boundary; lanePath locates it the same way
+// production does.
 func (r *scriptedLaneRepo) ageBeyondGrace(t *testing.T, delegateID, lanePath string) {
 	t.Helper()
-	ageSidecar(t, metaDirForLane(lanePath), delegateID, laneGrace+time.Minute)
+	ageSidecar(t, laneMetaDir(t, r.s, delegateID, lanePath), delegateID, laneGrace+time.Minute)
 }
 
 // stableDisposalClosurePresent reads the stable resumability closure for
@@ -204,7 +219,7 @@ func (r *scriptedLaneRepo) seedIsolationLane(t *testing.T) (delegateID, lanePath
 }
 
 // wt exposes the scripted session through wtRepo, so the shared manage_worktree
-// operation drivers (create, switchOp, exitOp, removeOp, pruneOp, listOp) and
+// operation drivers (create, switchOp, exitOp, removeOp, sweepOp, listOp) and
 // path helpers (managedPath, canonicalMain, metaDir) drive it unchanged. head is
 // the scripted model's main tip, the SHA every lane is based on.
 func (r *scriptedLaneRepo) wt() *wtRepo {
@@ -274,15 +289,7 @@ func (r *scriptedLaneRepo) gitCalls() [][]string { return r.git.calls }
 
 // sawGitCommand reports whether any recorded argv starts with prefix.
 func (r *scriptedLaneRepo) sawGitCommand(prefix ...string) bool {
-	for _, call := range r.git.calls {
-		if len(call) < len(prefix) {
-			continue
-		}
-		if scriptedArgs(call[:len(prefix)], prefix...) {
-			return true
-		}
-	}
-	return false
+	return r.git.sawCommand(prefix...)
 }
 
 // seedForeignUnlockedLane creates a delegate lane whose job record this session
@@ -422,9 +429,7 @@ func (r *scriptedLaneRepo) restoreConfig() RestoreSessionConfig {
 // of exit's or remove's restore-land relock rule has a managed landing spot.
 func (r *scriptedLaneRepo) launchSession(t *testing.T) (launch *scriptedLaneRepo, launchPath, workPath string) {
 	t.Helper()
-	base := r.wt()
-	launchPath = base.managedPath(t, base.canonicalMain(t), "launch")
-	r.addLane(t, "launch", launchPath)
+	launchPath = r.addManagedLane(t, "launch")
 
 	launch = r.sessionAt(t, launchPath)
 	res, err := launch.wt().create(t, map[string]any{"name": "work"})

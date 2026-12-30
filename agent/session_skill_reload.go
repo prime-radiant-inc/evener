@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -79,7 +80,7 @@ func (s *Session) skillInventorySummary(ctx context.Context) ([]schema.SkillInve
 	// The availability answer reads the carriers' skill content, which a stub
 	// drops, and an unread carrier would report a skill this session still holds
 	// as unavailable.
-	history = s.hydrateCapturedTurnsBestEffort(history)
+	history = s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, history)
 	slices.Sort(names)
 	summaries := make([]schema.SkillInventorySummary, 0, len(names))
 	var diagnostics []skill.Diagnostic
@@ -104,7 +105,7 @@ func (s *Session) skillInventorySummary(ctx context.Context) ([]schema.SkillInve
 			// A frozen preload keeps its permanent-prompt lifetime; compaction
 			// never drops its body from the prompt it lives in.
 			summary.Availability = skillAvailabilityPermanent
-		case completeSkillContentInTurns(history, record.identity):
+		case skillstate.ContentInTurns(history, record.identity):
 			summary.Availability = skillAvailabilityAlreadyPresent
 		default:
 			summary.Availability = skillAvailabilityUnavailable
@@ -192,7 +193,7 @@ func skillInventoryDiagnostics(diagnostics []skill.Diagnostic) []schema.SkillInv
 // visible error — the full list is kept, never trimmed. Cancelled receipts
 // are terminal records: they authorize nothing, and this scan retires them so
 // they cannot accumulate.
-func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillActivationBatch, []schema.SkillActivationOutcome, int, error) {
+func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillstate.Batch, []schema.SkillActivationOutcome, int, error) {
 	// A terminal cancellation receipt is a pure retirement record — the save that
 	// recorded it already cleared the operation slot — and, carrying no
 	// publication identity, it never coalesces. Retire every one this request
@@ -201,17 +202,13 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillActiv
 	// request.
 	s.retireSkillCompactionCancellations()
 	s.mu.Lock()
-	handoffs := make([]schema.SkillCompactionReceipt, len(s.skillLifecycle.PendingHandoffs))
-	for i, handoff := range s.skillLifecycle.PendingHandoffs {
-		handoff.Operation.Selection.Names = slices.Clone(handoff.Operation.Selection.Names)
-		handoffs[i] = handoff
-	}
+	handoffs := skillstate.Handoffs(&s.skillLifecycle)
 	s.mu.Unlock()
 	if len(handoffs) == 0 {
 		return nil, nil, 0, nil
 	}
 
-	batch := &skillActivationBatch{}
+	batch := &skillstate.Batch{}
 	var outcomes []schema.SkillActivationOutcome
 	// stagedTokens is the input-token cost of every notification turn appended
 	// below. The caller folds it into the admission budget, because these turns
@@ -224,7 +221,7 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillActiv
 		if err := ctx.Err(); err != nil {
 			return nil, nil, 0, err
 		}
-		if receipt.Phase == skillCompactionReceiptCancelled {
+		if receipt.Phase == skillstate.ReceiptCancelled {
 			continue // a cancellation recorded after this snapshot authorizes nothing
 		}
 		publicationID := receipt.Operation.PublicationID
@@ -235,33 +232,12 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillActiv
 					return nil, nil, 0, err
 				}
 				s.mu.Lock()
-				ordinary := s.skillLifecycle.Inventory[name].Ordinary
-				var prior *schema.OrdinarySkillActivation
-				if ordinary != nil {
-					record := *ordinary
-					prior = &record
-				}
+				invocation, prior := skillstate.ReloadInvocation(&s.skillLifecycle, publicationID, name)
 				s.mu.Unlock()
 				if prior == nil {
-					// A preload-only name needs no disk load and records no
-					// outcome: selecting it is a no-op.
 					continue
 				}
-				// A record with no complete recorded identity (a legacy
-				// activation) is reported by prepareSkillActivations as a typed
-				// invalid_metadata failure rather than skipped silently: a silent
-				// skip left the publication unconsumed forever, so every later
-				// request re-processed the same selection and re-announced its
-				// reloadable names, growing history and the obligation list
-				// without bound.
-				source := prior.Identity
-				invocation := skillInvocation{
-					Name:         name,
-					Route:        "compaction_reload",
-					InvocationID: publicationID + ":" + name,
-					Source:       &source,
-				}
-				prepared, err := s.prepareSkillActivations(ctx, []skillInvocation{invocation})
+				prepared, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{invocation})
 				if err != nil {
 					outcome := schema.SkillActivationOutcome{
 						SessionID:    s.id,
@@ -279,14 +255,14 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillActiv
 						if err := s.recordSkillReloadNotification(notice, outcome, nil); err != nil {
 							return nil, nil, 0, err
 						}
-						stagedTokens += skillReloadTurnTokens(notice)
+						stagedTokens += skillstate.ReloadTurnTokens(notice)
 					}
 					outcomes = append(outcomes, outcome)
 					continue
 				}
 				item := prepared.Items[0]
-				identity := skillContentIdentity(item)
-				activation := ordinaryActivationRecord(item, prior)
+				identity := skillstate.Identity(item)
+				activation := skillstate.OrdinaryActivation(item, prior)
 				outcome := schema.SkillActivationOutcome{
 					SessionID:    s.id,
 					InvocationID: invocation.InvocationID,
@@ -311,7 +287,7 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillActiv
 				// with nothing to notify. Consume the receipt without a turn
 				// rather than appending vacuous history.
 				s.mu.Lock()
-				s.consumeSkillReloadReminderLocked(publicationID)
+				skillstate.ConsumeReminder(&s.skillLifecycle, publicationID)
 				s.mu.Unlock()
 				consumedReminders++
 				continue
@@ -356,13 +332,13 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillActiv
 				func() error { return s.writeTranscriptSyncedLocked(persisted) },
 				func() {
 					s.history = append(s.history, live)
-					s.consumeSkillReloadReminderLocked(publicationID)
+					skillstate.ConsumeReminder(&s.skillLifecycle, publicationID)
 				},
 			); err != nil {
 				s.emit(warningDataFromError("recording the post-compaction skill reminder failed", err))
 				return nil, nil, 0, fmt.Errorf("recording the post-compaction skill reminder: %w", err)
 			}
-			stagedTokens += skillReloadTurnTokens(content)
+			stagedTokens += skillstate.ReloadTurnTokens(content)
 			consumedReminders++
 		}
 	}
@@ -374,21 +350,12 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillActiv
 	return batch, outcomes, stagedTokens, nil
 }
 
-// consumeSkillReloadReminderLocked retires the handoff whose reminder was just
-// admitted (or needed no turn), so neither a retry nor a restart can deliver
-// the same inventory notification twice. Callers hold s.mu.
-func (s *Session) consumeSkillReloadReminderLocked(publicationID string) {
-	if len(s.removeSkillCompactionHandoffsLocked(map[string]bool{publicationID: true})) > 0 {
-		s.skillLifecycle.Revision++
-	}
-}
-
 // persistSkillReloadReminderConsumption saves the lifecycle after reminder
 // receipts were consumed in memory. A failed save is reported and rolls
 // nothing back: the receipt left with its reminder's durable commit, so a
 // retry finds no receipt and appends no second reminder, and a restart
 // reconciles a snapshot that still holds the receipt from the durable reminder
-// turn (reconcileSkillCompactionReceipts).
+// turn (skillstate.Reconcile).
 func (s *Session) persistSkillReloadReminderConsumption() error {
 	if err := s.saveMeta(); err != nil {
 		s.emit(warningDataFromError("persisting the compaction skill reminder consumption failed", err))
@@ -411,7 +378,7 @@ func (s *Session) persistSkillReloadReminderConsumption() error {
 // already appended; it joins the running total here, and every notification
 // this admission appends joins it too, so the final total covers the complete
 // staged request.
-func (s *Session) admitCompactedSkillReloads(ctx context.Context, profile *provider.Profile, budget *llm.TokenBudget, stagedInputTokens int, batch *skillActivationBatch, outcomes []schema.SkillActivationOutcome) error {
+func (s *Session) admitCompactedSkillReloads(ctx context.Context, profile *provider.Profile, budget *llm.TokenBudget, stagedInputTokens int, batch *skillstate.Batch, outcomes []schema.SkillActivationOutcome) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -435,87 +402,31 @@ func (s *Session) admitCompactedSkillReloads(ctx context.Context, profile *provi
 	budget.InputTokens += stagedInputTokens
 	pendingNotifications := 0
 	for _, item := range batch.Items {
-		pendingNotifications += skillReloadNotificationReserve(skillContentIdentity(item).Name)
+		pendingNotifications += skillReloadNotificationReserve(skillstate.Identity(item).Name)
 	}
-	outcomeByID := make(map[string]*schema.SkillActivationOutcome, len(outcomes))
-	for i := range outcomes {
-		outcomeByID[outcomes[i].InvocationID] = &outcomes[i]
-	}
-	var obligations []schema.SkillDeliveryObligation
-	// Carriers embed the COMPLETE body, so they are recorded only after the
-	// obligations that keep those bodies alive are durable. Recording them here
-	// would publish a durable carrier whose obligation a failed save (or a crash
-	// before it) could lose.
-	var carriers []schema.Turn
-	// A body staged in this batch is not in the live history yet, so the
-	// history-based reuse check alone would admit a second complete body for
-	// another selection naming the same skill. Track what this batch staged so
-	// the reuse decision matches what the history would show once the carriers
-	// are recorded.
-	stagedBodies := map[schema.SkillContentIdentity]bool{}
+	plan := skillstate.PlanReloads(outcomes)
 	for _, item := range batch.Items {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		identity := skillContentIdentity(item)
+		identity := skillstate.Identity(item)
 		// This item's own notification, if it turns out to need one, is no
 		// longer pending: the allowance now covers only the items after it.
 		pendingNotifications -= skillReloadNotificationReserve(identity.Name)
-		obligation := schema.SkillDeliveryObligation{
-			InvocationID: item.Invocation.InvocationID,
-			Identity:     identity,
-			Route:        item.Invocation.Route,
-		}
-		outcome := outcomeByID[item.Invocation.InvocationID]
-		if s.skillContentInLiveHistory(identity) || stagedBodies[identity] {
-			// Reuse complete content already present in the retained tail or
-			// restored by another activation, or staged earlier in this same
-			// batch: no duplicate body, obligation stands until final admission.
-			if outcome != nil {
-				outcome.Status = "already_present"
-				notice := skillReloadReuseNotification(identity.Name)
-				if !s.skillReloadOutcomeRecorded(outcome.InvocationID) {
-					if err := s.recordSkillReloadNotification(notice, *outcome, nil); err != nil {
-						return err
-					}
-					budget.InputTokens += skillReloadTurnTokens(notice)
-				}
-			}
-			obligations = append(obligations, obligation)
+		outcome := plan.Stage(item, s.skillContentInLiveHistory(identity), budget, window, pendingNotifications)
+		if outcome == nil || s.skillReloadOutcomeRecorded(outcome.InvocationID) {
 			continue
 		}
-		bodyTokens := llm.EstimateMessagesInputTokens([]llm.Message{llm.User(item.Rendered.Content)}).Tokens
-		if window > 0 && budget.InputTokens+pendingNotifications+bodyTokens+1 >= window {
-			// The +1 covers the estimator's per-message rounding against the
-			// dispatch seam's own admission arithmetic (llm.ApplyTokenBudget),
-			// and pendingNotifications covers every notification the items
-			// after this one can still append, so an admitted reload plus the
-			// rest of the staged request can never push the rebuilt request
-			// over the window and into a recovery round.
-			if outcome != nil {
-				outcome.Status = "failed"
-				outcome.ErrorCode = "context_budget"
-				notice := skillReloadContextBudgetNotification(identity.Name)
-				if !s.skillReloadOutcomeRecorded(outcome.InvocationID) {
-					if err := s.recordSkillReloadNotification(notice, *outcome, nil); err != nil {
-						return err
-					}
-					budget.InputTokens += skillReloadTurnTokens(notice)
-				}
-			}
-			continue
+		var notice string
+		if outcome.Status == "already_present" {
+			notice = skillReloadReuseNotification(identity.Name)
+		} else {
+			notice = skillReloadContextBudgetNotification(identity.Name)
 		}
-		budget.InputTokens += bodyTokens
-		if outcome != nil {
-			carrier := schema.NewTurn(schema.TurnSystem, llm.User(item.Rendered.Content))
-			carrier.SkillState = &schema.SkillTurnState{
-				Outcomes:    []schema.SkillActivationOutcome{*outcome},
-				Obligations: []schema.SkillDeliveryObligation{obligation},
-			}
-			carriers = append(carriers, carrier)
-			stagedBodies[identity] = true
+		if err := s.recordSkillReloadNotification(notice, *outcome, nil); err != nil {
+			return err
 		}
-		obligations = append(obligations, obligation)
+		budget.InputTokens += skillstate.ReloadTurnTokens(notice)
 	}
 	// The obligations are persisted before their carriers are recorded, exactly
 	// like every other activation route; the reverse window (an obligation whose
@@ -533,25 +444,15 @@ func (s *Session) admitCompactedSkillReloads(ctx context.Context, profile *provi
 		s.metaSaveMu.Lock()
 		defer s.metaSaveMu.Unlock()
 		s.mu.Lock()
-		publications := s.consumedReloadPublicationsLocked(outcomes)
-		removed := s.removeSkillCompactionHandoffsLocked(publications)
-		if len(obligations) > 0 {
-			s.skillLifecycle.Obligations = append(s.skillLifecycle.Obligations, obligations...)
-		}
-		changed := len(removed) > 0 || len(obligations) > 0
-		if changed {
-			s.skillLifecycle.Revision++
-		}
+		admission := skillstate.AdmitReloads(&s.skillLifecycle, outcomes, plan.Obligations)
 		s.mu.Unlock()
-		if !changed {
+		if admission == nil {
 			return nil
 		}
 		err := s.autoSaveMetaLocked()
 		if err != nil {
 			s.mu.Lock()
-			s.restoreSkillCompactionHandoffsLocked(removed)
-			s.skillLifecycle.Obligations = withoutObligationsByInvocationID(s.skillLifecycle.Obligations, obligations)
-			s.skillLifecycle.Revision++
+			admission.Rollback(&s.skillLifecycle)
 			s.mu.Unlock()
 		}
 		return err
@@ -559,7 +460,7 @@ func (s *Session) admitCompactedSkillReloads(ctx context.Context, profile *provi
 		s.emit(warningDataFromError("persisting the compacted skill reload admission failed", err))
 		return err
 	}
-	for _, carrier := range carriers {
+	for _, carrier := range plan.Carriers {
 		// A failed write returns: the obligations are durable, so the body is
 		// recoverable from its recorded source at the next dispatch seam, and
 		// the caller must not treat the reload as delivered.
@@ -570,51 +471,11 @@ func (s *Session) admitCompactedSkillReloads(ctx context.Context, profile *provi
 	return nil
 }
 
-// consumedReloadPublicationsLocked derives the publication identities whose
-// valid-selection receipts this preparation fully processed: every selected
-// name either has no ordinary record (a preload-only no-op) or produced a
-// typed outcome under the publication's invocation identity — including the
-// typed invalid_metadata outcome a legacy record with no complete identity now
-// produces. A name with no outcome at all would leave the receipt pending for a
-// later round. Receipts that appeared after the preparation snapshot stay for
-// the next round, and absent/invalid receipts were already consumed with their
-// reminders.
-// Callers hold s.mu.
-func (s *Session) consumedReloadPublicationsLocked(outcomes []schema.SkillActivationOutcome) map[string]bool {
-	seen := make(map[string]bool, len(outcomes))
-	for _, outcome := range outcomes {
-		seen[outcome.InvocationID] = true
-	}
-	publications := map[string]bool{}
-	for _, handoff := range s.skillLifecycle.PendingHandoffs {
-		if handoff.Operation.PublicationID == "" || handoff.Phase == skillCompactionReceiptCancelled {
-			continue
-		}
-		if handoff.Operation.Selection.State != "valid" {
-			continue // reminder receipts were consumed with their recorded notification
-		}
-		consumed := true
-		for _, name := range handoff.Operation.Selection.Names {
-			if s.skillLifecycle.Inventory[name].Ordinary == nil {
-				continue // preload-only names are no-ops
-			}
-			if !seen[handoff.Operation.PublicationID+":"+name] {
-				consumed = false
-				break
-			}
-		}
-		if consumed {
-			publications[handoff.Operation.PublicationID] = true
-		}
-	}
-	return publications
-}
-
 // skillContentInLiveHistory reports whether the live history carries the
 // complete content for identity — the retained-tail reuse check.
 func (s *Session) skillContentInLiveHistory(identity schema.SkillContentIdentity) bool {
 	turns := s.hydrateResidentTurns(func(schema.Turn) bool { return true })
-	return completeSkillContentInTurns(turns, identity)
+	return skillstate.ContentInTurns(turns, identity)
 }
 
 // recordSkillReloadNotification appends one typed reload notification turn to
@@ -634,14 +495,6 @@ func (s *Session) recordSkillReloadNotification(message string, outcome schema.S
 	}
 	turn.SkillState = state
 	return s.recordSkillCarrierDurably(turn, turn)
-}
-
-// skillReloadTurnTokens estimates the input tokens one recorded reload
-// notification or reminder turn contributes to the request. Every turn this
-// route appends is a single user-role text message, so the same estimator the
-// body admission already uses applies unchanged.
-func skillReloadTurnTokens(content string) int {
-	return llm.EstimateMessagesInputTokens([]llm.Message{llm.User(content)}).Tokens
 }
 
 // skillReloadOutcomeRecorded reports whether the live history already carries a
@@ -692,7 +545,7 @@ func skillReloadContextBudgetNotification(name string) string {
 // item still to be processed, so whatever a later decision appends has space
 // even when an earlier body was admitted right up to the window.
 func skillReloadNotificationReserve(name string) int {
-	return max(skillReloadTurnTokens(skillReloadReuseNotification(name)), skillReloadTurnTokens(skillReloadContextBudgetNotification(name)))
+	return max(skillstate.ReloadTurnTokens(skillReloadReuseNotification(name)), skillstate.ReloadTurnTokens(skillReloadContextBudgetNotification(name)))
 }
 
 // renderSkillReloadReminder renders the complete typed inventory as a
@@ -736,20 +589,5 @@ func (s *Session) skillReloadReminderFits(content string) bool {
 		return true
 	}
 	metrics := s.contextMgr.EstimateUsage(history, len(sys))
-	tokens := llm.EstimateMessagesInputTokens([]llm.Message{llm.User(content)}).Tokens
-	return metrics.Used+tokens+skillReloadSafetyReserve(window) < window
-}
-
-// skillReloadSafetyReserve mirrors llm's unexported token safety reserve:
-// max(1024, window rounded up to a percent), so the reminder check holds back
-// the same headroom the dispatch seam's admission does.
-func skillReloadSafetyReserve(window int) int {
-	percent := window / 100
-	if window%100 != 0 {
-		percent++
-	}
-	if percent < 1024 {
-		return 1024
-	}
-	return percent
+	return metrics.Used+skillstate.ReloadTurnTokens(content)+skillstate.ReloadSafetyReserve(window) < window
 }

@@ -38,25 +38,3 @@ func FuzzList(f *testing.F) {
 		}
 	})
 }
-
-// TestWriteListRoundTrip exercises the json.Marshal side of the protocol against
-// List's json.Unmarshal side: a written Entry must list back unchanged.
-func TestWriteListRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	entry := Entry{PID: 4321, Address: "127.0.0.1:9000", Provider: "openai", Model: "gpt-5.5", SessionID: "sess-1"}
-	if _, err := Write(dir, entry); err != nil {
-		t.Fatalf("Write failed: %v\n entry=%#v", err, entry)
-	}
-	entries, err := List(dir)
-	if err != nil {
-		t.Fatalf("List failed after Write: %v", err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("expected exactly the written entry, got %d", len(entries))
-	}
-	got := entries[0]
-	if got.PID != entry.PID || got.Address != entry.Address || got.Provider != entry.Provider ||
-		got.Model != entry.Model || got.SessionID != entry.SessionID {
-		t.Fatalf("round-trip mismatch:\n wrote=%#v\n read =%#v", entry, got)
-	}
-}

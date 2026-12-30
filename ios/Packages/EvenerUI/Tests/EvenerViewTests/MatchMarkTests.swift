@@ -181,7 +181,76 @@ struct MatchMarkTests {
         #expect(text[range].runs.allSatisfy { $0.link == link })
     }
 
-    @Test func aPathMarkedByFindKeepsItsLinkAndItsMark() throws {
+    @Test func onlyTheCurrentReplyAndSessionTakeInferredFileLinks() async throws {
+        var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/project"
+        let source = MarkdownLinks.inline("[notes](https://example.org) src/config.go")
+        let scan = try #require(MarkdownFileScan(source: source, model: model))
+        let immediate = scan.text(using: nil)
+        #expect(immediate == source)
+        #expect(immediate.runs.compactMap(\.link) == [URL(string: "https://example.org")!])
+
+        let result = await scan.run()
+        #expect(!scan.allowsSplit(using: result))
+        let linked = scan.text(using: result)
+        #expect(linked.characters.elementsEqual(source.characters))
+        #expect(linked.runs.compactMap(\.link) == [URL(string: "https://example.org")!, URL(filePath: "/project/src/config.go")])
+
+        for edit in [source + AttributedString(" now"), source.marking("config")] {
+            let updated = try #require(MarkdownFileScan(source: edit, model: model))
+            #expect(updated.text(using: result) == edit)
+        }
+        var moved = model
+        moved.cwd = "/other"
+        model.ref = "remote:next"
+        for session in [moved, model] {
+            let updated = try #require(MarkdownFileScan(source: source, model: session))
+            #expect(updated.text(using: result) == source)
+        }
+        let cancelled = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await scan.run()
+        }.value
+        #expect(scan.text(using: cancelled) == source)
+    }
+
+    @Test func aFileNamedForAJobDoesNotTemporarilyBecomeAJobLink() async throws {
+        var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/project"
+        let path = "reports/job_02wMz5TxvEMoJEDTDGOTil_000000000123.log"
+        let source = AttributedString(path)
+        let scan = try #require(MarkdownFileScan(source: source, model: model))
+        let immediate = scan.text(using: nil) { SessionEntityLink.linkingBareIDs(in: $0) }
+        #expect(immediate == source)
+        let linked = scan.text(using: await scan.run()) { SessionEntityLink.linkingBareIDs(in: $0) }
+        #expect(linked.characters.elementsEqual(source.characters))
+        #expect(linked.runs.compactMap(\.link) == [URL(filePath: "/project/" + path)])
+    }
+
+    @Test func adjacentJobAndDelegateIDsRemainLinks() {
+        let job = "job_02wMz5TxvEMoJEDTDGOTil_000000000123"
+        let delegate = "dlg_02wMz5TxvEMoJEDTDGOTil"
+        let source = AttributedString("Compare \(job)/\(delegate).")
+        #expect(SessionEntityLink.linkingBareIDs(in: source).runs.compactMap(\.link) == [URL(string: job)!, URL(string: delegate)!])
+    }
+
+    @Test func aRejectedFileCandidateAllowsSplittingALongFindPassage() async throws {
+        var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/project"
+        let source = AttributedString(String(repeating: "example.com/docs/a.md ", count: 40))
+        let scan = try #require(MarkdownFileScan(source: source, model: model))
+        #expect(!scan.allowsSplit(using: nil))
+        #expect(scan.allowsSplit(using: await scan.run()))
+    }
+
+    @Test func aLongPlainFindPassageWithASlashNeedsNoFileScan() {
+        var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/project"
+        let source = AttributedString(String(repeating: "Use and/or here. ", count: 40))
+        #expect(MarkdownFileScan(source: source, model: model) == nil)
+    }
+
+    @Test func aPathMarkedByFindKeepsItsLinkAndItsMark() async throws {
         var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
         model.cwd = "/project"
         var code = AttributedString("src/config.go")
@@ -191,7 +260,8 @@ struct MatchMarkTests {
             content: .paragraph(AttributedString("See ") + code), gap: .none)
         guard case .paragraph(let marked) = row.marking("config").content else { throw CancellationError() }
 
-        let linked = WorkingFile.linkingPaths(in: marked, model: model)
+        let scan = try #require(MarkdownFileScan(source: marked, model: model))
+        let linked = scan.text(using: await scan.run())
 
         let path = try #require(linked.range(of: "src/config.go"))
         #expect(linked[path].runs.allSatisfy { $0.link == URL(filePath: "/project/src/config.go") })

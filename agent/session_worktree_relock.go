@@ -35,7 +35,7 @@ const (
 	// locked, or already-own-marker adopted). The P3 invariant holds for it.
 	reLockDone reLockOutcome = iota
 	// reLockSkipped: nothing to do and nothing exposed — the lane directory is
-	// gone (already disposed/pruned; the stat crash net covers it) or it is
+	// gone (already disposed/swept; the stat crash net covers it) or it is
 	// foreign-locked (someone switched in; not ours to touch, spec §9 Guards).
 	reLockSkipped
 	// reLockFailed: the re-lock could not be completed (lock state unverifiable
@@ -61,42 +61,50 @@ const (
 	// delegateLaneUnlocked: the lane carries no lock — Decide(EvDelegateRevive)
 	// maps it to lock, re-taking this session's delegate marker.
 	delegateLaneUnlocked
+	// delegateLaneUnrecorded: the lane carries no lock and has no readable
+	// record. Close releases only recorded lanes, so a lock taken here would
+	// stay; the sweeps collect only recorded ones, so the lane needs none.
+	delegateLaneUnrecorded
 	// delegateLaneAdopt: the lane already carries this session's own delegate
 	// marker.
 	delegateLaneAdopt
 	// delegateLaneRefuse: the lane carries another session's marker (or a
 	// plain session marker) — not this session's to touch.
 	delegateLaneRefuse
-	// delegateLaneUnverifiable: the lane is present but its lock state could
-	// not be read.
+	// delegateLaneUnverifiable: the lane is present but its lock state, or its
+	// record, could not be read.
 	delegateLaneUnverifiable
 )
 
 // inspectDelegateLaneLock classifies one isolation lane's git lock through the
-// shared EvDelegateRevive core. A present lane whose lock state cannot be read
-// reports delegateLaneUnverifiable with the error.
+// shared EvDelegateRevive core. A present lane whose lock state or record cannot
+// be read reports delegateLaneUnverifiable with the error.
 func (s *Session) inspectDelegateLaneLock(local *execenv.LocalExecutionEnvironment, lane isolationLane) (delegateLaneLockPlan, error) {
 	lanePath := filepath.Clean(lane.path)
 	if _, err := os.Stat(filepath.Join(lanePath, ".git")); err != nil {
 		return delegateLaneGone, nil
 	}
-	controlEnv, _, done, ok := laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := worktree.LaneControlEnv(local, s.currentStateDir(), lanePath)
 	if !ok {
 		return delegateLaneNoRepo, nil
 	}
 	defer done()
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
-	locked, reason, lsErr := lockStateOf(run, lanePath)
+	entry, lsErr := worktree.ReadEntry(run, lanePath)
 	if lsErr != nil {
 		return delegateLaneUnverifiable, lsErr
 	}
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, s.id, lane.delegateID)
-	}
+	st := entry.LockState(s.id, lane.delegateID)
 	switch worktree.Decide(worktree.EvDelegateRevive, st) {
 	case worktree.ActLock:
-		return delegateLaneUnlocked, nil
+		_, _, err := worktree.LaneRecord(s.currentStateDir(), filepath.Base(lanePath), lanePath)
+		switch {
+		case err == nil:
+			return delegateLaneUnlocked, nil
+		case os.IsNotExist(err), errors.Is(err, worktree.ErrCorruptSidecar):
+			return delegateLaneUnrecorded, nil
+		}
+		return delegateLaneUnverifiable, err
 	case worktree.ActAdopt:
 		return delegateLaneAdopt, nil
 	default:
@@ -108,7 +116,7 @@ func (s *Session) inspectDelegateLaneLock(local *execenv.LocalExecutionEnvironme
 // lane, through the same control env the other lock-taking paths use.
 func (s *Session) lockDelegateLane(local *execenv.LocalExecutionEnvironment, lane isolationLane) error {
 	lanePath := filepath.Clean(lane.path)
-	controlEnv, _, done, ok := laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := worktree.LaneControlEnv(local, s.currentStateDir(), lanePath)
 	if !ok {
 		return errors.New("delegate lane is no longer part of a git repository")
 	}
@@ -194,8 +202,8 @@ func (s *Session) reLockOwnLane(local *execenv.LocalExecutionEnvironment, lane i
 	switch plan {
 	case delegateLaneAdopt:
 		return reLockDone // already carries our own dlg marker (lock held across resume)
-	case delegateLaneGone, delegateLaneNoRepo, delegateLaneRefuse:
-		// Gone (disposed/pruned), lockless to manage, or someone else's —
+	case delegateLaneGone, delegateLaneNoRepo, delegateLaneUnrecorded, delegateLaneRefuse:
+		// Gone (disposed/swept), lockless to manage, or someone else's —
 		// not ours to touch, spec §9 Guards.
 		return reLockSkipped
 	case delegateLaneUnlocked:
@@ -219,7 +227,7 @@ var errDelegateLaneHeld = errors.New("lane held by another session")
 // marker on an isolated delegate's lane before a revive hands the lane back to
 // a child runtime — retained runtimes included. Close-time disposal leaves a
 // kept changed lane unlocked ("switch-able until revived", spec §9 Guards),
-// and prune's orphan arm (#5471) and the documented manual unlock can release
+// and sweep's orphan arm (#5471) and the documented manual unlock can release
 // a resumable delegate's lane; an unlocked lane is re-locked, a lane already
 // carrying this session's marker is adopted, and a lane held by anyone else —
 // or removed outright — is a refusal: revival never runs a child in a
@@ -233,7 +241,7 @@ func (s *Session) reviveRevalidateDelegateLane(local *execenv.LocalExecutionEnvi
 		return fmt.Errorf("revalidating delegate lane %s at %s: %w", lane.delegateID, lane.path, inspectErr)
 	}
 	switch plan {
-	case delegateLaneAdopt:
+	case delegateLaneAdopt, delegateLaneUnrecorded:
 		return nil
 	case delegateLaneGone:
 		return fmt.Errorf("delegate lane %s at %s is gone; refusing revival into a removed checkout", lane.delegateID, lane.path)
@@ -264,7 +272,7 @@ func (s *Session) reviveRevalidateDelegateLane(local *execenv.LocalExecutionEnvi
 // turn is about to run in before it hands the retained child another turn:
 // the child's own when it is worktree-isolated, and otherwise the isolated
 // ancestor's lane it shares. The releases that threaten revival (close-time
-// disposal, prune's orphan arm, the documented manual unlock) threaten the
+// disposal, sweep's orphan arm, the documented manual unlock) threaten the
 // drive just the same: an unlocked lane is re-locked, and a lane held by
 // anyone else or removed outright refuses the launch — the drive reports
 // not-launched (its notifications stay queued) and the lane is never touched.
@@ -292,7 +300,7 @@ func (s *Session) validateDrivenDelegateLane(sub *subagent) bool {
 // shares. The launch itself is activity of the session each isolated lane's
 // marker names — every ancestor the orphan reclaim consults, settled ones
 // included — so it is recorded in each of their evidence before the lane is
-// adopted or re-locked; a launch that interleaves with a prune leaves the
+// adopted or re-locked; a launch that interleaves with a sweep leaves the
 // release recheck seeing a live parent. A delegate with no lane of this
 // tree's own runs in this session's checkout, which no reclaim can release,
 // and a launch on a non-local environment has no git worktree to validate.
@@ -324,7 +332,7 @@ func (s *Session) revalidateLaneForLaunch(delegateID string) error {
 const activityEvidenceRefreshFloor = time.Minute
 
 // minOrphanedDelegateDays is the smallest positive orphaned_delegate_days
-// the prune tool accepts, derived from the refresh cadence: a live tree's
+// the sweep tool accepts, derived from the refresh cadence: a live tree's
 // evidence is never older than the refresh floor plus the tick interval (a
 // tick skips a transcript inside the floor; the next one refreshes it), so
 // the minimum sits a full tick-window above the floor with margin for
@@ -358,7 +366,7 @@ func (s *Session) refreshActivityEvidence(sessionID string) {
 // transitions only — a long foreground shell call reports once before it
 // starts and then stays silent — so per-report refreshes cannot cover a
 // turn's quiet stretches, and the evidence the orphan reclaim reads would go
-// stale under running work, letting a foreign prune release the lane
+// stale under running work, letting a foreign sweep release the lane
 // mid-task. The tick reuses the activity publication floor: no turn keeps
 // the evidence staler than the noisiest legitimate reporter makes it. The
 // returned stop joins the goroutine; a session that is no delegate child, or
@@ -393,7 +401,7 @@ func (s *Session) startLaneEvidenceTicker(ctx context.Context) (stop func()) {
 // jobs, not just its turns and drains. A settled delegate with a live
 // background job produces no phase reports and runs no turn — the two
 // carriers every other refresh rides — so a job that waits silently for
-// hours would leave the evidence stale enough for a foreign prune to
+// hours would leave the evidence stale enough for a foreign sweep to
 // release the lane under the running work. The hold begins with the first
 // running job and is released when the last one leaves the running set; the
 // tick itself is the turn ticker's (startLaneEvidenceTicker) parented to

@@ -314,8 +314,7 @@ class EvenerUITestCase: XCTestCase {
         (element ?? app).typeKey(key, modifierFlags: modifiers)
     }
 
-    /// The bar's inline title, if it reads `name`: the title has no
-    /// identifier of its own, so a test reads the name off the heading.
+    /// Checks that the session name is in the navigation bar itself.
     func inlineTitle(reading name: String) -> XCUIElement {
         app.navigationBars.staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
     }

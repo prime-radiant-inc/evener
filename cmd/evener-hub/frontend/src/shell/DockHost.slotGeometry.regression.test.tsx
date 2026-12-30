@@ -6,7 +6,6 @@ import { afterEach, beforeAll, expect, test } from "vitest";
 import { openDocBeside } from "../panes/doc/openDoc";
 import { enterAgentCascade, returnFromAgentCascade } from "../panes/zoom/actions";
 import { StubResizeObserver } from "../resizeObserverTestUtils";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
 import { activityDelegate } from "../stores/sessionActivityTestUtils";
 import { captureAttentionPlacement, presentAttentionTarget, restoreAttentionPlacement } from "./attentionPlacement";
 import { DockHost } from "./DockHost";
@@ -31,7 +30,6 @@ function Body({ paneId }: PaneProps) {
 
 beforeAll(() => {
   globalThis.ResizeObserver = StubResizeObserver;
-  installLocalStorage(new MemoryStorage());
   for (const id of ["settings", "session", "sessionZoom", "doc"] as const) {
     registerPaneForTests({
       id,

@@ -7,15 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -25,11 +26,6 @@ const (
 	// against a healthy connection; the cost of waiting only for a rebind is an
 	// observation that never resumes.
 	hubWatchRetryDelay = 2 * time.Second
-	// hubWatchStateFailureLimit bounds the consecutive failed continuation
-	// reads a suspended watch retries before that recovery is exhausted, so a
-	// genuinely broken read path produces a notice instead of an indefinite
-	// retry loop.
-	hubWatchStateFailureLimit = 5
 	// hubWatchStateOutageBudget bounds how long the rebind loop keeps a watch
 	// armed through failed state reads or retryable rebind attempts, before
 	// connection recovery counts as exhausted and the watch ends durably with
@@ -44,180 +40,33 @@ var hubObservationEvents = [...]string{"status", "question", "approval", "commun
 
 const hubRosterWatchKey = "hub:roster"
 
-const rosterRecoveryFrame = "roster_resync: true\nrecovery: re-register the same roster watch — job_watch with hub={\"scope\":\"top_level\"} and the same note — for a fresh snapshot\n"
-
-// Roster JSON is a separate segment from the ordinary 4096-rune watch body.
-// Drop whole entries, never JSON fragments, and leave a bounded recovery trail.
-const hubRosterSegmentRunes = 57344
-const hubRosterDroppedRefs = 64
-
-type hubRosterDropped struct {
-	count int
-	refs  []string
-}
-
-func hubRosterEntryRef(entry json.RawMessage) string {
-	var identity struct {
-		Ref string `json:"ref"`
-	}
-	_ = json.Unmarshal(entry, &identity)
-	return identity.Ref
-}
-
-func hubRosterDroppedFields(dropped hubRosterDropped) string {
-	if dropped.count == 0 {
-		return ""
-	}
-	refs, _ := json.Marshal(dropped.refs)
-	recovery, _ := json.Marshal(struct {
-		PerRef     []string `json:"perRef"`     //nolint:tagliatelle // Model-visible roster recovery field.
-		SmallFleet string   `json:"smallFleet"` //nolint:tagliatelle // Model-visible roster recovery field.
-		Unlisted   int      `json:"unlisted"`
-	}{[]string{"job_status", "read_transcript"}, "job_list", dropped.count - len(dropped.refs)})
-	return fmt.Sprintf("roster_dropped: %d\nroster_dropped_refs: %s\nroster_recovery: %s\n", dropped.count, refs, recovery)
-}
-
-func boundHubRosterSegment(entries []json.RawMessage, inherited hubRosterDropped, markers string) string {
-	const envelope = "roster_events: []\n"
-	prefix := make([]int, len(entries)+1)
-	for i, entry := range entries {
-		prefix[i+1] = prefix[i] + utf8.RuneCount(entry)
-		if i > 0 {
-			prefix[i+1]++ // JSON array comma.
-		}
-	}
-	base := utf8.RuneCountInString(markers + envelope)
-	keep := len(entries)
-	for base+prefix[keep] > hubRosterSegmentRunes {
-		keep--
-	}
-	for {
-		dropped := hubRosterDropped{count: inherited.count + len(entries) - keep, refs: make([]string, 0, hubRosterDroppedRefs)}
-		dropped.refs = append(dropped.refs, inherited.refs[:min(len(inherited.refs), hubRosterDroppedRefs)]...)
-		for _, entry := range entries[keep:] {
-			if len(dropped.refs) == hubRosterDroppedRefs {
-				break
-			}
-			dropped.refs = append(dropped.refs, hubRosterEntryRef(entry))
-		}
-		fields := hubRosterDroppedFields(dropped)
-		// An oversized ref is untrusted data too. Omit whole named refs rather
-		// than clipping their JSON, and account for them through unlisted.
-		for base+utf8.RuneCountInString(fields) > hubRosterSegmentRunes && len(dropped.refs) > 0 {
-			dropped.refs = dropped.refs[:len(dropped.refs)-1]
-			fields = hubRosterDroppedFields(dropped)
-		}
-		if base+prefix[keep]+utf8.RuneCountInString(fields) <= hubRosterSegmentRunes {
-			var out strings.Builder
-			out.WriteString(markers)
-			out.WriteString("roster_events: [")
-			for i, entry := range entries[:keep] {
-				if i > 0 {
-					out.WriteByte(',')
-				}
-				out.Write(entry)
-			}
-			out.WriteString("]\n")
-			out.WriteString(fields)
-			return out.String()
-		}
-		keep--
-	}
-}
-
-func hubRosterFrameDropped(frame string) hubRosterDropped {
-	count, _ := strconv.Atoi(rosterFrameField(frame, "roster_dropped: "))
-	var refs []string
-	_ = json.Unmarshal([]byte(rosterFrameField(frame, "roster_dropped_refs: ")), &refs)
-	return hubRosterDropped{count: count, refs: refs}
-}
-
-// The pending send rail replaces earlier frames for the same watch key.
-// Merge only roster frames there, after it finds the actual undelivered state.
-// Resync and authoritative initials replace earlier pending entries. Deltas,
-// including ordinary rebind changes, retain pending entries and initial markers.
-func mergeHubRosterFrames(previous, current string) string {
-	if strings.Contains(current, "\nroster_resync: true\n") ||
-		strings.Contains(current, "\nroster_initial: true\n") {
-		return current
-	}
-	var old, next []json.RawMessage
-	oldPayload := rosterFrameField(previous, "roster_events: ")
-	if oldPayload != "" && json.Unmarshal([]byte(oldPayload), &old) != nil {
-		return current
-	}
-	if json.Unmarshal([]byte(rosterFrameField(current, "roster_events: ")), &next) != nil {
-		return current
-	}
-	positions := make(map[string]int, len(old))
-	merged := make([]json.RawMessage, 0, len(old)+len(next))
-	for _, entry := range append(old, next...) {
-		ref := hubRosterEntryRef(entry)
-		if ref == "" {
-			continue
-		}
-		if at, found := positions[ref]; found {
-			merged[at] = entry
-		} else {
-			positions[ref] = len(merged)
-			merged = append(merged, entry)
-		}
-	}
-	dropped, newDropped := hubRosterFrameDropped(previous), hubRosterFrameDropped(current)
-	dropped.count += newDropped.count
-	dropped.refs = append(dropped.refs, newDropped.refs...)
-	markers := ""
-	if strings.Contains(previous, "\nroster_resync: true\n") {
-		markers = rosterRecoveryFrame
-	} else if strings.Contains(previous, "\nroster_initial: true\n") {
-		markers = "roster_initial: true\n"
-	}
-	var out strings.Builder
-	for line := range strings.SplitAfterSeq(current, "\n") {
-		if !strings.HasPrefix(line, "roster_") {
-			out.WriteString(line)
-		}
-	}
-	out.WriteString(boundHubRosterSegment(merged, dropped, markers))
-	return out.String()
-}
-
-func rosterFrameField(frame, field string) string {
-	for line := range strings.SplitSeq(frame, "\n") {
-		if value, found := strings.CutPrefix(line, field); found {
-			return value
-		}
-	}
-	return ""
-}
-
 // A roster occupies one ordinary live-watch slot and journal identity. Its
 // source is top_level, while the reserved target keys its registration.
 // note rides its frames like any watch's payload.
-func (jm *jobManager) configureHubRosterWatch(ctx context.Context, caller, note string) (watchResult, error) {
-	a := watchArgs{Target: hubRosterWatchKey, Source: hubRosterWatchKey, Send: &watchSendArgs{To: runtimeMessageAliasCaller}, ReceiverSendInternal: true, Note: note}
+func (jm *jobManager) configureHubRosterWatch(ctx context.Context, caller, note string) (watch.Result, error) {
+	a := watch.Request{Target: hubRosterWatchKey, Source: hubRosterWatchKey, Send: &watch.Send{To: watch.Caller}, ReceiverSendInternal: true, Note: note}
 	cfg, err := newWatchConfig(a, jm.now(), "")
 	if err != nil {
-		return watchResult{}, err
+		return watch.Result{}, err
 	}
 	cfg.sourcePublic = "top_level"
 	cfg.hubRef, cfg.hubCaller = hubRosterWatchKey, caller
 	cfg.configHash += ":top_level:" + caller
-	key := watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: runtimeMessageAliasCaller}
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: watch.Caller}
 	jm.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		jm.mu.Unlock()
-		return watchResult{}, err
+		return watch.Result{}, err
 	}
 	existing := jm.watches[key]
 	if existing == nil && len(jm.watches) >= maxLiveWatches {
 		jm.mu.Unlock()
-		return watchResult{}, errors.New("invalid_request: too many live watches")
+		return watch.Result{}, errors.New("invalid_request: too many live watches")
 	}
 	equal, detached, dropped, err := jm.persistWatchReplacementLocked(key, cfg)
 	if err != nil {
 		jm.mu.Unlock()
-		return watchResult{}, err
+		return watch.Result{}, err
 	}
 	if equal {
 		cfg = existing
@@ -316,49 +165,15 @@ func (jm *jobManager) onHubRoster(id string, update appwire.SessionWatchUpdate) 
 		jm.mu.Unlock()
 		return nil
 	}
-	trigger := "roster resync: re-register the same roster watch — job_watch with hub={scope:top_level} and the same note — for a fresh snapshot"
-	var payload string
-	if !r.Resync {
-		type rosterChange struct {
-			appwire.AttentionEntry
-			Kind            string `json:"kind"`
-			AskPending      bool   `json:"askPending"`              //nolint:tagliatelle // The model-visible roster contract uses askPending.
-			ApprovalPending bool   `json:"approvalPending"`         //nolint:tagliatelle // The model-visible roster contract uses approvalPending.
-			NeedsResponse   bool   `json:"needsResponse"`           //nolint:tagliatelle // The model-visible roster contract uses needsResponse.
-			AwaitingAnswer  bool   `json:"awaitingAnswer"`          //nolint:tagliatelle // The model-visible roster contract uses awaitingAnswer.
-			TruncatedList   bool   `json:"truncatedList,omitempty"` //nolint:tagliatelle // Model-visible roster field.
-			ListReason      string `json:"listReason,omitempty"`    //nolint:tagliatelle // Model-visible roster field.
-		}
-		refs := make([]json.RawMessage, 0, len(changed))
-		for _, event := range changed {
-			entry := appwire.CloneAttentionEntry(event.AttentionEntry)
-			entry.CompositeTotal = max(entry.CompositeTotal, len(entry.CompositeList))
-			entry.CompositeList = entry.CompositeList[:min(len(entry.CompositeList), appwire.MaxPendingAskComposites)]
-			truncated := entry.CompositeTotal > len(entry.CompositeList)
-			reason := ""
-			if truncated {
-				reason = "unavailable"
-				if entry.AskPageable {
-					reason = "pageable"
-				}
-			}
-			encoded, err := json.Marshal(rosterChange{AttentionEntry: entry, Kind: event.Kind, AskPending: event.AskPending, ApprovalPending: event.ApprovalPending, NeedsResponse: event.NeedsResponse, AwaitingAnswer: event.AwaitingAnswer, TruncatedList: truncated, ListReason: reason})
-			if err != nil {
-				jm.mu.Unlock()
-				return err
-			}
-			refs = append(refs, encoded)
-		}
-		markers := ""
-		if deliverInitial {
-			markers = "roster_initial: true\n"
-		}
-		payload = boundHubRosterSegment(refs, hubRosterDropped{}, markers)
-		trigger = fmt.Sprintf("roster revision %d, %d changes", r.Revision, len(changed))
+	snapshot := *r
+	snapshot.Initial, snapshot.Events = deliverInitial, changed
+	trigger, payload, err := watch.RosterSegment(snapshot)
+	if err != nil {
+		jm.mu.Unlock()
+		return err
 	}
 	delivery := jm.watchSendSnapshot(cfg, hubRosterWatchKey, trigger, events.SessionEvent{SessionID: jm.sessionID})
 	delivery.rosterPayload = payload
-	delivery.rosterInitial, delivery.rosterResync = deliverInitial, r.Resync
 	jm.mu.Unlock()
 	if err := jm.recordWatchSendsAndKickErr([]watchSendDelivery{delivery}); err != nil {
 		jm.mu.Lock()
@@ -406,19 +221,19 @@ func validateHubWatchSelectors(selectors []string, completion bool, every int) e
 // payload and rides every delivery; every > 0 throttles observation fires of
 // the single selected kind, the ordinary every-Nth semantics applied to hub
 // observations.
-func (jm *jobManager) configureHubWatchContext(ctx context.Context, ref, instance, generation, caller string, selectors []string, completion bool, note string, every int) (watchResult, error) {
+func (jm *jobManager) configureHubWatchContext(ctx context.Context, ref, instance, generation, caller string, selectors []string, completion bool, note string, every int) (watch.Result, error) {
 	if ref == "" || instance == "" || generation == "" || caller == "" {
-		return watchResult{}, errors.New("source_not_watchable: authoritative hub target generation and Manager caller are required")
+		return watch.Result{}, errors.New("source_not_watchable: authoritative hub target generation and Manager caller are required")
 	}
 	if err := validateHubWatchSelectors(selectors, completion, every); err != nil {
-		return watchResult{}, err
+		return watch.Result{}, err
 	}
-	a := watchArgs{Target: ref, Source: ref, Send: &watchSendArgs{To: runtimeMessageAliasCaller}, ReceiverSendInternal: true, Note: note}
+	a := watch.Request{Target: ref, Source: ref, Send: &watch.Send{To: watch.Caller}, ReceiverSendInternal: true, Note: note}
 	cfg, err := newWatchConfig(a, jm.now(), "")
 	if err != nil {
-		return watchResult{}, err
+		return watch.Result{}, err
 	}
-	cfg.events = canonicalWatchEvents(selectors)
+	cfg.events = watch.CanonicalEvents(selectors)
 	// The every-Nth count for hub observations shares the ordinary path's
 	// counter: the ordinary evaluator never advances it for a hub config,
 	// because its target (a session ref) is never an active watch target and
@@ -426,21 +241,21 @@ func (jm *jobManager) configureHubWatchContext(ctx context.Context, ref, instanc
 	cfg.triggerEvery = every
 	cfg.hubRef, cfg.hubInstance, cfg.hubGeneration, cfg.hubCaller, cfg.hubCompletion = ref, instance, generation, caller, completion
 	cfg.configHash = fmt.Sprintf("%s:%s:%s:%s:%s:%v:%v:%d", cfg.configHash, ref, instance, generation, caller, cfg.events, completion, every)
-	key := watchKey{VisibleSessionID: jm.sessionID, Target: ref, SendTo: runtimeMessageAliasCaller}
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: ref, SendTo: watch.Caller}
 	jm.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		jm.mu.Unlock()
-		return watchResult{}, err
+		return watch.Result{}, err
 	}
 	existing := jm.watches[key]
 	if existing == nil && len(jm.watches) >= maxLiveWatches {
 		jm.mu.Unlock()
-		return watchResult{}, errors.New("invalid_request: too many live watches")
+		return watch.Result{}, errors.New("invalid_request: too many live watches")
 	}
 	equal, detachedCfgs, dropped, err := jm.persistWatchReplacementLocked(key, cfg)
 	if err != nil {
 		jm.mu.Unlock()
-		return watchResult{}, err
+		return watch.Result{}, err
 	}
 	if equal {
 		cfg = existing
@@ -501,7 +316,7 @@ func (jm *jobManager) onHubObservationLookup(watchID string, update appwire.Sess
 // onHubObservationPayload is the observation rail's single delivery path.
 // observation carries the frame payload a snapshot replay has already decoded
 // for the update it synthesizes; a live notification decodes its own.
-func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.SessionWatchUpdate, recorded bool, lookup hubAnswerLookup, observation *hubObservationFrame) error {
+func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.SessionWatchUpdate, recorded bool, lookup hubAnswerLookup, observation *watch.HubObservation) error {
 	if observation == nil {
 		observation = hubObservationFrameFor(update)
 	}
@@ -565,7 +380,7 @@ func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.Ses
 				turnID = pending.TurnID
 			}
 			question.EntryID = "question:" + turnID
-			payload := hubObservationFrame{
+			payload := watch.HubObservation{
 				Event: "question",
 				Status: &appwire.ThreadStatusChangedParams{
 					Status:       read.Thread.Status,
@@ -590,7 +405,7 @@ func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.Ses
 			approval.EntryID = "approval:" + escalation.EscalationID
 			approval.CausalKnown = true
 			pending := escalation
-			payload := hubObservationFrame{Event: "approval", Approval: &pending}
+			payload := watch.HubObservation{Event: "approval", Approval: &pending}
 			if err := jm.onHubObservationPayload(watchID, appwire.SessionWatchUpdate{Metadata: approval, Event: "approval"}, false, nil, &payload); err != nil {
 				return err
 			}
@@ -702,7 +517,7 @@ func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.Ses
 	// through the status half and advances when the close arrives.
 	if observation != nil && observation.Event == "status" {
 		observation.PreviousStatus = cfg.hubStatus
-		if next := observation.statusType(); next != "" && (next != appwire.ThreadStatusClosed || observation.Closed) {
+		if next := observation.StatusType(); next != "" && (next != appwire.ThreadStatusClosed || observation.Closed) {
 			cfg.hubStatus = next
 		}
 	}
@@ -724,7 +539,7 @@ func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.Ses
 		}
 	}
 	if m.CausalKnown && !complete {
-		cfg.conditionFires++
+		cfg.accounting.Match()
 	}
 	// The completion's dedup marker commits only after its terminal send
 	// persists (in the end retry below): a failed end leaves the watch
@@ -770,7 +585,7 @@ func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.Ses
 // without one produces, yields a frame naming only the event kind it can prove;
 // a communicate or unknown observation yields nil, since it renders its own
 // event payload.
-func hubObservationFrameFor(update appwire.SessionWatchUpdate) *hubObservationFrame {
+func hubObservationFrameFor(update appwire.SessionWatchUpdate) *watch.HubObservation {
 	notification := update.Notification
 	statusParams := func() *appwire.ThreadStatusChangedParams {
 		if notification == nil || notification.Method != appwire.NotifyThreadStatusChanged {
@@ -785,22 +600,22 @@ func hubObservationFrameFor(update appwire.SessionWatchUpdate) *hubObservationFr
 	switch update.Event {
 	case "status":
 		if notification == nil {
-			return &hubObservationFrame{Event: "status"}
+			return &watch.HubObservation{Event: "status"}
 		}
 		if notification.Method == appwire.NotifyThreadClosed {
-			return &hubObservationFrame{Event: "status", Closed: true, Method: appwire.NotifyThreadClosed}
+			return &watch.HubObservation{Event: "status", Closed: true, Method: appwire.NotifyThreadClosed}
 		}
-		return &hubObservationFrame{Event: "status", Status: statusParams()}
+		return &watch.HubObservation{Event: "status", Status: statusParams()}
 	case "question":
-		return &hubObservationFrame{Event: "question", Status: statusParams()}
+		return &watch.HubObservation{Event: "question", Status: statusParams()}
 	case "approval":
 		if notification != nil && notification.Method == appwire.NotifyEvenerSandboxEscalationRequested {
 			var request appwire.SandboxEscalationRequested
 			if json.Unmarshal(notification.Params, &request) == nil {
-				return &hubObservationFrame{Event: "approval", Approval: &request}
+				return &watch.HubObservation{Event: "approval", Approval: &request}
 			}
 		}
-		return &hubObservationFrame{Event: "approval"}
+		return &watch.HubObservation{Event: "approval"}
 	}
 	return nil
 }
@@ -856,21 +671,21 @@ func (jm *jobManager) endHubWatch(watchID, reason string, completion *watchSendD
 	// current. Cleared again on every completion and rollback path.
 	cfg.terminalDeliveryPending = true
 	jm.rememberDetachedPendingLocked(cfg)
-	var delivery watchSendDelivery
+	var ended watchSendDelivery
 	if completion != nil {
-		delivery = *completion
+		ended = *completion
 	} else {
-		delivery = jm.watchSendSnapshot(cfg, cfg.hubRef+"#ended", "watch ended: "+strings.TrimSpace(reason)+"; re-register if observation is still needed", events.SessionEvent{SessionID: jm.sessionID})
-		delivery.endNotice = true
+		ended = jm.watchSendSnapshot(cfg, cfg.hubRef+"#ended", "watch ended: "+strings.TrimSpace(reason)+"; re-register if observation is still needed", events.SessionEvent{SessionID: jm.sessionID})
+		ended.endNotice = true
 	}
-	delivery.allowAfterTerminalExpiry = true
-	deliveries := cfg.deliveries
+	ended.allowAfterTerminalExpiry = true
+	deliveries := cfg.accounting.Deliveries()
 	jm.mu.Unlock()
 	if jm.testOnlyBeforeTerminalWatchSend != nil {
 		jm.testOnlyBeforeTerminalWatchSend()
 	}
-	delivery = jm.snapshotWatchSendFrame(delivery)
-	state, _, recorded, err := jm.recordWatchSend(delivery, []jobstore.Event{watchClearedEvent(jm, cfg, reason, deliveries)})
+	ended = jm.snapshotWatchSendFrame(ended)
+	state, _, recorded, err := jm.recordWatchSend(ended, []jobstore.Event{watchClearedEvent(jm, cfg, reason, deliveries)})
 	committed := state.DeliveryID != ""
 	if !committed {
 		jm.mu.Lock()
@@ -892,8 +707,8 @@ func (jm *jobManager) endHubWatch(watchID, reason string, completion *watchSendD
 	// watch until the config moves below, and against the terminal flush entry
 	// after, so it is never orphaned by the detach.
 	if recorded {
-		if state.Key.ResolvedSendTo == runtimeMessageAliasCaller {
-			if !jm.enqueueNotifications([]jobNotification{watchSendTokenNotification("", state)}) {
+		if state.Key.ResolvedSendTo == watch.Caller {
+			if !jm.enqueueNotifications([]delivery.JobNotification{delivery.WatchSendTokenNotification("", state)}) {
 				jm.kick()
 			}
 		} else {
@@ -974,124 +789,8 @@ func (jm *jobManager) lockHubRosterReplacement(ctx context.Context) (func(), err
 	}
 }
 
-// hubWatchOrdinaryArgs parses the ordinary job_watch arguments that apply to a
-// hub watch and refuses each one that cannot apply, naming it.
-//
-// note is the watch's prose payload and every throttles observation fires, so
-// both behave exactly as on the ordinary path: the same parse helpers, the same
-// normalizeWatchArgs bounds, and — once the watch is configured — the same
-// cfg.note and cfg.triggerEvery storage the ordinary rails read. The remaining
-// ordinary arguments select triggers a session watch cannot express (a concrete
-// job's output or progress, a self timer, an assistant.tool filter, or the
-// ordinary source spelling), and a refusal naming the argument tells the
-// caller which of the two vocabularies it reached for. Every trigger argument
-// is parsed into the watchArgs so present-but-neutral values are judged by the
-// same watchTriggerArgumentIsNeutral the ordinary path uses, and the per-key
-// refusals run before normalizeWatchArgs, so a well-formed value of an
-// inapplicable argument is answered with the reason it cannot apply rather
-// than the bounds of a trigger it can never arm; a type-malformed value is
-// answered by its parse error, which still names the field. Keys are visited
-// in sorted order so a call with several inapplicable arguments always
-// reports the same one first.
-func hubWatchOrdinaryArgs(args map[string]any) (watchArgs, error) {
-	a := watchArgs{Note: stringArg(args, "note")}
-	for _, field := range []struct {
-		key string
-		dst *int
-	}{
-		{"every", &a.Every},
-		{"progress_interval_ms", &a.ProgressIntervalMS},
-		{"after_seconds", &a.AfterSeconds},
-		{"repeat_seconds", &a.RepeatSeconds},
-	} {
-		n, ok, err := watchIntArg(args, field.key)
-		if err != nil {
-			return watchArgs{}, err
-		}
-		if ok {
-			*field.dst = n
-		}
-	}
-	a.OutputMatch = stringArg(args, "output_match")
-	events, err := stringArrayArg(args, "events")
-	if err != nil {
-		return watchArgs{}, err
-	}
-	a.Events = events
-	a.EventFilter, err = watchEventFilterArg(args)
-	if err != nil {
-		return watchArgs{}, err
-	}
-	for _, key := range slices.Sorted(maps.Keys(args)) {
-		value := args[key]
-		switch key {
-		case "operation", "hub", "intent", "note", "every":
-			// Parsed above or owned by the hub branch below.
-		case "events", "output_match", "progress_interval_ms", "after_seconds", "repeat_seconds", "event_filter":
-			if !watchTriggerArgumentIsNeutral(key, value, a) {
-				return watchArgs{}, inapplicableHubWatchArgumentError(key)
-			}
-		case "source":
-			if !emptyStringArgument(value) {
-				return watchArgs{}, errors.New("invalid_request: a hub watch names its target in the hub object's ref, not in source")
-			}
-		case "watch_id":
-			if !emptyStringArgument(value) {
-				return watchArgs{}, errors.New("invalid_request: a hub watch create mints its own watch_id; list, inspect and clear take watch_id without the hub argument")
-			}
-		case "target":
-			if !emptyStringArgument(value) {
-				return watchArgs{}, errors.New("invalid_request: a hub watch names its target in the hub object's ref, not in target")
-			}
-		case "send":
-			if value != nil {
-				return watchArgs{}, errJobWatchSendNotPublic
-			}
-		case "receiver_session_id", "receiver_delegate_id":
-			if !emptyStringArgument(value) {
-				return watchArgs{}, fmt.Errorf("invalid_request: %s is derived from the watcher session and cannot be set on a hub watch", key)
-			}
-		default:
-			return watchArgs{}, fmt.Errorf("invalid_request: %q is not a job_watch argument", key)
-		}
-	}
-	if err := normalizeWatchArgs(&a); err != nil {
-		return watchArgs{}, err
-	}
-	return a, nil
-}
-
-// inapplicableHubWatchArgumentError names one ordinary trigger argument that
-// has no meaning for a watch whose subject is a session, with the reason it
-// cannot apply.
-func inapplicableHubWatchArgumentError(key string) error {
-	switch key {
-	case "events":
-		return errors.New(`invalid_request: a hub watch selects its event kinds inside the hub object (hub={"ref":...,"events":["status","question","approval","communicate"]}), not in the top-level events argument`)
-	case "output_match":
-		return errors.New("invalid_request: output_match scans a concrete job's retained output, and a hub watch observes a session, which has no output stream; select events or completion inside the hub object")
-	case "progress_interval_ms":
-		return errors.New("invalid_request: progress_interval_ms paces periodic progress on a concrete job's output, and a hub watch observes a session, which has no output stream")
-	case "after_seconds", "repeat_seconds":
-		return fmt.Errorf("invalid_request: %s arms a timer on source self, and a hub watch's source is the watched session named by the hub object's ref", key)
-	case "event_filter":
-		return errors.New("invalid_request: event_filter narrows assistant.tool events by tool_name and ok/error status, and hub observations are status, question, approval and communicate events, which carry neither")
-	}
-	return fmt.Errorf("invalid_request: %s cannot apply to a hub watch", key)
-}
-
-// emptyStringArgument reports a value that reads as omitted: null or the empty
-// string.
-func emptyStringArgument(value any) bool {
-	if value == nil {
-		return true
-	}
-	s, ok := value.(string)
-	return ok && s == ""
-}
-
 func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]any) (any, error) {
-	ordinary, err := hubWatchOrdinaryArgs(args)
+	ordinary, err := watch.ParseHubOrdinary(args)
 	if err != nil {
 		return nil, appwire.InvalidParams(err.Error())
 	}
@@ -1103,7 +802,7 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 		return nil, err
 	}
 	var request appwire.SessionWatchRequest
-	decoded, err := decodeManagerArguments[appwire.SessionWatchRequest](encoded)
+	decoded, err := hubtool.DecodeArguments[appwire.SessionWatchRequest](encoded)
 	if err != nil {
 		return nil, err
 	}
@@ -1185,7 +884,7 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 	if rosterManager != nil {
 		jm := rosterManager
 		jm.mu.Lock()
-		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: runtimeMessageAliasCaller}]
+		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: watch.Caller}]
 		var id string
 		var done <-chan struct{}
 		if cfg != nil {
@@ -1236,7 +935,7 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 		cancel()
 		return nil, err
 	}
-	var result watchResult
+	var result watch.Result
 	if request.Scope == "top_level" {
 		result, err = jm.configureHubRosterWatch(ctx, state.Ref, ordinary.Note)
 	} else {
@@ -1287,7 +986,7 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 		}
 		go s.consumeHubWatch(watchCtx, result.WatchID, request, state.Ref, state.InstanceID, boundSignal, updates, first, done)
 	}
-	return marshalWatchResult(result, jobToolResultDefaultMaxChar)
+	return watch.MarshalResult(result, jobToolResultDefaultMaxChar)
 }
 
 func (s *Session) installHubWatchSubscription(jm *jobManager, id string, cancel context.CancelFunc, done ...chan struct{}) bool {
@@ -1334,10 +1033,6 @@ func (s *Session) cancelHubWatch(id string) {
 	}
 }
 
-// hubWatchReadBudget bounds one observation-side operation, not the watch's
-// lifetime. State checks and continuation queries share this existing budget.
-const hubWatchReadBudget = 2 * time.Second
-
 // consumeHubWatch owns just a transport subscription. The job manager owns
 // durable watch state, delivery identities, provenance and restart teardown.
 // callerRef and callerInstance name the Manager whose binding admitted the
@@ -1368,29 +1063,18 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 	}
 	stateFailures := 0
 	var outageStart time.Time
-	var held *appwire.SnapshotIdentity
-	var epoch uint64
+	var history watch.HubHistory
 	observe := func(update appwire.SessionWatchUpdate) error {
 		if request.Scope == "top_level" {
 			return jm.onHubRoster(id, update)
 		}
-		if read := update.Snapshot; read != nil && read.Snapshot != nil {
-			sameHistory := held != nil && held.Incarnation == read.Snapshot.Incarnation && epoch == read.Epoch
-			if sameHistory && read.Snapshot.Length < held.Length {
-				return errors.New("answer continuation history identity changed")
-			}
-			// A same-target history rebuild replaces the window the held
-			// cut sampled. The snapshot branch below replays the fresh
-			// recorded window under the watch's own delivery dedup, so the
-			// held cut re-anchors on it instead of ending the watch
-			// (job-control.md: index contention or rebuilding recovers
-			// without re-registration).
-			cut := *read.Snapshot
-			held, epoch = &cut, read.Epoch
+		if err := history.Observe(update.Snapshot); err != nil {
+			return err
 		}
 		return jm.onHubObservationLookup(id, update, false, func(ref, instance, generation, ancestor, candidate string) (bool, error) {
-			if held == nil {
-				return false, errors.New("answer continuation has no history identity")
+			lookup, err := history.Continuation(ref, instance, generation, ancestor, candidate)
+			if err != nil {
+				return false, err
 			}
 			s.mu.Lock()
 			client := s.hubClient
@@ -1398,49 +1082,16 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 			if client == nil {
 				return false, errors.New("answer continuation transport unavailable")
 			}
-			query := &appwire.AnswerContinuationQuery{AncestorTurnID: ancestor, CandidateTurnID: candidate}
-			var result appwire.SessionOperationResponse
-			// The cut and epoch the verdict is answered against stay local to
-			// this lookup. Advancing the stream's held watermark from a fresh
-			// continuation cut would make a queued snapshot from the same
-			// rebuild look like a length regression and end a healthy watch.
-			cut, cutEpoch := held, epoch
-			for failures := 1; ; failures++ {
-				readCtx, cancel := context.WithTimeout(ctx, hubWatchReadBudget)
-				var err error
-				result, err = client.Invoke(readCtx, appwire.SessionOperationRequest{Read: &appwire.ThreadReadParams{Ref: ref, HeldSnapshot: cut, AnswerContinuation: query}})
+			for {
+				matches, retry, err := lookup.Read(ctx, client.Invoke)
 				if err == nil {
-					err = readCtx.Err()
+					jm.resumeHubWatch(id)
+					return matches, nil
 				}
-				cancel()
-				if ctx.Err() != nil {
-					return false, ctx.Err()
-				}
-				if err == nil {
-					break
-				}
-				if staleHubContinuationCut(err) {
-					// The index repair completed behind the retry and replaced
-					// the held cut. Keep the candidate: read the fresh cut and
-					// re-ask the same verdict against it. Waiting for a snapshot
-					// is not enough here because the rebuild's resync can be
-					// consumed while this lookup retries.
-					fresh, freshEpoch, freshErr := freshHubContinuationCut(ctx, client, ref, generation)
-					if freshErr == nil {
-						cut, cutEpoch = fresh, freshEpoch
-						continue
-					}
-					// A transient fresh-cut read uses the same bounded retry
-					// budget as the verdict call; the candidate stays intact.
-					err = freshErr
-				}
-				if !retryableHubContinuationRead(err) || failures >= hubWatchStateFailureLimit {
+				if !retry {
 					return false, err
 				}
 				jm.suspendHubWatch(id)
-				// Retain this exact query and held cut, not a newer snapshot that
-				// may no longer contain the failed terminal candidate. Only call
-				// failures retry, never missing or incompatible evidence below.
 				select {
 				case <-ctx.Done():
 					return false, ctx.Err()
@@ -1450,19 +1101,6 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 					return false, context.Canceled
 				}
 			}
-			read := result.Read
-			if read == nil {
-				return false, errors.New("answer continuation response missing")
-			}
-			if read.Thread.Evener.Ref != ref || read.Thread.Evener.InstanceID != instance || read.BootGeneration != generation || read.Epoch != cutEpoch || read.Snapshot == nil || read.Snapshot.Incarnation != cut.Incarnation || read.Snapshot.Length < cut.Length {
-				return false, fmt.Errorf("answer continuation response identity mismatch: ref=%t instance=%t boot=%t epoch=%d/%d snapshot=%+v held=%+v", read.Thread.Evener.Ref == ref, read.Thread.Evener.InstanceID == instance, read.BootGeneration == generation, read.Epoch, cutEpoch, read.Snapshot, cut)
-			}
-			verdict := read.AnswerContinuation
-			if verdict == nil || verdict.AncestorTurnID != ancestor || verdict.CandidateTurnID != candidate {
-				return false, errors.New("answer continuation response omitted requested verdict")
-			}
-			jm.resumeHubWatch(id)
-			return verdict.Matches, nil
 		})
 	}
 	for {
@@ -1521,7 +1159,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 			// "ended unexpectedly" arm a successful read would have reached,
 			// instead of parking on a signal that only fires on a rebind.
 			var recoveryErr error
-			stateCtx, cancel := context.WithTimeout(ctx, hubWatchReadBudget)
+			stateCtx, cancel := context.WithTimeout(ctx, watch.HubReadBudget)
 			state, err := client.State(stateCtx)
 			cancel()
 			if err == nil {
@@ -1641,7 +1279,7 @@ func (s *Session) hubWatchStateRetryDelay(failures int) time.Duration {
 	if s.cfg.testOnly.hubWatchRetryDelay > 0 {
 		base = s.cfg.testOnly.hubWatchRetryDelay
 	}
-	return backoffDelay(max(failures-1, 0), min(base, hubWatchStateRetryCeiling), hubWatchStateRetryCeiling)
+	return backoff.Delay(max(failures-1, 0), min(base, hubWatchStateRetryCeiling), hubWatchStateRetryCeiling)
 }
 
 // hubWatchStateOutageBudget bounds how long the rebind loop keeps a watch
@@ -1653,73 +1291,6 @@ func (s *Session) hubWatchStateOutageBudget() time.Duration {
 		return s.cfg.testOnly.hubWatchStateOutageBudget
 	}
 	return hubWatchStateOutageBudget
-}
-
-// The daemon maps an untyped index-lock error to InternalError. Retry that
-// ambiguous read failure finitely, but do not retry typed permanent history or
-// request errors. Response evidence is validated outside this retry boundary.
-func retryableHubContinuationRead(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) || appwire.IsTransportFailure(err) {
-		return true
-	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		return false
-	}
-	data, _ := appwire.DecodedErrorData(wire.Data)
-	switch data.EvenerErrorInfo {
-	case appwire.ErrorTranscriptIndexLocked, appwire.ErrorTranscriptIndexRebuilding:
-		return true
-	case "", appwire.ErrorInternal, appwire.ErrorSessionUnavailable, appwire.ErrorActionUnavailable:
-		return wire.Code == appwire.CodeInternalError || wire.Code == appwire.CodeUnavailable
-	default:
-		return false
-	}
-}
-
-// staleHubContinuationCut reports the typed answer for a held cut that no
-// longer addresses the current history. Unlike a transient read failure it is
-// not retryable against the same cut: the caller keeps the watch armed and asks
-// again against the next snapshot's fresh cut.
-func staleHubContinuationCut(err error) bool {
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		return false
-	}
-	data, _ := appwire.DecodedErrorData(wire.Data)
-	return data.EvenerErrorInfo == appwire.ErrorTranscriptItemCursorStale
-}
-
-// freshHubContinuationCut reads the authoritative latest cut after a held cut
-// has gone stale. The caller re-asks the same continuation verdict against it,
-// so a rebuild that lands mid-lookup does not discard the candidate while the
-// watch waits for a snapshot that may never arrive.
-func freshHubContinuationCut(ctx context.Context, client SessionHubClient, ref, generation string) (*appwire.SnapshotIdentity, uint64, error) {
-	readCtx, cancel := context.WithTimeout(ctx, hubWatchReadBudget)
-	defer cancel()
-	// A session-operation Read is a status read: it rejects IncludeTurns on
-	// the real connection. The turns operation with no cursor serves the
-	// latest page with the snapshot identity this recovery needs.
-	request := appwire.SessionOperationRequest{Turns: &appwire.ThreadTurnsListParams{Ref: ref, ItemLimit: 1}}
-	if err := request.Validate(); err != nil {
-		return nil, 0, err
-	}
-	result, err := client.Invoke(readCtx, request)
-	if err == nil {
-		err = readCtx.Err()
-	}
-	if err != nil {
-		return nil, 0, err
-	}
-	page := result.Turns
-	if page == nil || page.Snapshot == nil {
-		return nil, 0, errors.New("fresh continuation cut missing")
-	}
-	if page.BootGeneration != "" && page.BootGeneration != generation {
-		return nil, 0, errors.New("fresh continuation cut target replaced")
-	}
-	cut := *page.Snapshot
-	return &cut, page.Epoch, nil
 }
 
 // A server refusing the request or its selector cannot be repaired by another

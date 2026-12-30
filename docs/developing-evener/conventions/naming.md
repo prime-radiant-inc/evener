@@ -102,7 +102,7 @@ Wire contracts have narrowly scoped exceptions:
   `voice_http_test.go`, `e2e_voice_presentation_test.go`,
   `internal/hubcore/voice_journal.go` and
   `internal/hubcore/voice_journal_presentation_test.go`, all under
-  `cmd/evener-hub/`. The agent's `session_voice_presentation.go` and its
+  `cmd/evener-hub/`. The agent's `internal/model/replay/input.go` and its
   ordinary/live tests project `inputId` with the same contract. The live
   test's tool-result fields remain snake_case, as do upstream provider
   frames in `cmd/evener-hub/voice_realtime.go`. Do not change persisted or
@@ -157,7 +157,8 @@ A `cmd/evener-*` directory other than `cmd/evener`, `cmd/evener-hub` and
 `cmd/evener-doctor` is a library package, not a program: it exports a `Run`, and
 a `main` elsewhere dispatches it. The dev tools (tomlcheck, internalcheck,
 fuzzcov, fuzzregistry, transcript-v2-upgrade, the dev binary itself) are
-dispatched by `cmd/evener-dev/bin`; `cmd/evener-migrate` is reached as
+dispatched by `cmd/evener-dev/bin`, and the gates run the dev binary's own
+subcommands through `cmd/evener-dev/gatebin`; `cmd/evener-migrate` is reached as
 `evener migrate`, dispatched by `cmd/evener/main.go`. So
 `go run ./cmd/evener-tomlcheck` fails with "is not a main package"; run
 `go run ./cmd/evener-dev/bin tomlcheck` instead, or the covering `make` target.

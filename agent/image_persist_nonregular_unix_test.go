@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -25,7 +26,7 @@ import (
 func TestProcessInput_NonRegularAttachmentEntry_NotFollowed(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
 	uploadsDir := expectedUploadsDir(t, sess)
@@ -45,9 +46,6 @@ func TestProcessInput_NonRegularAttachmentEntry_NotFollowed(t *testing.T) {
 		_, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img})
 		done <- inputResult{err: err}
 	}()
-	// TRIPWIRE: bounds the missing-refusal case only — with the no-follow gate
-	// the refusal is immediate and this case never selects; without it the open
-	// blocks, and the test must fail fast rather than hang.
 	timeout := time.After(10 * time.Second)
 	select {
 	case res := <-done:

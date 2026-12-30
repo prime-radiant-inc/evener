@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars"
@@ -422,7 +423,7 @@ func pifAssertPersistedMeta(
 
 func pifAssertInitialTranscript(t *testing.T, path, id, workspace string) {
 	t.Helper()
-	header, entries, skipped, err := readTranscript(context.Background(), path, "")
+	header, entries, skipped, err := transcriptview.ReadTranscript(context.Background(), path, "")
 	if err != nil {
 		t.Fatalf("read initial transcript: %v", err)
 	}

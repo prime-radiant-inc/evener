@@ -245,5 +245,5 @@ func TestSubagentOutcomeWireFixtures(t *testing.T) {
 		ResumedOpenDelegatesResponse: resumedOpenWire,
 		ResumedOpenNotification:      resumedOpenNotification,
 		ResumedFinishedNotification:  resumedFinishedNotification,
-	}, "the mobile-native tests that read it")
+	}, "the AppWire package, frontend and iPhone tests that read it")
 }

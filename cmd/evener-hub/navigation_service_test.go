@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 const navigationTestSessionID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
@@ -114,6 +116,31 @@ func newTestNavigationService(t *testing.T, source *testNavigationSource, option
 	return newNavigationService(cfg)
 }
 
+// racingInvalidatedNavigationBuild starts a project build, invalidates the
+// source while the build waits and returns its settled read result.
+func racingInvalidatedNavigationBuild(t *testing.T) (*NavigationService, *testNavigationSource, navigationReadResult) {
+	t.Helper()
+	source := newTestNavigationSource(time.Unix(1_700_000_000, 0).UTC())
+	source.entered = make(chan struct{})
+	source.release = make(chan struct{})
+	service := newTestNavigationService(t, source)
+	done := make(chan navigationReadResult, 1)
+	errs := make(chan error, 1)
+	go func() {
+		result, err := service.readV3(t.Context(), navigationResourceKey{Kind: navigationResourceProject, ProjectKey: "p1"}, nil)
+		done <- result
+		errs <- err
+	}()
+	<-source.entered
+	source.changeTitle("fresh")
+	service.Invalidate(navigationChangeHint{Projects: []string{"p1"}})
+	close(source.release)
+	if err := <-errs; err != nil {
+		t.Fatal(err)
+	}
+	return service, source, <-done
+}
+
 func TestNavigationServiceUsesOneCoreSnapshotAndStableNoOpRevisions(t *testing.T) {
 	source := newTestNavigationSource(time.Unix(1_700_000_000, 0).UTC())
 	service := newTestNavigationService(t, source)
@@ -191,25 +218,7 @@ func TestNavigationServiceEmitsExactDependentTargetsAndWildcard(t *testing.T) {
 }
 
 func TestNavigationServicePublishesInvalidationRacingOrdinaryBuild(t *testing.T) {
-	source := newTestNavigationSource(time.Unix(1_700_000_000, 0).UTC())
-	source.entered = make(chan struct{})
-	source.release = make(chan struct{})
-	service := newTestNavigationService(t, source)
-	done := make(chan navigationReadResult, 1)
-	errs := make(chan error, 1)
-	go func() {
-		result, err := service.readV3(t.Context(), navigationResourceKey{Kind: navigationResourceProject, ProjectKey: "p1"}, nil)
-		done <- result
-		errs <- err
-	}()
-	<-source.entered
-	source.changeTitle("fresh")
-	service.Invalidate(navigationChangeHint{Projects: []string{"p1"}})
-	close(source.release)
-	if err := <-errs; err != nil {
-		t.Fatal(err)
-	}
-	result := <-done
+	service, _, result := racingInvalidatedNavigationBuild(t)
 	if !bytes.Contains(result.Response.Data, []byte("fresh")) {
 		t.Fatalf("read cached stale core bytes: %s", result.Response.Data)
 	}
@@ -245,25 +254,7 @@ func TestNavigationServicePublishesInvalidationRacingOrdinaryBuild(t *testing.T)
 }
 
 func TestNavigationServiceRejectsSnapshotInvalidatedDuringBuild(t *testing.T) {
-	source := newTestNavigationSource(time.Unix(1_700_000_000, 0).UTC())
-	source.entered = make(chan struct{})
-	source.release = make(chan struct{})
-	service := newTestNavigationService(t, source)
-	done := make(chan navigationReadResult, 1)
-	errs := make(chan error, 1)
-	go func() {
-		result, err := service.readV3(t.Context(), navigationResourceKey{Kind: navigationResourceProject, ProjectKey: "p1"}, nil)
-		done <- result
-		errs <- err
-	}()
-	<-source.entered
-	source.changeTitle("fresh")
-	service.Invalidate(navigationChangeHint{Projects: []string{"p1"}})
-	close(source.release)
-	if err := <-errs; err != nil {
-		t.Fatal(err)
-	}
-	result := <-done
+	service, source, result := racingInvalidatedNavigationBuild(t)
 	if result.Response.Revision != service.CurrentRevision((navigationResourceKey{Kind: navigationResourceProject, ProjectKey: "p1"}).Semantic()) {
 		t.Fatalf("published stale revision %d", result.Response.Revision)
 	}
@@ -505,122 +496,100 @@ func TestNavigationJobHeavyPageKeepsCompactCounts(t *testing.T) {
 	assertNavigationV3ResponseBudget(t, key, result.Response)
 }
 
-// Source watch delivery history does not multiply the cost of a navigation row.
-func TestNavigationOversizedWatchRowStaysListed(t *testing.T) {
+func TestNavigationOversizedWatchHistoryKeepsSessionListedWithCompactCounts(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
-	source := newTestNavigationSource(now)
-	// Roughly 3 MiB of delivery instants, past the 2 MiB response budget, on
-	// the only session row in the page.
-	deliveryTimes := make([]string, 100_000)
-	for i := range deliveryTimes {
-		deliveryTimes[i] = now.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano)
+	cases := []struct {
+		name           string
+		key            navigationResourceKey
+		place          func(*testNavigationSource, hubcore.TreeNode)
+		readMessage    string
+		sizeMessage    string
+		decodeMessage  string
+		sessionMessage string
+	}{
+		{
+			// Source watch delivery history does not multiply the cost of a navigation row.
+			// Roughly 3 MiB of delivery instants, past the 2 MiB response budget, on
+			// the only session row in the page.
+			name:           "list row",
+			key:            navigationResourceKey{Kind: navigationResourceLive, Limit: maxNavigationSectionRows},
+			readMessage:    "readV3 with an oversized watch row = %v, want the session listed with compact counts",
+			sizeMessage:    "trimmed response is %d bytes, want at or below %d",
+			decodeMessage:  "decode trimmed snapshot: %v",
+			sessionMessage: "snapshot entities = %+v, want the watch-heavy session still listed",
+			place: func(source *testNavigationSource, node hubcore.TreeNode) {
+				source.inputs.Tree.Live = []hubcore.TreeNode{node}
+			},
+		},
+		{
+			// A deep link retains its own counts regardless of source watch detail volume.
+			// Roughly 3 MiB of delivery instants, past the 2 MiB response budget, on the
+			// session a deep link points at.
+			name:           "location",
+			key:            navigationResourceKey{Kind: navigationResourceLocation, ID: "local:" + navigationTestSessionID},
+			readMessage:    "readV3 with an oversized location watch = %v, want the location served with compact counts",
+			sizeMessage:    "trimmed location response is %d bytes, want at or below %d",
+			decodeMessage:  "decode trimmed location snapshot: %v",
+			sessionMessage: "snapshot entities = %+v, want the watch-heavy location session still listed",
+			place: func(source *testNavigationSource, node hubcore.TreeNode) {
+				source.inputs.Tree.Projects[0].Current = []hubcore.TreeNode{node}
+				source.inputs.Tree.Live = []hubcore.TreeNode{node}
+			},
+		},
 	}
-	node := hubcore.TreeNode{
-		ID: navigationTestSessionID, Title: "watch-heavy", Project: "p1", State: "active", Kind: "session", UpdatedAt: now,
-		Watches: []appwire.EvenerWatchInfo{{
-			ID: "watch-heavy", Source: "self", Note: "delivery storm",
-			Cadence:   []appwire.EvenerWatchCadence{{Kind: "progress", Seconds: 1}},
-			CreatedAt: now.Format(time.RFC3339Nano), Active: true, DeliveryTimes: deliveryTimes,
-		}},
-	}
-	source.mu.Lock()
-	source.inputs.Tree.Live = []hubcore.TreeNode{node}
-	source.mu.Unlock()
-	service := newTestNavigationService(t, source)
-	key := navigationResourceKey{Kind: navigationResourceLive, Limit: maxNavigationSectionRows}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			source := newTestNavigationSource(now)
+			deliveryTimes := make([]string, 100_000)
+			for i := range deliveryTimes {
+				deliveryTimes[i] = now.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano)
+			}
+			node := hubcore.TreeNode{
+				ID: navigationTestSessionID, Title: "watch-heavy", Project: "p1", State: "active", Kind: "session", UpdatedAt: now,
+				Watches: []appwire.EvenerWatchInfo{{
+					ID: "watch-heavy", Source: "self", Note: "delivery storm",
+					Cadence:   []appwire.EvenerWatchCadence{{Kind: "progress", Seconds: 1}},
+					CreatedAt: now.Format(time.RFC3339Nano), Active: true, DeliveryTimes: deliveryTimes,
+				}},
+			}
+			source.mu.Lock()
+			tc.place(source, node)
+			source.mu.Unlock()
+			service := newTestNavigationService(t, source)
+			result, err := service.readV3(t.Context(), tc.key, nil)
+			if err != nil {
+				t.Fatalf(tc.readMessage, err)
+			}
+			data, err := json.Marshal(result.Response)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(data) > maxNavigationResponseBytes {
+				t.Fatalf(tc.sizeMessage, len(data), maxNavigationResponseBytes)
+			}
 
-	result, err := service.readV3(t.Context(), key, nil)
-	if err != nil {
-		t.Fatalf("readV3 with an oversized watch row = %v, want the session listed with compact counts", err)
-	}
-	data, err := json.Marshal(result.Response)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(data) > maxNavigationResponseBytes {
-		t.Fatalf("trimmed response is %d bytes, want at or below %d", len(data), maxNavigationResponseBytes)
-	}
-
-	var snapshot hubapi.NavigationSnapshot
-	if err := json.Unmarshal(result.Response.Data, &snapshot); err != nil {
-		t.Fatalf("decode trimmed snapshot: %v", err)
-	}
-	var session *hubapi.NavigationSessionSummary
-	for _, entity := range snapshot.Entities {
-		if entity.Kind != "session" {
-			continue
-		}
-		var row hubapi.NavigationSessionSummary
-		if err := json.Unmarshal(entity.Value, &row); err != nil {
-			t.Fatalf("decode session entity: %v", err)
-		}
-		session = &row
-	}
-	if session == nil || session.SessionID != navigationTestSessionID {
-		t.Fatalf("snapshot entities = %+v, want the watch-heavy session still listed", snapshot.Entities)
-	}
-	if session.WatchCount != 1 || session.ArmedWatchCount != 1 {
-		t.Fatalf("watch counts=%d/%d", session.WatchCount, session.ArmedWatchCount)
-	}
-}
-
-// A deep link retains its own counts regardless of source watch detail volume.
-func TestNavigationOversizedLocationWatchStaysServed(t *testing.T) {
-	now := time.Unix(1_700_000_000, 0).UTC()
-	source := newTestNavigationSource(now)
-	// Roughly 3 MiB of delivery instants, past the 2 MiB response budget, on the
-	// session a deep link points at.
-	deliveryTimes := make([]string, 100_000)
-	for i := range deliveryTimes {
-		deliveryTimes[i] = now.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano)
-	}
-	node := hubcore.TreeNode{
-		ID: navigationTestSessionID, Title: "watch-heavy", Project: "p1", State: "active", Kind: "session", UpdatedAt: now,
-		Watches: []appwire.EvenerWatchInfo{{
-			ID: "watch-heavy", Source: "self", Note: "delivery storm",
-			Cadence:   []appwire.EvenerWatchCadence{{Kind: "progress", Seconds: 1}},
-			CreatedAt: now.Format(time.RFC3339Nano), Active: true, DeliveryTimes: deliveryTimes,
-		}},
-	}
-	source.mu.Lock()
-	source.inputs.Tree.Projects[0].Current = []hubcore.TreeNode{node}
-	source.inputs.Tree.Live = []hubcore.TreeNode{node}
-	source.mu.Unlock()
-	service := newTestNavigationService(t, source)
-	key := navigationResourceKey{Kind: navigationResourceLocation, ID: "local:" + navigationTestSessionID}
-
-	result, err := service.readV3(t.Context(), key, nil)
-	if err != nil {
-		t.Fatalf("readV3 with an oversized location watch = %v, want the location served with compact counts", err)
-	}
-	data, err := json.Marshal(result.Response)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(data) > maxNavigationResponseBytes {
-		t.Fatalf("trimmed location response is %d bytes, want at or below %d", len(data), maxNavigationResponseBytes)
-	}
-
-	var snapshot hubapi.NavigationSnapshot
-	if err := json.Unmarshal(result.Response.Data, &snapshot); err != nil {
-		t.Fatalf("decode trimmed location snapshot: %v", err)
-	}
-	var session *hubapi.NavigationSessionSummary
-	for _, entity := range snapshot.Entities {
-		if entity.Kind != "session" {
-			continue
-		}
-		var row hubapi.NavigationSessionSummary
-		if err := json.Unmarshal(entity.Value, &row); err != nil {
-			t.Fatalf("decode session entity: %v", err)
-		}
-		session = &row
-	}
-	if session == nil || session.SessionID != navigationTestSessionID {
-		t.Fatalf("snapshot entities = %+v, want the watch-heavy location session still listed", snapshot.Entities)
-	}
-	if session.WatchCount != 1 || session.ArmedWatchCount != 1 {
-		t.Fatalf("watch counts=%d/%d", session.WatchCount, session.ArmedWatchCount)
+			var snapshot hubapi.NavigationSnapshot
+			if err := json.Unmarshal(result.Response.Data, &snapshot); err != nil {
+				t.Fatalf(tc.decodeMessage, err)
+			}
+			var session *hubapi.NavigationSessionSummary
+			for _, entity := range snapshot.Entities {
+				if entity.Kind != "session" {
+					continue
+				}
+				var row hubapi.NavigationSessionSummary
+				if err := json.Unmarshal(entity.Value, &row); err != nil {
+					t.Fatalf("decode session entity: %v", err)
+				}
+				session = &row
+			}
+			if session == nil || session.SessionID != navigationTestSessionID {
+				t.Fatalf(tc.sessionMessage, snapshot.Entities)
+			}
+			if session.WatchCount != 1 || session.ArmedWatchCount != 1 {
+				t.Fatalf("watch counts=%d/%d", session.WatchCount, session.ArmedWatchCount)
+			}
+		})
 	}
 }
 
@@ -867,18 +836,6 @@ func TestNavigationReadV3UnderCapManifestRetainsCompleteAuthority(t *testing.T) 
 	service := newTestNavigationService(t, source)
 	key := navigationResourceKey{Kind: navigationResourceManifest}
 
-	legacy, err := service.readV3(t.Context(), key, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var legacySnapshot hubapi.NavigationSnapshot
-	if err := json.Unmarshal(legacy.Response.Data, &legacySnapshot); err != nil {
-		t.Fatal(err)
-	}
-	var complete hubapi.NavigationManifest
-	if err := json.Unmarshal(legacySnapshot.Metadata, &complete); err != nil {
-		t.Fatal(err)
-	}
 	result, err := service.readV3(t.Context(), key, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -892,13 +849,8 @@ func TestNavigationReadV3UnderCapManifestRetainsCompleteAuthority(t *testing.T) 
 	if err := json.Unmarshal(snapshot.Metadata, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	if len(complete.Sources) != 2 || len(manifest.Sources) != len(complete.Sources) {
-		t.Fatalf("under-cap manifest sources: legacy=%d v3=%d, want complete two-source authority", len(complete.Sources), len(manifest.Sources))
-	}
-	for index := range complete.Sources {
-		if manifest.Sources[index] != complete.Sources[index] {
-			t.Fatalf("under-cap manifest source %d changed from authoritative value", index)
-		}
+	if want := source.inputs.Sources; len(want) != 2 || !slices.Equal(manifest.Sources, want) {
+		t.Fatalf("under-cap manifest sources = %+v, want both of the source's own values %+v", manifest.Sources, want)
 	}
 }
 
@@ -1683,11 +1635,7 @@ func TestNavigationServiceJoinedTicketsShareExactCommittedOutcome(t *testing.T) 
 		m, _ := service.Refresh(t.Context(), navigationChangeHint{AllLoadedProjects: true})
 		results <- m
 	}()
-	select {
-	case <-attached:
-	case <-time.After(time.Second):
-		t.Fatal("second refresh did not attach")
-	}
+	testwait.Receive(t, "the second refresh to attach", attached)
 	close(source.release)
 	one, two := <-results, <-results
 	if !reflect.DeepEqual(one, two) {
@@ -1730,11 +1678,7 @@ func TestNavigationServiceBuildErrorCompletesEveryAttachedTicket(t *testing.T) {
 		_, err := service.Refresh(t.Context(), navigationChangeHint{Projects: []string{"p1"}})
 		errs <- err
 	}()
-	select {
-	case <-attached:
-	case <-time.After(time.Second):
-		t.Fatal("second ticket did not attach")
-	}
+	testwait.Receive(t, "the second ticket to attach", attached)
 	close(source.release)
 	for range 2 {
 		if err := <-errs; err == nil || !strings.Contains(err.Error(), "capture failed") {
@@ -2596,11 +2540,7 @@ func TestNavigationServiceStartUsesExactBoundaryAndResets(t *testing.T) {
 		t.Fatalf("reset boundary delay = %v, want %v", got, want)
 	}
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("scheduler did not stop with lifecycle context")
-	}
+	testwait.Receive(t, "the scheduler to stop with the lifecycle context", done)
 	if !secondTimer.stopped.Load() {
 		t.Fatal("active boundary timer was not stopped")
 	}
@@ -2633,11 +2573,7 @@ func TestNavigationServiceStartWaitsForOwnedBuildToStop(t *testing.T) {
 	default:
 	}
 	close(release)
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("Start did not return after owned build stopped")
-	}
+	testwait.Receive(t, "Start to return after the owned build stopped", done)
 }
 
 type fakeNavigationTimer struct {
@@ -2667,22 +2603,14 @@ func TestNavigationServiceSchedulerRetriesEmptyAndFailedCaptures(t *testing.T) {
 	}
 	t.Cleanup(func() { navigationBeforeSnapshotCommit = previousCommit })
 	go func() { service.Start(ctx); close(done) }()
-	select {
-	case <-source.captured:
-	case <-time.After(time.Second):
-		t.Fatal("scheduler did not attempt failed capture")
-	}
+	testwait.Receive(t, "the scheduler to attempt the failed capture", source.captured)
 	source.mu.Lock()
 	source.err = nil
 	source.revision++
 	source.mu.Unlock()
 	<-retried
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("scheduler did not stop after retry")
-	}
+	testwait.Receive(t, "the scheduler to stop after the retry", done)
 }
 
 // perCaptureRetitleSource serves a different title on every capture without
@@ -2703,18 +2631,6 @@ func (s *perCaptureRetitleSource) Capture(ctx context.Context, generation string
 	return s.inner.Capture(ctx, generation, now)
 }
 
-// captureCountingSource counts Capture calls for pacing assertions.
-type captureCountingSource struct {
-	inner    navigationSource
-	captures *atomic.Int64
-}
-
-func (c *captureCountingSource) Revision() navigationSourceRevision { return c.inner.Revision() }
-func (c *captureCountingSource) Capture(ctx context.Context, generation string, now time.Time) (navigationSourceSnapshot, error) {
-	c.captures.Add(1)
-	return c.inner.Capture(ctx, generation, now)
-}
-
 func TestNavigationServiceStartRetriesFailedForcedRefreshWithoutWaitingForBoundary(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	source := newTestNavigationSource(now)
@@ -2724,7 +2640,7 @@ func TestNavigationServiceStartRetriesFailedForcedRefreshWithoutWaitingForBounda
 	source.nextBoundary = now.Add(24 * time.Hour)
 	retitling := &perCaptureRetitleSource{inner: source}
 	var attempts atomic.Int64
-	counted := &captureCountingSource{inner: retitling, captures: &attempts}
+	counted := &countingSource{inner: retitling, captures: &attempts}
 	created := make(chan *fakeNavigationTimer, 16)
 	service := newTestNavigationService(t, source, func(cfg *navigationServiceConfig) {
 		cfg.Source = counted
@@ -2803,11 +2719,7 @@ func TestNavigationServiceStartRetriesFailedForcedRefreshWithoutWaitingForBounda
 		t.Fatalf("retry publications = %+v, want one project publication", publications)
 	}
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("scheduler did not stop after retry")
-	}
+	testwait.Receive(t, "the scheduler to stop after the retry", done)
 	// The retry was paced by the retryAfter window: the failed-phase
 	// attempt count (captured by the counting wrapper below) stays small.
 	// A spin — the pre-fix hot loop — burned ~50 attempts per 500ms.

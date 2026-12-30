@@ -16,7 +16,7 @@ is needed; the watcher only cares about the on-disk record's
 `source` (`"oauth"`) and `obtained_at` (>= the moment the device
 flow started). Sibling coverage: `cli-device-code-flow.md` (the
 happy-path round trip), `auth-device-autodetect.md` (mode picker),
-`auth/openai/device_test.go:477::TestLoginWithDeviceDetectsConcurrentSuccess`
+`auth/openai/device_test.go:489::TestLoginWithDeviceDetectsConcurrentSuccess`
 (mocked unit).
 
 ## Pre-state

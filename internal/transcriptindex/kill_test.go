@@ -91,30 +91,21 @@ func simulateBetweenFlushesKill(t *testing.T) {
 // the record -- or commits a record the strings file cannot answer and
 // serves corruption for the rest of the build's life.
 func TestIndexKilledBetweenFlushesRecoversReadably(t *testing.T) {
-	header := transcript.Header{SessionID: "kill_between_flushes", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"}
-	opening := schema.Turn{
-		Kind: schema.TurnUserInput, Message: llm.User("question"),
-		Format: schema.TurnFormatIdentity, TurnID: "turn_flush", TurnKind: schema.TurnSpanExecution,
+	fx := fixture{
+		name:   "kill-between-flushes",
+		header: transcript.Header{SessionID: "kill_between_flushes", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"},
+		lines: []fixtureLine{
+			entryLine(withoutTimestamp(opens("turn_flush", schema.TurnSpanExecution, user("question")))),
+			entryLine(withModel(inTurn("turn_flush", assistant(text("answer"))), "gpt-kill-model")),
+		},
 	}
-	modeling := schema.Turn{
-		Kind:    schema.TurnAssistant,
-		Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{text("answer")}},
-		Model:   "gpt-kill-model",
-		Format:  schema.TurnFormatIdentity, TurnID: "turn_flush",
-	}
-	openingLine := encodeEntry(t, 1, opening)
-	modelingLine := encodeEntry(t, 2, modeling)
-
-	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-	if err := os.WriteFile(path, encodeHeader(t, header), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path, lines := writeHeaderOnly(t, fx)
 	dir := t.TempDir()
 
-	appendBytes(t, path, openingLine)
+	appendBytes(t, path, lines[0])
 	x := openIndex(t, path, dir) // Open catches up to the opening: a committed turn with no model yet.
 
-	appendBytes(t, path, modelingLine)
+	appendBytes(t, path, lines[1])
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -145,32 +136,28 @@ func TestIndexKilledBetweenFlushesRecoversReadably(t *testing.T) {
 // not start their ordinals from that advanced count. The recovered index must
 // read back what a full rebuild of the same file holds.
 func TestIndexExtensionKilledAfterExistingTurnItemsRecoversOrdinals(t *testing.T) {
-	header := transcript.Header{SessionID: "kill_ordinals", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"}
-	opening := schema.Turn{
-		Kind: schema.TurnUserInput, Message: llm.User("question"),
-		Format: schema.TurnFormatIdentity, TurnID: "turn_ord", TurnKind: schema.TurnSpanExecution,
+	fx := fixture{
+		name:   "kill-ordinals",
+		header: transcript.Header{SessionID: "kill_ordinals", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"},
+		lines: []fixtureLine{
+			entryLine(withoutTimestamp(opens("turn_ord", schema.TurnSpanExecution, user("question")))),
+			entryLine(inTurn("turn_ord", assistant(text("one")))),
+			entryLine(inTurn("turn_ord", assistant(text("two")))),
+			entryLine(inTurn("turn_ord", assistant(text("three")))),
+			entryLine(completion("turn_ord", schema.TurnCompleted, 4, 10)),
+			entryLine(inTurn("turn_ord", assistant(text("four")))),
+		},
 	}
-	answer := func(body string) schema.Turn {
-		return schema.Turn{
-			Kind:    schema.TurnAssistant,
-			Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{text(body)}},
-			Format:  schema.TurnFormatIdentity, TurnID: "turn_ord",
-		}
-	}
-
-	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-	if err := os.WriteFile(path, encodeHeader(t, header), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	appendBytes(t, path, encodeEntry(t, 1, opening))
-	appendBytes(t, path, encodeEntry(t, 2, answer("one")))
+	path, lines := writeHeaderOnly(t, fx)
+	appendBytes(t, path, lines[0])
+	appendBytes(t, path, lines[1])
 	dir := t.TempDir()
 	x := openIndex(t, path, dir)
 
-	appendBytes(t, path, encodeEntry(t, 3, answer("two")))
-	appendBytes(t, path, encodeEntry(t, 4, answer("three")))
-	appendBytes(t, path, encodeEntry(t, 5, completion("turn_ord", schema.TurnCompleted, 4, 10)))
-	appendBytes(t, path, encodeEntry(t, 6, answer("four")))
+	appendBytes(t, path, lines[2])
+	appendBytes(t, path, lines[3])
+	appendBytes(t, path, lines[4])
+	appendBytes(t, path, lines[5])
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -237,28 +224,19 @@ func assertDenseItemOrdinals(t *testing.T, x *Index) {
 // adopting handle must carry the strings blob into write-through with the
 // records it adopts.
 func TestAdoptedWriteThroughTableWritesStringsThrough(t *testing.T) {
-	header := transcript.Header{SessionID: "kill_write_through", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"}
-	newTurn := func(i int) schema.Turn {
-		return schema.Turn{
-			Kind: schema.TurnUserInput, Message: llm.User(fmt.Sprintf("question %d", i)),
-			Format: schema.TurnFormatIdentity, TurnID: fmt.Sprintf("turn_mix_%d", i), TurnKind: schema.TurnSpanExecution,
-		}
+	fx := fixture{
+		name:   "kill-write-through",
+		header: transcript.Header{SessionID: "kill_write_through", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"},
 	}
-	modeling := schema.Turn{
-		Kind:    schema.TurnAssistant,
-		Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{text("answer")}},
-		Model:   "gpt-mix-model",
-		Format:  schema.TurnFormatIdentity, TurnID: "turn_mix_1",
-	}
-
-	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-	if err := os.WriteFile(path, encodeHeader(t, header), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
 	for i := 1; i <= 12; i++ {
-		appendBytes(t, path, encodeEntry(t, i, newTurn(i)))
+		fx.lines = append(fx.lines, entryLine(withoutTimestamp(opens(
+			fmt.Sprintf("turn_mix_%d", i), schema.TurnSpanExecution, user(fmt.Sprintf("question %d", i)),
+		))))
 	}
+	fx.lines = append(fx.lines, entryLine(withModel(inTurn("turn_mix_1", assistant(text("answer"))), "gpt-mix-model")))
+	path, lines := writeHeaderOnly(t, fx)
+	dir := t.TempDir()
+	appendBytes(t, path, joinLines(lines[:12]))
 	openIndex(t, path, dir) // Builds twelve turns buffered, under the default limit.
 
 	// A handle that opens now adopts a turn table past the shrunk limit: its
@@ -279,7 +257,7 @@ func TestAdoptedWriteThroughTableWritesStringsThrough(t *testing.T) {
 	// model: its record lands on the file the moment it is written, so the
 	// string it names must be durable by then. A kill before any flush
 	// commits whatever is durable, and the recovered index must read.
-	appendBytes(t, path, encodeEntry(t, 13, modeling))
+	appendBytes(t, path, lines[12])
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -308,30 +286,22 @@ func TestAdoptedWriteThroughTableWritesStringsThrough(t *testing.T) {
 // records name is durable, and the strings blob writes through for the
 // rest of the extension.
 func TestTableLimitFlipStopsBufferingStrings(t *testing.T) {
-	header := transcript.Header{SessionID: "kill_flip", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"}
-	opening := schema.Turn{
-		Kind: schema.TurnUserInput, Message: llm.User("question"),
-		Format: schema.TurnFormatIdentity, TurnID: "turn_flip", TurnKind: schema.TurnSpanExecution,
+	fx := fixture{
+		name:   "kill-flip",
+		header: transcript.Header{SessionID: "kill_flip", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"},
+		lines: []fixtureLine{
+			entryLine(withoutTimestamp(opens("turn_flip", schema.TurnSpanExecution, user("question")))),
+			entryLine(withModel(inTurn("turn_flip", assistant(text("answer"))), "gpt-flip-model")),
+		},
 	}
-	modeling := schema.Turn{
-		Kind:    schema.TurnAssistant,
-		Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{text("answer")}},
-		Model:   "gpt-flip-model",
-		Format:  schema.TurnFormatIdentity, TurnID: "turn_flip",
+	for i := 2; i <= 5; i++ {
+		fx.lines = append(fx.lines, entryLine(withoutTimestamp(opens(
+			fmt.Sprintf("turn_flip_%d", i), schema.TurnSpanExecution, user(fmt.Sprintf("question %d", i)),
+		))))
 	}
-	newTurn := func(i int) schema.Turn {
-		return schema.Turn{
-			Kind: schema.TurnUserInput, Message: llm.User(fmt.Sprintf("question %d", i)),
-			Format: schema.TurnFormatIdentity, TurnID: fmt.Sprintf("turn_flip_%d", i), TurnKind: schema.TurnSpanExecution,
-		}
-	}
-
-	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-	if err := os.WriteFile(path, encodeHeader(t, header), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path, lines := writeHeaderOnly(t, fx)
 	dir := t.TempDir()
-	appendBytes(t, path, encodeEntry(t, 1, opening))
+	appendBytes(t, path, lines[0])
 	x := openIndex(t, path, dir) // One committed turn, buffered under the default limit.
 
 	// The extension first re-stamps the committed turn with a model -- the
@@ -340,10 +310,7 @@ func TestTableLimitFlipStopsBufferingStrings(t *testing.T) {
 	previous := recordBufferLimit
 	recordBufferLimit = 3 * turnRecordSize
 	t.Cleanup(func() { recordBufferLimit = previous })
-	appendBytes(t, path, encodeEntry(t, 2, modeling))
-	for i := 2; i <= 5; i++ {
-		appendBytes(t, path, encodeEntry(t, i+1, newTurn(i)))
-	}
+	appendBytes(t, path, joinLines(lines[1:]))
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)

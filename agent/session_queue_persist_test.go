@@ -1,6 +1,6 @@
 package agent
 
-// Tests for queue persistence: Session.steeringQueue and Session.inputQueue
+// Tests for queue persistence: the inbox steeringQueue and inputQueue
 // must survive a daemon crash/restart exactly like every other piece of
 // session state (Jesse's restart-parity ruling). Before this feature, both
 // queues lived only in memory (session.go's own field-grouping comment listed
@@ -20,52 +20,8 @@ import (
 	"runtime"
 	"testing"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/llm"
 )
-
-// newQueuePersistTestSession builds a session rooted at dir for both its
-// working directory and its state dir, so meta.json/transcript/the new queue
-// file all land under the same tree a real daemon would use.
-func newQueuePersistTestSession(t *testing.T, dir string) *Session {
-	t.Helper()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir, testOnly: sharingHostProbe(testConfig{})})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	return sess
-}
-
-// restoreQueuePersistTestSession reconstructs the session with id from dir the
-// way a real daemon resume does: load the persisted SessionMeta, then call
-// RestoreSessionFromMetaWithConfig (agent/session_init.go), the exact function
-// `evener serve --resume` uses.
-func restoreQueuePersistTestSession(t *testing.T, dir, id string) *Session {
-	t.Helper()
-	return restoreQueuePersistTestSessionWith(t, dir, id, RestoreSessionConfig{})
-}
-
-// restoreQueuePersistTestSessionWith is restoreQueuePersistTestSession with
-// restoreCfg; it supplies StateDir.
-func restoreQueuePersistTestSessionWith(t *testing.T, dir, id string, restoreCfg RestoreSessionConfig) *Session {
-	t.Helper()
-	meta, err := schema.LoadSessionMeta(dir, id)
-	if err != nil {
-		t.Fatalf("LoadSessionMeta: %v", err)
-	}
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	restoreCfg.StateDir = dir
-	restoreCfg.testOnly = sharingHostProbe(restoreCfg.testOnly)
-	restored, err := RestoreSessionFromMetaWithConfig(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, restoreCfg)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	return restored
-}
 
 // queuePersistFilePath is the on-disk path the persistence design is expected
 // to use, mirroring the task store's <stateDir>/tasks/<id>.json convention
@@ -219,12 +175,7 @@ func TestQueuePersist_DrainAsSteer_SurvivesRestart(t *testing.T) {
 	id := sess.ID()
 	ctx := context.Background()
 
-	if err := sess.Enqueue(ctx, "alpha"); err != nil {
-		t.Fatalf("Enqueue alpha: %v", err)
-	}
-	if err := sess.Enqueue(ctx, "bravo"); err != nil {
-		t.Fatalf("Enqueue bravo: %v", err)
-	}
+	enqueueTexts(t, sess, "alpha", "bravo")
 	markProcessing(sess)
 	if err := sess.DrainAsSteer(ctx); err != nil {
 		t.Fatalf("DrainAsSteer: %v", err)
@@ -256,12 +207,7 @@ func TestQueuePersist_PromoteQueuedAsSteer_SurvivesRestart(t *testing.T) {
 	id := sess.ID()
 	ctx := context.Background()
 
-	if err := sess.Enqueue(ctx, "alpha"); err != nil {
-		t.Fatalf("Enqueue alpha: %v", err)
-	}
-	if err := sess.Enqueue(ctx, "bravo"); err != nil {
-		t.Fatalf("Enqueue bravo: %v", err)
-	}
+	enqueueTexts(t, sess, "alpha", "bravo")
 	markProcessing(sess)
 	ids := sess.QueueIDs()
 	if err := sess.PromoteQueuedAsSteer(ctx, 0, ids[0]); err != nil {
@@ -297,12 +243,7 @@ func TestQueuePersist_CancelQueued_SurvivesRestart(t *testing.T) {
 	id := sess.ID()
 	ctx := context.Background()
 
-	if err := sess.Enqueue(ctx, "alpha"); err != nil {
-		t.Fatalf("Enqueue alpha: %v", err)
-	}
-	if err := sess.Enqueue(ctx, "bravo"); err != nil {
-		t.Fatalf("Enqueue bravo: %v", err)
-	}
+	enqueueTexts(t, sess, "alpha", "bravo")
 	ids := sess.QueueIDs()
 	if _, _, err := sess.CancelQueued(ctx, 0, ids[0]); err != nil {
 		t.Fatalf("CancelQueued: %v", err)
@@ -369,14 +310,7 @@ func TestQueuePersist_CrashBetweenClaimAndConsume_ReturnsRunnable(t *testing.T) 
 	dir := t.TempDir()
 	sess := newQueuePersistTestSession(t, dir)
 	id := sess.ID()
-	ctx := context.Background()
-
-	if err := sess.Enqueue(ctx, "alpha"); err != nil {
-		t.Fatalf("Enqueue alpha: %v", err)
-	}
-	if err := sess.Enqueue(ctx, "bravo"); err != nil {
-		t.Fatalf("Enqueue bravo: %v", err)
-	}
+	enqueueTexts(t, sess, "alpha", "bravo")
 
 	// popQueueHead is the exact primitive the drain loop (session_lifecycle.go)
 	// uses to dequeue the next queued message before feeding it to
@@ -387,7 +321,7 @@ func TestQueuePersist_CrashBetweenClaimAndConsume_ReturnsRunnable(t *testing.T) 
 	if popped.Text != "alpha" {
 		t.Fatalf("popped = %q, want alpha", popped.Text)
 	}
-	claimedRevision := sess.clientMutations.snapshot().QueueRevision
+	claimedRevision := sess.clientMutations.Snapshot().QueueRevision
 
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
@@ -396,7 +330,7 @@ func TestQueuePersist_CrashBetweenClaimAndConsume_ReturnsRunnable(t *testing.T) 
 	if !reflect.DeepEqual(gotTexts, []string{"alpha", "bravo"}) {
 		t.Fatalf("restored QueueTexts = %#v, want [alpha bravo]", gotTexts)
 	}
-	if got := restored.clientMutations.snapshot().QueueRevision; got != claimedRevision+1 {
+	if got := restored.clientMutations.Snapshot().QueueRevision; got != claimedRevision+1 {
 		t.Fatalf("recovery queue revision = %d, want %d", got, claimedRevision+1)
 	}
 }

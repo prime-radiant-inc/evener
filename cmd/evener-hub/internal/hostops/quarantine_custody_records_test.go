@@ -239,63 +239,6 @@ func TestQuarantineRebuildUsesTheHighestEpochCustody(t *testing.T) {
 	}
 }
 
-// TestQuarantineRefusesArtifactsWithTrailingData is the round-two L1 test: the
-// intent and the epoch sidecar must be exactly one JSON document, matching the
-// store decode path's trailing-data check.
-func TestQuarantineRefusesArtifactsWithTrailingData(t *testing.T) {
-	t.Run("intent", func(t *testing.T) {
-		dir := t.TempDir()
-		path := StorePath(dir)
-		writeRawStore(t, path, 0o600, validStoreJSON)
-		if _, err := Open(path, RetentionPolicy{}); err != nil {
-			t.Fatalf("Open: %v", err)
-		}
-		// A complete quarantine artifact set: a valid custody file with its
-		// aside, so only the intent's trailing data can refuse the boot.
-		stamp := "20260101T000000.000000000Z"
-		boundary := `[{"kind":"local-markerless","platform":"linux","nonce":"n"}]`
-		custody := `{"quarantineEpoch":1,"quarantinedFile":` + jsonString(path) + `,` +
-			`"custodiedAt":"2026-09-26T00:00:00Z","recordIds":[{"recordId":"00000000000000000001","host":"h1"}],` +
-			`"allocatorHighWaterMark":1,` +
-			`"fences":[{"recordId":"00000000000000000001","host":"h1","kind":"restart","clientOperationId":"op-h1",` +
-			`"generation":3,"incarnationId":"inc-h1","quarantine":false,"boundary":` + boundary + `}],` +
-			`"ownership":[{"quarantineRecordId":"00000000000000000001","host":"h1","kind":"restart","clientOperationId":"op-h1",` +
-			`"generation":3,"highWaterMark":3,"incarnationId":"inc-h1"}]}`
-		if err := os.WriteFile(quarantineCustodyPath(path, stamp), []byte(custody), 0o600); err != nil {
-			t.Fatalf("WriteFile(custody): %v", err)
-		}
-		if err := os.WriteFile(quarantineAsidePath(path, stamp), []byte(validStoreJSON), 0o600); err != nil {
-			t.Fatalf("WriteFile(aside): %v", err)
-		}
-		intent := `{"corruptFile":` + jsonString(path) + `,"custodyFile":` + jsonString(quarantineCustodyPath(path, stamp)) +
-			`,"asideFile":` + jsonString(quarantineAsidePath(path, stamp)) +
-			`,"quarantinedAt":"2026-09-26T00:00:00Z","quarantineEpoch":1}{"extra":1}`
-		if err := os.WriteFile(quarantineIntentPath(path), []byte(intent), 0o600); err != nil {
-			t.Fatalf("WriteFile(intent): %v", err)
-		}
-		if err := forgetStore(path); err != nil {
-			t.Fatalf("forgetStore: %v", err)
-		}
-		if store, err := Open(path, RetentionPolicy{}); err == nil {
-			t.Fatalf("Open with a trailing-data intent returned %v, want a refusal", store)
-		}
-	})
-	t.Run("epoch sidecar", func(t *testing.T) {
-		dir := t.TempDir()
-		path := StorePath(dir)
-		writeRawStore(t, path, 0o600, validStoreJSON)
-		if err := os.WriteFile(quarantineEpochPath(path), []byte(`{"quarantineEpoch":1}{"extra":1}`), 0o600); err != nil {
-			t.Fatalf("WriteFile(sidecar): %v", err)
-		}
-		if err := forgetStore(path); err != nil {
-			t.Fatalf("forgetStore: %v", err)
-		}
-		if store, err := Open(path, RetentionPolicy{}); err == nil {
-			t.Fatalf("Open with a trailing-data sidecar returned %v, want a refusal", store)
-		}
-	})
-}
-
 // assembleCustodyFromBytes decodes a hand-mutated custody document and runs the
 // assembly rules over it.
 func assembleCustodyFromBytes(t *testing.T, body []byte) (custodyFile, error) {

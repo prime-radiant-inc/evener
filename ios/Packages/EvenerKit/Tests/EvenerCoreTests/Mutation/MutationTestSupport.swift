@@ -1,4 +1,4 @@
-import AppWire
+@testable import AppWire
 import AppWireTypes
 import Foundation
 import Synchronization
@@ -51,6 +51,19 @@ final class FakeHubConnection: MutationConnection {
         let (stream, continuation) = AsyncStream.makeStream(of: ConnectionEvent.self)
         notificationListener = continuation
         return stream
+    }
+
+    /// Whether someone hears what `push` sends.
+    var isFollowed: Bool { notificationListener != nil }
+
+    /// Sends `params` the way the hub pushes `notification`.
+    func push<P: Encodable>(_ notification: WireNotification<P>, _ params: P) throws {
+        let body = String(decoding: try JSONEncoder().encode(params), as: UTF8.self)
+        guard let frame = WireFrame(Data(#"{"method":"\#(notification.name)","params":\#(body)}"#.utf8)) else {
+            throw HubConnectionError.timedOut
+        }
+        notificationListener?.yield(
+            .notification(HubNotification(method: notification.name, generation: generation, frame: frame)))
     }
 
     func calls(to method: WireMethod<some Any, some Any>) -> [JSONValue] {

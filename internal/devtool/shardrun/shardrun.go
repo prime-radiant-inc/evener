@@ -32,8 +32,13 @@ const PrebuiltBinDirEnv = "EVENER_HUB_LIVE_STACK_BIN"
 // can judge its own needs; a caller that only lists tests sets it directly.
 const PrebuiltBinWarmEnv = "EVENER_HUB_LIVE_STACK_WARM"
 
+// StaticBinEnv names a statically linked evener binary a shard runner built
+// once. The agent package's tests run it inside bwrap, which shows them no
+// shared library, and build their own when the variable is unset.
+const StaticBinEnv = "EVENER_AGENT_STATIC_BIN"
+
 // PrebuiltBinTarget and PrebuiltBinName are the package a shard runner builds
-// once and the file it writes: the evener binary the hub package's tests share.
+// once and the file it writes: the evener binary a package's tests share.
 const (
 	PrebuiltBinTarget = "./cmd/evener"
 	PrebuiltBinName   = "evener"

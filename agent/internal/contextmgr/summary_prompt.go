@@ -19,7 +19,7 @@ import (
 // cannot override it. Both put these quotes first in the summary, so when a
 // re-compaction caps an oversized previous summary to its head, the quotes are
 // what survives.
-const partnerAuthorityRule = `Quote every permission, approval, hold or stop your human partner gave, word for word from their "User:" message, and say which of their messages it came from. Carry forward only what the conversation contains: never add one it lacks, never turn a question, a suggestion or your own caution into one, and never drop one that is still in force. An earlier compaction counts only for what it quotes. If there are none, say "None."`
+const partnerAuthorityRule = `Quote every permission, approval, hold or stop your human partner gave, word for word from their own message (a "User" entry), and say which of their messages it came from. Carry forward only what the conversation contains: never add one it lacks, never turn a question, a suggestion or your own caution into one, and never drop one that is still in force. An earlier compaction counts only for what it quotes. If there are none, say "None."`
 
 // permissionsSection is the default summary's leading section, where the
 // summary quotes the human partner's permissions and holds.
@@ -220,8 +220,8 @@ Follow the caller instructions above when deciding what to preserve verbatim and
 
 // isPartnerSteering reports whether a steering turn is the human partner's own
 // message, sent during a turn, rather than a daemon nudge. The checkpoint's
-// collector and the summarizer's "User:" label both use it, so they agree on
-// whose words a steer is.
+// collector, the summarizer's "User" entry label and replay escaping
+// (TurnFrameEscape) all use it, so they agree on whose words a steer is.
 func isPartnerSteering(t schema.Turn) bool {
 	return t.Kind == schema.TurnSteering && t.SteeringSource == events.SteeringSourceUser
 }

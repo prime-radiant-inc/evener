@@ -9,12 +9,20 @@ import { APPWIRE_PROTOCOL_VERSION, type ConnectionState } from "@evener/appwire-
 import { keyID } from "@evener/appwire-client/state/navigation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 
-import { vi } from "vitest";
-import { navigationStore } from "../stores/navigation/store";
+import { afterEach, beforeAll, beforeEach, vi } from "vitest";
+import { initNotifications, resetNotificationsForTests } from "../notifications";
+import { StubResizeObserver } from "../resizeObserverTestUtils";
+import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
+import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
+import { connectionStore } from "../stores/connection";
+import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
+import { resetPrefsStoreForTests } from "../stores/prefs";
+import { resetSettingsHostForTests } from "../stores/settingsHost";
 import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { AppShell } from "./AppShell";
+import { paletteStore } from "./palette/paletteController";
 import { FINE_HOVER_POINTER_QUERY, MOBILE_QUERY } from "./useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
@@ -92,8 +100,8 @@ export function stubViewportCapabilities({ mobile, fineHover }: { mobile: boolea
   })) as unknown as typeof window.matchMedia);
 }
 
-// jsdom implements no matchMedia at all (useIsMobile.test.ts's own header
-// comment documents the probe), so a mobile-layout test installs one: the
+// jsdom answers media queries for a fixed desktop-width window, so a
+// mobile-layout test installs its own matchMedia: the
 // mobile query matches and every other query - including the fine-pointer
 // capability mount autofocus reads - does not. No test in this file crosses
 // the breakpoint mid-run, so the listeners are inert stubs.
@@ -380,6 +388,31 @@ export function installNeedsYouRows(refs = ["local:ny1", "local:ny2"]): void {
   navigationStore.setState({ mode: "v3", resources, visibleResourceKeys });
 }
 
+export type ShellLandmarkState = "welcome" | "not-found";
+
+const SHELL_LANDMARK_SELECTORS: Record<ShellLandmarkState, string> = {
+  welcome: '[data-testid="empty-state"][data-reason="no-session"]',
+  "not-found": '[data-testid="empty-state"][data-reason="not-found"]',
+};
+
+/** Waits for the shell's landmark for `state` and returns it, reading only the
+ * data the production component exposes: the empty-state test id plus its
+ * reason for the welcome and not-found faces. */
+export async function findShellLandmark(
+  state: ShellLandmarkState,
+  options: { timeout?: number } = {},
+): Promise<HTMLElement> {
+  const selector = SHELL_LANDMARK_SELECTORS[state];
+  return waitFor(
+    () => {
+      const landmark = document.querySelector<HTMLElement>(selector);
+      if (landmark === null) throw new Error(`shell landmark ${state} not found`);
+      return landmark;
+    },
+    options.timeout === undefined ? undefined : { timeout: options.timeout },
+  );
+}
+
 // Renders a route to completion so both halves of its lazy-loading cost are
 // already paid by the time a test measures it. The module cache is only the
 // first half: React.lazy keeps a payload of its own that stays uninitialized
@@ -446,6 +479,86 @@ export async function warmRoute(
   resetSettingsOverviewStoreForTests();
   localStorage.clear();
   window.history.pushState({}, "", "/");
+}
+
+// Registers the lifecycle hooks the AppShell suites share: warm the
+// lazy-loaded panes and routes once, reset the module-singleton stores before
+// each test, and unmount and clear their state after it. A suite whose
+// after-each differs passes its body to replace the default one.
+export function installAppShellSuite(afterEachBody?: () => void): void {
+  // Await the welcome/session panes' lazy-loaded modules ONCE up front so
+  // React.lazy resolves from a warm module cache - mirrors App.test.tsx's own
+  // beforeAll pattern for the same reason: the slow part of lazy-loading is
+  // the transform/import work, an awaitable completion, not something to race
+  // with a widened findBy deadline.
+  beforeAll(async () => {
+    globalThis.ResizeObserver = StubResizeObserver;
+    installLocalStorage(new MemoryStorage());
+    await import("../panes/welcome/Welcome");
+    await import("../panes/session/Session");
+    await import("../panes/settings/Settings");
+    await import("../panes/spawn/Spawn");
+    // AppShell.tsx now React.lazy()s DockHost itself (Task 7's bundle split -
+    // dockview is dead weight on the mobile path) - pre-warmed for the same
+    // reason as the two panes above.
+    await import("./DockHost");
+
+    // Then render each pane once, for the React.lazy half of the cost - see
+    // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
+    // tripwire, rather than spending it inside a test's assertion window.
+    await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
+    await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
+    await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
+    await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
+  });
+
+  beforeEach(() => {
+    connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
+    resetWorkspaceStoreForTests();
+    resetNavigationStoreForTests();
+    // notifications/index.ts keeps module state (its init guard, the
+    // "reconnect" detector's sawReady, the attention baseline) for every test
+    // in this file, and a test that connects a client straight to "ready" arms
+    // that detector. Reset and re-init before each test's own fresh connect so
+    // every test starts from the state a fresh module evaluation leaves:
+    // engine started, seeded from the idle connection and reset navigation
+    // store above, with nothing carried over from the previous test.
+    resetNotificationsForTests();
+    initNotifications();
+    navigationStore.setState({ mode: "v3" });
+    // afterEach restores Vitest globals; recreate deterministic storage before
+    // clearing it so DockHost cannot restore the prior test's layout.
+    installLocalStorage(new MemoryStorage());
+    localStorage.clear();
+    // The settings pane's last-visited-section memory (prefs.ts's
+    // lastSettingsSection) is a module-singleton field backed by this same
+    // storage: rehydrate against the cleared storage, or one test's settings
+    // visit picks the next test's bare-/settings landing section.
+    resetPrefsStoreForTests();
+    resetSettingsHostForTests();
+    // The credential statuses store is a module singleton too: once a test's
+    // Providers & credentials section has read it, it re-reads on every later
+    // connect, so the next test's client would see an evener/auth/list it never
+    // caused.
+    resetAuthStatusesStoreForTests();
+  });
+
+  afterEach(() => {
+    if (afterEachBody) {
+      afterEachBody();
+      return;
+    }
+    cleanup();
+    window.history.pushState({}, "", "/");
+    // The command palette store is a module singleton; reset it so one test's
+    // open palette never leaks into the next.
+    paletteStore.setState({ open: false, query: "" });
+    // Several tests below navigate to /settings/* and mount the real
+    // HubSection, whose mount effect touches settingsOverviewStore for
+    // real - same module-singleton reasoning as warmRoute's own reset (appShellTestUtils).
+    resetSettingsOverviewStoreForTests();
+    vi.unstubAllGlobals();
+  });
 }
 
 export const LIVE_CYCLE_A: NavigationSessionSummary = {

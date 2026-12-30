@@ -2,34 +2,48 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"maps"
-	"os"
-	"reflect"
-	"slices"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/oklog/ulid/v2"
 
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/installid"
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/mcp"
+	"primeradiant.com/evener/agent/internal/memoryview"
+	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/modelavailability"
+	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/naming"
+	"primeradiant.com/evener/agent/internal/notes"
+	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/singlecall"
+	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
@@ -193,6 +207,9 @@ type Session struct {
 	// delegate mid-turn with a background shell has the same count — so the
 	// row states the hold and uses the count only to phrase it.
 	drainHeld atomic.Bool
+	// jobTreeDraining is set while a job-tree drain of this session runs and
+	// notify wakes it.
+	jobTreeDraining atomic.Bool
 	// subagentTallyForTest overrides SubagentTally's answer when set. A fresh
 	// session with no subagents reports the same empty tally as any other, so
 	// a cross-package test that needs to tell two sessions' tally seams apart
@@ -203,12 +220,10 @@ type Session struct {
 	ownsArtifactStore    bool
 	codeWorkerPool       *codemode.WorkerPool
 	ownsCodeWorkerPool   bool
-	// outerToolResults is the bounded newest-last ring of settled outer tool
-	// calls retained for transparent artifacts.* access from code cells
-	// (call:/last refs); outerToolResultsBytes tracks its inline UTF-8 total.
-	// Both are guarded by mu.
-	outerToolResults          []outerToolResult
-	outerToolResultsBytes     int
+	// outerToolResultHistory is the bounded newest-last window of settled
+	// outer tool calls retained for transparent artifacts.* access from code
+	// cells (call:/last refs). Guarded by mu.
+	outerToolResultHistory    codemode.ResultHistory
 	codeWorkspace             *codemode.WorkspaceStore
 	lastCodeWorkspaceGenID    string
 	lastCodeWorkspaceManifest string
@@ -228,48 +243,11 @@ type Session struct {
 	// longer validate against the new profile). Nil until a switch drops any.
 	// The model-switch marker surfaces it as a warning line.
 	lastDroppedModelFallbacks []string
-	// roundFallbackSource is the round's unprojected request input (system plus
-	// expanded history) kept for the fallback chain, whose targets apply their
-	// own thinking-replay and tool-result media policy (#4563, #4217).
-	// prepareModelRequestWithError writes it and callModelWithFallback takes and
-	// clears it on the same turn goroutine; mu guards the exchange. It holds the
-	// input rather than a built message slice because only Messages depends on
-	// that input: the fallback lays out its own messages when it runs, so a
-	// round that never falls back builds one request instead of two (#6442).
-	// It carries the round's priced route too, because a round has one handoff,
-	// not two: every admission the round takes bills the tool list that handoff
-	// measured, and a later round cannot inherit this one's.
-	roundFallbackSource    roundFallbackSource
-	roundFallbackSourceSet bool
-	// rejectedToolResultDocuments holds tool-call IDs whose document payload a
-	// provider rejected. Request assembly omits those bytes for the rest of the
-	// session (the transcript keeps them); the rejection recovery adds the IDs
-	// and retries once. Guarded by mu.
-	rejectedToolResultDocuments map[string]struct{}
-	// evictedToolResultImages holds tool-call IDs whose image payload Evener
-	// evicted to fit a provider's per-request image cap (#8569). Request
-	// assembly omits those bytes silently (keeping the tool result's text and
-	// transcript bytes intact) without marking them as delivery failures.
-	// Guarded by mu.
-	evictedToolResultImages map[string]struct{}
-	// pendingToolResultDocuments holds tool-call IDs a speculative document
-	// recovery stripped from the retry before the provider named a document.
-	// A successful retry promotes them to rejectedToolResultDocuments; a failed
-	// retry rolls them back, so an unrelated invalid request cannot suppress a
-	// document the provider accepted (#4465). Guarded by mu.
-	pendingToolResultDocuments map[string]struct{}
-	// nativeImageUnsupported latches (provider, model) pairs after a 4xx
-	// unsupported-image rejection; describedToolResultImages tracks tool-call
-	// IDs already steered by the vision side-channel. Both guarded by mu.
-	nativeImageUnsupported    map[nativeImageUnsupportedKey]bool
-	describedToolResultImages map[string]struct{}
-	// A rejected user attachment affects history replay, not tool delivery.
-	// Guarded by mu.
-	rejectedUserImages map[nativeImageUnsupportedKey]bool
-	// httpClient issues the web_fetch HTTP GET. Nil means the production default
-	// (http.DefaultClient); tests set it on their own session to serve a fabricated
-	// response through an injected transport without touching the network.
-	httpClient httpDoer
+	// mediaReplay owns per-call and per-model media omission and replay
+	// decisions. Guarded by mu.
+	mediaReplay replay.Media
+	// httpClient overrides the default transport for web_fetch and MCP discovery.
+	httpClient *http.Client
 	env        execenv.ExecutionEnvironment
 	// ownsEnv is true when this session is a child whose execution environment was
 	// built FOR it (a working-dir re-root and/or a per-delegate sandbox) rather
@@ -289,38 +267,22 @@ type Session struct {
 	installID       string
 	// origin round-trips saved legacy launch metadata; new sessions leave it empty.
 	origin string
+	// workspaceRef is the conversation this session answers for when a
+	// thread/clear installed it in place of another; empty when it answers for
+	// its own ref. Persisted with the meta; guarded by mu.
+	workspaceRef string
 	// strictTranscriptMaxLineBytes caps a child transcript line during resumability
 	// checks. Zero means the production default (transcript.DefaultMaxLineBytes); tests
 	// set a small value on their own session to exercise the oversized-line path
 	// without mutating a shared global.
 	strictTranscriptMaxLineBytes int
-	events                       chan events.SessionEvent
-	eventsMu                     sync.RWMutex // guards send-vs-close on events; all sends go through emit()
-	closeCtxMu                   sync.RWMutex
-	closeCtx                     context.Context // shared shutdown deadline for blocked authoritative sends
-	closeSignal                  chan struct{}
-	testOnlyBlockedSendEntered   func()
-	eventsClosed                 bool // set under eventsMu.Lock immediately before close(events)
+	stream                       eventStream
+	shutdown                     closeDeadline
 	// descendantEvent is inherited from the spawning root and remains immutable
 	// for this Session's lifetime. Children use it to expose their live event
 	// stream without acquiring an authoritative consumer for their own channel.
 	descendantEvent func(events.SessionEvent)
-	// authoritativeConsumer records that something has UNDERTAKEN to drain
-	// events and cannot be lied to. ConsumeEventsLossless is the ONLY writer,
-	// and it sets this in the same call that starts the drain, so the flag
-	// cannot be set without a drain being started. Do not add another way to set
-	// it: "lossless with nobody reading" is a permanent wedge, and the point of
-	// this shape is that it cannot be spelled. Read under eventsMu.RLock in
-	// sendEvent.
-	//
-	// It is "undertook to drain", NOT "is draining", and the gap is real: the
-	// flag is never cleared, so a consume callback that blocks forever or exits
-	// via runtime.Goexit leaves the mark standing over a dead loop, and every
-	// emitter then wedges once the buffer fills. Nothing here can detect that —
-	// the contract is on the consumer, which is why there is exactly one and it
-	// is the bridge.
-	authoritativeConsumer bool
-	envInfo               schema.EnvironmentInfo
+	envInfo         schema.EnvironmentInfo
 
 	// capabilities is the toolchain measurement the capability preamble renders
 	// (see session_capabilities.go). It is taken ONCE, at session start, by one
@@ -363,49 +325,30 @@ type Session struct {
 	envContextState *envctx.State
 
 	launchEnvBaseline envctx.Snapshot // the runtime facts the launch prompt printed
-	// notesLastProjected is the last shared-notes block
-	// maybeAppendNotesContext appended as a NOTES_CONTEXT turn. The
-	// projection appends only when the rendered block differs from this
-	// record, so consecutive rounds with no notes change append once rather
-	// than re-emitting a limit-sized block every round. Cleared by
-	// resetNotesProjectionAfterCompaction when compaction folds history away
-	// (the model must re-see the current state), and seeded from restored
-	// history on resume (see below). Guarded by mu.
-	notesLastProjected string
-	// notesEverProjected reports whether this process has ever projected a
-	// non-empty notes block. It distinguishes the transition-to-empty case
-	// (append the explicit cleared marker so the next model request
-	// reflects the cleared list) from the never-populated case (project
-	// nothing, keeping a fresh session's history byte-identical). Seeded
-	// from restored history on resume alongside notesLastProjected.
-	// Guarded by mu.
-	notesEverProjected bool
+	// notes owns the shared-notes store: the staged agent note and URL list
+	// (mutators write them before their metadata save and roll them back
+	// when it fails), the committed cut every reader observes, and the
+	// last-projected NOTES_CONTEXT record. The staged fields and the record
+	// are guarded by mu; the committed cut is an atomic load. Session keeps
+	// notesUpdateMu, the metadata save and event publication, and the
+	// mutation store stays the authority for the committed human note. See
+	// internal/notes/state.go.
+	notes notes.State
 	// pendingToolPreviews holds bounded one-turn previews keyed by ToolCallID
 	// until the next consuming assistant turn settles. Guarded by mu.
 	pendingToolPreviews map[string]string
 
 	// Memory environments are independent of workspace policy and cwd.
-	memoryMu            sync.Mutex
-	memoryEnvs          map[string]*execenv.LocalExecutionEnvironment
-	memoryRoots         map[string]*execenv.ConfinedFileRoot
-	memoryEnvUsers      map[*execenv.LocalExecutionEnvironment]int
-	memoryEnvFlights    map[string]*memoryEnvironmentFlight
-	memoryClosed        bool
-	memoryLastProjected map[string]memoryProjection
-	memoryEverProjected map[string]bool
-	// memoryBaseline holds, per scope, the index the session already knows: the
-	// last current one projected to it, or the one it wrote or deleted itself.
-	// Compaction and any non-current projection clear it; a resumed session
-	// starts without one.
-	memoryBaseline map[string]memoryIndexBaseline
-	// memoryReadPages holds, per scope and page path, what the session last
-	// knew of each page it read with memory_read; only these pages get change
-	// notices. Compaction keeps them; a resumed session starts without any.
-	memoryReadPages map[string]map[string]memoryPageRecord
-	// memoryReadPageOrder lists, per scope, the tracked pages from least to
-	// most recently read with memory_read; it bounds memoryReadPages.
-	memoryReadPageOrder map[string][]string
-	memoryIndexFlights  map[string]*memoryIndexFlight
+	memoryMu         sync.Mutex
+	memoryEnvs       map[string]*execenv.LocalExecutionEnvironment
+	memoryRoots      map[string]*execenv.ConfinedFileRoot
+	memoryEnvUsers   map[*execenv.LocalExecutionEnvironment]int
+	memoryEnvFlights map[string]*memoryEnvironmentFlight
+	memoryClosed     bool
+	// memoryView is what the session already knows of its memory, per scope:
+	// the index baselines, the read pages, the last projections and the
+	// freshness of the index reads in flight.
+	memoryView memoryview.View
 	// The sole automatic reader per scope owns cleanup until it returns.
 	// Admission and retirement share memoryMu, including the pre-read window.
 	memoryIndexReaders map[string]*execenv.LocalExecutionEnvironment
@@ -428,8 +371,8 @@ type Session struct {
 	//   delegateDeliveryMu > mu
 	//   metaSaveMu > mu                     (maybeAutoSave)
 	//   goalUpdateMu > mu, notesUpdateMu > mu (emit runs after mu is released)
-	// drainAbandonedMu and childCommittedSendMu are leaves: nothing is taken under
-	// them.
+	// delegateDrain and childCommittedSendMu are leaves: nothing is taken
+	// under them.
 	//
 	// Every field whose comment says "Guarded by mu" (or s.mu) is guarded by mu.
 	// The group below is the original core set; later fields carry their own
@@ -441,8 +384,8 @@ type Session struct {
 	//   env (swapped here; read via currentEnv()), envInfo (swapped alongside
 	//   env so the two never observe a torn intermediate state), the mutable
 	//   cfg knobs (ReasoningEffort, command timeouts, MaxToolRoundsPerInput),
-	//   cachedSystemPrompt, cachedToolDefs, the comm communicate-result,
-	//   steeringQueue, activeProvenance, inputQueue,
+	//   cachedSystemPrompt, toolAdvert, the comm communicate-result,
+	//   inbox, activeProvenance,
 	//   loopDetectionCount, the task* reminder counters, depth, the goalInTurn
 	//   flag and kickFunc callback, the naming name-state, envTracker,
 	//   envContextState, currentRoundRecorder, salvagedTurnRound, and the worktree
@@ -463,15 +406,19 @@ type Session struct {
 	// locks are not recursive: a path that takes RLock and then reaches
 	// another Session RLock or Lock can wedge when a writer is pending, so no
 	// reader may call another.
-	mu sync.RWMutex
+	mu tracedRWMutex
 	// retirementController is process-owned and published atomically so admission
 	// never nests the controller mutex with a Session lock. Nil leaves ordinary
 	// non-daemon sessions unchanged; descendants inherit it before starting work.
 	retirementController atomic.Pointer[RetirementController]
+	// parentReports is where this session, as a stable delegate's child, reports
+	// its progress. A parent may bind a new run while a turn of the last one still
+	// reports, so each binding is published whole. Nil reports nothing.
+	parentReports atomic.Pointer[parentReportBinding]
 	// metaSaveMu serializes each metadata snapshot with its write. It is acquired
 	// before mu by maybeAutoSave, preventing an older snapshot from waiting behind
 	// and then overwriting a newer save from another goroutine.
-	metaSaveMu sync.Mutex
+	metaSaveMu locktrace.Mutex
 
 	// jobTreeShapeUnsaved records that the activity clock moved for a change
 	// in the tree's shape (a delegate created) whose new revision has not
@@ -480,13 +427,12 @@ type Session struct {
 	// goalUpdateMu serializes each goal-store mutation with the GOAL_UPDATED event
 	// that announces it. It is always acquired before mu; emit runs after mu is
 	// released, so observers see mutation order without event emission under mu.
-	goalUpdateMu sync.Mutex
-	// notesUpdateMu serializes each shared-notes store mutation with the event
-	// that announces it, mirroring goalUpdateMu: the mutation and its
-	// snapshot capture run under this lock plus mu, and emit runs after both
-	// are released, so concurrent saves publish in store order and a stale
-	// event never wins at the projector.
-	notesUpdateMu sync.Mutex
+	goalUpdateMu locktrace.Mutex
+	// notesUpdateMu serializes each shared-notes mutation through emission
+	// so concurrent saves publish in store order. The writer releases mu
+	// before emit, which reads session provenance and takes jobManager.mu
+	// through the event sink while notesUpdateMu remains held.
+	notesUpdateMu locktrace.Mutex
 
 	// --- native worktree occupancy (spec §7) ---
 	//
@@ -509,7 +455,7 @@ type Session struct {
 	// worktreeGitVersionOK memoizes the once-per-session `git version` preflight
 	// (spec §3 step 6) so the floor check forks git at most once.
 	//
-	// worktreeLiveWorkStub is a test-only seam for the remove/prune live-work
+	// worktreeLiveWorkStub is a test-only seam for the remove/sweep live-work
 	// guard (spec §5 remove step 4): when set, liveWorkUnder calls it instead
 	// of its production job-manager/subagent scan (session_tools_worktree.go).
 	// Nothing in production code ever sets this field.
@@ -520,14 +466,8 @@ type Session struct {
 	// test can dirty the lane and exercise the racing-dirty-write downgrade.
 	// Nothing in production code ever sets this field.
 	//
-	// worktreeLaneStat is a test-only seam for the post-refusal present/gone
-	// classification in disposeUnchangedLaneMechanics: when set, that stat of
-	// <lanePath>/.git routes through it, so a test can inject a non-ENOENT stat
-	// failure (EIO/EACCES) and prove a transient error takes the conservative
-	// KEEP path rather than being misread as a gone lane. Nil in production.
-	//
 	// worktreeBeforeStrandedMarkerRelease is a test-only seam called with the lane
-	// path immediately before prune releases a stranded own marker, so a test can
+	// path immediately before sweep releases a stranded own marker, so a test can
 	// change who holds the lane at the one moment between deciding to release
 	// and releasing. Nil in production.
 	worktreeRestoreEnv                  *execenv.LocalExecutionEnvironment
@@ -536,7 +476,6 @@ type Session struct {
 	worktreeGitVersionOK                bool
 	worktreeLiveWorkStub                func(path string) []string
 	worktreeDisposeBeforeRemove         func(lanePath string)
-	worktreeLaneStat                    func(path string) (os.FileInfo, error)
 	worktreeBeforeStrandedMarkerRelease func(lanePath string)
 	// worktreeRendezvousDir is a test-only seam naming the rendezvous run
 	// directory the owner-liveness probe consults instead of the platform
@@ -553,33 +492,25 @@ type Session struct {
 	// responseSideEffectsMu serializes a response's user-visible side-effect
 	// bundle (emit + appendTurn + counter bump) against teardown.
 	// LOCK ORDER: responseSideEffectsMu > mu (Close acquires it before mu).
-	responseSideEffectsMu sync.Mutex
-	// drainAbandonedMu guards drainAbandonedChildren and drainGraceChildren. It is a lock of its own,
-	// not mu, because every drain walk and every drive path reads the set while
-	// holding a subagent row's lock, and mu sits above those.
-	// LOCK ORDER: drainAbandonedMu is a leaf — nothing is acquired under it.
-	drainAbandonedMu sync.Mutex
+	responseSideEffectsMu locktrace.Mutex
+	// delegateDrain owns this session's shared grace windows and
+	// per-child-generation abandonment stamps. Drain walks and drive paths read
+	// these sets under a child's sub.mu. A drive turn takes Session.mu under
+	// sub.mu; close takes the subagent manager mutex under Session.mu.
+	// LOCK ORDER: delegateDrain is a leaf. Nothing is acquired under it.
+	delegateDrain children.Drain
 	// laneEvidenceMu guards the managed-job lane-evidence hold: the count of
 	// this session's running managed jobs while it is a delegate child, and
-	// the evidence ticker the first job started. A leaf like drainAbandonedMu —
+	// the evidence ticker the first job started. A leaf like delegateDrain,
 	// the job manager calls in and out of it at lifecycle transitions.
 	// LOCK ORDER: laneEvidenceMu is a leaf; the hold's ticker goroutine never
 	// re-enters it.
 	laneEvidenceMu   sync.Mutex
 	laneEvidenceJobs int
 	laneEvidenceStop func()
-	// drainAbandonedChildren maps a direct child SESSION id to the exact
-	// delegate generation the drain gave up waiting on. A resumed generation
-	// under the same child session must not inherit the old gate.
-	drainAbandonedChildren map[string]drainAbandonedChild
-	// drainGraceChildren holds delegates whose first grace window completed and
-	// whose second continuous-stall window is in progress. It is transient to one
-	// DrainJobTree invocation and generation-scoped for the same reason as the
-	// final abandonment record.
-	drainGraceChildren map[string]drainGraceChild
 	// childCommittedSendMu guards childCommittedSendChildren. It is a leaf lock of
 	// its own — nothing is acquired under it — and is deliberately separate from
-	// drainAbandonedMu so the send-start claim never couples to drain state.
+	// delegateDrain so the send-start claim never couples to drain state.
 	// LOCK ORDER: leaf.
 	childCommittedSendMu sync.Mutex
 	// childCommittedSendChildren holds the child SESSION ids with a committed send
@@ -590,45 +521,44 @@ type Session struct {
 	// held together with (never instead of) the per-subagent `driving` claim: the
 	// id-keyed claim covers the pre-resolve stretch, `driving` covers the
 	// post-resolve stretch and the handoff to the run.
-	childCommittedSendChildren    map[string]struct{}
-	toolEventsWG                  sync.WaitGroup                       // in-flight ToolCallStart/End emit pairs; Close() joins before closing events
-	sendersWG                     sync.WaitGroup                       // detached event emitters (subagent runs, session namer); Add happens under mu gated on closing so it happens-before Close()'s join
-	disposeWG                     sync.WaitGroup                       // in-flight in-turn dispose ops (manage_worktree op=dispose); admitted via beginDispose() under mu gated on closing so the Add happens-before Close()'s join, then Close() joins before draining (spec §P1)
-	disposeRetirement             []func()                             // anonymous same-session admissions; guarded by mu, including work begun before controller attachment
-	sweepWG                       sync.WaitGroup                       // in-flight P3 open-pass residue sweeps; the open timer callback Adds under mu gated on closing so the Add happens-before Close()'s join, then Close() joins before its own disposal (spec §P3)
-	envWork                       map[envWorkID]envWorkRecord          // admitted work that runs commands on the session's environment: a whole manage_worktree call (admitted at its dispatch), a swap's refresh (swapEnvAndRefresh), the cut of a delegate's isolation lane and the rollback that undoes it (prepareIsolation), and the deferred rollback a refused or failed op still owes after that swap returned; admitted under mu gated on closing so the admission happens-before Close()'s join, which Close() runs after its dispose and sweep joins and BEFORE the delegate-tree close, its own lane cleanup, the store closures and the environment cleanup — everything the admitted work is still using. Each record's label lets a close whose bounded join gives up name what it walked past; guarded by mu
-	envWorkDrained                chan struct{}                        // closed when the last envWork admission ends, and nil while none is live, so Close()'s join waits on exactly the admissions envWork records; guarded by mu
-	abandonedEnvs                 []*execenv.LocalExecutionEnvironment // environments swapped away from that are neither current nor parked (the clone between two enters); a child sharing one can still mint scratch on it, so close retains each; one entry per environment; guarded by mu
-	envWorkSeq                    uint64                               // last envWork handle issued; guarded by mu
-	laneSweepTimer                clock.Timer                          // one-shot P3 open-pass timer (top-level local sessions only), armed at open and stopped at close; guarded by mu
-	laneReLockRetryTimer          clock.Timer                          // one-shot resume re-lock retry timer for a restored subagent coordinator (which has no P3 open timer to piggyback on); armed at resume when a re-lock failed, stopped at close; guarded by mu
-	pendingReLock                 []isolationLane                      // own undisposed lanes whose resume re-lock failed and await one retry (P3 open timer for top-level, laneReLockRetryTimer for a subagent coordinator); guarded by mu
-	state                         SessionState
-	closing                       bool
-	turns                         int            // user input count (for MaxTurns enforcement)
-	turnBudgetWarningEmitted      bool           // five-turn warning has been queued or recovered from history
-	modelResponses                int            // LLM round-trip count (for meta.json turn_count)
-	createdAt                     time.Time      // stamped once at construction/restore; Meta() reads it rather than re-stamping "now" on every call
-	workMillis                    int64          // accumulated wall-clock work time across turns; seeded from SessionMeta on restore, mapped out via Meta()
-	turnStartedAt                 time.Time      // wall-clock instant the current turn began (stamped at the processing-begin transition); zero when no turn is in flight. Guarded by mu, like workMillis.
-	lastTurnEndedAt               time.Time      // when the last turn ended (stamped by endTurnLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu, like workMillis.
-	lastMessage                   string         // the opening of the last agent message the session wrote (S1d, noteAgentMessageLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu.
-	turnBoundaries                turnBoundaries // paired history indexes tracking the in-flight turn: inFlight is the N4 replay-provenance boundary, and image is one past the opening user turn whose attachments stay in an image-blind target's projection (#7719). Both capture and adjust together except a model switch picked during a quota wait moves only inFlight. Guarded by mu.
-	turnBaselineCaptured          bool           // admission captured both boundaries before opening steering; round zero must preserve them. Cleared at each input's start. Guarded by mu.
-	turnInputCarriesImages        bool           // the input the in-flight turn accepted carried image attachments. Their bytes stay on the outbound request even for an image-blind target, so the provider can answer them with its actionable refusal; every older user image is projected out for such a target (#7629). Guarded by mu.
-	history                       []schema.Turn
-	historyRevision               int                // bumped by every publishFoldedHistory publish and every other non-append history mutation (orphaned-tool-result repair, attention-turn replace/remove — see bumpHistoryRevisionLocked), never by an ordinary append. Lets a fold snapshot detect whether a competing publish OR mutation already happened since it started, distinct from the ordinary concurrent appends publishFoldedHistory's merge-back already tolerates. Guarded by mu.
-	persistedPairLog              []persistedPairRef // identifies the append/write pairs since the last fold publication, in append order: each ref names the transcript entry its persisted write recorded (ordinal, model) or that its write recorded nothing. publishFoldTransaction re-reads the recorded forms from the transcript when it rebuilds the post-marker rewrite tail, so the full forms are never retained here. Pruned wholesale by each successful publication. Guarded by mu.
-	persistedPairLogBase          int                // count of pair appends already pruned from persistedPairLog by fold publications; base+len(log) is the total pair-append count a fold snapshot captures as snapAppends. Guarded by mu.
-	newestPublishedFoldRevision   int                // publication sequence (historyRevision at publish) of the newest fold publication, set inside publishFoldTransaction's s.mu window. Last-write-wins deferred effects (compaction naming, task/artifact steering) are suppressed — at flush time and again at async naming completion — for any fold with an older publication revision: suppression binds to PUBLICATION order, never flush order, so an older fold flushing while the newest is published-but-unflushed stays silent, and the newest fold's own flush can never be suppressed. Guarded by mu.
-	responsesContinuationDisabled map[responsesContinuationDisabledKey]bool
+	childCommittedSendChildren  map[string]struct{}
+	toolEventsWG                sync.WaitGroup                       // in-flight ToolCallStart/End emit pairs; Close() joins before closing events
+	sendersWG                   sync.WaitGroup                       // detached event emitters (subagent runs, session namer); Add happens under mu gated on closing so it happens-before Close()'s join
+	disposeWG                   sync.WaitGroup                       // in-flight in-turn dispose ops (manage_worktree op=dispose); admitted via beginDispose() under mu gated on closing so the Add happens-before Close()'s join, then Close() joins before draining (spec §P1)
+	disposeRetirement           []func()                             // anonymous same-session admissions; guarded by mu, including work begun before controller attachment
+	sweepWG                     sync.WaitGroup                       // in-flight P3 open-pass residue sweeps; the open timer callback Adds under mu gated on closing so the Add happens-before Close()'s join, then Close() joins before its own disposal (spec §P3)
+	envWork                     map[envWorkID]envWorkRecord          // admitted work that runs commands on the session's environment: a whole manage_worktree call (admitted at its dispatch), a swap's refresh (swapEnvAndRefresh), the cut of a delegate's isolation lane and the rollback that undoes it (prepareIsolation), and the deferred rollback a refused or failed op still owes after that swap returned; admitted under mu gated on closing so the admission happens-before Close()'s join, which Close() runs after its dispose and sweep joins and BEFORE the delegate-tree close, its own lane cleanup, the store closures and the environment cleanup — everything the admitted work is still using. Each record's label lets a close whose bounded join gives up name what it walked past; guarded by mu
+	envWorkDrained              chan struct{}                        // closed when the last envWork admission ends, and nil while none is live, so Close()'s join waits on exactly the admissions envWork records; guarded by mu
+	abandonedEnvs               []*execenv.LocalExecutionEnvironment // environments swapped away from that are neither current nor parked (the clone between two enters); a child sharing one can still mint scratch on it, so close retains each; one entry per environment; guarded by mu
+	envWorkSeq                  uint64                               // last envWork handle issued; guarded by mu
+	laneSweepTimer              clock.Timer                          // one-shot P3 open-pass timer (top-level local sessions only), armed at open and stopped at close; guarded by mu
+	laneReLockRetryTimer        clock.Timer                          // one-shot resume re-lock retry timer for a restored subagent coordinator (which has no P3 open timer to piggyback on); armed at resume when a re-lock failed, stopped at close; guarded by mu
+	pendingReLock               []isolationLane                      // own undisposed lanes whose resume re-lock failed and await one retry (P3 open timer for top-level, laneReLockRetryTimer for a subagent coordinator); guarded by mu
+	state                       SessionState
+	closing                     bool
+	turns                       int               // user input count (for MaxTurns enforcement)
+	turnBudgetWarningEmitted    bool              // five-turn warning has been queued or recovered from history
+	modelResponses              int               // LLM round-trip count (for meta.json turn_count)
+	createdAt                   time.Time         // stamped once at construction/restore; Meta() reads it rather than re-stamping "now" on every call
+	workMillis                  int64             // accumulated wall-clock work time across turns; seeded from SessionMeta on restore, mapped out via Meta()
+	turnStartedAt               time.Time         // wall-clock instant the current turn began (stamped at the processing-begin transition); zero when no turn is in flight. Guarded by mu, like workMillis.
+	lastTurnEndedAt             time.Time         // when the last turn ended (stamped by endTurnLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu, like workMillis.
+	lastMessage                 string            // the opening of the last agent message the session wrote (S1d, noteAgentMessageLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu.
+	turnBoundaries              replay.Boundaries // paired history indexes tracking the in-flight turn: inFlight is the N4 replay-provenance boundary, and image is one past the opening user turn whose attachments stay in an image-blind target's projection (#7719). Both capture and adjust together except a model switch picked during a quota wait moves only inFlight. Guarded by mu.
+	turnBaselineCaptured        bool              // admission captured both boundaries before opening steering; round zero must preserve them. Cleared at each input's start. Guarded by mu.
+	turnInputCarriesImages      bool              // the input the in-flight turn accepted carried image attachments. Their bytes stay on the outbound request even for an image-blind target, so the provider can answer them with its actionable refusal; every older user image is projected out for such a target (#7629). Guarded by mu.
+	history                     conversation.History
+	historyRevision             int // bumped by every publishFoldedHistory publish and every other non-append history mutation (orphaned-tool-result repair, attention-turn replace/remove — see bumpHistoryRevisionLocked), never by an ordinary append. Lets a fold snapshot detect whether a competing publish OR mutation already happened since it started, distinct from the ordinary concurrent appends publishFoldedHistory's merge-back already tolerates. Guarded by mu.
+	recorder                    conversation.Recorder
+	newestPublishedFoldRevision int // publication sequence (historyRevision at publish) of the newest fold publication, set inside publishFoldTransaction's s.mu window. Last-write-wins deferred effects (compaction naming, task/artifact steering) are suppressed — at flush time and again at async naming completion — for any fold with an older publication revision: suppression binds to PUBLICATION order, never flush order, so an older fold flushing while the newest is published-but-unflushed stays silent, and the newest fold's own flush can never be suppressed. Guarded by mu.
+	responsesContinuation       model.ContinuationState
 
 	// hydration memoizes the decoded payloads of recorded transcript lines by
 	// the immutable range that names them, for the turn that is running: the
 	// first request decodes each stub once, later rounds in the turn serve from
 	// the memo, and the sweep at a processed boundary resets it. Guarded by its
 	// own mu.
-	hydration transcriptHydration
+	hydration transcriptview.Hydration
 
 	// requestMeasurement is the history prefix and request shape the round's
 	// model request was prepared from. recordResponseUsage records the
@@ -641,7 +571,7 @@ type Session struct {
 	// Installed fresh at each round's start (so a round that fails before its
 	// model call cannot settle on the previous round's partial) and read by the
 	// settlement path after a terminal failure. Guarded by mu.
-	currentRoundRecorder *roundRecorder
+	currentRoundRecorder *model.Round
 
 	// salvagedTurnRound is the totalRounds value at the moment
 	// persistSalvagedTurn (Component 3 settlement) most recently appended a
@@ -670,33 +600,6 @@ type Session struct {
 	// removals and before the retries and teardown it can still publish through.
 	closeDrainHooksWG sync.WaitGroup
 
-	steeringQueue []steeringMessage
-	// steeringInFlight holds the client steers popSteeringHead has taken out of
-	// steeringQueue whose incorporation the store has not yet recorded
-	// (consumeSteeringMessage finalizes it after the transcript append lands).
-	// The store keeps such a steer accepted until then, so
-	// reflectDurableClientSteering must not put it back in the queue. The value
-	// is "" while the append is in flight, and the steer's terminal state --
-	// "incorporated", or "failed" for a skill selection that could not be
-	// prepared -- once the transcript holds it and only the store's write
-	// failed: recorded, and marked by reconcileRecordedSteering at the input's
-	// settle, the next wake, a Stop or restore. Guarded by mu.
-	steeringInFlight map[string]string
-	// steeringParked is set when an attempt to run pending user steering failed
-	// short of the model -- the append refused, the failure record refused,
-	// the carrier claim's write refused -- and cleared by the next wake sender
-	// (wakePendingUserInput: an accepted client mutation, attach, a store write
-	// that landed). While set, a wake the daemon had already buffered before
-	// the failure stands down instead of spending a second attempt on the same
-	// steer, and no autonomous turn runs while the steer is queued -- the
-	// drain ladder's notification and goal rungs, a deferred continuation,
-	// the settle's goal kick and the entry gate for a daemon-started
-	// notification or continuation all stand down (steeringParkedNow) -- so
-	// nothing drains it under a turn id that is not its receipt's. Guarded by
-	// mu.
-	steeringParked   bool
-	visionTurnOwners []*struct{ _ byte }
-
 	// activeProvenance is the causal provenance carried by the input currently
 	// being processed. It is stamped onto every event the turn emits, reset to
 	// empty on each new external top-level input, and unioned with consumed
@@ -706,41 +609,40 @@ type Session struct {
 	// recent processing boundary. Subagent follow-up turns use it to preserve
 	// watch keys accumulated during the just-finished run.
 	completedInputProvenance provenance.Causal
+	// unrenewedSessionMessageIDs retains the distinct peer-message IDs
+	// accumulated since the most recent human user turn, so autonomous
+	// continuations cannot reset the peer-exchange cap without human input.
+	unrenewedSessionMessageIDs []string
 
-	// inputQueue holds messages submitted via Enqueue while a turn is in
-	// flight. Kata 111a: text typed during a running turn returns to the
-	// user immediately and is processed as a fresh user turn once the
-	// active turn completes. DrainAsSteer (kata 0bq1) collapses any queued
-	// messages into a single steering message sent to the in-flight turn.
-	// Each entry carries text plus any attached images (kata t5j6) so the
-	// composer can queue image-bearing messages alongside text.
-	inputQueue []queuedInput
-	// queueEventsMu makes an inputQueue mutation and its EventQueueChanged emit
-	// atomic to external observers (the client-mutation queue handlers/pop/pushQueueHead).
+	// inbox holds the in-memory input and steering queues and the tracking
+	// state around them (inbox.go).
+	inbox admission.Inbox[ImageAttachment]
+	// queueEventsMu makes an inbox input-queue mutation and its EventQueueChanged
+	// emit atomic to external observers (the client-mutation queue handlers/pop/pushQueueHead).
 	// LOCK ORDER: queueEventsMu > mu.
-	queueEventsMu sync.Mutex
+	queueEventsMu locktrace.Mutex
 	// publishedQueueRevision is guarded by queueEventsMu and prevents a late
 	// publisher from installing a queue projection older than one already
 	// emitted.
 	publishedQueueRevision uint64
 	// queuePersistMu serializes persistQueuesSnapshot's own snapshot-then-write
-	// critical section. inputQueue's mutators already serialize end-to-end via
-	// queueEventsMu (held across their persist call too), but steeringQueue's
-	// mutators (trySteerEnqueue/drainSteering/prependSteering) release mu before
-	// persisting and share no other lock — without this, two concurrent
-	// steering mutations could race their disk writes: the slower call's
+	// critical section. The inbox input queue's mutators already serialize
+	// end-to-end via queueEventsMu (held across their persist call too), but
+	// the steering queue's mutators (trySteerEnqueue/drainSteering/prependSteering)
+	// release mu before persisting and share no other lock — without this, two
+	// concurrent steering mutations could race their disk writes: the slower call's
 	// snapshot (read before the lock, in a naive design) could land on disk
 	// AFTER a faster call's newer one, reverting the file to a stale state even
 	// though both mutations are safely applied in memory. Nesting is strict and
 	// one-directional (queuePersistMu, then briefly mu, for the snapshot copy;
 	// never the reverse, and never held across any other Session lock), so it
 	// cannot invert against queueEventsMu > mu or responseSideEffectsMu > mu.
-	queuePersistMu sync.Mutex
+	queuePersistMu locktrace.Mutex
 	// clientMutations owns the durable retry-safe mutation journal and its
 	// materialized client-side queue projection. It has its own serializer;
 	// callers must not hold Session.mu while reserving or updating it because
 	// persistence performs filesystem I/O.
-	clientMutations       *clientMutationStore
+	clientMutations       *mutationstore.Store
 	clientMutationsInitMu sync.Mutex
 	// clientMutationTranscriptAppend is a deterministic test seam for the
 	// durable append boundary. Nil in production.
@@ -770,17 +672,10 @@ type Session struct {
 	// recoveredTurnID is the ActiveTurnID the durable client-mutation snapshot
 	// named when this process restored the session, and only when the pending
 	// execution that owns it is a client turn/start. That start is the user
-	// turn a dead process left mid-flight, which restore reclaims and re-runs;
-	// a follow-up turn/start behind it is the user speaking again, so
-	// AcceptClientMutationStart admits it once the inherited turn is actually
-	// running (see recoveredTurnRunning).
-	//
-	// A queue-origin turn (a queued message that was mid-run at the crash)
-	// deliberately leaves this empty even though it also leaves ActiveTurnID
-	// set: no follow-up is admitted behind it. The claim path prefers starts,
-	// so a follow-up start admitted behind an inherited queue turn would wait
-	// for a claim that can never come. It stays refused, which is the pre-fix
-	// behaviour.
+	// turn a dead process left mid-flight, which restore reclaims and re-runs.
+	// The claim path runs it before every start accepted behind it, also when
+	// its id carries no place in the accepted order, and gives its claim back
+	// once when its run fails before its message is recorded.
 	//
 	// It is a per-process fact and is deliberately never persisted. A turn id
 	// is never reused, so the field needs no clearing: once the inherited turn
@@ -791,19 +686,17 @@ type Session struct {
 	// failedClosed is set when a served session fails closed
 	// (session_fail_closed.go).
 	failedClosed failClosedState
-	// transcriptCreateErr is why the session's transcript could not be
-	// created, nil when it was (or none was wanted). Set once at construction.
-	transcriptCreateErr error
+	// disk is the wait for a disk that refused a write (session_disk_wait.go).
+	disk diskWait
 	// userInputEntry is the 1-based entry index of the latest USER_INPUT
 	// entry the session recorded, 0 before one is; guarded by mu.
 	userInputEntry int
-	// lastRecorded is the entry ordinal of the session's latest transcript
-	// write, unset when it recorded nothing; guarded by mu and meaningful only
-	// inside the attentionMu hold that made the write.
-	lastRecorded recordedOrdinal
 	// openPendingExecutions holds the executions restore found open and left
 	// open because pending client work owns them; guarded by mu.
 	openPendingExecutions map[string]bool
+	// cutOffRounds holds the last round of each execution pending client work
+	// will run again; guarded by mu. See resumeCutOffRound.
+	cutOffRounds map[string]*recordedRound
 	// recordedExecutions holds the TurnID of every execution turn this
 	// session's transcript records, so one that runs again reopens; guarded
 	// by mu.
@@ -823,32 +716,20 @@ type Session struct {
 	// executionStarted is called with each execution's TurnID before its
 	// first entry is recorded; guarded by mu. See SetExecutionStartedFunc.
 	executionStarted func(turnID string)
+	// compactionRunning learns when a requested compaction starts and ends;
+	// guarded by mu. See SetCompactionRunningFunc.
+	compactionRunning func(running bool)
+	// requestedCompaction is the compaction a client asked for, until it is
+	// over; guarded by mu.
+	requestedCompaction *requestedCompaction
 	// transcriptRecorded is the recorded-entry hook installed on every writer
 	// the session attaches; guarded by mu. See SetTranscriptRecordedFunc.
 	transcriptRecorded func(transcript.Record)
-	// holdTranscriptPublications, while set, stops recordTranscriptLocked
-	// from publishing each recorded entry's length: the fold publication
-	// transaction holds every publication while it may still take its own
-	// lines back out (#1158), then publishes the one settled boundary — the
-	// published-length handoff is monotone, so an intermediate length that
-	// vanished with a retract must never reach it. Guarded by attentionMu,
-	// the door every write it gates runs under.
-	holdTranscriptPublications bool
-	transcriptFrontier         transcriptFrontierBinding
-	// executionFrontierMu is a leaf: the append hook never acquires Session.mu
-	// or emits while holding it. Sampling takes mu before this leaf.
-	executionFrontierMu sync.Mutex
-	executionFrontier   events.ExecutionFrontier
-	frontierWake        chan struct{}
-	frontierPending     []string
-	// frontierDeferred holds executions the history fenced behind a pending
-	// publication. They enter frontierPending only at that publication handoff,
-	// so a buffered wake cannot emit a turn the history cannot read yet.
-	frontierDeferred []string
-	frontierStopped  bool
-	// Armed only by constructors, never by bare Sessions or runtime writes.
-	frontierStartupPending bool
-	frontierEmitterWG      sync.WaitGroup // lifetime worker, joined at the event-stream close boundary
+	transcriptFrontier transcriptFrontierBinding
+	// announcements owns the recorded execution frontier and its first-record
+	// announcement queue. The recorded hook takes its leaf without Session.mu.
+	announcements     conversation.ExecutionAnnouncements
+	frontierEmitterWG sync.WaitGroup // lifetime worker, joined at the event-stream close boundary
 	// transcriptPublished runs after adoption, outside mu and the append lock,
 	// while attentionMu still excludes the next canonical mutation.
 	transcriptPublished func(int64, *appwire.ConversationProvenanceState)
@@ -991,55 +872,18 @@ type Session struct {
 	// value is the sequence part of the most recently issued stamp, minted
 	// inside the durable boot generation's range (session_quota_wait.go), so
 	// a wait always compares greater than an earlier one even when wall-clock
-	// instants collide or step back.
-	// steerArrivals counts accepted user steering and steerArrivalsDrained is
-	// its value as the latest steering drain began, so a wait can tell a
-	// steer that may not be in its request. Guarded by mu.
-	quotaWait            *quotaWait
-	quotaWakes           uint64
-	quotaWaitStamps      uint64
-	steerArrivals        uint64
-	steerArrivalsDrained uint64
+	// instants collide or step back. Guarded by mu.
+	quotaWait       *quotaWait
+	quotaWakes      uint64
+	quotaWaitStamps uint64
 
-	// askPending is the per-turn pending set of questions posted by ask_user
-	// calls this turn (spec §5.1): its length lets a round-boundary check tell
-	// whether the round just posted question(s). The transcript remains the
-	// durable, renderable record of the questions themselves; this slice exists
-	// only for that bookkeeping. Guarded by mu, like comm above. A restored
-	// session rebuilds this set from the transcript tail at restore time
-	// (deriveRestoredAskPending, session_init.go) so the holds keyed on it —
-	// the entry gate, the goal engine's arm-don't-kick paths, Compact's guard
-	// — survive a restart (ask-attention-tiering spec §2); it is not itself
-	// part of persisted SessionMeta.
-	askPending         []askQuestion
-	askPendingRevision uint64
-	bootGeneration     string
-
-	// awaitingAnswer records that the turn accepted a
-	// communicate(next="send_and_await_answer") reply: the session rests in
-	// SessionAwaiting because its human partner owes a free-form answer or
-	// action, with no ask_user question pending. awaitingAnswerTurnID is the
-	// turn whose reply the answer answers (schema.Turn.AnswerToTurnIDs), kept
-	// while the pause lasts. Both are guarded by mu and rebuilt by the restore
-	// backward walk (deriveRestoredState).
-	awaitingAnswer       bool
-	awaitingAnswerTurnID string
-
-	// askPendingCallArgs holds each pending ask_user call's own arguments
-	// (already normalized, spec §5.1's shape), one entry per call, in call
-	// order — appended alongside askPending by registerAskTool's Exec and
-	// cleared alongside it (clearAskPending). It exists for an external
-	// ask-responder (evener run --ask-responder, PendingAskArguments) that
-	// needs the full question detail (option details included) a live call
-	// carried: Session.Events() is best-effort (session_events.go: "a full
-	// buffer drops"), so a caller for whom missing a call would leave state
-	// permanently wrong — a real pending question it never answers — must
-	// read durable session state instead of the event stream. Guarded by
-	// mu, like askPending above. Not persisted or restored: a resumed
-	// session's pending questions are read back from askPending/the
-	// transcript, and this feature does not (yet) support --resume.
-	askPendingCallArgs [][]byte
-	askPendingCallIDs  []appwire.PendingAskCall
+	// questions owns the live pending ask_user set, the awaiting-answer pause,
+	// and the snapshot, identity, revision and hold decisions derived from
+	// them. Guarded by mu.
+	questions admission.PendingQuestions
+	// bootGeneration is the durable serving generation installed before input
+	// is served. Guarded by mu.
+	bootGeneration string
 
 	// steeringCarrierClaimClientMutationID is the client mutation id of the
 	// steer a claimed steering-carrier turn (acceptSteeringCarrierInput) is
@@ -1099,6 +943,7 @@ type Session struct {
 	treeCounter                      *treeCounter      // tree-wide running delegate-turn counter (spec §4)
 	driveCounter                     *treeCounter      // tree-wide drive-down turn counter, budgeted separately from spawns
 	subagents                        *subagentManager
+	lockTracer                       *locktrace.Tracer // shared by the root session and its descendants
 	delegateRestoreBeforeSideEffects func(*Session)
 	// delegateRestoreAfterCommit observes a cold attention restore after its
 	// commit and before the owner chain is restored. Test-only.
@@ -1128,38 +973,30 @@ type Session struct {
 	// schema). Set once during restore and read like cfg; empty otherwise.
 	restoredScratchTreeRoot string
 
-	// pendingJobNotifs is the durable per-parent queue of pending job-completion
-	// notifications. It is drop-safe and drained later by a notification turn.
-	// notifyFunc, when set by the server, kicks the drain; it stays nil here and a
-	// nil kick is a no-op.
+	// jobNotifs is the inbox owning the job notifications this session owes its
+	// model: the durable per-parent queue drained by a notification turn, the
+	// completions a dispatched request has not carried yet, the delivered
+	// count and the paced retry's accounting. notifyFunc, when set by the
+	// server, kicks the drain; it stays nil here and a nil kick is a no-op.
 	//
-	// Guarded by its own mutex; never taken while holding sub.mu. Where it is
-	// held together with the job manager mutex, jm.mu is taken FIRST and this
-	// one second.
-	pendingJobNotifsMu sync.Mutex
-	pendingJobNotifs   []jobNotification
+	// Guarded by its own mutex; never taken while holding sub.mu. The job
+	// manager releases jm.mu before its enqueue and wake hooks take this lock;
+	// routeWatchNotifications holds jobManager.watchNotifyMu across those
+	// hooks, so that mutex is the outer lock and this one is never held when
+	// jm.mu is taken.
+	pendingJobNotifsMu locktrace.Mutex
+	jobNotifs          delivery.Inbox[watchSendSettlement]
 	// jobStatusPolls backs the refusal of repeated job_status calls that carry no news.
 	jobStatusPolls jobStatusPolls
-	// jobNotifsAwaitingRequest holds the durable completions whose reminder
-	// is in the transcript but which no dispatched model request has carried
-	// yet. They settle as delivered when one is dispatched; until then they
-	// stay owed, so a turn that ends first leaves them to the next wake, which
-	// carries them without writing their reminder again. Guarded by
-	// pendingJobNotifsMu.
-	jobNotifsAwaitingRequest []awaitedJobNotification
-	// jobNotifsDelivered counts the job notifications acceptNotificationInput
-	// has delivered to the model over the session's lifetime. The one-shot
-	// drain reads it across an undisposed-job announcement turn: growth means a
-	// completion rode that request, so the reply is an answer, not
-	// housekeeping. Guarded by pendingJobNotifsMu.
-	jobNotifsDelivered uint64
 	// notifyWakeHolds counts in-flight holdJobNotificationWake holds, and
 	// notifyWakeDeferred records that a wake was suppressed while held. Guarded
 	// by pendingJobNotifsMu.
 	notifyWakeHolds    int
 	notifyWakeDeferred bool
 	notifyFunc         func()
-	jobNotifyRetry     backoffTimer
+	// notifyWakeRefused is true while a notification wake the entry gate
+	// refused has not been followed by a notification turn. Guarded by mu.
+	notifyWakeRefused bool
 	// jobNotifyCallbacks counts in-flight scheduled notification retry
 	// callbacks, including callbacks begun before retirement controller
 	// attachment. Guarded by pendingJobNotifsMu.
@@ -1203,7 +1040,7 @@ type Session struct {
 	// or fails visibly; a restore covers the same window from the durable
 	// input record (reconcilePendingSkillSelections), and this list is the
 	// in-process retry. Guarded by mu.
-	pendingSkillAdmissions []*skillActivationBatch
+	pendingSkillAdmissions []*skillstate.Batch
 
 	// MCP server connections
 	mcpMgr   *mcp.Manager
@@ -1292,23 +1129,17 @@ type Session struct {
 	projectDocs          []ProjectDoc
 	projectDocsTruncated bool
 
-	// read-before-write guardrail
-	readFiles   map[string]bool
-	readFilesMu sync.RWMutex
-	// fileStamps records the last observed (size, mtime) stamp per resolved
-	// path from a successful read or write in this session. Guarded by
-	// readFilesMu.
-	fileStamps map[string]readStamp
-	// priorReads remembers the line ranges already read from each read_file
-	// path, with the file's state and the turn of each read. Guarded by
-	// readFilesMu.
-	priorReads map[string][]priorReadSpan
+	// readHistory holds the read-before-write markers, the last observed
+	// stamp per resolved path and the line ranges already read from each
+	// read_file path. Guarded by readFilesMu.
+	readFilesMu tracedRWMutex
+	readHistory readhistory.History
 
 	// SESSION_END deduplication: emitted exactly once across ProcessInput and Close.
 	// Guarded by mu; read and written only in session_end.go.
 	sessionEndEmitted bool
 
-	naming sessionName
+	naming naming.State
 
 	nameSessionFromTextFunc func(context.Context, string, string) error
 
@@ -1345,39 +1176,9 @@ type Session struct {
 	// It also widens turnInFlightLocked to the whole input call, which is how
 	// SetModel decides a pick arrived mid-input and must queue for the boundary.
 	goalInTurn bool
-	// pendingModels holds the model switches requested while an input was in
-	// flight (SetModel's queue path), together with the live listing each
-	// pick-time preflight fetched, so the boundary application reuses it
-	// instead of enumerating again. Insertion order means nothing: the applier
-	// takes the newest entry by issue (popNewestPendingModelLocked), and the
-	// processing boundary applies it (applyPendingModelSwitch) so the next turn
-	// runs on the newest one that survives its own deferred validation. An
-	// empty slice queues nothing. Guarded by s.mu.
-	pendingModels []pendingModelSwitch
-	// modelPickSeq is the issue counter for model picks: SetModel stamps the
-	// current value under s.mu on every admission, so each pick - accepted or
-	// rejected - owns a unique, monotonic id. Guarded by s.mu.
-	modelPickSeq uint64
-	// modelPickAccepted is the issue of the newest pick an acceptance point
-	// committed: a profile swap. A pick whose issue is older was superseded by
-	// a newer accepted choice and drops at its commit check, and a queued
-	// entry older than it is not applied. A store and a busy re-queue both
-	// leave it alone: neither has passed the boundary's deferred history
-	// check, so neither may cancel another pick. Validation failures never
-	// advance it, so a rejected pick cannot cancel an earlier accepted one.
-	// Guarded by s.mu.
-	modelPickAccepted uint64
-	// modelValidating is the pick the boundary has popped and is applying:
-	// accepted, but in neither pendingModels nor the profile until the
-	// application settles (commit, re-queue, drop, or retraction), every
-	// outcome of which replaces the advertised pair itself. ReportedModelRef
-	// keeps naming it through that window so a synchronous read racing the
-	// boundary cannot regress to the pre-pick model after the acceptance was
-	// published - but only while the committed watermark (modelPickAccepted)
-	// has not passed it: a newer pick that commits while this one validates
-	// owns the advertised pair instead, so the validating pick must not
-	// shadow it. Guarded by s.mu.
-	modelValidating *pendingModelSwitch
+	// modelSelection owns the session's model-pick ordering, queued and
+	// validating choices, and acceptance. Guarded by s.mu.
+	modelSelection modelSelection
 	// modelSwitchPublishMu serializes a switch application's commit through
 	// its publication - the profile swap, the marker record, and the
 	// EventModelChanged emit - so publications land in the order their swaps
@@ -1386,7 +1187,7 @@ type Session struct {
 	// and suppressing the committed publication on its behalf would leave the
 	// session running a model no event ever named. Lock order: acquired
 	// before s.mu, never the other way.
-	modelSwitchPublishMu sync.Mutex
+	modelSwitchPublishMu locktrace.Mutex
 	// goalDependentsHeld records that the just-finished turn held its goal
 	// continuation because wake-pending dependents (running delegates or
 	// supervised background jobs) guarantee a future wake, so settleGoalOnIdle
@@ -1408,8 +1209,8 @@ type Session struct {
 	// per-continuation turn state from admission to armGoalContinuation.
 	// goalHandoff carries the drain-local stop-versus-cut decision to the next
 	// admission attempt (see session_goal.go). Guarded by s.mu.
-	contGoalIdentity goalIdentity
-	goalHandoff      goalHandoff
+	contGoalIdentity goal.Identity
+	goalHandoff      goal.Handoff
 	contLoopBefore   int
 	contLoopTracked  bool
 	contStoodDown    bool
@@ -1429,21 +1230,8 @@ type Session struct {
 	// operation persisted on the skill lifecycle snapshot
 	// (skillLifecycle.PendingCompaction), which applyPendingForceCompact reads
 	// for instructions and resumeSkillCompaction re-arms after a restart.
-	pinnedNoteText string // note awaiting handoff at the next compaction (agent- or elicitor-authored); injected verbatim then cleared
-	pinnedNoteGen  uint64 // bumped on every pinnedNoteText set/clear/claim; lets a fold's publication claim consume exactly the note it captured, never a newer one pinned mid-fold. Guarded by mu.
-	// shared-notes state (human/agent whiteboards plus URL list)
-	agentNote   string              // agent's session whiteboard (a short capsule in lines); persisted via Meta().AgentNote. Guarded by mu.
-	sessionURLs []schema.SessionURL // agent-curated session URL list; persisted via Meta().SessionURLs. Guarded by mu.
-	// notesCommitted is the last committed notes cut — human note, agent note,
-	// URL list, and ever-projected flag installed together. Readers (Meta, the
-	// projection snapshot, notes_read) take one atomic load, so they never
-	// straddle a mutation and never observe a value whose metadata save has not
-	// landed. Publishers store a new cut only at commit points: session
-	// construction/restore, after a notes mutation's metadata save returns nil,
-	// when SetHumanNote commits, and when a projection marks the store as ever
-	// projected. The live fields above remain the staging store for mutators;
-	// this pointer is the readers' view. The value is never mutated in place.
-	notesCommitted                    atomic.Pointer[committedNotesState]
+	pinnedNoteText                    string // note awaiting handoff at the next compaction (agent- or elicitor-authored); injected verbatim then cleared
+	pinnedNoteGen                     uint64 // bumped on every pinnedNoteText set/clear/claim; lets a fold's publication claim consume exactly the note it captured, never a newer one pinned mid-fold. Guarded by mu.
 	pendingInstructions               string // transient compaction_instructions copy for the round-tail trigger; the persisted forced operation is the durable owner
 	forceRequested                    bool   // a compaction is requested for this round tail (transient trigger; re-armed from a persisted forced operation at resume)
 	nudgedSinceCompact                bool   // warning-nudge latch; reset on any compaction
@@ -1461,83 +1249,34 @@ type Session struct {
 	transcript *transcript.Writer
 	// attentionMu serializes transcript-backed attention resolution for this
 	// resident Session. The transcript remains the only stored attention state.
-	attentionMu               sync.Mutex
+	attentionMu               locktrace.Mutex
 	attentionCallbacks        int // guarded by attentionMu; includes pre-retirement-attachment callbacks
-	delegateDeliveryMu        sync.Mutex
+	delegateDeliveryMu        locktrace.Mutex
 	delegateDeliveryCommits   map[string][]*delegateToolResultCommit
 	pendingDelegateDeliveries []delegateDeliveryPlan
 	// attentionFoldCursor is the incremental fold of this Session's own
 	// transcript behind its attention reads. Guarded by attentionMu.
-	attentionFoldCursor delegateAttentionFoldCursor
+	attentionFoldCursor attentionfold.Cursor
 	// rootAttentionWakeIDs is a process-local wake cache keyed by unresolved
 	// attention IDs from the root transcript. The transcript fold remains the
 	// sole durable authority; restart rebuilds this map from that fold.
 	rootAttentionWakeIDs map[string]struct{}
 	rootAttentionWake    bool
-	rootAttentionRetry   backoffTimer
+	rootAttentionRetry   backoff.Timer
 	// rootAttentionPaused records that a permanent provider failure deferred
 	// the pending root attention and the session has said so (see
 	// finishRootDelegateAttentionTurn); a delivery or a model switch ends
 	// the episode. Guarded by attentionMu.
 	rootAttentionPaused bool
-	// attentionCoveredIDs is the running turn's coverage set. Stage it per
-	// round, promote it on settle, and read it at turn finish; the contract
-	// lives on stagePresentedAttentionCoverage and unionCoveredAttention.
-	// Reset at each turn start.
-	attentionCoveredIDs map[string]struct{}
-	// attentionCoverageActive marks that the session is inside a turn's model
-	// round loop, so mid-turn compactions suppress attentionCoveredIDs while
-	// idle between-turn compactions keep still-pending turns intact. Guarded by
-	// attentionMu.
-	attentionCoverageActive bool
-	// attentionFoldedCovered holds pending attention turns that a mid-turn
-	// compaction suppressed from re-injection because a settled round of this
-	// turn already presented them (attentionCoveredIDs). If any remain
-	// durably unconsumed when the turn exits, settleFoldedCoveredAttention
-	// restores them into history so the retry wake still sees their content.
-	// Guarded by attentionMu; reset with attentionCoveredIDs at turn start.
-	attentionFoldedCovered []foldedCoveredAttentionTurn
-	// attentionStagedIDs is one round's candidate coverage: the attention
-	// the round's built request presents. The round loop promotes it into
-	// attentionCoveredIDs only when the round's call settles, so a failed
-	// or filtered round never credits an item the model saw in no settled
-	// call. Every request build re-stages it.
-	attentionStagedIDs map[string]struct{}
-	// attentionStagedInlineDeliveries is one round's candidate coverage for
-	// delegate results its request presented inline: the delivery ids named by
-	// the presented tool-results turns' DelegateDeliveryCommits. A reply that
-	// carried a held result as earlier_results consumes it with no attention
-	// turn, so its id is the only trace of what the round presented. Promoted
-	// and reset with attentionStagedIDs. Guarded by attentionMu.
-	attentionStagedInlineDeliveries map[string]struct{}
-	// attentionStagedDeltaInlineDeliveries is the subset of
-	// attentionStagedInlineDeliveries whose tool-results turn the planned
-	// responses-continuation delta carries. A delta presents only turns after
-	// its anchor, so an inline delivery staged from an earlier turn was not
-	// presented by this call and must not be adopted as if it were. Promoted
-	// and reset with the other staged sets. Guarded by attentionMu.
-	attentionStagedDeltaInlineDeliveries map[string]struct{}
-	// attentionCausesMergedIDs names the attention items whose causes have
-	// already joined the running turn's lineage: promoteStagedAttentionCoverage
-	// merges an item's cause at the first settled request that presents it, so
-	// a later request of the same turn re-presenting the item merges nothing.
-	// Reset at each turn start. Guarded by attentionMu.
-	attentionCausesMergedIDs map[string]struct{}
-	// attentionAcceptedID is the trigger of an accepted attention generation
-	// that no settled request has presented yet. The row stays in
-	// delegatestore until it is presented and consumed, so this latch only
-	// records which row the generation carries. Guarded by attentionMu.
-	attentionAcceptedID string
-	// attentionAcceptedCause is the cause of attentionAcceptedID, kept for the
-	// request that presents it (promoteStagedAttentionCoverage). Guarded by
-	// attentionMu.
-	attentionAcceptedCause *provenance.Causal
-	// attentionAwaitingResolution names the rows a settled request of an
-	// earlier turn presented whose journal resolution append failed. The model
-	// already read them, so they must not trigger another model request; a
-	// paced retry resolves them in delegatestore, and only then may the row
-	// leave PendingAttention. Guarded by attentionMu.
-	attentionAwaitingResolution map[string]struct{}
+	// attentionCov owns what the running turn's settled requests presented:
+	// the coverage each request build stages, the credit a settled call
+	// takes, the accepted trigger's latch, the rows awaiting a durable
+	// resolution, and the turns a mid-turn compaction folded as presented.
+	// Stage it per round, promote it on settle, and read it at turn finish;
+	// the contracts live on stagePresentedAttentionCoverage,
+	// promoteStagedAttentionCoverage and unionCoveredAttention. Guarded by
+	// attentionMu; reset at each turn start.
+	attentionCov delivery.AttentionCoverage
 
 	// turnNameRetryMu guards turnNameRetry alone. The paced wake it schedules
 	// runs while the session goroutine is mid-stand-down, so it must not queue
@@ -1546,7 +1285,7 @@ type Session struct {
 	turnNameRetryMu sync.Mutex
 	// turnNameRetry paces the re-wake for a notification that stood down
 	// unnamed. See scheduleRunningTurnNameRetry (session_active_turn.go).
-	turnNameRetry backoffTimer
+	turnNameRetry backoff.Timer
 	// turnNameStoreUnhealthy latches the client-mutation-store failure warning
 	// to once per unhealthy episode. See warnStoreUnhealthyOnce.
 	turnNameStoreUnhealthy bool
@@ -1573,34 +1312,15 @@ type Session struct {
 	delegateAttentionWarnMu   sync.Mutex
 	delegateAttentionWarned   map[delegateAttentionWarning]string
 	delegateAttentionArmIDs   map[string]struct{}
-	delegateAttentionArmRetry backoffTimer
-	stableAttentionRetry      backoffTimer
+	delegateAttentionArmRetry backoff.Timer
+	stableAttentionRetry      backoff.Timer
 	delegateDeliveryWake      bool
 	delegateDeliveryPumping   bool
-	delegateDeliveryRetry     backoffTimer
-	// transcriptReady records that attachTranscript has run, i.e. that the
-	// session has finished deciding whether it has a transcript at all. Until
-	// then a turn has nowhere to go and is held in pendingTranscriptTurns; a
-	// nil writer AFTER the transition is a session that will never have one,
-	// and its turns are dropped rather than accumulated. Guarded by s.mu.
-	transcriptReady        bool
-	pendingTranscriptTurns []schema.Turn
+	delegateDeliveryRetry     backoff.Timer
 
-	// Cached tool definitions.
-	cachedToolDefs []llm.ToolDefinition
-	// Provider-facing full schemas for deferred stubs (by canonical name),
-	// rebuilt alongside cachedToolDefs and guarded by mu.
-	cachedDeferredFullDefs map[string]llm.ToolDefinition
-	// cachedToolDefsJSONBytes is cachedToolDefs' serialized length, measured
-	// where the defs are built so the token estimator can price them without
-	// re-serializing the list every round (#6406). It is written only where
-	// cachedToolDefs is, and must describe exactly the list beside it.
-	cachedToolDefsJSONBytes int
-	// toolDefsGen counts cachedToolDefs rebuilds. A saved input count covers the
-	// tool list and system prompt the request was measured with, so settlement
-	// reads this to notice a list that changed while the reply streamed.
-	// Guarded by mu.
-	toolDefsGen int
+	// toolAdvert is the installed version of the advertised tool surface; see
+	// toolcatalog.Advertisement. Guarded by mu.
+	toolAdvert toolcatalog.Advertisement
 
 	systemPromptOverride string
 	cachedSystemPrompt   string
@@ -1617,13 +1337,30 @@ type Session struct {
 	savedFallbackPrompt    string      // the launch prompt as restored, before any scrub
 }
 
+// nameLocks binds the session's locks to the tracer shared by its tree.
+func (s *Session) nameLocks() {
+	s.mu.Name("Session.mu", s.lockTracer)
+	s.responseSideEffectsMu.Name("Session.responseSideEffectsMu", s.lockTracer)
+	s.delegateDeliveryMu.Name("Session.delegateDeliveryMu", s.lockTracer)
+	s.metaSaveMu.Name("Session.metaSaveMu", s.lockTracer)
+	s.goalUpdateMu.Name("Session.goalUpdateMu", s.lockTracer)
+	s.notesUpdateMu.Name("Session.notesUpdateMu", s.lockTracer)
+	s.queueEventsMu.Name("Session.queueEventsMu", s.lockTracer)
+	s.queuePersistMu.Name("Session.queuePersistMu", s.lockTracer)
+	s.modelSwitchPublishMu.Name("Session.modelSwitchPublishMu", s.lockTracer)
+	s.attentionMu.Name("Session.attentionMu", s.lockTracer)
+	s.readFilesMu.Name("Session.readFilesMu", s.lockTracer)
+	s.announcements.LockIdentity().Name("executionAnnouncements.mu", s.lockTracer)
+	s.pendingJobNotifsMu.Name("Session.pendingJobNotifsMu", s.lockTracer)
+}
+
 type sessionDetachedProcess struct {
 	pid  int
 	done <-chan struct{}
 }
 
 // runningTurnReleaseRetryState paces the re-attempts of a release write the
-// client mutation store refused. It adds an attempt count to the backoffTimer
+// client mutation store refused. It adds an attempt count to the backoff.Timer
 // because this loop is finite: see runningTurnReleaseRetryLimit. Nothing
 // consults the timer's `active` flag -- every re-attempt is armed by the
 // failure of the one before it, so there is never a second arrival to
@@ -1631,12 +1368,10 @@ type sessionDetachedProcess struct {
 // landed.
 type runningTurnReleaseRetryState struct {
 	attempts int
-	backoffTimer
+	backoff.Timer
 }
 
 const (
-	jobNotificationRetryInitialDelay = 250 * time.Millisecond
-	jobNotificationRetryMaxDelay     = 5 * time.Second
 	// turnNameStoreRetryMaxDelay is the ceiling for the stand-down's re-wake
 	// when the client mutation STORE is what refused, rather than a name
 	// somebody holds. The two resolve on different timescales: a held name comes
@@ -1652,61 +1387,43 @@ const (
 	// broken mount forever because each poll costs only a wake; this loop holds
 	// the session's turn name, which no later turn can take until the write
 	// lands, so it ends -- and it ends in a diagnostic rather than in silence.
-	// Eight attempts against the jobNotificationRetryMaxDelay ceiling is a
+	// Eight attempts against backoff.MaxDelay is a
 	// little over twenty seconds of trying: long enough to ride out a transient
 	// write error, short enough not to sit on a state dir that will never be
 	// writable (kata fbmy).
 	runningTurnReleaseRetryLimit = 8
 )
 
-func (s *Session) enqueueJobNotification(n jobNotification) {
+func (s *Session) enqueueJobNotification(n delivery.JobNotification) {
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
 	s.appendOrFoldJobNotificationLocked(n)
 }
 
-// appendOrFoldJobNotificationLocked appends n to the pending queue, or, for a
-// timer tick whose watch already has a pending non-terminal entry, adds its
-// fires to that entry instead. Non-timer notifications take the fast path.
-// The folded entry takes the UNION of both lineages: the notification turn
-// stamps the union of what it delivers, so keeping only the survivor's
-// provenance would narrow the turn's lineage every time a tick folded.
-// The caller holds pendingJobNotifsMu; this must never take jm.mu, because
-// the established order is jm.mu then pendingJobNotifsMu.
-func (s *Session) appendOrFoldJobNotificationLocked(n jobNotification) {
+// appendOrFoldJobNotificationLocked queues n behind pendingJobNotifsMu. A
+// notice is news for its job, so the job_status polls that would refuse a
+// repeat are dropped first. The caller holds pendingJobNotifsMu. This method
+// must never take jm.mu: the job manager releases it before calling the
+// session's enqueue and wake hooks.
+func (s *Session) appendOrFoldJobNotificationLocked(n delivery.JobNotification) {
+	s.forgetJobStatusPolls(n)
+	s.jobNotifs.Enqueue(n)
+}
+
+// forgetJobStatusPolls drops the job_status refusal state a notice makes
+// stale: its news answers what a repeated poll would ask for. The caller
+// holds pendingJobNotifsMu.
+func (s *Session) forgetJobStatusPolls(n delivery.JobNotification) {
 	if n.JobID == "" {
 		// A self timer is about no one job: the recheck it schedules is news
 		// for every running target.
 		s.jobStatusPolls.forgetAll()
-	} else {
-		s.jobStatusPolls.forget(n.JobID)
+		return
 	}
-	if n.WatchID != "" && !n.Terminal {
-		for i := range s.pendingJobNotifs {
-			p := &s.pendingJobNotifs[i]
-			if p.WatchID == n.WatchID && !p.Terminal {
-				p.Fires += n.Fires
-				p.Provenance = provenance.Union(p.Provenance, n.Provenance)
-				return
-			}
-		}
-	}
-	// A long-running-jobs reminder is a snapshot of the due silent jobs when it
-	// was built, so a newer one replaces any still undelivered rather than
-	// queueing behind it, carrying forward any earlier-listed jobs that are
-	// still running in the same silent stretch (including their cap notice).
-	if n.isLongRunningJobsReminder() {
-		for _, existing := range s.pendingJobNotifs {
-			if existing.isLongRunningJobsReminder() {
-				n = mergeLongRunningJobsReminder(existing, n)
-			}
-		}
-		s.pendingJobNotifs = slices.DeleteFunc(s.pendingJobNotifs, jobNotification.isLongRunningJobsReminder)
-	}
-	s.pendingJobNotifs = append(s.pendingJobNotifs, n)
+	s.jobStatusPolls.forget(n.JobID)
 }
 
-func (s *Session) enqueueJobNotificationAndNotify(n jobNotification) {
+func (s *Session) enqueueJobNotificationAndNotify(n delivery.JobNotification) {
 	s.pendingJobNotifsMu.Lock()
 	s.appendOrFoldJobNotificationLocked(n)
 	held := s.notifyWakeHolds > 0
@@ -1724,14 +1441,7 @@ func (s *Session) consumeJobNotification(jobID string) {
 		return
 	}
 	s.pendingJobNotifsMu.Lock()
-	kept := s.pendingJobNotifs[:0]
-	for _, notification := range s.pendingJobNotifs {
-		if notification.JobID == jobID && !notification.isWatch() {
-			continue
-		}
-		kept = append(kept, notification)
-	}
-	s.pendingJobNotifs = kept
+	s.jobNotifs.Consume(jobID)
 	s.pendingJobNotifsMu.Unlock()
 }
 
@@ -1762,29 +1472,20 @@ func (s *Session) holdJobNotificationWake() func() {
 	}
 }
 
-func (s *Session) requeueJobNotifications(notifs []jobNotification) {
+func (s *Session) requeueJobNotifications(notifs []delivery.JobNotification) {
 	if len(notifs) == 0 {
 		return
 	}
 	s.pendingJobNotifsMu.Lock()
-	rest := s.pendingJobNotifs
-	s.pendingJobNotifs = nil
-	for i := range notifs {
-		s.appendOrFoldJobNotificationLocked(notifs[i])
-	}
-	for i := range rest {
-		s.appendOrFoldJobNotificationLocked(rest[i])
-	}
+	s.jobNotifs.Requeue(notifs, s.forgetJobStatusPolls)
 	s.scheduleJobNotificationRetryLocked()
 	s.pendingJobNotifsMu.Unlock()
 }
 
-func (s *Session) drainJobNotifications() []jobNotification {
+func (s *Session) drainJobNotifications() []delivery.JobNotification {
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	drained := s.pendingJobNotifs
-	s.pendingJobNotifs = nil
-	return drained
+	return s.jobNotifs.Drain()
 }
 
 // stableChildTurnNeedsLease reports whether this turn is running on a stable
@@ -1830,7 +1531,7 @@ func (s *Session) stableChildTurnNeedsLease(ctx context.Context) bool {
 //
 // No flag distinguishes "this notice may run without a lease". The structural
 // predicate is the child's ownership (stableChildTurnNeedsLease) plus the
-// notice's kind (jobNotification.isWatch).
+// notice's kind (delivery.JobNotification.IsWatch).
 
 // deferUnleasedWatchNotices is THE RULE's one split point. On a leased turn it
 // does nothing: the lease is the presentation a watch notice waits for, so the
@@ -1858,14 +1559,14 @@ func (s *Session) deferUnleasedWatchNotices(ctx context.Context, jobNotifs []del
 	if !s.stableChildTurnNeedsLease(ctx) {
 		return jobNotifs
 	}
-	var retry []jobNotification
+	var retry []delivery.JobNotification
 	kept := jobNotifs[:0:0]
 	for _, d := range jobNotifs {
-		if !d.notification.isWatch() {
+		if !d.Notification.IsWatch() {
 			kept = append(kept, d)
 			continue
 		}
-		appended, err := s.persistDeferredWatchNotice(d.notification)
+		appended, err := s.persistDeferredWatchNotice(d.Notification)
 		if err != nil {
 			s.emit(warningDataFromError("persist deferred watch notice", err))
 			if !appended {
@@ -1874,7 +1575,7 @@ func (s *Session) deferUnleasedWatchNotices(ctx context.Context, jobNotifs []del
 				// durable. A notice that IS durable is not re-offered here: that
 				// would present it unleased as well as to the leased run that
 				// row already waits for.
-				retry = append(retry, d.notification)
+				retry = append(retry, d.Notification)
 				continue
 			}
 		}
@@ -1906,7 +1607,7 @@ const deferredWatchAttentionPrefix = "watchdefer:"
 // lineage for a condition fire. A notice with neither -- a send-rail diagnostic
 // -- keeps the coarser identity, because one repeated failure really is one item
 // and it has no delivery of its own to tell apart.
-func deferredWatchAttentionID(n jobNotification) string {
+func deferredWatchAttentionID(n delivery.JobNotification) string {
 	scope := n.WatchID
 	if scope == "" {
 		scope = n.OriginWatchID
@@ -1936,9 +1637,9 @@ func deferredWatchAttentionID(n jobNotification) string {
 // same notice into an unleased reminder while its durable row stayed pending, so
 // it would be presented unleased AND presented again by the leased run. The arm
 // retry owns that recovery; the caller must not re-offer the notice.
-func (s *Session) persistDeferredWatchNotice(n jobNotification) (appended bool, err error) {
+func (s *Session) persistDeferredWatchNotice(n delivery.JobNotification) (appended bool, err error) {
 	attentionID := deferredWatchAttentionID(n)
-	content := s.formatJobNotificationReminder([]deliverableJobNotification{{notification: n}})
+	content := s.formatJobNotificationReminder([]deliverableJobNotification{{Notification: n}})
 	if s.delegateController != nil {
 		// Register the notice's cause before the item can be presented: a
 		// runaway-watch diagnostic carries the chain the breaker stopped, and the
@@ -1968,13 +1669,7 @@ func (s *Session) persistDeferredWatchNotice(n jobNotification) (appended bool, 
 func (s *Session) peekNotifications() int {
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	return s.owedJobNotificationsLocked()
-}
-
-// owedJobNotificationsLocked counts the notifications a notification wake still
-// has to bring to the model. The caller holds pendingJobNotifsMu.
-func (s *Session) owedJobNotificationsLocked() int {
-	return len(s.pendingJobNotifs) + len(s.jobNotifsAwaitingRequest)
+	return s.jobNotifs.Owed()
 }
 
 // countJobNotificationsDelivered records n job notifications delivered to the
@@ -1985,7 +1680,7 @@ func (s *Session) countJobNotificationsDelivered(n int) {
 	}
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	s.jobNotifsDelivered += uint64(n)
+	s.jobNotifs.CountDelivered(n)
 }
 
 // jobNotificationsDelivered reports the lifetime count of job notifications
@@ -1993,7 +1688,7 @@ func (s *Session) countJobNotificationsDelivered(n int) {
 func (s *Session) jobNotificationsDelivered() uint64 {
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	return s.jobNotifsDelivered
+	return s.jobNotifs.DeliveredCount()
 }
 
 // SetNotifyFunc registers the callback the server uses to wake an idle session
@@ -2007,9 +1702,6 @@ func (s *Session) SetNotifyFunc(f func()) {
 	if f == nil {
 		return
 	}
-	s.pendingJobNotifsMu.Lock()
-	pending := s.owedJobNotificationsLocked() > 0
-	s.pendingJobNotifsMu.Unlock()
 	// The USER's steering and queued input both count as pending work here for
 	// the same reason the rest does. Either one accepted durably and then lost
 	// to a crash is rebuilt by restoreDurableClientMutationQueues, and nothing
@@ -2027,7 +1719,7 @@ func (s *Session) SetNotifyFunc(f func()) {
 	// the user, not work in progress, and waking for it at attach would restart
 	// the session and deliver the steer the user just stopped -- the open
 	// steering rail issue #174 closes (issue #146, Option C — park in place).
-	if pending || s.hasRunnableUserSteering() || s.queueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.pendingRootDelegateAttention() || s.hasPendingDelegateAttention() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) {
+	if s.hasRunnableUserSteering() || s.queueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.notificationWakeOwed() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) {
 		f()
 	}
 }
@@ -2063,15 +1755,16 @@ func (s *Session) beginJobNotifyCallback() (func(), error) {
 }
 
 func (s *Session) scheduleJobNotificationRetryLocked() {
-	if s.jobNotifyRetry.active {
+	delay, generation, armed := s.jobNotifs.ArmRetry()
+	if !armed {
 		return
 	}
-	delay, generation := s.jobNotifyRetry.arm()
 	s.sclock().AfterFunc(delay, func() {
 		// A reset cannot cancel this one-shot. Reject an already superseded
 		// firing before admission would create a lease and reset idle eligibility.
 		s.pendingJobNotifsMu.Lock()
-		stale := s.jobNotifyRetry.superseded(generation)
+		retry := s.jobNotifs.RetryState()
+		stale := retry.Superseded(generation)
 		s.pendingJobNotifsMu.Unlock()
 		if stale {
 			return
@@ -2087,8 +1780,7 @@ func (s *Session) scheduleJobNotificationRetryLocked() {
 			// resetJobNotificationRetry or a newer schedule, and re-arming it
 			// would resurrect a stale wake the owner already settled.
 			s.pendingJobNotifsMu.Lock()
-			if !s.jobNotifyRetry.superseded(generation) {
-				s.jobNotifyRetry.active = false
+			if s.jobNotifs.RearmRetryAfterRefusal(generation) {
 				s.scheduleJobNotificationRetryLocked()
 			}
 			s.pendingJobNotifsMu.Unlock()
@@ -2096,13 +1788,9 @@ func (s *Session) scheduleJobNotificationRetryLocked() {
 		}
 		defer release()
 		s.pendingJobNotifsMu.Lock()
-		// A reset may have landed between the precheck and admission.
-		if !s.jobNotifyRetry.fire(generation) {
-			s.pendingJobNotifsMu.Unlock()
-			return
-		}
-		pending := s.owedJobNotificationsLocked() > 0
-		s.jobNotifyRetry.settle(pending, delay, jobNotificationRetryMaxDelay)
+		// A reset may have landed between the precheck and admission; a firing
+		// it superseded wakes nothing.
+		pending := s.jobNotifs.FireRetry(generation, delay)
 		s.pendingJobNotifsMu.Unlock()
 		if pending {
 			s.notify()
@@ -2112,11 +1800,7 @@ func (s *Session) scheduleJobNotificationRetryLocked() {
 
 func (s *Session) resetJobNotificationRetry() {
 	s.pendingJobNotifsMu.Lock()
-	if s.owedJobNotificationsLocked() > 0 {
-		s.pendingJobNotifsMu.Unlock()
-		return
-	}
-	s.jobNotifyRetry.reset()
+	s.jobNotifs.ResetRetry()
 	s.pendingJobNotifsMu.Unlock()
 }
 
@@ -2170,19 +1854,6 @@ func (c communicateResult) quietBoundary() bool {
 	}
 }
 
-// sessionName holds the session's auto-generated display name and its
-// provenance. The namer goroutine (session_namer.go) assigns it; Meta and
-// Snapshot read it. Guarded by s.mu.
-type sessionName struct {
-	value          string    // display name ("" until assigned)
-	source         string    // provenance tag (sessionNameSource*)
-	updated        time.Time // when value last changed
-	set            bool      // a name has been assigned
-	promptPending  bool      // a naming LLM call is in flight
-	pending        int       // registered naming attempts, including compaction refreshes
-	quotaExhausted bool      // current model's allowance is spent; stop naming until SetModel
-}
-
 // forkInfo records a session's fork lineage — where it diverged from a parent
 // session. Set once at construction and read by Meta/Snapshot; the zero value
 // means "not a fork." Immutable after construction.
@@ -2220,32 +1891,6 @@ func (s *Session) StateDir() string { return s.stateDir }
 
 // Profile returns the session's current provider profile.
 func (s *Session) Profile() *provider.Profile { return s.currentProfile() }
-
-// ReportedModelRef is the model a client should be shown for this session
-// right now: the newest pick accepted for the turn boundary when one is
-// queued, else the pick whose boundary application is still validating and
-// that no committed pick has superseded, else the committed profile's pair.
-// thread/model/set's hook samples it inside the
-// server's critical section, so a pick accepted mid-turn is readable from
-// thread/read before its boundary commits it - the read half of the acceptance
-// SetModel publishes as EventNextModelChanged - and stays readable through
-// the application itself, whose settle is what replaces the pair. A pick
-// newer than the validating one that commits mid-application owns the sample,
-// so the pair never regresses from a committed choice to the pick it
-// superseded.
-func (s *Session) ReportedModelRef() (model, provider string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if newest := s.newestPendingModelIndexLocked(); newest >= 0 {
-		queued := s.pendingModels[newest].profile
-		return queued.Model(), queued.ID()
-	}
-	if validating := s.modelValidating; validating != nil && validating.seq > s.modelPickAccepted {
-		return validating.profile.Model(), validating.profile.ID()
-	}
-	p := s.profile
-	return p.Model(), p.ID()
-}
 
 // ReasoningEffort returns the session's current reasoning-effort configuration
 // (already normalized by SetReasoningEffort; empty means unset/default). The
@@ -2296,6 +1941,15 @@ func (s *Session) CostFor(ref string) *registry.Cost {
 	return res.Caps.Cost
 }
 
+// configSnapshot returns a copy of the config taken under s.mu, for a caller that
+// needs the whole value: copying it reads the settings that may change while a
+// turn runs. The caller must not hold s.mu.
+func (s *Session) configSnapshot() SessionConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg
+}
+
 // SetReasoningEffort updates the reasoning effort used for future LLM calls.
 // Takes effect on the next request (spec).
 func (s *Session) SetReasoningEffort(effort string) error {
@@ -2322,706 +1976,12 @@ func (s *Session) SetReasoningEffort(effort string) error {
 	return s.saveMeta()
 }
 
-// modelSwitchTarget is a switch's requested model together with the instance
-// the caller named, if any. The two halves are kept apart because a model id
-// may itself contain slashes: OpenRouter serves "anthropic/claude-opus-5" as
-// one of its own model ids, so the first segment of a joined ref does not say
-// which half was the instance. An empty provider means the caller named only a
-// ref and the current instance decides (SetModel's historic reading).
-type modelSwitchTarget struct {
-	provider string
-	model    string
-}
-
-// ref renders the target as the instance/model reference the resolver and the
-// live-listing calls take.
-func (t modelSwitchTarget) ref() string {
-	if t.provider == "" {
-		return t.model
-	}
-	return t.provider + "/" + t.model
-}
-
-// explicit reports whether the caller named the instance, in which case it
-// decides the target outright rather than the current profile.
-func (t modelSwitchTarget) explicit() bool { return t.provider != "" }
-
-// crossProviderFrom reports whether the target moves the session off base's
-// instance. An explicitly named instance decides it: the current instance may
-// serve the same model id under a namespaced name, and that must not keep it.
-func (t modelSwitchTarget) crossProviderFrom(base *provider.Profile) bool {
-	if t.explicit() {
-		return !strings.EqualFold(t.provider, base.ID())
-	}
-	return base.CrossProviderRef(t.model)
-}
-
-// resolveProfileForRef resolves a model ref to a *provider.Profile. When the
-// ref is classified as a cross-provider switch AND the session has a resolver,
-// the resolver is called. Otherwise the current profile's WithModel is used
-// (handles same-provider, strip, and keep cases).
-func (s *Session) resolveProfileForRef(base *provider.Profile, ref string) (*provider.Profile, bool, error) {
-	return s.resolveModelSwitchProfile(base, modelSwitchTarget{model: ref})
-}
-
-// resolveModelSwitchProfile resolves a switch target to the profile it lands
-// on. A target whose instance the caller named resolves on that instance, so a
-// model the current instance also serves under a namespaced id keeps neither
-// the model nor the instance: the reader picked the direct row. A target that
-// names only a ref keeps the historic classification (CrossProviderRef, then
-// WithModel).
-func (s *Session) resolveModelSwitchProfile(base *provider.Profile, target modelSwitchTarget) (*provider.Profile, bool, error) {
-	if target.crossProviderFrom(base) {
-		var resolved *provider.Profile
-		if s.resolveProfile != nil {
-			var err error
-			resolved, err = s.resolveProfile(target.ref())
-			if err != nil {
-				// The ref may qualify its instance instead of passing it
-				// separately, so the refusal names alternatives for whichever
-				// instance the resolver was asked about.
-				ref := registry.ParseRef(target.ref())
-				instance := ref.Instance
-				if instance == "" {
-					instance = s.client.DefaultProvider()
-				}
-				err = s.client.CodexRosterRefusal(instance, ref.Model, err)
-				return nil, false, err
-			}
-		}
-		if resolved != nil {
-			if cheapModelRef := base.CheapModelRefString(); cheapModelRef != "" {
-				resolved = provider.WithCheapModel(resolved, cheapModelRef)
-			}
-			return resolved, true, nil
-		}
-		if target.explicit() {
-			return nil, false, fmt.Errorf("provider %q is not configured", target.provider)
-		}
-	}
-	return base.WithModel(target.ref()), false, nil
-}
-
-// pendingModelSwitch is a switch picked mid-input, waiting for the turn
-// boundary. The primed instance and listing are the ones the pick-time
-// preflight fetched; the boundary's applyModelSwitch reuses them so a queued
-// switch costs one live enumeration, not two. The seq is the pick generation
-// SetModel stamped, which fences the boundary application against superseding
-// picks. popNewestPendingModelLocked's bool reports whether anything was queued.
-type pendingModelSwitch struct {
-	target         modelSwitchTarget
-	primedInstance string
-	primedListing  *llm.ModelListing
-	seq            uint64
-	// profile is the enriched profile the pick resolved to, the same one the
-	// at-rest path commits, and the one source of the pick's identity: the
-	// pair a client is shown while the pick waits for its boundary
-	// (ReportedModelRef) and the profile a commit publication that lands after
-	// this pick's acceptance re-announces from, so the visible selection moves
-	// back to the queue's newest choice instead of resting on the
-	// just-committed model until the pick's own boundary.
-	profile *provider.Profile
-}
-
-// modelSwitchFence bounds one switch application's commit to the pick that
-// started it. A zero value fences nothing (the immediate test seam).
-type modelSwitchFence struct {
-	// pickSeq is the issue SetModel stamped on this pick. At the commit
-	// point an issue that the acceptance watermark (modelPickAccepted) has
-	// passed means a newer accepted pick owns the outcome: the application
-	// drops instead of overwriting it.
-	pickSeq uint64
-	// queueWhenBusy re-queues the switch at the commit point instead of
-	// committing when a turn is in flight: the at-rest pickers' "land it at
-	// the next boundary" fallback, so a turn that started while the pick was
-	// still validating never has the profile swapped under it. The pending
-	// applier leaves it false - its own input call is the busy thing.
-	queueWhenBusy bool
-}
-
-// SetModel changes the model used for future LLM calls. An explicit provider
-// pins the target instance unambiguously (essential for upstream-namespaced
-// model IDs like OpenRouter's "anthropic/claude-opus-5"). An empty provider
-// ("") parses model as a bare model on the active instance or an
-// "instance/model" ref.
-//
-// Takes effect on the next request. Returns an error (without changing any
-// session state) when model is empty or cannot be resolved to a profile, when
-// the current history contains content the target can't represent (see
-// unrepresentableHistoryKinds), or when the target model fails live
-// membership validation (see validateModelSwitchMembership). On a successful
-// switch, cfg.ModelFallbacks entries that no longer validate against the new
-// profile are dropped and reported in the model-switch marker.
-//
-// A switch requested while an input is in flight does not swap the profile
-// under the running turn's rounds: it is validated as far as a moving session
-// allows, then queued and applied at the turn boundary, so the next turn -
-// typically the message the user was typing when they picked - runs on the new
-// model and the running turn finishes on the one it started with. Acceptance
-// publishes at once - EventNextModelChanged to subscribers, ReportedModelRef
-// to thread/read - the same immediate reflection an effort change gets; the
-// boundary's application then publishes the commit as EventModelChanged.
-// History representability is re-checked at that boundary against the settled
-// history; a switch that fails there surfaces as a transcript warning, is
-// dropped rather than retried, and its acceptance is retracted.
-func (s *Session) SetModel(provider, model string) error {
-	release, admissionErr := s.beginRetirementMutation("admission")
-	if admissionErr != nil {
-		return admissionErr
-	}
-	defer release()
-	target := modelSwitchTarget{provider: strings.TrimSpace(provider), model: strings.TrimSpace(model)}
-	if target.model == "" {
-		return errors.New("model is required")
-	}
-	s.mu.Lock()
-	if s.closingOrClosedLocked() {
-		s.mu.Unlock()
-		return nil
-	}
-	s.modelPickSeq++
-	pickSeq := s.modelPickSeq
-	if !s.turnInFlightLocked() {
-		s.mu.Unlock()
-		return s.applyModelSwitch(target, "", nil, modelSwitchFence{pickSeq: pickSeq, queueWhenBusy: true})
-	}
-	s.mu.Unlock()
-	return s.queueModelSwitch(target, pickSeq)
-}
-
 // turnInFlightLocked reports whether an input is being processed, from its
 // admission through the last drained turn. The state covers the rounds
 // themselves; goalInTurn widens it to the whole input call, including pre-turn
 // work and the gaps between a call's drained turns. Callers hold s.mu.
 func (s *Session) turnInFlightLocked() bool {
 	return s.state == SessionProcessing || s.goalInTurn
-}
-
-// queueModelSwitch records a mid-input switch for the turn boundary. The
-// pick-time validation mirrors the at-rest path as far as a moving session
-// permits: the ref must resolve (a typo or unknown instance errors now, at
-// the picker), and membership is preflighted against a live listing. The
-// unrepresentable-history preflight is deliberately skipped - history is
-// being appended to by the running turn - and re-run by the boundary's
-// applyModelSwitch against settled history, reusing the listing this preflight
-// fetched so the boundary pays no second enumeration.
-// A pick that passes and is stored is accepted, and acceptance is published
-// immediately (announceNextModel) even though the boundary applies it later:
-// an accepted pick the composer cannot see until the boundary reads to the
-// user as a pick that never happened.
-func (s *Session) queueModelSwitch(target modelSwitchTarget, pickSeq uint64) error {
-	primedInstance, primedListing := s.primeCodexRoster(target.ref())
-	fence := modelSwitchFence{pickSeq: pickSeq, queueWhenBusy: true}
-	s.mu.Lock()
-	if s.closingOrClosedLocked() {
-		s.mu.Unlock()
-		return nil
-	}
-	if !s.turnInFlightLocked() {
-		// The input ended while the preflight ran: the session is at rest, so
-		// the switch can apply directly instead of waiting for a boundary
-		// that already fired.
-		s.mu.Unlock()
-		return s.applyModelSwitch(target, primedInstance, primedListing, fence)
-	}
-	nextProfile, _, err := s.resolveModelSwitchProfile(s.profile, target)
-	if err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	client := s.client
-	s.mu.Unlock()
-
-	// The returned profile is the one the enumeration enriched with the live
-	// listing's rows - the same profile the at-rest path commits, and the one
-	// the accepted pick advertises: a gateway's live listing is the only place
-	// a model's reasoning tiers may appear, and announcing the pre-listing
-	// profile would show the composer an empty ladder until the boundary.
-	nextProfile, primedInstance, primedListing, err = resolveModelSwitchTarget(client, nextProfile, s.id, *s.providerAdapterTimeout(), primedInstance, primedListing)
-	if err != nil {
-		return err
-	}
-
-	s.mu.Lock()
-	if s.closingOrClosedLocked() {
-		s.mu.Unlock()
-		return nil
-	}
-	if !s.turnInFlightLocked() {
-		s.mu.Unlock()
-		return s.applyModelSwitch(target, primedInstance, primedListing, fence)
-	}
-	// Last pick wins, but only among picks that pass their own validation.
-	// Storing neither accepts the pick nor displaces an older queued one: the
-	// boundary's deferred history check still runs against settled history, so
-	// a store that advanced the acceptance watermark would let a pick that is
-	// about to be rejected cancel another, which is the outcome this queue
-	// exists to avoid. The watermark here only skips a store a newer pick has
-	// already committed; ordering is the pop's job (see
-	// popNewestPendingModelLocked), so a slow older pick still queues and can
-	// apply if the newer one fails its deferred check.
-	var announce *provider.Profile
-	if pickSeq > s.modelPickAccepted {
-		s.enqueuePendingModelLocked(pendingModelSwitch{target: target, primedInstance: primedInstance, primedListing: primedListing, seq: pickSeq, profile: nextProfile})
-		// A call waiting out the old model's usage limit retries on this
-		// one now rather than at the turn boundary it is waiting to reach.
-		s.wakeQuotaWaitLocked()
-		// The queue owns the visible choice, so only the entry the queue would
-		// pop next is announced: an older pick whose preflight finishes after a
-		// newer one queued announces nothing, because the newer pick's own
-		// announcement still stands and the late arrival must not move the
-		// composer's label backwards.
-		if newest := s.newestPendingModelIndexLocked(); newest >= 0 && s.pendingModels[newest].seq == pickSeq {
-			announce = s.pendingModels[newest].profile
-		}
-	}
-	s.mu.Unlock()
-	if announce != nil {
-		// The pick is accepted: the next turn runs on it, and a subscriber's
-		// label plus thread/read must say so now - the same accept-time
-		// reflection an effort change gets - instead of first at the
-		// boundary's commit publication.
-		s.announceNextModel(announce)
-	}
-	return nil
-}
-
-// enqueuePendingModelLocked records a switch for the boundary applier. Order is
-// decided at the pop by issue, not by insertion: an older pick can reach this
-// point after a newer one queued (a slow preflight), and it must not become the
-// newest choice merely by arriving last. Callers hold s.mu.
-func (s *Session) enqueuePendingModelLocked(entry pendingModelSwitch) {
-	s.pendingModels = append(s.pendingModels, entry)
-}
-
-// popNewestPendingModelLocked removes and returns the newest queued switch, the
-// one whose choice the next turn should run on. Entries strictly older than the
-// newest committed pick are dropped: that newer pick already owns the outcome,
-// so an older one must not apply over it. Callers hold s.mu.
-func (s *Session) popNewestPendingModelLocked() (pendingModelSwitch, bool) {
-	live := s.pendingModels[:0]
-	for _, entry := range s.pendingModels {
-		// Strictly older than the newest committed pick, so that pick owns the
-		// outcome and this one must not apply over it.
-		if entry.seq < s.modelPickAccepted {
-			continue
-		}
-		live = append(live, entry)
-	}
-	s.pendingModels = live
-	newest := s.newestPendingModelIndexLocked()
-	if newest < 0 {
-		s.pendingModels = nil
-		return pendingModelSwitch{}, false
-	}
-	entry := s.pendingModels[newest]
-	s.pendingModels = append(s.pendingModels[:newest], s.pendingModels[newest+1:]...)
-	return entry, true
-}
-
-// newestPendingModelIndexLocked is the one selection rule for which pending
-// pick owns the session's next turn: newest by issue, skipping the picks a
-// committed newer one superseded. popNewestPendingModelLocked applies it after
-// pruning superseded entries; ReportedModelRef applies it without touching the
-// queue. Callers hold s.mu.
-func (s *Session) newestPendingModelIndexLocked() int {
-	newest := -1
-	for i, entry := range s.pendingModels {
-		if entry.seq < s.modelPickAccepted {
-			continue
-		}
-		if newest < 0 || entry.seq > s.pendingModels[newest].seq {
-			newest = i
-		}
-	}
-	return newest
-}
-
-// applyPendingModelSwitch applies queued switches once no rounds remain. Its
-// callers are the input loop's two ownership points: before admitting each
-// turn (where the previous turn's deferred settlement has already run) and at
-// the idle tail after the input drains. The guard is the PROCESSING state
-// alone, not turnInFlightLocked, because goalInTurn is still set at both
-// sites for the input call that owns them. A failed application is reported
-// as a warning and dropped, not retried: the invalid choice stays visible in
-// the transcript while a re-pick re-enters the normal path. A superseded
-// application drops silently, and the loop then re-reads the queue: a newer
-// pick may have been accepted while the superseded one was still fetching,
-// and it must still land before the turn the caller is about to admit.
-func (s *Session) applyPendingModelSwitch() {
-	s.applyQueuedModelSwitches(false)
-}
-
-// applyQueuedModelSwitches is the shared pending applier. inWaitingCall is
-// its one caller that applies while the state is still processing: a model
-// call that waited out a usage limit (waitOutUsageLimit). The switch is what
-// lets that call retry on a model the spent allowance may not limit; the
-// call owns the input, and its round has started nothing the new profile
-// could be swapped under.
-//
-// The applier takes no retirement-admission lease of its own. Every caller
-// runs inside the input's "turn" lease: both input-loop sites are inside
-// processInputKindWithProvenance, which holds that lease through its deferred
-// apply, and the quota wait's call runs inside that input's rounds.
-// RetirementController.TryClaim enters "preparing" only while no lease is
-// active, so admission cannot close under this call. A nested lease here
-// could only ever be refused after the pop, with the pick already out of the
-// queue - the shape that lost an accepted pick in #6973.
-func (s *Session) applyQueuedModelSwitches(inWaitingCall bool) {
-	for {
-		s.mu.Lock()
-		if s.state == SessionProcessing && !inWaitingCall {
-			s.mu.Unlock()
-			return
-		}
-		pending, ok := s.popNewestPendingModelLocked()
-		// The popped pick is accepted but in neither the queue nor the profile
-		// for the whole application, so hold it as the advertised pair from the
-		// pop's own mutex hold: the thread/model/set hook's synchronous refresh
-		// samples concurrently, and a sample landing between two separate holds
-		// would find the pick in neither place and regress thread/read to the
-		// pre-pick model after the acceptance was published. Every settle below
-		// replaces the advertised pair itself - the committed profile, a
-		// re-queued entry, or the retraction.
-		if ok {
-			s.modelValidating = &pending
-		}
-		s.mu.Unlock()
-		if !ok {
-			return
-		}
-		err := s.applyModelSwitch(pending.target, pending.primedInstance, pending.primedListing, modelSwitchFence{pickSeq: pending.seq})
-		s.clearModelValidating()
-		if err != nil {
-			s.emit(events.WarningData{
-				Message: "queued model switch to " + pending.target.ref() + " did not apply: " + err.Error(),
-				Source:  "model_switch",
-			})
-			// The pick's own acceptance announcement named a model the session
-			// will not run. With nothing else queued, retract it to what the
-			// session actually runs so no surface keeps showing the failed
-			// pick; an older pick still queued announces itself when its own
-			// application settles here.
-			s.mu.Lock()
-			stillQueued := s.newestPendingModelIndexLocked() >= 0
-			s.mu.Unlock()
-			if !stillQueued {
-				s.announceNextModel(s.currentProfile())
-			}
-		}
-	}
-}
-
-// clearModelValidating retires the validating pick's hold on the advertised
-// pair. The caller has settled that application, and its outcome - the
-// committed profile, a re-queued entry, or the retraction announcement - now
-// owns the advertised pair on its own.
-func (s *Session) clearModelValidating() {
-	s.mu.Lock()
-	s.modelValidating = nil
-	s.mu.Unlock()
-}
-
-// announceNextModel publishes the session's next-turn model as an
-// EventNextModelChanged: the named profile's pair and reasoning ladder, over
-// the context settlement current right now. The running turn's profile is
-// untouched - the context figures stay the running model's, so a subscriber's
-// meter does not re-basis against a model that has not started a turn; the
-// boundary's EventModelChanged re-settles them against the new profile. The
-// caller holds no locks: the emit blocks on the authoritative consumer, and
-// that consumer reaches session state.
-func (s *Session) announceNextModel(profile *provider.Profile) {
-	s.mu.Lock()
-	if s.closingOrClosedLocked() {
-		s.mu.Unlock()
-		return
-	}
-	s.mu.Unlock()
-	// The figures are what thread/read answers for this same state
-	// (ContextStatus): one memoized sample, so a subscriber's meter and the
-	// status projection can never disagree about the running model's context.
-	usage, pressure := s.ContextStatus()
-	s.emit(events.NextModelChangedData{
-		Provider:               profile.ID(),
-		Model:                  profile.Model(),
-		ReasoningEffortLevels:  profile.ReasoningEffortLevels(),
-		SupportsReasoning:      profile.SupportsReasoning(),
-		DefaultReasoningEffort: profileDefaultReasoningEffort(profile),
-		ContextUsed:            usage.Used,
-		ContextWindow:          usage.Window,
-		ContextPressure:        pressure,
-		ContextAssumed:         usage.Assumed,
-		CompactionThreshold:    usage.CompactionThreshold,
-	})
-}
-
-// applyModelSwitch is SetModel's committed switch: resolve, validate against
-// settled history, swap the profile, record the marker turn, publish
-// EventModelChanged, and persist. The caller owns the retirement admission -
-// SetModel and the pending applier each hold one. A primed listing the caller
-// already fetched (the queue's pick-time preflight) is reused instead of a
-// fresh enumeration; nil primes here. The fence bounds the commit to the pick
-// that started it: a superseded pick drops, and an at-rest pick that finds a
-// turn in flight at the commit point queues for that turn's boundary instead
-// of swapping under it. The commit through the publication is serialized under
-// modelSwitchPublishMu, so the marker and event land in the order the swaps
-// committed; supersession is decided once, before the swap, so a committed
-// application always publishes - a newer pick that has only queued can still
-// fail its own deferred validation. The profile a commit replaces is read at
-// the commit itself: an earlier pick's application can move the session
-// through another provider while this one validates, so the
-// communicate-override carry, the provider-tool reconciliation, and the
-// marker's from-claim follow the transition that actually happened, never the
-// pick-time classification.
-func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance string, primedListing *llm.ModelListing, fence modelSwitchFence) error {
-	if primedListing == nil {
-		// A named Codex model may exist only in the target instance's live
-		// roster. List it before s.mu: the strict cross-provider resolve below
-		// runs under the lock and must stay a pure registry lookup, while the
-		// live rows this applies are what let it accept a model the bundled
-		// roster lags.
-		primedInstance, primedListing = s.primeCodexRoster(target.ref())
-	}
-	s.mu.Lock()
-	if s.closingOrClosedLocked() {
-		s.mu.Unlock()
-		return nil
-	}
-	nextProfile, _, err := s.resolveModelSwitchProfile(s.profile, target)
-	if err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	// Unrepresentable-history preflight: reject before any state changes when
-	// the target can't faithfully carry content kinds already in history.
-	if kinds := unrepresentableHistoryKinds(s.history, nextProfile.Protocol()); len(kinds) > 0 {
-		s.mu.Unlock()
-		return fmt.Errorf("cannot switch to %s: history contains content unrepresentable by that target (%s)", nextProfile.ID(), formatContentKinds(kinds))
-	}
-	client := s.client
-	s.mu.Unlock()
-
-	// Live model list is fetched once and reused for both metadata fill and
-	// the membership preflight below (see resolveModelSwitchTarget) — this
-	// rejects before any state changes when the target instance can
-	// enumerate its models and the requested model isn't among them. The
-	// instance and listing are kept for the fence's re-queue below.
-	nextProfile, listedInstance, listing, err := resolveModelSwitchTarget(client, nextProfile, s.id, *s.providerAdapterTimeout(), primedInstance, primedListing)
-	if err != nil {
-		return err
-	}
-
-	// The publication lock spans the commit through the publication, so a
-	// second application cannot commit - and so cannot publish - inside this
-	// application's swap-to-publication window: publications land in the order
-	// their swaps committed, and a committed swap always tells its own story.
-	// Supersession is decided once, below, before the swap - a pick the
-	// watermark has passed drops without committing, and a newer pick that has
-	// merely queued must not suppress a committed publication, because that
-	// queued pick can still fail its own deferred validation and leave nothing
-	// to correct the subscribers with.
-	s.modelSwitchPublishMu.Lock()
-	defer s.modelSwitchPublishMu.Unlock()
-	s.mu.Lock()
-	if s.closingOrClosedLocked() {
-		s.mu.Unlock()
-		return nil
-	}
-	if fence.pickSeq != 0 && s.modelPickAccepted > fence.pickSeq {
-		// A newer accepted pick superseded this one while it validated; the
-		// newer choice owns the outcome, so this application drops.
-		s.mu.Unlock()
-		return nil
-	}
-	if fence.queueWhenBusy && s.turnInFlightLocked() {
-		// A turn started while this at-rest pick was still validating. Queue
-		// for that turn's boundary instead of swapping the profile under it,
-		// carrying the listing this validation already fetched. Queuing is not
-		// accepting: the boundary re-runs the history check against the
-		// history the in-flight turn appended, so this pick can still be
-		// rejected there and must not cancel an older one in the meantime.
-		// The pop orders entries by issue, so it still applies before any
-		// older queued pick that survives.
-		s.enqueuePendingModelLocked(pendingModelSwitch{target: target, primedInstance: listedInstance, primedListing: listing, seq: fence.pickSeq, profile: nextProfile})
-		s.wakeQuotaWaitLocked()
-		s.mu.Unlock()
-		// Queued is accepted for the next boundary, so the pick is published
-		// the same moment the queue path above publishes one.
-		s.announceNextModel(nextProfile)
-		return nil
-	}
-	// Committing accepts the pick.
-	if fence.pickSeq > s.modelPickAccepted {
-		s.modelPickAccepted = fence.pickSeq
-	}
-	// The profile this commit actually replaces is the one the session runs
-	// right now: an earlier pick's application may have moved the session
-	// through another provider while this one validated, so every
-	// transition-relative fact - the communicate-override carry, the
-	// provider-tool reconciliation, and the marker's from-claim - is read
-	// here, under the commit lock, never from the pick-time snapshot.
-	commitPrev := s.profile
-	if target.crossProviderFrom(commitPrev) {
-		nextProfile = nextProfile.WithCommunicateOverridesFrom(commitPrev)
-	}
-	s.profile = nextProfile
-	// The namer's spent-allowance latch was learned against the profile being
-	// replaced, so it does not survive the swap (see
-	// forgetSessionNamerQuotaExhaustionLocked).
-	s.forgetSessionNamerQuotaExhaustionLocked()
-	if s.contextMgr != nil {
-		s.contextMgr.SetProfile(s.profile)
-	}
-	s.rebuildToolDefsCache()
-	// Knowledge cutoff must be recomputed BEFORE the prompt-cache refresh
-	// below, or the cached prompt keeps claiming the launch model's cutoff
-	// forever (G15).
-	s.envInfo.KnowledgeCutoff = nextProfile.KnowledgeCutoff()
-	promptWarning, _ := s.refreshSystemPromptCache(s.env) // already holding s.mu; currentEnv() would deadlock
-	// Post-swap fallback re-validation: cfg.ModelFallbacks entries that no
-	// longer validate against the new profile are dropped; their names are
-	// surfaced in the switch marker's warning line below.
-	s.lastDroppedModelFallbacks = s.revalidateModelFallbacksLocked()
-	// Context-window-shrink warning: the new profile may have a smaller
-	// window than the old one, so estimated usage against the just-applied
-	// profile (contextMgr.SetProfile above) may already exceed its
-	// compaction threshold. Blocking the switch would strand users on
-	// expensive models; the marker just warns.
-	var usage ContextMetrics
-	var contextPressure float64
-	contextWarningPct := 0
-	contextWarning := false
-	contextWindowAssumed := false
-	assumedWindowTokens := 0
-	if s.contextMgr != nil {
-		// One EstimateUsage read carries the pressure AND whether the window it
-		// is measured against is the unknown-window assumption, so the marker
-		// can name the assumption instead of presenting a percentage of 128K as
-		// a fact about the new model's real window (#4598 follow-up).
-		usage = s.contextMgr.EstimateUsage(s.history, len(s.cachedSystemPrompt))
-		if usage.Window > 0 {
-			contextPressure = float64(usage.Used) / float64(usage.Window)
-			if contextPressure >= s.contextMgr.CheckpointThresholdFor(nextProfile) {
-				contextWarning = true
-				contextWarningPct = int(contextPressure*100 + 0.5)
-				contextWindowAssumed = usage.Assumed
-				assumedWindowTokens = usage.Window
-			}
-		}
-	}
-	// Snapshot the facts the marker needs and leave the lock before the
-	// history scan: the count walks every turn, and the lock is shared with
-	// turn processing.
-	markerHistory := append([]schema.Turn(nil), s.history...)
-	droppedFallbacks := append([]string(nil), s.lastDroppedModelFallbacks...)
-	s.mu.Unlock()
-	markerText := buildModelSwitchMarkerText(modelSwitchMarkerParams{
-		oldProfile:                commitPrev,
-		nextProfile:               nextProfile,
-		contextWarning:            contextWarning,
-		contextWarningPct:         contextWarningPct,
-		contextUsedTokens:         usage.Used,
-		compactionThresholdTokens: usage.CompactionThreshold,
-		contextWindowAssumed:      contextWindowAssumed,
-		assumedWindowTokens:       assumedWindowTokens,
-		droppedFallbacks:          droppedFallbacks,
-		orphanedToolResultMedia:   orphanedToolResultMediaCount(markerHistory, commitPrev, nextProfile),
-	})
-	if hook := s.cfg.testOnly.beforeModelSwitchPublish; hook != nil {
-		hook()
-	}
-	s.reportPromptRenderFailure(promptWarning)
-	// Persisted marker turn (N5): a new schema.Turn kind rendered as a
-	// systemMessage by both projection paths and excluded from
-	// expandHistory. Must be appended (and thus visible to a replaying
-	// client) before the live-only EventModelChanged notification below.
-	marker := schema.NewTurn(schema.TurnModelSwitch, llm.System(markerText))
-	marker.ModelSwitch = &schema.ModelSwitchInfo{
-		OldProvider: commitPrev.ID(), OldModel: commitPrev.Model(),
-		NewProvider: nextProfile.ID(), NewModel: nextProfile.Model(),
-	}
-	marker.ModelSwitch.ContextWindow, marker.ModelSwitch.ContextWindowSource = budgetingWindow(nextProfile)
-	s.recordTurn(marker, marker)
-	s.emit(events.ModelChangedData{
-		OldProvider:            commitPrev.ID(),
-		OldModel:               commitPrev.Model(),
-		NewProvider:            nextProfile.ID(),
-		NewModel:               nextProfile.Model(),
-		ReasoningEffortLevels:  nextProfile.ReasoningEffortLevels(),
-		SupportsReasoning:      nextProfile.SupportsReasoning(),
-		DefaultReasoningEffort: profileDefaultReasoningEffort(nextProfile),
-		MarkerText:             markerText,
-		ContextUsed:            usage.Used,
-		ContextWindow:          usage.Window,
-		ContextPressure:        contextPressure,
-		ContextAssumed:         usage.Assumed,
-		CompactionThreshold:    usage.CompactionThreshold,
-	})
-	// A pick accepted while this switch was publishing is still the queue's
-	// newest choice, and its acceptance was already published. The commit
-	// frame above names the model the session runs now, so without this the
-	// advertised selection rests on the committed model until the pick's own
-	// boundary - burying the acceptance. Re-announce the newest accepted pick
-	// here, under the publication lock, where no further commit can land
-	// between the two and undo it.
-	s.mu.Lock()
-	newest := s.newestPendingModelIndexLocked()
-	var queuedPick *provider.Profile
-	if newest >= 0 {
-		queuedPick = s.pendingModels[newest].profile
-	}
-	s.mu.Unlock()
-	if queuedPick != nil {
-		s.announceNextModel(queuedPick)
-	}
-	// Flush meta.json so a daemon crash before the next happy-path turn
-	// boundary doesn't leave on-disk model stale. Kata wnfz. maybeAutoSave
-	// re-acquires s.mu via s.Meta(), so the lock must be released first.
-	s.maybeAutoSave()
-	s.resumeRootAttentionAfterModelSwitch()
-	return nil
-}
-
-// primeCodexRoster applies the target instance's live listing when a named
-// model is a Codex id the bundled roster does not carry. The switch's own
-// resolve runs under s.mu, so the network call lives here instead, outside the
-// lock; a failure leaves the resolve to report its authoritative error.
-func (s *Session) primeCodexRoster(ref string) (string, *llm.ModelListing) {
-	ref = strings.TrimSpace(ref)
-	instance, model, ok := strings.Cut(ref, "/")
-	if !ok || instance == "" || s.client == nil {
-		return "", nil
-	}
-	s.mu.Lock()
-	base := s.profile
-	s.mu.Unlock()
-	if base != nil && strings.EqualFold(instance, base.ID()) {
-		return "", nil
-	}
-	r := s.client.Registry()
-	if base != nil {
-		if res, err := r.ResolveInstanceModelFacts(base.ID(), ref); err == nil && !res.Synthesized && !registry.BoolValue(res.Model.Disabled) {
-			// The current instance already serves this namespaced id; the
-			// first segment is a model namespace, not a provider switch.
-			return "", nil
-		}
-	}
-	if !r.HasInstance(instance) {
-		// A namespaced model on the current instance (an OpenRouter
-		// "anthropic/..." id) is not a provider switch. Resolving the raw
-		// ref would name the anthropic instance and mint its credential.
-		return "", nil
-	}
-	if _, err := r.ResolveInstanceModelFacts(instance, model); err == nil || !errors.Is(err, registry.ErrCodexModelNotListed) {
-		return "", nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), llm.LiveModelListTimeout)
-	defer cancel()
-	listing, err := s.client.Models(s.apiLogContext(ctx), instance)
-	if err != nil || !listing.Usable {
-		return "", nil
-	}
-	return instance, &listing
 }
 
 // SetVisionModel changes the vision side-channel routing for future image
@@ -3068,22 +2028,17 @@ func (s *Session) SetVisionModel(ref string) error {
 	return nil
 }
 
-type nativeImageUnsupportedKey struct {
-	Provider string
-	Model    string
-}
-
 // canonicalVisionModelOff normalizes only the complete bare off sentinel.
 // Provider-qualified refs such as "off/model" must remain ordinary refs.
 func canonicalVisionModelOff(ref string) string {
-	if !strings.Contains(ref, "/") && isVisionDisabledSetting(ref) {
-		return visionModelOff
+	if !strings.Contains(ref, "/") && vision.Disabled(ref) {
+		return vision.Off
 	}
 	return ref
 }
 
 func (s *Session) validateVisionModelRefLocked(ref string) error {
-	if ref == "" || (!strings.Contains(ref, "/") && isVisionDisabledSetting(ref)) {
+	if ref == "" || (!strings.Contains(ref, "/") && vision.Disabled(ref)) {
 		return nil
 	}
 	prov, model, ok := strings.Cut(ref, "/")
@@ -3104,85 +2059,10 @@ func (s *Session) VisionModel() string {
 	return s.cfg.VisionModel
 }
 
-// buildModelSwitchMarkerText renders the persisted model-switch marker text:
-// "Switched model: <old provider/model> → <new provider/model>", with
-// warning lines appended when estimated context usage exceeds the new
-// profile's compaction threshold and/or the switch dropped now-invalid
-// cfg.ModelFallbacks entries (N5, decision rows "Transcript marker" /
-// "Context-window shrink" / "Model-fallbacks after a switch").
-// When the new profile's window is unknown the warning percentage is measured
-// against contextmgr.AssumedContextWindow, so that warning names the assumed
-// window (the "~" the clients mark an assumed window figure with) rather than
-// reading as a fact about the model's real size.
-// modelSwitchMarkerParams collects the inputs to buildModelSwitchMarkerText so
-// the call site names each field rather than relying on positional order.
-type modelSwitchMarkerParams struct {
-	oldProfile                *provider.Profile
-	nextProfile               *provider.Profile
-	contextWarning            bool
-	contextWarningPct         int
-	contextUsedTokens         int
-	compactionThresholdTokens int
-	// contextWindowAssumed and assumedWindowTokens describe the window the
-	// warning percentage is measured against when it is the unknown-window
-	// assumption, not a size anything vouches for.
-	contextWindowAssumed bool
-	assumedWindowTokens  int
-	droppedFallbacks     []string
-	// orphanedToolResultMedia counts tool-result media payloads already in the
-	// transcript that the new target cannot see. Request assembly drops their
-	// bytes (#4217); the marker makes that drop visible instead of silent. The
-	// same count covers images and documents once a protocol carries one.
-	orphanedToolResultMedia int
-}
-
-func buildModelSwitchMarkerText(p modelSwitchMarkerParams) string {
-	lines := []string{fmt.Sprintf("Switched model: %s/%s → %s/%s", p.oldProfile.ID(), p.oldProfile.Model(), p.nextProfile.ID(), p.nextProfile.Model())}
-	if p.contextWarning {
-		if p.compactionThresholdTokens > 0 {
-			lines = append(lines, fmt.Sprintf("Warning: context usage (~%d tokens) is over %s/%s's compaction threshold (%d tokens).", p.contextUsedTokens, p.nextProfile.ID(), p.nextProfile.Model(), p.compactionThresholdTokens))
-		} else if p.contextWindowAssumed {
-			lines = append(lines, fmt.Sprintf("Warning: context usage is at ~%d%% of %s's assumed context window (~%d tokens), over the compaction threshold.", p.contextWarningPct, p.nextProfile.ID(), p.assumedWindowTokens))
-		} else {
-			lines = append(lines, fmt.Sprintf("Warning: context usage is at ~%d%% of %s's context window, over the compaction threshold.", p.contextWarningPct, p.nextProfile.ID()))
-		}
-	}
-	if len(p.droppedFallbacks) > 0 {
-		lines = append(lines, fmt.Sprintf("Warning: dropped model fallbacks no longer valid for %s: %s", p.nextProfile.ID(), strings.Join(p.droppedFallbacks, ", ")))
-	}
-	if p.orphanedToolResultMedia > 0 {
-		lines = append(lines, fmt.Sprintf("Warning: %s read earlier in this session cannot be seen by %s; they stay in the transcript but are omitted from requests.", pluralizedUnit(p.orphanedToolResultMedia, "tool-result media item"), p.nextProfile.ID()))
-	}
-	return strings.Join(lines, "\n")
-}
-
-// orphanedToolResultMediaCount counts the tool-result media payloads already in
-// history that from saw and to cannot: those are the attachments this switch
-// puts out of the model's view. The delivery predicates decide per media type,
-// so the count covers images and, on a protocol that carries one, documents.
-func orphanedToolResultMediaCount(history []schema.Turn, from, to *provider.Profile) int {
-	if from == nil || to == nil {
-		return 0
-	}
-	count := 0
-	for _, t := range history {
-		for _, p := range t.Message.Content {
-			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
-				continue
-			}
-			mt := p.ToolResult.ImageMediaType
-			if llm.RowSeesToolResultMedia(from.Resolved(), mt) && !llm.RowSeesToolResultMedia(to.Resolved(), mt) {
-				count++
-			}
-		}
-	}
-	return count
-}
-
 // Rename sets a user-chosen session title. It records NameSource="user" so the
-// auto-namers (prompt + compaction) will never overwrite it — shouldApplySession
-// NameLocked and shouldNameFromCompaction both reject any source that is not
-// "prompt"/"compaction". Persists meta so the name survives a daemon crash.
+// auto-namers (prompt + compaction) will never overwrite it: the naming state
+// accepts no generated source over a user title. Persists meta so the name
+// survives a daemon crash.
 func (s *Session) Rename(name string) error {
 	release, err := s.beginRetirementMutation("admission")
 	if err != nil {
@@ -3198,14 +2078,34 @@ func (s *Session) Rename(name string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	s.naming.value = name
-	s.naming.source = sessionNameSourceUser
-	s.naming.updated = s.sclock().Now().UTC()
-	s.naming.set = true
+	s.naming.ApplyUser(name, s.sclock().Now().UTC())
 	s.mu.Unlock()
-	s.emit(events.SessionNameChangedData{Name: name, Source: sessionNameSourceUser})
+	s.emit(events.SessionNameChangedData{Name: name, Source: naming.SourceUser})
 	// maybeAutoSave re-acquires s.mu via s.Meta(); must not hold the lock here.
 	s.maybeAutoSave()
+	return nil
+}
+
+// SetWorkspaceRef records the conversation this session answers for: the ref of
+// the session a thread/clear had it replace, or "" for its own. The claim is
+// durable when it returns nil. A claim that cannot be saved is not made; a
+// withdrawal that cannot be saved stands in memory, so that this session's next
+// save completes it and none restores the claim.
+func (s *Session) SetWorkspaceRef(ref string) error {
+	s.metaSaveMu.Lock()
+	defer s.metaSaveMu.Unlock()
+	s.mu.Lock()
+	previous := s.workspaceRef
+	s.workspaceRef = ref
+	s.mu.Unlock()
+	if err := s.autoSaveMetaLocked(); err != nil {
+		if ref != "" {
+			s.mu.Lock()
+			s.workspaceRef = previous
+			s.mu.Unlock()
+		}
+		return err
+	}
 	return nil
 }
 
@@ -3348,36 +2248,13 @@ func (s *Session) AwaitingAnswer() bool {
 func (s *Session) AwaitingAnswerState() (bool, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.awaitingAnswer {
-		return false, ""
-	}
-	return true, s.awaitingAnswerTurnID
+	return s.questions.AwaitingAnswerState()
 }
 
 // syncIdleBlockedLocked updates the lock-free mirror of mu-guarded idle
 // blockers; callers hold mu.
 func (s *Session) syncIdleBlockedLocked() {
-	s.idleBlocked.Store(len(s.askPending) > 0 || s.awaitingAnswer || strings.TrimSpace(s.awaitingAnswerTurnID) != "" || len(s.pendingEscalations) > 0)
-}
-
-// applyAwaitingAnswerLocked sets or clears the awaiting-answer pause; the
-// caller holds mu.
-func (s *Session) applyAwaitingAnswerLocked(awaiting bool, turnID string) {
-	if awaiting {
-		s.awaitingAnswer = true
-		s.awaitingAnswerTurnID = turnID
-		s.syncIdleBlockedLocked()
-		return
-	}
-	s.clearAwaitingAnswerLocked()
-}
-
-// clearAwaitingAnswerLocked drops the awaiting-answer pause; the caller holds
-// mu.
-func (s *Session) clearAwaitingAnswerLocked() {
-	s.awaitingAnswer = false
-	s.awaitingAnswerTurnID = ""
-	s.syncIdleBlockedLocked()
+	s.idleBlocked.Store(s.questions.BlocksIdle() || len(s.pendingEscalations) > 0)
 }
 
 func (s *Session) beginCommunicateRound() {
@@ -3557,30 +2434,6 @@ func (s *Session) maybeAppendEnvironmentContextBeforeTrailingSteering() error {
 	return s.appendEnvironmentContextWithPlacement(true, true)
 }
 
-func isTrailingSteeringTurn(turn schema.Turn) bool {
-	return turn.Kind == schema.TurnSteering
-}
-
-// insertBeforeTrailingSteering places the environment turn before the
-// history's trailing steering turns, reporting the index it landed at so the
-// append can stamp that turn's transcript range there.
-func insertBeforeTrailingSteering(history []schema.Turn, turn schema.Turn) ([]schema.Turn, int, bool) {
-	idx := len(history)
-	for i, h := range slices.Backward(history) {
-		if isTrailingSteeringTurn(h) {
-			idx = i
-			continue
-		}
-		if h.Kind != schema.TurnModelSwitch {
-			break
-		}
-	}
-	if idx == len(history) {
-		return append(history, turn), len(history), false
-	}
-	return slices.Insert(history, idx, turn), idx, true
-}
-
 // envRuntimeDrifted reports whether a runtime fact the launch prompt stated has moved.
 func (s *Session) envRuntimeDrifted() bool {
 	s.mu.Lock()
@@ -3624,14 +2477,14 @@ func (s *Session) envRuntimeSnapshot(snap envctx.Snapshot) envctx.Snapshot {
 	}
 	snap.Model, snap.KnowledgeCutoff, snap.CommitTrailer = s.profile.Model(), s.envInfo.KnowledgeCutoff, s.commitTrailerPrompt()
 	if s.cfg.TurnEndsProcess {
-		snap.RunLifetime = "one-shot (process exits when turn drains; background shell jobs require job_watch to survive the turn and are stopped at exit)"
+		snap.RunLifetime = "one-shot (watch each background shell job you need with job_watch. Exit stops remaining managed jobs.)"
 	} else {
 		snap.RunLifetime = "persistent"
 	}
 	if le, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
 		snap.ScratchDir = le.SessionScratchDir()
 	}
-	snap.CallableTools, snap.AvailableSkills = envctx.JoinNames(toolNamesFromDefinitions(s.cachedToolDefs)), envctx.JoinNames(skills)
+	snap.CallableTools, snap.AvailableSkills = envctx.JoinNames(toolNamesFromDefinitions(s.toolAdvert.Advertised)), envctx.JoinNames(skills)
 	snap.CommunicateContract = s.communicateContractLine()
 	return snap
 }
@@ -3730,7 +2583,7 @@ func (s *Session) appendEnvironmentContextWithPlacement(publishEvent, beforeTrai
 			if beforeTrailingGoal {
 				var at int
 				var inserted bool
-				s.history, at, inserted = insertBeforeTrailingSteering(s.history, turn)
+				s.history, at, inserted = s.history.InsertBeforeTrailingSteering(turn)
 				if inserted {
 					s.bumpHistoryRevisionLocked()
 				}
@@ -3738,7 +2591,7 @@ func (s *Session) appendEnvironmentContextWithPlacement(publishEvent, beforeTrai
 				// steering turn here, whose message differs from this persisted
 				// environment turn, so its guard refuses that stamp and this one
 				// is the placement's own.
-				s.stampStoredLocked(at, turn.Message)
+				s.recorder.StampStored(s.history, at, turn.Message)
 				return
 			}
 			s.history = append(s.history, turn)
@@ -3829,341 +2682,6 @@ func (s *Session) resetEnvContextTrackerLocked() bool {
 	return true
 }
 
-// appendTurnWithTranscriptMessage keeps the live model context and the durable
-// semantic transcript distinct when a tool exposes explicitly private evidence.
-func (s *Session) appendTurnWithTranscriptMessage(kind schema.TurnKind, live, persisted llm.Message) {
-	t := schema.NewTurn(kind, live)
-	persistedTurn := t
-	persistedTurn.Message = persisted
-	s.recordTurn(t, persistedTurn)
-}
-
-// appendTurnAfterTranscriptWrite runs one durability-first history-append/
-// transcript-write pair atomically under attentionMu: write commits the
-// turn's transcript entry (attentionMu already held — use the Locked write
-// variants), and appendLocked appends it to s.history, plus any flags that
-// must travel with the append, under s.mu. Holding attentionMu across the
-// pair keeps it whole relative to a fold's publication transaction: the pair
-// lands either entirely before the publish — the turn is in the fold's
-// snapshot or merged tail, and its pre-marker entry
-// gets a post-marker copy — or entirely after it, where its entry follows
-// the markers on its own. A half-done pair could otherwise leave a
-// pre-marker entry for a turn the publish never saw (lost on restart) or a
-// post-marker entry racing the transaction's own tail rewrite (duplicated on
-// restart). On write error nothing is appended; the error returns for the
-// caller to report outside the locks.
-//
-// persisted is the exact transcript form write commits. It is recorded in
-// the session's pair log so a fold publication can re-append that same form
-// after its compaction markers — never the live turn, whose tool results
-// deliberately retain the private evidence the persisted projection replaces
-// with a placeholder.
-func (s *Session) appendTurnAfterTranscriptWrite(persisted schema.Turn, write func() error, appendLocked func()) error {
-	err := func() error {
-		s.attentionMu.Lock()
-		defer s.attentionMu.Unlock()
-		return s.appendTurnAfterTranscriptWriteLocked(persisted, write, appendLocked)
-	}()
-	// A durable write whose whole line landed but did not sync returns nil —
-	// the entry is a record, appended above — and leaves its sync failure on
-	// the writer's warning queue. Surface it here, outside attentionMu: a
-	// warning fires the notification hook, which must not run while this
-	// session holds the transcript lock that hook's own records need.
-	s.surfaceTranscriptWarnings()
-	return err
-}
-
-func (s *Session) appendTurnAfterTranscriptWriteLocked(persisted schema.Turn, write func() error, appendLocked func()) error {
-	// A write reports one of three things (see transcript.AppendSynced, and the
-	// ordinary doors' recorded-or-nil): nil is recorded; ErrRetainedUnsynced is
-	// ALSO recorded — the whole line is in the file — but not yet durable, so
-	// the turn is adopted here (never re-appended, which would duplicate it on
-	// restart) and the next fsync settles the debt; any other error recorded
-	// nothing, so nothing is appended. Returning nil for the adopted case is
-	// what keeps an owner from discarding its state and re-appending; the
-	// retained diagnostic is on the writer's warning queue, surfaced outside the
-	// lock by the caller's surfaceTranscriptWarnings.
-	s.mu.Lock()
-	s.lastRecorded = recordedOrdinal{}
-	s.mu.Unlock()
-	if err := write(); err != nil && !errors.Is(err, transcript.ErrRetainedUnsynced) {
-		return err
-	}
-	s.mu.Lock()
-	appendLocked()
-	s.logPairPersistedLocked(persisted)
-	s.markLastPairOrdinalLocked()
-	s.stampStoredLocked(len(s.history)-1, persisted.Message)
-	s.mu.Unlock()
-	return nil
-}
-
-// persistedPairRef identifies one append/write pair for publishFoldTransaction's
-// post-marker rewrite without holding the pair's persisted form when the
-// durable transcript holds it: a recorded pair names its entry by ordinal and
-// the publication re-reads the form, so the full forms are never retained
-// across a session's life. The form pointer is set only while the pair's fate
-// is unsettled — logPair appends it before the write is known, and it survives
-// only when the write returned nil yet recorded nothing: a turn held until
-// the transcript attaches, or a placement with nothing to place. A failed
-// write clears the ref to a tombstone: the empty ref rides no rewrite tail, and
-// every ref keeps its slot so a fold holding a positional snapshot taken
-// mid-write still sees stable positions — a pair recorded after a failed one
-// must not shift into the dropped position.
-type persistedPairRef struct {
-	ordinal  uint64       // transcript entry ordinal of the pair's persisted write; valid only when recorded
-	recorded bool         // the write recorded an entry the rewrite can re-read by ordinal
-	form     *schema.Turn // the sole copy while the write recorded nothing despite returning nil; nil once recorded
-}
-
-// logPairPersistedLocked records one append/write pair for publishFoldTransaction's
-// post-marker rewrite. Callers hold s.mu inside their pair's attentionMu hold; the
-// transaction prunes the log at every successful publication. Stateless sessions
-// (no state directory) skip the log entirely: their nil writer records nothing, so
-// the rewrite it feeds would write no-ops to the same nil writer and no restart can
-// observe the difference. The ref starts holding the form:
-// appendTurnAfterTranscriptWriteLocked writes first and can settle the ref from the
-// write's own record immediately, while recordTurnOn appends before its write so a
-// concurrent fold snapshot sees a stable position, then settles on success, keeps
-// the form for a nil-returning unrecorded write, or clears the ref for a failure.
-func (s *Session) logPairPersistedLocked(persisted schema.Turn) {
-	if s.stateDir == "" {
-		return
-	}
-	s.persistedPairLog = append(s.persistedPairLog, persistedPairRef{form: &persisted})
-}
-
-// markLastPairOrdinalLocked settles the most recently logged pair from the
-// write's own record: a recorded entry stamps the ref with its ordinal —
-// the fold re-appends the pair's re-read form carrying it as OriginalOrdinal,
-// which already bears the model its entry was written with — and drops the
-// form; a write that recorded nothing nowhere (the nil writer) keeps the
-// form as the ref's sole copy. The caller holds s.mu inside the attentionMu
-// hold that cleared lastRecorded before the pair's write, so lastRecorded is
-// that write's own record.
-func (s *Session) markLastPairOrdinalLocked() {
-	n := len(s.persistedPairLog)
-	if n == 0 || !s.lastRecorded.recorded {
-		return
-	}
-	s.persistedPairLog[n-1] = persistedPairRef{
-		ordinal:  s.lastRecorded.ordinal,
-		recorded: true,
-	}
-}
-
-// stampStoredLocked marks the resident turn at index as written by the write
-// lastRecorded reports, but only when that turn's live message is exactly the
-// persisted form the write carried: Stored is the licence to re-read and drop
-// the turn's payload, so a projected turn must never carry it. The caller
-// holds s.mu inside the pair's attentionMu hold, so lastRecorded is that
-// pair's own record.
-func (s *Session) stampStoredLocked(index int, persistedMessage llm.Message) {
-	if !s.lastRecorded.recorded || index < 0 || index >= len(s.history) {
-		return
-	}
-	if !reflect.DeepEqual(s.history[index].Message, persistedMessage) {
-		return
-	}
-	s.history[index].Stored = &schema.TurnStored{Offset: s.lastRecorded.offset, Length: s.lastRecorded.length}
-}
-
-// clearLastPairPersistedLocked empties the most recently logged pair's ref. The
-// caller has just learned that pair's write recorded nothing and FAILED — the
-// pair log feeds publishFoldTransaction's post-marker rewrite, and a canceled
-// round's unrecorded results riding that rewrite would become durable state a
-// restart derives from. The emptied ref is a tombstone rather than a removal
-// because a fold may hold a positional snapshot of this log taken under s.mu
-// while the write was still in flight: removing the entry would shift every
-// later pair into the dropped position, so a pair recorded after the failed one
-// would fall below the snapshot's rewrite boundary and vanish from the resumed
-// history. The tombstone is safe because the caller holds s.mu inside the same
-// attentionMu hold that logged the pair, so the last entry is that pair's own.
-func (s *Session) clearLastPairPersistedLocked() {
-	if n := len(s.persistedPairLog); n > 0 {
-		s.persistedPairLog[n-1] = persistedPairRef{}
-	}
-}
-
-func (s *Session) appendTurnWithDurableTranscriptMessage(kind schema.TurnKind, live, persisted llm.Message) error {
-	return s.appendPairedTurnVia(kind, live, persisted, s.writeTranscriptDurableLocked)
-}
-
-func (s *Session) appendPairedTurnVia(kind schema.TurnKind, live, persisted llm.Message, write func(schema.Turn) error) error {
-	t := schema.NewTurn(kind, live)
-	persistedTurn := t
-	persistedTurn.Message = persisted
-	err := s.appendTurnAfterTranscriptWrite(
-		persistedTurn,
-		func() error { return write(persistedTurn) },
-		func() { s.history = append(s.history, t) },
-	)
-	if err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
-	}
-	return err
-}
-
-// recordTurn adds a turn to the live model history and writes its persisted
-// counterpart to the durable transcript — one atomic pair under attentionMu
-// (append first, then the entry), for the same publication-transaction
-// wholeness appendTurnAfterTranscriptWrite documents. The two turns differ
-// only when a tool exposes explicitly private evidence; every other caller
-// passes the same turn twice. It reports the entry's record.
-func (s *Session) recordTurn(live, persisted schema.Turn) transcript.Record {
-	return s.recordTurnOn(noBound, func(w events.WarningData) { s.emit(w) }, live, persisted)
-}
-
-// recordTurnOn is recordTurn with the sink a recording failure is reported on.
-// A hook completion recorded on a close publication bound passes a sink that
-// publishes on that bound AND cannot redispatch the hook: the failure is an
-// EventWarning, and the ordinary warning path fires the Notification hook, so a
-// writer that keeps refusing would dispatch that hook again on every completion
-// it could not record. Diagnosis, not a fresh dispatch.
-//
-// bound is the publication bound the caller's record runs under, nil on the
-// ordinary path. It reaches the fail-closed announcement too: a poisoned writer
-// latches a refusal, and announcing it on the ordinary path would hold a full
-// authoritative buffer until the whole close cascade expired.
-func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningData), live, persisted schema.Turn) transcript.Record {
-	live.SkillState = live.SkillState.Clone()
-	persisted.SkillState = persisted.SkillState.Clone()
-	s.attentionMu.Lock()
-	s.mu.Lock()
-	index := len(s.history)
-	s.history = append(s.history, live)
-	s.logPairPersistedLocked(persisted)
-	s.lastRecorded = recordedOrdinal{}
-	s.mu.Unlock()
-	rec, err := s.recordTranscriptLocked(persisted, transcript.DoorBuffered, transcript.PlaceSession)
-	if err == nil {
-		s.mu.Lock()
-		s.markLastPairOrdinalLocked()
-		s.stampStoredLocked(index, persisted.Message)
-		s.mu.Unlock()
-	} else {
-		// The write recorded nothing and failed: the ordinary Append door
-		// returns an error only when no complete line was recorded (a whole
-		// line that landed but did not sync returns nil and is retained), so
-		// the ref is emptied as a tombstone — it must not ride the fold
-		// rewrite tail back in after the markers as durable state the live
-		// side never settled. The live turn stays for the caller's own
-		// failure handling.
-		s.mu.Lock()
-		s.clearLastPairPersistedLocked()
-		s.mu.Unlock()
-	}
-	s.attentionMu.Unlock()
-	if err != nil {
-		warn(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
-	}
-	s.surfaceTranscriptWarningsOn(bound, warn)
-	return rec
-}
-
-// The transcript writer cannot exist for the whole of a session's life. Its
-// header carries the rendered system prompt and the agent's starting task list,
-// so it can only be opened once initSessionState has loaded plugins, skills and
-// tools — and SessionStart hooks run inside that same window, producing turns
-// while there is still nowhere to put them. transcript.Writer.Append is nil-safe
-// (a session with no state directory has to be able to write without every call
-// site nil-checking), which makes such a write indistinguishable from a
-// successful one: it returns nil and the turn is gone. That is how kata qm9y
-// lost every SessionStart hook exit with a green test suite.
-//
-// writeTranscript and writeTranscriptDurable are the only two doors to the
-// writer, so no call site has to know which side of that window it is on. A turn
-// written before attachTranscript is held; everything after goes straight
-// through. Both report a held turn as written (nil error), which is accurate —
-// it has not failed, it has not been flushed yet.
-//
-// A poisoned writer (transcript.ErrWriterPoisoned) is the opposite case and
-// needs no special handling here: an append that failed partway and could not
-// be rolled back leaves the writer refusing every later append, so each one
-// returns that error through these same doors and reaches the caller's ordinary
-// transcript-failure path — the warning, and for a turn-bearing caller the
-// aborted turn. That is the intended behaviour for a transcript nothing further
-// can safely be added to: every turn fails loudly until the session is
-// restarted against the records the file still holds. What must never happen is
-// the silent success a nil writer gives, which is why the writer answers with an
-// error rather than dropping the turn.
-
-// writeTranscriptLocked records t in the transcript through the buffered door
-// with attentionMu held, holding t if the transcript writer is not yet
-// attached. Callers such as the fold publication transaction commit entries
-// under the same attentionMu hold that decided the publish, so no other
-// writer's entry can interleave between the publish and the fold's compaction
-// markers.
-func (s *Session) writeTranscriptLocked(t schema.Turn) error {
-	_, err := s.recordTranscriptLocked(t, transcript.DoorBuffered, transcript.PlaceSession)
-	return err
-}
-
-// recordedUsage is the part of a turn's usage that the transcript keeps. The
-// per-item attribution OpenAI attaches names every item in the context, and only
-// the ATIF export reads it, so only a session that exports records it. The raw
-// map is shared with the response, so it is copied before the key is dropped.
-func (s *Session) recordedUsage(u llm.Usage) llm.Usage {
-	if _, ok := u.Raw["attribution"]; !ok || s.exportsATIF() {
-		return u
-	}
-	u.Raw = maps.Clone(u.Raw)
-	delete(u.Raw, "attribution")
-	return u
-}
-
-// recordTranscriptLocked is the one door every session write to its transcript
-// goes through, with attentionMu held: it stamps the entry with the session's
-// configured model, holds a write through any door but the synced one made
-// before the writer is attached (see holdTurnUntilTranscriptReady; the synced
-// door refuses one instead), and otherwise appends through door with the given
-// placement, reporting whether the entry was recorded. A held turn reports not
-// recorded, with no error.
-func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, place transcript.Placement) (transcript.Record, error) {
-	t = s.withEntryModel(t)
-	t.Usage = s.recordedUsage(t.Usage)
-	if door == transcript.DoorSynced {
-		s.mu.Lock()
-		ready := s.transcriptReady
-		s.mu.Unlock()
-		if !ready {
-			return transcript.Record{}, errors.New("transcript not ready: a synced write cannot be held before attach")
-		}
-	} else if s.holdTurnUntilTranscriptReady(t) {
-		return transcript.Record{}, nil
-	}
-	writer := s.attachedTranscript()
-	rec, err := writer.Record(t, transcript.RecordOptions{Door: door, Place: place})
-	if err != nil && writer.Poisoned() {
-		// The writer refuses everything from here: a served session stops.
-		_ = s.failClosed(errTranscriptRefusesRecords())
-	}
-	s.mu.Lock()
-	s.noteRecordedLocked(rec)
-	s.mu.Unlock()
-	if rec.Recorded && !s.holdTranscriptPublications {
-		s.publishTranscriptLocked(rec.Offset + rec.Length)
-	}
-	return rec, err
-}
-
-// withEntryModel stamps t with the model the session is configured with, so
-// the entry's usage can be priced from the entry alone, unless t already
-// names one.
-func (s *Session) withEntryModel(t schema.Turn) schema.Turn {
-	// TurnToolResults carrying code-mode sub-LM usage leave Model empty so
-	// transcriptindex sums Usage without clobbering the span's model identity.
-	if t.Kind == schema.TurnToolResults && len(t.CodeCalls.Slice()) > 0 {
-		return t
-	}
-	if t.Model == "" {
-		if profile := s.currentProfile(); profile != nil {
-			t.Model = profile.Model()
-		}
-	}
-	return t
-}
-
 // codeWorkspaceStore returns this session's generation-pinned code_workspace
 // store, lazily rooted at <stateDir>/sessions/<sessionID>/code_workspace/ (or
 // in-memory when stateDir is empty).
@@ -4183,150 +2701,6 @@ func (s *Session) codeWorkspaceStore() *codemode.WorkspaceStore {
 	return s.codeWorkspace
 }
 
-// writeTranscriptDurableLocked records t in the transcript through the durable
-// door with attentionMu held, fsyncing an attached writer before returning (and
-// holding t if the transcript writer is not yet attached). Callers such as
-// appendTurnAfterTranscriptWrite invoke it inside their attentionMu hold and
-// drain retained-entry warnings once the lock releases.
-func (s *Session) writeTranscriptDurableLocked(t schema.Turn) error {
-	_, err := s.recordTranscriptLocked(t, transcript.DoorDurable, transcript.PlaceSession)
-	return err
-}
-
-// writeTranscriptDeferredLocked records a turn whose fsync is left to the
-// writer's SyncInterval gate: a failed write still rolls back and reports, so
-// the turn is recorded or not recorded exactly as through the durable door,
-// but a recorded turn is not fsynced on its own. It is the per-round door —
-// the assistant turn — because a turn with many tool rounds would otherwise
-// pay one fsync per round. The debt is settled by the next append that passes
-// the interval, a synced write (the turn's completion, a delivered message, a
-// terminal job result), or Close. A power crash can drop what the interval
-// still covers; a process crash drops nothing handed to the OS.
-//
-// A turn whose loss a reader would see needs the durable or synced door
-// instead: this one promises recorded, not durable.
-func (s *Session) writeTranscriptDeferredLocked(t schema.Turn) error {
-	_, err := s.recordTranscriptLocked(t, transcript.DoorDeferred, transcript.PlaceSession)
-	return err
-}
-
-// writeTranscriptSyncedLocked is the durability owner's write: it records AND
-// establishes durability, returning an error unless the entry is both a record
-// and synced. Durability owners (the environment producer, skill carriers,
-// delivery-commit records, client-mutation recovery, steering, the delegate
-// seed) use it through the pair helper; ordinary producers use
-// writeTranscriptDurableLocked and never inspect durability.
-//
-// Unlike the other doors it does NOT hold a turn before the transcript is
-// attached: a held turn is neither recorded nor synced, and the flush at attach
-// is a buffered append, so returning nil would tell an owner a turn is durable
-// that a crash before attach would lose. A pre-attach synced write is an error
-// the owner keeps its obligation pending on. (No production owner runs before
-// attach — the tracker guard and the delegate seed's read-back both preclude it
-// — so this is a fail-closed guard, not a live path.)
-func (s *Session) writeTranscriptSyncedLocked(t schema.Turn) error {
-	_, err := s.recordTranscriptLocked(t, transcript.DoorSynced, transcript.PlaceSession)
-	return err
-}
-
-func (s *Session) attachedTranscript() *transcript.Writer {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.transcript
-}
-
-// drainTranscriptWarnings formats every pending retained-entry diagnostic and
-// hands it to sink. A retained entry (whole line in the file, no fsync) is a
-// record the durable append committed and returned nil for, so its sync failure
-// reaches a client only here. The one formatter serves all three sinks (the two
-// write-site emits and the pre-SESSION_START buffer). Emitting MUST run outside
-// attentionMu and s.mu: an EventWarning fires the notification hook, which takes
-// locks a transcript write is holding — the emit sinks call this after the
-// locks release.
-func (s *Session) drainTranscriptWarnings(sink func(events.WarningData)) {
-	for _, err := range s.attachedTranscript().DrainWarnings() {
-		sink(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
-	}
-}
-
-// surfaceTranscriptWarnings emits every pending retained-entry diagnostic. Its
-// callers have already released the transcript locks.
-func (s *Session) surfaceTranscriptWarnings() {
-	s.drainTranscriptWarnings(func(w events.WarningData) { s.emit(w) })
-	s.announceFailClosed()
-}
-
-// surfaceTranscriptWarningsOn is surfaceTranscriptWarnings for a caller that owns
-// the sink its diagnostics must reach.
-//
-// A poisoned transcript retains a diagnostic for every append it refused, so a
-// hook completion recorded on a close publication bound would publish a burst of
-// warnings -- and the ordinary warning path fires the Notification hook for each
-// of them, re-entering the dispatcher whose own write just failed. The sink the
-// caller supplied is the diagnostic path, which cannot do that.
-func (s *Session) surfaceTranscriptWarningsOn(bound context.Context, warn func(events.WarningData)) {
-	s.drainTranscriptWarnings(warn)
-	s.announceFailClosedOn(bound)
-}
-
-func (s *Session) closeAttachedTranscript() error {
-	s.attentionMu.Lock()
-	defer s.attentionMu.Unlock()
-	return s.attachedTranscript().Close()
-}
-
-// holdTurnUntilTranscriptReady queues t and reports true when the session has
-// not yet reached attachTranscript. The caller snapshots the attached writer
-// under the same session lock after this readiness check.
-func (s *Session) holdTurnUntilTranscriptReady(t schema.Turn) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.transcriptReady {
-		return false
-	}
-	s.pendingTranscriptTurns = append(s.pendingTranscriptTurns, t)
-	return true
-}
-
-// attachTranscript installs the session's transcript writer and releases the
-// turns recorded before it existed. It is the single readiness transition and
-// must run on every construction path, including the ones that produce no
-// writer: w is nil for a session with no state directory and for one whose
-// writer could not be opened, and marking those ready is what stops their turns
-// accumulating for the session's lifetime.
-func (s *Session) attachTranscript(w *transcript.Writer, existing *transcript.Entries) {
-	s.attentionMu.Lock()
-	defer s.attentionMu.Unlock()
-	s.mu.Lock()
-	s.setTranscriptLocked(w)
-	s.seedExecutionFrontier(existing)
-	s.transcriptReady = true
-	held := s.pendingTranscriptTurns
-	s.pendingTranscriptTurns = nil
-	s.mu.Unlock()
-	s.registerTranscriptFrontier()
-	for _, t := range held {
-		rec, err := w.Record(t, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceSession})
-		s.mu.Lock()
-		s.noteRecordedLocked(rec)
-		s.mu.Unlock()
-		if err != nil {
-			// Buffered, not emitted directly (kata et0x): attachTranscript always
-			// runs before its caller's emitSessionStartEnvelope, so SESSION_START
-			// has not fired yet — same reasoning as the NewSession transcript-
-			// create-failed warning above it in the buffer's doc comment.
-			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
-		}
-	}
-	s.publishTranscriptLocked(w.RecordedLength())
-	// A replayed append whose whole line landed but did not sync returned nil
-	// and queued its diagnostic on the writer; buffer it the same way, since
-	// SESSION_START has not fired yet.
-	s.drainTranscriptWarnings(func(warning events.WarningData) {
-		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, warning)
-	})
-}
-
 // sclock returns the session's injected clock. Production always sets s.clock
 // via NewSession/loadSession (defaulting to clock.Real()); a few tests build a
 // *Session struct literal directly without one, so this falls back to a real
@@ -4339,108 +2713,10 @@ func (s *Session) sclock() clock.Clock {
 	return s.clock
 }
 
-// assistantHistoryMessage makes malformed tool arguments replayable in semantic
-// history without changing the provider response used for tool validation: the
-// raw bytes are kept in RawArguments so the durable record still shows what
-// the model actually sent, while Arguments carries the {} form every provider
-// round-trip needs.
-func assistantHistoryMessage(message llm.Message) llm.Message {
-	var content []llm.ContentPart
-	for i, part := range message.Content {
-		if part.ToolCall == nil || len(part.ToolCall.Arguments) == 0 || json.Valid(part.ToolCall.Arguments) {
-			continue
-		}
-		if content == nil {
-			content = append([]llm.ContentPart(nil), message.Content...)
-		}
-		call := *part.ToolCall
-		call.RawArguments = string(call.Arguments)
-		call.Arguments = json.RawMessage(`{}`)
-		content[i].ToolCall = &call
-	}
-	if content != nil {
-		message.Content = content
-	}
-	return message
-}
-
-// appendAssistantTurn appends an assistant turn that carries the full response
-// metadata (usage stats and response ID) alongside the message content.
-func (s *Session) appendAssistantTurn(resp llm.Response, finalAttempt ModelAttemptMetadata) error {
-	return s.appendAssistantTurnWithAcceptance(resp, finalAttempt, false, false, false)
-}
-
-func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAttempt ModelAttemptMetadata, acceptedReply, quietYield, quietCompanion bool) error {
-	t := schema.Turn{
-		AcceptedReply:                   acceptedReply,
-		QuietYield:                      quietYield,
-		QuietCompanion:                  quietCompanion,
-		Kind:                            schema.TurnAssistant,
-		Message:                         assistantHistoryMessage(resp.Message),
-		Timestamp:                       s.sclock().Now().UTC(),
-		Usage:                           resp.Usage,
-		ResponseID:                      resp.ID,
-		ResponseIDHash:                  finalAttempt.ResponseIDHash,
-		ResponseProvider:                resp.Provider,
-		ResponseModel:                   resp.Model,
-		ResponseRequestModel:            finalAttempt.RequestModel,
-		AttemptGroupID:                  finalAttempt.AttemptGroupID,
-		ResponseEndpointFamily:          finalAttempt.EndpointFamily,
-		ResponseProtocol:                finalAttempt.Protocol,
-		ResponseEndpoint:                finalAttempt.EndpointURL,
-		ResponseStorageScopeFingerprint: finalAttempt.StorageScopeFingerprint,
-		ResponseRequestFingerprint:      finalAttempt.RequestFingerprint,
-		ResponseContextMarker:           finalAttempt.ContextMarker,
-		ResponseContextBoundary:         finalAttempt.ContextBoundary,
-		ResultToolName:                  s.resultToolNameOverride(),
-		RoundID:                         s.roundIDForModelCall(),
-	}
-	t.Authorship = s.roundTranscriptAuthorship()
-	if !quietYield && !quietCompanion {
-		t.AnswerToTurnIDs = s.executionAwaitingAnswerLinks()
-	}
-	if acceptedReply {
-		t.CausalKnown, t.Causal = true, s.activeCausalProvenance()
-	}
-	err := func() error {
-		s.attentionMu.Lock()
-		defer s.attentionMu.Unlock()
-		if request := finalAttempt.conversation; request != nil {
-			// Compaction may publish while the provider is running. Base the
-			// delta on the current canonical frontier under the transcript door,
-			// but keep exactly the inputs that this request actually presented.
-			s.mu.Lock()
-			p := request.provenance
-			p.FrontierID = s.conversation.frontierID
-			t.ConversationFrontier = s.conversationDeltaLocked(p.RequestID, request.inputs)
-			if t.ConversationFrontier != nil {
-				p.FrontierID = t.ConversationFrontier.ID
-			}
-			t.ConversationProvenance = &p
-			s.mu.Unlock()
-		}
-		return s.appendTurnAfterTranscriptWriteLocked(
-			t,
-			func() error { return s.writeTranscriptDeferredLocked(t) },
-			func() {
-				s.history = append(s.history, t)
-				s.proseBeforeTurn = s.runProse
-				if t.Message.Text() != "" {
-					s.runProse = true
-				}
-				// The round's entry is recorded: the next model call is a new
-				// round (a pause_turn continuation, a bare-text retry, the next
-				// tool round).
-				s.roundID = ""
-				s.noteAgentMessageLocked(lastAgentText(t.Message))
-			},
-		)
-	}()
-	s.surfaceTranscriptWarnings()
-	if err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
-	}
-	return err
+// since reports how far the session's clock has moved past start, an earlier
+// sclock reading: both ends of an interval come from one clock.
+func (s *Session) since(start time.Time) time.Duration {
+	return s.sclock().Now().Sub(start)
 }
 
 // maybeAutoSave persists the session metadata if StateDir is configured.
@@ -4509,7 +2785,17 @@ func (s *Session) saveSessionMetaLocked() error {
 	// this write would persist the pre-mutation notes and lose the mutation on
 	// the next restore.
 	human, agentNote, urls, _ := s.notesLiveSnapshot()
+	// Sampled before the metadata: a pick that commits in between is then named
+	// by both, never by neither.
+	s.mu.Lock()
+	pick := s.modelSelection.savedPick(s.history)
+	s.mu.Unlock()
 	meta := s.metaWithNotes(human, agentNote, urls)
+	if pick != nil {
+		meta.ProfileID, meta.Model = pick.profile.ID(), pick.profile.Model()
+		meta.ContextWindow, meta.ContextWindowSource = budgetingWindow(pick.profile)
+		meta.Config.ModelFallbacks = pick.fallbacks
+	}
 	if fs := s.cfg.testOnly.metaFS; fs != nil {
 		return schema.SaveSessionMetaWithFS(fs, s.stateDir, meta)
 	}

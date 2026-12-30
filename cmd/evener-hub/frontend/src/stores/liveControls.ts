@@ -23,6 +23,7 @@ import {
   sessionControls,
   type ThreadModel,
 } from "@evener/appwire-client";
+import type { PendingSend } from "@evener/appwire-client/state/mutation";
 import { isRecoveryFenced, isResumeOnly, isSendResumes, type ResumeOnlySignals } from "./recoveryFence";
 import { sendDrivenModel, threadsStore } from "./threads";
 
@@ -143,14 +144,14 @@ export function sendQueueDecisionFor(
     ThreadModel,
     "status" | "capabilities" | "resumeOnlyFoldable" | "parentRef" | "harness" | "resumeRequired"
   >,
-  pendingSend: boolean,
+  pendingSend: PendingSend,
   restartObligated: boolean,
   signals: ResumeOnlySignals = {},
 ): BrowserSendQueueDecision {
   const decision = sendQueueGate({
     statusType: target.status.type,
     capabilities: target.capabilities,
-    hasPendingSend: pendingSend,
+    pendingSend,
     connected: true,
     recovery: browserSendRecovery(recoveryFence(target, restartObligated, signals)),
     policy: hasForeignHarness(target)

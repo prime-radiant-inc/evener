@@ -1,6 +1,5 @@
-// Catalog rows search name, description, and category (the fields the row
-// carries); installed entries search the plugin and marketplace pair, so the
-// entry's shape selects its convention.
+// Catalog search includes the description even though it appears only
+// in the sheet. An installed entry alone has only its two names to search.
 type CatalogQueryFields = { name: string; description?: string; category?: string };
 type InstalledQueryFields = { plugin: string; marketplace: string };
 

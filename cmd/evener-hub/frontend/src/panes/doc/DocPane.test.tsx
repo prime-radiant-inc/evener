@@ -96,7 +96,7 @@ beforeEach(async () => {
   requests = [];
   images = [];
   client = new FakeClient("ready");
-  client.on("thread/read", (params) => ({ thread: thread(cwd), requestGeneration: params.requestGeneration }));
+  client.on("thread/read", () => ({ thread: thread(cwd) }));
   client.on("thread/unsubscribe", () => ({}));
   connectionStore.getState().connect(client);
   answer = (_request, response) => {
@@ -320,18 +320,16 @@ test("loading placeholder while HTTP response is deferred", async () => {
 });
 test("restored document hydrates its exact serialized session, not focused navigation, and releases its lease", async () => {
   let hydrate: ((response: ThreadReadResponse) => void) | undefined;
-  const readResponse = (requestGeneration?: number): ThreadReadResponse => ({
+  const readResponse = (): ThreadReadResponse => ({
     thread: thread(),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration,
   });
-  client.on("thread/read", async (params) => ({
+  client.on("thread/read", async () => ({
     ...(await new Promise<ThreadReadResponse>((resolve) => {
       hydrate = resolve;
     })),
-    requestGeneration: params.requestGeneration,
   }));
   const serialized = JSON.stringify([
     { id: "p1", params: { paneType: "session", paneParams: { ref: "local:unrelated" } } },
@@ -604,7 +602,7 @@ test("image reopen and Reload retain healthy image until load, cwd replacement c
 
 test("unbound restored read waits for ready before one owning lease and releases it on close", async () => {
   client = new FakeClient("connecting");
-  client.on("thread/read", (params) => ({ thread: thread(), requestGeneration: params.requestGeneration }));
+  client.on("thread/read", () => ({ thread: thread() }));
   client.on("thread/unsubscribe", () => ({}));
   connectionStore.getState().connect(client);
   const view = renderDoc("plan.md", "file", false);
@@ -629,9 +627,8 @@ test("unbound restored read waits for ready before one owning lease and releases
 // snapshot advertises.
 test("a restored artifacts document reads the same retained file again", async () => {
   const artifactsDir = "/state/projects/example/sessions/sess_owner/artifacts";
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: { ...thread(cwd), evener: { ...thread(cwd).evener, artifactsDir } },
-    requestGeneration: params.requestGeneration,
   }));
   respond("retained report body");
   const relativePath = "docs-quality-repairs.md";
@@ -684,9 +681,8 @@ test("a restored snapshot document reads its display instead of the file rendere
 test("a restored artifacts document does not adopt a replacement session's same-named file", async () => {
   const oldDir = "/state/projects/example/sessions/sess_owner/artifacts";
   const newDir = "/state/projects/example/sessions/sess_replacement/artifacts";
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: { ...thread(cwd), evener: { ...thread(cwd).evener, artifactsDir: newDir } },
-    requestGeneration: params.requestGeneration,
   }));
   respond("replacement report body");
   workspaceStore.getState().openPane("doc", {
@@ -716,10 +712,9 @@ test("a restored artifacts document does not adopt a replacement session's same-
 // and the concrete target — and the pane rebinds against the scratch
 // directory the thread snapshot advertises.
 test("a restored scratch document reads the same scratch file again", async () => {
-  const scratchDir = "/tmp/evener-scratch-sess_owner/sess_owner";
-  client.on("thread/read", (params) => ({
+  const scratchDir = "/tmp/evener-1000/scratch/sess_owner/sess_owner";
+  client.on("thread/read", () => ({
     thread: { ...thread(cwd), evener: { ...thread(cwd).evener, scratchDir } },
-    requestGeneration: params.requestGeneration,
   }));
   respond("scratch notes body");
   const relativePath = "scratch-notes.md";
@@ -746,11 +741,10 @@ test("a restored scratch document reads the same scratch file again", async () =
 // session's same-named scratch file for the recorded one: the pane reads the
 // recorded target or refuses.
 test("a restored scratch document does not adopt a replacement session's same-named file", async () => {
-  const oldDir = "/tmp/evener-scratch-sess_owner/sess_owner";
-  const newDir = "/tmp/evener-scratch-sess_replacement/sess_replacement";
-  client.on("thread/read", (params) => ({
+  const oldDir = "/tmp/evener-1000/scratch/sess_owner/sess_owner";
+  const newDir = "/tmp/evener-1000/scratch/sess_replacement/sess_replacement";
+  client.on("thread/read", () => ({
     thread: { ...thread(cwd), evener: { ...thread(cwd).evener, scratchDir: newDir } },
-    requestGeneration: params.requestGeneration,
   }));
   respond("replacement scratch body");
   workspaceStore.getState().openPane("doc", {
@@ -800,9 +794,8 @@ test("same-named reports in different artifact directories are different documen
 // pane must say the file is unavailable then, not wait on a skeleton for a read
 // that will never run.
 test("a restored artifacts document says unavailable when the snapshot advertises no root", async () => {
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: thread(cwd),
-    requestGeneration: params.requestGeneration,
   }));
   respond("should not be read");
   workspaceStore.getState().openPane("doc", {
@@ -1020,50 +1013,66 @@ function expectDownloadAnchor(anchor: HTMLAnchorElement, path: string, name: str
   expect(anchor.getAttribute("download")).toBe(name);
 }
 
-test("a local binary file offers one whole-file download above its content", async () => {
-  ref = "local:document";
-  respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
-  renderDoc("out/blob.bin");
-  expect(await screen.findByTestId("empty-state")).toBeTruthy();
-  const buttons = screen.getAllByRole("button", { name: "Download" });
-  expect(buttons).toHaveLength(1);
-  expect(buttons[0]?.hasAttribute("aria-describedby")).toBe(false);
-  const anchors = captureDownloadAnchors();
+test.each<
+  [string, string | Uint8Array, number, Record<string, string>, string, string, string, string, string, boolean]
+>([
+  [
+    "a local binary file offers one whole-file download above its content",
+    new Uint8Array(2048),
+    200,
+    { "Content-Type": "application/octet-stream" },
+    "local:document",
+    "out/blob.bin",
+    "empty-state",
+    "/work/a/out/blob.bin",
+    "blob.bin",
+    false,
+  ],
+  [
+    "a local truncated file keeps one whole-file download above its preview",
+    `partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`,
+    200,
+    {
+      "X-Doc-Truncated": "true",
+      "X-Doc-Total-Size": `${2 * 1024 * 1024}`,
+    },
+    "local:document",
+    "logs/huge.log",
+    "doc-truncated-notice",
+    "/work/a/logs/huge.log",
+    "huge.log",
+    false,
+  ],
+  [
+    "a host-qualified binary preview downloads through its owning host",
+    new Uint8Array(2048),
+    200,
+    { "Content-Type": "application/octet-stream" },
+    remoteRef,
+    "out/blob.bin",
+    "empty-state",
+    "/work/a/out/blob.bin",
+    "blob.bin",
+    true,
+  ],
+])(
+  "%s",
+  async (_name, body, status, headers, sessionRef, file, expectedTestId, expectedPath, expectedName, describedBy) => {
+    ref = sessionRef;
+    respond(body, status, headers);
+    renderDoc(file);
+    expect(await screen.findByTestId(expectedTestId)).toBeTruthy();
+    const buttons = screen.getAllByRole("button", { name: "Download" });
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]?.hasAttribute("aria-describedby")).toBe(describedBy);
+    const anchors = captureDownloadAnchors();
 
-  fireEvent.click(buttons[0] as HTMLElement);
+    fireEvent.click(buttons[0] as HTMLElement);
 
-  expect(anchors).toHaveLength(1);
-  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/blob.bin", "blob.bin");
-});
-
-test("a local truncated file keeps one whole-file download above its preview", async () => {
-  ref = "local:document";
-  respond(`partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`, 200, {
-    "X-Doc-Truncated": "true",
-    "X-Doc-Total-Size": `${2 * 1024 * 1024}`,
-  });
-  renderDoc("logs/huge.log");
-  expect(await screen.findByTestId("doc-truncated-notice")).toBeTruthy();
-  expect(screen.getAllByRole("button", { name: "Download" })).toHaveLength(1);
-  const anchors = captureDownloadAnchors();
-
-  fireEvent.click(screen.getByRole("button", { name: "Download" }));
-
-  expect(anchors).toHaveLength(1);
-  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/logs/huge.log", "huge.log");
-});
-
-test("a host-qualified binary preview downloads through its owning host", async () => {
-  respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
-  renderDoc("out/blob.bin");
-  expect(await screen.findByTestId("empty-state")).toBeTruthy();
-  const anchors = captureDownloadAnchors();
-
-  fireEvent.click(screen.getByRole("button", { name: "Download" }));
-
-  expect(anchors).toHaveLength(1);
-  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/blob.bin", "blob.bin");
-});
+    expect(anchors).toHaveLength(1);
+    expectDownloadAnchor(anchors[0] as HTMLAnchorElement, expectedPath, expectedName);
+  },
+);
 
 // A remote session's Download depends on the owning host serving whole files.
 // The visible caption is the button's own description, so a touch user reads

@@ -1,6 +1,9 @@
 package schema
 
-import "maps"
+import (
+	"maps"
+	"slices"
+)
 
 // ConfigSnapshot is the persisted, wire-serializable projection of an agent
 // session's configuration. It holds exactly the json-tagged fields of the
@@ -27,9 +30,11 @@ type ConfigSnapshot struct {
 	// Manager records this session's start-time Manager property. Resume
 	// restores it from here; the hub never re-asserts it and it cannot be off.
 	Manager                     bool     `json:"manager,omitempty"`
+	SessionSpawning             bool     `json:"session_spawning,omitempty"`
 	ReasoningEffort             string   `json:"reasoning_effort,omitempty"`              // reasoning-effort passthrough (minimal|low|medium|high|xhigh|max|none)
 	SkillsDirs                  []string `json:"skills_dirs,omitempty"`                   // extra directories scanned for skills
 	MCPConfigFiles              []string `json:"mcp_config_files,omitempty"`              // paths to .mcp.json files
+	ProjectMCPConfigFiles       []string `json:"project_mcp_config_files,omitzero"`       // the mcp_config_files that project launch settings named; need approval. Nil: not recorded
 	MCPInline                   []string `json:"mcp_inline,omitempty"`                    // inline MCP server specs
 	PluginDirs                  []string `json:"plugin_dirs,omitempty"`                   // directories scanned for plugins
 	SystemPromptFile            string   `json:"system_prompt_file,omitempty"`            // replacement base instruction prelude
@@ -50,6 +55,7 @@ type ConfigSnapshot struct {
 	Sandbox                     string   `json:"sandbox,omitempty"`                       // sandbox mode name (off|read-only|workspace-write|restricted); empty = off
 	SandboxNet                  *bool    `json:"sandbox_net,omitempty"`                   // sandbox network decision; nil = default (on when sandboxed)
 	CommitProvenance            string   `json:"commit_provenance,omitempty"`             // commit message provenance: empty/coauthor = on, off = omit the instruction
+	WorktreeDir                 string   `json:"worktree_dir,omitempty"`                  // where new managed worktrees go; empty = under the state root
 	VisionModel                 string   `json:"vision_model,omitempty"`                  // vision side-channel routing: "" | "off" | "model" | "provider/model"
 	PreloadTools                []string `json:"preload_tools,omitempty"`                 // extra canonical or provider-visible tool names preloaded in full at session start
 	CodeMode                    bool     `json:"code_mode,omitempty"`                     // code-mode workspace execution enabled
@@ -66,6 +72,7 @@ func (s ConfigSnapshot) Clone() ConfigSnapshot {
 	}
 	clone.SkillsDirs = append([]string(nil), s.SkillsDirs...)
 	clone.MCPConfigFiles = append([]string(nil), s.MCPConfigFiles...)
+	clone.ProjectMCPConfigFiles = slices.Clone(s.ProjectMCPConfigFiles) // keeps empty distinct from nil
 	clone.MCPInline = append([]string(nil), s.MCPInline...)
 	clone.PluginDirs = append([]string(nil), s.PluginDirs...)
 	clone.SystemPromptAppend = append([]string(nil), s.SystemPromptAppend...)

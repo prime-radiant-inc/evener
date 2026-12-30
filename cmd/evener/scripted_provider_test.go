@@ -236,6 +236,17 @@ func scriptedUpdateGoalCall(id, status string) llm.ToolCallData {
 	return llm.ToolCallData{ID: id, Name: "update_goal", Arguments: args, Type: "function"}
 }
 
+// scriptedRunCodeCall builds a run_code tool call carrying code and, when
+// supplied, the intent argument.
+func scriptedRunCodeCall(id, code string, intent ...string) llm.ToolCallData {
+	args := map[string]any{"code": code}
+	if len(intent) > 0 {
+		args["intent"] = intent[0]
+	}
+	marshaled, _ := json.Marshal(args)
+	return llm.ToolCallData{ID: id, Name: "run_code", Arguments: marshaled, Type: "function"}
+}
+
 func waitForFileContent(path string, timeout time.Duration) (string, bool) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {

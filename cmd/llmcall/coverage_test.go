@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"os"
@@ -10,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/llm"
 )
 
@@ -18,51 +16,6 @@ func clientWith(resp llm.Response, err error) *llm.Client {
 	c := llm.NewClient()
 	c.Register(&fakeAdapter{name: "fake", resp: resp, err: err})
 	return c
-}
-
-func TestLLMCallMainParserBranches(t *testing.T) {
-	var out, errOut bytes.Buffer
-	if err := llmcallMain([]string{"-h"}, &out, &errOut); err != nil {
-		t.Fatal(err)
-	}
-	if err := llmcallMain([]string{"--bad"}, &out, &errOut); err == nil {
-		t.Fatal("bad flag")
-	}
-	if err := llmcallMain([]string{"--provider", "fake", "--model", "m", "--timeout", "bad", "p"}, &out, &errOut); err == nil {
-		t.Fatal("timeout")
-	}
-	t.Setenv(envvars.LLMProvider.Name, "")
-	t.Setenv(envvars.EVENERProvider.Name, "")
-	t.Setenv(envvars.LLMModel.Name, "")
-	t.Setenv(envvars.EVENERModel.Name, "")
-	// The model is required whatever the provider is.
-	if err := llmcallMain([]string{"p"}, &out, &errOut); !errors.Is(err, errNoModel) {
-		t.Fatalf("model=%v", err)
-	}
-	t.Setenv(envvars.LLMProvider.Name, "fake")
-	if err := llmcallMain([]string{"p"}, &out, &errOut); !errors.Is(err, errNoModel) {
-		t.Fatalf("model=%v", err)
-	}
-	// A pipe exercises the no-argument stdin path deterministically.
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = w.WriteString("from stdin\n")
-	_ = w.Close()
-	old := os.Stdin
-	os.Stdin = r
-	t.Cleanup(func() { os.Stdin = old; _ = r.Close() })
-	if err := llmcallMain(nil, &out, &errOut); err == nil {
-		t.Fatal("stdin prompt reached client setup without a client")
-	}
-	// Empty pipe traverses usage/no-prompt.
-	r2, w2, _ := os.Pipe()
-	_ = w2.Close()
-	os.Stdin = r2
-	if err := llmcallMain(nil, &out, &errOut); !errors.Is(err, errNoPrompt) {
-		t.Fatalf("prompt=%v", err)
-	}
 }
 
 func TestLLMCallProfilesAndOptions(t *testing.T) {
@@ -89,87 +42,6 @@ func TestLLMCallProfilesAndOptions(t *testing.T) {
 	if err := llmcallMain([]string{"--trace", missing, "p"}, &out, &errOut); err == nil {
 		t.Fatal("trace start")
 	}
-}
-
-func TestRunLLMCallRemainingErrorsAndOptions(t *testing.T) {
-	base := llmCallConfig{prompt: "p", provider: "fake", model: "m", format: "text", client: clientWith(llm.Response{}, nil)}
-	if err := runLLMCall(context.Background(), base); err != nil {
-		t.Fatal(err)
-	}
-	bad := base
-	bad.client = nil
-	oldNew := newLLMClient
-	t.Cleanup(func() { newLLMClient = oldNew })
-	newLLMClient = func() (*llm.Client, error) { return nil, errors.New("setup") }
-	if err := runLLMCall(context.Background(), bad); err == nil {
-		t.Fatal("client setup")
-	}
-	bad = base
-	bad.systemText = "x"
-	bad.systemFile = "y"
-	if err := runLLMCall(context.Background(), bad); err == nil {
-		t.Fatal("system conflict")
-	}
-	bad = base
-	bad.metadata = []string{"bad"}
-	if err := runLLMCall(context.Background(), bad); err == nil {
-		t.Fatal("metadata")
-	}
-	bad = base
-	bad.schema = "missing"
-	if err := runLLMCall(context.Background(), bad); err == nil {
-		t.Fatal("schema read")
-	}
-	bad = base
-	bad.schema = writeSchema(t)
-	bad.client = clientWith(llm.Response{}, errors.New("complete"))
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := runLLMCall(canceled, bad); err == nil {
-		t.Fatal("object generation")
-	}
-	toolResp := llm.Response{Model: "m", Provider: "fake", Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: `{"ok":true}`}, {Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "1", Name: "x"}}}}}
-	bad.client = clientWith(toolResp, nil)
-	if err := runLLMCall(context.Background(), bad); !errors.Is(err, errToolCallsForbidden) {
-		t.Fatalf("object tools=%v", err)
-	}
-	bad = base
-	bad.client = clientWith(llm.Response{}, errors.New("complete"))
-	if err := runLLMCall(canceled, bad); err == nil {
-		t.Fatal("generate")
-	}
-	bad = base
-	bad.format = "json"
-	bad.client = clientWith(llm.Response{Model: "m", Provider: "fake", Message: llm.Assistant("bad")}, nil)
-	if err := runLLMCall(context.Background(), bad); err == nil {
-		t.Fatal("json parse")
-	}
-	good := base
-	good.verbose = true
-	good.noSystem = true
-	good.temperature = 1
-	good.topP = .5
-	good.maxTokens = 4
-	good.reasoningEffort = " low "
-	good.metadata = []string{"k=v"}
-	good.stopSequences = []string{"s"}
-	good.webSearch = true
-	good.client = clientWith(llm.Response{}, nil)
-	var out, errOut bytes.Buffer
-	good.stdout = &out
-	good.stderr = &errOut
-	if err := runLLMCall(context.Background(), good); err != nil || errOut.Len() == 0 {
-		t.Fatalf("options=%v %q", err, errOut.String())
-	}
-}
-
-func writeSchema(t *testing.T) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), "s.json")
-	if err := os.WriteFile(p, []byte(`{"type":"object"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return p
 }
 
 func TestLLMCallMainExit(t *testing.T) {

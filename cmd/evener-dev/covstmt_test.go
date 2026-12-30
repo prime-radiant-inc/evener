@@ -73,18 +73,6 @@ func TestCovstmtMidListFailureEmitsNoStdout(t *testing.T) {
 	}
 }
 
-func TestCovstmtRequiresAProfile(t *testing.T) {
-	var out, errOut strings.Builder
-	code := covstmtRun(nil, &out, &errOut)
-	if code != 2 {
-		t.Fatalf("covstmtRun with no profiles exits %d, want 2", code)
-	}
-	assertCovstmtUsageError(t, out.String(), errOut.String())
-	if !strings.Contains(errOut.String(), "usage: evener-dev dev covstmt") {
-		t.Fatalf("usage does not name the evener-dev dev dispatch: %q", errOut.String())
-	}
-}
-
 func writeCovFixture(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -95,8 +83,7 @@ func writeCovFixture(t *testing.T, path, content string) {
 // gapsFixture exercises every branch the gaps report has: a covered block, an
 // uncovered block, a duplicate position unioned to covered, two packages, a
 // top-level file with no slash (which groups as its own package), and a --in
-// match. The same fixture feeds the expected outputs below, which were captured
-// from the Python implementation this report replaced.
+// match. The same fixture feeds the expected outputs below.
 const gapsFixture = "mode: set\n" +
 	"pkg/a/file.go:10.1,20.2 10 1\n" +
 	"pkg/a/file.go:30.1,40.2 100 0\n" +
@@ -106,12 +93,11 @@ const gapsFixture = "mode: set\n" +
 	"other/z.go:1.1,2.2 7 0\n" +
 	"top.go:1.1,2.2 3 0\n"
 
-// TestCovstmtGapsAggregateMatchesPython pins the ranking report's exact bytes
-// for the default (by package), by file, --zero, and --top shapes. The expected
-// text is the deleted Python's output verbatim, so a refactor that changes a
-// column, an ordering, or the summary line fails here rather than in a reader's
-// terminal.
-func TestCovstmtGapsAggregateMatchesPython(t *testing.T) {
+// TestCovstmtGapsRanksUncoveredStatements pins the ranking report for the
+// default (by package), by file, --zero, and --top shapes, so a refactor that
+// changes a column, an ordering, or the summary line fails here rather than in a
+// reader's terminal.
+func TestCovstmtGapsRanksUncoveredStatements(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "fixture.cov")
 	writeCovFixture(t, profile, gapsFixture)
 
@@ -176,10 +162,9 @@ func TestCovstmtGapsAggregateMatchesPython(t *testing.T) {
 	}
 }
 
-// TestCovstmtGapsInMatchesPython pins the --in block listing, including the
-// summary's statement total over ALL matching blocks (not just the shown top)
-// and Python's repr of the pattern.
-func TestCovstmtGapsInMatchesPython(t *testing.T) {
+// TestCovstmtGapsInListsMatchingBlocks pins the --in block listing, including the
+// summary's statement total over ALL matching blocks (not just the shown top).
+func TestCovstmtGapsInListsMatchingBlocks(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "fixture.cov")
 	writeCovFixture(t, profile, gapsFixture)
 
@@ -191,7 +176,7 @@ func TestCovstmtGapsInMatchesPython(t *testing.T) {
 	want := "   STMTS  location\n" +
 		"     100  pkg/a/file.go:30-40\n" +
 		"\n" +
-		"showing 1 of 1 uncovered blocks (100 statements) in files matching 'file.go'\n"
+		"showing 1 of 1 uncovered blocks (100 statements) in files matching \"file.go\"\n"
 	if got := out.String(); got != want {
 		t.Fatalf("covstmtRun(%q) output:\n%q\nwant:\n%q", args, got, want)
 	}
@@ -203,8 +188,7 @@ func TestCovstmtGapsInMatchesPython(t *testing.T) {
 // reports every matching block and their combined statement count. Two matching
 // uncovered blocks (100 and 40 statements) under --top=1 must print one row yet
 // report "1 of 2" and the 140-statement sum; a covered block in a matching file
-// must be neither shown nor counted. Expected bytes are the deleted Python's
-// output for this fixture verbatim.
+// must be neither shown nor counted.
 func TestCovstmtGapsInTopTruncatesTableNotSummary(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "fixture.cov")
 	writeCovFixture(t, profile, "mode: set\n"+
@@ -220,30 +204,9 @@ func TestCovstmtGapsInTopTruncatesTableNotSummary(t *testing.T) {
 	want := "   STMTS  location\n" +
 		"     100  pkg/a/file.go:10-20\n" +
 		"\n" +
-		"showing 1 of 2 uncovered blocks (140 statements) in files matching 'file.go'\n"
+		"showing 1 of 2 uncovered blocks (140 statements) in files matching \"file.go\"\n"
 	if got := out.String(); got != want {
 		t.Fatalf("covstmtRun(%q) output:\n%q\nwant:\n%q", args, got, want)
-	}
-}
-
-// TestCovstmtGapsInMatchesRunesNotBytes pins --in against Python's Unicode
-// substring. A single non-UTF-8 pattern byte (0xa9) decodes to U+DCA9 under
-// surrogateescape and must NOT match the 0xc3 0xa9 bytes that end 'é'; a
-// byte-wise scan would match and list the block. The expected line is the
-// deleted Python's output for this fixture.
-func TestCovstmtGapsInMatchesRunesNotBytes(t *testing.T) {
-	profile := filepath.Join(t.TempDir(), "fixture.cov")
-	writeCovFixture(t, profile, "mode: set\npkg/\u00e9.go:1.1,2.2 9 0\n")
-
-	var out, errOut strings.Builder
-	args := []string{"--gaps", "--in", "\xa9", profile}
-	if code := covstmtRun(args, &out, &errOut); code != 0 {
-		t.Fatalf("covstmtRun(%q) exits %d, want 0 (stderr: %q)", args, code, errOut.String())
-	}
-	want := "no uncovered blocks in files matching '\\udca9'\n"
-	if got := out.String(); got != want {
-		t.Fatalf("covstmtRun(%q) output = %q, want %q (byte-wise matching would list the block)",
-			args, got, want)
 	}
 }
 
@@ -266,6 +229,23 @@ func TestCovstmtUnionModePrintsOneLine(t *testing.T) {
 	}
 }
 
+// TestCovstmtPackagesSplitsTheUnionByPackage: the coverage report groups these
+// lines into its areas, so they must be the --union count split by import path:
+// a block hit in either profile counts once and is covered.
+func TestCovstmtPackagesSplitsTheUnionByPackage(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a.cov"), filepath.Join(dir, "b.cov")
+	writeCovFixture(t, a, "mode: set\nm/a/x.go:1.1,2.2 3 0\nm/a/y.go:1.1,2.2 4 1\nm/a/b/x.go:1.1,2.2 5 0\n")
+	writeCovFixture(t, b, "mode: set\nm/a/x.go:1.1,2.2 3 1\nm/a/b/x.go:1.1,2.2 5 0\n")
+	var out, errOut strings.Builder
+	if code := covstmtRun([]string{"--packages", a, b}, &out, &errOut); code != 0 {
+		t.Fatalf("covstmtRun --packages exits %d, want 0 (stderr: %q)", code, errOut.String())
+	}
+	if got, want := out.String(), "m/a 7 7\nm/a/b 0 5\n"; got != want {
+		t.Fatalf("covstmtRun --packages output = %q, want %q", got, want)
+	}
+}
+
 // TestCovstmtUnionMissingProfileFails: a missing member must fail the whole
 // union (exit 1, no stdout) rather than count a partial set.
 func TestCovstmtUnionMissingProfileFails(t *testing.T) {
@@ -279,142 +259,61 @@ func TestCovstmtUnionMissingProfileFails(t *testing.T) {
 	}
 }
 
-// assertCovstmtUsageError checks a refused invocation's streams: a diagnostic
-// on stderr and nothing on stdout, so no partial report reaches a reader.
-func assertCovstmtUsageError(t *testing.T, stdout, stderr string) {
-	t.Helper()
-	if stderr == "" {
-		t.Fatal("usage error wrote nothing to stderr")
-	}
-	if stdout != "" {
-		t.Fatalf("usage error wrote to stdout: %q", stdout)
-	}
-}
-
-// TestCovstmtRejectsUnionWithGaps: --union counts a set as one; --gaps ranks a
-// single profile. Together they are meaningless, so it is a usage error.
-func TestCovstmtRejectsUnionWithGaps(t *testing.T) {
-	profile := filepath.Join(t.TempDir(), "fixture.cov")
-	writeCovFixture(t, profile, gapsFixture)
-	var out, errOut strings.Builder
-	if code := covstmtRun([]string{"--gaps", "--union", profile}, &out, &errOut); code != 2 {
-		t.Fatalf("covstmtRun --gaps --union exits %d, want 2", code)
-	}
-	assertCovstmtUsageError(t, out.String(), errOut.String())
-	if !strings.Contains(errOut.String(), "evener-dev dev covstmt:") {
-		t.Fatalf("diagnostic does not name the evener-dev dev dispatch: %q", errOut.String())
-	}
-}
-
-// TestCovstmtGapsNoMatch pins the no-match line: the pattern is repr'd, and the
-// exit is still 0 (an empty result is information, not a failure).
+// TestCovstmtGapsNoMatch pins the no-match line: the pattern is quoted, so a
+// control byte in it never reaches the terminal raw, and the exit is still 0 (an
+// empty result is information, not a failure).
 func TestCovstmtGapsNoMatch(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "fixture.cov")
 	writeCovFixture(t, profile, gapsFixture)
 
 	var out, errOut strings.Builder
-	args := []string{"--gaps", "--in", "nowhere", profile}
+	args := []string{"--gaps", "--in", "no\x1b[31mwhere", profile}
 	if code := covstmtRun(args, &out, &errOut); code != 0 {
 		t.Fatalf("covstmtRun(%q) exits %d, want 0 (stderr: %q)", args, code, errOut.String())
 	}
-	want := "no uncovered blocks in files matching 'nowhere'\n"
+	want := "no uncovered blocks in files matching \"no\\x1b[31mwhere\"\n"
 	if got := out.String(); got != want {
 		t.Fatalf("covstmtRun(%q) output = %q, want %q", args, got, want)
 	}
 }
 
-// TestCovstmtGapsRejectsBadBy keeps the validation the shell script performed —
-// --by is package or file, nothing else.
-func TestCovstmtGapsRejectsBadBy(t *testing.T) {
+// TestCovstmtRefusesUnusableInvocations: each of these would otherwise print a
+// report the caller did not ask for, so it exits 2 with a diagnostic on stderr
+// and nothing on stdout.
+func TestCovstmtRefusesUnusableInvocations(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "fixture.cov")
 	writeCovFixture(t, profile, gapsFixture)
 
-	var out, errOut strings.Builder
-	if code := covstmtRun([]string{"--gaps", "--by", "bogus", profile}, &out, &errOut); code != 2 {
-		t.Fatalf("covstmtRun with --by bogus exits %d, want 2", code)
-	}
-	assertCovstmtUsageError(t, out.String(), errOut.String())
-}
-
-// TestCovstmtGapsRequiresExactlyOneProfile: the report is a single profile's
-// ranking; two profiles have no defined output, so it is a usage error.
-func TestCovstmtGapsRequiresExactlyOneProfile(t *testing.T) {
-	profile := filepath.Join(t.TempDir(), "fixture.cov")
-	writeCovFixture(t, profile, gapsFixture)
-
-	var out, errOut strings.Builder
-	if code := covstmtRun([]string{"--gaps", profile, profile}, &out, &errOut); code != 2 {
-		t.Fatalf("covstmtRun --gaps with two profiles exits %d, want 2", code)
-	}
-	assertCovstmtUsageError(t, out.String(), errOut.String())
-}
-
-// TestCovstmtGapsRejectsNegativeTop: a negative --top is a typo, not "show
-// nothing". Clamping it to zero would exit 0 with an empty table that reads as
-// a clean report, so it is rejected like any other unusable flag value — and no
-// partial table is printed.
-func TestCovstmtGapsRejectsNegativeTop(t *testing.T) {
-	profile := filepath.Join(t.TempDir(), "fixture.cov")
-	writeCovFixture(t, profile, gapsFixture)
-
-	var out, errOut strings.Builder
-	if code := covstmtRun([]string{"--gaps", "--top", "-1", profile}, &out, &errOut); code != 2 {
-		t.Fatalf("covstmtRun with --top -1 exits %d, want 2", code)
-	}
-	assertCovstmtUsageError(t, out.String(), errOut.String())
-}
-
-// TestCovstmtCountModeRejectsGapsOnlyFlags: --by/--top/--zero/--in mean nothing
-// without --gaps. Silently ignoring them would print counts where a caller who
-// forgot --gaps expected a ranking, so each is a usage error.
-func TestCovstmtCountModeRejectsGapsOnlyFlags(t *testing.T) {
-	profile := filepath.Join(t.TempDir(), "fixture.cov")
-	writeCovFixture(t, profile, gapsFixture)
-
-	for _, args := range [][]string{
-		{"--by", "file", profile},
-		{"--top", "5", profile},
-		{"--zero", profile},
-		{"--in", "x", profile},
+	for _, tc := range []struct {
+		name string
+		args []string
+		// flag is the stray flag the first line of the refusal must name, ahead
+		// of the usage text that lists every flag.
+		flag string
+	}{
+		{name: "no profile"},
+		{name: "union of a ranking", args: []string{"--gaps", "--union", profile}},
+		{name: "packages of a ranking", args: []string{"--gaps", "--packages", profile}},
+		{name: "union by package", args: []string{"--union", "--packages", profile}},
+		{name: "unknown grouping", args: []string{"--gaps", "--by", "bogus", profile}},
+		{name: "ranking of two profiles", args: []string{"--gaps", profile, profile}},
+		{name: "negative top", args: []string{"--gaps", "--top", "-1", profile}},
+		{name: "by without gaps", args: []string{"--by", "file", profile}, flag: "--by"},
+		{name: "top without gaps", args: []string{"--top", "5", profile}, flag: "--top"},
+		{name: "zero without gaps", args: []string{"--zero", profile}, flag: "--zero"},
+		{name: "in without gaps", args: []string{"--in", "x", profile}, flag: "--in"},
 	} {
-		var out, errOut strings.Builder
-		if code := covstmtRun(args, &out, &errOut); code != 2 {
-			t.Errorf("covstmtRun(%q) exits %d, want 2", args, code)
-		}
-		// The refusal, ahead of the usage text that lists every flag, names
-		// the stray one.
-		if refusal, _, _ := strings.Cut(errOut.String(), "\n"); !strings.Contains(refusal, args[0]) {
-			t.Errorf("covstmtRun(%q) refusal = %q, want %s named", args, refusal, args[0])
-		}
-		if got := out.String(); got != "" {
-			t.Errorf("covstmtRun(%q) stdout = %q, want empty", args, got)
-		}
-	}
-}
-
-// TestPyReprMatchesPython pins pyRepr against Python's repr() for the shapes an
-// --in pattern can take, including the control bytes that would otherwise reach
-// the terminal raw.
-func TestPyReprMatchesPython(t *testing.T) {
-	tests := []struct{ in, want string }{
-		{"file.go", "'file.go'"},
-		{"a'b", `"a'b"`},      // single quote only: switch to double
-		{`a'b"c`, `'a\'b"c'`}, // both: stay single, escape the single
-		{`back\slash`, `'back\\slash'`},
-		{"tab\there", `'tab\there'`},
-		{"esc\x1b[31m", `'esc\x1b[31m'`},
-		{"nul\x00end", `'nul\x00end'`},
-		{"café", "'café'"}, // printable non-ASCII stays literal
-		// Non-UTF-8 bytes: Python decodes argv with surrogateescape and reprs
-		// the resulting U+DC80..U+DCFF as \udcXX, so these must too (a plain
-		// rune range would emit U+FFFD here).
-		{"\x80", `'\udc80'`},
-		{"\xff\xfe", `'\udcff\udcfe'`},
-		{"caf\xe9", `'caf\udce9'`},
-	}
-	for _, tc := range tests {
-		if got := pyRepr(tc.in); got != tc.want {
-			t.Errorf("pyRepr(%q) = %q, want %q", tc.in, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut strings.Builder
+			if code := covstmtRun(tc.args, &out, &errOut); code != 2 {
+				t.Errorf("exit %d, want 2", code)
+			}
+			if refusal, _, _ := strings.Cut(errOut.String(), "\n"); refusal == "" || !strings.Contains(refusal, tc.flag) {
+				t.Errorf("refusal = %q, want %q named", refusal, tc.flag)
+			}
+			if out.String() != "" {
+				t.Errorf("stdout = %q, want empty", out.String())
+			}
+		})
 	}
 }

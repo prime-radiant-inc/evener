@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -129,7 +130,7 @@ func (g *webGate) run() (int, bool) {
 	}
 	specs := make([]guardSpec, len(g.checks))
 	for i, check := range g.checks {
-		specs[i] = g.spec(check, filepath.Join(g.scratch, check))
+		specs[i] = g.spec(check, g.checkRoot(check))
 	}
 
 	n := len(g.checks)
@@ -254,10 +255,16 @@ func (g *webGate) run() (int, bool) {
 	return status, status != 0
 }
 
+// checkRoot is check's scratch directory. An npm script's name can hold a
+// colon, and Vite refuses to serve files from a path with one.
+func (g *webGate) checkRoot(check string) string {
+	return filepath.Join(g.scratch, strings.ReplaceAll(check, ":", "-"))
+}
+
 // prepare makes check index's private roots and its log file.
 func (g *webGate) prepare(index int, spec guardSpec) (guardSpec, *os.File, error) {
 	check := g.checks[index]
-	root := filepath.Join(g.scratch, check)
+	root := g.checkRoot(check)
 	for _, dir := range guardDirs {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			return guardSpec{}, nil, err

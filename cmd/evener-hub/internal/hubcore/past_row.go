@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 )
 
 // PastRow is one indexed past session as a resident row: the fields every
@@ -30,6 +31,9 @@ type PastRow struct {
 	PromptPrefix string
 	ForkLabel    string
 	IsSubagent   bool
+	// WorkspaceRef is the conversation a thread/clear replacement answers for,
+	// empty when the session answers for its own ref.
+	WorkspaceRef string
 
 	// Lineage and row facts.
 	ParentSessionID      string
@@ -75,6 +79,7 @@ func rowFromMeta(meta schema.SessionMeta) PastRow {
 		PromptPrefix:         truncateTitle(strings.TrimSpace(meta.OriginalPrompt)),
 		ForkLabel:            meta.ForkLabel,
 		IsSubagent:           meta.IsSubagent,
+		WorkspaceRef:         meta.WorkspaceRef,
 		ParentSessionID:      meta.ParentSessionID,
 		JobTreeRootSessionID: meta.JobTreeRootSessionID,
 		Origin:               meta.Origin,
@@ -115,6 +120,7 @@ func (r PastRow) Meta() schema.SessionMeta {
 		OriginalPrompt:       r.PromptPrefix,
 		ForkLabel:            r.ForkLabel,
 		IsSubagent:           r.IsSubagent,
+		WorkspaceRef:         r.WorkspaceRef,
 		ParentSessionID:      r.ParentSessionID,
 		JobTreeRootSessionID: r.JobTreeRootSessionID,
 		Origin:               r.Origin,
@@ -136,6 +142,15 @@ func (r PastRow) Meta() schema.SessionMeta {
 		ScratchTreeRootID:    r.ScratchTreeRootID,
 		ScratchDirSessionID:  r.ScratchDirSessionID,
 	}
+}
+
+// Ref is the conversation the row's session answers for: its own, or the one it
+// took over when a thread/clear installed it.
+func (r PastRow) Ref() appwire.Ref {
+	if ref, ok := takenOverRef(r.ID, r.WorkspaceRef); ok {
+		return ref
+	}
+	return appwire.LocalRef(r.ID)
 }
 
 // Row returns the entry's resident row. It is the seam a reader that only
@@ -186,7 +201,11 @@ func SetSessionMetaLoaderForTest(fn func(stateDir, id string) (schema.SessionMet
 // the state directory the index recorded. The read runs on the caller's
 // goroutine and never takes the index lock: a detail read may block on disk
 // without stalling Rows, Rebuild, or a fold. An unreadable meta is returned as
-// an error for the caller to surface, never as an empty meta.
+// an error for the caller to surface, never as an empty meta. A derived entry
+// answers with the metadata it was built from, because the file cannot.
 func (e PastEntry) MetaFor() (schema.SessionMeta, error) {
+	if e.derived != nil {
+		return *e.derived, nil
+	}
 	return loadSessionMetaForIndex(e.StateDir, e.row.ID)
 }

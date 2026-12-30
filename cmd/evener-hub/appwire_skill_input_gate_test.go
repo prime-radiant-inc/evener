@@ -29,31 +29,16 @@ func (s *rowReadCountingSource) ReadThread(_ context.Context, params appwire.Thr
 	}, nil
 }
 
-// TestSkillInputGateReadsTheRowOnlyForSkillBearingInput pins round-7 S8's
-// gate-coverage fact: the hub-side capability check that turn/start has
-// (hubRelay.startTurn reads the row in prepareRelay and validates against it,
-// app_relay.go) does not exist on the queue and steer paths. Their handlers
-// (sessionOperations.Steer and sessionOperations.Queue, session_input.go) gate
-// input through ensureSkillInputSupported alone, whose first line returns nil
-// for input with no skill or command item (appwire_validation.go) — so
-// ORDINARY-TEXT queue/steer never reads the target's row. Start is refused
-// mid-turn, so the append window — the fence's primary scenario — is answerable
-// only through queue and steer: precisely the modes whose relay never learns
-// the row's capabilities. An AskFence bit checked in startTurn's prepare
-// covers none of the answer paths; the fence's older-daemon gate needs a
-// prepare step all three modes route through (see
-// specs/manager-tools/fence-spike.md).
-//
-// This characterization passes today and is the flip target: post-change, a
-// fence-bearing queue/steer relay must read the row (the common prepare) even
-// for ordinary text, and the assertion on reads becomes 1.
+// The skill-input gate skips the row read for ordinary text. A question
+// fence requires a capability check even for text-only queue and steer input.
+// See docs/internals/managers.md#question-fences.
 func TestSkillInputGateReadsTheRowOnlyForSkillBearingInput(t *testing.T) {
 	t.Parallel()
 	reads := &atomic.Int32{}
 	src := &rowReadCountingSource{reads: reads, supported: true}
 	ctx := context.Background()
 
-	// Ordinary text — the shape every queue/steer relay of an answer takes.
+	// Ordinary text needs no skill capability check.
 	if err := ensureSkillInputSupported(ctx, src, "local:t1", "t1", []appwire.InputItem{{Type: "text", Text: "delayed answer"}}); err != nil {
 		t.Fatalf("ordinary-text gate: %v", err)
 	}

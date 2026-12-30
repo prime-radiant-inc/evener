@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	apilog "primeradiant.com/evener/llm/apilog"
@@ -91,7 +92,7 @@ func TestSession_TranscriptAPILogSeparationAndAttemptGroupJoin(t *testing.T) {
 		phase9MatchingAnchor("resp_phase5b_anchor"),
 	)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: in-process httptest server with a scripted response, no real network I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "trigger the anchor-rejection retry", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -102,9 +103,9 @@ func TestSession_TranscriptAPILogSeparationAndAttemptGroupJoin(t *testing.T) {
 		t.Fatalf("close API logger: %v", err)
 	}
 
-	data, err := readTranscriptFull(context.Background(), tpath, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	var assistant schema.Turn
 	for _, entry := range data.Entries {

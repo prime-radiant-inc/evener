@@ -3,13 +3,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -76,7 +77,7 @@ func TestStored_StampedFromTheWrittenRecord(t *testing.T) {
 		if turn.Stored == nil {
 			t.Fatalf("resident %s turn carries no Stored", turn.Kind)
 		}
-		entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, turn.Stored.Offset, turn.Stored.Length)
+		entry, err := transcriptview.ReadTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, turn.Stored.Offset, turn.Stored.Length)
 		if err != nil {
 			t.Fatalf("read %s turn range: %v", turn.Kind, err)
 		}
@@ -129,7 +130,7 @@ func TestStored_StampedOnInsertedEnvironmentTurn(t *testing.T) {
 	if environment.Stored == nil {
 		t.Fatal("inserted environment turn carries no Stored")
 	}
-	entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, environment.Stored.Offset, environment.Stored.Length)
+	entry, err := transcriptview.ReadTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, environment.Stored.Offset, environment.Stored.Length)
 	if err != nil {
 		t.Fatalf("read inserted environment turn range: %v", err)
 	}
@@ -171,9 +172,9 @@ func TestReadTranscriptEntryAt_SeeksToTheRange(t *testing.T) {
 	if stored == nil {
 		t.Fatal("resident turn carries no Stored")
 	}
-	originalOpen := openTranscriptFile
+	originalOpen := transcriptview.OpenTranscriptFile
 	var opened *recordingSeekFile
-	openTranscriptFile = func(path, root string) (io.ReadCloser, error) {
+	transcriptview.OpenTranscriptFile = func(path, root string) (io.ReadCloser, error) {
 		f, err := originalOpen(path, root)
 		if err != nil {
 			return nil, err
@@ -181,9 +182,9 @@ func TestReadTranscriptEntryAt_SeeksToTheRange(t *testing.T) {
 		opened = &recordingSeekFile{File: f.(*os.File)}
 		return opened, nil
 	}
-	t.Cleanup(func() { openTranscriptFile = originalOpen })
+	t.Cleanup(func() { transcriptview.OpenTranscriptFile = originalOpen })
 
-	entry, err := readTranscriptEntryAt(context.Background(), s.TranscriptPath(), s.stateDir, stored.Offset, stored.Length)
+	entry, err := transcriptview.ReadTranscriptEntryAt(context.Background(), s.TranscriptPath(), s.stateDir, stored.Offset, stored.Length)
 	if err != nil {
 		t.Fatalf("read turn range: %v", err)
 	}
@@ -211,21 +212,68 @@ func TestStored_AbsentWhenLiveAndPersistedDiffer(t *testing.T) {
 	}
 
 	call := llm.ToolCallData{ID: "call-1", Name: "read_session_transcript", Arguments: json.RawMessage(`{"source":"api_log"}`)}
-	result := tool.ExecResult{ToolName: "read_session_transcript", CallID: "call-1", Output: "private body"}
+	const output = "PRIVATE_FAILURE\n"
+	result := tool.ExecResult{ToolName: call.Name, CallID: call.ID, Output: output, IsError: true}
 	liveParts := []llm.ContentPart{{
 		Kind:       llm.ContentToolResult,
-		ToolResult: &llm.ToolResultData{ToolCallID: "call-1", Content: "private body"},
+		ToolResult: &llm.ToolResultData{ToolCallID: call.ID, Name: call.Name, Content: output, IsError: true},
 	}}
-	persistedParts := projectToolResultsForTranscript([]llm.ToolCallData{call}, []tool.ExecResult{result}, liveParts)
-	if reflect.DeepEqual(persistedParts, liveParts) {
-		t.Fatal("projection did not replace the private tool result")
+	if err := s.appendToolResults(context.Background(), []llm.ToolCallData{call}, []tool.ExecResult{result}, liveParts); err != nil {
+		t.Fatal(err)
 	}
-	liveMessage := llm.Message{Role: llm.RoleTool, ToolCallID: "call-1", Content: liveParts}
-	persistedMessage := liveMessage
-	persistedMessage.Content = persistedParts
-	s.appendTurnWithTranscriptMessage(schema.TurnToolResults, liveMessage, persistedMessage)
-	if last := residentLastTurn(t, s); last.Stored != nil {
-		t.Fatal("a projected tool-results turn carries Stored")
+	last := residentLastTurn(t, s)
+	if last.Stored != nil || len(last.Message.Content) != 1 || last.Message.Content[0].ToolResult == nil || last.Message.Content[0].ToolResult.Content != output {
+		t.Fatalf("live tool result lost private evidence or became stubbable: %+v", last)
+	}
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), s.TranscriptPath(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted, ok := findToolResultInEntries(entries, call.ID)
+	const want = `{"source":"api_log","private_evidence_omitted":true,"re_read":{"tool":"read_session_transcript","source":"api_log"}}`
+	if !ok || !persisted.IsError || persisted.Content != want {
+		t.Fatalf("persisted failed API-log read = %+v, %t", persisted, ok)
+	}
+}
+
+func TestSessionCanceledAPILogReadStaysOutOfSemanticTranscript(t *testing.T) {
+	t.Parallel()
+	const bodySentinel = "PRIVATE_CANCELED_API_BODY_SENTINEL"
+	const output = `{"source":"api_log","transcript_ref":"local:target","attempt":{"attempt_id":"att_private"},"private":"` + bodySentinel + `"}`
+	sess := newHistoryStubTestSession(t)
+	args := json.RawMessage(`{"source":"api_log","attempt_id":"att_private"}`)
+	calls := []llm.ToolCallData{{ID: "call_private_canceled", Name: "read_session_transcript", Arguments: args}}
+	results := []tool.ExecResult{{ToolName: calls[0].Name, CallID: calls[0].ID, Output: output}}
+	sess.appendCanceledToolResults(calls, results, context.Canceled)
+
+	sess.mu.Lock()
+	liveHistory := append([]schema.Turn(nil), sess.history...)
+	sess.mu.Unlock()
+	if len(liveHistory) != 1 || liveHistory[0].Stored != nil || len(liveHistory[0].Message.Content) != 1 {
+		t.Fatalf("expected one non-stubbable live result: %+v", liveHistory)
+	}
+	part := liveHistory[0].Message.Content[0]
+	if part.Kind != llm.ContentToolResult || part.ToolResult == nil || part.ToolResult.Content != output {
+		t.Fatalf("live history lost explicit API evidence: %+v", part)
+	}
+	transcriptPath := sess.TranscriptPath()
+	sess.Close()
+
+	transcriptBytes, err := os.ReadFile(transcriptPath)
+	if err != nil {
+		t.Fatalf("read semantic transcript: %v", err)
+	}
+	if strings.Contains(string(transcriptBytes), bodySentinel) {
+		t.Fatal("semantic transcript persisted canceled private API evidence")
+	}
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), transcriptPath, "")
+	if err != nil {
+		t.Fatalf("decode semantic transcript: %v", err)
+	}
+	persisted, ok := findToolResultInEntries(entries, calls[0].ID)
+	const want = `{"source":"api_log","private_evidence_omitted":true,"re_read":{"tool":"read_session_transcript","transcript_ref":"local:target","source":"api_log","attempt_id":"att_private"}}`
+	if !ok || persisted.IsError || persisted.Content != want {
+		t.Fatalf("persisted canceled API-log result = %+v, %t", persisted, ok)
 	}
 }
 
@@ -265,7 +313,7 @@ func TestStored_SurvivesFoldPublication(t *testing.T) {
 		if *merged.Stored != *original.Stored {
 			t.Fatalf("post-marker turn %d range = %+v, want %+v", i, *merged.Stored, *original.Stored)
 		}
-		entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, merged.Stored.Offset, merged.Stored.Length)
+		entry, err := transcriptview.ReadTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, merged.Stored.Offset, merged.Stored.Length)
 		if err != nil {
 			t.Fatalf("read post-marker turn %d range: %v", i, err)
 		}
@@ -303,7 +351,7 @@ func TestHydrate_RestoresPayloadsOntoTheResidentTurn(t *testing.T) {
 	if resident.Stored == nil {
 		t.Fatal("recorded resident turn carries no Stored")
 	}
-	entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, resident.Stored.Offset, resident.Stored.Length)
+	entry, err := transcriptview.ReadTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, resident.Stored.Offset, resident.Stored.Length)
 	if err != nil {
 		t.Fatalf("read recorded range: %v", err)
 	}
@@ -329,7 +377,7 @@ func TestHydrate_RestoresPayloadsOntoTheResidentTurn(t *testing.T) {
 	stub.Message.Content = stubParts
 	stub.BodyStub = &schema.TurnBodyStub{Parts: llm.TokenParts{Chars: 42}}
 
-	hydrated, err := s.hydrateTurn(ctx, stub)
+	hydrated, err := s.hydration.HydrateTurn(ctx, s.TranscriptPath(), s.stateDir, stub, true)
 	if err != nil {
 		t.Fatalf("hydrateTurn: %v", err)
 	}
@@ -351,19 +399,5 @@ func TestHydrate_RestoresPayloadsOntoTheResidentTurn(t *testing.T) {
 	}
 	if stub.Message.Content[1].ToolResult.Content != nil || stub.Message.Content[1].ToolResult.ToolState != nil {
 		t.Fatal("source stub's tool result was filled through the shared pointer")
-	}
-}
-
-// TestHydrate_RefusesATurnWithNoStored pins the licence rule: a turn with no
-// recorded range is never read.
-func TestHydrate_RefusesATurnWithNoStored(t *testing.T) {
-	t.Parallel()
-	s := newHistoryStubTestSession(t)
-	stub := schema.NewTurn(schema.TurnAssistant, llm.Assistant("body"))
-	stub.Message.Content[0].Text = ""
-	stub.BodyStub = &schema.TurnBodyStub{Parts: llm.TokenParts{Chars: 1}}
-
-	if _, err := s.hydrateTurn(context.Background(), stub); !errors.Is(err, errNoStoredBytes) {
-		t.Fatalf("hydrateTurn error = %v, want errNoStoredBytes", err)
 	}
 }

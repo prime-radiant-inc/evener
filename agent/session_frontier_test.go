@@ -158,45 +158,16 @@ func TestExecutionFrontierSeedsIdleRestore(t *testing.T) {
 	t.Fatal("restored session emitted no start seed")
 }
 
-func TestExecutionFrontierSeedUsesNewestOriginalExecution(t *testing.T) {
-	t.Parallel()
-	ordinal := uint64(1)
-	entries := []transcript.Entry{
-		{Turn: schema.Turn{TurnID: "turn_m1", TurnKind: schema.TurnSpanExecution}},
-		{Turn: schema.Turn{TurnID: "turn_m2", TurnKind: schema.TurnSpanExecution}},
-		{Turn: schema.Turn{TurnID: "later-prelude", TurnKind: schema.TurnSpanPrelude}},
-		{Turn: schema.Turn{TurnID: "turn_m1", TurnKind: schema.TurnSpanExecution, OriginalOrdinal: &ordinal}},
-		{Turn: schema.Turn{TurnID: "later-gap", TurnKind: schema.TurnSpanGap}},
-	}
-	for _, tc := range []struct {
-		name, committed string
-		pending         []string
-		want            string
-	}{
-		{name: "empty", want: "turn_m2"},
-		{name: "commit-wins", committed: "turn_m3", want: "turn_m3"},
-		{name: "queued-commit-wins", pending: []string{"turn_m3"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := &Session{executionFrontier: events.ExecutionFrontier{TurnID: tc.committed}, frontierPending: tc.pending}
-			s.seedExecutionFrontier(transcript.EntriesOf(entries))
-			if got := s.LatestExecutionTurnID(); got != tc.want {
-				t.Fatalf("seed frontier = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestExecutionFrontierPairSeedAndCommitOrder(t *testing.T) {
 	t.Parallel()
 	s, _ := newExecutionSession(t)
 	seed := []transcript.Entry{{Turn: schema.Turn{TurnID: "turn_m501", TurnKind: schema.TurnSpanExecution}}}
-	s.seedExecutionFrontier(transcript.EntriesOf(seed))
+	s.announcements.Seed(transcript.EntriesOf(seed))
 	want := events.ExecutionFrontier{TurnID: "turn_m501", Sequence: 1}
 	if got := s.LatestExecutionFrontier(); got != want {
 		t.Fatalf("seed pair=%+v want=%+v", got, want)
 	}
-	s.seedExecutionFrontier(transcript.EntriesOf([]transcript.Entry{{Turn: schema.Turn{TurnID: "stale-seed", TurnKind: schema.TurnSpanExecution}}}))
+	s.announcements.Seed(transcript.EntriesOf([]transcript.Entry{{Turn: schema.Turn{TurnID: "stale-seed", TurnKind: schema.TurnSpanExecution}}}))
 	fs := installFrontierTestWriter(t, s)
 	s.beginExecution("turn_m502")
 	fs.mu.Lock()
@@ -230,7 +201,7 @@ func TestExecutionFrontierPairSeedAndCommitOrder(t *testing.T) {
 	}
 	s.completeExecution(schema.TurnCompleted)
 	s.beginExecution("turn_m503")
-	s.seedExecutionFrontier(transcript.EntriesOf(seed))
+	s.announcements.Seed(transcript.EntriesOf(seed))
 	if got := s.LatestExecutionFrontier(); got != want {
 		t.Fatalf("copy, gap, completion, unrecorded start or stale seed changed pair: got=%+v want=%+v", got, want)
 	}

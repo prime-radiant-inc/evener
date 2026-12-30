@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -13,13 +15,14 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
 
 func nextGoalUpdated(t *testing.T, sess *Session) events.GoalUpdatedData {
 	t.Helper()
-	// TRIPWIRE: mutations emit synchronously; one second only bounds a wedged regression.
 	timer := time.NewTimer(time.Second)
 	defer timer.Stop()
 	for {
@@ -239,13 +242,12 @@ func TestConcurrentGoalMutationsEmitInCommittedOrder(t *testing.T) {
 	}
 }
 
-// newGoalMethodSession builds an idle session (no events drained) for testing the
-// SetGoal/ClearGoal Session methods directly.
-func newGoalMethodSession(t *testing.T) *Session {
+// newGoalMethodSession builds an idle session and leaves event collection to the caller.
+func newGoalMethodSession(t *testing.T, steps ...func(llm.Request) llm.Response) *Session {
 	t.Helper()
 	dir := t.TempDir()
 	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
+	c.Register(newFakeAdapter("openai", steps...))
 	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{testOnly: sharingHostProbe(testConfig{})})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
@@ -424,13 +426,9 @@ func lastSteeringText(sess *Session) (string, bool) {
 // summarization call. PreserveRecentTurns is 1 so the trailing turns survive.
 func compactSession(t *testing.T) *Session {
 	t.Helper()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("forced summary") }))
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{testOnly: sharingHostProbe(testConfig{})})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newGoalMethodSession(t, func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("## Progress\nforced summary")}
+	})
 	sess.contextMgr.PreserveRecentTurns = 1
 	sess.history = []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.User("first task")),
@@ -506,45 +504,13 @@ func TestCompactionNoSteeringForTerminalGoal(t *testing.T) {
 	}
 }
 
-// TestGoalCompactionSteering covers the helper directly: it returns the rendered
-// objective for an active goal, and nil for no-goal and terminal-goal states.
-func TestGoalCompactionSteering(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-
-	if msgs := sess.goalCompactionSteering(); msgs != nil {
-		t.Fatalf("no goal: want nil, got %v", msgs)
-	}
-
-	store := sess.getOrCreateGoalStore()
-	store.Set("STEERMARKER objective", time.Now())
-	msgs := sess.goalCompactionSteering()
-	if len(msgs) != 1 || msgs[0] != goal.Render("STEERMARKER objective") {
-		t.Fatalf("active goal: want one rendered-objective message, got %v", msgs)
-	}
-
-	if !store.SetTerminal(goal.StatusBlocked, "stuck", time.Now()) {
-		t.Fatal("precondition: SetTerminal(blocked) should succeed")
-	}
-	if msgs := sess.goalCompactionSteering(); msgs != nil {
-		t.Fatalf("terminal goal: want nil, got %v", msgs)
-	}
-}
-
 // TestProcessInputDelegatesAsUserInput verifies that the unchanged
 // ProcessInput(ctx, input, images) entry point still records a user-input turn
 // (i.e. it delegates with kind=EntryUserInput). The model is scripted to finish
 // the turn immediately via the result tool.
 func TestProcessInputDelegatesAsUserInput(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("all done") }))
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{testOnly: sharingHostProbe(testConfig{})})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newGoalMethodSession(t, func(llm.Request) llm.Response { return agenttest.FinalResponse("all done") })
 	defer sess.Close()
 
 	if _, err := sess.ProcessInput(context.Background(), "do the thing", nil); err != nil {
@@ -570,14 +536,7 @@ func TestProcessInputDelegatesAsUserInput(t *testing.T) {
 // EventGoalContinuation, and does NOT emit EventUserInput.
 func TestAcceptContinuationIsSteeringNotUser(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{testOnly: sharingHostProbe(testConfig{})})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-
+	sess := newGoalMethodSession(t)
 	stop := drainEvents(sess)
 
 	sess.mu.Lock()
@@ -607,10 +566,8 @@ func TestAcceptContinuationIsSteeringNotUser(t *testing.T) {
 		case events.EventGoalContinuation:
 			sawContinuation = true
 			if d, ok := ev.Data.(events.GoalContinuationData); ok {
-				// No goal is set in this test, so the compact marker falls back to
-				// the constant rather than echoing the raw input (/par B6).
-				if d.Text != goalContinuationMarker {
-					t.Fatalf("EventGoalContinuation text = %q, want %q", d.Text, goalContinuationMarker)
+				if d.Text == "" || d.Text == last.Message.Text() || last.GoalContinuation == nil || d.Text != last.GoalContinuation.Text {
+					t.Fatalf("fallback display marker = %q, turn = %+v", d.Text, last)
 				}
 			} else {
 				t.Fatalf("EventGoalContinuation carried %T, want GoalContinuationData", ev.Data)
@@ -634,13 +591,7 @@ func TestAcceptContinuationIsSteeringNotUser(t *testing.T) {
 // turn (asserted by the last-history check).
 func TestContinuationEventOmitsFullPrompt(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{testOnly: sharingHostProbe(testConfig{})})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newGoalMethodSession(t)
 	const objective = "make the tests pass"
 	sess.getOrCreateGoalStore().Set(objective, time.Now())
 
@@ -680,5 +631,157 @@ func TestContinuationEventOmitsFullPrompt(t *testing.T) {
 	// The model must still receive the full prompt as the steering turn.
 	if !strings.Contains(last.Message.Text(), "scaffolding") {
 		t.Fatal("steering turn did not carry the full continuation prompt to the model")
+	}
+}
+
+// TestGoal_NoRaceSetClearVsGate hammers SetGoal/ClearGoal from several goroutines
+// while another goroutine drives ProcessInput (the real drain-loop gate) and a
+// third drives armGoalContinuation directly. It mirrors session_sync_race_test.go
+// and is meant to run under -race.
+//
+// The coordination under test is the §7 in-turn flag: SetGoal/ClearGoal touch the
+// goal store (its own mutex) and read goalInTurn (s.mu); the gate runs
+// armGoalContinuation (goal mutex) and the drain loop clears goalInTurn (s.mu).
+// The primary correctness signal is the -race detector and test completion
+// (no panic, no deadlock); see the post-hammer drain assertion for details.
+func TestGoal_NoRaceSetClearVsGate(t *testing.T) {
+	if !raceDetectorEnabled {
+		t.Skip("race-detector stress test; run with -race")
+	}
+	t.Parallel()
+	sess := newGoalMethodSession(t)
+	defer sess.Close()
+
+	// A non-blocking kick callback: the idle-kick path must never block the
+	// hammering goroutine, so we just count invocations.
+	var kickMu sync.Mutex
+	var kicks int
+	sess.SetKickFunc(func(prompt string) {
+		kickMu.Lock()
+		kicks++
+		kickMu.Unlock()
+	})
+
+	stop := make(chan struct{})
+	var drivers sync.WaitGroup
+
+	// Driver 1: real ProcessInput turns (exercises the drain-loop gate + the
+	// goalInTurn entry/exit flag).
+	drivers.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, _ = sess.ProcessInput(context.Background(), "go", nil)
+		}
+	})
+
+	// Driver 2: the gate's arming step, called directly to hammer the goal mutex
+	// from the turn-goroutine side independent of a full turn.
+	drivers.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, _ = sess.armGoalContinuation(true, true)
+		}
+	})
+
+	// Hammerers: SetGoal / ClearGoal from the appwire-goroutine side.
+	var hammer sync.WaitGroup
+	for _, fn := range []func(){
+		func() { _, _ = sess.SetGoal(context.Background(), "race objective") },
+		func() {
+			if err := sess.ClearGoal(); err != nil {
+				t.Error(err)
+			}
+		},
+	} {
+
+		hammer.Go(func() {
+			for range 300 {
+				fn()
+			}
+		})
+	}
+
+	hammer.Wait()
+	close(stop)
+	drivers.Wait()
+
+	// The test's real value is the -race detector: reaching here without panic
+	// or deadlock is the primary correctness signal. Any realistic mutation to
+	// the goal state machine still produces one of the three legal status
+	// constants, so a status-switch assertion cannot falsify any goal-logic bug.
+	// Instead, verify liveness: non-blockingly drain buffered session events to
+	// confirm the event pipeline is responsive after concurrent access.
+	for draining := true; draining; {
+		select {
+		case <-sess.Events():
+		default:
+			draining = false
+		}
+	}
+
+	// Touch the kick counter so the race detector covers the callback's shared
+	// state too; the exact value is nondeterministic and not asserted.
+	kickMu.Lock()
+	_ = kicks
+	kickMu.Unlock()
+}
+
+func TestGoalContinuationPersistsDisplayAndModelInput(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sess := newSession(t, withDir(dir), withConfig(SessionConfig{}))
+	path := filepath.Join(dir, "goal.transcript.jsonl")
+	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: sess.ID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.attachTranscript(writer, nil)
+	const objective = "d27552e0-5245-49e0-819d-4d8876602c94"
+	const input = "e83bb9b1-7447-4fa2-9dba-e4cbfce61a17"
+	const turnID = "turn_goal_1"
+	sess.getOrCreateGoalStore().Set(objective, time.Now())
+	stop := drainEvents(sess)
+	sess.acceptContinuationInput(context.Background(), input, turnID)
+	sess.mu.Lock()
+	live := sess.history[len(sess.history)-1]
+	sess.mu.Unlock()
+	sess.Close()
+	evs := stop()
+	var notice events.GoalContinuationData
+	for _, ev := range evs {
+		if ev.Kind == events.EventGoalContinuation {
+			notice = ev.Data.(events.GoalContinuationData)
+		}
+	}
+	if notice.Text == "" || notice.StableTurnID != turnID {
+		t.Fatal("continuation event lost its notice or reserved turn identity")
+	}
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("persisted %d entries, want one continuation", len(entries))
+	}
+	persisted := entries[0].Turn
+	// The daemon stamps the resident turn's own byte range; the recorded entry
+	// it points at carries no such field.
+	live.Stored = nil
+	if !reflect.DeepEqual(live, withoutRecordedIdentity(persisted)) {
+		t.Fatal("persisted continuation differs from live model history")
+	}
+	if persisted.Kind != schema.TurnSteering || persisted.Message.Text() != input {
+		t.Fatal("continuation model input did not survive persistence")
+	}
+	if persisted.GoalContinuation == nil || persisted.GoalContinuation.Text != notice.Text || persisted.StableTurnID != notice.StableTurnID {
+		t.Fatal("persisted continuation lost the live display notice or turn identity")
 	}
 }

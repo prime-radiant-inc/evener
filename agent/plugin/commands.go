@@ -20,24 +20,18 @@ type Command struct {
 	Name         string   // command name, derived from the command's .md filename (not frontmatter — see ParseCommand)
 	Description  string   // shown in command catalogs/autocomplete
 	ArgumentHint string   // display hint for the arguments the command expects
-	Model        string   // requested per-turn model override (parsed; not yet enforced — see design §14)
-	AllowedTools []string // requested per-turn tool restriction, verbatim as declared (parsed; not yet enforced — see design §14)
+	Model        string   // parsed model request, not enforced
+	AllowedTools []string // parsed tool names, not enforced
 	Body         string   // markdown template body
 	PluginName   string   // owning plugin; empty for evener-wide commands
 	Source       string   // "plugin", "project", or "user"
 	File         string   // absolute path of the defining .md
 }
 
-// ParseCommand parses a markdown file with optional YAML frontmatter into a
-// Command named name. Unlike agents (and matching real Claude Code plugin
-// commands, which are commonly frontmatter-less or omit "name" — the filename
-// is authoritative), a command has no required frontmatter fields: a bare
-// markdown file with no leading "---" is a valid command whose entire content
-// is the template body. Recognized (all optional) fields: description,
-// argument-hint, allowed-tools (a list of strings; a malformed or
-// non-list/non-string value degrades to no restriction rather than erroring,
-// like skill.parseSkillFile's allowed-tools), model. The only error is
-// genuinely malformed frontmatter YAML.
+// ParseCommand uses the filename stem as the command name. The body may
+// be bare Markdown. Optional YAML supplies description, argument-hint,
+// model, and allowed-tools. Keep string items from an allowed-tools list.
+// The session warns about parsed model and tool requests.
 func ParseCommand(data []byte, name string, pluginName string) (Command, error) {
 	doc, err := frontmatter.Parse(string(data))
 	if err != nil {
@@ -126,16 +120,13 @@ func discoverPluginCommands(pluginDir string, commandsOverride json.RawMessage, 
 // ErrCommandNotFound reports that no command matches the requested name.
 var ErrCommandNotFound = errors.New("command not found")
 
-// ErrAmbiguousCommand reports that an unqualified name matches more than one
-// plugin's command. The fully-qualified "plugin:command" form disambiguates.
+// ErrAmbiguousCommand reports a tie after an exact lookup misses.
+// Supply an existing "plugin:command" key to disambiguate.
 var ErrAmbiguousCommand = errors.New("ambiguous command")
 
-// ResolveCommand looks up a plugin command by name in a namespaced
-// ("plugin:command") map, such as the union of every loaded plugin's Commands.
-// It tries an exact match first (the fully-qualified "plugin:command" form the
-// map is keyed by), then falls back to matching name against the unqualified
-// suffix of each key. An unqualified name matching more than one plugin's
-// command returns ErrAmbiguousCommand; no match returns ErrCommandNotFound.
+// ResolveCommand checks exact bare and qualified keys first. A single
+// matching plugin suffix also works. Return ErrAmbiguousCommand with sorted
+// candidates on a tie, or ErrCommandNotFound when no command matches.
 func ResolveCommand(commands map[string]Command, name string) (Command, error) {
 	if cmd, ok := commands[name]; ok {
 		return cmd, nil

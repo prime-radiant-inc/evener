@@ -30,7 +30,7 @@ func TestSession_EndTurnQuestionAllowsNextInput(t *testing.T) {
 	}
 	drainSessionEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// First input: a question that needs a response -> AWAITING (output, no

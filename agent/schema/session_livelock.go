@@ -49,14 +49,14 @@ func SessionLivelockPath(dir, id string) string {
 // proven live — a HELD livelock, or the liveness oracle's rendezvous
 // evidence where no livelock answers, as for a daemon from before livelock
 // support — or left in unresolved doubt of liveness (an attributed live
-// pid that may still be the tree's daemon) stops the prune's orphan arm
+// pid that may still be the tree's daemon) stops the sweep's orphan arm
 // from releasing a live owner's lane
 // on stale-evidence inactivity: a daemon from before the activity-evidence
 // refresh leaves a live tree's transcript stale for a whole long command's
 // run. The opposite direction stays forbidden: an owner not proven live is
 // not a death verdict, and no automated path may collect,
 // unlock or reclaim a lane because the livelock is absent or unreadable.
-// Everything else is reporting — a prune can REPORT whether a locked
+// Everything else is reporting — a sweep can REPORT whether a locked
 // delegate lane's owner tree still has a live process, and the manual
 // recovery recipe in docs/developing-evener/worktrees.md can be applied with
 // evidence; other acting on the verdict stays a human or model decision, and

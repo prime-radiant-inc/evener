@@ -86,12 +86,11 @@ function scriptPagedSession(
 ): PagedScript {
   const script: PagedScript = { requests: 0, cursors: [] };
   client.on("evener/search", () => ({ live: [], past: [] }));
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: makeThread(recent),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: recent.length },
-    requestGeneration: params.requestGeneration,
     ...(overlay ? { overlay } : {}),
     ...(olderPages.length > 0 ? { olderCursor: "page-0" } : {}),
   }));
@@ -281,12 +280,11 @@ test.each(["edit", "close"] as const)(
     const user = userEvent.setup();
     const client = connectReadyFakeClient();
     client.on("evener/search", () => ({ live: [], past: [] }));
-    client.on("thread/read", (params) => ({
+    client.on("thread/read", () => ({
       thread: makeThread([wireTurn("recent", "latest")]),
       bootGeneration: "1",
       epoch: 1,
       snapshot: { incarnation: "inc-1", length: 1 },
-      requestGeneration: params.requestGeneration,
       olderCursor: "page-0",
     }));
     let resolvePage0: (() => void) | null = null;
@@ -341,12 +339,11 @@ test("permanent older-history read failure raises a single alert and disables se
   const user = userEvent.setup();
   const client = connectReadyFakeClient();
   client.on("evener/search", () => ({ live: [], past: [] }));
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: makeThread([wireTurn("recent", "latest")]),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 1 },
-    requestGeneration: params.requestGeneration,
     olderCursor: "page-0",
   }));
   let requests = 0;
@@ -420,10 +417,9 @@ test.each(["palette", "find"])("%s resumes search from the hub after exhausting 
   const turns = Array.from({ length: 41 }, (_, i) => outlineTurn(i + 1, i === 40 ? "latest" : "other"));
   const cut = { bootGeneration: "1", epoch: 1, snapshot: { incarnation: "inc-1", length: turns.length + 1 } };
   client.on("evener/search", () => ({ live: [], past: [] }));
-  client.on("thread/read", ({ requestGeneration }) => ({
+  client.on("thread/read", () => ({
     ...cut,
     thread: makeThread(turns),
-    requestGeneration,
     olderCursor: "page-0",
   }));
   const reply = deferRequest<ThreadTurnsListResponse>(client, "thread/turns/list");

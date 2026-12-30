@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // retirementAckClock is a FakeClock whose timer arming is fully observable and
@@ -77,7 +78,7 @@ func (c *retirementAckClock) fire(t *testing.T) {
 	c.mu.Unlock()
 	select {
 	case tm.c <- c.Now():
-	case <-time.After(10 * time.Second): // TRIPWIRE: fake-clock tests drive the timer channel synchronously; a hang here means Run stopped selecting.
+	case <-time.After(10 * time.Second):
 		t.Fatal("timer channel never drained; Run is not selecting on it")
 	}
 }
@@ -87,7 +88,7 @@ func (c *retirementAckClock) awaitArm(t *testing.T) time.Duration {
 	select {
 	case d := <-c.arms:
 		return d
-	case <-time.After(10 * time.Second): // TRIPWIRE: arm delivery is synchronous on the ack channel; the expected arm is virtual-time, not wall-time.
+	case <-time.After(10 * time.Second):
 		t.Fatal("no timer arm observed")
 		return 0
 	}
@@ -95,11 +96,7 @@ func (c *retirementAckClock) awaitArm(t *testing.T) time.Duration {
 
 func (c *retirementAckClock) awaitDisarm(t *testing.T) {
 	t.Helper()
-	select {
-	case <-c.disarms:
-	case <-time.After(10 * time.Second): // TRIPWIRE: disarm delivery is synchronous on the ack channel; the expected disarm is virtual-time, not wall-time.
-		t.Fatal("no timer disarm observed")
-	}
+	testwait.Receive(t, "the timer disarm", c.disarms)
 }
 
 // assertNoArmWithin fails on any arm during the grace window; disarms are
@@ -154,12 +151,19 @@ func startRetirementRun(t *testing.T, ctrl *RetirementController, consume func(c
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	// Run evaluates once as it starts. A root attached before that evaluation
+	// arms the timer in it and again for the attach, so wait until it has
+	// cleared the mark below.
+	ctrl.mu.Lock()
+	ctrl.eligibleSince = ctrl.clock.Now()
+	ctrl.mu.Unlock()
 	go func() {
 		h.done <- ctrl.Run(ctx, func(runCtx context.Context, claim *RetirementClaim) error {
 			h.calls <- claim
 			return consume(runCtx, claim)
 		}, nil)
 	}()
+	testwait.Until(t, "Run's first evaluation", func() bool { return ctrl.Snapshot().EligibleSince.IsZero() })
 	return h
 }
 
@@ -168,7 +172,7 @@ func (h *retirementRunHarness) awaitCall(t *testing.T) *RetirementClaim {
 	select {
 	case c := <-h.calls:
 		return c
-	case <-time.After(10 * time.Second): // TRIPWIRE: the consumer call follows a test-driven tick with no wall-clock dependency.
+	case <-time.After(10 * time.Second):
 		t.Fatal("retire consumer not called")
 		return nil
 	}
@@ -501,13 +505,9 @@ func TestRetirementTimerRunStopsWithContext(t *testing.T) {
 	clk.awaitArm(t)
 
 	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Run returned %v, want nil on context cancellation", err)
-		}
-	case <-time.After(10 * time.Second): // TRIPWIRE: Run must return promptly once its context is canceled; synchronization is the done channel.
-		t.Fatal("Run did not stop with its context")
+	err := testwait.Receive(t, "the run to stop with its context", done)
+	if err != nil {
+		t.Fatalf("Run returned %v, want nil on context cancellation", err)
 	}
 	clk.awaitDisarm(t)
 	clk.Advance(100 * time.Hour)
@@ -539,7 +539,7 @@ func TestRetirementTimerRefusalRearmsIdleInterval(t *testing.T) {
 	// A queued input is an evidence obligation the root reports without being
 	// an admission lease, so TryClaim takes the full evidence path and refuses.
 	root.mu.Lock()
-	root.inputQueue = []queuedInput{{ID: "held", Text: "held input"}}
+	root.inbox.ReflectClientInput([]queuedInput{{ID: "held", Text: "held input"}})
 	root.mu.Unlock()
 
 	claim, state, err := h.ctrl.TryClaim(true)

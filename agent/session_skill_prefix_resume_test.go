@@ -1,12 +1,11 @@
 package agent
 
 import (
-	"os"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -34,41 +33,28 @@ import (
 func TestRestoreReconcilesSkillStateRecordedBeforeTheCompactionAnchor(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
-		t.Fatalf("mkdir sessions: %v", err)
-	}
 	sessionID := identifier.MustNewSessionID()
-
-	writer, err := transcript.NewWriter(transcriptPath(stateDir, sessionID), transcript.Header{
-		SessionID: sessionID, ProfileID: "openai", Model: "gpt-5.2",
-	})
-	if err != nil {
-		t.Fatalf("create transcript: %v", err)
-	}
 
 	// The stale snapshot's pending handoff, matched by publication identity.
 	const publicationID = "pub-prefix-1"
 	const invocationID = "inv-prefix-1"
 
 	// Prefix entry 0: the compaction handoff receipt. Phase "published" is the
-	// live claim→delivery-flip window artifact reconcileSkillCompactionReceipts
+	// live claim→delivery-flip window artifact skillstate.Reconcile
 	// completes; a skipped prefix leaves it outstanding.
 	receiptTurn := schema.NewTurn(schema.TurnCheckpoint, llm.User("checkpoint carrying the handoff"))
 	receiptTurn.SkillState = &schema.SkillTurnState{Compaction: &schema.SkillCompactionReceipt{
 		Revision:  9,
 		SessionID: sessionID,
-		Phase:     skillCompactionPhasePublished,
+		Phase:     "published",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    3,
 			Origin:        "automatic",
-			Phase:         skillCompactionPhasePublished,
+			Phase:         "published",
 			PublicationID: publicationID,
 		},
 	}}
-	if _, err := writer.Record(receiptTurn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append the pre-anchor compaction receipt: %v", err)
-	}
+	turns := []schema.Turn{receiptTurn}
 
 	// Prefix entry 1: the delivery notification. prepareSkillDelivery writes
 	// this turn before it mutates the obligation, so a stale snapshot still
@@ -82,33 +68,21 @@ func TestRestoreReconcilesSkillStateRecordedBeforeTheCompactionAnchor(t *testing
 		ErrorCode:    "source_missing",
 		Identity:     schema.SkillContentIdentity{Name: "opaque"},
 	}}}
-	if _, err := writer.Record(deliveryTurn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append the pre-anchor delivery outcome: %v", err)
-	}
+	turns = append(turns, deliveryTurn)
 
 	// The anchor: everything above is prefix the resume would discard if it
 	// started decoding here.
 	anchor := schema.NewTurn(schema.TurnCheckpoint, llm.User("compaction anchor"))
-	if _, err := writer.Record(anchor, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append the compaction anchor: %v", err)
-	}
 	// A post-anchor turn, so the retained window is not empty.
-	if _, err := writer.Record(schema.NewTurn(schema.TurnUserInput, llm.User("after the anchor")), transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append the post-anchor input: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
+	turns = append(turns, anchor, schema.NewTurn(schema.TurnUserInput, llm.User("after the anchor")))
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID, ProfileID: "openai", Model: "gpt-5.2"}, turns...)
 
 	// The persisted snapshot is staler than the transcript: it still holds the
 	// published operation and the obligation the transcript already settled.
 	staleOperation := &schema.SkillCompactionOperation{
 		Generation:    3,
 		Origin:        "automatic",
-		Phase:         skillCompactionPhasePublished,
+		Phase:         "published",
 		PublicationID: publicationID,
 	}
 	meta := schema.SessionMeta{
@@ -120,11 +94,11 @@ func TestRestoreReconcilesSkillStateRecordedBeforeTheCompactionAnchor(t *testing
 			PendingHandoffs: []schema.SkillCompactionReceipt{{
 				Revision:  8,
 				SessionID: sessionID,
-				Phase:     skillCompactionPhasePublished,
+				Phase:     "published",
 				Operation: schema.SkillCompactionOperation{
 					Generation:    3,
 					Origin:        "automatic",
-					Phase:         skillCompactionPhasePublished,
+					Phase:         "published",
 					PublicationID: publicationID,
 				},
 			}},
@@ -163,8 +137,8 @@ func TestRestoreReconcilesSkillStateRecordedBeforeTheCompactionAnchor(t *testing
 	if len(lifecycle.PendingHandoffs) != 1 {
 		t.Fatalf("restored PendingHandoffs = %+v, want the one coalesced handoff", lifecycle.PendingHandoffs)
 	}
-	if got := lifecycle.PendingHandoffs[0].Phase; got != skillCompactionReceiptDelivered {
-		t.Fatalf("restored handoff phase = %q, want %q: the pre-anchor published receipt completes delivery", got, skillCompactionReceiptDelivered)
+	if got := lifecycle.PendingHandoffs[0].Phase; got != "delivered" {
+		t.Fatalf("restored handoff phase = %q, want %q: the pre-anchor published receipt completes delivery", got, "delivered")
 	}
 
 	// The failed delivery outcome must have finalized the obligation.

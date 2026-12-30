@@ -921,20 +921,6 @@ func deletionTargetDepth(metas map[string]schema.SessionMeta, id string) int {
 	return depth
 }
 
-// recordedScratchTempDir is the temp dir sessionID's daemon recorded in its
-// meta, as the index still holds it while the session's files are removed.
-// The hub's own temp dir is always searched; this adds the daemon's, which
-// differs when the daemon was started with another TMPDIR.
-func (s *WebServer) recordedScratchTempDir(sessionID string) []string {
-	if s.cfg.Past == nil {
-		return nil
-	}
-	if entry, ok := s.cfg.Past.FindIndexed(sessionID); ok && entry.Row().ScratchTempDir != "" {
-		return []string{entry.Row().ScratchTempDir}
-	}
-	return nil
-}
-
 func (s *WebServer) cleanupProjectDeletionTarget(stateDir, sessionID string) error {
 	stateDir, err := filepath.Abs(stateDir)
 	if err != nil {
@@ -1006,12 +992,8 @@ func (s *WebServer) removeProjectDeletionArtifacts(stateDir, sessionID string) e
 			return err
 		}
 	}
-	for _, path := range []string{
-		filepath.Join(stateDir, "mutations", sessionID+".json"),
-		filepath.Join(stateDir, "queues", sessionID+".json"),
-		filepath.Join(stateDir, "tasks", sessionID+".json"),
-	} {
-		if err := removeProjectSessionFile(path); err != nil && !os.IsNotExist(err) {
+	for _, store := range []string{"mutations", "queues", "tasks"} {
+		if err := removeProjectSessionStoreFiles(filepath.Join(stateDir, store), sessionID); err != nil {
 			return err
 		}
 	}
@@ -1036,7 +1018,7 @@ func (s *WebServer) removeProjectDeletionArtifacts(stateDir, sessionID string) e
 	}
 	// Last and best-effort, as on archive: the session is already gone, and an
 	// entry the scratch removal cannot take must not leave it half-deleted.
-	_ = agentsandbox.RemoveSessionScratchTree(sessionID, s.recordedScratchTempDir(sessionID)...)
+	_ = agentsandbox.RemoveSessionScratchTree(sessionID, recordedScratchTempDirs(s.cfg.Past)...)
 	return nil
 }
 
@@ -1146,6 +1128,29 @@ func removeFlatProjectSessionArtifacts(sessionsDir, sessionID string) error {
 	checkpoint := filepath.Join(sessionsDir, sessionID+schema.SessionTranscriptSuffix+schema.SessionAttentionCheckpointSuffix)
 	if err := removeProjectSessionFile(checkpoint); err != nil && !os.IsNotExist(err) {
 		return err
+	}
+	return nil
+}
+
+// removeProjectSessionStoreFiles removes the file sessionID keeps in a store
+// that holds one file per session, and the temporary files that saves of it left
+// when the process died before renaming them: they hold the same text.
+func removeProjectSessionStoreFiles(storeDir, sessionID string) error {
+	entries, err := os.ReadDir(storeDir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read session store %s: %w", filepath.Base(storeDir), err)
+	}
+	name := sessionID + ".json"
+	for _, entry := range entries {
+		if entry.Name() != name && !strings.HasPrefix(entry.Name(), name+".tmp") {
+			continue
+		}
+		if err := removeProjectSessionFile(filepath.Join(storeDir, entry.Name())); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	return nil
 }

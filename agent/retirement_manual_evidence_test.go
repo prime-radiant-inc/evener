@@ -4,6 +4,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/agent/internal/delivery"
 )
 
 // A manual retire that arrives while evidence-only work holds the process
@@ -14,8 +16,8 @@ func TestManualRetireDoesNotWaitForEvidenceBesideTheNamer(t *testing.T) {
 	t.Parallel()
 	root, c, clk, _ := blockedNamerSession(t)
 	root.pendingJobNotifsMu.Lock()
-	root.pendingJobNotifs = append(root.pendingJobNotifs, jobNotification{
-		Kind:   jobNotificationKindTerminal,
+	root.jobNotifs.Enqueue(delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job-4055-evidence",
 		Status: "completed",
 	})
@@ -30,8 +32,6 @@ func TestManualRetireDoesNotWaitForEvidenceBesideTheNamer(t *testing.T) {
 		if !hasRetirementBlockerFor(got.snapshot.Blockers, "notification", root.ID()) {
 			t.Fatalf("refusal snapshot lost the armed notification: %+v", got.snapshot.Blockers)
 		}
-	// TRIPWIRE: the refusal returns at once; 30s only fires if the retire waited
-	// on the fake clock for the namer.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("manual retire waited for the namer despite an armed notification beside it")
 	}
@@ -54,8 +54,6 @@ func TestManualRetireDoesNotWaitForAnActiveGoalBesideTheNamer(t *testing.T) {
 		if got.err != nil || got.claim != nil {
 			t.Fatalf("manual retire with an active goal beside the namer = claim %v, %v; want a refusal", got.claim, got.err)
 		}
-	// TRIPWIRE: the refusal returns at once; 30s only fires if the retire waited
-	// on the fake clock for the namer.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("manual retire waited for the namer despite an active goal beside it")
 	}
@@ -72,8 +70,8 @@ func TestRetirementWaitPreCheckDiscardsSupersededRoot(t *testing.T) {
 	t.Parallel()
 	root, c, _, _ := blockedNamerSession(t)
 	root.pendingJobNotifsMu.Lock()
-	root.pendingJobNotifs = append(root.pendingJobNotifs, jobNotification{
-		Kind:   jobNotificationKindTerminal,
+	root.jobNotifs.Enqueue(delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job-4055-stale",
 		Status: "completed",
 	})
@@ -109,8 +107,6 @@ func TestManualRetireKeepsWaitingWhenTheTreeCannotBeRead(t *testing.T) {
 	unlockTree := sync.OnceFunc(tree.mu.Unlock)
 	defer unlockTree()
 	done := startManualClaim(c)
-	// TRIPWIRE: an unread tree must not skip the wait; the helper fails if the
-	// retire answers before parking its timer on the namer.
 	awaitManualClaimWaiting(t, clk, done)
 	unlockTree()
 	release()
@@ -119,8 +115,6 @@ func TestManualRetireKeepsWaitingWhenTheTreeCannotBeRead(t *testing.T) {
 		if got.claim != nil {
 			_ = c.Abort(got.claim, "")
 		}
-	// TRIPWIRE: once the tree is readable and the namer released, the retire must
-	// return; 30s only fires on a hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("manual retire did not return after the tree became readable")
 	}
@@ -134,8 +128,8 @@ func TestManualRetireDiscardsASupersededReadWhenItWaits(t *testing.T) {
 	t.Parallel()
 	root, c, clk, release := blockedNamerSession(t)
 	root.pendingJobNotifsMu.Lock()
-	root.pendingJobNotifs = append(root.pendingJobNotifs, jobNotification{
-		Kind:   jobNotificationKindTerminal,
+	root.jobNotifs.Enqueue(delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job-4055-raced",
 		Status: "completed",
 	})
@@ -148,8 +142,6 @@ func TestManualRetireDiscardsASupersededReadWhenItWaits(t *testing.T) {
 		}
 	}
 	done := startManualClaim(c)
-	// TRIPWIRE: the superseded read must not skip the wait; the helper fails if
-	// the retire answers before parking its timer on the namer.
 	awaitManualClaimWaiting(t, clk, done)
 	release()
 	select {
@@ -157,8 +149,6 @@ func TestManualRetireDiscardsASupersededReadWhenItWaits(t *testing.T) {
 		if got.claim != nil {
 			_ = c.Abort(got.claim, "")
 		}
-	// TRIPWIRE: with the namer released the retire must return; 30s only fires on
-	// a hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("manual retire did not return after the namer settled")
 	}
@@ -172,8 +162,8 @@ func TestManualRetireSkipsTheWaitWhenTreeContentionHidesOnlyTreeEvidence(t *test
 	t.Parallel()
 	root, c, clk, _ := blockedNamerSession(t)
 	root.pendingJobNotifsMu.Lock()
-	root.pendingJobNotifs = append(root.pendingJobNotifs, jobNotification{
-		Kind:   jobNotificationKindTerminal,
+	root.jobNotifs.Enqueue(delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job-4055-contended",
 		Status: "completed",
 	})
@@ -199,8 +189,6 @@ func TestManualRetireSkipsTheWaitWhenTreeContentionHidesOnlyTreeEvidence(t *test
 		if n := clk.BlockedCount(); n != 0 {
 			t.Fatalf("manual retire parked %d timer(s) under tree contention despite a root notification", n)
 		}
-	// TRIPWIRE: the refusal returns at once; 30s only fires if the retire waited
-	// on the fake clock for the namer.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("manual retire waited out the namer under tree contention beside a root notification")
 	}

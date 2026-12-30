@@ -140,7 +140,14 @@ func TestSessionActivityWatchesPreserveEqualKeysAcrossReceivers(t *testing.T) {
 
 func newSessionActivityChildJournal(t *testing.T, s *Session, delegateID string, at time.Time) (string, *jobstore.Store) {
 	t.Helper()
-	descriptor := stableToolDescriptor(s, delegateID, "")
+	return newSessionActivityNestedJournal(t, s, delegateID, "", at)
+}
+
+// newSessionActivityNestedJournal admits delegateID under parentID, or under the
+// root when parentID is empty, and opens its session's job journal.
+func newSessionActivityNestedJournal(t *testing.T, s *Session, delegateID, parentID string, at time.Time) (string, *jobstore.Store) {
+	t.Helper()
+	descriptor := stableToolDescriptor(s, delegateID, parentID)
 	controller := s.delegateController
 	controller.mu.Lock()
 	_, err := controller.appendLocked(delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: delegateID, TS: at, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}})

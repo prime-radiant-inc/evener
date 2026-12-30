@@ -8,7 +8,8 @@ import SwiftUI
 /// no transcript row explains. Nothing in this conversation can restart that
 /// generation, so the notice carries the title and the thread's harness
 /// diagnostic, and offers no action. It shows while the state holds; a fresh
-/// read without the failure clears it.
+/// read without the failure clears it. A native session's failed turn is
+/// explained by its transcript instead.
 struct HarnessFailureBar: View {
     let scope: SessionScope
 

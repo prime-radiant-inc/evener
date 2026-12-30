@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -13,10 +16,14 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/sessiontest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -39,9 +46,20 @@ func serveFailClosedSession(s *Session) *servedEvents {
 }
 
 // settle closes the session and returns every event it emitted.
-func (e *servedEvents) settle(s *Session) []events.SessionEvent {
-	s.Close()
-	<-e.drained
+//
+// A close that spends the whole budget did not finish inside it; the known
+// hang mode is an abandoned join, and the drain cannot tell: an abandoned
+// join still closes the event stream, so settle would otherwise return
+// green with the join's goroutine stranded.
+func (e *servedEvents) settle(t testing.TB, s *Session) []events.SessionEvent {
+	t.Helper()
+	closeCtx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
+	defer cancel()
+	s.close(closeCtx, closeOptions{cleanupEnv: true})
+	if err := closeCtx.Err(); err != nil {
+		t.Fatalf("the session close spent its whole budget: %v", err)
+	}
+	testwait.Receive(t, "the served session's events to drain", e.drained)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]events.SessionEvent(nil), e.events...)
@@ -67,7 +85,7 @@ func countKind(evs []events.SessionEvent, kind events.EventKind) int {
 	return count
 }
 
-func newFailClosedSession(t *testing.T, fault func(string) error) (*Session, *executionAdapter) {
+func newFailClosedSession(t *testing.T, fault func(string) error) (*Session, *agenttest.ExecutionAdapter) {
 	t.Helper()
 	return newFailClosedSessionWithClock(t, fault, nil)
 }
@@ -78,9 +96,9 @@ func newFailClosedSession(t *testing.T, fault func(string) error) (*Session, *ex
 // captured clock.Real() before a later `s.clock = clk` swap would park on the
 // wrong clock and desync a test's BlockUntil/Advance driving. A nil clk keeps
 // the ordinary real-clock default.
-func newFailClosedSessionWithClock(t *testing.T, fault func(string) error, clk clock.Clock) (*Session, *executionAdapter) {
+func newFailClosedSessionWithClock(t *testing.T, fault func(string) error, clk clock.Clock) (*Session, *agenttest.ExecutionAdapter) {
 	t.Helper()
-	adapter := &executionAdapter{}
+	adapter := &agenttest.ExecutionAdapter{}
 	client := llm.NewClient()
 	client.Register(adapter)
 	cfg := SessionConfig{
@@ -112,7 +130,7 @@ func TestAServedSessionWithNoTranscriptFailsClosed(t *testing.T) {
 			t.Fatalf("input on a failed-closed session = %v, want the fail-closed refusal", err)
 		}
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := failClosedDiagnostics(evs); got != 1 {
 		t.Fatalf("%d fail-closed diagnostics, want 1", got)
 	}
@@ -122,11 +140,13 @@ func TestAServedSessionWithNoTranscriptFailsClosed(t *testing.T) {
 }
 
 // entryRefusingFs is the real filesystem whose files refuse, writing
-// nothing, every write of an entry of kind: that append records nothing and
-// leaves the writer usable, and every other entry records as usual.
+// nothing, every write of an entry of kind until healed is set (never, for a
+// nil healed): that append records nothing and leaves the writer usable, and
+// every other entry records as usual.
 type entryRefusingFs struct {
 	afero.Fs
-	kind schema.TurnKind
+	kind   schema.TurnKind
+	healed *atomic.Bool
 }
 
 func (fs entryRefusingFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
@@ -134,17 +154,18 @@ func (fs entryRefusingFs) OpenFile(name string, flag int, perm os.FileMode) (afe
 	if err != nil {
 		return nil, err
 	}
-	return entryRefusingFile{File: f, marker: []byte(`"kind":"` + string(fs.kind) + `"`)}, nil
+	return entryRefusingFile{File: f, marker: []byte(`"kind":"` + string(fs.kind) + `"`), healed: fs.healed}, nil
 }
 
 type entryRefusingFile struct {
 	afero.File
 	marker []byte
+	healed *atomic.Bool
 }
 
 func (f entryRefusingFile) Write(p []byte) (int, error) {
-	if bytes.Contains(p, f.marker) {
-		return 0, errors.New("injected write failure")
+	if bytes.Contains(p, f.marker) && (f.healed == nil || !f.healed.Load()) {
+		return 0, syscall.ENOSPC
 	}
 	return f.File.Write(p)
 }
@@ -171,11 +192,10 @@ func (f toolResultsTearingFile) Write(p []byte) (int, error) {
 	return f.File.Write(p)
 }
 
-// A real append that tears its line poisons the writer: a served session
-// fails closed, once, and refuses what comes next.
-func TestAPoisonedWriterFailsAServedSessionClosed(t *testing.T) {
-	s, adapter := newFailClosedSession(t, nil)
-	served := serveFailClosedSession(s)
+// tearToolResults swaps s's writer for one on the same file that tears its
+// TOOL_RESULTS appends.
+func tearToolResults(t *testing.T, s *Session) *transcript.Writer {
+	t.Helper()
 	w, _, err := transcript.OpenWriterForSessionWithFS(toolResultsTearingFs{Fs: afero.NewOsFs()}, s.TranscriptPath(), s.ID())
 	if err != nil {
 		t.Fatal(err)
@@ -185,7 +205,16 @@ func TestAPoisonedWriterFailsAServedSessionClosed(t *testing.T) {
 	s.transcript = w
 	s.mu.Unlock()
 	t.Cleanup(func() { _ = previous.Close() })
-	adapter.script(func(context.Context) (llm.Response, error) {
+	return w
+}
+
+// A real append that tears its line poisons the writer: a served session
+// fails closed, once, and refuses what comes next.
+func TestAPoisonedWriterFailsAServedSessionClosed(t *testing.T) {
+	s, adapter := newFailClosedSessionWithClock(t, nil, agenttest.NewFakeClock())
+	served := serveFailClosedSession(s)
+	w := tearToolResults(t, s)
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(false, "working"), nil
 	})
 	if _, err := s.ProcessInput(context.Background(), "tear", nil); err == nil {
@@ -197,7 +226,7 @@ func TestAPoisonedWriterFailsAServedSessionClosed(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "again", nil); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("input after the poisoning = %v, want the fail-closed refusal", err)
 	}
-	if got := failClosedDiagnostics(served.settle(s)); got != 1 {
+	if got := failClosedDiagnostics(served.settle(t, s)); got != 1 {
 		t.Fatalf("%d fail-closed diagnostics, want 1", got)
 	}
 }
@@ -213,7 +242,20 @@ func refuseCommunicateEntries(t *testing.T, s *Session) {
 // kind fail.
 func refuseEntries(t *testing.T, s *Session, kind schema.TurnKind) {
 	t.Helper()
-	w, _, err := transcript.OpenWriterForSessionWithFS(entryRefusingFs{Fs: afero.NewOsFs(), kind: kind}, s.TranscriptPath(), s.ID())
+	refuseEntriesUntil(t, s, kind, nil)
+}
+
+// refuseEntriesUntil is refuseEntries for a disk that takes the entries again
+// once healed is set.
+func refuseEntriesUntil(t *testing.T, s *Session, kind schema.TurnKind, healed *atomic.Bool) {
+	t.Helper()
+	useTranscriptDisk(t, s, entryRefusingFs{Fs: afero.NewOsFs(), kind: kind, healed: healed})
+}
+
+// useTranscriptDisk swaps s's writer for one on the same file of disk.
+func useTranscriptDisk(t *testing.T, s *Session, disk afero.Fs) {
+	t.Helper()
+	w, _, err := transcript.OpenWriterForSessionWithFS(disk, s.TranscriptPath(), s.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +286,7 @@ func TestAFailedClosedSessionAnnouncesAtAClientClaim(t *testing.T) {
 	if _, _, err := s.ProcessClientMutationStart(context.Background(), nil); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("claim on a failed-closed session = %v, want the fail-closed refusal", err)
 	}
-	if got := failClosedDiagnostics(served.settle(s)); got != 1 {
+	if got := failClosedDiagnostics(served.settle(t, s)); got != 1 {
 		t.Fatalf("%d fail-closed diagnostics, want 1", got)
 	}
 }
@@ -252,10 +294,10 @@ func TestAFailedClosedSessionAnnouncesAtAClientClaim(t *testing.T) {
 // A communicate message whose entry is not recorded is never announced: the
 // served session fails closed, and the running execution is interrupted.
 func TestAnUnrecordedCommunicateFailsAServedSessionClosed(t *testing.T) {
-	s, adapter := newFailClosedSession(t, nil)
+	s, adapter := newFailClosedSessionWithClock(t, nil, agenttest.NewFakeClock())
 	served := serveFailClosedSession(s)
 	refuseCommunicateEntries(t, s)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "never delivered"), nil
 	})
 	if _, err := s.ProcessInput(context.Background(), "talk", nil); err == nil {
@@ -264,7 +306,7 @@ func TestAnUnrecordedCommunicateFailsAServedSessionClosed(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "again", nil); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("input after failing closed = %v, want the fail-closed refusal", err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := countKind(evs, events.EventCommunicate); got != 0 {
 		t.Fatalf("%d communicate events announced a message the transcript never recorded", got)
 	}
@@ -278,7 +320,7 @@ func TestFailingClosedInterruptsTheRunningExecution(t *testing.T) {
 	s, adapter := newFailClosedSession(t, nil)
 	served := serveFailClosedSession(s)
 	inCall := make(chan struct{})
-	adapter.script(func(ctx context.Context) (llm.Response, error) {
+	adapter.Script(func(ctx context.Context) (llm.Response, error) {
 		close(inCall)
 		<-ctx.Done()
 		return llm.Response{}, ctx.Err()
@@ -293,7 +335,7 @@ func TestFailingClosedInterruptsTheRunningExecution(t *testing.T) {
 	if err := <-processed; err == nil {
 		t.Fatal("the running execution completed after the session failed closed")
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := failClosedDiagnostics(evs); got != 1 {
 		t.Fatalf("%d fail-closed diagnostics, want 1", got)
 	}
@@ -306,14 +348,14 @@ func TestFailingClosedInterruptsTheRunningExecution(t *testing.T) {
 func TestACommunicateAfterTheTranscriptClosedDoesNotFailClosed(t *testing.T) {
 	s, adapter := newFailClosedSession(t, nil)
 	served := serveFailClosedSession(s)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		if err := s.attachedTranscript().Close(); err != nil {
 			t.Error(err)
 		}
 		return agenttest.CommunicateResponse(true, "after close"), nil
 	})
 	_, _ = s.ProcessInput(context.Background(), "talk", nil)
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := failClosedDiagnostics(evs); got != 0 {
 		t.Fatalf("%d fail-closed diagnostics for a closed transcript, want 0", got)
 	}
@@ -342,7 +384,7 @@ func TestDeliverCommunicateFailsClosedWithNoTranscript(t *testing.T) {
 	if err := s.deliverCommunicate(events.CommunicateData{CallID: "comm-no-writer", EndTurn: true, Message: "lost"}); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("deliverCommunicate with no writer = %v, want the fail-closed refusal", err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := countKind(evs, events.EventCommunicate); got != 0 {
 		t.Fatalf("%d communicate events announced with no writer to record them", got)
 	}
@@ -362,7 +404,7 @@ func TestDeliverCommunicateAfterAlreadyFailedClosedDoesNotReannounce(t *testing.
 	if err := s.deliverCommunicate(events.CommunicateData{CallID: "comm-late", EndTurn: true, Message: "too late"}); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("deliverCommunicate on an already failed-closed session = %v, want the fail-closed refusal", err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := countKind(evs, events.EventCommunicate); got != 0 {
 		t.Fatalf("%d communicate events announced after the session failed closed", got)
 	}
@@ -390,7 +432,7 @@ func TestTrackExecutionCancelDoesNotClearANewerExecutionsCancel(t *testing.T) {
 		t.Fatal("failClosed did not cancel the newer execution still tracked")
 	}
 	stopSecond()
-	served.settle(s)
+	served.settle(t, s)
 }
 
 // An unserved session keeps today's behavior: the message is announced and
@@ -399,7 +441,7 @@ func TestAnUnservedSessionDeliversAnUnrecordedCommunicate(t *testing.T) {
 	s, adapter := newFailClosedSession(t, nil)
 	evs := drainEvents(s)
 	refuseCommunicateEntries(t, s)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "delivered anyway"), nil
 	})
 	_, _ = s.ProcessInput(context.Background(), "talk", nil)
@@ -413,18 +455,717 @@ func TestAnUnservedSessionDeliversAnUnrecordedCommunicate(t *testing.T) {
 // A completion entry that is not recorded fails a served session closed, as
 // an unrecorded COMMUNICATE does: a turn's terminal status is never lost.
 func TestAnUnrecordedCompletionFailsAServedSessionClosed(t *testing.T) {
-	s, adapter := newFailClosedSession(t, nil)
+	s, adapter := newFailClosedSessionWithClock(t, nil, agenttest.NewFakeClock())
 	served := serveFailClosedSession(s)
 	refuseEntries(t, s, schema.TurnCompletion)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "done"), nil
 	})
 	_, _ = s.ProcessInput(context.Background(), "finish", nil)
 	if _, err := s.ProcessInput(context.Background(), "again", nil); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("input after an unrecorded completion = %v, want the fail-closed refusal", err)
 	}
-	if got := failClosedDiagnostics(served.settle(s)); got != 1 {
+	if got := failClosedDiagnostics(served.settle(t, s)); got != 1 {
 		t.Fatalf("%d fail-closed diagnostics, want 1", got)
+	}
+}
+
+// wakeCounter counts the wakes a session sends its daemon.
+type wakeCounter struct{ sent atomic.Int32 }
+
+func countWakes(s *Session) *wakeCounter {
+	wakes := &wakeCounter{}
+	wake := func() { wakes.sent.Add(1) }
+	s.SetClientMutationStartWakeFunc(wake)
+	s.SetPendingUserInputWakeFunc(wake)
+	return wakes
+}
+
+func acceptQueued(t *testing.T, s *Session, id string) {
+	t.Helper()
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: id, Input: clientMutationInput(id, nil, nil)}); err != nil {
+		t.Error(err)
+	}
+}
+
+// A served session whose disk refused a turn's completion admits no later turn
+// until that completion is recorded, and is not busy meanwhile. Once the disk
+// takes it, the completion lands with the status the turn ended with, ahead of
+// every later entry, and the messages accepted meanwhile run without another
+// client action.
+func TestAStoppedSessionResumesOnceItsCompletionIsRecorded(t *testing.T) {
+	clk := agenttest.NewFakeClock()
+	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+	served := serveFailClosedSession(s)
+	var wakes atomic.Int32
+	s.SetPendingUserInputWakeFunc(func() { wakes.Add(1) })
+	s.SetClientMutationStartWakeFunc(func() { wakes.Add(1) })
+	var healed atomic.Bool
+	refuseEntriesUntil(t, s, schema.TurnCompletion, &healed)
+	adapter.Script(func(context.Context) (llm.Response, error) {
+		if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+			ClientMutationID: "queued", ExpectedInstanceID: s.ID(),
+			Input: []appwire.InputItem{{Type: "text", Text: "queued"}},
+		}); err != nil {
+			t.Error(err)
+		}
+		return agenttest.CommunicateResponse(true, "answered"), nil
+	})
+
+	acceptStart(t, s, "stopped")
+	_ = runAcceptedInput(s)
+	acceptStart(t, s, "follow-up")
+	requireStopped := func(when string) {
+		t.Helper()
+		if err := runAcceptedInput(s); !errors.Is(err, ErrTranscriptFailedClosed) {
+			t.Fatalf("%s: a later turn was admitted ahead of an unrecorded completion: %v", when, err)
+		}
+		if state := s.WireState(); !appwire.IsRestingThreadStatus(state) {
+			t.Errorf("%s: a session that runs nothing reports %q", when, state)
+		}
+	}
+	requireStopped("disk full")
+	for range 4 {
+		clk.Advance(backoff.MaxDelay)
+		clk.Drain()
+		requireStopped("disk still full")
+	}
+
+	wakes.Store(0)
+	healed.Store(true)
+	clk.Advance(backoff.MaxDelay)
+	clk.Drain()
+	if wakes.Load() == 0 {
+		t.Fatal("the disk takes the completion again, but nothing woke the accepted messages")
+	}
+	if err := runAcceptedInput(s); err != nil {
+		t.Fatalf("the accepted messages did not run once the disk recovered: %v", err)
+	}
+
+	evs := served.settle(t, s)
+	for _, ev := range evs {
+		if end, ok := ev.Data.(events.SessionEndData); ok {
+			if !appwire.IsRestingThreadStatus(end.State) {
+				t.Errorf("the stopped turn's end announced %q while nothing could run", end.State)
+			}
+			break
+		}
+	}
+	order, spans := sessiontest.EntriesByTurn(transcriptTurnsOf(t, s))
+	var executions []string
+	for _, turnID := range order {
+		if span := spans[turnID]; span[0].TurnKind == schema.TurnSpanExecution {
+			sessiontest.RequireExecution(t, span, schema.TurnCompleted)
+			executions = append(executions, turnID)
+		}
+	}
+	if len(executions) != 3 {
+		t.Fatalf("%d turns ran, want the stopped one and each accepted message once", len(executions))
+	}
+	if got := failClosedDiagnostics(evs); got != 1 {
+		t.Fatalf("%d fail-closed diagnostics for one stop, want 1", got)
+	}
+}
+
+// The disk refuses both ends of an answered turn, the store's and the
+// transcript's, and the store recovers first. The turn does not run again, and
+// the messages accepted before and during the stop run once each behind it, in
+// the order they were accepted.
+func TestMessagesAcceptedDuringAStopRunOnceBehindItsTurn(t *testing.T) {
+	for name, queued := range map[string]bool{"behind a start": false, "behind a queued message": true} {
+		t.Run(name, func(t *testing.T) {
+			clk := agenttest.NewFakeClock()
+			s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+			served := serveFailClosedSession(s)
+			wakes := countWakes(s)
+			var healed, storeFull atomic.Bool
+			refuseEntriesUntil(t, s, schema.TurnCompletion, &healed)
+			if err := s.ensureClientMutationStore(); err != nil {
+				t.Fatal(err)
+			}
+			store, err := mutationstore.New(fullDiskFs{Fs: afero.NewOsFs(), full: &storeFull}, s.stateDir, s.id, mutationstore.Faults{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.clientMutations = store
+			calls := 0
+			adapter.Script(func(context.Context) (llm.Response, error) {
+				calls++
+				acceptQueued(t, s, "before the stop")
+				storeFull.Store(true)
+				return agenttest.CommunicateResponse(true, "answered"), nil
+			})
+			for range 4 {
+				adapter.Script(func(context.Context) (llm.Response, error) {
+					calls++
+					return agenttest.CommunicateResponse(true, "answered"), nil
+				})
+			}
+			if queued {
+				acceptQueued(t, s, "stopped")
+			} else {
+				acceptStart(t, s, "stopped")
+			}
+			_ = runAcceptedInput(s)
+			storeFull.Store(false)
+			acceptStart(t, s, "during the stop")
+			clk.Advance(backoff.MaxDelay)
+			clk.Drain()
+			if err := runAcceptedInput(s); !errors.Is(err, ErrTranscriptFailedClosed) || calls != 1 {
+				t.Fatalf("input before the transcript recovered = %v after %d model calls, want the fail-closed refusal after one", err, calls)
+			}
+			wakes.sent.Store(0)
+			healed.Store(true)
+			clk.Advance(backoff.MaxDelay)
+			clk.Drain()
+			if wakes.sent.Load() == 0 {
+				t.Error("the stop ended, but nothing woke the messages that waited")
+			}
+			if err := runAcceptedInput(s); err != nil {
+				t.Fatalf("the waiting messages did not run once the disk recovered: %v", err)
+			}
+			acceptStart(t, s, "after the stop")
+			if err := runAcceptedInput(s); err != nil {
+				t.Fatalf("a message sent after the stop did not run: %v", err)
+			}
+			served.settle(t, s)
+			order, spans := sessiontest.EntriesByTurn(transcriptTurnsOf(t, s))
+			var ran []string
+			for _, turnID := range order {
+				span := spans[turnID]
+				if span[0].TurnKind != schema.TurnSpanExecution {
+					continue
+				}
+				sessiontest.RequireExecution(t, span, schema.TurnCompleted)
+				for _, entry := range span {
+					switch entry.Kind {
+					case schema.TurnUserInput:
+						ran = append(ran, entry.Message.Text())
+					case schema.TurnReopen:
+						t.Errorf("turn %s was reopened", turnID)
+					}
+				}
+			}
+			if want := []string{"stopped", "before the stop", "during the stop", "after the stop"}; !slices.Equal(ran, want) || calls != len(want) {
+				t.Errorf("turns ran for %q with %d model calls, want one each for %q", ran, calls, want)
+			}
+		})
+	}
+}
+
+// A subagent that finishes during a turn the disk cuts short leaves its report
+// parked: the stopped session takes none, and the report's own wake is spent on
+// that turn. The end of the stop wakes the session for it, with no message
+// waiting.
+func TestADeliveryParkedInAStoppedTurnWakesTheSession(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+	served := serveFailClosedSession(s)
+	var healed atomic.Bool
+	refuseEntriesUntil(t, s, schema.TurnCommunicate, &healed)
+	var notified atomic.Int32
+	s.SetNotifyFunc(func() { notified.Add(1) })
+	adapter.Script(func(context.Context) (llm.Response, error) {
+		s.enqueueDelegateDelivery(delegateDeliveryPlan{inlineOnly: true})
+		return agenttest.CommunicateResponse(true, "answered"), nil
+	})
+	acceptStart(t, s, "stopped")
+	_ = runAcceptedInput(s)
+	if s.failedClosedRefusal() == nil || !s.hasPendingDelegateDeliveries() {
+		t.Fatal("setup: the turn did not stop the session with a delivery parked")
+	}
+
+	notified.Store(0)
+	healed.Store(true)
+	clk.Advance(backoff.MaxDelay)
+	clk.Drain()
+	if notified.Load() == 0 {
+		t.Error("the stop ended, but nothing woke the session for the parked delivery")
+	}
+	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatal(err)
+	}
+	if s.hasPendingDelegateDeliveries() {
+		t.Error("the wake left the delivery parked")
+	}
+	served.settle(t, s)
+}
+
+// fullDiskFs is the real filesystem on a disk that takes no byte while full is
+// set.
+type fullDiskFs struct {
+	afero.Fs
+	full *atomic.Bool
+}
+
+func (fs fullDiskFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	f, err := fs.Fs.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return fullDiskFile{File: f, full: fs.full}, nil
+}
+
+type fullDiskFile struct {
+	afero.File
+	full *atomic.Bool
+}
+
+func (f fullDiskFile) Write(p []byte) (int, error) {
+	if f.full.Load() {
+		return 0, syscall.ENOSPC
+	}
+	return f.File.Write(p)
+}
+
+// messagesOnDisk is the client-mutation state s's state directory holds.
+func messagesOnDisk(t *testing.T, s *Session) mutationstore.Snapshot {
+	t.Helper()
+	stored, err := mutationstore.New(afero.NewOsFs(), s.stateDir, s.ID(), mutationstore.Faults{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stored.Snapshot()
+}
+
+// A turn whose final answer is recorded is over, whatever the disk refuses to
+// record after it: the model is not asked again, once the disk takes writes the
+// turn holds its one completion and its message is settled, and the message
+// that waited runs next. No client and no restart takes part.
+func TestAnAnsweredTurnIsOverWhateverTheDiskRefusesNext(t *testing.T) {
+	bareReply := func(context.Context) (llm.Response, error) {
+		return llm.Response{Message: llm.Assistant("the answer"), Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, nil
+	}
+	answer := toolRound(sayCall("c1", "the answer", schema.CommunicateNextSendAndEndTurn))
+	for name, tc := range map[string]struct {
+		round func(context.Context) (llm.Response, error)
+		// last is the last entry recorded before the disk is full.
+		last func(schema.Turn) bool
+		// transcriptSpared is a disk that refuses the message's record alone.
+		transcriptSpared bool
+		queued           bool
+	}{
+		"everything after the answer":                     {round: answer, last: recordedMessage("c1")},
+		"everything after the answer to a queued message": {round: answer, last: recordedMessage("c1"), queued: true},
+		"everything after the tool result":                {round: answer, last: recordedKind(schema.TurnToolResults)},
+		"everything after a reply without a tool call":    {round: bareReply, last: recordedKind(schema.TurnAssistant)},
+		"the settlement of the message":                   {round: answer, last: recordedMessage("c1"), transcriptSpared: true},
+		"the settlement of a queued message":              {round: answer, last: recordedMessage("c1"), transcriptSpared: true, queued: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := agenttest.NewFakeClock()
+			s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+			served := serveFailClosedSession(s)
+			wakes := countWakes(s)
+			var full atomic.Bool
+			disk := fullDiskFs{Fs: afero.NewOsFs(), full: &full}
+			if err := s.ensureClientMutationStore(); err != nil {
+				t.Fatal(err)
+			}
+			store, err := mutationstore.New(disk, s.stateDir, s.id, mutationstore.Faults{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.clientMutations = store
+			if !tc.transcriptSpared {
+				useTranscriptDisk(t, s, disk)
+			}
+			s.SetTranscriptRecordedFunc(func(rec transcript.Record) {
+				if tc.last(rec.Turn) {
+					full.Store(true)
+				}
+			})
+			calls := 0
+			adapter.Script(func(ctx context.Context) (llm.Response, error) {
+				calls++
+				acceptQueued(t, s, "waiting")
+				return tc.round(ctx)
+			})
+			for range 3 {
+				adapter.Script(func(context.Context) (llm.Response, error) {
+					calls++
+					return agenttest.CommunicateResponse(true, "the next answer"), nil
+				})
+			}
+			if tc.queued {
+				acceptQueued(t, s, "answered")
+			} else {
+				acceptStart(t, s, "answered")
+			}
+			_ = runAcceptedInput(s)
+			clk.Advance(backoff.MaxDelay)
+			clk.Drain()
+			_ = runAcceptedInput(s)
+			if calls != 1 {
+				t.Fatalf("%d model calls on a full disk, want the answered turn's one", calls)
+			}
+
+			s.SetTranscriptRecordedFunc(nil)
+			wakes.sent.Store(0)
+			full.Store(false)
+			clk.Advance(backoff.MaxDelay)
+			clk.Drain()
+			if wakes.sent.Load() == 0 {
+				t.Error("the disk takes writes again, but nothing woke the waiting message")
+			}
+			if _, pending := messagesOnDisk(t, s).PendingExecutions["answered"]; pending {
+				t.Error("the store still owes the answered message a run")
+			}
+			if err := runAcceptedInput(s); err != nil {
+				t.Fatalf("the waiting message did not run once the disk recovered: %v", err)
+			}
+			if calls != 2 {
+				t.Errorf("%d model calls, want one for each message", calls)
+			}
+			served.settle(t, s)
+			order, spans := sessiontest.EntriesByTurn(transcriptTurnsOf(t, s))
+			executions := 0
+			for _, turnID := range order {
+				span := spans[turnID]
+				if span[0].TurnKind != schema.TurnSpanExecution {
+					continue
+				}
+				executions++
+				sessiontest.RequireExecution(t, span, schema.TurnCompleted)
+				if slices.ContainsFunc(span, recordedKind(schema.TurnReopen)) {
+					t.Errorf("turn %s was reopened", turnID)
+				}
+			}
+			if executions != 2 {
+				t.Errorf("%d turns ran, want one for each message", executions)
+			}
+		})
+	}
+}
+
+// stopOnAFullDisk runs an accepted message whose turn stops s before it could
+// record an answer: the disk of the transcript and that of the store are full
+// from then on, and another message waits. It returns the two disks' states.
+func stopOnAFullDisk(t *testing.T, s *Session, adapter *agenttest.ExecutionAdapter) (transcriptFull, storeFull *atomic.Bool) {
+	t.Helper()
+	transcriptFull, storeFull = &atomic.Bool{}, &atomic.Bool{}
+	if err := s.ensureClientMutationStore(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := mutationstore.New(fullDiskFs{Fs: afero.NewOsFs(), full: storeFull}, s.stateDir, s.id, mutationstore.Faults{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.clientMutations = store
+	useTranscriptDisk(t, s, fullDiskFs{Fs: afero.NewOsFs(), full: transcriptFull})
+	adapter.Script(func(context.Context) (llm.Response, error) {
+		acceptQueued(t, s, "waiting")
+		transcriptFull.Store(true)
+		storeFull.Store(true)
+		return agenttest.CommunicateResponse(true, "answered"), nil
+	})
+	acceptStart(t, s, "stopped")
+	_ = runAcceptedInput(s)
+	if s.failedClosedRefusal() == nil {
+		t.Fatal("setup: the full disk did not stop the session")
+	}
+	return transcriptFull, storeFull
+}
+
+// requireStoppedTurnWentOn checks the transcript of a session that
+// stopOnAFullDisk stopped: the stopped turn went on once and was answered, and
+// the message behind it had its own turn after it.
+func requireStoppedTurnWentOn(t *testing.T, s *Session) {
+	t.Helper()
+	if ran := messageTurns(t, s, "stopped", "waiting"); !slices.Equal(ran, []string{"stopped", "waiting"}) {
+		t.Errorf("the messages ran as %v, want each once and in order", ran)
+	}
+	turns := transcriptTurnsOf(t, s)
+	stopped := firstInputTurn(t, turns)
+	var reopened []string
+	for _, turn := range turns {
+		if turn.Kind == schema.TurnReopen {
+			reopened = append(reopened, turn.TurnID)
+		}
+	}
+	if !slices.Equal(reopened, []string{stopped}) {
+		t.Errorf("reopened turns = %v, want %s once", reopened, stopped)
+	}
+}
+
+// A turn a full disk stopped before its answer goes on once every file takes
+// writes, whichever recovers first, and the message behind it runs next.
+func TestAStoppedTurnGoesOnWhicheverFileRecoversFirst(t *testing.T) {
+	for name, healFirst := range map[string]func(transcriptFull, storeFull *atomic.Bool){
+		"both files recover at once":    nil,
+		"the transcript recovers first": func(transcriptFull, _ *atomic.Bool) { transcriptFull.Store(false) },
+		"the store recovers first":      func(_, storeFull *atomic.Bool) { storeFull.Store(false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := agenttest.NewFakeClock()
+			s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+			served := serveFailClosedSession(s)
+			wakes := countWakes(s)
+			transcriptFull, storeFull := stopOnAFullDisk(t, s, adapter)
+			calls := 0
+			for range 3 {
+				adapter.Script(func(context.Context) (llm.Response, error) {
+					calls++
+					return agenttest.CommunicateResponse(true, "answered"), nil
+				})
+			}
+			if healFirst != nil {
+				healFirst(transcriptFull, storeFull)
+				clk.Advance(backoff.MaxDelay)
+				clk.Drain()
+				if err := runAcceptedInput(s); err == nil || calls != 0 {
+					t.Fatalf("input before both files recovered = %v after %d model calls, want a refusal before any", err, calls)
+				}
+			}
+			wakes.sent.Store(0)
+			transcriptFull.Store(false)
+			storeFull.Store(false)
+			clk.Advance(backoff.MaxDelay)
+			clk.Drain()
+			if wakes.sent.Load() == 0 {
+				t.Error("the disk takes writes again, but nothing woke the waiting message")
+			}
+			if err := runAcceptedInput(s); err != nil {
+				t.Fatalf("the stopped turn did not go on once the disk recovered: %v", err)
+			}
+			if calls != 1 {
+				t.Errorf("%d model calls after the stop, want one, for the message that waited", calls)
+			}
+			requireNothingOwed(t, s)
+			served.settle(t, s)
+			requireStoppedTurnWentOn(t, s)
+		})
+	}
+}
+
+// A turn a full disk stopped before its answer goes on in the next process too,
+// whichever of its files the closing session could still write.
+func TestAStoppedTurnGoesOnAfterARestart(t *testing.T) {
+	for name, tc := range map[string]struct{ storeRecovers, transcriptRecovers bool }{
+		"both files recover before the close": {storeRecovers: true, transcriptRecovers: true},
+		"only the transcript recovers":        {transcriptRecovers: true},
+		"only the store recovers":             {storeRecovers: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, adapter := newFailClosedSessionWithClock(t, nil, agenttest.NewFakeClock())
+			served := serveFailClosedSession(s)
+			transcriptFull, storeFull := stopOnAFullDisk(t, s, adapter)
+			transcriptFull.Store(!tc.transcriptRecovers)
+			storeFull.Store(!tc.storeRecovers)
+			served.settle(t, s)
+
+			calls := 0
+			restarted := &agenttest.ExecutionAdapter{}
+			for range 3 {
+				restarted.Script(func(context.Context) (llm.Response, error) {
+					calls++
+					return agenttest.CommunicateResponse(true, "answered"), nil
+				})
+			}
+			restored := restoreExecutionSessionWith(t, s.stateDir, s.ID(), restarted)
+			if err := runAcceptedInput(restored); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 2 {
+				t.Errorf("%d model calls after the restart, want one for each message", calls)
+			}
+			requireStoppedTurnWentOn(t, restored)
+		})
+	}
+}
+
+// A closing session saves the settlement its disk refused.
+func TestClosingSavesTheSettlementTheDiskRefused(t *testing.T) {
+	s, adapter := newFailClosedSessionWithClock(t, nil, agenttest.NewFakeClock())
+	served := serveFailClosedSession(s)
+	var full atomic.Bool
+	if err := s.ensureClientMutationStore(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := mutationstore.New(fullDiskFs{Fs: afero.NewOsFs(), full: &full}, s.stateDir, s.id, mutationstore.Faults{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.clientMutations = store
+	adapter.Script(func(context.Context) (llm.Response, error) {
+		full.Store(true)
+		return agenttest.CommunicateResponse(true, "the answer"), nil
+	})
+	acceptStart(t, s, "answered")
+	_ = runAcceptedInput(s)
+	if len(messagesOnDisk(t, s).PendingExecutions) == 0 {
+		t.Fatal("setup: the full disk took the settlement")
+	}
+	full.Store(false)
+	served.settle(t, s)
+	if pending := messagesOnDisk(t, s).PendingExecutions; len(pending) != 0 {
+		t.Errorf("work left in the store after the close: %+v", pending)
+	}
+}
+
+// Whatever stopped a served session, it admits input again once its transcript
+// takes entries: the stopped turn gets its one completion, a later input runs,
+// and history holds every message a client was shown.
+func TestAStoppedSessionResumesAfterEveryTranscriptFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		breakTranscript func(*testing.T, *Session, *atomic.Bool)
+		endTurn         bool
+	}{
+		"torn entry": {
+			breakTranscript: func(t *testing.T, s *Session, _ *atomic.Bool) { tearToolResults(t, s) },
+		},
+		"unrecorded message": {
+			breakTranscript: func(t *testing.T, s *Session, healed *atomic.Bool) {
+				refuseEntriesUntil(t, s, schema.TurnCommunicate, healed)
+			},
+			endTurn: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := agenttest.NewFakeClock()
+			s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+			served := serveFailClosedSession(s)
+			var healed atomic.Bool
+			tc.breakTranscript(t, s, &healed)
+			adapter.Script(func(context.Context) (llm.Response, error) {
+				return agenttest.CommunicateResponse(tc.endTurn, "before the stop"), nil
+			})
+			if _, err := s.ProcessInput(context.Background(), "stopped", nil); err == nil {
+				t.Fatal("setup: the input completed on a transcript that lost an entry")
+			}
+			if _, err := s.ProcessInput(context.Background(), "refused", nil); !errors.Is(err, ErrTranscriptFailedClosed) {
+				t.Fatalf("setup: input on the stopped session = %v, want the fail-closed refusal", err)
+			}
+			healed.Store(true)
+			clk.Advance(backoff.MaxDelay)
+			clk.Drain()
+			if _, err := s.ProcessInput(context.Background(), "again", nil); err != nil {
+				t.Fatalf("input after the transcript recovered = %v", err)
+			}
+			evs := served.settle(t, s)
+			turns := transcriptTurnsOf(t, s)
+			order, spans := sessiontest.EntriesByTurn(turns)
+			var statuses []schema.TurnCompletionStatus
+			for _, turnID := range order {
+				if spans[turnID][0].TurnKind == schema.TurnSpanExecution {
+					statuses = append(statuses, completionsOf(turns, turnID)...)
+				}
+			}
+			if len(statuses) != 2 || statuses[0] == schema.TurnCompleted || statuses[1] != schema.TurnCompleted {
+				t.Fatalf("completions = %v, want the stopped turn ended uncompleted and the later one completed", statuses)
+			}
+			recorded := map[string]bool{}
+			for _, turn := range turns {
+				if turn.Kind == schema.TurnCommunicate {
+					recorded[turn.Communicate.Message] = true
+				}
+			}
+			for _, ev := range evs {
+				if shown, ok := ev.Data.(events.CommunicateData); ok && !recorded[shown.Message] {
+					t.Fatalf("history misses a message a client was shown: %q", shown.Message)
+				}
+			}
+		})
+	}
+}
+
+// unsyncableFs is the real filesystem on a disk that, while broken is set,
+// takes bytes but neither syncs them nor takes them back.
+type unsyncableFs struct {
+	afero.Fs
+	broken *atomic.Bool
+}
+
+func (fs unsyncableFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	f, err := fs.Fs.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return unsyncableFile{File: f, broken: fs.broken}, nil
+}
+
+type unsyncableFile struct {
+	afero.File
+	broken *atomic.Bool
+}
+
+func (f unsyncableFile) Sync() error {
+	if f.broken.Load() {
+		return syscall.EIO
+	}
+	return f.File.Sync()
+}
+
+func (f unsyncableFile) Truncate(size int64) error {
+	if f.broken.Load() {
+		return syscall.EIO
+	}
+	return f.File.Truncate(size)
+}
+
+// A goal the stop kept from its next continuation gets it once the session
+// runs again: the completed turn before it left the goal active, however many
+// tries its completion took to reach the disk.
+func TestAStoppedSessionContinuesItsGoal(t *testing.T) {
+	for name, unsyncedFirst := range map[string]bool{
+		"the first retry records the completion":     false,
+		"the first retry cannot sync the completion": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := agenttest.NewFakeClock()
+			s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+			served := serveFailClosedSession(s)
+			var kicks atomic.Int32
+			s.SetKickFunc(func(string) { kicks.Add(1) })
+			var healed, unsyncable atomic.Bool
+			useTranscriptDisk(t, s, entryRefusingFs{Fs: unsyncableFs{Fs: afero.NewOsFs(), broken: &unsyncable}, kind: schema.TurnCompletion, healed: &healed})
+			adapter.Script(func(ctx context.Context) (llm.Response, error) {
+				if _, err := s.SetGoal(ctx, "finish the task"); err != nil {
+					t.Error(err)
+				}
+				return agenttest.CommunicateResponse(true, "started"), nil
+			})
+			_, _ = s.ProcessInput(context.Background(), "work", nil)
+			healed.Store(true)
+			if unsyncedFirst {
+				unsyncable.Store(true)
+				clk.Advance(backoff.MaxDelay)
+				clk.Drain()
+				unsyncable.Store(false)
+			}
+			if got := kicks.Load(); got != 0 {
+				t.Fatalf("a stopped session started %d goal continuations", got)
+			}
+			clk.Advance(backoff.MaxDelay)
+			clk.Drain()
+			if got := kicks.Load(); got != 1 {
+				t.Fatalf("%d goal continuations after the stop ended, want 1", got)
+			}
+			served.settle(t, s)
+		})
+	}
+}
+
+// A stopped session that closes before its next retry still records the
+// completion it owes, if the disk takes it: the turn ended completed, and a
+// restart must not find it open and call it interrupted.
+func TestClosingAStoppedSessionRecordsTheCompletionItOwes(t *testing.T) {
+	s, _ := newFailClosedSessionWithClock(t, nil, agenttest.NewFakeClock())
+	served := serveFailClosedSession(s)
+	var healed atomic.Bool
+	refuseEntriesUntil(t, s, schema.TurnCompletion, &healed)
+	_, _ = s.ProcessInput(context.Background(), "finish", nil)
+	healed.Store(true)
+	served.settle(t, s)
+	_, spans := sessiontest.EntriesByTurn(transcriptTurnsOf(t, s))
+	for turnID, span := range spans {
+		if span[0].TurnKind != schema.TurnSpanExecution {
+			continue
+		}
+		if got := completionsOf(span, turnID); len(got) != 1 || got[0] != schema.TurnCompleted {
+			t.Fatalf("completions of the stopped turn = %v, want it completed once", got)
+		}
 	}
 }
 
@@ -446,7 +1187,7 @@ func TestACleanRollbackOfAnOrdinaryEntryKeepsTheSessionRunning(t *testing.T) {
 	if s.attachedTranscript().Poisoned() {
 		t.Fatal("a clean rollback poisoned the writer")
 	}
-	if got := failClosedDiagnostics(served.settle(s)); got != 0 {
+	if got := failClosedDiagnostics(served.settle(t, s)); got != 0 {
 		t.Fatalf("%d fail-closed diagnostics, want 0", got)
 	}
 }
@@ -512,13 +1253,13 @@ func TestCommunicateAndCompletionEntriesAreSynced(t *testing.T) {
 	s.transcript = w
 	s.mu.Unlock()
 	t.Cleanup(func() { _ = previous.Close() })
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "synced"), nil
 	})
 	if _, err := s.ProcessInput(context.Background(), "talk", nil); err != nil {
 		t.Fatal(err)
 	}
-	served.settle(s)
+	served.settle(t, s)
 	tracking.mu.Lock()
 	defer tracking.mu.Unlock()
 	for _, kind := range []schema.TurnKind{schema.TurnCommunicate, schema.TurnCompletion} {
@@ -647,7 +1388,7 @@ func TestRetainedCompletionSettlesAfterRetryingTheBarrier(t *testing.T) {
 	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
 	served := serveFailClosedSession(s)
 	attachRetainedBarrierWrite(t, s, schema.TurnCompletion, 2)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "settles"), nil
 	})
 	baseline := clk.BlockedCount()
@@ -659,7 +1400,7 @@ func TestRetainedCompletionSettlesAfterRetryingTheBarrier(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "again", nil); err != nil {
 		t.Fatalf("input after the completion settled = %v, want no fail-closed refusal", err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := failClosedDiagnostics(evs); got != 0 {
 		t.Fatalf("%d fail-closed diagnostics, want 0: the barrier eventually settled", got)
 	}
@@ -692,7 +1433,7 @@ func TestRetainedCompletionFailsAServedSessionClosedAfterExhaustingRetries(t *te
 	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
 	served := serveFailClosedSession(s)
 	attachRetainedBarrierWrite(t, s, schema.TurnCompletion, durabilityRetryAttempts+1)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "never settles"), nil
 	})
 	baseline := clk.BlockedCount()
@@ -704,7 +1445,7 @@ func TestRetainedCompletionFailsAServedSessionClosedAfterExhaustingRetries(t *te
 	if _, err := s.ProcessInput(context.Background(), "again", nil); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("input after exhausted retries = %v, want the fail-closed refusal", err)
 	}
-	if got := failClosedDiagnostics(served.settle(s)); got != 1 {
+	if got := failClosedDiagnostics(served.settle(t, s)); got != 1 {
 		t.Fatalf("%d fail-closed diagnostics, want 1", got)
 	}
 }
@@ -723,7 +1464,7 @@ func TestRetainedCompletionOnAnUnservedSessionKeepsRunningAfterExhaustingRetries
 	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
 	evs := drainEvents(s)
 	attachRetainedBarrierWrite(t, s, schema.TurnCompletion, durabilityRetryAttempts+1)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "delivered anyway"), nil
 	})
 	baseline := clk.BlockedCount()
@@ -760,7 +1501,7 @@ func TestRetainedCompletionSettlesAfterTheWriterIsReopenedMidRetry(t *testing.T)
 	served := serveFailClosedSession(s)
 	// The original writer never settles on its own.
 	attachRetainedBarrierWrite(t, s, schema.TurnCompletion, durabilityRetryAttempts+1)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "settles after reopen"), nil
 	})
 	baseline := clk.BlockedCount()
@@ -807,7 +1548,89 @@ func TestRetainedCompletionSettlesAfterTheWriterIsReopenedMidRetry(t *testing.T)
 	if succeeded == 0 {
 		t.Fatal("the retry loop never reached the reopened writer's barrier; it abandoned the retry on the stale handle instead")
 	}
-	if got := failClosedDiagnostics(served.settle(s)); got != 0 {
+	if got := failClosedDiagnostics(served.settle(t, s)); got != 0 {
 		t.Fatalf("%d fail-closed diagnostics, want 0: the reopened writer settled durability", got)
+	}
+}
+
+// A served session whose transcript could not be created at launch goes on once
+// the disk takes the file, without a restart: it creates the transcript with
+// what it recorded meanwhile, and runs the messages it accepted.
+func TestAServedSessionCreatesItsTranscriptOnceTheDiskTakesIt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refused, retries int
+		diagnostics      int
+	}{
+		"before the first message": {},
+		"behind a message":         {refused: 1, diagnostics: 1},
+		"after a long outage":      {refused: 1, retries: 5, diagnostics: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := agenttest.NewFakeClock()
+			var healed atomic.Bool
+			s, adapter := newFailClosedSessionWithClock(t, func(point string) error {
+				if point == "new_transcript" && !healed.Load() {
+					return syscall.ENOSPC
+				}
+				return nil
+			}, clk)
+			served := serveFailClosedSession(s)
+			wakes := countWakes(s)
+			calls := 0
+			for range 3 {
+				adapter.Script(func(context.Context) (llm.Response, error) {
+					calls++
+					return agenttest.CommunicateResponse(true, "the answer"), nil
+				})
+			}
+			noted := schema.NewTurn(schema.TurnSteering, llm.User("noted before the transcript"))
+			s.recordTurn(noted, noted)
+			acceptStart(t, s, "first")
+			for range tc.refused {
+				if err := runAcceptedInput(s); !errors.Is(err, ErrTranscriptFailedClosed) {
+					t.Fatalf("input without a transcript = %v, want the fail-closed refusal", err)
+				}
+			}
+			for range tc.retries {
+				clk.Advance(backoff.MaxDelay)
+				clk.Drain()
+			}
+			healed.Store(true)
+			wakes.sent.Store(0)
+			clk.Advance(backoff.MaxDelay)
+			clk.Drain()
+			if tc.refused > 0 && wakes.sent.Load() == 0 {
+				t.Error("the disk takes the transcript, but nothing woke the message")
+			}
+			if err := runAcceptedInput(s); err != nil {
+				t.Fatalf("the message did not run: %v", err)
+			}
+			if calls != 1 {
+				t.Errorf("%d model calls, want 1", calls)
+			}
+			requireNothingOwed(t, s)
+			if got := failClosedDiagnostics(served.settle(t, s)); got != tc.diagnostics {
+				t.Errorf("%d fail-closed diagnostics, want %d", got, tc.diagnostics)
+			}
+
+			turns := transcriptTurnsOf(t, s)
+			var before, users int
+			for _, turn := range turns {
+				switch {
+				case turn.Kind == schema.TurnUserInput:
+					users++
+				case turn.Kind == schema.TurnSteering && users == 0 && turn.Message.Text() == noted.Message.Text():
+					before++
+				}
+			}
+			if before != 1 || users != 1 {
+				t.Errorf("the transcript holds the earlier entry %d times and the message %d times, want each once and in order", before, users)
+			}
+			messageTurns(t, s, "first")
+			restored := restoreExecutionSession(t, s.stateDir, s.ID())
+			if len(sessionHistory(restored)) == 0 {
+				t.Error("a restart reads no history")
+			}
+		})
 	}
 }

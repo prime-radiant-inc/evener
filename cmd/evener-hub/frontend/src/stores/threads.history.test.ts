@@ -147,7 +147,7 @@ describe("versioned history: resync", () => {
     // Echo the generation this re-read was issued with: a resync re-read can
     // carry any generation (a model seeded across tests issues the next one,
     // not a fresh 1), and a stale hardcoded answer is dropped as superseded.
-    fake.on("thread/read", (params) => read("after-resync", { epoch: 1, requestGeneration: params.requestGeneration }));
+    fake.on("thread/read", () => read("after-resync", { epoch: 1 }));
     fake.emitNotification({
       method: "evener/thread/resync",
       params: { threadId: THREAD_ID, ref: REF, bootGeneration: "1", epoch: 1 },
@@ -225,7 +225,7 @@ describe("versioned history: below-floor held snapshot", () => {
       if (params.heldSnapshot !== undefined) {
         throw new WireError("stale", -32000, { evenerErrorInfo: "transcriptItemCursorStale" });
       }
-      return read("recovered", { length: 300, requestGeneration: params.requestGeneration });
+      return read("recovered", { length: 300 });
     });
     await threadsStore.getState().refreshThread(REF);
 
@@ -235,6 +235,44 @@ describe("versioned history: below-floor held snapshot", () => {
     expect(readCalls.length).toBeGreaterThanOrEqual(2);
     const last = readCalls[readCalls.length - 1]?.params as { heldSnapshot?: unknown };
     expect(last.heldSnapshot).toBeUndefined();
+  });
+
+  // The recovered window replaces the held history, but the waiting input is no
+  // part of it: an answer that could not tell what waits may not empty it.
+  test("a stale-cursor retry that cannot tell what waits keeps the waiting input", async () => {
+    const waiting = {
+      queue: { revision: 4, depth: 1, texts: ["later"], ids: ["queue_1"], clientMutationIds: ["m-later"] },
+      pendingMutations: [
+        {
+          clientMutationId: "m-later",
+          method: "turn/queue",
+          executionState: "accepted",
+          projectionState: "pending",
+          queueEntryIds: ["queue_1"],
+          input: [{ type: "text", text: "later" }],
+        },
+      ],
+    };
+    const withWaiting = (response: ThreadReadResponse, evener: Partial<ThreadReadResponse["thread"]["evener"]>) => ({
+      ...response,
+      thread: { ...response.thread, evener: { ...response.thread.evener, ...evener } },
+    });
+    const fake = connectReadyFakeClient();
+    fake.on("thread/read", () => withWaiting(read("initial"), waiting));
+    await threadsStore.getState().ensureThread(REF);
+
+    fake.on("thread/read", (params) => {
+      if (params.heldSnapshot !== undefined) {
+        throw new WireError("stale", -32000, { evenerErrorInfo: "transcriptItemCursorStale" });
+      }
+      return withWaiting(read("recovered", { length: 300 }), {
+        waitingInputUnknown: true,
+      });
+    });
+    await threadsStore.getState().refreshThread(REF);
+
+    expect(modelName()).toBe("recovered");
+    expect(threadsStore.getState().threads.get(REF)).toMatchObject(waiting);
   });
 
   // roborev finding on this PR: the retry must fully replace held history,
@@ -262,7 +300,7 @@ describe("versioned history: below-floor held snapshot", () => {
       if (params.heldSnapshot !== undefined) {
         throw new WireError("stale", -32000, { evenerErrorInfo: "transcriptItemCursorStale" });
       }
-      return read("recovered", { length: 300, requestGeneration: params.requestGeneration });
+      return read("recovered", { length: 300 });
     });
     await threadsStore.getState().refreshThread(REF);
 

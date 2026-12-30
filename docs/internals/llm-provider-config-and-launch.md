@@ -89,8 +89,8 @@ limit. Each bound sits above the largest real response:
 
 | Body | Bound | Largest real response |
 | --- | --- | --- |
-| Buffered body (non-streaming reply, model listing, error) | 64 MiB | A reply carrying images, or an error that echoes the request, a few tens of MiB |
-| One SSE event | 64 MiB | A closing event that repeats the reply and its images |
+| Buffered body (non-streaming reply, model listing, error) | 256 MiB | A reply carrying multiple images, or an error that echoes the request |
+| One SSE event | 256 MiB | A closing event that repeats the reply and its images |
 | One streamed response | 512 MiB | A reply at the largest output-token limit in one-token deltas, under about 100 MiB |
 
 The bounds count bytes, not memory: decoded JSON takes more memory than its
@@ -99,11 +99,11 @@ streamed Google interaction, whose steps and out-of-order events each cost many
 times their bytes, is also bounded at 65,536 steps and 1,048,576 events held
 back for an earlier step.
 
-A successful response that outgrows a bound is a retryable stream error, so it
-follows the same retry path as a reply cut off mid-stream. The one exception is
-a streamed, stored Google interaction whose ID has arrived, which may still be
-running at Google: it stays a permanent pending-interaction error carrying that
-ID. A non-2xx body cut short at its bound is still classified by its status.
+A successful response that outgrows a bound ends with a permanent stream error,
+so the retry chain does not repeat the same oversized request. A streamed,
+stored Google interaction whose ID has arrived stays a permanent
+pending-interaction error carrying that ID. A non-2xx body cut short at its
+bound is still classified by its status.
 
 ## Request-path recovery guarantees
 
@@ -217,7 +217,8 @@ first — the trimmed stdout is the value, verbatim. MCP server config
 accepts the same forms in the fields it expands (command, args, env, url,
 headers) in the layers you author yourself — the global
 `~/.config/evener/mcp.json` and `--mcp-config` files. The project's
-`.evener/mcp.json` and plugin configs are content Evener does not author,
+`.evener/mcp.json`, files that only its launch settings name in
+`mcp_configs`, and plugin configs are content Evener does not author,
 so they refuse `$(command)` at load and skip the layer with a warning.
 
 The rules that matter in practice:
@@ -434,10 +435,12 @@ saved before the upgrade that named `kimi`, `glm`, `kimi-anthropic`, or
 `openrouter-anthropic` (see
 ["Upgrading from the old schema"](#upgrading-from-the-old-schema) below).
 
-A plugin agent's `model:` is advisory. If its instance or model is unavailable,
-Evener warns and falls back to the delegate call's explicit model, or to the
-parent model if none was supplied. An invalid explicit model override still
-fails. See [plugin model selection](subagent-runtime-contracts.md#plugin-and-agent-loading).
+A plugin role can select another configured instance, even with a
+bare model ID. Its preference takes priority over the caller's model.
+When the preference fails, Evener tries any explicit fallback and
+otherwise inherits the parent. An invalid fallback can stop launch.
+A delegate records the chosen instance and model for restoration.
+See [delegate model selection](subagent-runtime-contracts.md#choosing-a-delegate-model).
 
 Cost display follows the same registry-driven rule everywhere it appears —
 the model picker, a live session, and past-session history: it's priced
@@ -1243,11 +1246,18 @@ the Chat Completions default; a row whose endpoints Evener cannot speak is
 dropped. A user-authored protocol or transport override on the row still
 wins.
 
-An authoritative roster replaces the bundled catalog: a model the roster
-omits is not offered and a session refuses to start on it, and an empty,
-all-unsupported, or all-disabled roster lists no models. A successful model
-list proves that listing request only. It does not prove generation access,
-quota, billing state, or that every request to a listed model succeeds.
+An authoritative roster replaces the bundled catalog. Evener neither offers
+nor starts a session on a model the account omits. An empty roster or one
+with no supported rows leaves the model list empty.
+
+Settings keeps supported account models visible after a refresh even when
+the user turns them all off. Their switches stay off until the user enables
+them. Disabled models stay out of the picker and default selection. With all
+models off, the credential check returns `no_usable_models`.
+
+A successful model list proves that listing request only. It does not prove
+generation access, quota, billing state, or that every request to a listed
+model succeeds.
 
 Images are enabled only for the exact model `claude-haiku-5.5`, and only when
 the account advertises vision for it. Every other row is text-only even when
@@ -1278,11 +1288,12 @@ The provider serves github.com accounts through the default endpoint or
 personal-access-token login, account-discovered API hosts, Copilot's `/auto`
 router, model-policy writes, or remote OAuth revocation.
 
-An empty or unsupported roster cannot complete guided Copilot setup: the
-check reports that the credentials work but the account offers no models
-Evener can use, and Copilot gets no "continue without verification" action.
-Signing in again, or with an account whose plan offers a supported model,
-returns the instance to useful operation.
+An empty or all-filtered roster cannot complete guided Copilot setup.
+`no_usable_models` means the credentials work but no supported model remains
+after local filtering. Check the instance's enabled models and the account's
+model access, then test again. This result offers no bypass for any provider.
+`unsupported` means the provider has no live check. Copilot has a live check
+and never offers "continue without verification".
 
 ## Error classification
 
@@ -1318,20 +1329,24 @@ injected at construction (cycle-free: `cmd/evener` builds the closure;
 
 - `SessionConfig.ResolveProfile func(ref string) (*provider.Profile, error)`,
   wired in `cmd/evener/serve.go` + `run.go`.
-- `Session.resolveProfileForRef(base, ref)`: when `base.CrossProviderRef(ref)`
-  reports the reference names another instance (the prefix differs from the
-  current instance, and the current instance doesn't itself serve the whole
-  ref as a namespaced model id — an OpenRouter id like
-  `anthropic/claude-opus-5` stays on the `openrouter` instance) **and** a
-  resolver is set, the resolver is called and `s.profile` is swapped
-  (preserving communicate/allowed-decisions overrides, and re-running
-  provider-specific tool registration via `reapplyProviderSpecificTools`).
-  Otherwise, `profile.WithModel(ref)` handles it within the current instance.
-- `SetModel`, explicit delegate model arguments, and `model_fallbacks` route
-  through this. Plugin-agent `model` metadata is different: it's advisory,
-  checked only against models the current instance already serves, and never
-  switches instances — an unavailable plugin model falls through to the
-  explicit delegate model and then the parent model.
+- [`Session.resolveProfileForRef`](../../agent/session.go) returns a
+  candidate profile. `base.CrossProviderRef(ref)` recognizes a different
+  instance prefix unless the current instance serves the entire reference
+  as a model ID. For example, an OpenRouter session can keep
+  `anthropic/claude-opus-5` on OpenRouter. A cross-instance reference
+  uses the injected resolver when available. Otherwise `base.WithModel`
+  handles the reference on the current instance.
+- `model_fallbacks` and delegate model arguments use that path.
+  [Plugin role preferences](subagent-runtime-contracts.md#choosing-a-delegate-model)
+  can first locate a different instance through `Registry.FindModel`.
+  Selecting the child's profile leaves the parent on its original model.
+- `resolveModelSwitchProfile` also handles session picks that name the
+  instance separately. Such a pick targets that instance even if the
+  current instance serves the combined ID. At commit, the session carries
+  communication overrides across providers, replaces `s.profile`,
+  and rebuilds tool definitions. Once the launch prompt is frozen,
+  [`refreshSystemPromptCache`](../../agent/session_prompts.go) keeps
+  it intact and schedules an environment update for the next request.
 - A runtime switch requested while a turn is running is queued and applied at
   the turn boundary, not refused: the running turn finishes on the model it
   started with, and the next turn (typically the message the user was typing
@@ -1356,8 +1371,8 @@ call can prevent some models from stopping. Runtime nudges enforce required
 reporting when a model returns bare text, including reminding delegates to call
 `communicate` before ending their turn.
 
-The regression test `TestProcessInput_ToolChoiceIsNeverForced` and its
-[experiment notes](../../agent/session_dod_definition_test.go) cover the request
+The regression test `TestCommunicate_ToolChoiceNotForced_OnEveryRequest` and its
+[experiment notes](../../agent/session_communicate_test.go) cover the request
 setting; `TestBareText_RedirectsToCommunicate` covers the reporting nudge.
 The general-purpose `llm/` library still supports `required` for other callers.
 
@@ -1399,6 +1414,12 @@ fields are omitted, but OpenRouter passes explicit effort through, and Google's
 level-shaped models pass it through when no supported-level list is supplied.
 Budget-shaped thinking can still use effort to size its token budget. See
 [Reasoning and thinking dialects](#reasoning-and-thinking-dialects) for each mapping.
+
+**Default shown in the composer.** `model/list` and the running session use
+`agent.DefaultReasoningEffort` for `defaultReasoningEffort`. It reports the
+tier the model declares or the adapter uses when no effort is configured.
+The field is absent when Evener cannot name a tier. The order of the supported
+levels says nothing about the default.
 
 **Provider mapping.** The openai-chat dialects send the `reasoning_effort`
 enum (see [Reasoning and thinking dialects](#reasoning-and-thinking-dialects)

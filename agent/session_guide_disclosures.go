@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -163,7 +164,7 @@ func (s *Session) skillAlreadyDisclosedInLiveHistory(name string) bool {
 	if ordinary == nil {
 		return false
 	}
-	return completeSkillContentInTurns(s.hydrateResidentTurns(func(schema.Turn) bool { return true }), *ordinary)
+	return skillstate.ContentInTurns(s.hydrateResidentTurns(func(schema.Turn) bool { return true }), *ordinary)
 }
 
 func (s *Session) pendingAutoDisclosedGuides(wants [5]bool) []string {
@@ -216,9 +217,9 @@ func (s *Session) maybeDiscloseGuidesForToolRound(ctx context.Context, calls []l
 		if err != nil {
 			return
 		}
-		invocations := make([]skillInvocation, 0, len(names))
+		invocations := make([]skillstate.Invocation, 0, len(names))
 		for _, name := range names {
-			invocations = append(invocations, skillInvocation{
+			invocations = append(invocations, skillstate.Invocation{
 				Name:          name,
 				Route:         "auto_disclosure",
 				InvocationID:  opID + ":" + name,

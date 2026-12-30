@@ -23,6 +23,7 @@ import (
 
 	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func (s *Session) Prompt(ctx context.Context, text string) (acp.StopReason, error) {
@@ -429,17 +430,6 @@ func deadline(t *testing.T) context.Context {
 	t.Cleanup(cancel)
 	return ctx
 }
-func receive[T any](ctx context.Context, t *testing.T, ch <-chan T) T {
-	t.Helper()
-	select {
-	case v := <-ch:
-		return v
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-		var z T
-		return z
-	}
-}
 
 func TestOpenForwardsInitialConfigOptions(t *testing.T) {
 	ctx := deadline(t)
@@ -578,7 +568,7 @@ func TestPromptStreamsAndAsksBeforeCompletion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := receive(ctx, t, o.ask)
+			req := testwait.Receive(t, "the permission request", o.ask)
 			if string(req.SessionId) != want || req.ToolCall.ToolCallId != "tool-1" || len(req.Options) != 1 {
 				t.Fatal(req)
 			}
@@ -594,7 +584,7 @@ func TestPromptStreamsAndAsksBeforeCompletion(t *testing.T) {
 				if err := s.Cancel(ctx); err != nil {
 					t.Fatal(err)
 				}
-				receive(ctx, t, o.canceled)
+				testwait.Receive(t, "the permission request to be reported canceled", o.canceled)
 			} else {
 				id := acp.PermissionOptionId("only")
 				if mode == "unoffered" {
@@ -602,7 +592,7 @@ func TestPromptStreamsAndAsksBeforeCompletion(t *testing.T) {
 				}
 				o.answer <- acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(id)}
 			}
-			r := receive(ctx, t, resultC)
+			r := testwait.Receive(t, "the prompt result", resultC)
 			if r.Reason != wantReason || r.Err != nil {
 				t.Fatalf("result %+v", r)
 			}
@@ -708,7 +698,7 @@ func TestCrashAndOrphanReleaseWaiters(t *testing.T) {
 			if _, err := s.Prompt(ctx, "question"); err == nil {
 				t.Fatal("crash succeeded")
 			}
-			receive(ctx, t, s.Done())
+			testwait.Receive(t, "the session to report Done", s.Done())
 			if err := r.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
@@ -821,7 +811,7 @@ func TestCancelCannotOvertakePromptDispatch(t *testing.T) {
 	p := &pausedContext{Context: ctx, entered: make(chan struct{}), release: make(chan struct{})}
 	result := make(chan acp.StopReason, 1)
 	go func() { r, _ := s.Prompt(p, "question"); result <- r }()
-	receive(ctx, t, p.entered)
+	testwait.Receive(t, "the prompt to reach the peer", p.entered)
 	// A cancel bounded by a short context must not go on the wire while this
 	// prompt is held. Retry once it can be dispatched.
 	limit, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
@@ -834,7 +824,7 @@ func TestCancelCannotOvertakePromptDispatch(t *testing.T) {
 	if err = s.Cancel(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if r := receive(ctx, t, result); r != acp.StopReasonCancelled {
+	if r := testwait.Receive(t, "the canceled prompt result", result); r != acp.StopReasonCancelled {
 		t.Fatal(r)
 	}
 }
@@ -858,7 +848,7 @@ func TestStartPromptAdmitsBeforeReturning(t *testing.T) {
 		if err = s.Cancel(ctx); err != nil {
 			t.Fatal(err)
 		}
-		r := receive(ctx, t, completed)
+		r := testwait.Receive(t, "the prompt to complete", completed)
 		if r.Reason != acp.StopReasonCancelled || r.Err != nil {
 			t.Fatalf("%+v", r)
 		}
@@ -926,7 +916,7 @@ func TestUpdateFailureCannotCompletePrompt(t *testing.T) {
 	if _, err = s.Prompt(ctx, "question"); err == nil {
 		t.Fatal("completed a turn whose update was not admitted")
 	}
-	receive(ctx, t, s.Done())
+	testwait.Receive(t, "the session to report Done", s.Done())
 }
 
 func TestDirectUnadvertisedReadFails(t *testing.T) {
@@ -957,7 +947,7 @@ func TestAbortedPromptReleasesWaiters(t *testing.T) {
 			defer cancel()
 			finished := make(chan error, 1)
 			go func() { _, err := s.Prompt(pending, "question"); finished <- err }()
-			receive(ctx, t, o.ask)
+			testwait.Receive(t, "the permission request", o.ask)
 			if mode == "context" {
 				cancel()
 			} else {
@@ -966,16 +956,16 @@ func TestAbortedPromptReleasesWaiters(t *testing.T) {
 					go func() { closed <- s.Close() }()
 				}
 				for range 2 {
-					if err := receive(ctx, t, closed); err != nil {
+					if err := testwait.Receive(t, "the peer connection to close", closed); err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
-			if err := receive(ctx, t, finished); err == nil || (mode == "context" && !errors.Is(err, context.Canceled)) {
+			if err := testwait.Receive(t, "the aborted prompt to return", finished); err == nil || (mode == "context" && !errors.Is(err, context.Canceled)) {
 				t.Fatal(err)
 			}
-			receive(ctx, t, s.Done())
-			receive(ctx, t, o.canceled)
+			testwait.Receive(t, "the session to report Done", s.Done())
+			testwait.Receive(t, "the permission request to be reported canceled", o.canceled)
 		})
 	}
 }

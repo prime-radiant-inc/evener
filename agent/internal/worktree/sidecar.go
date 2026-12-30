@@ -20,6 +20,7 @@ var sidecarWrite = func(f *os.File, raw []byte) (int, error) { return f.Write(ra
 // from what base, and (once removed) whether its branch was kept.
 type Sidecar struct {
 	Name            string `json:"name"`
+	Path            string `json:"path,omitempty"`
 	Branch          string `json:"branch"`
 	BaseSHA         string `json:"base_sha"`
 	MergeTarget     string `json:"merge_target,omitempty"`
@@ -33,7 +34,7 @@ type Sidecar struct {
 
 // BranchOrName is the single resolution rule for a lane's git branch: the
 // recorded Branch when set, the Name otherwise. Every branch-acting consumer
-// (dispose, close-time disposal, remove, prune) resolves a lane's branch
+// (dispose, close-time disposal, remove, sweep) resolves a lane's branch
 // through this method and never through the name, so a lane whose branch
 // differs from its directory name (a delegate lane created with an explicit
 // branch) is judged and deleted by the branch git actually holds. The fallback
@@ -45,9 +46,18 @@ func (sc Sidecar) BranchOrName() string {
 	return sc.Name
 }
 
+// LanePath is where the lane's worktree is. A record without a path belongs to a
+// worktree that sits beside the records, in recordsDir.
+func (sc Sidecar) LanePath(recordsDir string) string {
+	if sc.Path != "" {
+		return sc.Path
+	}
+	return filepath.Join(recordsDir, filepath.FromSlash(sc.Name))
+}
+
 // ReconcileGrace is the minimum sidecar file age (spec §5 sweep 2, judged by
 // the file's mtime on the shared filesystem, never the recorded CreatedAt
-// wall-clock string) before prune's reconciliation sweep will act on a
+// wall-clock string) before the sweep op's reconciliation pass will act on a
 // sidecar with no matching registered worktree. It exists because a
 // concurrent create writes its sidecar moments before `git worktree add`
 // registers the worktree; without the grace, reconciliation could eat a
@@ -100,7 +110,7 @@ func WriteSidecarExcl(metaDir, name string, sc Sidecar) error {
 // reservation and recreated or replaced the path before cleanup ran, the path
 // either cannot be trusted or names someone else's sidecar, and removing it
 // would destroy a file this call does not own. Unremoved residue is not lost:
-// it is an undecodable reservation that prune sweep 2 surfaces for repair, and
+// it is an undecodable reservation that sweep pass 2 surfaces for repair, and
 // its own name stays reserved. If the removal itself fails the reservation
 // really does persist, so cause is wrapped with that failure rather than
 // dropped; the wrap preserves cause for errors.Is/As.
@@ -176,8 +186,8 @@ func UpdateSidecar(metaDir, name string, mutate func(*Sidecar)) error {
 // makes the new bytes durable before the rename so a crash cannot land the name
 // on a zero-length or partial inode. The containing directory is then fsynced
 // where the platform supports it, so the rename itself survives power loss
-// (mirroring writeFileDurably in agent/schema); a filesystem that cannot sync a
-// directory at all is tolerated, since the rename has already committed.
+// (as fsatomic.Write does); a filesystem that cannot sync a directory at all is
+// tolerated, since the rename has already committed.
 //
 // The temp is created with os.CreateTemp (a random, O_EXCL name, mode 0600):
 // its name cannot be pre-placed or symlinked, two concurrent updates never share

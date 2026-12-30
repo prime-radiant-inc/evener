@@ -1,12 +1,14 @@
 // The archived sessions of the projects an app opens, each read a page at a
-// time from evener/archived/list. Archived rows are not part of navigation:
-// the list has no invalidations, so the host refreshes a list when it has
-// reason to think the rows moved (the navigation archived count changed, or
-// an archive, unarchive, pin, unpin or delete ran). A list does carry a
-// revision: a refresh sends the one the store holds, and a list the hub
-// answers unchanged is not read again. The host resets
-// the store when its connection is replaced or recovers, so no list outlives
-// the connection that served it.
+// time from evener/archived/list. Archived rows are not part of navigation,
+// but a change to one invalidates its project's navigation resource. The store
+// turns such an invalidation into a stale mark on the project's lists and
+// reads nothing itself: the host refreshes the stale lists it shows once no
+// read of theirs is out, and any list it has another reason to think moved
+// (the navigation archived count changed, or an archive, unarchive, pin,
+// unpin or delete ran). A list carries a revision: a refresh sends the one the
+// store holds, and a list the hub answers unchanged is not read again. The
+// host resets the store when its connection is replaced or recovers, so no
+// list outlives the connection that served it.
 //
 // Lists are keyed by catalog and project key, because one project key can
 // exist in two catalogs. A caller that knows only the project key (an older
@@ -18,7 +20,13 @@ import type { AppwireClient } from "./client";
 import { friendlyErrorMessage } from "./errors";
 import { createFrameworkFreeStore, type FrameworkFreeStore } from "./frameworkFreeStore";
 import { decodeArchivedListSessions } from "./state/navigation/codec";
-import type { ArchivedListParams, NavigationCatalogs, NavigationSessionSummary } from "./types.gen";
+import { matchesTarget } from "./state/navigation/invalidation";
+import type {
+  ArchivedListParams,
+  NavigationCatalogs,
+  NavigationInvalidationTarget,
+  NavigationSessionSummary,
+} from "./types.gen";
 
 export type ArchivedListClient = Pick<AppwireClient, "request">;
 
@@ -42,6 +50,10 @@ export interface ArchivedList {
    * sends it and keeps the rows when the hub answers unchanged. Absent from
    * an older hub. */
   revision?: string;
+  /** The hub may hold newer rows than the newest read will bring. Raised by an
+   * invalidation, and by a next page that overtakes a read; cleared when a
+   * refresh starts, so one raised during it asks for one more. */
+  stale?: boolean;
 }
 
 export interface ArchivedListState {
@@ -60,14 +72,20 @@ export interface ArchivedListStore extends FrameworkFreeStore<ArchivedListState>
    * can move rows in or out of a project's archived tier. A list whose
    * revision the hub says is unchanged costs one empty answer. */
   refreshLoaded(): Promise<void>;
+  /** Marks stale the lists whose project a navigation invalidation names. */
+  invalidated(targets: NavigationInvalidationTarget[]): void;
   /** Drops every list; an answer a request still owes lands nowhere. */
   reset(): void;
 }
 
 // archivedListKey is an encoded pair, so a project key holding any character
-// still parses back (refreshLoaded). No catalog encodes as null.
+// still parses back (parseKey). No catalog encodes as null.
 export function archivedListKey(catalog: ArchivedListCatalog | undefined, projectKey: string): string {
   return JSON.stringify([catalog ?? null, projectKey]);
+}
+
+function parseKey(key: string): [ArchivedListCatalog | null, string] {
+  return JSON.parse(key) as [ArchivedListCatalog | null, string];
 }
 
 const emptyList: ArchivedList = { rows: [], total: 0, loaded: false, loading: false, error: null };
@@ -97,10 +115,10 @@ export function createArchivedListStore(client: ArchivedListClient): ArchivedLis
   // startRequest moves the list's generation on, so any request already in
   // flight for it is dropped, and returns a check for whether this one is
   // still the newest.
-  function startRequest(key: string): () => boolean {
+  function startRequest(key: string, stale: boolean): () => boolean {
     const generation = ++lastGeneration;
     generations.set(key, generation);
-    patch(key, () => ({ loading: true, error: null }));
+    patch(key, () => ({ loading: true, error: null, stale }));
     return () => generations.get(key) === generation;
   }
 
@@ -130,7 +148,7 @@ export function createArchivedListStore(client: ArchivedListClient): ArchivedLis
     const key = archivedListKey(catalog, projectKey);
     const held = store.getState().lists[key];
     const wanted = held?.rows.length ?? 0;
-    const isNewest = startRequest(key);
+    const isNewest = startRequest(key, false);
     try {
       let page = await requestPage(catalog, projectKey, undefined, held?.revision);
       if (page.unchanged) {
@@ -161,9 +179,12 @@ export function createArchivedListStore(client: ArchivedListClient): ArchivedLis
 
   async function loadMore(catalog: ArchivedListCatalog | undefined, projectKey: string): Promise<void> {
     const key = archivedListKey(catalog, projectKey);
-    const cursor = store.getState().lists[key]?.nextCursor;
+    const held = store.getState().lists[key];
+    const cursor = held?.nextCursor;
     if (!cursor) return;
-    const isNewest = startRequest(key);
+    // The next page drops the answer of a refresh it overtakes, and says
+    // nothing about the rows above it.
+    const isNewest = startRequest(key, held.stale === true || held.loading);
     try {
       const page = await requestPage(catalog, projectKey, cursor);
       if (!isNewest()) return;
@@ -184,10 +205,19 @@ export function createArchivedListStore(client: ArchivedListClient): ArchivedLis
   async function refreshLoaded(): Promise<void> {
     await Promise.all(
       Object.keys(store.getState().lists).map((key) => {
-        const [catalog, projectKey] = JSON.parse(key) as [ArchivedListCatalog | null, string];
+        const [catalog, projectKey] = parseKey(key);
         return refresh(catalog ?? undefined, projectKey);
       }),
     );
+  }
+
+  function invalidated(targets: NavigationInvalidationTarget[]): void {
+    for (const [key, list] of Object.entries(store.getState().lists)) {
+      if (list.stale) continue;
+      const [, projectKey] = parseKey(key);
+      if (targets.some((target) => matchesTarget({ kind: "project", projectKey }, target)))
+        patch(key, () => ({ stale: true }));
+    }
   }
 
   function reset(): void {
@@ -195,5 +225,5 @@ export function createArchivedListStore(client: ArchivedListClient): ArchivedLis
     store.setState({ lists: {} });
   }
 
-  return { ...store, refresh, loadMore, refreshLoaded, reset };
+  return { ...store, refresh, loadMore, refreshLoaded, invalidated, reset };
 }

@@ -36,6 +36,7 @@ import {
   schemaPathKind,
   selectedPluginNames,
   slashCommandInvocation,
+  stripMarkerAt,
   type TextSplice,
   withPluginSelection,
 } from "@evener/appwire-client";
@@ -105,6 +106,7 @@ import { FileCompletionMenu } from "../session/composer/FileCompletionMenu";
 import { SkillEditor, type SkillEditorHandle, type SkillEditorValue } from "../session/composer/SkillEditor";
 import { SlashCompletionMenu } from "../session/composer/SlashCompletionMenu";
 import { maskSkillAtoms } from "../session/composer/skillDocument";
+import { UnbackedAttachmentNotice } from "../session/composer/UnbackedAttachmentNotice";
 import { resolveCompletionTokens, useFileCompletion } from "../session/composer/useFileCompletion";
 import { useSlashCompletion } from "../session/composer/useSlashCompletion";
 import {
@@ -143,22 +145,32 @@ import {
   setGlobalLastWorkingDir,
   sweepStaleModels,
 } from "./spawnDefaults";
+import { completeLaunch, holdsUnkeptSettings } from "./spawnDraftStorage";
 import {
   applySpawnURL,
   controllerDefaultDirectory,
+  holdDraftSaving,
   markModelChoice,
+  namesUnansweredStart,
   prepareShareAppend,
   reseedSpawnDirectory,
+  resumeDraftSaving,
+  retargetSpawnDraft,
   type SpawnDraft,
+  savedFormHoldsShare,
   selectSpawnDirectory,
+  setDraftField,
+  settleStartedForm,
   shareIsPlaced,
   spawnDraftsStore,
+  startFormKey,
   updateSpawnPrompt,
   useDraftField,
   withoutPlacedShares,
 } from "./spawnDrafts";
 import {
   catalogEffortLevels,
+  configuredEffortPreview,
   resolveSpawnBuiltinLaunch,
   type SpawnLaunchScalars,
   slashEffortValidationModel,
@@ -171,6 +183,7 @@ import {
   type SpawnRequest,
   type StartFailureContext,
   spawnRequestFingerprint,
+  splitSpawnRequest,
   startThread,
 } from "./startThread";
 import { usePluginPreview } from "./usePluginPreview";
@@ -441,7 +454,12 @@ function SpawnForm({
   // This is the same `sources.length > 0` gate component 06b's `submittedSource`
   // reads, so both branches agree on the wire value in every case.
   const chosenSource = sources.find((candidate) => candidate.id === source);
-  const hostChoice = chosenSource?.online ? chosenSource.id : "local";
+  // A form whose start has no answer yet does not fall back: the machine may have
+  // made that session, and only the same request finds it again. Start waits for
+  // the machine, or the person chooses another one.
+  const keepsStart = useStore(draft.fields, (fields) => namesUnansweredStart(fields, draft.cwd));
+  const startHostAway = sources.length > 0 && keepsStart && !isLocalHost(source) && !chosenSource?.online;
+  const hostChoice = chosenSource?.online || startHostAway ? source : "local";
   // `sources` is empty both while the manifest loads (and if it never arrives)
   // and when it genuinely lists no remote host, so its emptiness is not
   // evidence the draft's host is gone. Until the manifest lists the sources,
@@ -455,8 +473,11 @@ function SpawnForm({
     // Guarded on a loaded manifest: while the sources are still in flight
     // hostChoice is a provisional "local", and rewriting the draft then would
     // discard a persisted remote host that is merely still loading.
-    if (sources.length > 0 && source !== hostChoice) setSource(hostChoice);
-  }, [sources.length, source, hostChoice, setSource]);
+    if (sources.length > 0 && source !== hostChoice) {
+      holdDraftSaving(draft);
+      setSource(hostChoice);
+    }
+  }, [draft, sources.length, source, hostChoice, setSource]);
 
   // The explicit attach trigger (component 06's Connect action). A configured
   // host with no live channel is listed offline and its spawn option is
@@ -506,7 +527,7 @@ function SpawnForm({
   // ThreadStartParams.Source, so discovery describes the machine the launch
   // will use - including while the manifest is still settling, when the
   // draft already names the host.
-  const [harness, setHarness] = useDraftField(draft, "harness");
+  const [harness] = useDraftField(draft, "harness");
   const [harnesses, setHarnesses] = useState<HarnessDescriptor[]>([]);
   const [harnessesHostSettled, setHarnessesHostSettled] = useState<string | null>(null);
   const selectedHarness =
@@ -673,6 +694,8 @@ function SpawnForm({
   const [commandNames] = useDraftField(draft, "commandNames");
   const [mentions] = useDraftField(draft, "mentions");
   const [stagedImageRanges] = useDraftField(draft, "stagedImageRanges");
+  const [missingAttachments] = useDraftField(draft, "missingAttachments");
+  const [omittedForm, setOmittedForm] = useDraftField(draft, "omittedForm");
   const [selectionRestoreRevision] = useDraftField(draft, "selectionRestoreRevision");
   const [restoreEpoch, setRestoreEpoch] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: project and URL changes authoritatively replace the editor document
@@ -698,11 +721,13 @@ function SpawnForm({
   // The one host list is shared by the quiet-row disclosure and the phone
   // Sheet. The manifest labels every source, including the hub itself
   // ("<hostname> (hub)"), so the picker renders those rows directly.
-  const showHostPicker = displaySources.some((candidate) => candidate.id !== "local");
+  // A form that waits for a machine the manifest no longer lists still needs the
+  // picker, to choose another one.
+  const showHostPicker = startHostAway || displaySources.some((candidate) => candidate.id !== "local");
   const displayHostLabel =
     displaySources.find((candidate) => candidate.id === displayHostChoice)?.label ?? displayHostChoice;
   const cwd = draft.cwd;
-  const setCwd = selectSpawnDirectory;
+  const hasDirectory = cwd.trim() !== "";
   // Entering onboarding records the draft's own scope; the fallback below is
   // suppressed for exactly that source+harness+directory. A later scope in the
   // same pane mount still gets its own default, and a connection-driven
@@ -829,10 +854,10 @@ function SpawnForm({
   // confirm can race this effect.
   const createDialogHostRef = useRef(submittedSource);
   useEffect(() => {
-    if (createDialogHostRef.current === submittedSource) return;
+    if (createDialogHostRef.current === submittedSource && !startHostAway) return;
     createDialogHostRef.current = submittedSource;
     closeCreateDialog();
-  }, [submittedSource, closeCreateDialog]);
+  }, [submittedSource, startHostAway, closeCreateDialog]);
   // The working directory a new session is seeded with belongs to the machine
   // the session starts on - the cwd half of the same owner model the create
   // dialog above, the branch readout, and the plugin/model gates follow. A
@@ -943,6 +968,7 @@ function SpawnForm({
     if (draft.busyRef.current) return;
     const detached = spawnDraftsStore.getState().detachedShares;
     if (detached?.ids.includes(id) && detached.url === window.location.href) return;
+    if (savedFormHoldsShare(id)) return;
     const current = draft.fields.getState();
     if (current.pendingShares.some((share) => share.id === id)) return;
     if (files.length === 0) {
@@ -995,8 +1021,7 @@ function SpawnForm({
     effective: LaunchConfigLayer;
   } | null>(null);
   const [resolveStatus, setResolveStatus] = useState<"pending" | "ready" | "error">("pending");
-  // Every unset launch-config control names its entry in this effective layer:
-  // "high (default)", "On (default)", etc. Unknown defaults remain plain.
+  // A preview belongs to one directory draft on one host.
   const resolvedDefaults =
     defaultPreview?.draft === draft && defaultPreview.host === submittedSource ? defaultPreview.effective : null;
   // kata xgk8: true only once evener/launch/resolve has CONFIRMED the hub has
@@ -1005,32 +1030,7 @@ function SpawnForm({
   // unconfirmable state never blocks Start (same fail-open shape as
   // preflightDir).
   const noDefaultModel = resolvedDefaults !== null && (resolvedDefaults.model ?? "").trim() === "";
-  // The launchable-model catalog, loaded at pane level so the Effort select can
-  // read the selected model's own reasoningEffortLevels without waiting for a
-  // picker to open. null = not loaded or the load failed - the select stays on
-  // the fallback ladder.
-  const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
-  // Validity stamp for the pane catalog: the scope ("harness + cwd") the
-  // committed snapshot was fetched for, plus the loader identity that
-  // fetched it. The catalog merges snapshots across scopes for picker
-  // display continuity, but /model pre-start validation must only read a
-  // snapshot fetched for the CURRENT scope by the CURRENT loader: during
-  // the settle window after a cwd/harness change — or while a credential
-  // change-triggered refresh is pending — modelCatalog still holds the
-  // previous snapshot, and a value valid only there must not validate.
-  // null means never successfully loaded (or the last refresh failed): a
-  // /model value then cannot be validated against this scope at all, so the
-  // pre-start check treats it as "don't know" and forwards a shape-valid value
-  // for thread/start to judge (effort falls back to its ladder). Only a
-  // scope/loader MISMATCH is proven staleness and still fail-closes: there
-  // modelCatalog holds the previous snapshot, and a value valid only in that
-  // scope must not validate.
-  const [modelCatalogStamp, setModelCatalogStamp] = useState<{
-    scope: string;
-    loader: () => Promise<ModelCatalog>;
-  } | null>(null);
-  // The hub's resolved default model for this cwd ("" until resolve confirms
-  // one): what the Effort ladder keys off while Model reads "(default)".
+  // The inherited model supplies the effort ladder until a choice overrides it.
   const resolvedDefaultModel = (resolvedDefaults?.model ?? "").trim();
   const usesEvenerModels = nativeSettings && harnessUsesEvenerModels(harness, harnesses);
   const providerInstancesPending = usesEvenerModels && providerSetup.instancesPending && resolvedDefaults !== null;
@@ -1040,10 +1040,8 @@ function SpawnForm({
     ? withPluginSelection(advancedOverrides, pluginSelection)
     : withPluginSelection(advancedOverrides, { mode: "default" });
 
-  // The backend already resolved the selection for this cwd plus overrides
-  // (evener/spawn/slashCatalog), so no plugin filtering applies here the
-  // way Composer's visibleCatalogCommands filters its global catalog by
-  // live session plugins.
+  // The selected host resolves plugins for this cwd and these overrides.
+  // The separate palette filters the controller's catalog by session.
   const slashCatalog = useSpawnSlashCatalog({
     client,
     cwd,
@@ -1100,6 +1098,7 @@ function SpawnForm({
   function selectHost(id: string): void {
     if (busyRef.current) return;
     setSource(id);
+    resumeDraftSaving(draft);
   }
   function openHostsSettings(): void {
     navigate("/settings/hosts");
@@ -1378,6 +1377,7 @@ function SpawnForm({
     generation: number;
     entries: Map<string, Promise<ModelListResponse>>;
   }>({ client, instances: providerSetup.instances, generation: credentialsGeneration, entries: new Map() });
+  const modelListScope = `${submittedSource}\0${harness}\0${cwd}`;
   const loadModelList = useCallback(
     (refresh = false): Promise<ModelListResponse> => {
       if (
@@ -1393,8 +1393,7 @@ function SpawnForm({
         };
       }
       const cache = modelListCache.current.entries;
-      const key = `${submittedSource}\0${harness}\0${cwd}`;
-      const cached = cache.get(key);
+      const cached = cache.get(modelListScope);
       if (cached && !refresh) return cached;
 
       const request = hostRequest(client, submittedSource, "model/list", {
@@ -1405,13 +1404,13 @@ function SpawnForm({
       });
       let tracked: Promise<ModelListResponse>;
       tracked = request.catch((error) => {
-        if (cache.get(key) === tracked) cache.delete(key);
+        if (cache.get(modelListScope) === tracked) cache.delete(modelListScope);
         throw error;
       });
-      cache.set(key, tracked);
+      cache.set(modelListScope, tracked);
       return tracked;
     },
-    [client, submittedSource, harness, cwd, providerSetup.instances, credentialsGeneration],
+    [client, submittedSource, harness, cwd, modelListScope, providerSetup.instances, credentialsGeneration],
   );
   const filterCatalog = useCallback(
     (response: ModelListResponse): ModelListResponse => ({
@@ -1434,30 +1433,36 @@ function SpawnForm({
     [providerSetup.instances, providerInstancesSettled, sessionInstances, submittedSource],
   );
   const modelListRevision = useSameScopeRevision(submittedSource, credentialsGeneration, providerSetup.instances);
-  // Every model-valued control in the spawn pane consumes this one scoped
-  // response, including default-model adoption, so opening a picker and
-  // resolving the working directory share one model/list request.
-  // The pane retains the complete scoped response. Availability is derived
-  // without refetching; loadCatalog remains the picker-facing filtered adapter.
+  // Only refreshes of the same host, harness and directory can fill gaps
+  // from a richer snapshot. Loader identity also fences client, instance
+  // and credential changes while a pane or picker request is in flight.
+  const [modelCatalog, setModelCatalog] = useState<{
+    scope: string;
+    loader: typeof loadModelList | null;
+    catalog: ModelCatalog;
+  } | null>(null);
+  const currentModelList = useRef(loadModelList);
+  currentModelList.current = loadModelList;
   const loadCompleteCatalog = useCallback(
-    (refresh?: boolean) => loadModelList(refresh).then((response) => modelListToCatalog(response)),
-    [loadModelList],
-  );
-  const loadCatalog = useCallback(
-    (refresh?: boolean) => {
-      // ModelSwitchTrigger's contract: refresh:true must bypass the caller's
-      // cache. Without this, the pane's per-scope request cache could answer a
-      // post-connection refresh with the listing it fetched before connecting,
-      // and only providerConnected's own entries.clear() would be holding that
-      // apart - an invisible coupling the loader itself should own.
-      return loadModelList(refresh).then((response) => {
-        const complete = modelListToCatalog(response);
-        setModelCatalog((previous) => mergeCatalogSnapshot(previous, complete));
-        setModelCatalogStamp({ scope: `${harness}\0${cwd}`, loader: loadCompleteCatalog });
-        return modelListToCatalog(filterCatalog(response));
-      });
+    async (refresh?: boolean) => {
+      const response = await loadModelList(refresh);
+      if (currentModelList.current === loadModelList) {
+        const catalog = modelListToCatalog(response);
+        setModelCatalog((previous) => ({
+          scope: modelListScope,
+          loader: loadModelList,
+          catalog: mergeCatalogSnapshot(previous?.scope === modelListScope ? previous.catalog : null, catalog),
+        }));
+      }
+      return response;
     },
-    [loadModelList, filterCatalog, harness, cwd, loadCompleteCatalog],
+    [loadModelList, modelListScope],
+  );
+  // Picker availability is filtered from the same complete response the
+  // pane uses for defaults and effort. Forward refresh to bypass the cache.
+  const loadCatalog = useCallback(
+    async (refresh?: boolean) => modelListToCatalog(filterCatalog(await loadCompleteCatalog(refresh))),
+    [loadCompleteCatalog, filterCatalog],
   );
   // A successful access check returns to the draft that opened setup. The
   // connector has already retired its own operation; here we close the dialog
@@ -1740,15 +1745,9 @@ function SpawnForm({
     pluginPreview.state.status === "ready" ? pluginSelectionIssues(pluginSelection, pluginPreview.state.response) : [];
   const explicitSelectionLoading =
     pluginSelectionSupported && pluginSelection.mode === "explicit" && pluginPreview.state.status === "loading";
-  // The plugin preview is the CONTROLLER's own inspection (evener/plugin/preview
-  // answers for this hub's host). A remote launch runs on the selected source's
-  // own hub, which resolves its own plugins, so a controller-local "this plugin
-  // is missing/loading" is not evidence the remote launch cannot succeed and
-  // must not disable Start or refuse the submit - the selection is forwarded and
-  // the selected host validates it at start, the same authority model the cwd
-  // preflight and provider check already follow. (Source-aware discovery needs
-  // the evener/host/request proxy, absent from this branch.) The local path
-  // keeps every gate unchanged.
+  // Preview reads from the selected host. Only a local launch waits here
+  // for an explicit selection or blocks on known issues. A remote launch
+  // forwards the names for the selected hub to validate at thread/start.
   const pluginSelectionBlocked =
     !remoteLaunch && (explicitSelectionLoading || knownSelectionIssues.length > 0 || currentSelectionIssues.length > 0);
 
@@ -1820,6 +1819,17 @@ function SpawnForm({
     .join(" ");
   const [catalogRetryRevision, setCatalogRetryRevision] = useState(0);
   const retryHostCatalogs = useCallback(() => setCatalogRetryRevision((revision) => revision + 1), []);
+  // What the form asked a machine that was away has failed, and its return is no
+  // change of host that would ask again.
+  const awayHostRef = useRef<string | null>(null);
+  const retryProviderSetup = providerSetup.retry;
+  useEffect(() => {
+    const returned = !startHostAway && awayHostRef.current === submittedSource;
+    awayHostRef.current = startHostAway ? submittedSource : null;
+    if (!returned) return;
+    retryHostCatalogs();
+    void retryProviderSetup();
+  }, [startHostAway, submittedSource, retryHostCatalogs, retryProviderSetup]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: catalogRetryRevision is a trigger-only dep - Retry bumps it to read both catalogs again
   useEffect(() => {
     let active = true;
@@ -1841,7 +1851,7 @@ function SpawnForm({
       // names still ride combinedOverrides into the new host's preview, slash
       // catalog and thread/start. A selection this host cannot resolve is not a
       // selection, so a host switch drops it back to the host's own default -
-      // the same reset handleHarnessChange applies when a harness does not
+      // the same reset chooseHarness applies when a harness does not
       // support plugin selection. Blocking until the new host's preview succeeds
       // instead would dead-end: the failed-with-no-list state renders no panel,
       // so no control is left to clear the block but Retry, which may never
@@ -2094,65 +2104,25 @@ function SpawnForm({
     submittedSource,
   ]);
 
-  // Pane-level merged catalog for the Effort select's per-model ladder: the
-  // same model/list catalog the pickers load on demand. Reloads with the
-  // harness/cwd scope, exactly like loadCatalog itself. Fail-open: a rejected
-  // load leaves modelCatalog null and the select on the fallback ladder.
-  // Debounced because cwd updates straight from the path field's onChange. The
-  // catalog is scoped by harness+cwd, so it settles with the path instead of
-  // chasing every keystroke; model pickers call the same keyed loader on
-  // demand.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: harness/cwd are trigger-only deps - the effect body only snapshots them into requestScope, but must re-run (and re-stamp) whenever the scope they define changes, same idiom as the cursor-restore layout effect in the composer
+  // Load the model's effort ladder even if the picker never opens. Let
+  // the directory field settle instead of chasing every keystroke.
   useEffect(() => {
     if (!nativeSettings) return;
     let active = true;
-    // The scope this request fetches for, stamped on commit below. A scope
-    // change re-runs the effect and retires the previous run via active, so
-    // only the latest scope's response commits its stamp. loadCatalog's own
-    // identity is the full refresh-trigger key (client, harness, cwd,
-    // instances, generation), so stamping it invalidates the snapshot across
-    // credential/client refreshes too — not just scope changes.
-    const requestScope = `${harness}\0${cwd}`;
-    const requestLoader = loadCompleteCatalog;
     const settle = setTimeout(() => {
-      loadCompleteCatalog().then(
-        (catalog) => {
-          if (active) {
-            setModelCatalog((previous) => mergeCatalogSnapshot(previous, catalog));
-            setModelCatalogStamp({ scope: requestScope, loader: requestLoader });
-          }
-        },
-        () => {
-          // Fail the stamp closed on refresh failure: the merged catalog
-          // keeps serving display, but validation must not accept values
-          // against a snapshot a failed refresh may have left behind.
-          if (active) setModelCatalogStamp(null);
-        },
-      );
+      loadCompleteCatalog().catch(() => {
+        if (active) setModelCatalog((previous) => previous && { ...previous, loader: null });
+      });
     }, CATALOG_SETTLE_MS);
     return () => {
       active = false;
       clearTimeout(settle);
     };
   }, [loadCompleteCatalog, nativeSettings]);
-  // The catalog pre-start /model validation may read: the pane catalog only
-  // when its stamp matches the current scope AND the current loader, null
-  // otherwise. Display surfaces (pickers, effort ladder) keep the merged
-  // catalog for continuity; validation fail-closes through the mismatch
-  // window instead of accepting a value the new scope never offered.
-  const scopedModelCatalog =
-    modelCatalogStamp !== null &&
-    modelCatalogStamp.scope === `${harness}\0${cwd}` &&
-    modelCatalogStamp.loader === loadCompleteCatalog
-      ? modelCatalog
-      : null;
-  // Proven staleness: a snapshot committed for a DIFFERENT scope or loader.
-  // Unlike a never-committed catalog (stamp null), this is positive knowledge
-  // that the snapshot on hand belongs elsewhere, so validation fail-closes on
-  // it rather than treating the value as "don't know".
-  const modelCatalogScopeMismatch =
-    modelCatalogStamp !== null &&
-    (modelCatalogStamp.scope !== `${harness}\0${cwd}` || modelCatalogStamp.loader !== loadCompleteCatalog);
+  // A mismatched loader means the snapshot is stale. With no successful
+  // load or a failed refresh, leave validation of a well-formed /model to Start.
+  const scopedModelCatalog = modelCatalog?.loader === loadModelList ? modelCatalog.catalog : null;
+  const modelCatalogScopeMismatch = modelCatalog?.loader != null && modelCatalog.loader !== loadModelList;
 
   const allowAutomaticFallback = !remoteLaunch && usesEvenerModels && !providerConnectionScopeMatches;
   const slashModelMatch =
@@ -2186,6 +2156,7 @@ function SpawnForm({
     allowAutomaticFallback,
   };
   const availabilityDecision = resolveSessionLaunchModel(decisionInput);
+  const draftModel = advancedModel || model;
   const slashPreview = slashModelMatch
     ? resolveSpawnBuiltinLaunch({
         match: slashModelMatch,
@@ -2195,7 +2166,7 @@ function SpawnForm({
         modelCatalogScopeMismatch,
         effortModel: slashEffortValidationModel({
           requested: slashModelMatch.command.id === "reasoning-effort" ? slashModelMatch.argsText.trim() : "",
-          originalModel: advancedModel || model || resolvedDefaultModel,
+          originalModel: draftModel || resolvedDefaultModel,
           selectedModel: availabilityDecision.primary,
           catalog: scopedModelCatalog,
         }),
@@ -2219,8 +2190,7 @@ function SpawnForm({
       (!explicitModel && !remoteLaunch && (noDefaultModel || providerConnectionScopeMatches)) ||
       (!explicitModel && noSessionModels));
   const advancedOverrideOwnsModel = advancedModel !== "" && model === "" && slashPreviewModel === null;
-  const providerChoiceRequired =
-    !remoteLaunch && providerConnectionScopeMatches && model === "" && advancedModel === "";
+  const providerChoiceRequired = !remoteLaunch && providerConnectionScopeMatches && draftModel === "";
   const modelTriggerState =
     providerChoiceRequired || modelRequired
       ? "required"
@@ -2233,18 +2203,7 @@ function SpawnForm({
           : resolvedDefaultModel !== ""
             ? "resolved-default"
             : "default";
-  const modelTriggerLabel =
-    modelTriggerState === "required"
-      ? MODEL_CHOOSE_LABEL
-      : advancedOverrideOwnsModel
-        ? resolvedDefaultModel !== ""
-          ? `${resolvedDefaultModel} (default)`
-          : "(default)"
-        : modelDecision.primary === ""
-          ? "(default)"
-          : modelDecision.automatic && !modelDecision.fallback
-            ? `${modelDecision.primary} (default)`
-            : modelDecision.primary;
+  const modelTriggerLabel = modelTriggerState === "required" ? MODEL_CHOOSE_LABEL : modelDecision.primary || "Model";
   const currentLaunch = {
     scope: `${harness}\0${cwd}`,
     scopeMismatch: modelCatalogScopeMismatch,
@@ -2275,7 +2234,7 @@ function SpawnForm({
   // adoption effect. Fail open when no cwd or the resolve request fails.
   // biome-ignore lint/correctness/useExhaustiveDependencies: credentialsGeneration and providerSetup.instances are trigger-only dependencies that refresh resolved defaults after host configuration changes
   useEffect(() => {
-    if (!nativeSettings || cwd.trim() === "") {
+    if (!nativeSettings || !hasDirectory) {
       setDefaultPreview(null);
       setResolveStatus("pending");
       return undefined;
@@ -2284,7 +2243,10 @@ function SpawnForm({
     setDefaultPreview(null);
     setResolveStatus("pending");
     const settle = setTimeout(() => {
-      resolveConfig(mergeAccessModeSandbox(advancedOverrides, accessMode) ?? {}).then(
+      // Choosing inherited effort clears the Advanced pin. Preview the same
+      // configuration that will remain after that choice.
+      const { reasoningEffort: _pin, ...previewOverrides } = advancedOverrides;
+      resolveConfig(mergeAccessModeSandbox(previewOverrides, accessMode) ?? {}).then(
         (result) => {
           if (!active) return;
           setDefaultPreview({
@@ -2340,13 +2302,23 @@ function SpawnForm({
     !knownEffortLevels.includes(winningReasoningEffort)
       ? ""
       : winningReasoningEffort;
-  // The effort a session started now would inherit, once launch/resolve has
-  // landed with one: the open list names it on the empty option's
-  // "(default)", and the closed readout shows it as the effort itself.
-  const resolvedEffortDefault =
-    typeof resolvedDefaults?.reasoningEffort === "string" ? resolvedDefaults.reasoningEffort.trim() : "";
-  const effortDefault =
-    winningReasoningEffort !== "" && activeReasoningEffort === "" ? undefined : resolvedEffortDefault;
+  // Only a current preview can rule out a configured effort. The catalog
+  // describes the selected model, not a choice to send with thread/start.
+  let effortDefault: string | undefined;
+  if (resolvedDefaults && knownEffortLevels?.length !== 0) {
+    const entry = !effortDisabled && modelTriggerState !== "required" ? modelDecision.entry : undefined;
+    const configured =
+      resolvedDefaults.reasoningEffort?.trim() || resolvedDefaults.env?.EVENER_REASONING_EFFORT?.trim();
+    const preview = configured ? configuredEffortPreview(configured, knownEffortLevels) : undefined;
+    // model/list uses the hub's provider settings. Even an empty override
+    // changes which settings Start loads, so neither defaults nor limits carry over.
+    const usesHubProviders = resolvedDefaults.env?.EVENER_PROVIDERS_CONFIG === undefined;
+    // Fallback menu choices don't establish that the adapter sends a named tier.
+    const unreported = entry && !knownEffortLevels && !entry.defaultReasoningEffort;
+    if (preview === "none" || (usesHubProviders && !unreported)) {
+      effortDefault = preview ?? entry?.defaultReasoningEffort;
+    }
+  }
   // The preview includes explicit access overrides. Only name it as the
   // inherited default when no sandbox override contributed to that preview.
   const sandboxOverride = mergeAccessModeSandbox(advancedOverrides, accessMode)?.sandbox?.trim();
@@ -2379,14 +2351,26 @@ function SpawnForm({
     }
   }
 
+  // Both picker surfaces browse the selected host, so the path they return is a
+  // directory on that host: its draft targets that host, whichever one it named
+  // before. A harness chosen in the form comes along, unless the directory's
+  // draft already holds a choice made for this same host.
   function changeWorkingDirectory(path: string): void {
-    setCwd(path);
+    const { harness: chosenHarness, harnessChosen } = draft.fields.getState();
+    const next = selectSpawnDirectory(path);
+    const hostChanged = retargetSpawnDraft(next, submittedSource);
+    // Path verdicts stored with the draft came from its previous host.
+    if (hostChanged) pathValidationTarget.current = null;
+    if (harnessChosen && !next.busyRef.current && (hostChanged || !next.fields.getState().harnessChosen)) {
+      chooseHarness(next, chosenHarness);
+    }
   }
   // The ACP-held row shows the retained mode; the native row shows the
   // resolved effective access. Both stay derived once, read where the row and
   // the dialog agree.
   function accessRowValue(): string {
     if (acpConfinement) return accessModeForSandbox(sandboxOverride ?? "")?.label ?? sandboxOverride ?? "";
+    if (!hasDirectory) return "Choose a folder";
     if (resolveStatus === "ready") return effectiveAccess?.label ?? (effectiveSandbox || "inherited");
     if (resolveStatus === "error") return "Unresolved";
     return "Resolving…";
@@ -2394,6 +2378,9 @@ function SpawnForm({
   function accessRowNote(): string {
     if (acpConfinement) {
       return "An installed harness runs outside Evener's sandbox, so this choice cannot be applied to it. Clear it to start.";
+    }
+    if (!hasDirectory) {
+      return "Choose a folder to see the access this session will start with.";
     }
     if (resolveStatus === "ready") {
       return `${advancedSandboxOverride ? "Set by the Advanced sandbox override." : "Set by Access mode."}${
@@ -2404,6 +2391,7 @@ function SpawnForm({
       return "Effective access is unresolved because launch settings could not be resolved.";
     return "Effective access is being resolved.";
   }
+  const accessState = hasDirectory ? resolveStatus : "no-directory";
   const accessValue = accessRowValue();
   const accessNote = accessRowNote();
 
@@ -2472,14 +2460,16 @@ function SpawnForm({
     setPluginSelection(next);
   }
 
-  function handleHarnessChange(next: string): void {
-    setHarness(next);
-    if (!harnessSupportsPluginSelection(next, harnesses)) handlePluginSelectionChange({ mode: "default" });
+  function chooseHarness(target: SpawnDraft, next: string): void {
+    target.fields.setState({ harness: next, harnessChosen: true });
+    if (!harnessSupportsPluginSelection(next, harnesses)) {
+      target.fields.setState({ pluginSelection: { mode: "default" }, knownSelectionIssues: [] });
+    }
     // Switching to a non-evener harness always blanks the model; switching to a
     // evener-model harness only blanks a value that isn't already provider/model
     // shaped (floor §1.10).
-    if (!harnessUsesEvenerModels(next, harnesses)) setModel("");
-    else if (model !== "" && !model.includes("/")) setModel("");
+    const { model: current } = target.fields.getState();
+    if (!harnessUsesEvenerModels(next, harnesses) || !current.includes("/")) setDraftField(target, "model", "");
   }
 
   // Touching the visible top-level Model or Effort control is the user's newest
@@ -2531,30 +2521,18 @@ function SpawnForm({
     clearAdvancedOverride("reasoningEffort");
   }
 
-  // The picker already loaded the picked entry's catalog (with
-  // reasoningEffortLevels / supportsReasoning) when the user selected a model;
-  // merge that entry into the pane-level modelCatalog so the Effort ladder is
-  // correct immediately. Without this, the Effort select waits for the
-  // pane-level debounced catalog load (which may have failed enrichment, or
-  // not landed yet) and falls back to the generic ladder instead of the
-  // model's own.
+  // The picker can supply richer metadata for its selected entry. Only
+  // enrich the complete snapshot loaded by that picker.
   function handleModelPickEntry(entry: ModelCatalogEntry): void {
     handleModelChange(`${entry.provider}/${entry.model}`);
     setModelCatalog((prev) => {
-      const models = prev?.models ?? [];
-      const recent = prev?.recent ?? [];
-      const diagnostics = prev?.diagnostics ?? [];
-      const key = `${entry.provider}/${entry.model}`;
-      const idx = models.findIndex((m) => `${m.provider}/${m.model}` === key);
-      if (idx >= 0) {
-        const nextModels = [...models];
-        nextModels[idx] = mergeCatalogEntry(nextModels[idx], entry);
-        return { models: nextModels, recent, diagnostics };
-      }
-      return { models: [...models, entry], recent, diagnostics };
+      if (prev?.loader !== loadModelList) return prev;
+      const models = [...prev.catalog.models];
+      const idx = models.findIndex((m) => m.provider === entry.provider && m.model === entry.model);
+      if (idx >= 0) models[idx] = mergeCatalogEntry(models[idx], entry);
+      else models.push(entry);
+      return { ...prev, catalog: { ...prev.catalog, models } };
     });
-    // The successful picker load already stamped its complete raw response;
-    // this merge contributes only the picked entry's richer metadata.
   }
 
   function handlePromptKeyDown(event: React.KeyboardEvent<HTMLDivElement>): void {
@@ -2858,7 +2836,7 @@ function SpawnForm({
       finishBusy();
       return;
     }
-    const spawnReq: SpawnRequest = {
+    const resolvedReq: SpawnRequest = {
       cwd,
       harness: harness || undefined,
       source: submittedSource,
@@ -2881,20 +2859,43 @@ function SpawnForm({
         manager,
       }),
     };
+    const hubFeatures = client.initializeResult?.features;
     const supportsStartIdempotency =
-      client.initializeResult?.features?.threadStartIdempotency === true &&
+      hubFeatures?.threadStartIdempotency === true &&
       (isLocalHost(submittedSource) || chosenSource?.threadStartIdempotency === true);
+    // Nobody has said yet whether the hub or the host takes a key. That is no
+    // reason to let go of one an unanswered start went out under.
+    const startIdempotencyUnknown =
+      hubFeatures === undefined ||
+      (hubFeatures.threadStartIdempotency === true && !isLocalHost(submittedSource) && sources.length === 0);
+    const form = startFormKey(
+      cwd,
+      { ...latestFields, source: submittedSource, prompt, skillNames, commandNames, mentions },
+      submission.attachments,
+    );
+    const existing = draft.fields.getState().pendingStart;
+    // A key from a saved form or an unanswered start goes back with the request it
+    // went out with: what the hub defaults fill in may not have loaded again, or
+    // may have changed.
+    const { composition, launch } = splitSpawnRequest(resolvedReq);
+    const repeatsForm =
+      existing !== null && (existing.fingerprint === null || existing.uncertain) && existing.form === form;
+    const spawnReq: SpawnRequest = repeatsForm
+      ? { ...completeLaunch(existing.launch, latestFields.advancedOverrides), ...composition }
+      : resolvedReq;
+    const fingerprint = spawnRequestFingerprint(spawnReq);
+    const repeatsExisting = existing !== null && (repeatsForm || existing.fingerprint === fingerprint);
     let clientMutationId: string | undefined;
-    if (supportsStartIdempotency) {
-      const fingerprint = spawnRequestFingerprint(spawnReq);
-      const existing = draft.fields.getState().pendingStart;
-      if (existing?.fingerprint === fingerprint) {
-        clientMutationId = existing.clientMutationId;
-      } else {
-        clientMutationId = createSecureUUID();
-        draft.fields.setState({ pendingStart: { clientMutationId, fingerprint } });
-      }
-    } else if (draft.fields.getState().pendingStart !== null) {
+    let retriesUncertainStart = false;
+    if (repeatsExisting && (supportsStartIdempotency || startIdempotencyUnknown)) {
+      clientMutationId = existing.clientMutationId;
+      retriesUncertainStart = existing.uncertain;
+    } else if (supportsStartIdempotency) {
+      clientMutationId = createSecureUUID();
+      // Saved with the form before the request leaves, so a page that ends here
+      // still knows the key.
+      draft.fields.setState({ pendingStart: { clientMutationId, fingerprint, uncertain: false, form, launch } });
+    } else if (existing !== null) {
       draft.fields.setState({ pendingStart: null });
     }
     let ref: string;
@@ -2912,23 +2913,42 @@ function SpawnForm({
         finishBusy();
         return;
       }
-      reportStartFailure(err, { startDispatched: true, retryablePendingStart: clientMutationId !== undefined });
+      reportStartFailure(err, {
+        startDispatched: true,
+        retryablePendingStart: clientMutationId !== undefined,
+        retriesUncertainStart,
+      });
       return;
     }
-    // A launch draft lives only in this document. Its App Group file protects
-    // the prompt until the person starts the session and the hub accepts it.
+    // The App Group file keeps a share until the person starts the session and
+    // the hub accepts it.
     // Every share the launch placed is acknowledged on its own: each owns a
     // separate App Group copy, so one share's receipt never stands for another's.
     const placedShareIds = builtinMatch ? [] : submission.shareIds;
     for (const id of placedShareIds) tellIPhoneHost({ type: "sharePlaced", path: "/new", id });
-    // Availability is one-shot. A newer change made while start was pending
-    // belongs to the next launch and must survive this one's cleanup.
-    if (draft.fields.getState().sessionInstances === latestSessionInstances) {
-      draft.fields.setState({ sessionInstances: null });
-    }
-    draft.fields.setState({
-      pendingStart: null,
-      pendingShares: withoutPlacedShares(draft.fields.getState().pendingShares, placedShareIds),
+    // Reset transient form state on success, before navigating away (floor
+    // §1.14 L186: the pending-attachment bag is cleared and the paste
+    // marker-counter reset). The spawn pane is a dockview singleton that can
+    // still be mounted behind the session pane this navigates to, so without
+    // this an already-sent prompt/image stays staged and re-sendable if the
+    // user returns to it. Sticky defaults (harness/model/cwd/access
+    // mode, floor §1.9-§1.10) are deliberately left untouched - only the
+    // one-shot prompt/attachments reset.
+    settleStartedForm(draft, clientMutationId, () => {
+      // Availability is one-shot. A newer change made while start was pending
+      // belongs to the next launch and must survive this one's cleanup.
+      if (draft.fields.getState().sessionInstances === latestSessionInstances) {
+        draft.fields.setState({ sessionInstances: null });
+      }
+      draft.fields.setState({
+        pendingStart: null,
+        omittedForm: null,
+        pendingShares: withoutPlacedShares(draft.fields.getState().pendingShares, placedShareIds),
+      });
+      if (draft.fields.getState().promptRevision === submission.revision) {
+        updatePrompt("");
+      }
+      attachments.clearSubmitted(survivingSubmittedAttachmentMarkers(submission));
     });
     if (builtinMatch && builtinMatch.command.id === "goal") {
       // Post-start application runs AFTER navigation below: awaiting goal/set
@@ -2953,18 +2973,6 @@ function SpawnForm({
       // later local spawn reads.
       remoteLaunch,
     });
-    // Reset transient form state on success, before navigating away (floor
-    // §1.14 L186: the pending-attachment bag is cleared and the paste
-    // marker-counter reset). The spawn pane is a dockview singleton that can
-    // still be mounted behind the session pane this navigates to, so without
-    // this an already-sent prompt/image stays staged and re-sendable if the
-    // user returns to it. Sticky defaults (harness/model/cwd/access
-    // mode, floor §1.9-§1.10) are deliberately left untouched - only the
-    // one-shot prompt/attachments reset.
-    if (draft.fields.getState().promptRevision === submission.revision) {
-      updatePrompt("");
-    }
-    attachments.clearSubmitted(survivingSubmittedAttachmentMarkers(submission));
     if (draft.fields.getState().pluginSelection === pluginSelection) {
       handlePluginSelectionChange({ mode: "default" });
     }
@@ -2984,8 +2992,11 @@ function SpawnForm({
   // and pre-dispatch errors must never clear an earlier pendingStart key.
   function reportStartFailure(err: unknown, context: StartFailureContext): void {
     const outcome = classifyStartFailure(err, context);
+    const { pendingStart } = draft.fields.getState();
     if (outcome.clearPendingStart) {
       draft.fields.setState({ pendingStart: null });
+    } else if (outcome.retryable && pendingStart) {
+      draft.fields.setState({ pendingStart: { ...pendingStart, uncertain: true } });
     }
     const failure = harnessDiagnosticOf(err);
     draft.fields.setState({
@@ -2997,7 +3008,7 @@ function SpawnForm({
 
   async function handleSpawn(): Promise<void> {
     // kata 61v2: busyRef, not `busy` state - see its declaration for why.
-    if (busyRef.current) return;
+    if (busyRef.current || startHostAway) return;
     // kata xgk8: the Start button is already disabled in this state, but the
     // ⌘/Ctrl+Enter chord (handlePromptKeyDown) reaches this function directly
     // - a submit that CANNOT succeed must never fire regardless of path in.
@@ -3019,7 +3030,7 @@ function SpawnForm({
     // A staged file this target cannot take must never ride the launch. The
     // notice beside the draft says why; the chord reaches this function with
     // no disabled control to stop it.
-    if (fileStartBlocked) return;
+    if (fileStartBlocked || hasUnbackedReference) return;
     if (attachments.hasPending) {
       toasts.push("error", "Attachment is still processing.");
       return;
@@ -3089,7 +3100,15 @@ function SpawnForm({
     // held briefly, never dead-ended, and the same reasoning as handleSpawn's
     // applies (the state is already explained, and a repeating chord must not
     // stack toasts).
-    if (hostCatalogPending || modelHostPending || harnessUnavailable || fileStartBlocked) return;
+    if (
+      startHostAway ||
+      hostCatalogPending ||
+      modelHostPending ||
+      harnessUnavailable ||
+      fileStartBlocked ||
+      hasUnbackedReference
+    )
+      return;
     startBusy();
     const submission = captureLaunchPrompt();
     const ownsLaunchView = captureLaunchView();
@@ -3164,15 +3183,34 @@ function SpawnForm({
       client?.initializeResult?.features?.fileInput) === true;
   const canStartWithFiles =
     controllerFileInput && harnessesHostSettled === submittedSource && selectedHarness?.fileInput === true;
+  // References the saved form staged whose bytes did not come back with it.
+  const unbackedReferences = (stagedImageRanges ?? []).filter((range) => {
+    const key = attachmentMarkerKey(range.kind, range.marker);
+    return (
+      missingAttachments.includes(key) &&
+      !attachments.items.some((item) => attachmentMarkerKey(item.kind, item.marker) === key)
+    );
+  });
+  const hasUnbackedReference = unbackedReferences.length > 0;
+  const settingsNotKept = omittedForm !== null && !holdsUnkeptSettings({ advancedOverrides, advancedValues });
+  function removeUnbackedReferences(): void {
+    for (const range of [...unbackedReferences].reverse()) {
+      const { text, cursor } = textEditor.read();
+      const stripped = stripMarkerAt(text, cursor, range);
+      textEditor.write(stripped.value, stripped.cursor ?? cursor, undefined, stripped.splice);
+    }
+  }
   const fileStartBlocked = nativeSettings ? carriesFiles && !canStartWithFiles : attachments.items.length > 0;
   const startBlocked =
     busy ||
+    startHostAway ||
     modelRequired ||
     sessionModelExcluded ||
     providerRequired ||
     providerInstancesPending ||
     pluginSelectionBlocked ||
     fileStartBlocked ||
+    hasUnbackedReference ||
     harnessUnavailable ||
     hostCatalogPending ||
     modelHostPending ||
@@ -3180,25 +3218,27 @@ function SpawnForm({
   const startBlockedReason =
     !startBlocked || busy
       ? undefined
-      : harnessUnavailable
-        ? `This host hasn't offered ${harness}. Choose an available harness to start.`
-        : providerRequired
-          ? "Connect a provider to start."
-          : modelRequired || sessionModelExcluded
-            ? "Choose a model to start."
-            : explicitSelectionLoading
-              ? "Waiting for the host to answer; Start is available when it does."
-              : pluginSelectionBlocked
-                ? "Resolve the plugin selection to start."
-                : fileStartBlocked
-                  ? "This session can't take file attachments. Remove them to start."
-                  : memoryOffHeld
-                    ? memoryOffUnoffered
-                      ? "The chosen host can't turn memory off for this session. Clear the Memory choice to start."
-                      : "Waiting for the host to answer; Start is available when it does."
-                    : hostCatalogPending || modelHostPending
-                      ? "Waiting for the host to answer; Start is available when it does."
-                      : undefined;
+      : startHostAway
+        ? "Waiting for the host to answer; Start is available when it does."
+        : harnessUnavailable
+          ? `This host hasn't offered ${harness}. Choose an available harness to start.`
+          : providerRequired
+            ? "Connect a provider to start."
+            : modelRequired || sessionModelExcluded
+              ? "Choose a model to start."
+              : explicitSelectionLoading
+                ? "Waiting for the host to answer; Start is available when it does."
+                : pluginSelectionBlocked
+                  ? "Resolve the plugin selection to start."
+                  : fileStartBlocked
+                    ? "This session can't take file attachments. Remove them to start."
+                    : memoryOffHeld
+                      ? memoryOffUnoffered
+                        ? "The chosen host can't turn memory off for this session. Clear the Memory choice to start."
+                        : "Waiting for the host to answer; Start is available when it does."
+                      : hostCatalogPending || modelHostPending
+                        ? "Waiting for the host to answer; Start is available when it does."
+                        : undefined;
   const cwdSplit = cwd ? splitDirectoryPath(cwd) : null;
   const customHarnessLabel =
     harness !== "" && harness !== "evener"
@@ -3418,15 +3458,10 @@ function SpawnForm({
                 nativeSettings ? (
                   <div className={CLASS.leading}>
                     <AttachControl inputRef={fileInputRef} testId="spawn-attach" />
-                    {/* The label follows the same rules the old desktop field's
-                      did - the required-choice word when the hub has confirmed
-                      no default (kata xgk8), otherwise the chosen model, the
-                      resolved default model's own "<model> (default)", or
-                      plain "(default)" until the resolve lands. */}
                     <ComposerModelSlot
                       state={modelTriggerState}
                       label={modelTriggerLabel}
-                      value={model}
+                      value={draftModel}
                       loadCatalog={loadCatalog}
                       refreshKey={modelListRevision}
                       onPick={handleModelPickEntry}
@@ -3515,6 +3550,32 @@ function SpawnForm({
             This harness can't take the staged attachments. Remove them to start, or choose a harness that accepts them.
           </InlineNotice>
         )}
+        {hasUnbackedReference && (
+          <UnbackedAttachmentNotice
+            data-testid="spawn-unbacked-attachment"
+            references={unbackedReferences}
+            acceptsAttachments={acceptsAttachments}
+            onRemove={removeUnbackedReferences}
+          />
+        )}
+        {settingsNotKept && (
+          <InlineNotice
+            live="off"
+            data-testid="spawn-settings-not-kept"
+            action={
+              <IconButton
+                label="Dismiss notice"
+                icon={<CloseIcon />}
+                variant="quiet"
+                size="sm"
+                data-testid="spawn-settings-not-kept-dismiss"
+                onClick={() => setOmittedForm(null)}
+              />
+            }
+          >
+            Environment values and inline MCP servers are not kept in the browser and must be entered again.
+          </InlineNotice>
+        )}
         {startDiagnostic && (
           <HarnessDiagnosticNotice
             data-testid="spawn-harness-diagnostic"
@@ -3600,7 +3661,7 @@ function SpawnForm({
           <MobileSettingRows
             harness={harness || "evener"}
             harnessOptions={harnessOptions}
-            onHarnessChange={handleHarnessChange}
+            onHarnessChange={(next) => chooseHarness(draft, next)}
             cwd={cwd}
             onCwdChange={changeWorkingDirectory}
             complete={complete}
@@ -3749,9 +3810,9 @@ function SpawnForm({
             className={`${CLASS.desktopOnly} ${CLASS.quietRow}`}
             data-testid="spawn-effective-access"
             hidden={!(nativeSettings || acpConfinement)}
-            data-state={resolveStatus}
-            data-sandbox={resolveStatus === "ready" ? effectiveSandbox : undefined}
-            data-access={resolveStatus === "ready" ? (effectiveAccess?.value ?? effectiveSandbox) : undefined}
+            data-state={accessState}
+            data-sandbox={accessState === "ready" ? effectiveSandbox : undefined}
+            data-access={accessState === "ready" ? (effectiveAccess?.value ?? effectiveSandbox) : undefined}
             data-source={advancedSandboxOverride ? "advanced" : "access"}
             ref={accessRowRef}
           >
@@ -3890,7 +3951,7 @@ function SpawnForm({
                 <Select
                   id="spawn-harness"
                   value={harness || "evener"}
-                  onChange={(e) => handleHarnessChange(e.target.value)}
+                  onChange={(e) => chooseHarness(draft, e.target.value)}
                   options={harnessOptions}
                 />
               </FormRow>

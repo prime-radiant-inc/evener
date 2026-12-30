@@ -35,86 +35,99 @@ func authErr() error {
 	return ErrorFromHTTPStatus("github-copilot", 401, "bad credentials", nil, nil)
 }
 
-func TestRetryOnAuthRotationRetriesOnceAfterRotation(t *testing.T) {
-	rotation := &rotationStub{generations: []string{"gen-a", "gen-b"}}
-	attempts, discarded := 0, 0
-	got, err := retryOnAuthRotation(context.Background(), rotation, registry.Resolved{}, func() (int, error) {
-		attempts++
-		if attempts == 1 {
-			return 1, authErr()
-		}
-		return 2, nil
-	}, func(int) { discarded++ })
-	if err != nil {
-		t.Fatalf("retryOnAuthRotation: %v", err)
+func TestRetryOnAuthRotation(t *testing.T) {
+	authFailure := func(int) (int, error) { return 0, authErr() }
+	serverErr := ErrorFromHTTPStatus("github-copilot", 500, "boom", nil, nil)
+	cases := []struct {
+		name          string
+		rotation      authRotation
+		fail          func(attempt int) (int, error)
+		wantErr       bool
+		wantKind      ErrorKind
+		wantErrIs     error
+		wantGot       int
+		wantAttempts  int
+		wantDiscarded int
+	}{
+		{
+			name:     "retries once after rotation",
+			rotation: &rotationStub{generations: []string{"gen-a", "gen-b"}},
+			fail: func(attempt int) (int, error) {
+				if attempt == 1 {
+					return 1, authErr()
+				}
+				return 2, nil
+			},
+			wantGot:       2,
+			wantAttempts:  2,
+			wantDiscarded: 1,
+		},
+		{
+			name:         "does not retry without change",
+			rotation:     &rotationStub{generations: []string{"gen-a"}},
+			fail:         authFailure,
+			wantErr:      true,
+			wantKind:     KindAuthentication,
+			wantAttempts: 1,
+		},
+		{
+			name:         "does not retry non-auth failure",
+			rotation:     &rotationStub{generations: []string{"gen-a", "gen-b"}},
+			fail:         func(int) (int, error) { return 0, serverErr },
+			wantErr:      true,
+			wantErrIs:    serverErr,
+			wantAttempts: 1,
+		},
+		{
+			name:         "nil rotation does not retry",
+			fail:         authFailure,
+			wantErr:      true,
+			wantKind:     KindAuthentication,
+			wantAttempts: 1,
+		},
+		{
+			name:          "returns second failure without further retry",
+			rotation:      &rotationStub{generations: []string{"gen-a", "gen-b", "gen-c"}},
+			fail:          authFailure,
+			wantErr:       true,
+			wantKind:      KindAuthentication,
+			wantAttempts:  2,
+			wantDiscarded: 1,
+		},
+		{
+			name:         "skips when generation is unreadable",
+			rotation:     &rotationStub{readErr: errors.New("unreadable record")},
+			fail:         authFailure,
+			wantErr:      true,
+			wantKind:     KindAuthentication,
+			wantAttempts: 1,
+		},
 	}
-	if got != 2 || attempts != 2 || discarded != 1 {
-		t.Fatalf("got %d attempts %d discarded %d, want 2/2/1", got, attempts, discarded)
-	}
-}
-
-func TestRetryOnAuthRotationDoesNotRetryWithoutChange(t *testing.T) {
-	rotation := &rotationStub{generations: []string{"gen-a"}}
-	attempts := 0
-	_, err := retryOnAuthRotation(context.Background(), rotation, registry.Resolved{}, func() (int, error) {
-		attempts++
-		return 0, authErr()
-	}, nil)
-	if Kind(err) != KindAuthentication || attempts != 1 {
-		t.Fatalf("err %v attempts %d, want the 401 returned after one attempt", err, attempts)
-	}
-}
-
-func TestRetryOnAuthRotationDoesNotRetryNonAuthFailure(t *testing.T) {
-	rotation := &rotationStub{generations: []string{"gen-a", "gen-b"}}
-	attempts := 0
-	err := ErrorFromHTTPStatus("github-copilot", 500, "boom", nil, nil)
-	_, got := retryOnAuthRotation(context.Background(), rotation, registry.Resolved{}, func() (int, error) {
-		attempts++
-		return 0, err
-	}, nil)
-	if !errors.Is(got, err) || attempts != 1 {
-		t.Fatalf("err %v attempts %d, want the original error after one attempt", got, attempts)
-	}
-}
-
-func TestRetryOnAuthRotationNilRotationDoesNotRetry(t *testing.T) {
-	attempts := 0
-	_, err := retryOnAuthRotation(context.Background(), nil, registry.Resolved{}, func() (int, error) {
-		attempts++
-		return 0, authErr()
-	}, nil)
-	if Kind(err) != KindAuthentication || attempts != 1 {
-		t.Fatalf("err %v attempts %d, want one attempt without a rotation source", err, attempts)
-	}
-}
-
-func TestRetryOnAuthRotationReturnsSecondFailureWithoutFurtherRetry(t *testing.T) {
-	rotation := &rotationStub{generations: []string{"gen-a", "gen-b", "gen-c"}}
-	attempts := 0
-	_, err := retryOnAuthRotation(context.Background(), rotation, registry.Resolved{}, func() (int, error) {
-		attempts++
-		return 0, authErr()
-	}, nil)
-	if Kind(err) != KindAuthentication || attempts != 2 {
-		t.Fatalf("err %v attempts %d, want exactly one retry", err, attempts)
-	}
-}
-
-func TestRetryOnAuthRotationSkipsWhenGenerationIsUnreadable(t *testing.T) {
-	rotation := &rotationStub{readErr: errors.New("unreadable record")}
-	attempts := 0
-	_, err := retryOnAuthRotation(context.Background(), rotation, registry.Resolved{}, func() (int, error) {
-		attempts++
-		return 0, authErr()
-	}, nil)
-	if Kind(err) != KindAuthentication || attempts != 1 {
-		t.Fatalf("err %v attempts %d, want one attempt when the record cannot be read", err, attempts)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts, discarded := 0, 0
+			got, err := retryOnAuthRotation(context.Background(), tc.rotation, registry.Resolved{}, func() (int, error) {
+				attempts++
+				return tc.fail(attempts)
+			}, func(int) { discarded++ })
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if tc.wantKind != KindUnknown && Kind(err) != tc.wantKind {
+				t.Fatalf("Kind(err) = %s, want %s", Kind(err), tc.wantKind)
+			}
+			if tc.wantErrIs != nil && !errors.Is(err, tc.wantErrIs) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErrIs)
+			}
+			if got != tc.wantGot || attempts != tc.wantAttempts || discarded != tc.wantDiscarded {
+				t.Fatalf("got %d attempts %d discarded %d, want %d/%d/%d", got, attempts, discarded, tc.wantGot, tc.wantAttempts, tc.wantDiscarded)
+			}
+		})
 	}
 }
 
 func TestRetry_RetriesRetryableErrors_WithExponentialBackoff(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{
 		MaxRetries:        3,
 		BaseDelay:         10 * time.Millisecond,
@@ -160,7 +173,7 @@ func TestRetry_RetriesRetryableErrors_WithExponentialBackoff(t *testing.T) {
 }
 
 func TestRetry_RetryAfterHeader_OverridesCalculatedBackoff(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{
 		MaxRetries:        1,
 		BaseDelay:         10 * time.Millisecond,
@@ -200,7 +213,7 @@ func TestRetry_RetryAfterHeader_OverridesCalculatedBackoff(t *testing.T) {
 }
 
 func TestRetry_RetryAfterHeader_TooLarge_AbortsWithoutRetry(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{
 		MaxRetries:        3,
 		BaseDelay:         10 * time.Millisecond,
@@ -233,7 +246,7 @@ func TestRetry_RetryAfterHeader_TooLarge_AbortsWithoutRetry(t *testing.T) {
 }
 
 func TestRetry_DoesNotRetry_NonRetryableErrors(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{MaxRetries: 3, BaseDelay: 1 * time.Millisecond, Jitter: false, BackoffMultiplier: 2.0, MaxDelay: 1 * time.Second}
 	sleep := func(ctx context.Context, d time.Duration) error {
 		t.Fatalf("unexpected sleep: %s", d)
@@ -259,7 +272,7 @@ func TestRetry_DoesNotRetry_NonRetryableErrors(t *testing.T) {
 }
 
 func TestRetry_MaxRetriesZero_DisablesRetry(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{MaxRetries: 0, BaseDelay: 1 * time.Millisecond, Jitter: false, BackoffMultiplier: 2.0, MaxDelay: 1 * time.Second}
 	err429 := ErrorFromHTTPStatus("openai", 429, "rate limited", nil, nil)
 
@@ -281,7 +294,7 @@ func TestRetry_MaxRetriesZero_DisablesRetry(t *testing.T) {
 }
 
 func TestRetry_JitterAppliedWhenEnabled(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{
 		MaxRetries:        1,
 		BaseDelay:         10 * time.Millisecond,
@@ -313,7 +326,7 @@ func TestRetry_JitterAppliedWhenEnabled(t *testing.T) {
 }
 
 func TestRetry_UnknownErrors_DefaultRetryable(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{
 		MaxRetries:        2,
 		BaseDelay:         0,
@@ -344,7 +357,7 @@ func TestRetry_UnknownErrors_DefaultRetryable(t *testing.T) {
 }
 
 func TestDefaultRetryPolicy_Values(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	p := DefaultRetryPolicy()
 	if p.MaxRetries != 10 {
 		t.Fatalf("MaxRetries = %d, want 10", p.MaxRetries)
@@ -371,7 +384,7 @@ func TestDefaultRetryPolicy_Values(t *testing.T) {
 // saturate and honor the cap. Not reachable via DefaultRetryPolicy (MaxRetries=10),
 // but reachable from any policy with a high MaxRetries/multiplier.
 func TestRetryDelay_SaturatesInsteadOfWrappingNegative(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	err := ErrorFromHTTPStatus("openai", 429, "boom", nil, nil)
 	cases := []struct {
 		name   string
@@ -523,7 +536,7 @@ func TestRetryRunBudgetExhaustionReportsTheRunBudgetSentinel(t *testing.T) {
 // TestDefaultSleepTimerAndCancel covers the timer-elapsed and context-cancelled
 // arms of DefaultSleep.
 func TestDefaultSleepTimerAndCancel(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	if err := DefaultSleep(context.Background(), time.Millisecond); err != nil {
 		t.Fatalf("DefaultSleep(1ms) = %v, want nil", err)
 	}
@@ -538,7 +551,7 @@ func TestDefaultSleepTimerAndCancel(t *testing.T) {
 // TestRetryableError covers the nil-error and bare-sentinel guards plus a
 // genuinely retryable typed error.
 func TestRetryableError(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	if retryableError(nil) {
 		t.Fatal("retryableError(nil) = true, want false")
 	}
@@ -552,7 +565,7 @@ func TestRetryableError(t *testing.T) {
 
 // TestSaturatingDelay covers the zero-base, negative-value, and overflow/NaN arms.
 func TestSaturatingDelay(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	if got := saturatingDelay(0, 100); got != 0 {
 		t.Fatalf("saturatingDelay(0, 100) = %v, want 0", got)
 	}

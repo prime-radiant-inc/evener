@@ -29,10 +29,8 @@ import (
 	"primeradiant.com/evener/agent/internal/runetrim"
 )
 
-// maxInlineBytes bounds how much text a single !`cmd` or @file substitution
-// contributes to the expanded body, so one runaway command or large file
-// cannot blow up the resulting prompt. Matches the shell tool's default
-// output bound (session_tools_shell.go shellToolResultDefaultMaxChars).
+// maxInlineBytes limits the content of each !`cmd` or @file substitution.
+// A truncation marker adds bytes beyond that limit.
 const maxInlineBytes = 30_000
 
 // pathTrailingPunctuation is stripped from the end of a raw "@\S+" regex
@@ -109,7 +107,7 @@ func Expand(ctx context.Context, body string, args string, env execenv.Execution
 	return out.String(), nil
 }
 
-// ExpandArgs renders a evener-wide slash command's body: $ARGUMENTS and
+// ExpandArgs renders an Evener-wide slash command's body: $ARGUMENTS and
 // $1..$9 substitute as inert text over the whole body, and nothing else
 // happens. !`cmd` spans and @file references are never executed or read —
 // they remain text (substitution still applies inside them, as inert
@@ -178,10 +176,8 @@ func runInlineCommand(ctx context.Context, cmd string, env execenv.ExecutionEnvi
 }
 
 // readInlineFile reads the file at path, resolved relative to env's working
-// directory, and returns its (bounded) contents. Unlike evener's other file
-// reads (e.g. the model's Read tool), which are intentionally unsandboxed,
-// @file expansion runs synchronously during argument substitution with no
-// hook or permission visibility — so path must be local and its resolved
+// directory, and returns its bounded contents. Expansion reads the file
+// directly, without a model tool call. The path must be local and its resolved
 // target must remain beneath the resolved working directory. Non-local paths
 // (absolute, or "../"-escaping) and symlinks escaping the directory are
 // refused rather than read. The working directory and the target are each
@@ -261,9 +257,8 @@ func boundText(s string) string {
 // single quotes preserve their contents literally; double quotes preserve
 // their contents but let a backslash escape a following ", \, or $; outside
 // quotes a backslash escapes the next character; unquoted whitespace
-// separates words. An unterminated quote or trailing backslash is treated as
-// literal rather than erroring, so a malformed argument string degrades
-// instead of blocking expansion.
+// separates words. An unmatched quote groups the rest of the input.
+// A trailing backslash stays literal.
 func shellSplit(s string) []string {
 	var words []string
 	var cur strings.Builder

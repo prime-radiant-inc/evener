@@ -48,7 +48,7 @@ function item(entry: number): ThreadItem {
 }
 
 function read(length = 1): ThreadReadResponse {
-  const response = currentRead(ref);
+  const { requestGeneration: _generation, ...response } = currentRead(ref);
   return {
     ...response,
     olderCursor: undefined,
@@ -95,7 +95,7 @@ async function openTab(hydrate = true, mutationStorage?: MutationOutboxIndexedDB
   outline.setTranscriptCachePortForTests(port);
   const client = new FakeClient("ready");
   client.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
-  client.on("thread/read", (params) => ({ ...read(), requestGeneration: params.requestGeneration }));
+  client.on("thread/read", () => ({ ...read() }));
   client.on("thread/unsubscribe", () => ({}));
   connection.connectionStore.getState().connect(client);
   const tab = { threads, outline, connection, client, port };
@@ -115,12 +115,12 @@ it("unsubscribes after background release and pane close before initial hydratio
   // The first subscribe stays on the wire until the pane is gone, so the
   // release has to retire the acquisition and still tear the membership down
   // once the answer lands.
-  tab.client.on("thread/read", async (params) => {
+  tab.client.on("thread/read", async () => {
     if (reads++ === 0) {
       entered.resolve();
       await gate.promise;
     }
-    return { ...read(), requestGeneration: params.requestGeneration };
+    return { ...read() };
   });
   const pane = tab.threads.threadsStore.getState().ensureThread(ref);
   await entered.promise;
@@ -157,14 +157,13 @@ it("same-client reconnect replaces hydrations held at cache authorities and reti
         heldReads += 1;
         await held.promise;
       }
-      const response = currentRead(target);
+      const { requestGeneration: _generation, ...response } = currentRead(target);
       return {
         ...response,
         olderCursor: undefined,
         overlay: [],
         snapshot: { incarnation: "inc-1", length: 6 },
         thread: { ...response.thread, turns: read(6).thread.turns },
-        requestGeneration: params.requestGeneration,
       };
     } finally {
       active -= 1;
@@ -211,9 +210,9 @@ it("rejects a pre-deletion hydration and repopulates only from a subsequent sour
   ]);
   const reply = deferred<ThreadReadResponse>();
   const entered = deferred<void>();
-  tab.client.on("thread/read", async (params) => {
+  tab.client.on("thread/read", async () => {
     entered.resolve();
-    return { ...(await reply.promise), requestGeneration: params.requestGeneration };
+    return { ...(await reply.promise) };
   });
   tab.client.emitNotification({ method: "evener/thread/resync", params: { ref, threadId: read().thread.id } });
   await entered.promise;
@@ -226,7 +225,7 @@ it("rejects a pre-deletion hydration and repopulates only from a subsequent sour
   expect((await tab.port.getSession(hubScope, historyKey)).session).toBeUndefined();
 
   const readsBefore = tab.client.calls.filter((call) => call.method === "thread/read").length;
-  tab.client.on("thread/read", (params) => ({ ...read(3), requestGeneration: params.requestGeneration }));
+  tab.client.on("thread/read", () => ({ ...read(3) }));
   tab.client.emitNotification({ method: "evener/thread/resync", params: { ref, threadId: read().thread.id } });
   await tab.threads.settleEntryTranscriptForTests(ref);
   const reads = tab.client.calls.filter((call) => call.method === "thread/read");
@@ -270,12 +269,11 @@ it("keeps a delivered mutation held across a delta resync", async () => {
   await storage.markUnknown("m-held-delivered", "blockedUnknown");
   const restore = vi.spyOn(storage, "restoreProvenAbsent");
   let reads = 0;
-  tab.client.on("thread/read", (params) => {
+  tab.client.on("thread/read", () => {
     reads += 1;
     const delta = read(2);
     return {
       ...delta,
-      requestGeneration: params.requestGeneration,
       deltaOnly: true,
       changes: { turns: [], items: [] },
       thread: {

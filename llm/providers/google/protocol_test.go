@@ -50,6 +50,11 @@ func protoBuild(t *testing.T, req llm.Request, res registry.Resolved) map[string
 	return body
 }
 
+func isConfigurationError(err error) bool {
+	_, ok := errors.AsType[*llm.ConfigurationError](err)
+	return ok
+}
+
 func TestProtocolPrunablePathsMatchRegistry(t *testing.T) {
 	t.Parallel()
 	p, ok := llm.ProtocolFor(registry.ProtocolGoogle)
@@ -130,8 +135,8 @@ func TestProtocolBuildBody(t *testing.T) {
 	}
 
 	// Combined search + functions without store=true fails locally.
-	if _, err := (&Protocol{}).BuildBody(llm.ShapeRequest(req, combinedRes), combinedRes); err == nil {
-		t.Fatal("combined search + functions with store=false must fail")
+	if _, err := (&Protocol{}).BuildBody(llm.ShapeRequest(req, combinedRes), combinedRes); !isConfigurationError(err) {
+		t.Fatalf("combined search + functions with store=false err = %T %v, want *llm.ConfigurationError", err, err)
 	}
 
 	req.Tools = nil
@@ -349,13 +354,13 @@ func TestProtocolBuildBody_AnchorStoreAndExecutionModeGuards(t *testing.T) {
 	// Anchored with explicit store=false fails.
 	reqBadStore := req
 	reqBadStore.Store = new(false)
-	if _, err := (&Protocol{}).BuildBody(reqBadStore, resAnchored); err == nil {
-		t.Fatal("anchored call with store=false must fail")
+	if _, err := (&Protocol{}).BuildBody(reqBadStore, resAnchored); !isConfigurationError(err) {
+		t.Fatalf("anchored call with store=false err = %T %v, want *llm.ConfigurationError", err, err)
 	}
 
 	// Anchored when fields.previous_interaction_id=false fails.
-	if _, err := (&Protocol{}).BuildBody(req, protoRes(nil)); err == nil {
-		t.Fatal("anchored call with fields.previous_interaction_id=false must fail")
+	if _, err := (&Protocol{}).BuildBody(req, protoRes(nil)); !isConfigurationError(err) {
+		t.Fatalf("anchored call with fields.previous_interaction_id=false err = %T %v, want *llm.ConfigurationError", err, err)
 	}
 
 	// Unanchored with fields.store=false omits store, and rejects explicit req.Store.
@@ -366,8 +371,8 @@ func TestProtocolBuildBody_AnchorStoreAndExecutionModeGuards(t *testing.T) {
 	}
 	reqExplicitStore := protoReq("")
 	reqExplicitStore.Store = new(true)
-	if _, err := (&Protocol{}).BuildBody(reqExplicitStore, resNoStore); err == nil {
-		t.Fatal("explicit store with fields.store=false must fail")
+	if _, err := (&Protocol{}).BuildBody(reqExplicitStore, resNoStore); !isConfigurationError(err) {
+		t.Fatalf("explicit store with fields.store=false err = %T %v, want *llm.ConfigurationError", err, err)
 	}
 
 	// Unsupported modes: agent, background=true, continuation_token, cached_content, service_tier=deferred, retired camelCase options.
@@ -391,8 +396,8 @@ func TestProtocolBuildBody_AnchorStoreAndExecutionModeGuards(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := protoReq("")
 			mutate(&r)
-			if _, err := (&Protocol{}).BuildBody(r, resAnchored); err == nil {
-				t.Fatalf("%s must fail BuildBody", name)
+			if _, err := (&Protocol{}).BuildBody(r, resAnchored); !isConfigurationError(err) {
+				t.Fatalf("%s BuildBody err = %T %v, want *llm.ConfigurationError", name, err, err)
 			}
 		})
 	}
@@ -422,8 +427,8 @@ func TestProtocolBuildBody_LabelsUnicodeAndProviderOptionsDeepClone(t *testing.T
 	badReq.ProviderOptions = map[string]any{"google": map[string]any{
 		"labels": map[string]string{"team/id": "ok"},
 	}}
-	if _, err := (&Protocol{}).BuildBody(badReq, protoRes(nil)); err == nil {
-		t.Fatal("invalid explicit labels in ProviderOptions must fail")
+	if _, err := (&Protocol{}).BuildBody(badReq, protoRes(nil)); !isConfigurationError(err) {
+		t.Fatalf("invalid explicit labels in ProviderOptions err = %T %v, want *llm.ConfigurationError", err, err)
 	}
 
 	// Deep clone check on ProviderOptions["google"].
@@ -529,8 +534,8 @@ func TestProtocolBuildBody_InstanceWireIDProvenanceAndWebSearchRefusal(t *testin
 			{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentWebSearch, WebSearch: &llm.WebSearchData{Query: "q"}}}},
 		},
 	}
-	if _, err := (&Protocol{}).BuildBody(wsReq, res); err == nil {
-		t.Fatal("ContentWebSearch replay must be rejected with ConfigurationError")
+	if _, err := (&Protocol{}).BuildBody(wsReq, res); !isConfigurationError(err) {
+		t.Fatalf("ContentWebSearch replay err = %T %v, want *llm.ConfigurationError", err, err)
 	}
 }
 
@@ -561,8 +566,8 @@ func TestProtocolBuildBody_MultimodalToolResultsCap(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "shot", Arguments: []byte(`{}`)}}}},
 		{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c1", Name: "shot", Content: "ok", ImageData: []byte{1, 2, 3}, ImageMediaType: "image/png"}}}},
 	}}
-	if _, err := (&Protocol{}).BuildBody(req, protoRes(nil)); err == nil {
-		t.Fatal("tool-result images need MultimodalToolResults")
+	if _, err := (&Protocol{}).BuildBody(req, protoRes(nil)); !isConfigurationError(err) {
+		t.Fatalf("tool-result images err = %T %v, want *llm.ConfigurationError", err, err)
 	}
 	body := protoBuild(t, req, protoRes(func(c *registry.Caps) {
 		c.InputModalities = []string{"text", "image"}

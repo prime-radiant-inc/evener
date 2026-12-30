@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestEndpointLocalTargetLiteralAddresses(t *testing.T) {
@@ -44,7 +46,7 @@ func TestEndpointLocalTargetLiteralAddresses(t *testing.T) {
 	}
 }
 
-func TestEndpointVerifyLocalConnReusableForAuthenticatedRequest(t *testing.T) {
+func TestEndpointVerifiedConnReusableForAuthenticatedRequest(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +82,7 @@ func TestEndpointVerifyLocalConnReusableForAuthenticatedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyLocalConn(context.Background(), conn, origin, record); err != nil {
+	if _, err := verifyTCPConn(context.Background(), conn, origin, record); err != nil {
 		t.Fatalf("same connection verification: %v", err)
 	}
 	req, err := http.NewRequest(http.MethodGet, origin.String()+"/api/next", nil)
@@ -99,13 +101,9 @@ func TestEndpointVerifyLocalConnReusableForAuthenticatedRequest(t *testing.T) {
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	select {
-	case got := <-auth:
-		if got != "Bearer test-sentinel" {
-			t.Fatalf("wrong second request header %q", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("subsequent request not received")
+	got := testwait.Receive(t, "the subsequent request header", auth)
+	if got != "Bearer test-sentinel" {
+		t.Fatalf("wrong second request header %q", got)
 	}
 }
 
@@ -154,18 +152,14 @@ func TestEndpointVerifyRejectsRedirectAndOversizeHealth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := VerifyLocalConn(context.Background(), conn, origin, record); err == nil {
+			if _, err := verifyTCPConn(context.Background(), conn, origin, record); err == nil {
 				t.Fatal("untrusted health accepted")
 			} else if (name == "started_at" || name == "hub_addr") && !errors.Is(err, ErrIdentityMismatch) {
 				t.Fatalf("identity mismatch returned %T: %v", err, err)
 			}
-			select {
-			case headers := <-seen:
-				if headers.Get("Authorization") != "" {
-					t.Fatal("probe disclosed token")
-				}
-			case <-time.After(time.Second):
-				t.Fatal("probe did not reach listener")
+			headers := testwait.Receive(t, "the probe to reach the listener", seen)
+			if headers.Get("Authorization") != "" {
+				t.Fatal("probe disclosed token")
 			}
 		})
 	}
@@ -212,7 +206,7 @@ func TestEndpointVerifyCancellationDuringRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
-	go func() { result <- VerifyLocalConn(ctx, observed, origin, record) }()
+	go func() { _, err := verifyTCPConn(ctx, observed, origin, record); result <- err }()
 	select {
 	case headers := <-requested:
 		if headers.Get("Authorization") != "" {

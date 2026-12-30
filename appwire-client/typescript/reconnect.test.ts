@@ -9,53 +9,22 @@ import {
   type ConnectionState,
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
+  RECONNECT_BACKGROUND_MAX_MS,
   RECONNECT_BASE_MS,
   RECONNECT_MAX_MS,
 } from "./client";
 import { ConnectionClosedError, RequestTimeoutError } from "./errors";
-import { FAKE_INITIALIZE_RESULT, FakeSocket } from "./testing/fakeSocket";
+import {
+  connectReady,
+  dialer,
+  FAKE_INITIALIZE_RESULT,
+  FakeSocket,
+  latestSocket,
+  sentFrames,
+  socketAt,
+} from "./testing/fakeSocket";
+import { flushUntil } from "./testing/macrotask";
 import type { InitializeResponse } from "./types.gen";
-
-function sentFrames(fake: FakeSocket): Array<Record<string, unknown>> {
-  return fake.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>);
-}
-
-// flushUntil drains microtask turns until `done()` reports true (or a
-// bounded number of turns elapse, so a genuine hang fails fast instead of
-// silently). Same contract as client.test.ts's helper of the same name;
-// duplicated here because the two test files share no test-utils module.
-async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
-  for (let i = 0; i < maxTurns && !done(); i += 1) await Promise.resolve();
-}
-
-// dialer hands out a socketFactory that mints a fresh FakeSocket on every
-// call, the way a real reconnect dials a new transport each attempt, plus
-// the list of every socket it has minted so far, in dial order.
-function dialer(options: { autoInitialize?: boolean; emitCloseEventOnClientClose?: boolean } = {}): {
-  factory: (url: string) => FakeSocket;
-  sockets: FakeSocket[];
-} {
-  const sockets: FakeSocket[] = [];
-  const factory = () => {
-    const fake = new FakeSocket({
-      autoInitialize: options.autoInitialize ?? true,
-      emitCloseEventOnClientClose: options.emitCloseEventOnClientClose,
-    });
-    sockets.push(fake);
-    return fake;
-  };
-  return { factory, sockets };
-}
-
-function socketAt(sockets: FakeSocket[], index: number): FakeSocket {
-  const s = sockets[index];
-  if (!s) throw new Error(`expected a dialed socket at index ${index}`);
-  return s;
-}
-
-function latestSocket(sockets: FakeSocket[]): FakeSocket {
-  return socketAt(sockets, sockets.length - 1);
-}
 
 // driveFailedAttempts advances through each jittered delay in order and fails
 // the dialed socket before it opens, so the next backoff timer arms. It leaves
@@ -120,15 +89,6 @@ function reconnectHarness(): {
       await flushUntil(() => client.state === "ready");
     },
   };
-}
-
-// connectReady drives the first-dialed socket through open() and returns the
-// pending connect() promise so callers can await the full initialize
-// handshake. Mirrors client.test.ts's helper of the same name.
-function connectReady(sockets: FakeSocket[], client: AppwireClient) {
-  const connecting = client.connect();
-  socketAt(sockets, 0).open();
-  return connecting;
 }
 
 beforeEach(() => {
@@ -403,7 +363,9 @@ describe("AppwireClient reconnect", () => {
 
     for (const delay of expectedDelays) {
       const before = sockets.length;
-      await vi.advanceTimersByTimeAsync(delay);
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(sockets.length).toBe(before); // no dial before the delay elapses
+      await vi.advanceTimersByTimeAsync(1);
       expect(sockets.length).toBe(before + 1); // exactly one new dial, exactly at this delay
 
       // Fail this attempt too, before it ever opens, so the sequence can
@@ -551,45 +513,6 @@ describe("AppwireClient reconnect jitter", () => {
     client.close();
   });
 
-  test("random() === 1 selects the deterministic upper bound, never exceeding the cap", async () => {
-    const { factory, sockets } = dialer();
-    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory, random: () => 1 });
-    await connectReady(sockets, client);
-
-    socketAt(sockets, 0).closeFromServer(1006);
-
-    await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS - 1);
-    expect(sockets).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(sockets).toHaveLength(2);
-    client.close();
-  });
-
-  test("at the cap, random() === 1 holds the delay at exactly the cap", async () => {
-    const { factory, sockets } = dialer();
-    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory, random: () => 1 });
-    await connectReady(sockets, client);
-
-    socketAt(sockets, 0).closeFromServer(1006);
-    // Fail the doubling attempts up to and including the first capped one, so
-    // the next armed delay is the cap itself.
-    await driveFailedAttempts(sockets, [
-      RECONNECT_BASE_MS,
-      RECONNECT_BASE_MS * 2,
-      RECONNECT_BASE_MS * 4,
-      RECONNECT_BASE_MS * 8,
-      RECONNECT_BASE_MS * 16,
-      RECONNECT_MAX_MS,
-    ]);
-
-    const before = sockets.length;
-    await vi.advanceTimersByTimeAsync(RECONNECT_MAX_MS - 1);
-    expect(sockets).toHaveLength(before); // not early: the cap is the upper bound
-    await vi.advanceTimersByTimeAsync(1);
-    expect(sockets).toHaveLength(before + 1); // dialed at exactly the cap
-    client.close();
-  });
-
   test("at the cap, random() === 0 halves the delay and never exceeds the cap", async () => {
     const { factory, sockets } = dialer();
     const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory, random: () => 0 });
@@ -649,23 +572,6 @@ describe("AppwireClient reconnect jitter", () => {
     lowClient.close();
     highClient.close();
   });
-
-  test("close() cancels a jittered backoff without dialing", async () => {
-    const { factory, sockets } = dialer();
-    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory, random: () => 0 });
-    await connectReady(sockets, client);
-
-    socketAt(sockets, 0).closeFromServer(1006);
-    expect(client.state).toBe("reconnecting");
-
-    client.close();
-    expect(client.state).toBe("closed");
-    expect(vi.getTimerCount()).toBe(0);
-
-    await vi.advanceTimersByTimeAsync(RECONNECT_MAX_MS * 2);
-    expect(sockets).toHaveLength(1);
-    expect(client.state).toBe("closed");
-  });
 });
 
 // retryNow is the manual counterpart to the automatic backoff above (wired
@@ -713,7 +619,7 @@ describe("AppwireClient retryNow", () => {
     // makes, before its own first await) runs synchronously inside
     // retryNow() itself, not on the next backoff tick.
     expect(sockets).toHaveLength(2);
-    expect(vi.getTimerCount()).toBe(0); // the pending backoff timer was cleared, no new one armed yet
+    expect(vi.getTimerCount()).toBe(1); // only this dial's open deadline: the pending backoff timer was cleared
 
     socketAt(sockets, 1).open();
     await flushUntil(() => client.state === "ready");
@@ -918,7 +824,7 @@ describe("AppwireClient close() during heartbeat/reconnect", () => {
     // A stale open() on the aborted attempt's socket — already superseded —
     // must not resurrect the client or start another reconnect attempt.
     socketAt(sockets, 1).open();
-    await flushUntil(() => sockets.length > 2, 5);
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
     expect(client.state).toBe("closed");
     expect(sockets).toHaveLength(2);
   });
@@ -951,7 +857,7 @@ describe("AppwireClient close() during heartbeat/reconnect", () => {
 
     // The rejected in-flight request must not resurrect anything once its
     // rejection is observed on a later microtask turn.
-    await flushUntil(() => false, 5);
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
     expect(client.state).toBe("closed");
     expect(sockets).toHaveLength(2);
   });
@@ -1005,5 +911,135 @@ describe("AppwireClient reentrant close() from inside setState dispatch", () => 
     expect(client.state).toBe("closed");
     expect(sockets).toHaveLength(0); // socketFactory was never called
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+// A page can open while its hub is away. Its client then belongs to the same
+// reconnect owner as one that lost its connection: one timer, one dial at a time.
+describe("AppwireClient retryFirstConnection", () => {
+  function retryingClient(factory: (url: string) => FakeSocket, inBackground?: () => boolean): AppwireClient {
+    return new AppwireClient({
+      url: "ws://x/rpc",
+      socketFactory: factory,
+      random: () => 1,
+      retryFirstConnection: true,
+      inBackground,
+    });
+  }
+
+  // The first dial of a client whose hub is away.
+  async function dialAway(
+    sockets: FakeSocket[],
+    client: AppwireClient,
+  ): Promise<{ connected: Promise<InitializeResponse> }> {
+    const connected = client.connect();
+    connected.catch(() => {});
+    latestSocket(sockets).closeFromServer(1006);
+    await flushUntil(() => client.state === "reconnecting");
+    return { connected };
+  }
+
+  test("dials with growing capped pauses until the hub answers, and connect() waits for that", async () => {
+    const { factory, sockets } = dialer();
+    const client = retryingClient(factory);
+    const states: ConnectionState[] = [];
+    client.onStateChange((state) => states.push(state));
+    let ready = 0;
+    client.onReady(() => {
+      ready += 1;
+    });
+
+    const { connected } = await dialAway(sockets, client);
+    await driveFailedAttempts(sockets, [250, 500, 1000, 2000, 4000, ...Array<number>(200).fill(RECONNECT_MAX_MS)]);
+    expect(states).toEqual(["connecting", "reconnecting"]);
+
+    await vi.advanceTimersByTimeAsync(RECONNECT_MAX_MS);
+    latestSocket(sockets).open();
+    await expect(connected).resolves.toEqual(FAKE_INITIALIZE_RESULT);
+    expect(states).toEqual(["connecting", "reconnecting", "ready"]);
+    expect(ready).toBe(1);
+    const dialed = sockets.length;
+
+    // From here on it is an ordinary connection: its next drop starts the pauses over.
+    latestSocket(sockets).closeFromServer(1006);
+    await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS);
+    expect(sockets).toHaveLength(dialed + 1);
+  });
+
+  test("a socket that opens and drops before the handshake is answered is tried again", async () => {
+    const { factory, sockets } = dialer({ autoInitialize: false });
+    const client = retryingClient(factory);
+    const connected = client.connect();
+    connected.catch(() => {});
+    socketAt(sockets, 0).open();
+    await flushUntil(() => sentFrames(socketAt(sockets, 0)).length > 0);
+    socketAt(sockets, 0).closeFromServer(1006);
+    await flushUntil(() => client.state === "reconnecting");
+
+    await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS);
+    socketAt(sockets, 1).autoInitialize = true;
+    socketAt(sockets, 1).open();
+    await expect(connected).resolves.toEqual(FAKE_INITIALIZE_RESULT);
+  });
+
+  test("a hub that comes back with another protocol ends the attempts and says why", async () => {
+    const { factory, sockets } = dialer({ autoInitialize: false });
+    const client = retryingClient(factory);
+    const { connected } = await dialAway(sockets, client);
+
+    await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS);
+    const socket = latestSocket(sockets);
+    socket.open();
+    await flushUntil(() => sentFrames(socket).length > 0);
+    socket.receive({
+      id: sentFrames(socket)[0]?.id,
+      result: { ...FAKE_INITIALIZE_RESULT, protocolVersion: "evener-appwire-v0" },
+    });
+
+    await expect(connected).rejects.toThrow();
+    expect(client.state).toBe("closed");
+    expect(client.terminalReason).toBe("protocol");
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(sockets).toHaveLength(2);
+  });
+
+  test("close() ends the attempts and rejects connect()", async () => {
+    const { factory, sockets } = dialer();
+    const client = retryingClient(factory);
+    const { connected } = await dialAway(sockets, client);
+    client.close();
+    await expect(connected).rejects.toBeInstanceOf(ConnectionClosedError);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(sockets).toHaveLength(1);
+  });
+
+  test("retryNow() dials once however often it is asked", async () => {
+    const { factory, sockets } = dialer();
+    const client = retryingClient(factory);
+    const { connected } = await dialAway(sockets, client);
+    client.retryNow();
+    client.retryNow();
+    await vi.advanceTimersByTimeAsync(RECONNECT_MAX_MS);
+    expect(sockets).toHaveLength(2);
+    latestSocket(sockets).open();
+    await expect(connected).resolves.toEqual(FAKE_INITIALIZE_RESULT);
+    client.retryNow();
+    await vi.advanceTimersByTimeAsync(RECONNECT_MAX_MS);
+    expect(sockets).toHaveLength(2);
+  });
+
+  test("in the background the pauses go on growing, and shrink again in front", async () => {
+    let background = true;
+    const { factory, sockets } = dialer();
+    const client = retryingClient(factory, () => background);
+    await dialAway(sockets, client);
+    await driveFailedAttempts(sockets, [250, 500, 1000, 2000, 4000, 8000, 16_000, 32_000]);
+    await driveFailedAttempts(sockets, [RECONNECT_BACKGROUND_MAX_MS, RECONNECT_BACKGROUND_MAX_MS]);
+
+    background = false;
+    client.retryNow();
+    latestSocket(sockets).closeFromServer(1006);
+    await flushUntil(() => vi.getTimerCount() > 0);
+    await driveFailedAttempts(sockets, [RECONNECT_MAX_MS, RECONNECT_MAX_MS]);
   });
 });

@@ -8,7 +8,7 @@ import Foundation
 // the Go declaration it mirrors.
 
 /// appwire.MaxIntentRunes: the longest stated intent the wire admits.
-let maxIntentCodePoints = 200
+let maxIntentCodePoints = AppWireTypes.maxIntentRunes
 
 /// An intent within the wire's bound, counted in Unicode scalars (Go runes).
 func intentWithinBound(_ value: String) -> Bool {

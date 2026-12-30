@@ -249,8 +249,7 @@ test("renders title, cadence, actions and children in that document order", () =
 // footer - not on StackHost's container (StackHost.module.css's .host
 // comment): the footer's own chrome fills the home-indicator band while its
 // padding keeps the composer controls above it. env() is 0 on desktop, so
-// the padding resolves to plain --space-3 there. Overflowguard checks the
-// phone's folded and content-bearing states with a real nonzero safe area.
+// the padding resolves to plain --space-3 there.
 // Footer-less panes (welcome, settings, spawn, doc) had their end-of-scroll
 // content covered by StackHost's blanket host padding; with that gone (the
 // composer owns its own dock), the body's scroll padding carries the inset
@@ -262,9 +261,7 @@ test("renders title, cadence, actions and children in that document order", () =
 // between the last row and the surface. The step is a property on .body so the
 // phone block can change it at (0,1,0); a .body:last-child override there would
 // be (0,2,0) and beat .bodyNoScroll, padding the cascade's flush columns.
-// Every step composes the shared --dock-clearance token. jsdom computes no
-// cascade, so the geometry is pinned by layoutguard's pane-body-composer-gap
-// cases; this pins the declarations.
+// Every step composes the shared --dock-clearance token.
 // The chrome-store title channel (2026-07-30-mobile-session-layout-design.md,
 // decision 2): PaneScaffold always publishes its title, host-agnostically -
 // StackHost renders it in the mobile top bar, DockHost never reads it.

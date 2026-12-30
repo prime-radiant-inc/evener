@@ -12,6 +12,8 @@ import (
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -73,7 +75,7 @@ func TestTranscriptAuthorshipParentInputs(t *testing.T) {
 			t.Fatal(outcome.result.Err)
 		}
 		<-adapter.entered
-		data, err := readTranscriptFull(context.Background(), transcriptPath(root.stateDir, result.ChildSessionID), "")
+		data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(root.stateDir, result.ChildSessionID), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +98,7 @@ func TestTranscriptAuthorshipForkCopies(t *testing.T) {
 	input := schema.NewTurn(schema.TurnUserInput, llm.User("legacy-human-shaped-input"))
 	answer := schema.NewTurn(schema.TurnAssistant, llm.Assistant("legacy-answer"))
 	original := []transcript.Entry{{Turn: input}, {Turn: answer}}
-	copied := delegateContextEntries(original)
+	copied := delegateConversationEntries(completedDelegateContext(original))
 	if len(copied) != 2 {
 		t.Fatalf("copied = %d", len(copied))
 	}
@@ -182,7 +184,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	middleSub := root.getSub(middleResult.ChildSessionID)
 	middle := middleSub.sess
 	human := schema.NewTurn(schema.TurnUserInput, llm.User("nested-original-human"))
-	human.Authorship = humanTranscriptAuthorship()
+	human.Authorship = conversation.HumanTranscriptAuthorship()
 	middle.recordTurn(human, human)
 	answer := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "nested-original-answer"}, {Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "nested-original-thought"}}}})
 	answer.Authorship = &schema.TranscriptAuthorship{Author: middle.transcriptAuthor()}
@@ -208,7 +210,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	middle.mu.Unlock()
 	c := root.delegateController
 	c.mu.Lock()
-	lease := c.live[middleResult.DelegateID].binding.lease
+	lease := c.live[middleResult.DelegateID].binding.Lease()
 	c.mu.Unlock()
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	result := middle.createDelegate(ctx, delegateArgs{Task: "nested-input", Name: "Leaf", ForkContext: true, DelegationAllowance: new(0)})
@@ -233,13 +235,11 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	var joinOnce sync.Once
 	joinNamers := func() {
 		joinOnce.Do(func() {
-			// TRIPWIRE: a wait group cannot report a namer that exits without calling
-			// Done, and there is no channel to select on, so this ceiling is the only
-			// way a missing Done fails this test by name instead of stalling the shard
-			// until the binary's timeout with the fixture never cleaned up. With the
-			// gates released both namers answer from a scripted adapter with no real
-			// I/O, so this normally returns in well under a second; 30s only fires on
-			// a missing Done.
+			// A wait group cannot report a namer that exits without calling
+			// Done, and there is no channel to select on, so this ceiling is
+			// the only way a missing Done fails this test by name instead of
+			// stalling the shard until the binary's timeout with the fixture
+			// never cleaned up.
 			awaitWithin(t, 30*time.Second, "the middle and leaf children's namers to finish", func() {
 				joinRetirementTreeEmitters(middle)
 				joinRetirementTreeEmitters(leaf)
@@ -263,7 +263,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	done = sub.done
 	sub.mu.Unlock()
 	<-done
-	data, err := readTranscriptFull(context.Background(), transcriptPath(root.stateDir, result.ChildSessionID), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(root.stateDir, result.ChildSessionID), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,13 +318,6 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	// namer gate stays shut until the post-close assertion below, so the parked
 	// namer this test exists to join is still parked when the close begins.
 	releaseMiddleRun()
-	// A finished generation closes its done channel and the next admitted run
-	// replaces it, and the middle is woken again when its leaf reports, so
-	// settling it means waiting out every generation that starts while this
-	// waits. Each wait is on a channel; nothing here polls or sleeps.
-	// TRIPWIRE: every generation runs against the released scripted adapter with
-	// no real I/O, so this normally returns in well under a second. 10s only
-	// fires on a wedged run.
 	awaitWithin(t, 10*time.Second, "the middle delegate's run to settle", func() {
 		for {
 			middleSub.mu.Lock()
@@ -360,16 +353,14 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	// gives up on its first select.
 	expired, cancelExpired := context.WithCancel(context.Background())
 	cancelExpired()
-	// TRIPWIRE: with the budget already spent this close returns in milliseconds
-	// over in-memory state. 30s only fires if a join stopped honoring the budget.
 	awaitWithin(t, 30*time.Second, "the expired-budget close to return", func() {
 		root.close(expired, closeOptions{cleanupEnv: true})
 	})
-	middle.eventsMu.RLock()
-	middleStreamClosed := middle.eventsClosed
-	middle.eventsMu.RUnlock()
+	middle.stream.mu.RLock()
+	middleStreamClosed := middle.stream.closed
+	middle.stream.mu.RUnlock()
 	middle.mu.Lock()
-	pendingAfterClose := middle.naming.pending
+	pendingAfterClose := middle.naming.Status().Pending
 	middle.mu.Unlock()
 	if !settledBeforeClose {
 		t.Fatal("the middle delegate's run had not settled when the expired close began, so the close would have had to abandon it")
@@ -386,7 +377,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	// the cleanup's second run is a no-op on an already-drained group.
 	joinNamers()
 	middle.mu.Lock()
-	stillNaming := middle.naming.pending
+	stillNaming := middle.naming.Status().Pending
 	middle.mu.Unlock()
 	if stillNaming != 0 {
 		t.Fatalf("the namer join returned with %d naming attempt(s) still pending", stillNaming)
@@ -397,10 +388,10 @@ func TestTranscriptAuthorshipForkCopiesKnown(t *testing.T) {
 	t.Parallel()
 	root, client, _ := newDelegateResourceBootstrapSession(t)
 	human := schema.NewTurn(schema.TurnUserInput, llm.User("original-human"))
-	human.Authorship = humanTranscriptAuthorship()
+	human.Authorship = conversation.HumanTranscriptAuthorship()
 	root.recordTurn(human, human)
 	note := schema.NewTurn(schema.TurnSteering, llm.User("fork-note-7f21"))
-	note.Authorship = humanTranscriptAuthorship()
+	note.Authorship = conversation.HumanTranscriptAuthorship()
 	note.SteeringSource, note.SteeringKind = "user", "human-note"
 	root.recordTurn(note, note)
 	assertNotes := func(entries []transcript.Entry, want int) {
@@ -444,7 +435,7 @@ func TestTranscriptAuthorshipForkCopiesKnown(t *testing.T) {
 			t.Fatal(result.Err)
 		}
 		<-adapter.entered
-		data, err := readTranscriptFull(context.Background(), transcriptPath(root.stateDir, result.ChildSessionID), "")
+		data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(root.stateDir, result.ChildSessionID), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -464,7 +455,7 @@ func TestTranscriptAuthorshipForkCopiesKnown(t *testing.T) {
 		}
 		if opt {
 			assertNotes(data.Entries, 1)
-			nested := delegateContextEntries(data.Entries)
+			nested := delegateConversationEntries(completedDelegateContext(data.Entries))
 			assertNotes(nested, 1)
 			for _, e := range nested {
 				if e.Turn.Message.Text() == "original-answer" {
@@ -482,7 +473,7 @@ func TestTranscriptAuthorshipForkCopiesKnown(t *testing.T) {
 	}
 	// Ordinary edited forks use the same durable evidence but a fresh human edit.
 	root.appendTurn(schema.TurnUserInput, llm.User("edit-target"))
-	data, err := readTranscriptFull(context.Background(), transcriptPath(root.stateDir, root.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(root.stateDir, root.id), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +481,7 @@ func TestTranscriptAuthorshipForkCopiesKnown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := readTranscriptFull(context.Background(), transcriptPath(root.stateDir, childID), "")
+	child, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(root.stateDir, childID), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +553,7 @@ func TestTranscriptAuthorshipInternalNudgeAndExplicitHuman(t *testing.T) {
 	if sub == nil {
 		t.Fatal("missing child")
 	}
-	data, err := readTranscriptFull(context.Background(), sub.sess.TranscriptPath(), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), sub.sess.TranscriptPath(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,7 +591,7 @@ func TestTranscriptAuthorshipInternalNudgeAndExplicitHuman(t *testing.T) {
 	if err := sub.sess.acceptUserInput(context.Background(), "explicit human", nil, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	data, err = readTranscriptFull(context.Background(), sub.sess.TranscriptPath(), "")
+	data, err = transcriptview.ReadTranscriptFull(context.Background(), sub.sess.TranscriptPath(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -629,7 +620,7 @@ func TestTranscriptAuthorshipQueuedExecution(t *testing.T) {
 	if _, ran, err := s.ProcessClientMutationStart(context.Background(), nil); err != nil || !ran {
 		t.Fatalf("ran=%v err=%v", ran, err)
 	}
-	data, err := readTranscriptFull(context.Background(), s.TranscriptPath(), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), s.TranscriptPath(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

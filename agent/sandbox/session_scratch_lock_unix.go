@@ -54,3 +54,13 @@ func (lease *unixScratchLease) Release() error {
 	}
 	return errors.Join(unlockErr, closeErr)
 }
+
+// StillNamedBy reports whether path still names the locked file.
+func (lease *unixScratchLease) StillNamedBy(path string) bool {
+	held, err := lease.file.Stat()
+	if err != nil {
+		return false
+	}
+	named, err := os.Lstat(path)
+	return err == nil && os.SameFile(held, named)
+}

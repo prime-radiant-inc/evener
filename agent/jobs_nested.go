@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -64,7 +66,7 @@ func (s *Session) ownerJobManagerFor(jobID string) (*jobManager, *jobstore.JobRe
 // recursing into the live child. Each job_id therefore appears once, at its
 // real owner's depth — except a dead descendant's job, whose only surviving row
 // is the forwarded copy at the ancestor store's depth.
-func (s *Session) walkDescendantJobs(filter listFilter) ([]jobListEntry, int, error) {
+func (s *Session) walkDescendantJobs(filter jobview.Filter) ([]jobListEntry, int, error) {
 	merged := map[string]descendantWalkRow{}
 	if err := s.collectDescendantJobs(s, 0, filter, merged); err != nil {
 		return nil, 0, err
@@ -74,18 +76,10 @@ func (s *Session) walkDescendantJobs(filter listFilter) ([]jobListEntry, int, er
 	for _, row := range merged {
 		rows = append(rows, row)
 	}
-	slices.SortFunc(rows, func(a, b descendantWalkRow) int { return newestJobFirst(a.rec, b.rec) })
+	slices.SortFunc(rows, func(a, b descendantWalkRow) int { return jobview.CompareNewestFirst(a.rec, b.rec) })
 	total := len(rows)
-	if filter.Offset > 0 {
-		if filter.Offset >= len(rows) {
-			rows = nil
-		} else {
-			rows = rows[filter.Offset:]
-		}
-	}
-	if filter.Limit > 0 && len(rows) > filter.Limit {
-		rows = rows[:filter.Limit]
-	}
+	start, end := filter.Bounds(total)
+	rows = rows[start:end]
 
 	jobs := make([]jobListEntry, 0, len(rows))
 	for _, row := range rows {
@@ -128,7 +122,7 @@ type descendantWalkRow struct {
 // collectDescendantJobs reads node's store (leaf-lock), merges its rows into
 // merged with the owner-authoritative dedupe rule, then recurses into node's
 // LIVE direct children at depth+1.
-func (s *Session) collectDescendantJobs(node *Session, depth int, filter listFilter, merged map[string]descendantWalkRow) error {
+func (s *Session) collectDescendantJobs(node *Session, depth int, filter jobview.Filter, merged map[string]descendantWalkRow) error {
 	jm, err := sessionJobManager(node)
 	if err != nil {
 		// The caller's own store (depth 0) error is surfaced — a depth-0 failure
@@ -179,19 +173,15 @@ func (s *Session) collectDescendantJobs(node *Session, depth int, filter listFil
 	return nil
 }
 
-// liveSubagentSessions returns the live (non-closed) direct-child sessions. The
-// closed flag is read under each sub's own lock; the manager mutex is released
-// before any child store is touched, preserving the manager-outer/sub-inner
-// lock order and the leaf-lock discipline of the walk.
+// liveSubagentSessions returns the live (non-closed) direct-child sessions.
+// The walk releases the manager mutex after copying the child list, then
+// reads each closed flag under that child's mutex.
 func (s *Session) liveSubagentSessions() []*Session {
 	if s.subagents == nil {
 		return nil
 	}
 	s.subagents.mu.Lock()
-	subs := make([]*subagent, 0, len(s.subagents.subs))
-	for _, sub := range s.subagents.subs {
-		subs = append(subs, sub)
-	}
+	subs := s.subagents.children.Snapshot()
 	s.subagents.mu.Unlock()
 
 	live := make([]*Session, 0, len(subs))
@@ -265,10 +255,7 @@ func (s *Session) liveDirectSubagents() []*subagent {
 		return nil
 	}
 	s.subagents.mu.Lock()
-	subs := make([]*subagent, 0, len(s.subagents.subs))
-	for _, sub := range s.subagents.subs {
-		subs = append(subs, sub)
-	}
+	subs := s.subagents.children.Snapshot()
 	s.subagents.mu.Unlock()
 
 	live := make([]*subagent, 0, len(subs))
@@ -307,8 +294,6 @@ func liveSubagentSession(mgr *subagentManager, id string) *Session {
 	return sub.sess
 }
 
-var nestedFindJobRecord = findJobRecord
-
 func (s *Session) nestedOrLocalJobManager(jobID string) (*jobManager, *jobstore.JobRecord, error) {
 	local, err := sessionJobManager(s)
 	if err != nil {
@@ -319,10 +304,10 @@ func (s *Session) nestedOrLocalJobManager(jobID string) (*jobManager, *jobstore.
 		if forwarded != nil {
 			return local, forwarded, nil
 		}
-		rec, err := nestedFindJobRecord(local, jobID)
+		rec, err := findJobRecord(local, jobID)
 		return local, rec, err
 	}
-	rec, err := nestedFindJobRecord(owner, jobID)
+	rec, err := findJobRecord(owner, jobID)
 	if err != nil {
 		if errors.Is(err, jobstore.ErrStoreClosed) && forwarded != nil {
 			return local, forwarded, nil
@@ -558,57 +543,16 @@ func (jm *jobManager) recoverForwardedTerminalEvents() error {
 		return nil
 	}
 
-	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		return jm.shouldRecoverForwardedTerminalRecord(rec, parentJobID, parentDelegateID)
-	})
+	child := job.ChildJournal{
+		Store: jm.store, OwnerSessionID: jm.sessionID,
+		ParentJobID: parentJobID, ParentDelegateID: parentDelegateID,
+	}
+	replay, err := child.TerminalEvents(jm.now)
 	if err != nil {
 		return err
 	}
-	for _, rec := range recs {
-		startedAt := rec.StartedAt
-		if err := forward(jobstore.Event{
-			Kind:             jobstore.EventJobStarted,
-			TS:               startedAt,
-			JobID:            rec.JobID,
-			Type:             rec.Type,
-			Command:          rec.Command,
-			Background:       rec.Background,
-			Intent:           rec.Intent,
-			WorkingDir:       rec.WorkingDir,
-			Task:             rec.Task,
-			Description:      rec.Description,
-			ParentSessionID:  rec.ParentSessionID,
-			OwnerSessionID:   rec.OwnerSessionID,
-			VisibleToSession: rec.VisibleToSession,
-			ParentJobID:      rec.ParentJobID,
-			ParentDelegateID: rec.ParentDelegateID,
-			OriginTurnID:     rec.OriginTurnID,
-			OriginToolCallID: rec.OriginToolCallID,
-			OriginItemID:     rec.OriginItemID,
-			StartedAt:        &startedAt,
-			OutputPath:       rec.OutputPath,
-			Provenance:       provenance.Clone(rec.Provenance),
-		}); err != nil {
-			return err
-		}
-		finishedAt := jm.recoveredEventTime(rec)
-		if err := forward(jobstore.Event{
-			Kind:                   jobstore.EventJobFinished,
-			TS:                     finishedAt,
-			JobID:                  rec.JobID,
-			Status:                 rec.Status,
-			Reason:                 rec.Reason,
-			ExhaustionBudget:       rec.ExhaustionBudget,
-			ExhaustionLimit:        rec.ExhaustionLimit,
-			ExitCode:               rec.ExitCode,
-			EndedAt:                rec.EndedAt,
-			OutputBytes:            rec.OutputBytes,
-			StructuredResult:       rec.StructuredResult,
-			StructuredResultValid:  rec.StructuredResultValid,
-			StructuredResultReason: rec.StructuredResultReason,
-			TerminalGen:            rec.TerminalGen,
-			Provenance:             provenance.Clone(rec.Provenance),
-		}); err != nil {
+	for event := range replay {
+		if err := forward(event); err != nil {
 			return err
 		}
 	}
@@ -625,19 +569,21 @@ func (jm *jobManager) recoverForwardedPendingNotifications() error {
 		return nil
 	}
 
-	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		return rec.NotifyState == jobstore.NotifyPending && jm.shouldRecoverForwardedTerminalRecord(rec, parentJobID, parentDelegateID)
-	})
+	child := job.ChildJournal{
+		Store: jm.store, OwnerSessionID: jm.sessionID,
+		ParentJobID: parentJobID, ParentDelegateID: parentDelegateID,
+	}
+	recs, err := child.PendingNotifications()
 	if err != nil {
 		return err
 	}
 	for _, rec := range recs {
 		if err := forward(jobstore.Event{
 			Kind:        jobstore.EventJobNotificationPending,
-			TS:          jm.recoveredEventTime(rec),
+			TS:          job.RecoveredEventTime(rec, jm.now),
 			JobID:       rec.JobID,
 			TerminalGen: rec.TerminalGen,
-			Provenance:  provenance.Clone(recordNotificationProvenance(rec)),
+			Provenance:  provenance.Clone(delivery.RecordNotificationProvenance(rec)),
 		}); err != nil {
 			return err
 		}
@@ -645,39 +591,7 @@ func (jm *jobManager) recoverForwardedPendingNotifications() error {
 	return nil
 }
 
-func (jm *jobManager) shouldRecoverForwardedTerminalRecord(rec *jobstore.JobRecord, parentJobID, parentDelegateID string) bool {
-	if rec == nil ||
-		(rec.ParentJobID != parentJobID || rec.ParentDelegateID != parentDelegateID) ||
-		rec.OwnerSessionID != jm.sessionID ||
-		!rec.Status.IsTerminal() ||
-		rec.TerminalGen == "" {
-		return false
-	}
-	return rec.Status != jobstore.StatusFailed || rec.Reason != "forward_failed"
-}
-
-func (jm *jobManager) recoveredEventTime(rec *jobstore.JobRecord) time.Time {
-	if rec.EndedAt != nil {
-		return *rec.EndedAt
-	}
-	return jm.now()
-}
-
 var forwardEventAfterAppend func(*jobManager)
-
-// alreadyForwarded reports whether this journal already holds the forwarded
-// event: a job_started for the job, or a job_finished or job_notification_pending
-// for the same terminal generation. Child restore re-forwards every terminal
-// record the child owns so a forward interrupted by a crash is repaired; this
-// check is what keeps a completed forward from being repeated on each restore.
-func (jm *jobManager) alreadyForwarded(e jobstore.Event) (bool, error) {
-	switch e.Kind {
-	case jobstore.EventJobStarted, jobstore.EventJobFinished, jobstore.EventJobNotificationPending:
-	default:
-		return false, nil
-	}
-	return jm.store.HasJobEvent(e.Kind, e.JobID, e.TerminalGen)
-}
 
 func (jm *jobManager) forwardEvent(e jobstore.Event) error {
 	e.VisibleToSession = jm.sessionID
@@ -685,7 +599,7 @@ func (jm *jobManager) forwardEvent(e jobstore.Event) error {
 	// branch's repair scans; the live group identity stays in the owner's own
 	// journal, where only the owner's loss may reap it (#4843 review).
 	e.ProcessGroupID, e.ProcessStartTime = 0, nil
-	if held, err := jm.alreadyForwarded(e); err != nil {
+	if held, err := job.AlreadyForwarded(jm.store, e); err != nil {
 		return err
 	} else if held {
 		return nil
@@ -718,6 +632,6 @@ func (jm *jobManager) forwardEvent(e jobstore.Event) error {
 	if rec.OwnerSessionID != "" && rec.OwnerSessionID != jm.sessionID {
 		return nil
 	}
-	jm.enqueue(jobNotificationFromRecord(rec))
+	jm.enqueue(delivery.FromRecord(rec))
 	return nil
 }

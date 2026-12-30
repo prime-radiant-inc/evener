@@ -5,7 +5,7 @@
 //
 // Drawn from the icon family in currentColor so it inherits the button
 // variant's own color.
-import { Paperclip } from "lucide-react";
+import Paperclip from "lucide-react/icons/paperclip";
 import symbolStyles from "../../../../styles/actionSymbol.module.css";
 import { ICON_STROKE } from "../../../../widgets/internal/iconStroke";
 

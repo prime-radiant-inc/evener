@@ -19,15 +19,18 @@ var (
 
 type threadNameMutation struct {
 	projectKey string
+	// announce is the title change the hub owes the thread's subscribers. A
+	// live daemon announces its own rename; a stopped session has nobody else.
+	announce *appwire.ThreadNameChangedParams
 }
 
 func registerThreadNameSetHandler(server *appserver.Server, cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService) {
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerThreadNameSet, func(ctx context.Context, params appwire.ThreadNameSetParams) (appwire.EmptyResponse, error) {
-		return setThreadName(ctx, cfg, sources, navigation, params)
+		return setThreadName(ctx, server, cfg, sources, navigation, params)
 	})
 }
 
-func setThreadName(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, params appwire.ThreadNameSetParams) (appwire.EmptyResponse, error) {
+func setThreadName(ctx context.Context, server *appserver.Server, cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, params appwire.ThreadNameSetParams) (appwire.EmptyResponse, error) {
 	ref, err := appwire.ParseRef(params.Ref)
 	if err != nil {
 		return appwire.EmptyResponse{}, appwire.InvalidParams(err.Error())
@@ -43,7 +46,13 @@ func setThreadName(ctx context.Context, cfg hubcore.WebConfig, sources *appsourc
 		if err := refreshDaemonRestartRequiredError(ctx, cfg, params.Ref, "", ""); err != nil {
 			return threadNameMutation{}, err
 		}
-		return mutateThreadName(ctx, cfg, sources, ref, params, epoch)
+		mutation, err := mutateThreadName(ctx, cfg, sources, ref, params, epoch)
+		if err == nil && mutation.announce != nil {
+			// Still under target ownership, so subscribers get the frames in
+			// the order the saves committed.
+			broadcastLocalThread(server, mutation.announce.Ref, mutation.announce.ThreadID, appwire.NotifyThreadNameChanged, *mutation.announce)
+		}
+		return mutation, err
 	})
 	if err != nil {
 		return appwire.EmptyResponse{}, err
@@ -56,7 +65,7 @@ func mutateThreadName(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 	if ref.SourceID != appwire.LocalSourceID || threadNameIsLive(cfg, ref.ThreadID) || cfg.Past == nil {
 		return renameLiveThread(ctx, cfg, sources, ref, params, epoch)
 	}
-	entry, ok := cfg.Past.Find(ref.ThreadID)
+	entry, ok := cfg.Past.FindConversation(ref.ThreadID)
 	if !ok {
 		return renameLiveThread(ctx, cfg, sources, ref, params, epoch)
 	}
@@ -91,7 +100,13 @@ func mutateThreadName(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 	// OnChange notification it fires is consumed by the main wiring (see
 	// main.go), not by the rename completion below.
 	cfg.Past.UpdateMeta(entry.Row().ID, meta)
-	return threadNameMutation{projectKey: projectKeyForStateDir(entry.StateDir)}, nil
+	row := entry.Row()
+	return threadNameMutation{
+		projectKey: projectKeyForStateDir(entry.StateDir),
+		announce: &appwire.ThreadNameChangedParams{
+			ThreadID: row.ID, Ref: pastRowRef(cfg, row), Name: meta.Name, Source: meta.NameSource,
+		},
+	}, nil
 }
 
 func renameLiveThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, ref appwire.Ref, params appwire.ThreadNameSetParams, epoch uint64) (threadNameMutation, error) {
@@ -116,7 +131,7 @@ func refreshThreadNameMeta(cfg hubcore.WebConfig, ref appwire.Ref, name string) 
 	if ref.SourceID != appwire.LocalSourceID || cfg.Past == nil {
 		return mutation
 	}
-	entry, ok := cfg.Past.Find(ref.ThreadID)
+	entry, ok := cfg.Past.FindConversation(ref.ThreadID)
 	if !ok {
 		return mutation
 	}

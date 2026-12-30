@@ -4,8 +4,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/internal/loopbackguard"
 )
 
 func TestRedirectClearsRetiredHubAddr(t *testing.T) {
@@ -35,6 +39,37 @@ func TestRedirectClearsRetiredHubAddr(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("retired setting isolation: %v\n%s", err, out)
 	}
+}
+
+// TestRedirectKeepsProviderSettingsOnlyForLiveRuns re-executes this binary with
+// a provider key set: a default run must not see it, and a run that opts in to
+// real services must.
+func TestRedirectKeepsProviderSettingsOnlyForLiveRuns(t *testing.T) {
+	const helper = "EVENER_HUB_TEST_PROVIDER_ENV_HELPER"
+	key := envvars.OpenAICompatibleAPIKey
+	if want, ok := os.LookupEnv(helper); ok {
+		env := Redirect("evener-hub-provider-env-test-")
+		defer env.Discard()
+		if got := key.Getenv(); got != want {
+			t.Fatalf("%s = %q after Redirect, want %q", key.Name, got, want)
+		}
+		return
+	}
+	for _, tc := range []struct{ name, optIn, want string }{
+		{"default run", "EVENER_LIVE_TESTS=0", ""},
+		{"live tests", "EVENER_LIVE_TESTS=1", "a-key"},
+		{"an end-to-end switch", "EVENER_VOICE_RELAY_E2E=1", "a-key"},
+	} {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(withoutLiveSwitches(os.Environ()), RootVar+"="+t.TempDir(), key.Assignment("a-key"), tc.optIn, helper+"="+tc.want)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s: %v\n%s", tc.name, err, out)
+		}
+	}
+}
+
+func withoutLiveSwitches(environ []string) []string {
+	return slices.DeleteFunc(environ, func(entry string) bool { return loopbackguard.OptedIn([]string{entry}) })
 }
 
 // TestContainedInResolvesSymlinksAndTraversal pins the containment test every

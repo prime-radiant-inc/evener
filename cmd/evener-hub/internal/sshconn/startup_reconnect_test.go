@@ -8,7 +8,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,133 +40,6 @@ func startupTestHost() hostreg.Host {
 		IncarnationID: startupTestIncarnation,
 	}
 }
-
-// startupEventLog records lifecycle events without consuming them, so a test
-// can wait for one event and later assert another never arrived.
-type startupEventLog struct {
-	mu     sync.Mutex
-	events []Event
-}
-
-func (l *startupEventLog) record(ev Event) {
-	l.mu.Lock()
-	l.events = append(l.events, ev)
-	l.mu.Unlock()
-}
-
-func (l *startupEventLog) snapshot() []Event {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]Event(nil), l.events...)
-}
-
-// waitFor blocks until an event matching match has been recorded and returns
-// the first such event.
-func (l *startupEventLog) waitFor(t *testing.T, what string, match func(Event) bool) Event {
-	t.Helper()
-	var found Event
-	testwait.Until(t, what, func() bool {
-		for _, ev := range l.snapshot() {
-			if match(ev) {
-				found = ev
-				return true
-			}
-		}
-		return false
-	})
-	return found
-}
-
-func (l *startupEventLog) count(match func(Event) bool) int {
-	n := 0
-	for _, ev := range l.snapshot() {
-		if match(ev) {
-			n++
-		}
-	}
-	return n
-}
-
-// requireNone fails when any recorded event matches match.
-func (l *startupEventLog) requireNone(t *testing.T, what string, match func(Event) bool) {
-	t.Helper()
-	for _, ev := range l.snapshot() {
-		if match(ev) {
-			t.Fatalf("%s: %+v", what, ev)
-		}
-	}
-}
-
-func startupKind(kind EventKind) func(Event) bool {
-	return func(ev Event) bool { return ev.Kind == kind }
-}
-
-func startupState(state State) func(Event) bool {
-	return func(ev Event) bool { return ev.Kind == EventState && ev.State == state }
-}
-
-// startupSleepRecorder is the injected pacing sleep: it records every requested
-// delay and, while block is set, parks the caller until the test releases it or
-// its context ends. Parked loops can then be torn down exactly rather than after
-// a guessed margin.
-type startupSleepRecorder struct {
-	mu      sync.Mutex
-	delays  []time.Duration
-	entered chan time.Duration
-	release chan struct{}
-	block   bool
-	once    sync.Once
-}
-
-func newStartupSleepRecorder(block bool) *startupSleepRecorder {
-	return &startupSleepRecorder{
-		block:   block,
-		entered: make(chan time.Duration, 1),
-		release: make(chan struct{}),
-	}
-}
-
-func (s *startupSleepRecorder) sleep(ctx context.Context, d time.Duration) error {
-	s.mu.Lock()
-	s.delays = append(s.delays, d)
-	s.mu.Unlock()
-	select {
-	case s.entered <- d:
-	default:
-	}
-	if !s.block {
-		return nil
-	}
-	select {
-	case <-s.release:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// waitParked blocks until the loop reaches a pacing sleep.
-func (s *startupSleepRecorder) waitParked(t *testing.T, what string) time.Duration {
-	t.Helper()
-	select {
-	case d := <-s.entered:
-		return d
-	case <-time.After(testwait.Budget(t)):
-		t.Fatalf("timed out waiting for %s to park in backoff", what)
-		return 0
-	}
-}
-
-// wake releases every parked and future sleep.
-func (s *startupSleepRecorder) wake() { s.once.Do(func() { close(s.release) }) }
-
-func (s *startupSleepRecorder) recorded() []time.Duration {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]time.Duration(nil), s.delays...)
-}
-
-func startupIdentityJitter(d time.Duration) time.Duration { return d }
 
 // startupLoopState is one registered supervisor as the test observes it.
 type startupLoopState struct {
@@ -256,22 +128,6 @@ func (f *startupHostFixture) manager(t *testing.T, opts Options) *Manager {
 				"version":             f.version,
 				"launch_flags":        f.flags,
 			})
-		case strings.Contains(command, "api/health"):
-			if !f.running.Load() {
-				return nil, errors.New("connection refused")
-			}
-			return []byte(fmt.Sprintf(`{"version":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`, f.version)), nil
-		case strings.Contains(command, "lsof -ti :9180"):
-			if f.running.Load() {
-				return []byte("1234\n"), nil
-			}
-			return []byte(noListenerMarker), nil
-		case strings.Contains(command, "list-units"):
-			return []byte("evener-hub.service loaded inactive dead\n"), nil
-		case strings.Contains(command, "systemctl start"), strings.Contains(command, "systemctl restart"):
-			f.starts.Add(1)
-			f.running.Store(true)
-			return nil, nil
 		case strings.Contains(command, "cat >"), strings.Contains(command, "evener-install.XXXXXX"):
 			f.deploys.Add(1)
 			return nil, errors.New("unexpected deploy")
@@ -379,7 +235,6 @@ func TestStartReconnectValidationAndIdempotency(t *testing.T) {
 		var exited atomic.Int32
 		m := newTestManager(t, testRegistry(t, startupTestHost()), fr, Options{
 			sleep:           sleep.sleep,
-			jitter:          startupIdentityJitter,
 			superviseExited: func(string) { exited.Add(1) },
 		})
 		start := make(chan struct{})
@@ -427,7 +282,6 @@ func TestStartReconnectAttachesImmediatelyAndHandsOffToMidRunSupervise(t *testin
 	m := fixture.manager(t, Options{
 		OnEvent: log.record,
 		sleep:   sleep.sleep,
-		jitter:  startupIdentityJitter,
 	})
 	registered, ok := m.reg.Get("alpha")
 	if !ok {
@@ -520,7 +374,6 @@ func TestStartReconnectRetriesWithBoundedBackoff(t *testing.T) {
 	m := newTestManager(t, testRegistry(t, startupTestHost()), fr, Options{
 		OnEvent:     log.record,
 		sleep:       sleep.sleep,
-		jitter:      startupIdentityJitter,
 		BackoffBase: base,
 		BackoffMax:  limit,
 	})
@@ -579,7 +432,6 @@ func TestStartReconnectStopsOnTerminalError(t *testing.T) {
 	m := newTestManager(t, testRegistry(t, startupTestHost()), fr, Options{
 		OnEvent:         log.record,
 		sleep:           sleep.sleep,
-		jitter:          startupIdentityJitter,
 		superviseExited: func(string) { exited.Add(1) },
 	})
 
@@ -620,7 +472,6 @@ func TestStartReconnectStopsCleanlyOnCloseRemoveAndUpdate(t *testing.T) {
 		m := newTestManager(t, testRegistry(t, startupTestHost()), fr, Options{
 			OnEvent: log.record,
 			sleep:   sleep.sleep,
-			jitter:  startupIdentityJitter,
 		})
 		if err := m.StartReconnect("alpha"); err != nil {
 			t.Fatalf("StartReconnect: %v", err)
@@ -690,7 +541,6 @@ func TestEnsureRacingStartupReconnectPreservesOrRetiresLoop(t *testing.T) {
 		m := newTestManager(t, testRegistry(t, startupTestHost()), fr, Options{
 			OnEvent: log.record,
 			sleep:   sleep.sleep,
-			jitter:  startupIdentityJitter,
 		})
 		if err := m.StartReconnect("alpha"); err != nil {
 			t.Fatalf("StartReconnect: %v", err)
@@ -747,7 +597,6 @@ func TestEnsureRacingStartupReconnectPreservesOrRetiresLoop(t *testing.T) {
 		m := newTestManager(t, testRegistry(t, startupTestHost()), fr, Options{
 			OnEvent: log.record,
 			sleep:   sleep.sleep,
-			jitter:  startupIdentityJitter,
 		})
 		if err := m.StartReconnect("alpha"); err != nil {
 			t.Fatalf("StartReconnect: %v", err)

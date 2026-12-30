@@ -14,17 +14,6 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-func TestFuzzResolveFixtureStaysUnderTempRoot(t *testing.T) {
-	fixture := newFuzzResolveFixture(t, "../../ambient/path")
-	layout, err := ClassifyWorkspace(fixture.cwd, nil)
-	if err != nil {
-		t.Fatalf("ClassifyWorkspace(%q): %v", fixture.cwd, err)
-	}
-	if layout.WorktreeRoot != fixture.workspace {
-		t.Fatalf("ClassifyWorkspace(%q).WorktreeRoot = %q, want %q", fixture.cwd, layout.WorktreeRoot, fixture.workspace)
-	}
-}
-
 type fuzzResolveFixture struct {
 	root       string
 	workspace  string

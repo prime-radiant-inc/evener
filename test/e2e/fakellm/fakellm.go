@@ -59,6 +59,11 @@ type Server struct {
 	advertised []string
 	namerMu    sync.Mutex
 	namerHold  chan struct{}
+
+	// heldMu guards held, the channel every reply HoldFinish keeps open waits
+	// on. finishHeld closes it and starts another for later replies.
+	heldMu sync.Mutex
+	held   chan struct{}
 }
 
 // Call is one model request from the session loop, paused until the test
@@ -70,6 +75,7 @@ type Call struct {
 
 	toolCallID     string
 	affinityHeader string
+	holdFinish     bool
 	cancelled      <-chan struct{}
 	once           sync.Once
 	reply          chan reply
@@ -87,12 +93,13 @@ func (c *Call) Cancelled() <-chan struct{} { return c.cancelled }
 func (c *Call) AffinityHeader() string { return c.affinityHeader }
 
 type reply struct {
-	status    int
-	errorCode string
-	text      string
-	toolName  string
-	toolArgs  map[string]any
-	toolID    string
+	status     int
+	errorCode  string
+	text       string
+	toolName   string
+	toolArgs   map[string]any
+	toolID     string
+	holdFinish bool
 }
 
 // toolCallSeq mints tool-call ids. The id is the key a transcript pairs a
@@ -119,10 +126,12 @@ func NewOn(addr string) (*Server, error) {
 		listener: listener,
 		calls:    make(chan *Call),
 		closed:   make(chan struct{}),
+		held:     make(chan struct{}),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/models", s.handleModels)
 	mux.HandleFunc("/v1/chat/completions", s.handleChat)
+	mux.HandleFunc("POST /held-replies/finish", s.finishHeld)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fakellm: unexpected path "+r.URL.Path, http.StatusNotFound)
 	})
@@ -140,6 +149,11 @@ func (s *Server) Addr() string { return s.listener.Addr().String() }
 
 // BaseURL is the value to put in a providers.toml instance's base_url.
 func (s *Server) BaseURL() string { return "http://" + s.Addr() + "/v1" }
+
+// FinishHeldURL finishes every reply HoldFinish is keeping open, on a POST.
+// It is a URL because the driver that sees the live reply can be a browser
+// test in another process.
+func (s *Server) FinishHeldURL() string { return "http://" + s.Addr() + "/held-replies/finish" }
 
 // Close releases every paused call and shuts the listener down.
 func (s *Server) Close() {
@@ -192,12 +206,20 @@ func (c *Call) RespondToolCall(name string, args map[string]any) {
 	c.respond(reply{toolName: name, toolArgs: args, toolID: c.toolCallID})
 }
 
+// HoldFinish keeps this call's streamed answer open after its content, until
+// a POST to FinishHeldURL. The requester then has the whole text or tool call
+// in a round that cannot settle, which is the only time a reader is certain
+// to see it live: once a round's reply is recorded, the daemon drops the live
+// events it has yet to publish for it. Call it before answering.
+func (c *Call) HoldFinish() { c.holdFinish = true }
+
 // ToolCallID is the id a tool-call answer to this request will carry. It is
 // minted when the request arrives, so a caller can record it before it
 // answers.
 func (c *Call) ToolCallID() string { return c.toolCallID }
 
 func (c *Call) respond(r reply) {
+	r.holdFinish = c.holdFinish
 	c.once.Do(func() {
 		c.reply <- r
 		close(c.reply)
@@ -352,7 +374,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		writeReply(w, stream, reply{text: autoNameJSON})
+		s.writeReply(w, r, stream, reply{text: autoNameJSON})
 		return
 	}
 
@@ -378,14 +400,22 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	select {
 	case rep := <-call.reply:
-		writeReply(w, stream, rep)
+		s.writeReply(w, r, stream, rep)
 	case <-r.Context().Done():
 		// The daemon gave up (interrupt cancels the in-flight model call).
 	case <-s.closed:
 	}
 }
 
-func writeReply(w http.ResponseWriter, stream bool, rep reply) {
+func (s *Server) finishHeld(w http.ResponseWriter, _ *http.Request) {
+	s.heldMu.Lock()
+	close(s.held)
+	s.held = make(chan struct{})
+	s.heldMu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) writeReply(w http.ResponseWriter, r *http.Request, stream bool, rep reply) {
 	if rep.status != 0 {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(rep.status)
@@ -395,7 +425,7 @@ func writeReply(w http.ResponseWriter, stream bool, rep reply) {
 		return
 	}
 	if stream {
-		writeSSE(w, rep)
+		s.writeSSE(w, r, rep)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -426,7 +456,12 @@ func nonStreamBody(rep reply) []byte {
 	return out
 }
 
-func writeSSE(w http.ResponseWriter, rep reply) {
+func (s *Server) writeSSE(w http.ResponseWriter, r *http.Request, rep reply) {
+	// Taken before any content is sent, so a finish that answers that content
+	// always reaches this reply.
+	s.heldMu.Lock()
+	held := s.held
+	s.heldMu.Unlock()
 	w.Header().Set("Content-Type", "text/event-stream")
 	flusher, _ := w.(http.Flusher)
 	flush := func() {
@@ -452,7 +487,16 @@ func writeSSE(w http.ResponseWriter, rep reply) {
 			"usage":   map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
 		},
 	}
-	for _, chunk := range chunks {
+	for i, chunk := range chunks {
+		if i > 0 && rep.holdFinish {
+			select {
+			case <-held:
+			case <-r.Context().Done():
+				return
+			case <-s.closed:
+				return
+			}
+		}
 		encoded, err := json.Marshal(chunk)
 		if err != nil {
 			return

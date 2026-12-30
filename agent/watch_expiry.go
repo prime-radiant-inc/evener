@@ -8,7 +8,9 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	watchpkg "primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/internal/shorthash"
 )
@@ -35,18 +37,18 @@ func (jm *jobManager) expireJobWatchesLocked(jobID string) ([]jobstore.Event, []
 		if key.Target != jobID {
 			continue
 		}
-		registryEvents = append(registryEvents, watchClearedEvent(jm, cfg, "auto_removed_terminal", cfg.deliveries))
+		registryEvents = append(registryEvents, watchClearedEvent(jm, cfg, "auto_removed_terminal", cfg.accounting.Deliveries()))
 		expired = append(expired, expiredJobWatch{key: key, cfg: cfg, endReason: "auto_removed_terminal"})
 	}
 
 	return registryEvents, expired, root.Provenance
 }
 
-func (jm *jobManager) completeExpiredJobWatchesLocked(jobID string, expired []expiredJobWatch, rootProvenance *provenance.Causal) ([]jobNotification, []watchSendDelivery) {
+func (jm *jobManager) completeExpiredJobWatchesLocked(jobID string, expired []expiredJobWatch, rootProvenance *provenance.Causal) ([]delivery.JobNotification, []watchSendDelivery) {
 	if len(expired) == 0 {
 		return nil, nil
 	}
-	var notifications []jobNotification
+	var notifications []delivery.JobNotification
 	var deliveries []watchSendDelivery
 	root := events.SessionEvent{SessionID: jm.sessionID, Provenance: provenance.Clone(rootProvenance)}
 	endStatus, endReason, endOutputBytes := jm.terminalJobFactsLocked(jobID)
@@ -70,7 +72,7 @@ func (jm *jobManager) completeExpiredJobWatchesLocked(jobID string, expired []ex
 			// only thing that ever tells it to stop waiting.
 			//
 			// It is teardown, not a condition fire, which settles both accounting
-			// questions: it is not counted into cfg.deliveries (that count is what
+			// questions: it is not counted into cfg.accounting.Deliveries() (that count is what
 			// reports "this watch never matched" to job_list), and it carries no
 			// self-influence depth (a runaway fuse drop would silently reopen the
 			// hole this frame exists to close, and one frame from a config that is
@@ -99,7 +101,7 @@ func (jm *jobManager) completeExpiredJobWatchesLocked(jobID string, expired []ex
 // per send frame built, so a send that fired and is still in flight counts as
 // spoken even though nothing has settled yet.
 func watchEverDelivered(cfg *watchConfig) bool {
-	return cfg != nil && (cfg.deliveries > 0 || cfg.nextUpdateSeq > 0)
+	return cfg != nil && (cfg.accounting.Deliveries() > 0 || cfg.nextUpdateSeq > 0)
 }
 
 // noticeUnrestoredWatchEnds is the restart-side half of the watch teardown
@@ -167,7 +169,7 @@ func (jm *jobManager) noticeUnrestoredWatchEnds() error {
 			trigger = "watch ended: Manager runtime restarted; observation of " + watch.HubRef + " stopped, re-register if still needed"
 		} else if watch.SourceDelegateID != "" {
 			trigger = watchLostAtRestartDelegateMessage(watch.SourceDelegateID)
-		} else if isWatchSessionTarget(watch.Target) {
+		} else if watchpkg.IsSessionTarget(watch.Target) {
 			// A session-target watch (source "self" or "parent") has no job
 			// record: its target is this session's own live event stream, not a
 			// job with a terminal outcome. recs[watch.Target] would never match
@@ -185,16 +187,16 @@ func (jm *jobManager) noticeUnrestoredWatchEnds() error {
 				trigger = watchEndedUnfiredMessage(watch.Target, rec.Status, rec.Reason, rec.OutputBytes)
 			}
 		}
-		// A detached config, like the one restoreWatchSendPendingFrom rebuilds for
+		// A detached config, like the one restoreWatchSendPending rebuilds for
 		// a pending frame: enough identity for the send rail to route and settle
 		// this one frame, and never registered in jm.watches.
 		cfg := &watchConfig{
 			watchID:            watch.WatchID,
-			sourcePublic:       watchPublicSource(watch.Source, watch.Target),
+			sourcePublic:       watchpkg.PublicSource(watch.Source, watch.Target),
 			receiverSessionID:  watch.ReceiverSessionID,
 			receiverDelegateID: watch.ReceiverDelegateID,
 			target:             watch.Target,
-			send:               &watchSendArgs{To: watch.SendTo},
+			send:               &watchpkg.Send{To: watch.SendTo},
 			generation:         watch.Generation,
 			pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
 			sourceDelegateID:   watch.SourceDelegateID,
@@ -263,7 +265,7 @@ func (jm *jobManager) notifyRestartCancelledCallbackWatches() error {
 			errs = append(errs, fmt.Errorf("route callback cancellation notification to session %q: no system-notification route", receiver))
 			continue
 		}
-		jm.enqueue(jobNotification{Kind: jobNotificationKindWatch, Status: jobNotificationEventWatch, Reason: callbackWatchesCancelledAtRestartMessage})
+		jm.enqueue(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, Status: delivery.JobNotificationEventWatch, Reason: callbackWatchesCancelledAtRestartMessage})
 	}
 	return errors.Join(errs...)
 }

@@ -2,97 +2,61 @@ package agent
 
 import (
 	"errors"
-	"fmt"
-	"slices"
-	"sync"
-	"time"
+
+	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
-// subagentManager owns the parent session's child-subagent map. It exists to
-// break the subagent⇄session back-reference cycle: a subagent no longer holds a
-// back-reference to its parent *Session, and the parent reaches its children
-// only through this manager. (A subagent still holds sub.sess, its own child
-// *Session, as downward composition.)
+// subagentManager coordinates the child registry with the parent's lock tracer.
 //
-// Lock ordering: the manager mutex is the OUTER lock and each sub.mu is the
-// INNER lock. Callers that need both must take the manager mutex first. The
-// manager mutex is never held while calling into a child's *Session (e.g.
-// teardownChildSession), which would deadlock against the child's own locking.
+// Close takes the manager mutex under Session.mu. Reconstruction holds the
+// manager mutex while taking delegateTreeController.mu. Live paths release
+// the manager mutex before taking sub.mu or calling into a child's Session.
 type subagentManager struct {
-	mu             sync.Mutex
-	subs           map[string]*subagent
-	reconstructing map[string]*subagentReconstruction
-	closing        bool
+	mu       locktrace.Mutex
+	children children.Registry[*subagent]
 	// testBeforeReconstructionWait observes the exact parent-close join boundary.
 	// Nil in production.
 	testBeforeReconstructionWait func()
-	// maxRetainedTerminal bounds how many terminal records (completed|failed|
-	// cancelled) the manager retains per parent; a closed record still counts until
-	// reclaimed. Enforced at spawn time via reserveSlot, which GCs reclaimable
-	// records before failing loudly.
-	maxRetainedTerminal int
 }
 
 // defaultMaxRetainedTerminal is the default cap on retained terminal child records.
 const defaultMaxRetainedTerminal = 2048
 
-var errSubagentManagerClosing = errors.New("session is closed")
+// Lock rule names distinguish the manager from the children it tracks.
+const (
+	subagentManagerLockRule = "subagentManager.mu"
+	subagentLockRule        = "subagent.mu"
+)
 
-// newSubagentManager creates a manager. limit bounds retained terminal records; limit <= 0 selects the default (defaultMaxRetainedTerminal).
-func newSubagentManager(limit int) *subagentManager {
-	if limit <= 0 {
-		limit = defaultMaxRetainedTerminal
-	}
+func newSubagentManager(tracer *locktrace.Tracer) *subagentManager {
 	return &subagentManager{
-		subs:                map[string]*subagent{},
-		reconstructing:      map[string]*subagentReconstruction{},
-		maxRetainedTerminal: limit,
+		mu: locktrace.Mutex{Rule: subagentManagerLockRule, Tracer: tracer},
 	}
 }
 
-type subagentReconstruction struct {
-	done chan struct{}
-	sub  *subagent
-	err  error
-}
-
-func (r *subagentReconstruction) wait() (*subagent, error) {
-	<-r.done
-	return r.sub, r.err
+// childLock reports to the manager's tracer. A notification drive turn
+// holds the child's mutex while taking Session.mu.
+func (m *subagentManager) childLock() locktrace.Mutex {
+	return locktrace.Mutex{Rule: subagentLockRule, Tracer: m.mu.Tracer}
 }
 
 // track registers a subagent under its id.
 func (m *subagentManager) track(sub *subagent) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.subs[sub.id] = sub
+	m.children.Track(sub.id, sub)
 }
 
-func (m *subagentManager) beginReconstruction(childID string) (*subagent, *subagentReconstruction, bool, error) {
+func (m *subagentManager) beginReconstruction(childID string) (*subagent, *children.Reconstruction[*subagent], bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closing {
-		return nil, nil, false, errSubagentManagerClosing
-	}
-	if pending := m.reconstructing[childID]; pending != nil {
-		return nil, pending, false, nil
-	}
-	if existing := m.subs[childID]; existing != nil {
-		return existing, nil, false, nil
-	}
-	pending := &subagentReconstruction{done: make(chan struct{})}
-	m.reconstructing[childID] = pending
-	return nil, pending, true, nil
+	return m.children.BeginReconstruction(childID)
 }
 
-func (m *subagentManager) finishReconstruction(childID string, pending *subagentReconstruction, sub *subagent, err error) {
+func (m *subagentManager) finishReconstruction(childID string, pending *children.Reconstruction[*subagent], sub *subagent, err error) {
 	m.mu.Lock()
-	if m.reconstructing[childID] == pending {
-		delete(m.reconstructing, childID)
-	}
-	pending.sub = sub
-	pending.err = err
-	close(pending.done)
+	m.children.FinishReconstruction(childID, pending, sub, err)
 	m.mu.Unlock()
 }
 
@@ -102,14 +66,7 @@ func (m *subagentManager) finishReconstruction(childID string, pending *subagent
 func (m *subagentManager) trackIfAbsent(sub *subagent) (*subagent, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closing {
-		return nil, false, errSubagentManagerClosing
-	}
-	if existing := m.subs[sub.id]; existing != nil {
-		return existing, false, nil
-	}
-	m.subs[sub.id] = sub
-	return sub, true, nil
+	return m.children.TrackIfAbsent(sub.id, sub)
 }
 
 // admitReconstructed makes a restored runtime visible only after bind accepts
@@ -118,43 +75,25 @@ func (m *subagentManager) trackIfAbsent(sub *subagent) (*subagent, bool, error) 
 func (m *subagentManager) admitReconstructed(sub *subagent, bind func(*subagent) error) (*subagent, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closing {
-		return nil, false, errSubagentManagerClosing
-	}
 	if sub == nil || sub.sess == nil {
-		return nil, false, errors.New("restored delegate runtime is unavailable")
+		return m.children.AdmitReconstructed("", nil, bind)
 	}
-	tracked := sub
-	inserted := true
-	if existing := m.subs[sub.id]; existing != nil {
-		tracked = existing
-		inserted = false
-	}
-	if tracked == nil || tracked.sess == nil {
-		return nil, false, errors.New("delegate session collision with unavailable retained runtime")
-	}
-	if err := bind(tracked); err != nil {
-		return nil, false, err
-	}
-	if inserted {
-		m.subs[sub.id] = sub
-	}
-	return tracked, inserted, nil
+	return m.children.AdmitReconstructed(sub.id, sub, func(selected *subagent) error {
+		if selected.sess == nil {
+			return errors.New("delegate session collision with unavailable retained runtime")
+		}
+		return bind(selected)
+	})
 }
 
 func (m *subagentManager) waitForReconstructions() {
 	m.mu.Lock()
-	pending := make([]*subagentReconstruction, 0, len(m.reconstructing))
-	for _, reconstruction := range m.reconstructing {
-		pending = append(pending, reconstruction)
-	}
+	pending := m.children.Pending()
 	m.mu.Unlock()
 	if m.testBeforeReconstructionWait != nil {
 		m.testBeforeReconstructionWait()
 	}
-	for _, reconstruction := range pending {
-		_, _ = reconstruction.wait()
-	}
+	pending.Wait()
 }
 
 // get returns the subagent for id, or nil if absent. This is the single locked
@@ -163,14 +102,14 @@ func (m *subagentManager) waitForReconstructions() {
 func (m *subagentManager) get(id string) *subagent {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.subs[id]
+	return m.children.Get(id)
 }
 
 // remove deletes the subagent for id.
 func (m *subagentManager) remove(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.subs, id)
+	m.children.Remove(id)
 }
 
 // removeSession removes only the exact resident child. A concurrently restored
@@ -178,16 +117,14 @@ func (m *subagentManager) remove(id string) {
 func (m *subagentManager) removeSession(id string, session *Session) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if sub := m.subs[id]; sub != nil && sub.sess == session {
-		delete(m.subs, id)
-	}
+	m.children.RemoveIf(id, func(sub *subagent) bool { return sub.sess == session })
 }
 
 func (m *subagentManager) sessions() []*Session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	sessions := make([]*Session, 0, len(m.subs))
-	for _, sub := range m.subs {
+	sessions := make([]*Session, 0, m.children.Len())
+	for _, sub := range m.children.All() {
 		if sub != nil && sub.sess != nil {
 			sessions = append(sessions, sub.sess)
 		}
@@ -204,8 +141,8 @@ func (m *subagentManager) sessions() []*Session {
 func (m *subagentManager) directSubagents() []*subagent {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	subs := make([]*subagent, 0, len(m.subs))
-	for _, sub := range m.subs {
+	subs := make([]*subagent, 0, m.children.Len())
+	for _, sub := range m.children.All() {
 		if sub != nil && sub.sess != nil {
 			subs = append(subs, sub)
 		}
@@ -219,13 +156,7 @@ func (m *subagentManager) directSubagents() []*subagent {
 func (m *subagentManager) drainForClose() []*subagent {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.closing = true
-	subs := make([]*subagent, 0, len(m.subs))
-	for id, sub := range m.subs {
-		subs = append(subs, sub)
-		delete(m.subs, id)
-	}
-	return subs
+	return m.children.DrainForClose()
 }
 
 // hasRunningChildren reports whether any tracked child has unfinished work:
@@ -235,14 +166,11 @@ func (m *subagentManager) drainForClose() []*subagent {
 // must refuse while any of these hold instead of abandoning the child.
 func (m *subagentManager) hasRunningChildren() bool {
 	m.mu.Lock()
-	if len(m.reconstructing) != 0 {
+	if m.children.PendingCount() != 0 {
 		m.mu.Unlock()
 		return true
 	}
-	subs := make([]*subagent, 0, len(m.subs))
-	for _, sub := range m.subs {
-		subs = append(subs, sub)
-	}
+	subs := m.children.Snapshot()
 	m.mu.Unlock()
 	for _, sub := range subs {
 		sub.mu.Lock()
@@ -267,106 +195,4 @@ func (m *subagentManager) hasRunningChildren() bool {
 		}
 	}
 	return false
-}
-
-// countsTowardCap reports whether a record occupies a retention slot: a terminal
-// record (completed|failed|cancelled) whose close has not timed out. running
-// children and close-timed-out records never count, so they cannot deadlock
-// spawns. A closed record DOES count (it is terminal history) but is reclaimed
-// first by the GC.
-func countsTowardCap(status SubagentStatus, closeTimedOut bool) bool {
-	return terminalStatus(status) && !closeTimedOut
-}
-
-// retentionState is a per-sub snapshot taken under that sub's mutex, used by the
-// cap GC so it never holds a sub.mu across the manager-level bookkeeping loop.
-type retentionState struct {
-	id          string
-	status      SubagentStatus
-	consumed    bool
-	endedAt     time.Time
-	closed      bool
-	reclaimable bool // closed, or a consumed terminal run — safe to evict
-}
-
-// reserveSlot enforces the retained-terminal cap before a new child is tracked.
-// Counting only terminal records (countsTowardCap), it GCs reclaimable records —
-// closed first, then consumed completed|failed|cancelled — oldest by endedAt, until
-// the terminal count drops below the cap. If the count is still at the cap with no
-// reclaimable record left (every counted record holds an unconsumed result), it
-// returns an error naming the remedy and reclaims nothing.
-//
-// It returns the evicted records so the CALLER can close their child Sessions
-// OUTSIDE the manager mutex (a consumed terminal child's Session is still live; an
-// already-closed one closes idempotently) — the manager mutex must never be held
-// while a child Session closes. The mutex is the outer lock; each sub.mu is taken
-// only briefly to snapshot, never held across the loop.
-func (m *subagentManager) reserveSlot() (evicted []*subagent, err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	states := make([]retentionState, 0, len(m.subs))
-	counted := 0
-	for id, sub := range m.subs {
-		sub.mu.Lock()
-		status := sub.status
-		consumed := sub.resultConsumed
-		closed := sub.closed
-		closeTimedOut := sub.closeTimedOut
-		var endedAt time.Time
-		if sub.endedAt != nil {
-			endedAt = *sub.endedAt
-		}
-		sub.mu.Unlock()
-		if !countsTowardCap(status, closeTimedOut) {
-			continue
-		}
-		counted++
-		states = append(states, retentionState{
-			id:          id,
-			status:      status,
-			consumed:    consumed,
-			endedAt:     endedAt,
-			closed:      closed,
-			reclaimable: closed || consumed,
-		})
-	}
-
-	if counted < m.maxRetainedTerminal {
-		return nil, nil
-	}
-
-	// Reclaim oldest-first, closed before consumed-terminal, until below the cap.
-	reclaimable := make([]retentionState, 0, len(states))
-	for _, st := range states {
-		if st.reclaimable {
-			reclaimable = append(reclaimable, st)
-		}
-	}
-	slices.SortFunc(reclaimable, func(a, b retentionState) int {
-		if a.closed != b.closed {
-			if a.closed {
-				return -1 // closed records evicted before consumed terminal ones
-			}
-			return 1
-		}
-		return a.endedAt.Compare(b.endedAt)
-	})
-
-	need := counted - m.maxRetainedTerminal + 1 // free enough to leave room for the new child
-	if len(reclaimable) < need {
-		return nil, fmt.Errorf("retained delegate limit reached (%d): finished delegate sessions are still finalizing; retry after job records finish before spawning another delegate", m.maxRetainedTerminal)
-	}
-	for i := range need {
-		id := reclaimable[i].id
-		evicted = append(evicted, m.subs[id])
-		delete(m.subs, id)
-	}
-	return evicted, nil
-}
-
-// terminalStatus reports whether a status is a finished run outcome
-// (completed|failed|cancelled|exhausted) — one with a result to surface.
-func terminalStatus(status SubagentStatus) bool {
-	return status.IsTerminal()
 }

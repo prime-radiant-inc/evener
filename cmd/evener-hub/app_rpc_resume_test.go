@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -80,6 +82,36 @@ func makeResumeSession(t *testing.T, root, sessionID, profileID, model string) (
 	}
 	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	return stateDir, past
+}
+
+// A resumed daemon learns which MCP config files the user names now, apart from the
+// ones the project's launch settings name.
+func TestResumeTellsTheDaemonWhichMCPFilesTheUserNames(t *testing.T) {
+	root, launchRoot := t.TempDir(), t.TempDir()
+	sessionID := "02wMz5Txv1C3Hut0M8GCeB"
+	_, past := makeResumeSession(t, root, sessionID, "openai", "gpt-4o")
+	entry, ok := past.Find(sessionID)
+	if !ok {
+		t.Fatal("session not indexed")
+	}
+	dir := entry.Row().WorkingDir
+	mine, projects := filepath.Join(dir, "mine.json"), filepath.Join(dir, "tools.json")
+	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), fmt.Sprintf("mcp_configs = [%q]", mine))
+	writeMCPConfigLayer(t, filepath.Join(dir, ".evener", "launch.toml"), `mcp_configs = ["tools.json"]`)
+	approveLaunchFile(t, launchRoot, dir, "launch.toml")
+
+	req, err := resumeRequestForConfig(hubcore.WebConfig{Past: past, LaunchConfigRoot: launchRoot}, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := map[string][]string{}
+	args := buildResumeArgs(req)
+	for i, arg := range args[:len(args)-1] {
+		named[arg] = append(named[arg], args[i+1])
+	}
+	if !slices.Contains(named["--mcp-config"], mine) || !slices.Equal(named["--project-mcp-config"], []string{projects}) {
+		t.Fatalf("resume argv %q: want %s as the user's and %s as the project's", args, mine, projects)
+	}
 }
 
 func TestResumeRequestForConfigPassesThroughOpenAIProfileID(t *testing.T) {
@@ -182,10 +214,9 @@ func TestResumeRequestForConfigCarriesLaunchAPILog(t *testing.T) {
 	}
 }
 
-// TestResumeRequestForConfigUsesRestoreRootWhenWorktreeActive proves the
-// native worktree tools spec §7 "Hub consumers" migration: a session
-// actively inside a worktree must resume with `--dir` set to its restore
-// root, not the worktree path — Task 18's resume re-entry logic takes the
+// TestResumeRequestForConfigUsesRestoreRootWhenWorktreeActive proves that a
+// session actively inside a worktree must resume with `--dir` set to its
+// restore root, not the worktree path — the resume re-entry logic takes the
 // session back into the worktree itself; hub-driven `--dir` must not launch
 // straight into it (or a deleted corpse of it), bypassing the lock and
 // validation rules.
@@ -232,7 +263,8 @@ func TestHubRPCThreadResumeSpawnsAndReadsDaemon(t *testing.T) {
 	})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		if params.Ref != "" && params.Ref != "local:th_resumed" {
-			t.Fatalf("ref=%q", params.Ref)
+			t.Errorf("ref=%q", params.Ref)
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{Thread: resumed}, nil
 	})
@@ -243,7 +275,8 @@ func TestHubRPCThreadResumeSpawnsAndReadsDaemon(t *testing.T) {
 	spawner := &fakeRPCSpawner{
 		resume: func(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.SessionID != "sess_old" {
-				t.Fatalf("resume session=%q", req.SessionID)
+				t.Errorf("resume session=%q", req.SessionID)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			entry := rendezvous.Entry{
 				// The probe, not this PID, decides whether the entry is
@@ -464,7 +497,8 @@ func TestHubRPCThreadResumeConfirmsSpawnAfterDiscoveryFailure(t *testing.T) {
 				}
 				if fault == "listing" || fault == "confirmed" {
 					if err := os.WriteFile(filepath.Join(runDir, "1.json"), []byte("{"), 0o600); err != nil {
-						t.Fatal(err)
+						t.Error(err)
+						return rendezvous.Entry{}, errCallbackCheckFailed
 					}
 				}
 				return entry, nil
@@ -630,7 +664,8 @@ func TestHubRPCThreadResumeReplacesIncompatibleRosterDaemon(t *testing.T) {
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.SessionID != sessionID {
-				t.Fatalf("resume session=%q", req.SessionID)
+				t.Errorf("resume session=%q", req.SessionID)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			resumeCalls++
 			entry := rendezvous.Entry{
@@ -671,8 +706,7 @@ func TestHubRPCThreadResumeReplacesIncompatibleRosterDaemon(t *testing.T) {
 // while the daemon it is replacing is still running, so the operator's only
 // way forward is to stop that process. The hub holds its pid and address in
 // the roster at the moment it refuses to reuse it; the failure must hand both
-// over instead of leaving the operator to find the holder with lsof (kata
-// ew86, demonstrated live against a real v1 daemon).
+// over.
 func TestHubRPCThreadResumeNamesLiveIncompatibleDaemonWhenReplacementFails(t *testing.T) {
 	const (
 		sessionID   = "sess_old"
@@ -807,17 +841,15 @@ func TestHubRPCThreadResumeRelaysReturnedSourceThread(t *testing.T) {
 			Delta:    "after resume",
 		}),
 	}
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyOverlayDelta {
-			t.Fatalf("method=%q", got.Method)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for resume relay notification")
+	got := testwait.Receive(t, "the resume relay notification", client.Notifications())
+	if got.Method != appwire.NotifyOverlayDelta {
+		t.Fatalf("method=%q", got.Method)
 	}
 }
 
-func TestHubRPCTurnStartBlocksUnknownMutationWhenAutoResumeFails(t *testing.T) {
+// A turn/start whose session could not be started was taken by no daemon, so its
+// caller keeps it as unsent and offers it again.
+func TestHubRPCTurnStartIsNotAcceptedWhenAutoResumeFails(t *testing.T) {
 	oldResolve, oldResume := resolveTurnStartSource, resumeTurnStartThread
 	t.Cleanup(func() {
 		resolveTurnStartSource, resumeTurnStartThread = oldResolve, oldResume
@@ -873,20 +905,9 @@ func TestHubRPCTurnStartBlocksUnknownMutationWhenAutoResumeFails(t *testing.T) {
 				ClientMutationID: mutationID,
 			})
 
-			var wire appwire.WireError
-			if !errors.As(err, &wire) {
-				t.Fatalf("TurnStart error %T=%v, want WireError", err, err)
-			}
-			data, ok := wire.Data.(appwire.ErrorData)
-			if !ok ||
-				wire.Code != appwire.CodeInternalError ||
-				wire.Message != resumeMessage ||
-				data.EvenerErrorInfo != appwire.ErrorMutationOutcomeUnknown ||
-				data.ClientMutationID != mutationID ||
-				data.MutationOutcome != appwire.MutationOutcomeUnknown ||
-				data.RetryDisposition != appwire.RetryDispositionBlocked ||
-				data.Cause != "persistenceUnavailable" {
-				t.Fatalf("wire code=%d message=%q data=%#v", wire.Code, wire.Message, wire.Data)
+			requireUnsentForRetry(t, err, mutationID)
+			if wire, _ := errors.AsType[appwire.WireError](err); wire.Message != resumeMessage {
+				t.Fatalf("message=%q, want the resume's own", wire.Message)
 			}
 			if resumeCalls != 1 {
 				t.Fatalf("resume calls=%d, want 1", resumeCalls)
@@ -921,7 +942,8 @@ func TestHubRPCTurnStartResumesPastThread(t *testing.T) {
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.WorkingDir != workingDir {
-				t.Fatalf("resume request=%+v", req)
+				t.Errorf("resume request=%+v", req)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			entry := rendezvous.Entry{
 				PID:        106,
@@ -967,7 +989,8 @@ func TestHubRPCTurnStartResumesPastThreadAfterRelaySubscribeUnavailable(t *testi
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.WorkingDir != workingDir {
-				t.Fatalf("resume request=%+v", req)
+				t.Errorf("resume request=%+v", req)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			return rendezvous.Entry{
 				Protocol:   appwire.ProtocolVersion,
@@ -1086,7 +1109,8 @@ func TestHubRPCTurnStartResumesPastThreadAndRelaysNotifications(t *testing.T) {
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.WorkingDir != workingDir {
-				t.Fatalf("resume request=%+v", req)
+				t.Errorf("resume request=%+v", req)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			entry := rendezvous.Entry{
 				PID:        107,
@@ -1118,13 +1142,9 @@ func TestHubRPCTurnStartResumesPastThreadAndRelaysNotifications(t *testing.T) {
 		Delta:    "live update",
 	})
 
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyOverlayDelta {
-			t.Fatalf("method=%q", got.Method)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for resumed turn notification")
+	got := testwait.Receive(t, "the resumed turn notification", client.Notifications())
+	if got.Method != appwire.NotifyOverlayDelta {
+		t.Fatalf("method=%q", got.Method)
 	}
 }
 
@@ -1182,7 +1202,8 @@ func TestHubRPCTurnStartResumesPastThreadAfterLocalTransportError(t *testing.T) 
 			spawner := &fakeRPCSpawner{
 				resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 					if req.WorkingDir != workingDir {
-						t.Fatalf("resume request=%+v", req)
+						t.Errorf("resume request=%+v", req)
+						return rendezvous.Entry{}, errCallbackCheckFailed
 					}
 					resumeCalled = true
 					entry := rendezvous.Entry{
@@ -1200,7 +1221,8 @@ func TestHubRPCTurnStartResumesPastThreadAfterLocalTransportError(t *testing.T) 
 					writeRendezvous(t, runDir, entry)
 					if refreshFailure {
 						if err := os.WriteFile(filepath.Join(runDir, "1.json"), []byte("{"), 0600); err != nil {
-							t.Fatal(err)
+							t.Error(err)
+							return rendezvous.Entry{}, errCallbackCheckFailed
 						}
 					}
 
@@ -1318,5 +1340,27 @@ func TestHubRPCTurnStartDoesNotResumeUnknownNonLocalRef(t *testing.T) {
 	}
 	if resumes != 0 {
 		t.Fatalf("ResumeThread calls=%d, want 0 (gate must reject unknown non-local ref)", resumes)
+	}
+}
+
+// A resume keeps the worktree_dir saved with the session: the launch.toml in
+// force now is not passed to the daemon.
+func TestResumeArgsKeepSavedWorktreeDir(t *testing.T) {
+	root := t.TempDir()
+	sessionID := hubtest.SessionID(t)
+	_, past := makeResumeSession(t, root, sessionID, "openai", "gpt-4o")
+	launchRoot := filepath.Join(root, "launchroot")
+	if err := os.MkdirAll(launchRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte("worktree_dir = \".elsewhere\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	req, err := resumeRequestForConfig(hubcore.WebConfig{Past: past, LaunchConfigRoot: launchRoot}, sessionID)
+	if err != nil {
+		t.Fatalf("resumeRequestForConfig: %v", err)
+	}
+	if args := buildResumeArgs(req); slices.Contains(args, "--worktree-dir") {
+		t.Fatalf("resume args override the saved worktree_dir: %v", args)
 	}
 }

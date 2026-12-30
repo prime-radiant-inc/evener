@@ -74,7 +74,7 @@ func BenchmarkDataURI(b *testing.B) {
 }
 
 func TestIsImageFile(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	tests := []struct {
 		path string
 		want bool
@@ -302,8 +302,7 @@ func TestNormalizeImageAcceptsAGIFWithoutTrailer(t *testing.T) {
 }
 
 func TestExpandTilde(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a
-	// shared t, and its subtests call t.Setenv.
+	// Not parallel: its subtests call t.Setenv.
 	t.Run("no tilde prefix returns trimmed input", func(t *testing.T) {
 		if got := ExpandTilde("  relative/path  "); got != "relative/path" {
 			t.Errorf("ExpandTilde = %q, want %q", got, "relative/path")
@@ -331,8 +330,7 @@ func TestExpandTilde(t *testing.T) {
 }
 
 func TestInferMimeTypeFromPath(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a
-	// shared t, and it mutates the process-wide mime registry.
+	// Not parallel: mutates the process-wide mime registry.
 	// Register a deterministic charset-bearing type so the charset-strip branch
 	// is exercised regardless of the host's /etc/mime.types.
 	if err := mime.AddExtensionType(".charsettxt", "text/plain; charset=utf-8"); err != nil {
@@ -358,7 +356,7 @@ func TestInferMimeTypeFromPath(t *testing.T) {
 }
 
 func TestDataURI(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	tests := []struct {
 		name     string
 		mimeType string

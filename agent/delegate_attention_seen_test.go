@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -236,7 +237,6 @@ func TestDelegateStopAfterConsumingPresentedAttentionCompletesWithLaterAttention
 	sendAndAcknowledge(t, root, fixture.delegateID, "run the gates")
 	select {
 	case <-driveReached:
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the successor attention drive was not reached")
 	}
@@ -295,15 +295,15 @@ func TestDelegateNeedsAttentionClearRecoversFromATransientFailure(t *testing.T) 
 	waitForStableSupervisionRun(t, root, fixture.childID)
 
 	// Fail the first clear's fold read, whichever path makes it.
-	compute := readExistingDelegateAttentionFoldCompute
+	compute := attentionReader
 	var failedOnce atomic.Bool
-	readExistingDelegateAttentionFoldCompute = func(path, sessionID string) (delegateAttentionFold, int64, error) {
+	attentionReader = func(path, sessionID string) (attentionfold.Fold, int64, error) {
 		if failedOnce.CompareAndSwap(false, true) {
-			return delegateAttentionFold{}, 0, errors.New("transient fold read failure")
+			return attentionfold.Fold{}, 0, errors.New("transient fold read failure")
 		}
 		return compute(path, sessionID)
 	}
-	t.Cleanup(func() { readExistingDelegateAttentionFoldCompute = compute })
+	t.Cleanup(func() { attentionReader = compute })
 
 	sendAndAcknowledge(t, root, fixture.delegateID, "run the gates")
 	waitForStableSupervisionRun(t, root, fixture.childID)

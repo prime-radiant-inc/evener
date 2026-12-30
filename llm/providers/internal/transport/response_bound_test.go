@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/llm"
 )
@@ -71,13 +72,14 @@ func skipProductionSizeUnderRace(t *testing.T) {
 
 // The longest real reply streams to completion: a million single-token text
 // deltas (several times the largest output-token limit any provider offers)
-// followed by a closing event that repeats the reply with generated images.
+// followed by a closing event that repeats the reply with multi-image payloads
+// above 64 MiB.
 func TestRun_HugeRealStreamCompletes(t *testing.T) {
 	t.Parallel()
 	skipProductionSizeUnderRace(t)
 	const deltas = 1_000_000
 	delta := []byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" token\"}}\n\n")
-	closing := "event: message_stop\ndata: {\"type\":\"message_stop\",\"image\":\"" + strings.Repeat("iVBORw0KGgo", 32<<20/11) + "\"}\n\n"
+	closing := "event: message_stop\ndata: {\"type\":\"message_stop\",\"image\":\"" + strings.Repeat("iVBORw0KGgo", 80<<20/11) + "\"}\n\n"
 	body := io.MultiReader(&repeatReader{chunk: delta, n: deltas}, strings.NewReader(closing))
 
 	finished := false
@@ -100,26 +102,30 @@ func TestRun_HugeRealStreamCompletes(t *testing.T) {
 	}
 }
 
-// A response that outgrows a bound ends as a retryable stream error, like any
-// other stream cut off mid-response, whether the provider keeps sending small
-// events past the response budget or sends one line that never ends.
+// A response that outgrows a bound ends as a permanent stream error so
+// DefaultRetryPolicy stops after one attempt instead of re-running the same
+// oversized request eleven times.
 func TestRun_OversizedResponseEndsTheRequest(t *testing.T) {
 	t.Parallel()
 	keepalive := bytes.Repeat([]byte(": "+strings.Repeat("x", 1021)+"\n"), 32)
 	for _, tc := range []struct {
 		name           string
-		body           io.Reader
+		newBody        func() io.Reader
 		want           error
 		buffersAnEvent bool
 	}{
 		{
 			name: "events past the response budget",
-			body: &repeatReader{chunk: keepalive, n: (maxStreamResponseBytes + 64<<20) / len(keepalive)},
+			newBody: func() io.Reader {
+				return &repeatReader{chunk: keepalive, n: (maxStreamResponseBytes + 64<<20) / len(keepalive)}
+			},
 			want: ErrResponseTooLarge,
 		},
 		{
-			name:           "one line past the event bound",
-			body:           io.MultiReader(strings.NewReader("data: "), &repeatReader{chunk: bytes.Repeat([]byte("x"), 32<<10), n: 3 << 10}),
+			name: "one line past the event bound",
+			newBody: func() io.Reader {
+				return io.MultiReader(strings.NewReader("data: "), &repeatReader{chunk: bytes.Repeat([]byte("x"), 32<<10), n: (256<<20)/(32<<10) + 1})
+			},
 			want:           llm.ErrSSEEventTooLarge,
 			buffersAnEvent: true,
 		},
@@ -129,25 +135,37 @@ func TestRun_OversizedResponseEndsTheRequest(t *testing.T) {
 			if tc.buffersAnEvent {
 				skipProductionSizeUnderRace(t)
 			}
-			finished := false
-			r := &StreamRunner{
-				Provider:      "responses",
-				Resp:          &http.Response{Body: io.NopCloser(tc.body)},
-				Stream:        llm.NewChanStream(nil),
-				OnEvent:       func(llm.SSEEvent) error { return nil },
-				Finished:      &finished,
-				IncompleteMsg: "responses stream ended without completion",
-			}
-			got := drain(context.Background(), t, r)
-			if len(got) != 1 || got[0].Type != llm.StreamEventError {
-				t.Fatalf("events = %+v; want one terminal error", got)
-			}
-			err := got[0].Err
+			attempts := 0
+			noSleep := func(context.Context, time.Duration) error { return nil }
+			err := llm.RetryStream(context.Background(), llm.RetryStreamOptions{
+				Policy:            llm.DefaultRetryPolicy(),
+				Sleep:             noSleep,
+				RetryAfterPartial: true,
+			}, func(ctx context.Context) (llm.AttemptReport, error) {
+				attempts++
+				finished := false
+				r := &StreamRunner{
+					Provider:      "responses",
+					Resp:          &http.Response{Body: io.NopCloser(tc.newBody())},
+					Stream:        llm.NewChanStream(nil),
+					OnEvent:       func(llm.SSEEvent) error { return nil },
+					Finished:      &finished,
+					IncompleteMsg: "responses stream ended without completion",
+				}
+				got := drain(ctx, t, r)
+				if len(got) != 1 || got[0].Type != llm.StreamEventError {
+					t.Fatalf("events = %+v; want one terminal error", got)
+				}
+				return llm.AttemptReport{Phase: llm.PhaseConsume}, got[0].Err
+			})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("terminal error = %v, want %v", err, tc.want)
 			}
-			if _, ok := errors.AsType[*llm.StreamError](err); !ok || llm.Classify(err) != llm.ErrorClassRetryable {
-				t.Fatalf("terminal error = %T (%v), want a retryable *llm.StreamError", err, err)
+			if typed, ok := errors.AsType[*llm.StreamError](err); !ok || typed.Retryable() || llm.Classify(err) != llm.ErrorClassPermanent {
+				t.Fatalf("terminal error = %T (%v), want a permanent *llm.StreamError", err, err)
+			}
+			if attempts != 1 {
+				t.Fatalf("RetryStream ran %d attempts under DefaultRetryPolicy, want 1", attempts)
 			}
 		})
 	}

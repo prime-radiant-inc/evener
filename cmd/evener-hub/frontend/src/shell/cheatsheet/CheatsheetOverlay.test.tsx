@@ -31,26 +31,12 @@ import { keybindingsStore, resetKeybindingsStoreForTests } from "../../stores/ke
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { prefsStore, resetPrefsStoreForTests } from "../../stores/prefs";
 import { AppShell } from "../AppShell";
+import { findShellLandmark, installMobileViewport } from "../appShellTestUtils";
 import { paletteStore } from "../palette/paletteController";
-import { MOBILE_QUERY, resetMobileViewportForTests } from "../useIsMobile";
+import { resetMobileViewportForTests } from "../useIsMobile";
 import { resetWorkspaceStoreForTests } from "../workspace";
 import { CheatsheetOverlay } from "./CheatsheetOverlay";
 import { cheatsheetStore, closeCheatsheet, openCheatsheet } from "./cheatsheetController";
-
-// jsdom implements no matchMedia at all (useIsMobile.test.ts documents the
-// probe), so the mobile test installs one: the mobile query matches, every
-// other query does not - appShellTestUtils.tsx's installMobileViewport, verbatim.
-function installMobileViewport(): void {
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((media: string) => ({
-      media,
-      matches: media === MOBILE_QUERY,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    })),
-  );
-}
 
 function resetRegistryToDefaults(): void {
   for (const binding of keybindingsRegistry.getState().bindings) {
@@ -102,7 +88,7 @@ beforeAll(async () => {
   await act(async () => {
     render(<AppShell client={new FakeClient("ready")} />);
   });
-  await screen.findByText("No session open", undefined, { timeout: 10_000 });
+  await findShellLandmark("welcome", { timeout: 10_000 });
   cleanup();
   resetWorkspaceStoreForTests();
 });
@@ -368,7 +354,7 @@ test("mobile: nothing mounts, registers, or intercepts on a touch viewport", asy
   resetMobileViewportForTests();
   window.history.pushState({}, "", "/");
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open", undefined, { timeout: 10_000 });
+  await findShellLandmark("welcome", { timeout: 10_000 });
 
   // No overlay mounted, no action registered - the trigger chords are inert.
   expect(keybindingsRegistry.getState().actions.get(ACTIONS.cheatsheetToggle)).toBeUndefined();

@@ -997,6 +997,9 @@ public struct ModelDescriptor: Codable, Hashable, Sendable {
     public var inputCostPerMillion: Double?
     public var outputCostPerMillion: Double?
     public var reasoningEffortLevels: [String]
+    /// DefaultReasoningEffort names the tier used without a configured effort,
+    /// when the model states it or the provider adapter actually uses it.
+    public var defaultReasoningEffort: String
     /// Warnings carries the registry's resolved-row notes (e.g. a global-only
     /// model under a regional Vertex location) so the model picker can flag a
     /// row the resolver itself warns about.
@@ -1025,6 +1028,7 @@ public struct ModelDescriptor: Codable, Hashable, Sendable {
         inputCostPerMillion: Double? = nil,
         outputCostPerMillion: Double? = nil,
         reasoningEffortLevels: [String] = [],
+        defaultReasoningEffort: String = "",
         warnings: [String] = [],
         instanceDefault: Bool = false,
         instanceDisabled: Bool = false
@@ -1043,6 +1047,7 @@ public struct ModelDescriptor: Codable, Hashable, Sendable {
         self.inputCostPerMillion = inputCostPerMillion
         self.outputCostPerMillion = outputCostPerMillion
         self.reasoningEffortLevels = reasoningEffortLevels
+        self.defaultReasoningEffort = defaultReasoningEffort
         self.warnings = warnings
         self.instanceDefault = instanceDefault
         self.instanceDisabled = instanceDisabled
@@ -1063,6 +1068,7 @@ public struct ModelDescriptor: Codable, Hashable, Sendable {
         case inputCostPerMillion
         case outputCostPerMillion
         case reasoningEffortLevels
+        case defaultReasoningEffort
         case warnings
         case instanceDefault
         case instanceDisabled
@@ -1088,6 +1094,7 @@ public struct ModelDescriptor: Codable, Hashable, Sendable {
         self.inputCostPerMillion = try container.decodeIfPresent(Double.self, forKey: .inputCostPerMillion)
         self.outputCostPerMillion = try container.decodeIfPresent(Double.self, forKey: .outputCostPerMillion)
         self.reasoningEffortLevels = try container.decodeIfPresent([String].self, forKey: .reasoningEffortLevels) ?? []
+        self.defaultReasoningEffort = try container.decodeIfPresent(String.self, forKey: .defaultReasoningEffort) ?? ""
         self.warnings = try container.decodeIfPresent([String].self, forKey: .warnings) ?? []
         self.instanceDefault = try container.decodeIfPresent(Bool.self, forKey: .instanceDefault) ?? false
         self.instanceDisabled = try container.decodeIfPresent(Bool.self, forKey: .instanceDisabled) ?? false
@@ -1112,6 +1119,9 @@ public struct ModelDescriptor: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.outputCostPerMillion, forKey: .outputCostPerMillion)
         if !self.reasoningEffortLevels.isEmpty {
             try container.encode(self.reasoningEffortLevels, forKey: .reasoningEffortLevels)
+        }
+        if !self.defaultReasoningEffort.isEmpty {
+            try container.encode(self.defaultReasoningEffort, forKey: .defaultReasoningEffort)
         }
         if !self.warnings.isEmpty {
             try container.encode(self.warnings, forKey: .warnings)

@@ -35,6 +35,7 @@ import { stableEntryKey } from "../transcript/stableEntryKey";
 import { transcriptRowsForProjection } from "../transcript/TranscriptBody";
 import { resetTranscriptPagingForTests, useTranscript } from "../transcript/useTranscript";
 import "../index";
+import { useTestDrivenFakeTimers } from "../../../testing/fakeTimers";
 import { noteMermaidRender, resetMermaidRenderStateForTests } from "../../../widgets/mermaid/renderState";
 import { FindBar } from "./FindBar";
 import { FIND_CURRENT_ATTRIBUTE } from "./findMarks";
@@ -64,12 +65,11 @@ interface Script {
 
 function scriptHistory(client: FakeClient, recent: Turn[], pages: string[]): Script {
   const script: Script = { pages, requests: 0 };
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: thread(recent),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: recent.length },
-    requestGeneration: params.requestGeneration,
     ...(pages.length > 0 ? { olderCursor: "page-0" } : {}),
   }));
   client.on("thread/turns/list", (params) => {
@@ -212,6 +212,12 @@ beforeEach(() => {
   releases = 0;
   ownsKeyboard = true;
 });
+
+// The clock a landing settles on. Body reads and the thread store stay on real
+// immediates.
+const SETTLE_CLOCK: Parameters<typeof useTestDrivenFakeTimers>[0] = {
+  toFake: ["performance", "requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout"],
+};
 
 afterEach(() => {
   cleanup();
@@ -874,6 +880,7 @@ test("every landing tells the scroll owner the reader left the live end, even wi
 });
 
 test("refining the words inside the same entry lands on the new place", async () => {
+  useTestDrivenFakeTimers(SETTLE_CLOCK);
   const client = connectReadyFakeClient();
   scriptHistory(client, [turn("t1", "needle and, much further down, needle thread")], []);
   await mount(client);
@@ -897,7 +904,7 @@ test("refining the words inside the same entry lands on the new place", async ()
 
   // Long after that landing settled, the reader is elsewhere and types more.
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 1700));
+    await vi.advanceTimersByTimeAsync(1_700);
   });
   el.scrollTop = 0;
   type("needle thread");
@@ -915,12 +922,11 @@ test("a match dropped from a turn that is itself still loaded is read back to", 
   });
   const client = connectReadyFakeClient();
   let requests = 0;
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: thread([fragment("late", "the end of the turn")]),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 1 },
-    requestGeneration: params.requestGeneration,
     olderCursor: "page-0",
   }));
   client.on("thread/turns/list", () => {
@@ -947,12 +953,11 @@ test("jumping to latest while Find is reading back to a dropped match gives that
   const client = connectReadyFakeClient();
   let failing = false;
   let requests = 0;
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: thread([turn("t1", "hello")]),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 1 },
-    requestGeneration: params.requestGeneration,
     olderCursor: "page-0",
   }));
   client.on("thread/turns/list", () => {
@@ -998,12 +1003,11 @@ test("the current match stays on its message when loading older history adds an 
     items: [{ id: itemId, turnId: "long", type: "agentMessage", text, roundId: "r1", status: "completed" } as never],
   });
   const client = connectReadyFakeClient();
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: thread([fragment("second", "a beta needle")]),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 1 },
-    requestGeneration: params.requestGeneration,
     olderCursor: "page-0",
   }));
   client.on("thread/turns/list", () => ({ data: [fragment("first", "an alpha needle")], nextCursor: undefined }));
@@ -1047,12 +1051,11 @@ test("a match whose page a refresh drops is read back to", async () => {
   });
   const client = connectReadyFakeClient();
   let requests = 0;
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: thread([fragment("second", "a beta needle")]),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 1 },
-    requestGeneration: params.requestGeneration,
     olderCursor: "page-0",
   }));
   client.on("thread/turns/list", () => {
@@ -1587,6 +1590,7 @@ test("a stripped shell outline does not regenerate a summary hit from a scanned 
 });
 
 test("an older step verifies the only preview hit when its body is the last unread body", async () => {
+  useTestDrivenFakeTimers(SETTLE_CLOCK);
   const call = {
     ...outlineBody("call", "", 0),
     type: "commandExecution",
@@ -1609,7 +1613,7 @@ test("an older step verifies the only preview hit when its body is the last unre
   expect(state()).toEqual({ status: "matches", position: 1, count: 1, more: true });
   expect(screen.getByTestId("find-older").hasAttribute("disabled")).toBe(false);
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await vi.advanceTimersByTimeAsync(2_000);
   });
   expect(script.calls).toEqual([]);
 
@@ -2144,6 +2148,7 @@ test("an unreadable body stops the sweep in the incomplete state instead of clea
 });
 
 test("a typing landing holds body fetches while an explicit disclosure on another row still hydrates", async () => {
+  useTestDrivenFakeTimers(SETTLE_CLOCK);
   const hidden = outlineBody("a", "preview a", 0);
   const landing = outlineBody("c", "needle preview", 1);
   const fetchCalls: ThreadItemPosition[][] = [];
@@ -2167,7 +2172,7 @@ test("a typing landing holds body fetches while an explicit disclosure on anothe
   hydrator.requestItems([landing], "visible");
   hydrator.requestItems([landing], "disclosure", true);
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await vi.advanceTimersByTimeAsync(40);
   });
   expect(fetchCalls).toEqual([]);
 
@@ -2175,7 +2180,7 @@ test("a typing landing holds body fetches while an explicit disclosure on anothe
   // is armed; the reader's input is what releases it.
   hydrator.requestItems([hidden], "disclosure", true);
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await vi.advanceTimersByTimeAsync(40);
   });
   expect(fetchCalls).toEqual([]);
 
@@ -2183,7 +2188,7 @@ test("a typing landing holds body fetches while an explicit disclosure on anothe
   // release the hold and flush the landing's queued reads.
   hydraType("needle beyond anything loaded");
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await vi.advanceTimersByTimeAsync(2_000);
   });
   expect(fetchCalls).toEqual([]);
 

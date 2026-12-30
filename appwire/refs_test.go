@@ -17,7 +17,7 @@ func TestRefRoundTrip(t *testing.T) {
 }
 
 func TestParseRefRejectsUnsafeValues(t *testing.T) {
-	for _, raw := range []string{"", "local", "local:", ":th_1", "local:../x", "local:with space"} {
+	for _, raw := range []string{"", "local", "local:", ":th_1", "local:../x", "local:a..b", "local:with space"} {
 		if _, err := ParseRef(raw); err == nil {
 			t.Fatalf("ParseRef(%q) succeeded", raw)
 		}

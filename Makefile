@@ -15,7 +15,7 @@ ws-patterns = ./... $(foreach m,$(filter-out .,$(1)),./$(m)/...)
 WORKSPACE_LINT_PATTERNS := $(call ws-patterns,$(FUZZ_GO_MODULES))
 WORKSPACE_TEST_PATTERNS := $(call ws-patterns,$(GO_MODULES))
 # The packages holding the files .golangci-appwire.yml retains.
-APPWIRE_LINT_PATTERNS := ./server/... ./agent ./cmd/evener-hub ./cmd/evener-hub/internal/hubcore
+APPWIRE_LINT_PATTERNS := ./server/... ./agent ./agent/internal/model/replay ./cmd/evener-hub ./cmd/evener-hub/internal/hubcore
 
 # golangci-lint caches raw findings before path-based suppressions and
 # exclusions run. Keep that cache durable within this worktree, but never let
@@ -33,6 +33,12 @@ GOLANGCI_LINT_CACHE ?= $(shell scripts/lib/golangci-lint-cache.sh)
 # sibling is not writable or creatable. `?=` deliberately preserves an
 # operator's explicit LINT_GOCACHE override.
 LINT_GOCACHE ?= $(shell scripts/lib/lint-gocache.sh)
+
+# A linter and vet read export data for types alone, and most of a lint run after
+# an agent change is compiling it, so the lint cache holds the workspace's
+# packages compiled without optimisation. Every lane that uses the cache passes
+# the same flags, or it would hold two copies.
+LINT_GOFLAGS = $(GOFLAGS) '-gcflags=primeradiant.com/evener/...=-N -l'
 
 # Descriptor 9 is the caller's stderr, for the one thing worth saying while a
 # check is still running: that it is waiting (golangci-lint-serial.sh).

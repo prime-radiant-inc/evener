@@ -13,7 +13,9 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -26,14 +28,12 @@ import (
 func TestAskUser_RejectedInterruptUsesDurableBoundary(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted in-process provider and local transcript I/O; 30s is
-	// far above the expected completion time and only guards a genuine hang.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 	turnCtx, cancelTurn := context.WithCancel(parentCtx)
 	defer cancelTurn()
 
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	cancelCall := llm.ToolCallData{ID: "cancel1", Name: "cancel_tool", Arguments: json.RawMessage(`{}`), Type: "function"}
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask, cancelCall) }))
@@ -89,12 +89,10 @@ func TestAskUser_RejectedInterruptUsesDurableBoundary(t *testing.T) {
 func TestFoldTail_CanceledAskPairRidingTailDoesNotResurrectAfterRestore(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted in-process providers and local transcript I/O; 30s is
-	// far above the expected completion time and only guards a genuine hang.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	proceed := make(chan struct{})
 	var proceedOnce sync.Once
 	closeProceed := func() { proceedOnce.Do(func() { close(proceed) }) }
@@ -179,9 +177,9 @@ func TestFoldTail_CanceledAskPairRidingTailDoesNotResurrectAfterRestore(t *testi
 	// pairs (the ask call rides with the assistant turn), but ask_user's
 	// posted ack must NOT ride -- a canceled pair whose write recorded
 	// nothing cannot re-enter the durable transcript through the rewrite.
-	data, err := readTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	resumed := ResumeHistory(data.Entries)
 	if !resumedHistoryCarriesAsk(resumed, "ask1") {
@@ -215,12 +213,10 @@ func TestFoldTail_CanceledAskPairRidingTailDoesNotResurrectAfterRestore(t *testi
 func TestFoldTail_FailedPairTombstoneKeepsSnapshotPositions(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted in-process providers and local transcript I/O; 30s is
-	// far above the expected completion time and only guards a genuine hang.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	entered := make(chan struct{})
 	proceed := make(chan struct{})
 	var proceedOnce sync.Once
@@ -326,9 +322,9 @@ func TestFoldTail_FailedPairTombstoneKeepsSnapshotPositions(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 
-	data, err := readTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	resumed := ResumeHistory(data.Entries)
 	if indexOfTurnText(resumed, "recovery after failed write") < 0 {
@@ -380,52 +376,6 @@ func resumedHistoryCarriesAsk(turns []schema.Turn, callID string) bool {
 	return false
 }
 
-// TestDeriveRestoredAskPending_FailedAskPairNeverCollects pins the derivation
-// rule that makes the #2057 phantom impossible for every fold interleaving:
-// pending questions rebuild exclusively from a tool-results turn carrying a
-// completed, non-error ask_user result (a posted question awaiting its
-// answer). A failed ask leaves either no results turn at all (its record
-// rolled back) or an error placeholder, and the assistant turn alone never
-// collects -- so no transcript a rewrite tail can produce resurrects a failed
-// ask as pending. Both shapes a failed ask pair can leave behind a fold's
-// markers must derive idle and empty.
-func TestDeriveRestoredAskPending_FailedAskPairNeverCollects(t *testing.T) {
-	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
-	askTurn := schema.NewTurn(schema.TurnAssistant, llm.Message{
-		Role:    llm.RoleAssistant,
-		Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &ask}},
-	})
-	base := []schema.Turn{
-		schema.NewTurn(schema.TurnSummary, llm.User("[CONTEXT SUMMARY]\nsummary\n[END SUMMARY]")),
-		schema.NewTurn(schema.TurnUserInput, llm.User("which db should we use?")),
-		askTurn,
-	}
-	errorResults := schema.NewTurn(schema.TurnToolResults, llm.Message{
-		Role: llm.RoleTool,
-		Content: []llm.ContentPart{{
-			Kind:       llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{ToolCallID: "ask1", Name: "ask_user", Content: "interrupted", IsError: true},
-		}},
-	})
-
-	for name, history := range map[string][]schema.Turn{
-		"no-results-turn":   base,
-		"error-placeholder": append(append([]schema.Turn{}, base...), errorResults),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			pending, isAskRound := deriveRestoredAskPending(history, 0, nil)
-			if len(pending) != 0 || isAskRound {
-				t.Fatalf("deriveRestoredAskPending = %d pending (isAskRound=%v), want 0: a failed ask has no completed non-error ask_user result to collect from", len(pending), isAskRound)
-			}
-			if got, _, _ := deriveRestoredState(history, 0, nil); got != SessionIdle {
-				t.Fatalf("deriveRestoredState = %q, want %q", got, SessionIdle)
-			}
-		})
-	}
-}
-
 // TestRestoredFailureBoundaryPublishesBeforeDoorRelease pins the ordering that
 // keeps a concurrent compaction from landing between transcript restoration and
 // the live state transition. The hook runs after both state and askPending have
@@ -471,14 +421,14 @@ func TestRestoredFailureBoundaryMapsCompactedForkDivergence(t *testing.T) {
 	}
 
 	const noteID = "cm-compacted-fork-note"
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		req := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
-		snapshot.Journal[noteID] = clientMutationRecord{
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
+		snapshot.Journal[noteID] = mutationstore.Record{
 			ClientMutationID:  req.ClientMutationID,
 			Method:            req.Method,
 			Payload:           req.Payload,
 			PayloadHash:       req.PayloadHash,
-			OperationState:    clientMutationOperationTerminal,
+			OperationState:    mutationstore.OperationTerminal,
 			ExecutionState:    "incorporated",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			AttemptGeneration: 1,
@@ -488,7 +438,7 @@ func TestRestoredFailureBoundaryMapsCompactedForkDivergence(t *testing.T) {
 		t.Fatalf("seed note provenance: %v", err)
 	}
 
-	ask := askUserCall("ask-compacted", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask-compacted", agenttest.AskUserArgsValid())
 	turns := make([]schema.Turn, 0, 15)
 	for range 10 {
 		turns = append(turns, schema.NewTurn(schema.TurnSystem, llm.User("inherited context")))
@@ -544,14 +494,14 @@ func TestRestoredFailureBoundaryShiftsDivergencePastRepairs(t *testing.T) {
 	}
 
 	const noteID = "cm-repair-shift-note"
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		req := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
-		snapshot.Journal[noteID] = clientMutationRecord{
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
+		snapshot.Journal[noteID] = mutationstore.Record{
 			ClientMutationID:  req.ClientMutationID,
 			Method:            req.Method,
 			Payload:           req.Payload,
 			PayloadHash:       req.PayloadHash,
-			OperationState:    clientMutationOperationTerminal,
+			OperationState:    mutationstore.OperationTerminal,
 			ExecutionState:    "incorporated",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			AttemptGeneration: 1,
@@ -561,7 +511,7 @@ func TestRestoredFailureBoundaryShiftsDivergencePastRepairs(t *testing.T) {
 		t.Fatalf("seed note provenance: %v", err)
 	}
 
-	ask := askUserCall("ask-child", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask-child", agenttest.AskUserArgsValid())
 	orphan := llm.ToolCallData{ID: "orphan-read", Name: "read_notes", Arguments: json.RawMessage(`{}`), Type: "function"}
 	note := schema.NewTurn(schema.TurnSteering, llm.User("updated the project note"))
 	note.SteeringSource = events.SteeringSourceUser
@@ -643,14 +593,14 @@ func TestRestoredFailureBoundaryDivergenceShiftDecidesSteerProvenance(t *testing
 	// The child's journal carries a notes/human/set record under the same
 	// client mutation ID the inherited steer references.
 	const noteID = "cm-shared-note-id"
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		req := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
-		snapshot.Journal[noteID] = clientMutationRecord{
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
+		snapshot.Journal[noteID] = mutationstore.Record{
 			ClientMutationID:  req.ClientMutationID,
 			Method:            req.Method,
 			Payload:           req.Payload,
 			PayloadHash:       req.PayloadHash,
-			OperationState:    clientMutationOperationTerminal,
+			OperationState:    mutationstore.OperationTerminal,
 			ExecutionState:    "incorporated",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			AttemptGeneration: 1,
@@ -660,8 +610,8 @@ func TestRestoredFailureBoundaryDivergenceShiftDecidesSteerProvenance(t *testing
 		t.Fatalf("seed note provenance: %v", err)
 	}
 
-	inheritedAsk := askUserCall("ask-inherited", askUserArgsValid())
-	childAsk := askUserCall("ask-child", askUserArgsValid())
+	inheritedAsk := agenttest.AskUserCall("ask-inherited", agenttest.AskUserArgsValid())
+	childAsk := agenttest.AskUserCall("ask-child", agenttest.AskUserArgsValid())
 	orphan := llm.ToolCallData{ID: "orphan-read", Name: "read_notes", Arguments: json.RawMessage(`{}`), Type: "function"}
 	// The kindless inherited steer: child-side it reads as a human-note
 	// carrier through the journal record; inherited its ordinary user text
@@ -734,7 +684,7 @@ func TestRestoredFailureBoundaryDivergenceShiftDecidesSteerProvenance(t *testing
 // boundary's malformed-ask diagnostic: the door derives pending from the
 // transcript exactly as restore does, and an ask round whose questions
 // cannot parse leaves the pending-ask holds inert. Restore warns about
-// that (session_init.go), so the interrupt-rejection path must warn too.
+// that (session_restore.go), so the interrupt-rejection path must warn too.
 func TestRestoredFailureBoundaryWarnsOnUnparseablePendingAsk(t *testing.T) {
 	t.Parallel()
 	sess := newTestSessionForEnvctx(t)

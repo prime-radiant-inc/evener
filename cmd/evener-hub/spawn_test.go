@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -53,43 +54,240 @@ func writeFakeEvener(t *testing.T, path, script string) {
 	}
 }
 
-func TestBuildSpawnArgs(t *testing.T) {
-	ssering := 4096
-	req := hubcore.SpawnRequest{
-		Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
-			Model:           "openai/gpt-5.2",
-			FastCheapModel:  "openai/gpt-5-mini",
-			Agent:           "default",
-			ReasoningEffort: "medium",
-			AppReplaySize:   &ssering,
-		}},
-		WorkingDir:    "/Users/jesse/git/foo",
-		StateDir:      "/Users/jesse/.local/state/evener/projects/foo",
-		RunDir:        "/Users/jesse/.cache/evener/run",
-		AgentsDocPath: "/Users/jesse/.config/evener/AGENTS.md",
+// fakeEvenerLaunchContract is the launch-check branch body that answers with
+// the standard launch contract for appwire.ProtocolVersion.
+const fakeEvenerLaunchContract = `  printf '{"protocol":"` + appwire.ProtocolVersion + `","launch_flags":["api-log","peer-messaging"]}\n'
+  exit 0
+`
+
+// fakeEvenerScript builds a fake evener executable. launchCheck is the body
+// of its launch-check branch and serve is the body of its serve branch; an
+// empty launchCheck answers with fakeEvenerLaunchContract and an empty serve
+// body leaves out the serve branch.
+func fakeEvenerScript(launchCheck, serve string) string {
+	if launchCheck == "" {
+		launchCheck = fakeEvenerLaunchContract
 	}
-	args := buildSpawnArgs(req)
-	want := map[string]string{
-		"--model":            "openai/gpt-5.2",
-		"--fast-cheap-model": "openai/gpt-5-mini",
-		"--agent":            "default",
-		"--reasoning-effort": "medium",
-		"--app-replay-size":  "4096",
-		"--dir":              "/Users/jesse/git/foo",
-		"--state-dir":        "/Users/jesse/.local/state/evener/projects/foo",
-		"--run-dir":          "/Users/jesse/.cache/evener/run",
-		"--agents-doc":       "/Users/jesse/.config/evener/AGENTS.md",
-		"--addr":             rendezvous.UnixListenAddr,
+	script := "#!/bin/sh\nif [ \"$1\" = \"launch-check\" ]; then\n" + launchCheck + "fi\n"
+	if serve != "" {
+		script += "if [ \"$1\" = \"serve\" ]; then\n" + serve + "fi\n"
 	}
-	got := pairsToMap(args)
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("arg %s: got %q, want %q", k, got[k], v)
+	return script + "exit 2\n"
+}
+
+func TestBuildSpawnArgsPassesRequestedFlags(t *testing.T) {
+	appReplaySize := 4096
+	for _, tc := range []struct {
+		name string
+		req  hubcore.SpawnRequest
+		want map[string]string
+	}{
+		{
+			name: "full request",
+			req: hubcore.SpawnRequest{
+				Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
+					Model:           "openai/gpt-5.2",
+					FastCheapModel:  "openai/gpt-5-mini",
+					Agent:           "default",
+					ReasoningEffort: "medium",
+					AppReplaySize:   &appReplaySize,
+				}},
+				WorkingDir:    "/Users/jesse/git/foo",
+				StateDir:      "/Users/jesse/.local/state/evener/projects/foo",
+				RunDir:        "/Users/jesse/.cache/evener/run",
+				AgentsDocPath: "/Users/jesse/.config/evener/AGENTS.md",
+			},
+			want: map[string]string{
+				"--model":            "openai/gpt-5.2",
+				"--fast-cheap-model": "openai/gpt-5-mini",
+				"--agent":            "default",
+				"--reasoning-effort": "medium",
+				"--app-replay-size":  "4096",
+				"--dir":              "/Users/jesse/git/foo",
+				"--state-dir":        "/Users/jesse/.local/state/evener/projects/foo",
+				"--run-dir":          "/Users/jesse/.cache/evener/run",
+				"--agents-doc":       "/Users/jesse/.config/evener/AGENTS.md",
+				"--addr":             rendezvous.UnixListenAddr,
+			},
+		},
+		{
+			name: "resolved layer with skills dir",
+			req: hubcore.SpawnRequest{
+				Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
+					Model:      "openai/gpt-5",
+					Agent:      "default",
+					SkillsDirs: []string{"/sk"},
+				}},
+				WorkingDir: "/wd",
+				StateDir:   "/st",
+				RunDir:     "/rn",
+			},
+			want: map[string]string{
+				"--addr":       rendezvous.UnixListenAddr,
+				"--dir":        "/wd",
+				"--state-dir":  "/st",
+				"--run-dir":    "/rn",
+				"--model":      "openai/gpt-5",
+				"--agent":      "default",
+				"--skills-dir": "/sk",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := pairsToMap(buildSpawnArgs(tc.req))
+			for k, v := range tc.want {
+				if got[k] != v {
+					t.Errorf("arg %s: got %q, want %q", k, got[k], v)
+				}
+			}
+			if _, ok := got["--provider"]; ok {
+				t.Fatal("spawn args must not pass --provider; provider belongs in --model provider/model")
+			}
+		})
+	}
+}
+
+// A request with no fields set starts with the listen address and passes none
+// of the optional directories.
+func TestBuildSpawnArgsEmptyRequestOmitsOptionalFlags(t *testing.T) {
+	t.Parallel()
+	got := buildSpawnArgs(hubcore.SpawnRequest{})
+	if want := []string{"--addr", rendezvous.UnixListenAddr}; !slices.Equal(got[:len(want)], want) {
+		t.Fatalf("buildSpawnArgs(empty) = %v, want it to start with %v", got, want)
+	}
+	for _, flag := range []string{"--dir", "--state-dir", "--run-dir", "--app-replay-size", "--model"} {
+		if hasArg(got, flag) {
+			t.Fatalf("buildSpawnArgs(empty) = %v, passed %s without a value to pass", got, flag)
 		}
 	}
-	if _, ok := got["--provider"]; ok {
-		t.Fatal("spawn args must not pass --provider; provider belongs in --model provider/model")
+}
+
+// A resume starts with the session to resume, passes the directories it was
+// given, and never passes the models that the saved session already owns.
+func TestBuildResumeArgsPassesDirectoriesAndDropsModels(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		req    hubcore.ResumeRequest
+		want   []string
+		absent []string
+	}{
+		{
+			name:   "session only",
+			req:    hubcore.ResumeRequest{SessionID: "session-1"},
+			want:   []string{"serve", "--addr", rendezvous.UnixListenAddr, "--resume", "session-1"},
+			absent: []string{"--dir", "--state-dir", "--run-dir", "--app-replay-size"},
+		},
+		{
+			name: "directories and replay size",
+			req: hubcore.ResumeRequest{
+				SessionID:     "session-1",
+				WorkingDir:    "/work",
+				StateDir:      "/state",
+				RunDir:        "/run",
+				AppReplaySize: 2048,
+				Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
+					Model:          "openai/gpt-5.2",
+					FastCheapModel: "openai/gpt-5-mini",
+				}},
+			},
+			want: []string{
+				"serve", "--addr", rendezvous.UnixListenAddr, "--resume", "session-1",
+				"--dir", "/work", "--state-dir", "/state", "--run-dir", "/run", "--app-replay-size", "2048",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := buildResumeArgs(tc.req)
+			if len(got) < len(tc.want) || !slices.Equal(got[:len(tc.want)], tc.want) {
+				t.Fatalf("buildResumeArgs = %v, want it to start with %v", got, tc.want)
+			}
+			for _, flag := range append([]string{"--model", "--fast-cheap-model"}, tc.absent...) {
+				if hasArg(got, flag) {
+					t.Fatalf("buildResumeArgs = %v, passed %s without a value to pass", got, flag)
+				}
+			}
+		})
 	}
+}
+
+// A timeout, a cancellation and any other failure each get their own label,
+// the label follows a wrapped outcome, and a resume timeout keeps the label the
+// hub-failure classifier keys on.
+func TestLaunchFailurePrefixNamesTheOutcome(t *testing.T) {
+	t.Parallel()
+	timedOut := launchFailurePrefix("resume", errRendezvousTimeout)
+	canceled := launchFailurePrefix("resume", errRendezvousCanceled)
+	failed := launchFailurePrefix("resume", errors.New("some error"))
+	if timedOut == canceled || canceled == failed || timedOut == failed {
+		t.Fatalf("labels timed out=%q canceled=%q failed=%q, want three distinct labels", timedOut, canceled, failed)
+	}
+	if other := launchFailurePrefix("resume", errors.New("another error")); other != failed {
+		t.Fatalf("another failure's label = %q, want the shared %q", other, failed)
+	}
+	if wrapped := launchFailurePrefix("resume", fmt.Errorf("wait: %w", errRendezvousTimeout)); wrapped != timedOut {
+		t.Fatalf("a wrapped timeout's label = %q, want %q", wrapped, timedOut)
+	}
+	if got := diagnostic.Classify(timedOut).Source; got != diagnostic.SourceHub {
+		t.Fatalf("Classify(%q).Source = %q, want %q", timedOut, got, diagnostic.SourceHub)
+	}
+}
+
+// A launch failure wraps its cause and carries the daemon's stderr unless the
+// cause already holds it; blank stderr adds nothing.
+func TestLaunchFailureErrorWrapsTheCauseAndCarriesStderr(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("daemon exited")
+	const stderr = "bind: address in use"
+	const prefix = "spawn failed"
+
+	withStderr := launchFailureError(prefix, cause, stderr)
+	if !errors.Is(withStderr, cause) {
+		t.Fatalf("error %v does not wrap its cause", withStderr)
+	}
+	if !strings.Contains(withStderr.Error(), stderr) {
+		t.Fatalf("error %q does not carry the daemon's stderr", withStderr)
+	}
+	if !strings.Contains(withStderr.Error(), prefix) {
+		t.Fatalf("error %q does not carry the prefix", withStderr)
+	}
+
+	paddedStderr := launchFailureError(prefix, cause, "\n  "+stderr+"  \n")
+	if paddedStderr.Error() != withStderr.Error() {
+		t.Fatalf("padded stderr rendered %q, want the %q of the trimmed text", paddedStderr, withStderr)
+	}
+
+	bare := launchFailureError(prefix, cause, "")
+	if !errors.Is(bare, cause) {
+		t.Fatalf("error %v without stderr does not wrap its cause", bare)
+	}
+	if blank := launchFailureError(prefix, cause, " \n\t "); blank.Error() != bare.Error() {
+		t.Fatalf("blank stderr rendered %q, want the %q of no stderr", blank, bare)
+	}
+	if strings.Contains(bare.Error(), stderr) {
+		t.Fatalf("error %q without stderr mentions it", bare)
+	}
+
+	causeHoldingStderr := fmt.Errorf("daemon exited: %s", stderr)
+	repeated := launchFailureError(prefix, causeHoldingStderr, stderr)
+	if !errors.Is(repeated, causeHoldingStderr) {
+		t.Fatalf("error %v does not wrap its cause", repeated)
+	}
+	if got := strings.Count(repeated.Error(), stderr); got != 1 {
+		t.Fatalf("error %q holds the stderr %d times, want once", repeated, got)
+	}
+}
+
+// envLookup returns the last value set for key in a KEY=VALUE environment.
+func envLookup(env []string, key string) (string, bool) {
+	prefix := key + "="
+	for _, entry := range slices.Backward(env) {
+		if rest, ok := strings.CutPrefix(entry, prefix); ok {
+			return rest, true
+		}
+	}
+	return "", false
 }
 
 // pairsToMap collapses ["--k", "v", ...] to {"--k": "v"} for assertions.
@@ -99,31 +297,6 @@ func pairsToMap(args []string) map[string]string {
 		out[args[i]] = args[i+1]
 	}
 	return out
-}
-
-func TestBuildSpawnArgs_FromResolved(t *testing.T) {
-	r := launchconfig.Resolved{Effective: launchconfig.Layer{
-		Model:      "openai/gpt-5",
-		Agent:      "default",
-		SkillsDirs: []string{"/sk"},
-	}}
-	req := hubcore.SpawnRequest{Resolved: r, WorkingDir: "/wd", StateDir: "/st", RunDir: "/rn"}
-	got := buildSpawnArgs(req)
-	m := pairsToMap(got)
-	wantPairs := map[string]string{
-		"--addr":       rendezvous.UnixListenAddr,
-		"--dir":        "/wd",
-		"--state-dir":  "/st",
-		"--run-dir":    "/rn",
-		"--model":      "openai/gpt-5",
-		"--agent":      "default",
-		"--skills-dir": "/sk",
-	}
-	for k, v := range wantPairs {
-		if m[k] != v {
-			t.Errorf("arg %s: got %q, want %q", k, m[k], v)
-		}
-	}
 }
 
 func TestBuildResumeArgsOmitAmbientModelKnobs(t *testing.T) {
@@ -178,22 +351,14 @@ func TestHubSpawnerResumeLaunchCheckOmitsAmbientModel(t *testing.T) {
 	argsOut := filepath.Join(dir, "launch-check-args.txt")
 	t.Setenv("ARGS_OUT", argsOut)
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-  printf '%s\n' "$@" > "$ARGS_OUT"
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  mkdir -p "$EVENER_RUN_DIR"
+	script := fakeEvenerScript(`  printf '%s\n' "$@" > "$ARGS_OUT"
+`+fakeEvenerLaunchContract, `  mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<EOF
 {"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
 EOF
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, bin, script)
 
 	cfg := DefaultConfig()
@@ -226,26 +391,18 @@ exit 2
 	serveMarker := filepath.Join(dir, "serve-ran")
 	t.Setenv("SERVE_MARKER", serveMarker)
 	refusingBin := filepath.Join(dir, "fake-evener-refusing")
-	refusingScript := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-  if printf '%s' "$@" | grep -q "openai/not-listed"; then
+	refusingScript := fakeEvenerScript(`  if printf '%s' "$@" | grep -q "openai/not-listed"; then
     printf 'model openai/not-listed is not available from provider openai\n' >&2
     exit 1
   fi
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  : > "$SERVE_MARKER"
+`+fakeEvenerLaunchContract, `  : > "$SERVE_MARKER"
   mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<EOF
 {"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
 EOF
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, refusingBin, refusingScript)
 	refusingSpawner := HubSpawner{Cfg: cfg, EvenerBinary: refusingBin, RunDir: filepath.Join(dir, "run-refused")}
 	if _, err := refusingSpawner.Resume(context.Background(), hubcore.ResumeRequest{
@@ -268,16 +425,7 @@ exit 2
 // which must end with a newline.
 func writeResumeFakeEvener(t *testing.T, path, serveScript string) {
 	t.Helper()
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-` + serveScript + `fi
-exit 2
-`
-	writeFakeEvener(t, path, script)
+	writeFakeEvener(t, path, fakeEvenerScript(fakeEvenerLaunchContract, serveScript))
 }
 
 // An automatic resume's rendezvous wait is bounded by the resume budget, not
@@ -287,14 +435,14 @@ func TestHubSpawnerAutomaticResumeWaitsForSlowRestore(t *testing.T) {
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	bin := filepath.Join(dir, "fake-evener")
-	writeResumeFakeEvener(t, bin, `  sleep 1
+	writeFakeEvener(t, bin, fakeEvenerScript("", `  sleep 1
   mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<EOF
 {"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
 EOF
   sleep 1
   exit 0
-`)
+`))
 
 	cfg := DefaultConfig()
 	cfg.SpawnTimeout = 100 * time.Millisecond
@@ -320,9 +468,9 @@ func TestHubSpawnerAutomaticResumeBoundByResumeBudget(t *testing.T) {
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	bin := filepath.Join(dir, "fake-evener")
-	writeResumeFakeEvener(t, bin, `  sleep 30
+	writeFakeEvener(t, bin, fakeEvenerScript("", `  sleep 30
   exit 0
-`)
+`))
 
 	originalBudget := resumeRendezvousTimeout
 	defer func() { resumeRendezvousTimeout = originalBudget }()
@@ -519,8 +667,11 @@ func TestWaitForRendezvous_TimesOut(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	_, err := waitForRendezvous(ctx, dir, 99999)
-	if err == nil {
-		t.Fatal("expected timeout error")
+	if !errors.Is(err, errRendezvousTimeout) {
+		t.Fatalf("err = %v, want errRendezvousTimeout", err)
+	}
+	if errors.Is(err, errRendezvousCanceled) {
+		t.Fatalf("a wait that ran out of time reported as canceled: %v", err)
 	}
 	if spawnRefusedBeforeCreation(err, "fixture") {
 		t.Fatalf("timed-out ACP wait classified as a refused start: %v", err)
@@ -552,10 +703,9 @@ func TestWaitForRendezvous_WrongPID(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := waitForRendezvous(ctx, dir, 22222); err == nil {
-		t.Fatal("expected timeout for wrong PID")
+	if _, err := waitForRendezvous(ctx, dir, 22222); !errors.Is(err, errRendezvousTimeout) {
+		t.Fatalf("err = %v for another process's entry, want errRendezvousTimeout", err)
 	}
-
 }
 
 // A stale rendezvous file from a dead process whose PID was reused must not
@@ -854,22 +1004,14 @@ func TestHubSpawnerSpawnAdoptsTheTokenTheDaemonPublishes(t *testing.T) {
 	t.Setenv("TOKEN_OUT", tokenOut)
 	t.Setenv("EVENER_HUB_TOKEN", "hub-environment-token")
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  printf 'token=%s' "$EVENER_HUB_TOKEN" > "$TOKEN_OUT"
+	script := fakeEvenerScript("", `  printf 'token=%s' "$EVENER_HUB_TOKEN" > "$TOKEN_OUT"
   mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<EOF
 {"pid":$$,"address":"127.0.0.1:1","hub_token":"daemon-minted-token","started_at":"2999-01-01T00:00:00Z"}
 EOF
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, bin, script)
 
 	cfg := DefaultConfig()
@@ -928,22 +1070,14 @@ func TestSpawnPinsMCPOAuthStoreRootOverOverlay(t *testing.T) {
 	}
 
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  env > "$ENV_OUT"
+	script := fakeEvenerScript("", `  env > "$ENV_OUT"
   mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<EOF
 {"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
 EOF
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, bin, script)
 
 	pinned := filepath.Join(dir, "host-state", "mcp-oauth")
@@ -1011,13 +1145,7 @@ func TestHubSpawnerSpawnUsesConfiguredXDGStateHomeForStateDir(t *testing.T) {
 	t.Setenv("ARGS_OUT", argsOut)
 	t.Setenv("ENV_OUT", envOut)
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  printf '%s\n' "$@" > "$ARGS_OUT"
+	script := fakeEvenerScript("", `  printf '%s\n' "$@" > "$ARGS_OUT"
   env > "$ENV_OUT"
   mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<EOF
@@ -1025,9 +1153,7 @@ if [ "$1" = "serve" ]; then
 EOF
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, bin, script)
 
 	cfg := DefaultConfig()
@@ -1086,13 +1212,9 @@ func TestHubSpawnerListsModelsFromEvenerLaunchContract(t *testing.T) {
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","models":[{"provider":"openai","model":"gpt-5.5"}]}\n'
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"openai","model":"gpt-5.5"}]}\n'
   exit 0
-fi
-exit 2
-`
+`, "")
 	writeFakeEvener(t, bin, script)
 
 	spawner := HubSpawner{Cfg: DefaultConfig(), EvenerBinary: bin, RunDir: runDir}
@@ -1114,13 +1236,9 @@ func TestListEvenerLaunchModelContractCarriesWarnings(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","models":[{"provider":"vertex","model":"gemini-3.5-flash","warnings":["regional Vertex location \\"us-central1\\" does not serve Gemini 3 or later; use global, us, or eu for gemini-3.5-flash"]}]}\n'
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"vertex","model":"gemini-3.5-flash","warnings":["regional Vertex location \\"us-central1\\" does not serve Gemini 3 or later; use global, us, or eu for gemini-3.5-flash"]}]}\n'
   exit 0
-fi
-exit 2
-`
+`, "")
 	writeFakeEvener(t, bin, script)
 
 	resp, err := listEvenerLaunchModelContract(context.Background(), bin, nil)
@@ -1149,13 +1267,9 @@ func TestListEvenerLaunchModelContractCarriesInstanceDefault(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","models":[{"provider":"team","model":"chosen","instanceDefault":true},{"provider":"team","model":"first"}]}\n'
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"team","model":"chosen","instanceDefault":true},{"provider":"team","model":"first"}]}\n'
   exit 0
-fi
-exit 2
-`
+`, "")
 	writeFakeEvener(t, bin, script)
 
 	resp, err := listEvenerLaunchModelContract(context.Background(), bin, nil)
@@ -1183,13 +1297,9 @@ func TestListEvenerLaunchModelContractCarriesEveryDescriptorCapability(t *testin
 	t.Parallel()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","models":[{"provider":"team","model":"glm-5.3","contextWindow":200000,"maxInputTokens":190000,"maxOutputTokens":32000,"supportsTools":true,"supportsVision":true,"inputCostPerMillion":3,"outputCostPerMillion":15}]}\n'
-	  exit 0
-fi
-exit 2
-`
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"team","model":"glm-5.3","contextWindow":200000,"maxInputTokens":190000,"maxOutputTokens":32000,"supportsTools":true,"supportsVision":true,"inputCostPerMillion":3,"outputCostPerMillion":15}]}\n'
+  exit 0
+`, "")
 	writeFakeEvener(t, bin, script)
 
 	resp, err := listEvenerLaunchModelContract(context.Background(), bin, nil)
@@ -1233,13 +1343,9 @@ func TestListEvenerLaunchModelContractCarriesEffortLevels(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","models":[{"provider":"lunaroute","model":"glm-5.3","reasoningEffortLevels":["low","high","max"],"supportsReasoning":true},{"provider":"lunaroute","model":"plain"}]}\n'
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"lunaroute","model":"glm-5.3","reasoningEffortLevels":["low","high","max"],"supportsReasoning":true},{"provider":"lunaroute","model":"plain"}]}\n'
   exit 0
-fi
-exit 2
-`
+`, "")
 	writeFakeEvener(t, bin, script)
 
 	resp, err := listEvenerLaunchModelContract(context.Background(), bin, nil)
@@ -1420,23 +1526,6 @@ func TestValidateEvenerLaunchContractMissingBinaryReturnsStructuredDiagnostic(t 
 	assertHubLaunchError(t, err)
 	if !errors.Is(err, errLaunchCheckFailed) {
 		t.Fatalf("error=%v", err)
-	}
-}
-
-func TestValidateEvenerLaunchContractRedactsSecretsFromDiagnostics(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "fake-evener")
-	writeFakeEvener(t, bin, "#!/bin/sh\necho \"$OPENROUTER_API_KEY\" >&2\nexit 2\n")
-	err := validateEvenerLaunchContract(context.Background(), bin, "openrouter/free", envFromMap(map[string]string{
-		"OPENROUTER_API_KEY": "super-secret-key",
-	}))
-	assertHubLaunchError(t, err)
-	if strings.Contains(err.Error(), "super-secret-key") {
-		t.Fatalf("diagnostic leaked secret: %v", err)
-	}
-	if !strings.Contains(err.Error(), "[redacted]") {
-		t.Fatalf("diagnostic did not redact secret: %v", err)
 	}
 }
 
@@ -1820,21 +1909,13 @@ func TestHubSpawnerResumeAcceptsCredentiallessOllamaConfig(t *testing.T) {
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  mkdir -p "$EVENER_RUN_DIR"
+	script := fakeEvenerScript("", `  mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<RENDEZVOUS
 {"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
 RENDEZVOUS
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, bin, script)
 
 	reg := newSpawnGateRegistry(t, t.TempDir(), nil, map[string]registry.Provider{
@@ -1867,21 +1948,13 @@ func TestHubSpawnerResumeJudgesThePersistedModel(t *testing.T) {
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  mkdir -p "$EVENER_RUN_DIR"
+	script := fakeEvenerScript("", `  mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<RENDEZVOUS
 {"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
 RENDEZVOUS
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, bin, script)
 
 	// The default row carries the credential (the instance view resolves
@@ -2088,8 +2161,9 @@ func TestEvenerLaunchCheckEntryPointsShareFailureHandling(t *testing.T) {
 		script       string // empty means the binary does not exist
 		wantFailed   bool
 		wantNoSecret bool
+		wantRedacted bool
 	}{
-		{name: "failing check echoes a secret", script: "#!/bin/sh\necho \"$OPENROUTER_API_KEY\" >&2\nexit 2\n", wantFailed: true, wantNoSecret: true},
+		{name: "failing check echoes a secret", script: "#!/bin/sh\necho \"$OPENROUTER_API_KEY\" >&2\nexit 2\n", wantFailed: true, wantNoSecret: true, wantRedacted: true},
 		{name: "answer is not JSON", script: "#!/bin/sh\necho not-json\n"},
 		{name: "answer names another protocol", script: "#!/bin/sh\nprintf '{\"protocol\":\"evener-appwire-v2\"}\\n'\n"},
 		{name: "binary is missing", wantFailed: true},
@@ -2109,6 +2183,9 @@ func TestEvenerLaunchCheckEntryPointsShareFailureHandling(t *testing.T) {
 				}
 				if tc.wantNoSecret && strings.Contains(err.Error(), "super-secret-key") {
 					t.Fatalf("diagnostic leaked secret: %v", err)
+				}
+				if tc.wantRedacted && !strings.Contains(err.Error(), "[redacted]") {
+					t.Fatalf("diagnostic did not redact secret: %v", err)
 				}
 			})
 		}
@@ -2663,5 +2740,86 @@ func TestRecordLaunchDiagnosticKeepsDiagnosticWhenRecordFails(t *testing.T) {
 	d, ok := recordLaunchDiagnostic(io.Discard, path, acpdiag.RecordLaunchFile)
 	if !ok || d.ID != "pi" || d.Class != acpdiag.ClassHarnessError {
 		t.Fatalf("recordLaunchDiagnostic = %+v, %t; want the worker's diagnostic", d, ok)
+	}
+}
+
+func TestWaitForRendezvousOrExitReportsAChildThatExitsFirst(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cause := errors.New("child exit status 3")
+	exited := make(chan error, 1)
+	exited <- cause
+	_, err := waitForRendezvousOrExit(ctx, t.TempDir(), 123, exited)
+	if !errors.Is(err, errExitedBeforeRendezvous) || !errors.Is(err, cause) {
+		t.Fatalf("wait after a failing child exit = %v, want errExitedBeforeRendezvous wrapping the exit error", err)
+	}
+
+	exited = make(chan error, 1)
+	exited <- nil
+	_, err = waitForRendezvousOrExit(ctx, t.TempDir(), 123, exited)
+	if !errors.Is(err, errExitedBeforeRendezvous) {
+		t.Fatalf("wait after a clean child exit = %v, want errExitedBeforeRendezvous", err)
+	}
+}
+
+func TestSpawnAndResumeFailWhenTheEvenerBinaryIsMissing(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "missing-evener")
+	if _, err := spawnDaemonWithProviderConfig(context.Background(), missing, t.TempDir(), hubcore.SpawnRequest{}, time.Second, io.Discard, nil); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("spawn with a missing binary = %v, want the start failure (fs.ErrNotExist)", err)
+	}
+	if _, err := resumeDaemon(context.Background(), missing, t.TempDir(), hubcore.ResumeRequest{SessionID: "s"}, time.Second, io.Discard); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("resume with a missing binary = %v, want the start failure (fs.ErrNotExist)", err)
+	}
+}
+
+// Inline prompts are written under the session state directory, so without one
+// the launch is refused before any directory is created.
+func TestPrepareResolvedForSpawnRefusesInlinePromptsWithoutAStateDir(t *testing.T) {
+	previousMkdirAll := spawnMkdirAll
+	t.Cleanup(func() { spawnMkdirAll = previousMkdirAll })
+	spawnMkdirAll = func(string, os.FileMode) error { return nil }
+
+	_, _, err := prepareResolvedForSpawn("", launchconfig.Resolved{Effective: launchconfig.Layer{SystemPromptMode: "inline"}})
+	if err == nil {
+		t.Fatal("inline prompt without a state directory was accepted")
+	}
+}
+
+func TestEnvToMapKeepsTheLastValueAndSkipsEntriesWithoutEquals(t *testing.T) {
+	got := envToMap([]string{"A=1", "bad", "A=2", "B=x=y"})
+	if len(got) != 2 || got["A"] != "2" || got["B"] != "x=y" {
+		t.Fatalf("envToMap = %v, want A=2 and B=x=y", got)
+	}
+}
+
+func TestIsSensitiveEnvKeyMatchesCredentialNamesCaseInsensitively(t *testing.T) {
+	for _, key := range []string{"API_KEY", "auth_token", "CLIENT_SECRET", "DB_PASSWORD", "AWS_CREDENTIAL_FILE"} {
+		if !isSensitiveEnvKey(key) {
+			t.Errorf("isSensitiveEnvKey(%q) = false, want true", key)
+		}
+	}
+	for _, key := range []string{"HOME", "PATH", "EVENER_RUN_DIR"} {
+		if isSensitiveEnvKey(key) {
+			t.Errorf("isSensitiveEnvKey(%q) = true, want false", key)
+		}
+	}
+}
+
+func TestBuildSpawnArgsPassesTheRequestedAppReplaySize(t *testing.T) {
+	args := buildSpawnArgs(hubcore.SpawnRequest{WorkingDir: "/work", StateDir: "/state", RunDir: "/run", AppReplaySize: 2})
+	if got := argValue(args, "--app-replay-size"); got != "2" {
+		t.Fatalf("--app-replay-size = %q in %v, want 2", got, args)
+	}
+	if hasArg(buildSpawnArgs(hubcore.SpawnRequest{WorkingDir: "/work", StateDir: "/state", RunDir: "/run"}), "--app-replay-size") {
+		t.Fatal("a request with no replay size still passed --app-replay-size")
+	}
+}
+
+func TestResolveEvenerStateDirPrefersTheExplicitOverride(t *testing.T) {
+	got, err := resolveEvenerStateDirWithStateHome(t.TempDir(), "/override", t.TempDir())
+	if err != nil || got != "/override" {
+		t.Fatalf("state dir with an override = %q, %v, want the override", got, err)
 	}
 }

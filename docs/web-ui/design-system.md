@@ -5,11 +5,8 @@ system for the React + CSS Modules frontend under `cmd/evener-hub/frontend/src/`
 The real `/dev/widgets`, `/dev/type`, and `/dev/surfaces` galleries show it in both themes.
 
 **Platform scope.** This guide governs the web frontend, including its phone browser
-layout. The native iPhone app is governed by [mobile-native/DESIGN.md](../../mobile-native/DESIGN.md)
-and its [native tokens](../../mobile-native/src/design/tokens.ts). Both clients render the
-one palette in [the shared palette source](../../appwire-client/typescript/palette.ts); the native tokens alias its
-roles onto the phone's surface vocabulary, so the palette and its semantic meanings are
-shared rather than transcribed twice. Typography, geometry, and navigation remain
+layout. The native iPhone app is governed by the [Swift app guide](../../ios/README.md).
+The web's one palette is [the shared palette source](../../appwire-client/typescript/palette.ts). Typography, geometry, and navigation remain
 platform-native: do not copy this guide's type sizes, radii, or breakpoint rules literally
 onto iOS. The native app uses neutral light/dark surfaces, SF interface text, optional
 Source Serif reading text, Menlo evidence, and native stacks and sheets.
@@ -74,6 +71,10 @@ Screen app, the iPhone shell and the on-device editor. The hub draws these
 symbols from [Lucide](https://lucide.dev) (ISC); native iOS controls use the
 corresponding SF Symbols.
 
+Import each icon from its own path, such as `lucide-react/icons/plus`. Importing
+from `lucide-react` itself makes every unit test file that reaches the icon load
+the whole set. Type-only imports from it are fine.
+
 | Action | Shape | Lucide icon | iOS symbol |
 | --- | --- | --- | --- |
 | New session, including within a project | Plus | `plus` | `plus` |
@@ -103,16 +104,14 @@ glyph in its own slot beside the text. Check the control at its rendered size
 in light and dark themes. The **IconButton**, **Menu** and **SendIcon** sections
 in `/dev/widgets` render the production drawings.
 
-Every web icon paints one optical weight: 1.5 CSS px at every box size
-(`widgets/internal/iconStroke.ts`). Lucide states its stroke in viewBox units,
-so each glyph opts into `nonScalingStroke`; a 12 px glyph and a 24 px glyph
-then draw the same line, and `styles/icon-family.contract.test.ts` fails any
-other declared weight, any icon element drawn without the exemption, and any
-stylesheet that states a stroke weight. A glyph reached through a lookup table
-(`widgets/toolicon`, `widgets/chevron`, `panes/session/transcript/tools/taskCheck`)
-is covered where it draws instead: each of those suites asserts the 1.5 px
-stroke and the non-scaling effect on the rendered nodes. The same contract applies to the glyphs that
-are not actions: `widgets/toolicon` (one glyph per tool family),
+Every web icon draws a 1.5 CSS px line at every box size. Lucide measures
+strokes in viewBox units, so pass `strokeWidth={ICON_STROKE}` with
+`nonScalingStroke` to keep the line equally thick on 12 px and 24 px glyphs.
+Use the shared weight in `widgets/internal/iconStroke.ts` and leave stroke
+width out of stylesheets. The `widgets/toolicon`, `widgets/chevron` and
+`panes/session/transcript/tools/taskCheck` tests check the weight and
+non-scaling effect on the rendered nodes. The same contract applies to
+glyphs that are not actions: `widgets/toolicon` (one glyph per tool family),
 `widgets/chevron`, `widgets/dialog/CloseIcon`, `widgets/openbutton`,
 `widgets/copybutton`, `widgets/sendicon`, `widgets/steeringglyph`,
 `widgets/failureglyph`, and the pane glyphs beside them.
@@ -158,8 +157,11 @@ losing the conversation that made the evidence relevant.
   [Open routing](../../cmd/evener-hub/frontend/src/panes/session/transcript/openTranscript.tsx)
   and [retained origins](../../cmd/evener-hub/frontend/src/shell/workspace.ts).
 - **Let filename Open own its placement.** On a settled session route, opening
-  or reopening a filename selects its document beside the exact living source
-  promoted to main, including a secondary session or read-only transcript.
+  or reopening a filename moves the exact source pane to main and opens
+  the document beside it. A read-only transcript takes that place even if
+  a session pane shares its ref. When an inspector column opens a file,
+  the inspector (`sessionZoom`) keeps its secondary slot and the routed
+  session stays in main.
   Filename links remain source-bound through popout content updates and redocking.
   The canonical document binding retains that source for Back. Reconnect and
   settled location refresh do not replay the old route over this selection.
@@ -179,8 +181,8 @@ losing the conversation that made the evidence relevant.
   admits it before scroll initialization, including when content arrives after
   hydration. The shared body and VirtualList still own committed measurement and
   restoration. A retained away reader does not acquire end-follow intent from an
-  unmeasured port. Fresh readers still land at the latest content, and newer
-  reader movement supersedes the retained capture.
+  unmeasured port. For fresh readers, follow the [opening rules](../product/attention-navigation.md#opening-position).
+  Newer reader movement supersedes the retained capture.
 - **Reconstruct the host, not the workspace.** Switching from a living phone
   workspace to desktop, including its first desktop mount, restores dockview
   geometry around the exact living pane records, their current slots and the
@@ -323,23 +325,32 @@ losing the conversation that made the evidence relevant.
   is set, hover-underlined label rows (with Open beside for local files), and a
   sticky bottom destination bar (`pointer-events: none`) that reveals the full
   wrapped URL on hover or keyboard focus instead of stacking multi-line URLs
-  under every row. About presents five pill-free, hairline-divided groups:
+  under every row. About omits empty groups. Its sections can include
   inline-editable Goal (with a quiet empty row when the session supports goals,
-  explicit Save/Clear/Cancel without blur-save, and zero text shift when
-  converting to edit), Usage (circular ring `Meter` plus a 2×2 metric grid),
-  Workspace (wrapping click-to-copy Directory, Project, Branch, and Host with
-  state shown only when offline), Session (the single `StatusDot` on State,
-  Model with inline reasoning effort, wrapping click-to-copy Session ID, Role,
-  Started, Updated), and a collapsed Launch settings Disclosure. Its body
+  explicit Set goal or Save, Clear for an existing goal, and Cancel),
+  Activity (subagent and task progress, running jobs, and watches),
+  Usage, Timing (Started, Updated, and work time), Workspace (repository
+  and branch, copyable directory, distinct project, and host), Session
+  (State with `StatusDot`, model and effort, copyable session ID, and
+  role for managers), and a collapsed Launch settings disclosure. Its body
   scrolls vertically while the page stays fixed. Phone controls retain the tap
   floor.
-- **Keep Overview's activity lists on one loading and spacing contract.** Agents,
-  Jobs and Watches page automatically at their visible boundary, with a static
-  Skeleton rather than a Load more control. Their inactive/completed folds show
-  direct-session summary totals independently of downloaded rows; an unknown
-  total stays unnumbered. Tasks sizes its initial Skeleton from the authoritative
-  task total. All four lists share the body's padding and the same compact row
-  gap, and Agents/Jobs history uses the same Disclosure treatment.
+- **Keep Overview lists compact.** Agents, Jobs, and Watches fetch more
+  rows as the reader approaches the static `Skeleton`. Agents can
+  pause at a closed history group once only settled runs remain.
+  The top-level history counts come from the subtree summary for
+  Agents and the session summary for Jobs. Leave an unknown total
+  unnumbered. Tasks loads the whole list. All four lists share the
+  body padding and `--space-1` row gap. See [loading Overview lists](../product/session-activity.md#loading-overview-lists).
+
+  Check long names and intents together on a narrow screen. Try a
+  short name beside a 200-character intent at 360, 390, and 430 CSS
+  pixels, with larger text and several nested branches. Check both
+  themes. Keep the name recognizable and the time readable.
+  Try the center and edges of the disclosure button. It should fold
+  the branch without opening a conversation. Check keyboard focus
+  and the touch target in a real browser. The old Activity tree
+  used a separate Open button and a different layout.
 - **Preserve useful saved placements.** Workspace restore omits retired Activity
   panes through its unknown-pane handling. Registered panes keep their bodies and
   reachable tabs; valid session routes win before Welcome. Overview restores its
@@ -410,57 +421,151 @@ items, with full history behind Open transcript. Omit unavailable counts and tim
 distinguish unavailable activity from an empty loaded transcript. These are provenance
 rules, not permission to fabricate a summary or rewrite stored evidence.
 
+### Reading a shell call
+
+[ToolCallItem](../../cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.tsx)
+resolves the renderer and remembers disclosure choices across
+remounts. The reader can reveal the summary and the body separately
+when the display level hides both. Use ToolRow's native buttons,
+`aria-expanded`, and separate Open action. Test with Enter and
+Space. Opening a row can request a missing body. Keep the loading
+state distinct from a command that produced no output.
+
+[Shell calls](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx)
+share a renderer for `shell`, `exec_command`, and `run_shell_command`.
+The collapsed summary can name the command. Opening it substitutes
+**Ran a shell command** so the formatted command appears once.
+A failure alone does not open a call. Display settings and explicit
+toggles determine whether the shell body opens.
+
+- Use the typed `exitCode` first. For older shell records,
+  [shellOutput](../../appwire-client/typescript/toolEvidence.ts)
+  looks for a trailing bracketed footer or buffered `exit_code=`
+  trailer. Treat this as a fallback. A command can print similar text.
+- An [exit alone](../../appwire-client/typescript/itemFailure.ts)
+  earns a small cross with the nonzero code as its accessible
+  label. A nonblank tool error or a failed or interrupted status
+  gets the failure treatment instead.
+- If a nonnegative typed code lacks a matching trailer, the
+  foreground body appends `[exit N]` for display. Keep any
+  conflicting text. Never synthesize an exit line from `-1`.
+  A background receipt opens a [job preview](../product/session-activity.md#browser-output-reading)
+  and links to the log.
+
+### Display and copy
+
+The [browser](../../appwire-client/typescript/toolSummaries.ts) and
+[iPhone](../../ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/ToolSummary.swift)
+can omit a leading `cd <cwd> && ` when the directory is known and
+a command follows. Match the directory and spaces as given. Leave
+quotes, other paths, and other separators alone. A change of working
+directory can make an old prefix visible again.
+
+The expanded browser call takes `command` or the older `cmd` argument.
+Pass the original to **Copy command**. The [widget](../../cmd/evener-hub/frontend/src/widgets/shellcommand/index.tsx)
+shows the formatted command without a language label or line fold.
+Its [scanner](../../cmd/evener-hub/frontend/src/widgets/shellcommand/shellCommand.ts)
+preserves source newlines. It can break after top-level `&&`, `||`,
+`|&`, `|`, `;`, `;;`, `;&`, and `;;&`. Keep trailing spaces and
+tabs with the operator. Indent the next line by two columns in CSS.
+Skip a break before an existing newline, backslash-newline, or
+the end. Leave a lone `&` and the pipe in `>|` intact.
+
+Quotes, backticks, escapes, comments, parentheses, and braces
+protect operators from splitting. The scanner treats `#` at line
+start or after unescaped horizontal space as a comment. These
+rules help readers scan a command. They cannot validate shell
+syntax. Preserve every character even in malformed input.
+Render token text in React spans.
+
+The foreground output has two independent limits.
+
+1. [AnsiTailBuffer](../../appwire-client/typescript/ansi.ts)
+   keeps up to 8,000 UTF-16 code units from the tool output.
+   It moves the cut past a low surrogate and tracks styling and
+   partial escape sequences across that cut. The live buffer assumes
+   appends. Rebuild it on settlement, a new item, or a new session.
+   When settled output exceeds the budget, prepend the shared
+   [tailFoldNote](../../appwire-client/typescript/toolCallText.ts)
+   once. Calling `tailFold` here would slice the rendered tail again.
+2. [CodeBlock](../../cmd/evener-hub/frontend/src/widgets/codeblock/index.tsx)
+   parses ANSI styling before folding to the last 100 lines.
+   Earlier lines, including the truncation note, can sit behind
+   the disclosure. **Copy output** uses the buffer's raw tail,
+   including escape sequences and any original footer. Omit
+   synthetic styling, the added note, and any added exit line.
+
+[AnsiLineContent](../../cmd/evener-hub/frontend/src/widgets/codeblock/ansiLine.tsx)
+renders text and styled spans. Named colors use theme tokens.
+Extended colors use RGB. Preserve resets and inverse styling.
+Leave blink inert. Consume cursor and title controls without
+executing them. Never interpret the output as HTML.
+
+Exercise the [formatter](../../cmd/evener-hub/frontend/src/widgets/shellcommand/shellCommand.test.ts)
+with quotes and unfinished commands. In [shell rendering tests](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.test.tsx)
+check both the clipboard and visible text. Keep a one-line
+over-budget case to catch wording differences with `tailFold`,
+and literal control sequences split at the cut to catch lost styling.
+
 ## Agent cascade
 
-Desktop Agents rows open or reuse a read-only cascade in the secondary pane group.
-Keep the original center conversation mounted with its composer and reading position.
-The origin conversation never renders in the cascade — no column and no spine —
-so a first drill shows only the subagent's conversation, and that lone column
-fills the pane. Keep the selected child and immediate parent readable above the
-removed origin; earlier ancestors become live 52px spines, and the spines are
-the breadcrumb: an ordinary desktop secondary inspector omits its scaffold
-header row (no title, no Return button) and has no separate path nav, while
-horizontal tabs truncate long titles so the active tab's close button stays
-reachable in narrow groups. When the desktop host hides the tab strip (a
-`/thread/{ref}` single-pane route, a main-slot inspector, or a saved legacy
-in-place cascade), the pane retains its in-pane Return action. The parent is
-400px wide. The leaf flexes with a 440px minimum. Narrow desktop surfaces
-scroll horizontally and reveal the selected leaf instead of squeezing either
-reader. Parent and leaf transcript scrollers remain independent, desktop leaf
-columns omit per-column activity controls and readable parent columns place
-their compact peeks in their header so the pane's bottom status bar is the
-single bottom activity strip (mobile columns keep their single bottom activity
-strip since the pane status bar is desktop-only), and the pane body hosting
-the spines and columns never scrolls as a unit.
+Desktop Agents rows open or reuse a cascade in the secondary pane group.
+Each readable column hosts a live conversation. Keep its composer and
+controls with the session they address.
+Keep the main conversation mounted with its composer and reading
+position. Omit the origin from both the columns and the narrow
+ancestor strips (spines). Selecting a direct child of the root
+gives that child the full pane. Selecting a deeper descendant
+can show two conversations immediately. Keep the child and its
+parent readable. Give each earlier ancestor a 52px spine.
 
-Only ancestor spines use the session list's
-[StatusDot](../../cmd/evener-hub/frontend/src/widgets/statusdot/index.tsx):
-a turning alive ring for active work, an amber dot for attention and a red diamond
-for failure. Idle and ended states have no glyph. Under reduced motion the ring
-is the static working dot. Each spine maps its own raw runtime status through
-`cadenceStateForStatus`: `systemError` means failure and `closed` means ended;
-unknown values remain quiet. Hover and visually hidden text preserve the runtime
-label, including unknown states, rather than replacing it with the indicator's
-family label. Readable parent and leaf columns keep their full status labels.
-Counts, focus and activity ownership remain unchanged.
+The footer breadcrumbs and ancestor spines let the reader go
+back. An ordinary secondary inspector relies on the tab strip
+for its title and close button. Truncate long tab titles so
+the button stays reachable. Keep the in-pane Return action when
+the desktop host hides the strip, as on a `/thread/{ref}` route,
+in a main-slot inspector, or in a saved in-place cascade.
+
+Give the parent 400px and the leaf at least 440px. On narrower
+desktops, let the track scroll horizontally to reveal the leaf.
+Each reader scrolls vertically on its own. The parent carries
+compact activity controls in its header. The leaf relies on the
+pane's bottom status bar. On mobile the column carries its own
+bottom controls.
+
+On a spine, use the
+[status dot](../../cmd/evener-hub/frontend/src/widgets/statusdot/index.tsx)
+as decoration. A working ring turns unless the reader prefers
+reduced motion. Attention uses an amber dot and failure a red
+diamond. A session at rest usually has no mark.
+[`cadenceStateFor`](../../cmd/evener-hub/frontend/src/shell/sessionStatus.ts)
+combines runtime state with pending requests. For example, a bare
+`awaiting` can have no glyph. An `awaiting` session with a question
+needs the reader's attention. Preserve the exact runtime label on
+hover and for screen readers. A second name on the glyph can
+make one active session sound like two different states.
+Readable columns keep the visible status text.
 
 Ancestor controls open a scoped peek. Keyboard activation of a delegate replaces
 the path after that ancestor. Tasks remains inside the peek. One Escape closes
 only the topmost peek; the path and sidebar survive. Parent text selection never
 retargets the selected-leaf footer or sidebar.
 
-Only explicit drill, pop or return gestures animate geometry. Reconnect, status
-and late ancestry updates preserve geometry and focus. Reduced motion makes
+Animate column changes on a deliberate drill or pop. Late ancestry
+can change the columns without moving focus or starting an animation.
+When the reader scrolls away from the selected column, a resize must
+respect that choice. At the right edge, follow the selected column
+as the track or its columns resize. Reduced motion makes
 geometry changes immediate. Unknown ancestry stays visible rather than inventing
 a root or discarding the retained path.
 
 Closing the inspector tab on desktop (or tapping Back on the phone) closes only
-the inspector and focuses its exact surviving source lifetime.
+the inspector and focuses its original pane if still available and unparked.
 A session source receives editor focus without moving its reader. A retired source
 is never recreated or replaced by a reused pane ID. Existing saved cascades without
 separated-inspection intent retain their recorded return behavior through phone
 Back or the desktop legacy in-pane Return action. Saved intent preserves the selected
-ref, edges, read-only source and origin locator without serializing transcript
+ref, edges, source descriptor and origin locator without serializing transcript
 payloads or image bytes. At the existing phone breakpoint, a saved cascade shows its selected live
 conversation with its composer, runtime state, and single bottom activity strip
 (using the phone top bar's Back button to dismiss); ordinary Agents activation keeps transcript
@@ -608,8 +713,11 @@ using a modest selection tint and a separate keyboard focus ring. On touch layou
 the menu is always visible in Three lines, matching the phone drawer; on a
 desktop rail, including Live rows, it appears on row hover, while its menu is
 open, or when the trigger itself has focus. Its trailing slot floats, vertically
-centered, in a right gutter reserved beside the row text instead of overlaying
-it. The menu and disclosure remain separate controls.
+centered, over the full-width row text instead of beside it, and the text fades
+out under the trigger while the menu is revealed. Where a pointer cannot hover,
+the row keeps a right gutter for the menu instead, as does any row that carries
+a disclosure chevron, so the chevron stays visible beside the floating menu.
+The menu and disclosure remain separate controls.
 
 **Dock tabs, sashes and the status bar.** A dock tab is a pill seated in the tab strip
 with a hairline of strip around it and no divider between tabs. The focused group's
@@ -979,8 +1087,8 @@ Every widget lives at `src/widgets/<name>/` (`index.tsx` + `<name>.module.css` +
 `<name>.test.tsx`), is re-exported from the controller-owned barrel `src/widgets/index.ts`, and
 has a gallery section at `src/dev/gallery-sections/<name>.tsx` showing every documented state in
 both themes (enforced by `src/dev/WidgetGallery.test.tsx`'s completeness test — see §4).
-`src/widgets/internal/` (currently just `requireClass`, a CSS-Modules type-safety helper) is
-implementation machinery, not a widget: no gallery section, not in the barrel.
+Helpers in `src/widgets/internal/`, such as `requireClass` and `ICON_STROKE`,
+have no gallery section or barrel export.
 
 Every widget's public component and types are exported through that barrel,
 `src/widgets/index.ts`; VisuallyHidden, Banner, MermaidDiagram, HoverCard, and the CloseIcon and
@@ -1012,7 +1120,7 @@ during implementation (noted inline); this table is the one to trust.
 | **DiffTable** | `{columns: {key,label}[]; rows: {key; cells: Record<string,{value; proposed?}>}[]}` | Tabular proposed edits: struck-through old value beside the new one on the neutral `--diff-add-bg` wash — same hue-gate exemption as DiffBlock. Ported from Beautiful UI's Diff Table. |
 | **Loader** | `{label?; rail?; startedAt?; now?}` | Indeterminate-wait indicator (pixel grid + mm:ss elapsed); prop-driven like Cadence, no internal timers. Its animation is the sanctioned exception for user-initiated waits — never agent liveness — and lives entirely inside the reduced-motion gate. `rail` seats the grid in the transcript's icon-rail slot (the content-free "Thinking…" row's status glyph). Ported from Beautiful UI's Loading State. |
 | **ContextCard** | `{source; snippet; meta?; href?}` | Retrieved-knowledge chunk: inset card, ToolIcon source glyph, 3-line snippet clamp; renders as a link when `href` given. Ported from Beautiful UI's Context Cards. |
-| **Card** | `{children: ReactNode; variant?: "flat"\|"outlined"; tone?: "neutral"\|"attention"} & Omit<HTMLAttributes<HTMLDivElement>, "children"\|"className"\|"style">` | `variant="flat"` (default) is the roomy rounded surface for a section of a page: `--surface-1`, `--radius-pane`, `--space-4` padding, and `--shadow-card-ringed`, whose 1px `--edge` ring is drawn in the shadow, so the edge costs no box size. `variant="outlined"` is the same surface with a real border and tighter padding for a block inside a denser flow (an `ask_user` question in the transcript, a pending AskDock batch, the spawn form's access tile and its plugin and advanced-options panels, the marketplace add form, the provider-connection review summary): 1px `--edge`, `--radius-pane`, `--surface-1`, `--shadow-card`, `--space-3` padding. Pending AskDock batches use this neutral frame with a small `StatusDot` needs-you cue rather than an amber envelope. `tone="attention"` is the "a human is needed right now" envelope (a parked sandbox approval): the outlined geometry without the lift, in `color-mix(--attention 24%, --surface-1)` over a `color-mix(--attention 55%, --edge)` edge, mixed past the `--attention-bg/-edge` token defaults because those barely tint dark's `--surface-1`; it ignores `variant`. Card is on the token-contract `SEMANTIC_USE_ALLOWLIST` for that tone. Spreads native attributes (`role`, `aria-*`, `data-*`, `id`, `tabIndex`, key handlers) onto its `<div>` before `className`, so a caller can make the card a labelled group with a shared keybinding; `className`/`style` are not accepted. Layout of the children (a flex column and its gap) is the caller's, on an inner element. Passive: no focus ring of its own. |
+| **Card** | `{children: ReactNode; variant?: "flat"\|"outlined"; tone?: "neutral"\|"attention"} & Omit<HTMLAttributes<HTMLDivElement>, "children"\|"className"\|"style">` | `variant="flat"` (default) is the roomy rounded surface for a section of a page: `--surface-1`, `--radius-pane`, `--space-4` padding, and `--shadow-card-ringed`, whose 1px `--edge` ring is drawn in the shadow, so the edge costs no box size. `variant="outlined"` is the same surface with a real border and tighter padding for a block inside a denser flow (an `ask_user` question in the transcript, a pending AskDock batch, the spawn form's access tile and its plugin and advanced-options panels, the provider-connection review summary): 1px `--edge`, `--radius-pane`, `--surface-1`, `--shadow-card`, `--space-3` padding. Pending AskDock batches use this neutral frame with a small `StatusDot` needs-you cue rather than an amber envelope. `tone="attention"` is the "a human is needed right now" envelope (a parked sandbox approval): the outlined geometry without the lift, in `color-mix(--attention 24%, --surface-1)` over a `color-mix(--attention 55%, --edge)` edge, mixed past the `--attention-bg/-edge` token defaults because those barely tint dark's `--surface-1`; it ignores `variant`. Card is on the token-contract `SEMANTIC_USE_ALLOWLIST` for that tone. Spreads native attributes (`role`, `aria-*`, `data-*`, `id`, `tabIndex`, key handlers) onto its `<div>` before `className`, so a caller can make the card a labelled group with a shared keybinding; `className`/`style` are not accepted. Layout of the children (a flex column and its gap) is the caller's, on an inner element. Passive: no focus ring of its own. |
 | **PromptCard** | `{field: ReactNode; leading?: ReactNode; actions?: ReactNode; folded?: boolean; foldedCompact?: boolean; controlsTestId?; "data-testid"?; hidden?: boolean}` | The app's one prompt surface — the session composer and the spawn form both render it: a `--radius-panel` `--surface-1` card with a 1px `--edge` border and `--shadow-raised`, holding `field` (a `seamless` autoGrow Textarea) over a control row (`leading` slot, spacer, `actions` cluster). Padding is `--space-3` above the field and `--space-2` at the sides and bottom, with a `--space-2` gap to the control row, with circular icon buttons and capsule labels. The field adds its own `--space-2` inline inset, and the folded one-line card takes `--space-2` above and below. The card owns the border, padding and the `:focus-within` ring (the accent hairline with `--focus-halo` under it), so the field inside must draw neither; no state, no opinion about verbs. The card clips its own overflow, so slot content stays inside its rounded box; anchored popovers mount outside it, as both callers' slash menus do. `folded` puts the field and control row on one line at every card width and animates the height only when folding. Opening uses the full stacked height immediately. Only engaged content (a draft, an attachment) stacks it — width pressure compresses the row instead, and the status row's ladder owns what drops. `foldedCompact` lets a caller that knows its control row is compact use the one-line shape's compact variant (the phone's menu-only resting row). `hidden` also makes the card `inert`. |
 | **Input** | `{value: string; onChange; placeholder?; disabled?; required?; autoComplete?; type?: "text"\|"password"\|"email"\|"search"\|"number"\|"tel"\|"url"; id?; name?; "aria-label"?; "aria-describedby"?}` | Controlled only; labeling is the consumer's job via `<label htmlFor>`. `aria-label` names a field with no visible label (the settings filter, an env-add row) in place of a hand-made visually-hidden `<label>`. |
 | **Textarea** | `{value: string; onChange; placeholder?; disabled?; autoGrow?: boolean; rows?; minLines?; id?; name?; onKeyDown?; onFocus?; onBlur?; onPaste?; "aria-label"?; seamless?: boolean; monospace?: boolean}` | `forwardRef<HTMLTextAreaElement>`. `autoGrow` measures the rendered `scrollHeight` after each value change (so wrapped lines grow it too), clamped to half the viewport height. `minLines` sets the resting height in lines. `seamless` drops the field's own box and focus ring for a card that draws one (PromptCard), which must then own the focus affordance. `monospace` sets the mono face for text edited as code or config (the AGENTS.md editor, a credential's JSON); only the face changes, so the field keeps its control-size floor on phones. |
@@ -1039,7 +1147,7 @@ during implementation (noted inline); this table is the one to trust.
 | **Toast** + `useToasts()` | `useToasts(): {push: (kind, text) => void}`; `<Toast/>` takes no props | Module-singleton queue (`useSyncExternalStore`), mounted once near the app root. 5s auto-dismiss, true pause/resume on hover (tracks remaining time, doesn't restart the full window — fix-wave, see §4). |
 | **Banner** | `{tone: "attention"\|"danger"; message: string; action?: {label; onClick; inFlight?}}` | An overlay status strip for "the connection needs a human" moments (ConnectionBanner composes it): absolutely positioned full-width at the top of its positioning ancestor, so it floats over content instead of shifting layout; the ancestor must establish a positioning context. Top padding reserves `env(safe-area-inset-top, 0px)` so pinned controls clear translucent standalone status bars while the strip's surface paints behind them. A polite `role="status"` live region; `inFlight` disables the action and appends "…" to its label. |
 | **PaneScaffold** | `{title?; mobileTitle?; paneId?; publishTabTitle?; focused?; focusSelector?; scaffoldMarker?; cadence?; actions?; footer?; edgeFooter?; bodyScroll? (true); children}` | The standard pane chrome: header (title + cadence slot + actions) + scrollable body + optional padded footer + optional flush `edgeFooter`. `title` is omitted where the host already labels the pane (the cascade's tab); `mobileTitle ?? title` is published to the mobile top bar. `bodyScroll={false}` is for content that scrolls itself, and also drops the body's padding. Neither `footer` nor `edgeFooter` draws a top hairline; the composer card and status strip sit directly on the page ground. The body's bottom inset is end-of-scroll clearance for the pane's own bottom edge, so a pane with any slot below its body (`footer`, or a flush `edgeFooter` alone) hands that edge to that surface and the body drops its bottom inset to meet it; footer-less panes keep the inset to clear a phone's home indicator. Most-copied layout primitive in the app. |
-| **CodeBlock** | `{text: string; copyText?; language?: string; ansi?: boolean; showLineNumbers?: boolean; copyLabel?; renderLine?(line, lineNumber); fold? (true)}` | Mono block with a CopyButton inset top-right (`copyLabel` names it, `copyText` overrides what it copies); no syntax highlighting (YAGNI this wave). Long lines wrap, never scroll sideways. Long content folds to its tail behind a "Show N earlier lines" control unless `fold={false}`, for a block that is the primary thing the reader opened. `ansi` renders SGR styling. |
+| **CodeBlock** | `{text: string; copyText?; language?: string; ansi?: boolean; showLineNumbers?: boolean; copyLabel?; renderLine?(line, lineNumber); fold? (true)}` | Mono block with a CopyButton inset top-right (`copyLabel` names it, `copyText` overrides what it copies); `renderLine` can style plain lines. Long lines wrap, never scroll sideways. Long content folds to its tail behind a "Show N earlier lines" control unless `fold={false}`, for a block that is the primary thing the reader opened. `ansi` renders SGR styling. |
 | **ShellCommandBlock** | `{command: string; copyText?: string; chromeless?: boolean}` | A shell command as a CodeBlock: formatted across lines with indentation and token-kind spans, never tail-folded, with a "Copy command" button that copies the raw `command` (or `copyText`, for a caller that displays a modified command). `chromeless` drops the copy control and fold for non-interactive hosts (a hover-card bubble); pair it with `excerptShellCommand(raw, maxLines)` to bound a long command with a final "⋯ N more lines" line. |
 | **Markdown** (+ **MarkdownBubble**) | `{source: string; live?: boolean; ref?: Ref<HTMLDivElement>}`; bubble: `{source; dataTestId?}` | `marked` → DOMPurify-sanitized HTML → `innerHTML`; fenced code renders through CodeBlock's stylesheet; links open in a new tab with no opener access; mermaid fences render through MermaidDiagram. `live` closes constructs left open at a streaming tail so formatting renders mid-stream — settled renders must not pass it. MarkdownBubble wraps a Markdown in a bubble frame. |
 | **MermaidDiagram** | `{source: string; renderTimeoutMs?: number (10000)}` (`MermaidDiagramProps`) | Renders one model-authored mermaid diagram inline through the two-layer sanitize in `security.ts`, themed to the resolved scheme. Once rendered the container is a button that opens the fullscreen DiagramViewer; while loading it is an inert box, and a failed or timed-out render falls back to the source in CodeBlock styling plus "Couldn't render this diagram." Exported from the barrel like every other widget; Markdown, a sibling, still imports it from `../mermaid`. |
@@ -1469,43 +1577,114 @@ current gap:
 
 ## 9. Command surfaces: palette vs. composer
 
-**The principle (2026-08-14): the palette is where you go; the composer is where you act on this
-session.** Every command in the registry (`shell/palette/commands.ts`) carries a `scope` field
-(`CommandScope`: `"global"` or `"session"`), which decides both whether a session needs to be
-focused and which surface runs it (`appGlobalCommandsInScope` for the palette,
-`sessionBuiltinCommands` for the composer). An **app-global** command (new session, spawn, theme, dashboard, search,
-help, upgrade, next-needs-you, open settings) needs no session and stays palette-native: it is
-listed, filtered, and run entirely inside the command palette (`Mod+K`), exactly as before. A
-**session** command — every mutation or read that acts on the focused session, built-in (goal,
-model, reasoning effort, status, compact, clear, steer, queue, interrupt, shutdown, aside,
-drain-as-steer, copy-id, tasks, project) or a plugin's own slash command — runs ONLY from that
-session's composer, never the palette.
+The [registry](../../cmd/evener-hub/frontend/src/shell/palette/commands.ts)
+assigns each built-in a stable ID, title, hint, keywords, scope, and
+action. Use `global` for app actions and `session` for actions on the
+focused session. A session command can still work after a session ends.
+Check its capabilities, current state, and recovery restrictions. Keep
+menu actions and keyboard commands on the same stores and AppWire methods.
 
-**The composer is the session's own command line, Slack-model.** Its inline `/` menu
-(`slashCompletion.ts`'s `mergeSlashCommands`) lists the session-scoped built-ins merged with the
-plugin catalog — one list, each row stating what it does or, for a plugin command with no
-description, naming its plugin provenance. Submitting a message that PARSES as a known built-in
-invocation (a leading `/name` with optional args) runs that command's RPC instead of sending the
-text — a literal message that happens to start with a recognized `/command` executes rather than
-sends, matching the muscle memory Slack and Discord users already have. Feedback is a toast plus
-whatever live chrome the mutation already drives (the goal chip, the status row); the draft clears
-on success and is preserved verbatim on failure, so a rejected command never costs the user their
-typed text. Anything that does NOT parse as a known built-in — an unrecognized `/foo`, or a
-plugin's own slash command — sends as an ordinary chat message: that's the escape hatch, and it's
-deliberate, not a gap.
+### Global commands
 
-**The palette delists every session command and offers a handoff instead.** Typing a `/`-prefixed
-filter that matches a session command's name (built-in or plugin) shows exactly ONE row —
-"Continue in the composer: /goal …" — carrying the raw text as typed. Activating it inserts that
-text into the focused session's composer and moves focus there, closing the palette; the palette
-itself never executes a session mutation or makes a wire call for one. With no session focused,
-the same row explains that there's nowhere to hand off to yet, rather than silently doing nothing.
+The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
+opens with `Mod+K` by default. Search, command filtering, and argument
+entry share one dialog. A leading slash selects command filtering in
+the keyboard palette. See the touch exception below.
+
+| ID | Result |
+| --- | --- |
+| `new`, `settings`, `schedules`, `dashboard` | Open the new-session form, settings, schedules, or the root route |
+| `spawn` | Collect a prompt and open `/new?prompt=…` with a draft |
+| `theme` | Choose Dark or Light and update preferences |
+| `help`, `search` | Show shortcuts or return to search without closing |
+| `next-needs-you` | Defer the hop until the dialog releases the shared controller |
+| `upgrade` | Request an Evener upgrade |
+
+Plain search matches global IDs and titles by prefix. Slash filtering
+[ranks](../../cmd/evener-hub/frontend/src/shell/palette/commandScore.ts)
+substrings and subsequences across IDs, titles, and keywords. Registry
+order breaks ties. With an empty filter, list recent commands once.
+[Recents](../../cmd/evener-hub/frontend/src/shell/palette/recentCommands.ts)
+keep up to five unique successful command IDs in local storage. Only
+commands without arguments that close the dialog qualify.
+
+Selecting `spawn` or `theme` enters argument mode with an empty field.
+Collect free text for `spawn`. Filter theme choices by ID or label.
+Escape or the back control restores the slash filter (or `/` after a
+plain search). Elsewhere Escape closes the dialog. A bare `?` shows
+help in the keyboard palette. Typing again restores results. Help has
+no active result. Keep `aria-activedescendant` and `aria-selected` in
+sync with arrow navigation. Test click and Enter, refusal, focus
+restoration on dismissal, and dispatch from the focused pane.
+
+**Prompt and task.** Call the initial message a prompt. The CLI
+takes `<prompt>`. The [form](../../cmd/evener-hub/frontend/src/panes/spawn/urlPrefill.ts)
+reads `prompt`, `dir`, and `host` from the URL. A nonempty prompt
+survives URL decoding with whitespace intact. It can appear in browser
+history. [Draft selection](../../cmd/evener-hub/frontend/src/panes/spawn/spawnDrafts.ts)
+applies the prompt to the directory's draft. It detaches pending shares
+and clears selections, but unrelated attachments survive. Verify both
+the editor and the input items sent to `thread/start`.
+[Session metadata](../../agent/schema/snapshot.go) uses `original_prompt`.
+Keep tasks distinct. They are work items in the session's task list.
+Avoid the former `?task=`, `original_task`, and HTTP spawn examples.
+
+### Session commands
+
+A slash typed in the web composer stays in the draft. Its inline menu
+combines available built-ins, commands, and user-invocable skills.
+Selecting a built-in inserts text. Selecting a skill or command from
+the inventory inserts a chip. See [command discovery](../internals/skills.md).
+
+| Built-in | Effect |
+| --- | --- |
+| `/status`, `/tasks`, `/notes` | Open About, toggle the tasks pane, or toggle shared notes |
+| `/copy-id`, `/project`, `/find` | Copy the session ref, reveal the session in the sidebar, or open Find |
+| `/goal objective` | Set the goal. An empty argument clears it |
+| `/model provider/model`, `/reasoning-effort high` | Request a model or effort change |
+| `/steer text`, `/queue text` | Steer a running turn or queue input for a later turn |
+| `/drain-as-steer` | Deliver the queued messages as steering |
+| `/interrupt`, `/shutdown` | Interrupt the turn or shut down the session |
+| `/compact`, `/clear` | Compact the transcript or clear context under the same session ref |
+| `/aside` | Fork a side thread. Use the message action to fork at a particular turn |
+
+[Submission](../../cmd/evener-hub/frontend/src/panes/session/composer/useBuiltinSubmission.ts)
+checks built-ins on native session drafts without attachments, command
+chips, or skill chips. [Matching](../../appwire-client/typescript/builtinInvocation.ts)
+requires a leading slash and the exact case-sensitive ID. Separate
+arguments with spaces or tabs. Extra nonblank text makes an argumentless
+command miss. A missed command can reach the worker as input. Use
+introductory prose to quote slash commands.
+
+Check against the full list so an unavailable built-in can explain a
+refusal. For choices, match an ID or label ignoring case. The model list
+comes from the session's host. An empty effort argument can match the
+default option. Check [the runner](../../cmd/evener-hub/frontend/src/panes/session/composer/builtinCommand.ts)
+for errors and toasts. Clear only an unchanged draft on success. Nonempty
+`/steer` and `/queue` use the composer's submission path.
+
+### From the palette to the composer
+
+A first token that prefixes a session built-in or visible catalog command
+offers one **Continue in the composer** row. Match names ignoring case.
+A qualified prefix can include the plugin. The palette's catalog differs
+from the live inventory. A match does not prove availability. Require a
+focused session with a composer for the handoff. Prefix the draft with
+the raw query, add a space when needed, and focus the editor. Leave
+completion and submission to the user.
+
+In command-filter mode, check the selected row first. Without an activated row,
+`enterPressed` can still recognize an exact global ID or a session
+prefix. In the ordinary keyboard palette, a nonempty unrecognized
+slash token with a focused session can send the entire query as input.
+A refused send keeps the palette open. Test this path with a disposable
+session. Search-first mode suppresses this send.
 
 **Body, listing and selection.** The palette body is 520px wide
 (`commandpalette.module.css` `.palette`, shrinking to the viewport below it). An empty query
 is a showcase, not a blank card: needs-you sessions lead (Mod+J's own tree-order list),
-then the app-global Commands list. A plain query puts matching commands ahead of live/past/
-in-session search, so typing "settings" finds "Open settings" without the `/` prefix.
+then the app-global Commands list. A plain query puts matching commands ahead of
+Live, Past, Found in messages, and In session, so typing "settings" finds "Open settings" without the `/` prefix.
 The side-effecting `upgrade` and `search` commands stay out of plain search:
 `pushCommandMatches` filters them from every plain listing, while a `/`-prefixed
 command-filter listing (`filterCommands` direct) still shows them for explicit invocation.
@@ -1515,9 +1694,15 @@ reader has picked one — arrowed, clicked, or typed a name — and only in the
 through rather than firing row 0 (`enterPressed`'s `picked` gate). In plain
 search mode Enter activates the highlighted row: for a non-empty ordinary search,
 `pickDefaultActiveIndex` prefers an exact command match (`id` or `title`), then
-the first non-command result (`Live`, `Past`, or `In session`), then `Search
-older messages in this session` when available; a partial command match with no
-session result leaves selection empty so Enter never fires an unpicked command.
+the first Live, Past, or In session result, then the first message-only row,
+then **Search older messages in this session**. A partial command match
+alone leaves selection empty.
+
+Show the newest matching snippet under the title. Highlight the marked
+parts. On narrow screens the snippet can hide its opening context to
+keep the match in view. Merge message matches into existing session rows
+by ref. See [browser search](../product/browser-data-flows.md#finding-a-session)
+for grouping and the focused session exception.
 
 **Touch search triggers, inline older-history paging, and Find handoff.** Ordinary touch
 layouts (mobile session headers, Welcome/workspace top bars, Duo edge gutters, and native
@@ -1526,11 +1711,10 @@ to the command palette in `searchFirst` mode via `openSearchPaletteFromTrigger` 
 `openSearchPalette`, preserving trigger focus restoration on WebKit/Safari where button taps
 do not move `document.activeElement`. In `searchFirst` mode, unmatched slash paths (such as
 `/home/jesse/file`) and bare `?` stay literal search text instead of falling through to
-command or help modes. Display order still lists matching global commands above Live, Past,
-and `In session` sections, while `pickDefaultActiveIndex` prefers the first `In session`
-match, then the first direct `Live` or `Past` result, waiting while a hub search is still
-pending before falling back to an exact command or older-history row so pressing Enter lands
-on the active conversation first.
+command or help modes. In this mode `pickDefaultActiveIndex` prefers
+an In session match, then a direct Live, Past, or message result. It
+skips indirect grouping rows in that pass. While hub results are pending,
+it waits before falling back to an exact command or older history.
 Desktop session headers and single-pane `/thread/{ref}` share links keep direct `Find in
 session`.
 
@@ -1550,59 +1734,54 @@ unified `.dialogBody` scroller on short landscape-phone keyboard viewports (`@me
 
 ## 10. Collection pages: segmented workspaces and detail sheets
 
-**The pattern (2026-08-29): when one page holds several same-weight collections, segment them —
-never stack them.** The first collection page this shipped on is Settings → Marketplaces &
-Plugins (`panes/settings/sections/marketplacesPlugins/`), which previously stacked three
-sections (registered marketplaces, the browse tree, the installed list) down one long scroll.
-It is the reference implementation for the two idioms below, with Settings → Providers &
-credentials (`panes/settings/sections/credentials/InstanceSheet.tsx`) the reference for the
-sheet-as-editor form; any future page with the same shape (several sibling lists, plus per-item
-detail and actions) should reuse them rather than inventing a third layout.
+Use a page-level `SegmentedControl` for peer collections. Show one
+list at a time and put counts in its segment label where useful.
+Opening a row should leave the list in place. Keep the editor in a
+`Sheet` on the right on desktop or at the bottom on mobile. Use
+`useIsMobile` for that choice and `size="wide"` for a form.
 
-**One list at a time, chosen by a page-level SegmentedControl.** Each sibling collection becomes
-a segment; the segment labels carry the counts (`Installed (7)`, `Marketplaces (3)`), and the
-per-section headers — title plus count — are deleted, because duplicating that identity under
-the segment control is noise. The default segment is the one the user maintains most (Installed,
-not Browse). Switching segments is a page-level navigation act: page-scoped overlays owned by
-the outgoing segment close (see the sheet rule below), while per-segment UI state that is
-expensive to rebuild (the browse tree's expansion and its lazy catalog cache) is lifted to the
-page so it survives the round trip.
+### Choose the target
 
-**Rows are single tappable targets; the detail sheet is the item's editor.** A collection row
-carries identity and status only — `StatusDot`, name, state chips, one mono meta line
-(`@ marketplace · v1.2.0`) — and a trailing chevron; it is one full-width `<button>`, so the
-whole row is the target on desktop and touch alike. A row NEVER grows a trailing cluster of
-small action buttons (the pre-redesign installed row had four): everything about the item lives
-in its **detail sheet**, a `Sheet` with `side="right"` on desktop and `side="bottom"` at the
-mobile breakpoint (chosen via `useIsMobile`, the same source the shell uses), `size="wide"`
-when it carries a form. The sheet is the item's editor, not an inspector (2026-09-07): every
-authored, editable fact renders as a prefilled form field in place — `FormRow` over `Input` /
-`Select`, one column — with a dirty-gated **Save** as the footer's primary `Button`, and
-renaming is editing the name field. Read-only facts keep the meta-table idiom below.
-Display-only content a row does not carry (a plugin's catalog description) is pulled lazily
-through the browse cache — one store-level entry per marketplace, so re-open is free.
-A separate `Dialog` is reserved for write-only secret entry (an API key, a credential JSON) and
-multi-step flows (OAuth); it never exists to edit a field the sheet could show. Binary state
-(Enabled, Auto-upgrade) is a `Switch` row that applies immediately, disabled while its RPC is
-in flight; the destructive action keeps its `ConfirmDialog` even though that nests a second
-modal over the sheet — `OverlayPanel` instances stack in DOM order, each traps and restores
-focus down the stack, and its `preventDefault` on Escape is what keeps the settings pane's own
-document-level Escape handler from closing the pane out from under an open overlay. Closing a
-sheet with unsaved edits discards them silently; the sheet reseeds only when a different item
-opens or its own save lands, so another client's refresh never clobbers a draft.
+Use one full-width button per item. Put the name, status, and a short
+line of metadata on the row. Keep the actions in its sheet. Use
+`aria-current` on the selected opener. Reserve `aria-expanded` and
+`aria-controls` for a disclosure that actually expands in the list.
+In [Plugins](../internals/plugins.md), for example, **Manage** opens
+the marketplace editor, the catalog disclosure expands the list, and
+a plugin row opens its own sheet. This keeps browsing and editing at
+the same depth even on a narrow screen.
 
-**The meta table idiom.** Inside a detail sheet, read-only facts render as label/value rows: a
-fixed-width (96px) caption-color label column, values in the UI font, and `var(--font-mono)` for
-anything machine-shaped — versions, sources, paths — truncating with ellipsis rather than
-wrapping. This is the same vocabulary as the list row's meta line, one zoom level up.
+### Edit in the sheet
 
-**A detail sheet is only as alive as its subject.** The detail sheet reads its entity from the
-store rather than a prop snapshot, so cross-client changes land while it is open; when the
-entity disappears from the store (its own Remove completing, or another client's), the sheet
-closes itself instead of offering actions on a ghost — except when the disappearance is the
-sheet's own rename landing, where the section re-selects the item under its new name and the
-sheet stays open — and a failed Remove keeps the sheet and dialog open for retry. Segments own
-their overlays: switching away closes the sheet, coming back does not reopen it.
+Prefill editable values in one column. Renaming means editing the name.
+Enable **Save** in the footer once the draft has a valid change.
+Use a separate dialog for a secret the user can only replace or a flow
+with several steps, such as OAuth. A binary setting can use a `Switch`
+that writes immediately. Disable competing writes until it settles.
+Confirm destructive actions with `ConfirmDialog`.
+
+Use `PropertyList` for read-only facts. The standard layout pairs a
+96px label column with a value that truncates with an ellipsis. Use
+`mono` for paths, source addresses, and versions. Use `tabular` for
+aligned figures such as the marketplace timestamp. Wrap values the
+user needs to check in full. The stacked layout puts each value below
+its label.
+
+### Keep focus and drafts with their owners
+
+- Stack `OverlayPanel` instances in DOM order. Trap focus in the
+  top overlay. Escape should dismiss one layer, consume the event,
+  and return focus to the opener if it still exists. Use the portal's
+  own document and window. Test the case where a write disables or
+  removes the focused control.
+- Read the selected item from the store. Preserve unsaved edits on
+  a background refresh and surface conflicts before saving. Closing
+  the marketplace editor discards its draft. A change of segment
+  closes that segment's sheets.
+- Close a sheet when an authoritative list drops its item. During
+  its own rename, let the editor follow the new name. A failed read
+  proves nothing about removal. Distinguish a refused write from a
+  successful removal followed by failed cleanup before offering a retry.
 
 ## 11. Mobile forms and honest cold starts
 
@@ -1935,7 +2114,7 @@ reopening the Rail closes Overview so the center column stays readable.
 ### Duo edge-gutter symmetry
 
 Both the Home Screen PWA (`src/shell/mobile/EdgeGutterRail.tsx`) and the native
-iOS host (`mobile-native/src/hubWeb/SessionHeader.tsx` `EdgeSessionToolbar`)
+iOS host (`EdgeSessionToolbar`, in earlier WebKit iPhone builds)
 anchor actions at the bottom of the reserved free side edge with identical slot
 order. The `SidebarIcon` control stays stationary in the bottom-most slot across
 closed, open drawer, and Overview states: in reader, navigation, and drawer

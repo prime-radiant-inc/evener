@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"strings"
-
 	"cmp"
 	"errors"
 	"fmt"
@@ -10,11 +8,17 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
+
+	watchpkg "primeradiant.com/evener/agent/internal/supervision/watch"
 
 	agentevent "primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/transcript"
 )
@@ -121,7 +125,7 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 }
 
 func stableShellAttentionContent(storePath string, descriptor delegatestore.Descriptor, record *jobstore.JobRecord) string {
-	notification := jobNotificationFromRecord(record)
+	notification := delivery.FromRecord(record)
 	// The descriptor persists the child's code-mode settings: a
 	// code_mode_only delegate reads through run_code's tools.read_transcript,
 	// and the replay must stay byte-identical to the live path's wording or
@@ -139,10 +143,6 @@ func stableShellAttentionContent(storePath string, descriptor delegatestore.Desc
 	return formatJobNotificationBlock(notification, excerpt, reader)
 }
 
-func stableShellNotificationExcerpt(storePath string, record *jobstore.JobRecord) notificationExcerpt {
-	return stableShellNotificationExcerptWithReadTranscript(storePath, record, transcriptReaderAbsent)
-}
-
 func stableShellNotificationExcerptWithReadTranscript(storePath string, record *jobstore.JobRecord, reader transcriptReaderMode) notificationExcerpt {
 	if record == nil || !record.Status.IsTerminal() {
 		return notificationExcerpt{}
@@ -152,18 +152,18 @@ func stableShellNotificationExcerptWithReadTranscript(storePath string, record *
 		path = filepath.Join(filepath.Dir(storePath), "jobs", record.JobID+".log")
 	}
 	if record.Type == jobstore.JobShell {
-		parts, err := readJobOutputHeadTail(closedJobOutputEdgeReader(path, record), terminalShellInlineMaxBytes, terminalShellHeadBytes, terminalShellTailBytes)
+		parts, err := jobview.ReadClosedExcerpt(path, record, terminalShellInlineMaxBytes, terminalShellHeadBytes, terminalShellTailBytes)
 		if err != nil {
 			return notificationExcerpt{}
 		}
-		n := jobNotificationFromRecord(record)
+		n := delivery.FromRecord(record)
 		return formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), reader)
 	}
-	excerpt, _, truncated, err := readClosedJobOutput(path, record, terminalExcerptBytes, true)
-	if err != nil || excerpt == "" {
+	excerpt, err := jobview.ReadClosedOutput(path, record, terminalExcerptBytes, true)
+	if err != nil || len(excerpt.Content) == 0 {
 		return notificationExcerpt{}
 	}
-	return formatTruncatedHeadExcerpt(excerpt, truncated)
+	return formatTruncatedHeadExcerpt(string(excerpt.Content), excerpt.Truncated)
 }
 
 func collectDelegateReconcileEvidence(stateDir string, requirements delegateReconcileRequirements) (delegateReconcileEvidence, error) {
@@ -201,7 +201,7 @@ func collectDelegateReconcileEvidence(stateDir string, requirements delegateReco
 			if err != nil {
 				return delegateReconcileEvidence{}, err
 			}
-			pending, err := readPendingDelegateAttention(path, expectedSessionID)
+			pending, err := attentionReader.Pending(path, expectedSessionID)
 			if err != nil {
 				return delegateReconcileEvidence{}, err
 			}
@@ -297,7 +297,7 @@ func (plan delegateShellRepairPlan) jobIDs() map[string]bool {
 	return ids
 }
 
-func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (err error) {
+func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) error {
 	if plan.storePath == "" {
 		return errors.New("delegate shell repair store path is empty")
 	}
@@ -308,11 +308,13 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("delegate shell repair store %s is not a regular file", plan.storePath)
 	}
-	store, err := jobstore.Open(plan.storePath)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, store.Close()) }()
+	// The journal's helper can have it open, and records of its own to add.
+	return jobstore.WithStore(plan.storePath, func(store *jobstore.Store) error {
+		return repairDelegateShells(store, plan, now)
+	})
+}
+
+func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, now time.Time) error {
 	planned := plan.jobIDs()
 	records, err := store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool { return planned[rec.JobID] })
 	if err != nil {
@@ -339,6 +341,16 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 
 	runningIDs := append([]string(nil), plan.runningJobIDs...)
 	slices.Sort(runningIDs)
+	copies := make(map[string]*jobstore.JobRecord)
+	for _, jobID := range runningIDs {
+		if record := records[jobID]; record != nil && record.ParentDelegateID != plan.delegateID {
+			copies[jobID] = record
+		}
+	}
+	ownerEnds, err := job.EndsRecordedByOwners(filepath.Dir(plan.storePath), copies, now)
+	if err != nil {
+		return err
+	}
 	events := make([]jobstore.Event, 0, len(runningIDs)*3+len(plan.pendingNotification))
 	clearedJobs := make(map[string]struct{})
 	seenRunning := make(map[string]struct{})
@@ -369,12 +381,17 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 		// Commit recovered output before recording its count, for the same reason
 		// the live reconciliation path does: a count this log cannot back is
 		// rejected forever once a later power loss drops the unflushed bytes.
-		if total, commitErr := jobstore.CommitOutput(outputPath); commitErr == nil {
+		if end, recorded := ownerEnds[jobID]; recorded {
+			finish = end
+		} else if total, commitErr := jobstore.CommitOutput(outputPath); commitErr == nil {
 			finish.OutputBytes = total
 		} else if !errors.Is(commitErr, os.ErrNotExist) {
 			return commitErr
 		}
 		events = append(events, finish)
+		if plan.ownerRests {
+			continue
+		}
 		notificationKind := jobstore.EventJobNotificationPending
 		if plan.suppressOwnerNotify {
 			notificationKind = jobstore.EventJobNotificationConsumed
@@ -495,11 +512,11 @@ func watchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobs
 		if !spoke[watchFrameOrigin{watchID: watch.WatchID, generation: watch.Generation}] {
 			cfg := &watchConfig{
 				watchID:            watch.WatchID,
-				sourcePublic:       watchPublicSource(watch.Source, watch.Target),
+				sourcePublic:       watchpkg.PublicSource(watch.Source, watch.Target),
 				receiverSessionID:  watch.ReceiverSessionID,
 				receiverDelegateID: watch.ReceiverDelegateID,
 				target:             watch.Target,
-				send:               &watchSendArgs{To: watch.SendTo},
+				send:               &watchpkg.Send{To: watch.SendTo},
 				generation:         watch.Generation,
 				pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
 				sourceDelegateID:   watch.SourceDelegateID,

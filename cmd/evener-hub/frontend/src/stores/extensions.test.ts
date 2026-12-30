@@ -5,7 +5,8 @@ import {
   type PluginEntry,
 } from "@evener/appwire-client";
 import { HubWriteBusyError } from "@evener/appwire-client/state/extensions";
-import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { deferred } from "@evener/appwire-client/testing/deferred";
+import { deferRequest, FakeClient, gateSettlements } from "@evener/appwire-client/testing/fakeClient";
 import { threadStartedNotification } from "@evener/appwire-client/testing/notifications";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
@@ -13,37 +14,6 @@ import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { extensionsStore, type MarketplaceCatalogEntry, resetExtensionsStoreForTests } from "./extensions";
 
 type BrowseResult = { name: string; plugins: MarketplaceCatalogPlugin[] };
-
-// Scripts evener/marketplace/browse to hang, and returns the resolver for
-// whichever request is in flight. FakeClient.request() defers the handler call
-// by one microtask, so the resolver only exists once that has flushed - which
-// every awaited mutation in these tests does before the resolver is called.
-function deferBrowse(fake: FakeClient): (result: BrowseResult) => void {
-  let resolveRequest!: (result: BrowseResult) => void;
-  fake.on(
-    "evener/marketplace/browse",
-    () =>
-      new Promise<BrowseResult>((resolve) => {
-        resolveRequest = resolve;
-      }),
-  );
-  return (result) => resolveRequest(result);
-}
-
-// Scripts evener/marketplace/browse to hang the way deferBrowse does, but
-// keeps one resolver per call, so requests that overlap on the same name can
-// be released one at a time.
-function gateBrowseCalls(fake: FakeClient): ((result: BrowseResult) => void)[] {
-  const releases: ((result: BrowseResult) => void)[] = [];
-  fake.on(
-    "evener/marketplace/browse",
-    () =>
-      new Promise<BrowseResult>((resolve) => {
-        releases.push(resolve);
-      }),
-  );
-  return releases;
-}
 
 // Runs everything the microtask queue has waiting. The retire-window tests
 // below assert that a caller has *not* resumed yet, which only says something
@@ -129,14 +99,7 @@ describe("fetchMarketplaces", () => {
 
   test("marketplacesLoading is true while the request is in flight", async () => {
     const fake = connectReadyFakeClient();
-    let resolveRequest!: (v: { marketplaces: MarketplaceEntry[] }) => void;
-    fake.on(
-      "evener/marketplace/list",
-      () =>
-        new Promise((resolve) => {
-          resolveRequest = resolve;
-        }),
-    );
+    const resolveRequest = deferRequest<{ marketplaces: MarketplaceEntry[] }>(fake, "evener/marketplace/list");
     const pending = extensionsStore.getState().fetchMarketplaces();
     expect(extensionsStore.getState().marketplacesLoading).toBe(true);
     // FakeClient.request() defers the handler call by one microtask (mirrors
@@ -224,7 +187,7 @@ describe("removeMarketplace", () => {
 
   test("a browse that predates the removal cannot refill the cache it dropped", async () => {
     const fake = connectReadyFakeClient();
-    const resolveBrowse = deferBrowse(fake);
+    const resolveBrowse = deferRequest<BrowseResult>(fake, "evener/marketplace/browse");
     const stale = extensionsStore.getState().browseMarketplace("acme-plugins");
 
     fake.on("evener/marketplace/remove", () => ({ marketplaces: [] }));
@@ -266,7 +229,7 @@ describe("refreshMarketplace", () => {
 
   test("a browse that predates the refresh cannot refill the cache it dropped", async () => {
     const fake = connectReadyFakeClient();
-    const resolveBrowse = deferBrowse(fake);
+    const resolveBrowse = deferRequest<BrowseResult>(fake, "evener/marketplace/browse");
     const stale = extensionsStore.getState().browseMarketplace("acme-plugins");
 
     fake.on("evener/marketplace/refresh", () => ({ marketplaces: [MARKETPLACE_A] }));
@@ -313,7 +276,7 @@ describe("editMarketplace", () => {
 
   test("a browse that predates the edit cannot refill the cache the edit dropped", async () => {
     const fake = connectReadyFakeClient();
-    const resolveBrowse = deferBrowse(fake);
+    const resolveBrowse = deferRequest<BrowseResult>(fake, "evener/marketplace/browse");
     const stale = extensionsStore.getState().browseMarketplace("acme-plugins");
     expect(extensionsStore.getState().browseCatalogs.get("acme-plugins")).toEqual({ status: "loading" });
 
@@ -341,7 +304,7 @@ describe("editMarketplace", () => {
 
   test("a rename fences an in-flight browse under the new name too", async () => {
     const fake = connectReadyFakeClient();
-    const resolveBrowse = deferBrowse(fake);
+    const resolveBrowse = deferRequest<BrowseResult>(fake, "evener/marketplace/browse");
     const stale = extensionsStore.getState().browseMarketplace("acme2");
 
     fake.on("evener/marketplace/edit", () => ({ marketplaces: [{ ...MARKETPLACE_A, name: "acme2" }] }));
@@ -370,14 +333,7 @@ describe("editMarketplace", () => {
 describe("marketplace mutation ordering", () => {
   test("a rename is refused while a refresh is in flight, and the refresh still applies", async () => {
     const fake = connectReadyFakeClient();
-    let resolveRefresh!: (v: { marketplaces: MarketplaceEntry[] }) => void;
-    fake.on(
-      "evener/marketplace/refresh",
-      () =>
-        new Promise((resolve) => {
-          resolveRefresh = resolve;
-        }),
-    );
+    const resolveRefresh = deferRequest<{ marketplaces: MarketplaceEntry[] }>(fake, "evener/marketplace/refresh");
     const refreshing = extensionsStore.getState().refreshMarketplace("acme-plugins");
     // FakeClient.request() defers the handler call by one microtask, so
     // resolveRefresh is not assigned until that has run.
@@ -397,14 +353,7 @@ describe("marketplace mutation ordering", () => {
 
   test("a list response that resolves after a newer mutation cannot roll it back", async () => {
     const fake = connectReadyFakeClient();
-    let resolveList!: (v: { marketplaces: MarketplaceEntry[] }) => void;
-    fake.on(
-      "evener/marketplace/list",
-      () =>
-        new Promise((resolve) => {
-          resolveList = resolve;
-        }),
-    );
+    const resolveList = deferRequest<{ marketplaces: MarketplaceEntry[] }>(fake, "evener/marketplace/list");
     const fetching = extensionsStore.getState().fetchMarketplaces();
     await Promise.resolve();
 
@@ -427,14 +376,7 @@ describe("marketplace mutation ordering", () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/marketplace/browse", () => ({ name: "local-plugins", plugins: [{ name: "linter" }] }));
     await extensionsStore.getState().browseMarketplace("local-plugins");
-    let resolveRefresh!: (v: { marketplaces: MarketplaceEntry[] }) => void;
-    fake.on(
-      "evener/marketplace/refresh",
-      () =>
-        new Promise((resolve) => {
-          resolveRefresh = resolve;
-        }),
-    );
+    const resolveRefresh = deferRequest<{ marketplaces: MarketplaceEntry[] }>(fake, "evener/marketplace/refresh");
     const refreshing = extensionsStore.getState().refreshMarketplace("local-plugins");
     await Promise.resolve();
 
@@ -477,21 +419,15 @@ describe("marketplace mutation ordering", () => {
   // no more post its error or clear a load than it can put its list back.
   test("a list failure that lands after a newer mutation cannot post an error over it", async () => {
     const fake = connectReadyFakeClient();
-    let rejectList!: (err: Error) => void;
-    fake.on(
-      "evener/marketplace/list",
-      () =>
-        new Promise<{ marketplaces: MarketplaceEntry[] }>((_, reject) => {
-          rejectList = reject;
-        }),
-    );
+    const listRequest = deferred<{ marketplaces: MarketplaceEntry[] }>();
+    fake.on("evener/marketplace/list", () => listRequest.promise);
     const fetching = extensionsStore.getState().fetchMarketplaces();
     await Promise.resolve();
 
     fake.on("evener/marketplace/remove", () => ({ marketplaces: [] }));
     await extensionsStore.getState().removeMarketplace("acme-plugins");
 
-    rejectList(new Error("list failed"));
+    listRequest.reject(new Error("list failed"));
     await fetching;
     expect(extensionsStore.getState().marketplacesError).toBeNull();
     expect(extensionsStore.getState().marketplaces).toEqual([]);
@@ -499,14 +435,7 @@ describe("marketplace mutation ordering", () => {
 
   test("a list response that lands after a newer fetch failed leaves the newer error in place", async () => {
     const fake = connectReadyFakeClient();
-    let resolveList!: (v: { marketplaces: MarketplaceEntry[] }) => void;
-    fake.on(
-      "evener/marketplace/list",
-      () =>
-        new Promise((resolve) => {
-          resolveList = resolve;
-        }),
-    );
+    const resolveList = deferRequest<{ marketplaces: MarketplaceEntry[] }>(fake, "evener/marketplace/list");
     const stale = extensionsStore.getState().fetchMarketplaces();
     await Promise.resolve();
 
@@ -590,14 +519,7 @@ describe("browseMarketplace", () => {
 
   test("marks the entry status:loading synchronously before the request settles, so a concurrent call is a no-op", async () => {
     const fake = connectReadyFakeClient();
-    let resolveRequest!: (v: { name: string; plugins: MarketplaceCatalogPlugin[] }) => void;
-    fake.on(
-      "evener/marketplace/browse",
-      () =>
-        new Promise((resolve) => {
-          resolveRequest = resolve;
-        }),
-    );
+    const resolveRequest = deferRequest<BrowseResult>(fake, "evener/marketplace/browse");
     const first = extensionsStore.getState().browseMarketplace("acme-plugins");
     expect(extensionsStore.getState().browseCatalogs.get("acme-plugins")).toEqual({ status: "loading" });
     const second = extensionsStore.getState().browseMarketplace("acme-plugins");
@@ -615,7 +537,7 @@ describe("browseMarketplace", () => {
   // know when it lands, so the second call awaits the first's request.
   test("a call for a catalog already in flight resolves with that request, not before it", async () => {
     const fake = connectReadyFakeClient();
-    const resolveBrowse = deferBrowse(fake);
+    const resolveBrowse = deferRequest<BrowseResult>(fake, "evener/marketplace/browse");
     const first = extensionsStore.getState().browseMarketplace("acme-plugins");
     const second = extensionsStore.getState().browseMarketplace("acme-plugins");
     let secondSettled = false;
@@ -660,7 +582,7 @@ describe("browseMarketplace", () => {
   // replacement's, and it needs the promise that goes with it.
   test("a browse retired mid-flight leaves the replacement request's registration in place", async () => {
     const fake = connectReadyFakeClient();
-    const releases = gateBrowseCalls(fake);
+    const releases = gateSettlements(fake, "evener/marketplace/browse");
     const first = extensionsStore.getState().browseMarketplace("acme-plugins");
 
     fake.on("evener/marketplace/refresh", () => ({ marketplaces: [MARKETPLACE_A] }));
@@ -671,7 +593,7 @@ describe("browseMarketplace", () => {
     await drainMicrotasks();
     expect(releases).toHaveLength(2);
 
-    releases[0]!({ name: "acme-plugins", plugins: [{ name: "stale" }] });
+    releases[0]!.resolve({ name: "acme-plugins", plugins: [{ name: "stale" }] });
     await first;
     expect(extensionsStore.getState().browseCatalogs.get("acme-plugins")).toEqual({ status: "loading" });
 
@@ -688,7 +610,7 @@ describe("browseMarketplace", () => {
     await drainMicrotasks();
     expect(thirdSettled).toBe(false);
 
-    releases[1]!({ name: "acme-plugins", plugins: [{ name: "fresh" }] });
+    releases[1]!.resolve({ name: "acme-plugins", plugins: [{ name: "fresh" }] });
     await second;
     await drainMicrotasks();
     expect(thirdSettled).toBe(true);
@@ -706,7 +628,7 @@ describe("browseMarketplace", () => {
   // request lands would wake it on a "loading" entry.
   test("a caller waiting on a browse retired mid-flight waits for its replacement", async () => {
     const fake = connectReadyFakeClient();
-    const releases = gateBrowseCalls(fake);
+    const releases = gateSettlements(fake, "evener/marketplace/browse");
     const first = extensionsStore.getState().browseMarketplace("acme-plugins");
     // The entry this caller woke on, so a failure says which one that was.
     let waiterWoke: MarketplaceCatalogEntry | "still waiting" | "no entry" = "still waiting";
@@ -725,12 +647,12 @@ describe("browseMarketplace", () => {
     expect(releases).toHaveLength(2);
     expect(waiterWoke).toBe("still waiting");
 
-    releases[0]!({ name: "acme-plugins", plugins: [{ name: "stale" }] });
+    releases[0]!.resolve({ name: "acme-plugins", plugins: [{ name: "stale" }] });
     await first;
     await drainMicrotasks();
     expect(waiterWoke).toBe("still waiting");
 
-    releases[1]!({ name: "acme-plugins", plugins: [{ name: "fresh" }] });
+    releases[1]!.resolve({ name: "acme-plugins", plugins: [{ name: "fresh" }] });
     await second;
     await drainMicrotasks();
     expect(waiterWoke).toEqual({ status: "loaded", description: undefined, plugins: [{ name: "fresh" }] });
@@ -744,7 +666,7 @@ describe("browseMarketplace", () => {
   // status and would otherwise hide this from the package's own store.
   test("a browse still in flight when the connection is replaced does not stick on loading", async () => {
     const fake = connectReadyFakeClient();
-    const release = deferBrowse(fake);
+    const release = deferRequest<BrowseResult>(fake, "evener/marketplace/browse");
     const browsing = extensionsStore.getState().browseMarketplace("acme-plugins");
     await drainMicrotasks();
     expect(extensionsStore.getState().browseCatalogs.get("acme-plugins")).toEqual({ status: "loading" });
@@ -1156,11 +1078,11 @@ describe("notification-triggered refetch", () => {
     fake.on("evener/marketplace/browse", () => ({ name: "local-plugins", plugins: [{ name: "before" }] }));
     await extensionsStore.getState().browseMarketplace("local-plugins");
 
-    const resolveBrowse = deferBrowse(fake);
+    const resolveBrowse = deferRequest<BrowseResult>(fake, "evener/marketplace/browse");
     const stale = extensionsStore.getState().browseMarketplace("third-plugins");
     expect(extensionsStore.getState().browseCatalogs.get("third-plugins")).toEqual({ status: "loading" });
     // FakeClient.request() defers the handler call by one microtask; flush it
-    // so deferBrowse's resolver exists (see browseMarketplace's own tests).
+    // so the deferred request's resolver exists (see browseMarketplace's own tests).
     await Promise.resolve();
 
     fake.emitNotification({ method: "evener/marketplace/updated", params: {} });
@@ -1178,14 +1100,7 @@ describe("notification-triggered refetch", () => {
     fake.on("evener/marketplace/list", () => ({ marketplaces: [MARKETPLACE_A] }));
     await extensionsStore.getState().fetchMarketplaces();
 
-    let resolveList!: (v: { marketplaces: MarketplaceEntry[] }) => void;
-    fake.on(
-      "evener/marketplace/list",
-      () =>
-        new Promise((resolve) => {
-          resolveList = resolve;
-        }),
-    );
+    const resolveList = deferRequest<{ marketplaces: MarketplaceEntry[] }>(fake, "evener/marketplace/list");
     fake.emitNotification({ method: "evener/marketplace/updated", params: {} });
     await vi.advanceTimersByTimeAsync(250); // the refetch starts, and hangs
 

@@ -23,7 +23,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func scenarioHarvestRunFailuresAndMain(t *testing.T) {
+func TestHarvestRunFailuresAndMain(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if run([]string{"--bad"}, &out, &errOut) != 2 || run([]string{"--surface", "bad"}, &out, &errOut) != 2 {
 		t.Fatal("parse failures")
@@ -47,7 +47,7 @@ func scenarioHarvestRunFailuresAndMain(t *testing.T) {
 	}
 }
 
-func scenarioMixedSurfaceFixtures(t *testing.T) {
+func TestMixedSurfaceFixtures(t *testing.T) {
 	d := t.TempDir()
 	out := t.TempDir()
 	r := newRunner(out, NewEmitter(false, 32768), nil)
@@ -82,7 +82,7 @@ func scenarioMixedSurfaceFixtures(t *testing.T) {
 	}
 }
 
-func scenarioSanitizerRemainingPrimitiveBranches(t *testing.T) {
+func TestSanitizerRemainingPrimitiveBranches(t *testing.T) {
 	for _, n := range []int{0, 1, 9, 65} {
 		if placeholder(n) == "" && n != 0 {
 			t.Errorf("placeholder %d", n)
@@ -110,7 +110,7 @@ func scenarioSanitizerRemainingPrimitiveBranches(t *testing.T) {
 	}
 }
 
-func scenarioGitleaksScanOutcomes(t *testing.T) {
+func TestGitleaksScanOutcomes(t *testing.T) {
 	oldLook, oldCmd := gitleaksLookPath, gitleaksCommandContext
 	t.Cleanup(func() { gitleaksLookPath, gitleaksCommandContext = oldLook, oldCmd })
 	var stderr bytes.Buffer
@@ -152,7 +152,7 @@ func TestGitleaksCommandHelper(t *testing.T) {
 	os.Exit(exitCode)
 }
 
-func scenarioHarvestLeakExitAndSmallHelpers(t *testing.T) {
+func TestHarvestLeakExitAndSmallHelpers(t *testing.T) {
 	oldDiscover := harvestDiscoverSources
 	t.Cleanup(func() { harvestDiscoverSources = oldDiscover })
 	d := t.TempDir()
@@ -174,7 +174,7 @@ func scenarioHarvestLeakExitAndSmallHelpers(t *testing.T) {
 	r.logf("discard")
 }
 
-func scenarioEmitterWriteFileFailure(t *testing.T) {
+func TestEmitterWriteFileFailure(t *testing.T) {
 	e := NewEmitter(false, 100)
 	d := t.TempDir()
 	encoded := encodeBytesSeed([]byte("x"))
@@ -188,7 +188,7 @@ func scenarioEmitterWriteFileFailure(t *testing.T) {
 	}
 }
 
-func scenarioHarvesterInjectedSanitizeAndEmitFailures(t *testing.T) {
+func TestHarvesterInjectedSanitizeAndEmitFailures(t *testing.T) {
 	oldProcess := sanitizerProcess
 	t.Cleanup(func() { sanitizerProcess = oldProcess })
 	calls := 0
@@ -222,7 +222,7 @@ func scenarioHarvesterInjectedSanitizeAndEmitFailures(t *testing.T) {
 	harvestToolArgs(r, &Sanitizer{}, []string{tr}, []string{"known"})
 }
 
-func scenarioReverseHTTPNoMatchAndBadQuery(t *testing.T) {
+func TestReverseHTTPNoMatchAndBadQuery(t *testing.T) {
 	if _, _, ok := reverseMapHTTP("GET", "not-absolute", ""); ok {
 		t.Fatal("match")
 	}
@@ -269,7 +269,7 @@ func assertAuthPathTokenNotHarvested(t *testing.T, authPath, token string) {
 // bare high-entropy token. Regression for issue #795: the token must never
 // survive into a committed corpus seed. Uses a synthetic token, never a real
 // one.
-func scenarioReverseHTTPAuthPathTokenNeverHarvested(t *testing.T) {
+func TestReverseHTTPAuthPathTokenNeverHarvested(t *testing.T) {
 	const syntheticToken = "synTHETIC_9mK3vL8pR2nW5tY0cF6hJ4bD1gA7eSqZx" // fake; base64url-shaped, ~43 chars like a real hub token
 	assertAuthPathTokenNotHarvested(t, "/auth/"+syntheticToken, syntheticToken)
 }
@@ -283,7 +283,7 @@ func scenarioReverseHTTPAuthPathTokenNeverHarvested(t *testing.T) {
 // conservative for a shape that could still carry a genuine, copied token if
 // something upstream (a note app's autocapitalize, a manual edit) re-cased
 // the URL before it was requested. adv-795-completeness.md Finding 2.
-func scenarioReverseHTTPAuthPathTokenCaseInsensitive(t *testing.T) {
+func TestReverseHTTPAuthPathTokenCaseInsensitive(t *testing.T) {
 	const syntheticToken = "sYNtheTIC_caseVariant7hJ4bD1gA9eSqZxK3vL8pR" // fake; distinct from the canonical-case test's token
 	assertAuthPathTokenNotHarvested(t, "/Auth/"+syntheticToken, syntheticToken)
 }
@@ -295,7 +295,7 @@ func scenarioReverseHTTPAuthPathTokenCaseInsensitive(t *testing.T) {
 // surface instead of excluding /auth: session IDs routinely exceed the
 // entropy threshold, so that approach would drop most legitimate
 // session-ID-bearing seeds across every route, not just /auth.
-func scenarioReverseHTTPLegitimateSessionSuffixNotRedacted(t *testing.T) {
+func TestReverseHTTPLegitimateSessionSuffixNotRedacted(t *testing.T) {
 	const sessionLikeSuffix = "034H8eMmMT7fAzLo5EkvY3" // synthetic; 22-char base62 shape (see identifier.NewSessionID)
 
 	d := t.TempDir()
@@ -320,7 +320,7 @@ func scenarioReverseHTTPLegitimateSessionSuffixNotRedacted(t *testing.T) {
 // table pins isAuthBootstrapPath's exact accept/reject contract instead, so
 // a future edit that narrows or widens what counts as the auth bootstrap
 // path breaks this test rather than silently reopening issue #795's leak.
-func scenarioIsAuthBootstrapPathShapes(t *testing.T) {
+func TestIsAuthBootstrapPathShapes(t *testing.T) {
 	cases := []struct {
 		path string
 		want bool
@@ -347,7 +347,7 @@ func scenarioIsAuthBootstrapPathShapes(t *testing.T) {
 	}
 }
 
-func scenarioForEachJSONLineOpenAndEmpty(t *testing.T) {
+func TestForEachJSONLineOpenAndEmpty(t *testing.T) {
 	if err := forEachJSONLine(filepath.Join(t.TempDir(), "missing"), func([]byte) {}); err == nil {
 		t.Fatal("open")
 	}
@@ -359,7 +359,7 @@ func scenarioForEachJSONLineOpenAndEmpty(t *testing.T) {
 	}
 }
 
-func scenarioRemainingFilesystemAndGateBranches(t *testing.T) {
+func TestRemainingFilesystemAndGateBranches(t *testing.T) {
 	oldWalk, oldAbs := harvestWalkDir, harvestAbs
 	t.Cleanup(func() { harvestWalkDir, harvestAbs = oldWalk, oldAbs })
 	boom := errors.New("boom")
@@ -428,7 +428,7 @@ func scenarioRemainingFilesystemAndGateBranches(t *testing.T) {
 	}
 }
 
-func scenarioRunLogAndPersonalKeepNote(t *testing.T) {
+func TestRunLogAndPersonalKeepNote(t *testing.T) {
 	oldDiscover, oldAbs := harvestDiscoverSources, harvestAbs
 	t.Cleanup(func() { harvestDiscoverSources, harvestAbs = oldDiscover, oldAbs })
 	harvestDiscoverSources = func(string) (recordedSources, error) { return recordedSources{}, nil }
@@ -445,7 +445,7 @@ func scenarioRunLogAndPersonalKeepNote(t *testing.T) {
 	}
 }
 
-func scenarioToolArgsSecondDecodeAndSanitizeFailure(t *testing.T) {
+func TestToolArgsSecondDecodeAndSanitizeFailure(t *testing.T) {
 	d := t.TempDir()
 	p := filepath.Join(d, "tr")
 	mustHarvestWrite(t, p, "{\"kind\":\"entry\",\"turn\":[]}\n"+marshalLine(t, transcript.Entry{Kind: "entry", Turn: schema.Turn{Message: llm.Message{Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{Name: "known", Arguments: []byte(`{}`)}}}}}})+"\n")
@@ -474,7 +474,7 @@ func mustHarvestWrite(t *testing.T, p, s string) {
 	}
 }
 
-func scenarioHarvestRunInjectedOutcomes(t *testing.T) {
+func TestHarvestRunInjectedOutcomes(t *testing.T) {
 	oldDiscover, oldCore, oldScan := harvestDiscoverSources, harvestCoreToolNames, harvestGitleaksScan
 	t.Cleanup(func() {
 		harvestDiscoverSources, harvestCoreToolNames, harvestGitleaksScan = oldDiscover, oldCore, oldScan
@@ -500,7 +500,7 @@ func scenarioHarvestRunInjectedOutcomes(t *testing.T) {
 	}
 }
 
-func scenarioRunnerFailureAccountingAndHelpers(t *testing.T) {
+func TestRunnerFailureAccountingAndHelpers(t *testing.T) {
 	var log bytes.Buffer
 	r := newRunner(t.TempDir(), NewEmitter(false, 3), &log)
 	st := r.stat("x")

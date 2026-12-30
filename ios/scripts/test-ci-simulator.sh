@@ -39,9 +39,12 @@ trap 'xcrun simctl delete "$device"' EXIT
 # A second build in one checkout would find the first one's run file.
 rm -f "$derived"/Build/Products/*.xctestrun
 # Without an index or debug information, which nobody opens on a CI runner.
+# A compile whose inputs and flags are all in the compile cache is taken from
+# there (ios/scripts/saved-build.sh).
 xcodebuild -project ios/Evener.xcodeproj -scheme Evener -configuration Debug \
   -destination "platform=iOS Simulator,id=$device" -onlyUsePackageVersionsFromResolvedFile \
   -derivedDataPath "$derived" -showBuildTimingSummary \
+  COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$PWD/ios/build/CompilationCache" \
   COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO build-for-testing >"$build_log" 2>&1 || {
   grep -E '(error:|: fatal error|ld: |Undefined symbol)' "$build_log" | sort -u | head -40 || true
   echo "BUILD FAILED. Full log: $build_log"

@@ -302,9 +302,17 @@ func TestBoundedToCompleteAuthenticatesNativeHistory(t *testing.T) {
 	}
 }
 
-func TestInitialRefreshAuthenticatesHiddenPrefixAfterCompleteSnapshot(t *testing.T) {
-	for _, rewrite := range []bool{false, true} {
-		t.Run(map[bool]string{false: "append_only", true: "hidden_rewrite"}[rewrite], func(t *testing.T) {
+func TestInitialRefreshAuthenticatesHiddenPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		hiddenRewrite  bool
+		reconstruction bool
+	}{
+		{name: "append only"},
+		{name: "hidden rewrite", hiddenRewrite: true},
+		{name: "hidden rewrite after complete reconstruction", reconstruction: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			initial := correctionItems(3)
 			all := correctionItems(43)
 			source, _ := newLocalDaemonItemTransitionSource(t, nil)
@@ -320,7 +328,34 @@ func TestInitialRefreshAuthenticatesHiddenPrefixAfterCompleteSnapshot(t *testing
 			}
 			outward := inverseCursor(t, first.Identity, *initial[1].Position)
 
-			if rewrite {
+			if tc.reconstruction {
+				fixture.items = all
+				fixture.readBounded = true
+				appended, err := source.ReadItemCandidates(t.Context(), params)
+				if err != nil {
+					t.Fatalf("bounded append refresh: %v", err)
+				}
+				if appended.Identity != first.Identity {
+					t.Fatal("append-only bounded refresh rotated identity")
+				}
+				state, ok := source.itemSnapshots.peek("local:thread")
+				if !ok || !state.Prefix || state.NativeCursor == "" {
+					t.Fatalf("bounded refresh did not retain the complete proof anchor: state=%+v", state)
+				}
+				all[1].TranscriptKey = "rewritten-after-complete-reconstruction"
+				rewritten, err := source.ReadItemCandidates(t.Context(), params)
+				if err != nil {
+					t.Fatalf("hidden rewrite refresh: %v", err)
+				}
+				if rewritten.Identity == appended.Identity {
+					t.Fatal("hidden rewrite after complete reconstruction retained outward identity")
+				}
+				_, err = source.ListItemCandidates(t.Context(), appwire.ThreadTurnsListParams{Ref: "local:thread", Cursor: outward, ItemLimit: 2})
+				requireInverseStale(t, err)
+				return
+			}
+
+			if tc.hiddenRewrite {
 				all[1].TranscriptKey = "rewritten-hidden-prefix"
 			}
 			fixture.items = all
@@ -337,7 +372,7 @@ func TestInitialRefreshAuthenticatesHiddenPrefixAfterCompleteSnapshot(t *testing
 					t.Fatalf("hidden-prefix retrieval itemLimit=%d, want 1..%d", request.ItemLimit, appwire.TranscriptItemPageLimit)
 				}
 			}
-			if rewrite {
+			if tc.hiddenRewrite {
 				if second.Identity == first.Identity {
 					t.Fatal("hidden-prefix rewrite retained the complete snapshot identity")
 				}
@@ -353,48 +388,6 @@ func TestInitialRefreshAuthenticatesHiddenPrefixAfterCompleteSnapshot(t *testing
 			}
 		})
 	}
-}
-
-func TestInitialRefreshRechecksHiddenPrefixAfterCompleteReconstruction(t *testing.T) {
-	initial := correctionItems(3)
-	all := correctionItems(43)
-	source, _ := newLocalDaemonItemTransitionSource(t, nil)
-	fixture := inverseNativeFixture{
-		items:    initial,
-		identity: appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "v1", ProjectionVersion: 1},
-	}
-	source.dial = fixture.dial
-	params := appwire.ThreadReadParams{Ref: "local:thread", ItemLimit: appwire.TranscriptItemPageLimit}
-	first, err := source.ReadItemCandidates(t.Context(), params)
-	if err != nil {
-		t.Fatalf("complete initial read: %v", err)
-	}
-	outward := inverseCursor(t, first.Identity, *initial[1].Position)
-
-	fixture.items = all
-	fixture.readBounded = true
-	appended, err := source.ReadItemCandidates(t.Context(), params)
-	if err != nil {
-		t.Fatalf("bounded append refresh: %v", err)
-	}
-	if appended.Identity != first.Identity {
-		t.Fatal("append-only bounded refresh rotated identity")
-	}
-	state, ok := source.itemSnapshots.peek("local:thread")
-	if !ok || !state.Prefix || state.NativeCursor == "" {
-		t.Fatalf("bounded refresh did not retain the complete proof anchor: state=%+v", state)
-	}
-
-	all[1].TranscriptKey = "rewritten-after-complete-reconstruction"
-	rewritten, err := source.ReadItemCandidates(t.Context(), params)
-	if err != nil {
-		t.Fatalf("hidden rewrite refresh: %v", err)
-	}
-	if rewritten.Identity == appended.Identity {
-		t.Fatal("hidden rewrite after complete reconstruction retained outward identity")
-	}
-	_, err = source.ListItemCandidates(t.Context(), appwire.ThreadTurnsListParams{Ref: "local:thread", Cursor: outward, ItemLimit: 2})
-	requireInverseStale(t, err)
 }
 
 func TestSecondDisjointThenCompleteAppendPreservesIdentity(t *testing.T) {

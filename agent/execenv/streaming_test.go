@@ -7,14 +7,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 var errStreamWrite = errors.New("stream write failed")
@@ -224,6 +228,106 @@ func TestStreamCommandSignalStops(t *testing.T) {
 	}
 }
 
+// Signal asks the command to stop before it is killed, so the command can finish
+// its own cleanup.
+func TestStreamCommandSignalLetsTheCommandCleanUp(t *testing.T) {
+	grace := testwait.Budget(t)
+	env := &LocalExecutionEnvironment{RootDir: t.TempDir(), terminationGrace: &grace}
+	if err := env.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	out := newReadyWriter("READY")
+	h, err := env.StreamCommand(context.Background(),
+		"trap 'echo CLEANED; exit 7' TERM; echo READY; while :; do sleep 0.05; done", "", nil, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Once Wait returns, the process id may belong to another process.
+	waited := false
+	t.Cleanup(func() {
+		if !waited {
+			_ = syscall.Kill(-h.Pid, syscall.SIGKILL)
+			_, _ = h.Wait()
+		}
+	})
+	testwait.Receive(t, "the command to install its handler", out.ready)
+
+	h.Signal()
+
+	code, err := h.Wait()
+	waited = true
+	if err != nil || code != 7 {
+		t.Fatalf("Wait = (%d, %v), want the command's own exit code 7", code, err)
+	}
+	if !strings.Contains(out.String(), "CLEANED") {
+		t.Fatalf("output = %q, want the cleanup output", out.String())
+	}
+}
+
+// A finished command's process id may belong to another process, so a late
+// Signal does nothing.
+func TestStreamCommandSignalAfterWaitDoesNothing(t *testing.T) {
+	command := &scriptedCommandRuntime{pid: 4242}
+	env := NewLocalExecutionEnvironment(t.TempDir())
+	t.Cleanup(env.Cleanup)
+	env.commandFactory = scriptedCommandFactory{argv: command}
+	h, err := env.StreamCommand(context.Background(), "command", "", nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, err := h.Wait(); err != nil || code != 0 {
+		t.Fatalf("Wait = (%d, %v), want (0, nil)", code, err)
+	}
+
+	h.Signal()
+
+	if command.terminateCalls != 0 || command.killCalls != 0 {
+		t.Fatalf("a finished command was signalled: terminate=%d kill=%d", command.terminateCalls, command.killCalls)
+	}
+}
+
+type detachableContext struct {
+	context.Context
+	detached bool
+}
+
+func (c *detachableContext) DetachAfterStart() { c.detached = true }
+
+// A shell job's context covers only the start; the environment releases it once
+// the command runs, so ending the turn doesn't stop the job.
+func TestStreamCommandReleasesAStartOnlyContext(t *testing.T) {
+	env := NewLocalExecutionEnvironment(t.TempDir())
+	t.Cleanup(env.Cleanup)
+	ctx := &detachableContext{Context: context.Background()}
+	h, err := env.StreamCommand(ctx, "true", "", nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ctx.detached {
+		t.Error("the context was not released after the start")
+	}
+	if code, err := h.Wait(); err != nil || code != 0 {
+		t.Errorf("Wait = (%d, %v), want (0, nil)", code, err)
+	}
+}
+
+// A directory that is gone stops a command from starting, however it is run.
+func TestCommandInAMissingDirectoryReportsTheFailedStart(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	env := NewLocalExecutionEnvironment(dir)
+	t.Cleanup(env.Cleanup)
+
+	h, err := env.StreamCommand(context.Background(), "exit 0", missing, nil, io.Discard)
+	if err == nil || h != nil {
+		t.Errorf("StreamCommand = (%v, %v), want no handle and an error", h, err)
+	}
+	result, err := env.ExecCommand(context.Background(), "exit 0", 0, missing, nil)
+	if err == nil || result.ExitCode != 127 {
+		t.Errorf("ExecCommand = (exit %d, %v), want exit 127 and an error", result.ExitCode, err)
+	}
+}
+
 // TestStreamCommandSignalKillsWholeProcessGroup pins that Signal terminates
 // every process-group member by actual liveness (kill(pid,0) → ESRCH), not
 // just by Wait returning: both the exec'd-replacement shape from the runaway
@@ -335,11 +439,7 @@ func TestStreamCommandSignalAfterWaitNoops(t *testing.T) {
 		h.Signal()
 		close(called)
 	}()
-	select {
-	case <-called:
-	case <-time.After(time.Second):
-		t.Fatal("Signal after Wait hung")
-	}
+	testwait.Receive(t, "Signal after Wait to return", called)
 }
 
 func TestStreamCommandWaitReturnsStreamErrors(t *testing.T) {

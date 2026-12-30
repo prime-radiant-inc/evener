@@ -3,16 +3,9 @@
 package events
 
 import (
-	"os"
 	"reflect"
-	"regexp"
 	"testing"
 )
-
-// eventKindMethodRE matches the marker method every sealed payload implements,
-// capturing the payload type name. The body may sit on the same line or the
-// next, so it deliberately stops at the signature.
-var eventKindMethodRE = regexp.MustCompile(`func \((\w+)\) eventKind\(\) EventKind`)
 
 // assertEverySealedPayloadHasACase is the completeness guard for
 // FuzzEventDataProgram, whose doc claims it "runs every member of the sealed
@@ -31,25 +24,15 @@ var eventKindMethodRE = regexp.MustCompile(`func \((\w+)\) eventKind\(\) EventKi
 // same defect it exists to prevent.
 func assertEverySealedPayloadHasACase(t testing.TB) {
 	t.Helper()
-	src, err := os.ReadFile("eventdata.go")
-	if err != nil {
-		t.Fatalf("read the payload marker declarations: %v", err)
-	}
-	matches := eventKindMethodRE.FindAllSubmatch(src, -1)
-	if len(matches) == 0 {
-		t.Fatal("found no eventKind() implementations; the regexp no longer matches how payloads are sealed")
-	}
-
 	covered := map[string]bool{}
 	for _, tc := range eventDataProgramCases("x", 1, true) {
 		covered[reflect.TypeOf(tc.data).Name()] = true
 	}
 
 	var missing []string
-	for _, m := range matches {
-		name := string(m[1])
-		if !covered[name] {
-			missing = append(missing, name)
+	for _, declared := range declaredPayloadKinds(t) {
+		if !covered[declared.payload] {
+			missing = append(missing, declared.payload)
 		}
 	}
 	if len(missing) > 0 {

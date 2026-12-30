@@ -116,15 +116,19 @@ export function PromptCard({
     if (from === null || to === null || Math.abs(to - from) < 1) return undefined;
     card.style.height = `${from}px`;
     card.dataset.animating = "true";
-    const animation = animate(card, { height: `${to}px` }, spatialTransition());
-    animation.finished
-      .then(() => {
+    // The library writes an element's style a frame after the animation asked
+    // for it, also when it was stopped in between, and that height would stay
+    // on the card. A number is reported at once, so no write outlives stop().
+    const animation = animate(from, to, {
+      ...spatialTransition(),
+      onUpdate: (height) => {
+        card.style.height = `${height}px`;
+      },
+      onComplete: () => {
         card.style.removeProperty("height");
         card.removeAttribute("data-animating");
-      })
-      .catch(() => {
-        // A newer fold stopped this animation and owns the height now.
-      });
+      },
+    });
     return () => {
       animation.stop();
       card.removeAttribute("data-animating");

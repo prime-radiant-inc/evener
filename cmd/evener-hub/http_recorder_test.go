@@ -3,6 +3,7 @@ package hub
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -246,4 +247,49 @@ func bodyLen(recs []recordedHTTPRequest) int {
 		return -1
 	}
 	return len(recs[0].Body)
+}
+
+// A recording file that cannot be opened turns the recorder off entirely: the
+// request still reaches the handler and nothing is ever recorded.
+func TestHTTPRecorderOpenFailureDisablesRecording(t *testing.T) {
+	t.Setenv(envvars.EVENERRecordHTTP.Name, "1")
+	previousOpen, previousMarshal := httpRecorderOpenFile, httpRecorderMarshal
+	t.Cleanup(func() { httpRecorderOpenFile, httpRecorderMarshal = previousOpen, previousMarshal })
+	httpRecorderOpenFile = func(string, int, os.FileMode) (*os.File, error) { return nil, errors.New("open refused") }
+	marshals := 0
+	httpRecorderMarshal = func(v any) ([]byte, error) {
+		marshals++
+		return json.Marshal(v)
+	}
+
+	rr := httptest.NewRecorder()
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
+	newHTTPRequestRecorder(t.TempDir())(next).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want the handler's %d", rr.Code, http.StatusAccepted)
+	}
+	if marshals != 0 {
+		t.Fatalf("recorder tried to record %d request(s) after its file failed to open", marshals)
+	}
+}
+
+// A request that cannot be encoded is skipped: the response is unchanged and no
+// partial line reaches the recording file.
+func TestHTTPRecorderMarshalFailureWritesNothing(t *testing.T) {
+	t.Setenv(envvars.EVENERRecordHTTP.Name, "1")
+	previousMarshal := httpRecorderMarshal
+	t.Cleanup(func() { httpRecorderMarshal = previousMarshal })
+	httpRecorderMarshal = func(any) ([]byte, error) { return nil, errors.New("marshal refused") }
+	root := t.TempDir()
+
+	rr := httptest.NewRecorder()
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
+	newHTTPRequestRecorder(root)(next).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want the handler's %d", rr.Code, http.StatusAccepted)
+	}
+	recorded, err := os.ReadFile(filepath.Join(root, "hub-http.jsonl"))
+	if err != nil || len(recorded) != 0 {
+		t.Fatalf("recording after a marshal failure = %q, %v, want an empty file", recorded, err)
+	}
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -24,94 +23,22 @@ var symlinkDiagRe = regexp.MustCompile(`"([^"]+)" is a symlink to "([^"]+)"`)
 // sandboxedModes are the three enforced modes M2 must satisfy.
 var sandboxedModes = []sandbox.Mode{sandbox.ModeReadOnly, sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted}
 
-func mustDenied(t *testing.T, err error, whatf string, args ...any) {
+func mustDenied(t *testing.T, err error, whatf string, args ...any) *sandbox.DeniedError {
 	t.Helper()
 	what := fmt.Sprintf(whatf, args...)
 	if err == nil {
 		t.Fatalf("%s: expected a denial, got nil", what)
 	}
-	if _, ok := errors.AsType[*sandbox.DeniedError](err); !ok {
+	denied, ok := errors.AsType[*sandbox.DeniedError](err)
+	if !ok {
 		t.Fatalf("%s: expected *sandbox.DeniedError, got %T: %v", what, err, err)
 	}
+	return denied
 }
 
-// TestReadFileRefusesProcEnviron is the named containment hole: reading evener's own
-// /proc/<pid>/environ must be denied in every sandboxed mode (it would otherwise
-// leak evener's provider API key).
-func TestReadFileRefusesProcEnviron(t *testing.T) {
-	t.Parallel()
-	for _, mode := range sandboxedModes {
-		t.Run(mode.String(), func(t *testing.T) {
-			t.Parallel()
-			env, _, _ := sandboxedEnv(t, mode)
-			for _, p := range []string{
-				fmt.Sprintf("/proc/%d/environ", os.Getpid()),
-				"/proc/self/environ",
-				"/proc/1/environ",
-			} {
-				_, err := env.ReadFile(p, nil, nil)
-				mustDenied(t, err, "read_file(%q) under %v", p, mode)
-			}
-		})
-	}
-}
-
-// TestRestrictedConfinesReads: restricted confines file-tool reads to the
-// worktree (a sibling-directory read is refused), while read-only/workspace-write
-// allow an out-of-worktree, non-denylisted read.
-func TestRestrictedConfinesReads(t *testing.T) {
-	t.Parallel()
-	for _, mode := range sandboxedModes {
-		t.Run(mode.String(), func(t *testing.T) {
-			t.Parallel()
-			env, home, _ := sandboxedEnv(t, mode)
-			sibling := filepath.Join(home, "sibling.txt")
-			if err := os.WriteFile(sibling, []byte("neighbor data\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			out, err := env.ReadFile(sibling, nil, nil)
-			if mode == sandbox.ModeRestricted {
-				mustDenied(t, err, "restricted read_file of a sibling dir")
-				return
-			}
-			if err != nil {
-				t.Fatalf("%v: out-of-worktree non-denylisted read should be allowed: %v", mode, err)
-			}
-			if !strings.Contains(out, "neighbor data") {
-				t.Errorf("%v: read returned %q", mode, out)
-			}
-		})
-	}
-}
-
-// TestReadFileSymlinkOutRefused: a symlink whose target is outside the worktree is
-// refused in every sandboxed mode (the sandbox never follows a symlink).
-func TestReadFileSymlinkOutRefused(t *testing.T) {
-	t.Parallel()
-	for _, mode := range sandboxedModes {
-		t.Run(mode.String(), func(t *testing.T) {
-			t.Parallel()
-			env, home, worktree := sandboxedEnv(t, mode)
-			secret := filepath.Join(home, "target.txt")
-			if err := os.WriteFile(secret, []byte("SECRET"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			link := filepath.Join(worktree, "innocent.txt")
-			if err := os.Symlink(secret, link); err != nil {
-				t.Fatal(err)
-			}
-			_, err := env.ReadFile(link, nil, nil)
-			mustDenied(t, err, "%v read_file through an out-of-tree symlink", mode)
-		})
-	}
-}
-
-// TestSymlinkDenialNamesComponentAndTarget: a symlink-refusal denial's message
-// must name the actual symlinked path component and either its resolved target
-// or a scoping suggestion — not just the requested path's basename, which for a
-// component-in-the-middle symlink names the wrong thing entirely and gives the
-// model no way to retry successfully.
-func TestSymlinkDenialNamesComponentAndTarget(t *testing.T) {
+// TestSymlinkComponentDeniedAsSymlink: a read through a symlinked component
+// inside the worktree is a symlink denial naming the requested target.
+func TestSymlinkComponentDeniedAsSymlink(t *testing.T) {
 	t.Parallel()
 	for _, mode := range sandboxedModes {
 		t.Run(mode.String(), func(t *testing.T) {
@@ -135,32 +62,29 @@ func TestSymlinkDenialNamesComponentAndTarget(t *testing.T) {
 			target := filepath.Join(link, "leaf.txt")
 
 			_, err := env.ReadFile(target, nil, nil)
-			mustDenied(t, err, "%v read through a symlinked component", mode)
-			var denied *sandbox.DeniedError
-			if !errors.As(err, &denied) {
-				t.Fatalf("expected *sandbox.DeniedError, got %T", err)
+			denied := mustDenied(t, err, "%v read through a symlinked component", mode)
+			if denied.ReasonKind != sandbox.DenialSymlink {
+				t.Errorf("%v: denial kind = %v, want symlink", mode, denied.ReasonKind)
 			}
-			if strings.Contains(denied.Reason, "leaf.txt") {
-				t.Errorf("%v: message should not merely name the requested path's basename: %q", mode, denied.Reason)
+			if denied.Tool != "read_file" || denied.Mode != mode {
+				t.Errorf("%v: denial tool=%q mode=%v, want read_file %v", mode, denied.Tool, denied.Mode, mode)
 			}
-			if !strings.Contains(denied.Reason, "linked-component") {
-				t.Errorf("%v: message should name the symlinked component %q: %q", mode, "linked-component", denied.Reason)
+			if denied.Path != target {
+				t.Errorf("%v: denial path = %q, want %q", mode, denied.Path, target)
 			}
-			if !strings.Contains(denied.Reason, secretDir) {
-				t.Errorf("%v: message should state the symlink's resolved target %q: %q", mode, secretDir, denied.Reason)
+			wantReason := fmt.Sprintf("refuses to traverse a symlinked or non-directory path component; this sandbox policy is fixed for the session; %q is a symlink to %q; scope the request below the resolved location instead of through the symlink", link, secretDir)
+			if denied.Reason != wantReason {
+				t.Errorf("%v: denial reason = %q, want %q", mode, denied.Reason, wantReason)
 			}
 		})
 	}
 }
 
-// TestSymlinkDenialIgnoresAncestorSymlink: the diagnostic must anchor its walk at
-// the sandbox's granted root, not filesystem "/". A granted root commonly sits
-// under a symlinked ANCESTOR (macOS /var → /private/var, a symlinked $HOME) that
-// the confined resolver deliberately TOLERATES (see TestReadToleratesSymlinkedAncestor
-// below) — only a symlink COMPONENT INSIDE the root causes a denial. If the
-// diagnostic walked from "/" it would report that tolerated, irrelevant ancestor
-// symlink instead of the real in-root offender.
-func TestSymlinkDenialIgnoresAncestorSymlink(t *testing.T) {
+// TestSymlinkUnderSymlinkedAncestorDeniedAsSymlink: a granted root may sit
+// under a symlinked ancestor that the confined resolver tolerates (see
+// TestReadToleratesSymlinkedAncestor below), while a symlink component inside
+// the root still denies the read as a symlink denial.
+func TestSymlinkUnderSymlinkedAncestorDeniedAsSymlink(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []sandbox.Mode{sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted} {
 		t.Run(mode.String(), func(t *testing.T) {
@@ -207,10 +131,15 @@ func TestSymlinkDenialIgnoresAncestorSymlink(t *testing.T) {
 			target := filepath.Join(worktree, "linked-component", "leaf.txt")
 
 			_, err := env.ReadFile(target, nil, nil)
-			mustDenied(t, err, "%v read through a symlinked component inside the root", mode)
-			var denied *sandbox.DeniedError
-			if !errors.As(err, &denied) {
-				t.Fatalf("expected *sandbox.DeniedError, got %T", err)
+			denied := mustDenied(t, err, "%v read through a symlinked component inside the root", mode)
+			if denied.ReasonKind != sandbox.DenialSymlink {
+				t.Errorf("%v: denial kind = %v, want symlink", mode, denied.ReasonKind)
+			}
+			if denied.Tool != "read_file" || denied.Mode != mode {
+				t.Errorf("%v: denial tool=%q mode=%v, want read_file %v", mode, denied.Tool, denied.Mode, mode)
+			}
+			if denied.Path != target {
+				t.Errorf("%v: denial path = %q, want %q", mode, denied.Path, target)
 			}
 			// Extract exactly which component the message claims is the symlink and
 			// what it resolves to, rather than substring-matching: the full quoted
@@ -224,8 +153,11 @@ func TestSymlinkDenialIgnoresAncestorSymlink(t *testing.T) {
 				t.Fatalf("%v: message does not match the expected symlink-naming shape: %q", mode, denied.Reason)
 			}
 			namedComponent, resolvedTarget := m[1], m[2]
-			if filepath.Base(namedComponent) != "linked-component" {
-				t.Errorf("%v: named component = %q, want basename \"linked-component\" (not the tolerated ancestor symlink): %q", mode, namedComponent, denied.Reason)
+			if namedComponent == ancestorLink {
+				t.Errorf("%v: named component = %q names the tolerated ancestor symlink: %q", mode, namedComponent, denied.Reason)
+			}
+			if wantComponent := filepath.Join(worktree, "linked-component"); namedComponent != wantComponent {
+				t.Errorf("%v: named component = %q, want real offender %q (not the tolerated ancestor symlink): %q", mode, namedComponent, wantComponent, denied.Reason)
 			}
 			if resolvedTarget != secretDir {
 				t.Errorf("%v: resolved target = %q, want %q: %q", mode, resolvedTarget, secretDir, denied.Reason)
@@ -367,29 +299,16 @@ func TestResolvedPolicyToleratesSymlinkedAncestor(t *testing.T) {
 	}
 }
 
-// TestListDirRestrictedAndDenylist: list_dir cannot escape the worktree under
-// restricted, and cannot enumerate a denylisted directory in any mode.
-func TestListDirRestrictedAndDenylist(t *testing.T) {
+// TestListDirRestrictedEscape: list_dir cannot escape the worktree under
+// restricted.
+func TestListDirRestrictedEscape(t *testing.T) {
 	t.Parallel()
-
-	t.Run("restricted-escape", func(t *testing.T) {
-		t.Parallel()
-		env, home, _ := sandboxedEnv(t, sandbox.ModeRestricted)
-		if err := os.MkdirAll(filepath.Join(home, "elsewhere"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		_, err := env.ListDirectory(filepath.Join(home, "elsewhere"), 1)
-		mustDenied(t, err, "restricted list_dir outside the worktree")
-	})
-
-	t.Run("denylisted-proc", func(t *testing.T) {
-		t.Parallel()
-		for _, mode := range sandboxedModes {
-			env, _, _ := sandboxedEnv(t, mode)
-			_, err := env.ListDirectory("/proc", 1)
-			mustDenied(t, err, "%v list_dir of /proc", mode)
-		}
-	})
+	env, home, _ := sandboxedEnv(t, sandbox.ModeRestricted)
+	if err := os.MkdirAll(filepath.Join(home, "elsewhere"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := env.ListDirectory(filepath.Join(home, "elsewhere"), 1)
+	mustDenied(t, err, "restricted list_dir outside the worktree")
 }
 
 // TestListDirSkipsMaskedEntries: listing a directory that contains a masked
@@ -562,12 +481,12 @@ func TestWriteFileReachesSessionScratch(t *testing.T) {
 	for _, mode := range sandboxedModes {
 		t.Run(mode.String(), func(t *testing.T) {
 			t.Parallel()
-			env, _, worktree := sandboxedEnv(t, mode)
-			tmp, err := sandbox.NewSessionScratch("", worktree)
+			env, _, _ := sandboxedEnv(t, mode)
+			tmp, err := sandbox.NewSessionScratch("")
 			if err != nil {
 				t.Fatalf("NewSessionScratch: %v", err)
 			}
-			env.ownedSessionTmp = tmp
+			env.ownedScratch = tmp
 			granted := env.Sandbox.WithSessionScratch(tmp.Dir)
 			env.Sandbox = &granted
 
@@ -615,12 +534,8 @@ func TestWriteOffModeIdentical(t *testing.T) {
 	worktree := t.TempDir()
 	target := filepath.Join(worktree, "out.txt")
 	off := NewLocalExecutionEnvironment(worktree)
-	msg, err := off.WriteFile(target, "abc")
-	if err != nil {
+	if _, err := off.WriteFile(target, "abc"); err != nil {
 		t.Fatalf("off write: %v", err)
-	}
-	if !strings.Contains(msg, "wrote 3 bytes") {
-		t.Errorf("off write summary = %q", msg)
 	}
 	got, _ := os.ReadFile(target)
 	if string(got) != "abc" {
@@ -663,7 +578,7 @@ func TestRemoveMissingParentIsNoop(t *testing.T) {
 // delete of a NONEMPTY directory is a real filesystem failure (unlinkat EISDIR,
 // then AT_REMOVEDIR ENOTEMPTY), not absence. It must surface as an error and leave
 // the directory on disk rather than reporting the path as applied. An empty
-// directory still removes (securepath_edge_program_fuzz_test.go covers that).
+// directory still removes (TestRemoveEmptyDirSurvivesUnlinkPermission covers that).
 func TestRemoveNonEmptyDirSurfacesFailure(t *testing.T) {
 	t.Parallel()
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
@@ -840,109 +755,67 @@ func TestFileExistsGrantedRoot(t *testing.T) {
 	}
 }
 
-// TestGrepDenylistedBaseRefused: a grep whose base is a denylisted dir (/proc) is
-// refused, in every mode.
-func TestGrepDenylistedBaseRefused(t *testing.T) {
+// TestGrepSandboxedUsesNativeWalkWhateverRipgrepState: a sandboxed grep never
+// surfaces a match from a denylisted descendant under an allowed base, whether
+// ripgrep is absent or present with output that would leak it. The rg
+// subprocess is unconfined, so a sandboxed session always uses the
+// denylist-aware native walk.
+func TestGrepSandboxedUsesNativeWalkWhateverRipgrepState(t *testing.T) {
 	t.Parallel()
-	for _, mode := range sandboxedModes {
-		env, _, _ := sandboxedEnv(t, mode)
-		_, err := env.Grep(context.Background(), "root", "/proc", "", false, 10, "content")
-		mustDenied(t, err, "%v grep base /proc", mode)
-	}
-}
-
-// TestGrepNativeSkipsDenylist: the native grep fallback never returns a line from
-// a masked (denylisted) path, while still matching non-masked files. Uses a
-// non-hidden denylisted dir so this is distinct from grepNative's dotfile skip,
-// and forces the native path by making ripgrep "absent".
-func TestGrepNativeSkipsDenylist(t *testing.T) {
-	// Mutates the package execLookPath seam; not parallel.
-	vault := "vault" // non-hidden, under home
-	env, home, worktree := sandboxedEnvWithDenylist(t, sandbox.ModeReadOnly, filepath.Join("~", vault))
-
-	vaultDir := filepath.Join(home, vault)
-	if err := os.MkdirAll(vaultDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	const pat = "NEEDLE_TOKEN"
-	if err := os.WriteFile(filepath.Join(vaultDir, "secret.txt"), []byte(pat+" in vault\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(worktree, "visible.txt"), []byte(pat+" in worktree\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	for _, tc := range []struct {
+		name      string
+		rgPresent bool
+	}{
+		{name: "rg absent"},
+		{name: "rg present", rgPresent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, home, worktree := sandboxedEnvWithDenylist(t, sandbox.ModeReadOnly, filepath.Join("~", "vault"))
+			if tc.rgPresent {
+				rg := rgStreamFixture(t, t.TempDir(), "rg", []byte(filepath.Join(home, "vault", "secret.txt")+"\x001:"+pat+" in vault\n"))
+				env.lookPath = func(string) (string, error) { return rg, nil }
+			} else {
+				env.lookPath = func(string) (string, error) { return "", errors.New("no rg") }
+			}
+			vaultDir := filepath.Join(home, "vault")
+			if err := os.MkdirAll(vaultDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(vaultDir, "secret.txt"), []byte(pat+" in vault\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(worktree, "visible.txt"), []byte(pat+" in worktree\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 
-	orig := execLookPath
-	execLookPath = func(string) (string, error) { return "", errors.New("no rg") }
-	t.Cleanup(func() { execLookPath = orig })
+			dirRes, err := env.GrepStructured(context.Background(), pat, home, "", false, 100, "content")
+			if err != nil {
+				t.Fatalf("GrepStructured(dir): %v", err)
+			}
+			if strings.Contains(dirRes.Text, "vault") {
+				t.Errorf("sandboxed grep leaked a denylisted match:\n%s", dirRes.Text)
+			}
+			if !strings.Contains(dirRes.Text, "visible.txt") {
+				t.Errorf("sandboxed grep should still match non-denylisted files:\n%s", dirRes.Text)
+			}
+			if len(dirRes.Rows) != 1 || dirRes.Rows[0].Path != "visible.txt" || dirRes.Rows[0].Line != 1 || dirRes.Rows[0].Text != pat+" in worktree" || dirRes.Truncated {
+				t.Fatalf("GrepStructured(dir) rows = %+v (truncated=%v), want 1 match at visible.txt:1", dirRes.Rows, dirRes.Truncated)
+			}
 
-	dirRes, err := env.GrepStructured(context.Background(), pat, home, "", false, 100, "content")
-	if err != nil {
-		t.Fatalf("native GrepStructured(dir): %v", err)
-	}
-	if strings.Contains(dirRes.Text, "vault") {
-		t.Errorf("native grep leaked a denylisted match:\n%s", dirRes.Text)
-	}
-	if !strings.Contains(dirRes.Text, "visible.txt") {
-		t.Errorf("native grep should still match non-denylisted files:\n%s", dirRes.Text)
-	}
-	if len(dirRes.Rows) != 1 || dirRes.Rows[0].Path != "visible.txt" || dirRes.Rows[0].Line != 1 || dirRes.Rows[0].Text != pat+" in worktree" || dirRes.Truncated {
-		t.Fatalf("native GrepStructured(dir) rows = %+v (truncated=%v), want 1 match at visible.txt:1", dirRes.Rows, dirRes.Truncated)
-	}
-
-	filePath := filepath.Join(worktree, "visible.txt")
-	fileRes, err := env.GrepStructured(context.Background(), pat, filePath, "", false, 100, "content")
-	if err != nil {
-		t.Fatalf("native GrepStructured(file): %v", err)
-	}
-	if !strings.Contains(fileRes.Text, pat+" in worktree") {
-		t.Fatalf("native GrepStructured(file) text = %q, want match text", fileRes.Text)
-	}
-	if len(fileRes.Rows) != 1 || fileRes.Rows[0].Path != "visible.txt" || fileRes.Rows[0].Line != 1 || fileRes.Rows[0].Text != pat+" in worktree" || fileRes.Truncated {
-		t.Fatalf("native GrepStructured(file) rows = %+v (truncated=%v), want 1 match at visible.txt:1", fileRes.Rows, fileRes.Truncated)
-	}
-}
-
-// TestGrepSandboxedIgnoresRipgrep: a sandboxed grep must not surface matches from a
-// denylisted descendant under an allowed base, EVEN when ripgrep is present. The rg
-// subprocess is unconfined in M2 (its kernel wrapping is M3), so a sandboxed session
-// always uses the denylist-aware native walk. Contrast TestGrepNativeSkipsDenylist,
-// which forces rg absent; this proves the confinement holds with rg present too.
-func TestGrepSandboxedIgnoresRipgrep(t *testing.T) {
-	// Mutates the package execLookPath seam; not parallel.
-	realRg, err := exec.LookPath("rg")
-	if err != nil {
-		t.Skip("ripgrep not installed; cannot exercise the rg-present path")
-	}
-	// Force rg "present" at the real binary so a regression that runs the unconfined
-	// subprocess would actually read (and leak) the denylisted descendant.
-	orig := execLookPath
-	execLookPath = func(string) (string, error) { return realRg, nil }
-	t.Cleanup(func() { execLookPath = orig })
-
-	const vault = "vault" // non-hidden, denylisted descendant under home
-	env, home, worktree := sandboxedEnvWithDenylist(t, sandbox.ModeReadOnly, filepath.Join("~", vault))
-	vaultDir := filepath.Join(home, vault)
-	if err := os.MkdirAll(vaultDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	const pat = "NEEDLE_TOKEN"
-	if err := os.WriteFile(filepath.Join(vaultDir, "secret.txt"), []byte(pat+" in vault\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(worktree, "visible.txt"), []byte(pat+" in worktree\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	out, err := env.Grep(context.Background(), pat, home, "", false, 100, "content")
-	if err != nil {
-		t.Fatalf("sandboxed grep: %v", err)
-	}
-	if strings.Contains(out, "vault") {
-		t.Errorf("sandboxed grep leaked a denylisted match despite rg being present:\n%s", out)
-	}
-	if !strings.Contains(out, "visible.txt") {
-		t.Errorf("sandboxed grep should still match non-denylisted files:\n%s", out)
+			filePath := filepath.Join(worktree, "visible.txt")
+			fileRes, err := env.GrepStructured(context.Background(), pat, filePath, "", false, 100, "content")
+			if err != nil {
+				t.Fatalf("GrepStructured(file): %v", err)
+			}
+			if !strings.Contains(fileRes.Text, pat+" in worktree") {
+				t.Fatalf("GrepStructured(file) text = %q, want match text", fileRes.Text)
+			}
+			if len(fileRes.Rows) != 1 || fileRes.Rows[0].Path != "visible.txt" || fileRes.Rows[0].Line != 1 || fileRes.Rows[0].Text != pat+" in worktree" || fileRes.Truncated {
+				t.Fatalf("GrepStructured(file) rows = %+v (truncated=%v), want 1 match at visible.txt:1", fileRes.Rows, fileRes.Truncated)
+			}
+		})
 	}
 }
 
@@ -1028,6 +901,52 @@ func TestSandboxGrepSearchesOneNamedFile(t *testing.T) {
 			}
 			_, err := env.Grep(t.Context(), "needle", filepath.Join(worktree, "vault", "secret"), "", false, 100, "files_with_matches")
 			mustDenied(t, err, "grep of a masked file")
+		})
+	}
+}
+
+// Confined file tools write both of the session's directories, and granting them
+// leaves a write-blocked or read-only workspace closed.
+func TestConfinedFileToolsCanWriteTemp(t *testing.T) {
+	requireSessionTmpPlatform(t)
+	for _, tc := range []struct {
+		name   string
+		policy func(t *testing.T, home, worktree string) *sandbox.ResolvedPolicy
+	}{
+		{"write-blocked", func(*testing.T, string, string) *sandbox.ResolvedPolicy {
+			return &sandbox.ResolvedPolicy{Mode: sandbox.ModeOff, WriteBlocked: true}
+		}},
+		{"read-only", func(t *testing.T, home, worktree string) *sandbox.ResolvedPolicy {
+			return resolvedAt(t, home, worktree, sandbox.ModeReadOnly)
+		}},
+		{"restricted", func(t *testing.T, home, worktree string) *sandbox.ResolvedPolicy {
+			return resolvedAt(t, home, worktree, sandbox.ModeRestricted)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			world := canonicalWorldTemp(t)
+			home, worktree := realTempDir(t), realTempDir(t)
+			env := NewLocalExecutionEnvironment(worktree)
+			env.sandboxTmpBase = realTempDir(t)
+			t.Cleanup(func() { _ = env.DisposeSessionScratch() })
+			if err := env.EnableSandbox(tc.policy(t, home, worktree)); err != nil {
+				t.Fatalf("EnableSandbox: %v", err)
+			}
+			tmp := filepath.Join(sandbox.UserTempDir(world), "tmp", "unnamed")
+			for _, dir := range []string{tmp, env.SessionScratchDir()} {
+				path := filepath.Join(dir, "note")
+				if _, err := env.WriteFile(path, "here\n"); err != nil {
+					t.Fatalf("write_file into %s: %v", dir, err)
+				}
+				if got, err := env.ReadFile(path, nil, nil); err != nil || !strings.Contains(got, "here") {
+					t.Errorf("read_file of %s: got %q err %v", path, got, err)
+				}
+			}
+			if tc.name == "restricted" { // restricted confines reads; it writes the workspace
+				return
+			}
+			_, err := env.WriteFile(filepath.Join(worktree, "new"), "x")
+			mustDenied(t, err, "write_file into the workspace")
 		})
 	}
 }

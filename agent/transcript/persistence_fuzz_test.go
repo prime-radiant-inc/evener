@@ -1,58 +1,49 @@
 package transcript
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
-
-	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
-// FuzzTranscriptWriterPersistence is the differential that proves the afero
-// filesystem seam changes nothing observable: the same program of writer
-// operations (Append / AppendDurable / Close+reopen), replayed
-// through two Writers whose ONLY difference is the injected afero.Fs — one an OS
-// filesystem sandboxed under a t.TempDir (afero.NewBasePathFs over
-// afero.NewOsFs), the other a pure in-memory afero.NewMemMapFs — must produce
-// byte-identical persisted JSONL and identical error outcomes after every op.
+// FuzzTranscriptWriterPersistence drives the real OS persistence lifecycle of
+// Writer under t.TempDir(): interleaved DoorBuffered and DoorDurable appends,
+// Close, optional raw partial-line tail corruption simulating an unterminated
+// write at crash, OpenWriter partial-line truncation and sequence recovery, and
+// continued post-recovery writes.
 //
-// This is both (a) the behavior guard for the seam refactor (production defaults
-// to OsFs via NewWriter/OpenWriter, so if the MemMapFs path ever diverges from
-// the OsFs path the refactor is unsound) and (b) a new in-memory persistence
-// fuzzer that drives the create → append → sync → close → reopen (partial-line
-// truncation + seq recovery) machinery with zero real-disk dependency in the
-// mem lane.
-//
-// The fuzzed bytes decode into an op sequence. Every payload (semantic turn
-// and any raw tail-corruption fragment used to exercise OpenWriter's partial
-// line recovery) is built deterministically from the fuzz bytes and fed
-// IDENTICALLY to both lanes, so equal programs marshal equal bytes; the oracle
-// is purely the cross-filesystem differential. The Writer mints no persisted
-// timestamps (lastSync is internal and never serialized), so no clock injection
-// is needed for byte identity.
-//
-// Oracle checked after EVERY operation:
-//   - error parity: an op errors on the OS lane iff it errors on the mem lane.
-//   - byte-identical persistence: the persisted JSONL file (read back through
-//     each lane's own fs at the same logical path) is byte-for-byte equal.
-//
-// SAFETY: the OS lane writes only under a t.TempDir sandbox (BasePathFs pins
-// every path beneath it); the mem lane never touches disk. No network, no
-// subprocess, no destructive op outside the sandbox.
+// Oracles checked across the operation stream:
+//   - Every Record returns Recorded=true and the exact next contiguous sequence.
+//   - Every DoorDurable Record and every Close persists a newline-terminated
+//     JSONL file whose header and entries decode to the exact committed turn
+//     history in sequence order 0..N-1.
+//   - Appending a raw non-newline fragment after Close and reopening through
+//     OpenWriter truncates the partial tail (and rolls back any trailing
+//     compaction markers that a torn final line cut short after earlier
+//     entries, per settled.go), recovers the sequence counter without gap or
+//     collision, and allows subsequent buffered and durable writes to extend
+//     the recovered history.
 func FuzzTranscriptWriterPersistence(f *testing.F) {
-	f.Add([]byte{opAppend, 1, opAppendDurable, 2, opAppend, 3, opReopen, 0})
-	f.Add([]byte{opAppend, 5, opAppend, 6, opReopen, 0, opAppend, 7})
-	f.Add([]byte{opAppend, 1, opAppend, 2, opAppendDurable, 3, opReopen, 1, 42})
-	f.Add([]byte{opReopen, 1, 9, opAppend, 1, opReopen, 0})
+	f.Add([]byte{persistOpBuffered, 1, persistOpDurable, 2, persistOpBuffered, 3, persistOpReopen, 0})
+	f.Add([]byte{persistOpBuffered, 5, persistOpBuffered, 6, persistOpReopen, 0, persistOpBuffered, 7})
+	// Ordinary non-compaction turn (b=2 -> TurnToolResults) followed by torn tail: only torn tail truncated.
+	f.Add([]byte{persistOpBuffered, 0, persistOpDurable, 2, persistOpReopen, 1, 42, persistOpBuffered, 8, persistOpDurable, 9})
+	// Trailing compaction marker (b=3 -> TurnSummary) after earlier entries + torn tail: marker rolled back too.
+	f.Add([]byte{persistOpBuffered, 1, persistOpBuffered, 2, persistOpDurable, 3, persistOpReopen, 1, 42, persistOpBuffered, 8, persistOpDurable, 9})
+	f.Add([]byte{persistOpReopen, 1, 9, persistOpBuffered, 1, persistOpReopen, 1, 77, persistOpDurable, 2})
 	f.Add([]byte{})
 
 	f.Fuzz(func(t *testing.T, program []byte) {
-		const path = "/session/transcript.jsonl"
+		path := filepath.Join(t.TempDir(), "transcript.jsonl")
 		header := Header{
 			SessionID: "fuzz",
 			CreatedAt: time.Unix(0, 0).UTC(),
@@ -60,89 +51,94 @@ func FuzzTranscriptWriterPersistence(f *testing.F) {
 			Model:     "gpt-5.5",
 		}
 
-		osFS := afero.NewBasePathFs(afero.NewOsFs(), t.TempDir())
-		memFS := afero.NewMemMapFs()
-
-		osW, errOS := newWriterFS(osFS, path, header, true)
-		memW, errMem := newWriterFS(memFS, path, header, true)
-		requireErrParity(t, "NewWriter", errOS, errMem)
-		if errOS != nil {
-			return
+		w, err := NewWriter(path, header)
+		if err != nil {
+			t.Fatalf("NewWriter: %v", err)
 		}
-		requireSamePersistedBytes(t, osFS, memFS, path)
+		var wantTurns []schema.Turn
 
-		r := &byteReader{b: program}
+		r := &persistenceByteReader{b: program}
 		const maxOps = 128
 		for ops := 0; ops < maxOps && r.more(); ops++ {
-			switch r.next() % opCount {
-			case opAppend:
-				turn := makeTurn(r.next())
-				_, errOS := osW.Record(turn, RecordOptions{Door: DoorBuffered})
-				_, errMem := memW.Record(turn, RecordOptions{Door: DoorBuffered})
-				requireErrParity(t, "Record(DoorBuffered)", errOS, errMem)
-			case opAppendDurable:
-				turn := makeTurn(r.next())
-				_, errOS := osW.Record(turn, RecordOptions{Door: DoorDurable})
-				_, errMem := memW.Record(turn, RecordOptions{Door: DoorDurable})
-				requireErrParity(t, "Record(DoorDurable)", errOS, errMem)
-			case opReopen:
-				if err := osW.Close(); err != nil {
-					t.Fatalf("os Close: %v", err)
+			switch r.next() % persistOpCount {
+			case persistOpBuffered:
+				turn := makePersistenceTurn(r.next())
+				rec, err := w.Record(turn, RecordOptions{Door: DoorBuffered})
+				if err != nil {
+					_ = w.Close()
+					t.Fatalf("Record(DoorBuffered): %v", err)
 				}
-				if err := memW.Close(); err != nil {
-					t.Fatalf("mem Close: %v", err)
+				if !rec.Recorded || rec.Seq != len(wantTurns) {
+					_ = w.Close()
+					t.Fatalf("Record(DoorBuffered) = (recorded=%v, seq=%d), want (true, %d)", rec.Recorded, rec.Seq, len(wantTurns))
 				}
-				// Optionally corrupt the tail with a raw partial fragment
-				// (no trailing newline) to exercise OpenWriter's partial-line
-				// truncation identically on both lanes.
-				if r.next()%2 == 1 {
-					frag := makeFragment(r.next())
-					appendRaw(t, osFS, path, frag)
-					appendRaw(t, memFS, path, frag)
-					requireSamePersistedBytes(t, osFS, memFS, path)
+				wantTurns = append(wantTurns, turn)
+
+			case persistOpDurable:
+				turn := makePersistenceTurn(r.next())
+				rec, err := w.Record(turn, RecordOptions{Door: DoorDurable})
+				if err != nil {
+					_ = w.Close()
+					t.Fatalf("Record(DoorDurable): %v", err)
 				}
-				var errOS, errMem error
-				osW, errOS = openWriterFS(osFS, path)
-				memW, errMem = openWriterFS(memFS, path)
-				requireErrParity(t, "OpenWriter", errOS, errMem)
-				if errOS != nil {
-					// Both failed to reopen (parity held); restart fresh so the
-					// remaining program still has live writers to drive.
-					osW, errOS = newWriterFS(osFS, path, header, true)
-					memW, errMem = newWriterFS(memFS, path, header, true)
-					requireErrParity(t, "NewWriter(restart)", errOS, errMem)
-					if errOS != nil {
-						return
-					}
+				if !rec.Recorded || rec.Seq != len(wantTurns) {
+					_ = w.Close()
+					t.Fatalf("Record(DoorDurable) = (recorded=%v, seq=%d), want (true, %d)", rec.Recorded, rec.Seq, len(wantTurns))
+				}
+				wantTurns = append(wantTurns, turn)
+				assertPersistedTranscript(t, path, header.SessionID, wantTurns)
+
+			case persistOpReopen:
+				if err := w.Close(); err != nil {
+					t.Fatalf("Close before reopen: %v", err)
+				}
+				cleanBytes := assertPersistedTranscript(t, path, header.SessionID, wantTurns)
+
+				corrupted := r.next()%2 == 1
+				if corrupted {
+					frag := makePartialTailFragment(r.next())
+					appendRawOS(t, path, frag)
+					wantTurns = settledTurnsAfterTornTail(wantTurns)
+				}
+
+				w, err = OpenWriter(path)
+				if err != nil {
+					t.Fatalf("OpenWriter(corrupted=%v): %v", corrupted, err)
+				}
+				if gotSeq := tailNextSeq(w); gotSeq != len(wantTurns) {
+					_ = w.Close()
+					t.Fatalf("recovered next seq = %d, want %d", gotSeq, len(wantTurns))
+				}
+				recoveredBytes := assertPersistedTranscript(t, path, header.SessionID, wantTurns)
+				if !corrupted && !bytes.Equal(recoveredBytes, cleanBytes) {
+					_ = w.Close()
+					t.Fatalf("clean reopen altered persisted bytes:\ngot =%q\nwant=%q", recoveredBytes, cleanBytes)
 				}
 			}
-			requireSamePersistedBytes(t, osFS, memFS, path)
 		}
 
-		_ = osW.Close()
-		_ = memW.Close()
-		requireSamePersistedBytes(t, osFS, memFS, path)
+		if err := w.Close(); err != nil {
+			t.Fatalf("final Close: %v", err)
+		}
+		assertPersistedTranscript(t, path, header.SessionID, wantTurns)
 	})
 }
 
-// Op codes for the persistence fuzzer program.
 const (
-	opAppend = iota
-	opAppendDurable
-	opReopen
-	opCount
+	persistOpBuffered = iota
+	persistOpDurable
+	persistOpReopen
+	persistOpCount
 )
 
-// byteReader draws one byte at a time from the fuzz program, returning 0 once
-// exhausted so op decoding stays deterministic at the tail.
-type byteReader struct {
+type persistenceByteReader struct {
 	b []byte
 	i int
 }
 
-func (r *byteReader) more() bool { return r.i < len(r.b) }
+func (r *persistenceByteReader) more() bool { return r.i < len(r.b) }
 
-func (r *byteReader) next() byte {
+func (r *persistenceByteReader) next() byte {
 	if r.i >= len(r.b) {
 		return 0
 	}
@@ -151,9 +147,7 @@ func (r *byteReader) next() byte {
 	return v
 }
 
-// makeTurn builds a deterministic turn from a single byte so both lanes receive
-// an identical value and therefore marshal identical bytes.
-func makeTurn(b byte) schema.Turn {
+func makePersistenceTurn(b byte) schema.Turn {
 	kinds := []schema.TurnKind{
 		schema.TurnUserInput,
 		schema.TurnAssistant,
@@ -167,53 +161,108 @@ func makeTurn(b byte) schema.Turn {
 	}
 }
 
-// makeFragment builds a raw partial-line fragment (never containing a newline)
-// to append to a closed transcript, exercising OpenWriter's truncation path.
-func makeFragment(b byte) []byte {
-	return fmt.Appendf(nil, "partial-junk-%d", b)
+// settledTurnsAfterTornTail mirrors readSettledEnd for turns produced by
+// makePersistenceTurn: when a torn line trails the file, any trailing
+// compaction markers that follow at least one earlier entry are rolled back
+// with the torn line, while a compaction marker at index 0 with nothing before
+// it is kept.
+func settledTurnsAfterTornTail(turns []schema.Turn) []schema.Turn {
+	settled := len(turns)
+	marker := -1
+	for i, turn := range slices.Backward(turns) {
+		if marker >= 0 {
+			settled = marker
+		}
+		if turn.Kind.IsCompaction() {
+			marker = i
+		} else {
+			break
+		}
+	}
+	return turns[:settled]
 }
 
-// appendRaw appends bytes to the tail of an existing file through the given fs,
-// simulating a crash that left an unterminated last line.
-func appendRaw(t *testing.T, fs afero.Fs, path string, data []byte) {
+func makePartialTailFragment(b byte) []byte {
+	switch b % 4 {
+	case 0:
+		return fmt.Appendf(nil, `{"seq":%d,"turn":{"kind":"ASSISTANT"`, b)
+	case 1:
+		return fmt.Appendf(nil, "partial-junk-%d", b)
+	case 2:
+		return []byte{'{'}
+	default:
+		// Arbitrary single non-newline byte to exercise 1-byte tail truncation.
+		c := b
+		if c == '\n' || c == 0 {
+			c = 'x'
+		}
+		return []byte{c}
+	}
+}
+
+func appendRawOS(t *testing.T, path string, data []byte) {
 	t.Helper()
-	f, err := fs.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		t.Fatalf("open for raw append: %v", err)
+		t.Fatalf("open for raw tail append: %v", err)
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		t.Fatalf("raw append write: %v", err)
+		t.Fatalf("raw tail append write: %v", err)
 	}
 	if err := f.Close(); err != nil {
-		t.Fatalf("raw append close: %v", err)
+		t.Fatalf("raw tail append close: %v", err)
 	}
 }
 
-// requireErrParity fails unless both lanes agree on whether the op errored.
-func requireErrParity(t *testing.T, op string, errOS, errMem error) {
+func assertPersistedTranscript(t *testing.T, path, wantSessionID string, wantTurns []schema.Turn) []byte {
 	t.Helper()
-	if (errOS == nil) != (errMem == nil) {
-		t.Fatalf("%s error parity broken: os=%v mem=%v", op, errOS, errMem)
-	}
-}
-
-// requireSamePersistedBytes reads the persisted file through each lane's own fs
-// at the shared logical path and asserts the bytes are identical. A missing
-// file (nothing persisted yet) reads as nil on both, which also matches.
-func requireSamePersistedBytes(t *testing.T, osFS, memFS afero.Fs, path string) {
-	t.Helper()
-	osBytes := readAll(osFS, path)
-	memBytes := readAll(memFS, path)
-	if !bytes.Equal(osBytes, memBytes) {
-		t.Fatalf("persisted bytes diverge across filesystems:\n os =%q\n mem=%q", osBytes, memBytes)
-	}
-}
-
-func readAll(fs afero.Fs, path string) []byte {
-	data, err := afero.ReadFile(fs, path)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		t.Fatalf("ReadFile(%s): %v", path, err)
+	}
+	if len(data) == 0 || data[len(data)-1] != '\n' {
+		t.Fatalf("persisted transcript is not newline-terminated: len=%d", len(data))
+	}
+
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 64*1024), DefaultMaxLineBytes)
+	if !scanner.Scan() {
+		t.Fatal("persisted transcript missing header line")
+	}
+	var hdr Header
+	if err := json.Unmarshal(scanner.Bytes(), &hdr); err != nil {
+		t.Fatalf("decode header: %v", err)
+	}
+	if hdr.SessionID != wantSessionID {
+		t.Fatalf("header SessionID = %q, want %q", hdr.SessionID, wantSessionID)
+	}
+
+	idx := 0
+	for scanner.Scan() {
+		if idx >= len(wantTurns) {
+			t.Fatalf("persisted extra entry beyond %d turns: %s", len(wantTurns), scanner.Bytes())
+		}
+		entry, err := DecodeEntry(scanner.Bytes())
+		if err != nil {
+			t.Fatalf("decode entry %d: %v\nline=%s", idx, err, scanner.Bytes())
+		}
+		if entry.Seq != idx {
+			t.Fatalf("entry %d Seq = %d, want %d", idx, entry.Seq, idx)
+		}
+		want := wantTurns[idx]
+		if entry.Turn.Kind != want.Kind || entry.Turn.Message.Text() != want.Message.Text() || !entry.Turn.Timestamp.Equal(want.Timestamp) {
+			t.Fatalf("entry %d turn = (%s, %q, %v), want (%s, %q, %v)",
+				idx, entry.Turn.Kind, entry.Turn.Message.Text(), entry.Turn.Timestamp,
+				want.Kind, want.Message.Text(), want.Timestamp)
+		}
+		idx++
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("scan persisted transcript: %v", err)
+	}
+	if idx != len(wantTurns) {
+		t.Fatalf("persisted %d entries, want %d", idx, len(wantTurns))
 	}
 	return data
 }

@@ -290,6 +290,11 @@ func TestToolsOnlyChildEnforcesSubagentIsolation(t *testing.T) {
 		t.Fatalf("NewSession(ToolsOnly root): %v", err)
 	}
 	defer rootSess.Close()
+	childPrompt, _ := sess.buildPromptData(sess.currentEnv())
+	rootPrompt, _ := rootSess.buildPromptData(rootSess.currentEnv())
+	if !childPrompt.ToolsOnlyChild || !childPrompt.HasTool("shell") || rootPrompt.ToolsOnlyChild {
+		t.Fatal("expected only the delegated shell host to receive the child prompt budget")
+	}
 	childShell, err := sess.InvokeExternalTool(t.Context(), "child-bg-1", "shell", json.RawMessage(`{"command":"printf 'CHILD_BG'","mode":"background"}`))
 	if err != nil || childShell.IsError {
 		t.Fatalf("child background shell: res=%+v err=%v", childShell, err)

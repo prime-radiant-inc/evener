@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/plugin"
@@ -214,7 +215,7 @@ func TestStop_StopHookActiveResetsWithTheTurn(t *testing.T) {
 		t.Fatalf("remove block marker: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter and one local shell hook; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if out, err := sess.ProcessInput(ctx, "second turn", nil); err != nil {
 		t.Fatalf("turn two: %v", err)
@@ -514,7 +515,8 @@ func TestSessionEnd_PromptInputExitNeedsAnIdleShutdown(t *testing.T) {
 	t.Run("pending ask", func(t *testing.T) {
 		promptExit, other, captured := sessionEndReasonProbe(t, func(s *Session) {
 			s.mu.Lock()
-			s.setAskPendingLocked([]askQuestion{{Question: "which database?"}})
+			s.questions.Replace([]admission.AskQuestion{{Question: "which database?"}})
+			s.syncIdleBlockedLocked()
 			s.mu.Unlock()
 		})
 		if !promptExit || other {

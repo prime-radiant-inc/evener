@@ -2,20 +2,18 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { initNotifications, resetNotificationsForTests } from "../notifications";
+import { expect, test, vi } from "vitest";
 import * as composerFocus from "../panes/session/composer/composerFocus";
 import type { SessionZoomParams } from "../panes/zoom/intent";
-import { StubResizeObserver } from "../resizeObserverTestUtils";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
-import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
 import { connectionStore } from "../stores/connection";
-import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
-import { resetPrefsStoreForTests } from "../stores/prefs";
-import { resetSettingsHostForTests } from "../stores/settingsHost";
+import { navigationStore } from "../stores/navigation/store";
+import { prefsStore } from "../stores/prefs";
 import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
+import { FocusScope } from "../widgets/focusscope";
 import { AppShell } from "./AppShell";
 import {
+  findShellLandmark,
+  installAppShellSuite,
   installLocationForRoute,
   installMobileViewport,
   installNeedsYouRows,
@@ -24,73 +22,15 @@ import {
   navClient,
   navClientWithLive,
   rail,
-  warmRoute,
 } from "./appShellTestUtils";
 import { closeCheatsheet } from "./cheatsheet/cheatsheetController";
 import { focusedSessionPaneId, focusedSessionRef } from "./focusedSession";
 import { resolveFocusedComposer } from "./holdhints/HoldHints";
-import { paletteStore } from "./palette/paletteController";
+import { closePalette, paletteStore } from "./palette/paletteController";
 import { FINE_HOVER_POINTER_QUERY, MOBILE_QUERY, TABLET_QUERY } from "./useIsMobile";
-import { resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
+import { workspaceStore } from "./workspace";
 
-// Await the welcome/session panes' lazy-loaded modules ONCE up front so
-// React.lazy resolves from a warm module cache - mirrors App.test.tsx's own
-// beforeAll pattern for the same reason: the slow part of lazy-loading is
-// the transform/import work, an awaitable completion, not something to race
-// with a widened findBy deadline.
-beforeAll(async () => {
-  globalThis.ResizeObserver = StubResizeObserver;
-  installLocalStorage(new MemoryStorage());
-  await import("../panes/welcome/Welcome");
-  await import("../panes/session/Session");
-  await import("../panes/settings/Settings");
-  await import("../panes/spawn/Spawn");
-  // AppShell.tsx now React.lazy()s DockHost itself (Task 7's bundle split -
-  // dockview is dead weight on the mobile path) - pre-warmed for the same
-  // reason as the two panes above.
-  await import("./DockHost");
-
-  // Then render each pane once, for the React.lazy half of the cost - see
-  // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
-  // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => screen.findByText("No session open", undefined, wait));
-  await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
-  await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
-});
-
-beforeEach(() => {
-  connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
-  resetWorkspaceStoreForTests();
-  resetNavigationStoreForTests();
-  // notifications/index.ts keeps module state (its init guard, the
-  // "reconnect" detector's sawReady, the attention baseline) for every test
-  // in this file, and a test that connects a client straight to "ready" arms
-  // that detector. Reset and re-init before each test's own fresh connect so
-  // every test starts from the state a fresh module evaluation leaves:
-  // engine started, seeded from the idle connection and reset navigation
-  // store above, with nothing carried over from the previous test.
-  resetNotificationsForTests();
-  initNotifications();
-  navigationStore.setState({ mode: "v3" });
-  // afterEach restores Vitest globals; recreate deterministic storage before
-  // clearing it so DockHost cannot restore the prior test's layout.
-  installLocalStorage(new MemoryStorage());
-  localStorage.clear();
-  // The settings pane's last-visited-section memory (prefs.ts's
-  // lastSettingsSection) is a module-singleton field backed by this same
-  // storage: rehydrate against the cleared storage, or one test's settings
-  // visit picks the next test's bare-/settings landing section.
-  resetPrefsStoreForTests();
-  resetSettingsHostForTests();
-  // The credential statuses store is a module singleton too: once a test's
-  // Providers & credentials section has read it, it re-reads on every later
-  // connect, so the next test's client would see an evener/auth/list it never
-  // caused.
-  resetAuthStatusesStoreForTests();
-});
-
-afterEach(() => {
+installAppShellSuite(() => {
   cleanup();
   window.history.pushState({}, "", "/");
   // The command palette store is a module singleton; reset it so one test's
@@ -102,6 +42,7 @@ afterEach(() => {
   // real - same module-singleton reasoning as warmRoute's own reset (appShellTestUtils).
   resetSettingsOverviewStoreForTests();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 test('clicking "New session" navigates to /new and opens the spawn pane', async () => {
@@ -128,7 +69,7 @@ test('clicking "New session" navigates to /new and opens the spawn pane', async 
 test("Cmd+K opens the command palette from anywhere in the app", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   await user.keyboard("{Meta>}k{/Meta}");
 
@@ -138,7 +79,7 @@ test("Cmd+K opens the command palette from anywhere in the app", async () => {
 test("Ctrl+K opens the command palette", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   await user.keyboard("{Control>}k{/Control}");
 
@@ -165,7 +106,7 @@ test("Mod+I is a no-op when the focused pane isn't a session", async () => {
   const user = userEvent.setup();
   const focusSpy = vi.spyOn(composerFocus, "requestComposerFocus");
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   await user.keyboard("{Meta>}i{/Meta}");
 
@@ -190,26 +131,6 @@ test("Mod+I is a no-op while the command palette is open", async () => {
 
   expect(focusSpy).not.toHaveBeenCalled();
   focusSpy.mockRestore();
-});
-
-test("Mod+I is a no-op while a Dialog/Sheet ([aria-modal=true]) is open", async () => {
-  const focusSpy = vi.spyOn(composerFocus, "requestComposerFocus");
-  window.history.pushState({}, "", "/s/local:ref_abc123");
-  installLocationForRoute("local:ref_abc123");
-  render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText(/loading transcript/i);
-  const modal = document.createElement("div");
-  modal.setAttribute("aria-modal", "true");
-  const focusTarget = document.createElement("button");
-  modal.appendChild(focusTarget);
-  document.body.appendChild(modal);
-  focusTarget.focus();
-
-  fireEvent.keyDown(focusTarget, { key: "i", metaKey: true });
-
-  expect(focusSpy).not.toHaveBeenCalled();
-  focusSpy.mockRestore();
-  modal.remove();
 });
 
 // --- hold hints: the composer chip agrees with composer.focus on a cascade --
@@ -314,7 +235,7 @@ test("Mod+J opens the first needs-you session when nothing is focused", async ()
   installNeedsYouRows();
   const client = navClient();
   render(<AppShell client={client} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   await waitFor(() => expect(navigationStore.getState().resources).not.toBeNull());
 
   await user.keyboard("{Meta>}j{/Meta}");
@@ -356,7 +277,7 @@ test("Mod+J cycles from the focused needs-you session to the next one, wrapping"
 test("clicking any [data-search-trigger] element opens the command palette", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   // Any element in the app can mark itself as a search trigger; the global
   // listener AppShell installs opens the palette on its click.
@@ -373,7 +294,7 @@ test("clicking any [data-search-trigger] element opens the command palette", asy
 test("clicking the rail's own Search button opens the command palette", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   // The real shipped affordance, not a synthetic stand-in: the rail header's
   // icon-only Search button is the app's one clickable way into the palette,
@@ -470,7 +391,7 @@ test("mobile: dismissing the command palette opened via Ctrl+K from the Sessions
 test("desktop: opening Command palette from inside Keyboard shortcuts places it after the shortcuts dialog in DOM order", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   await user.keyboard("{Control>}/{/Control}");
   const cheatsheet = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
@@ -505,7 +426,7 @@ test("Escape closes Settings even when focus never entered the pane (gear-click 
   // never fires. The exit must listen at the document level.
   fireEvent.keyDown(document.body, { key: "Escape" });
 
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   expect(workspaceStore.getState().mainPane()?.type).not.toBe("settings");
 });
 
@@ -516,7 +437,7 @@ test("Escape in Settings exits to welcome and the URL stays there, not reinstate
 
   fireEvent.keyDown(screen.getByRole("button", { name: "Appearance" }), { key: "Escape" });
 
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   expect(window.location.pathname).toBe("/");
   expect(workspaceStore.getState().mainPane()?.type).not.toBe("settings");
   // Give the reconciliation effect a chance to run again (it fires off the
@@ -538,7 +459,7 @@ test("Escape in Settings exits to welcome and the URL stays there, not reinstate
 test("Alt+ArrowRight/Left cycle the open session panes through the shell, wrapping", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   let a = "";
   let b = "";
@@ -563,7 +484,7 @@ test("Alt+ArrowRight/Left cycle the open session panes through the shell, wrappi
 test("Alt+Arrow cycling is a no-op with a single session pane open", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   let only = "";
   act(() => {
@@ -580,7 +501,7 @@ test("Alt+Arrow cycling is a no-op with a single session pane open", async () =>
 test("Alt+Arrow cycling is suppressed from an editable target", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   let a = "";
   act(() => {
@@ -605,7 +526,7 @@ test("mobile: Alt+Arrow cycling registers nothing and is inert", async () => {
   installMobileViewport();
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   let a = "";
   act(() => {
@@ -688,4 +609,220 @@ test("mobile: Alt+Shift+Arrow live-session navigation registers nothing and is i
   await user.keyboard("{Alt>}{Shift>}{ArrowRight}{/Shift}{/Alt}");
   expect(window.location.pathname).toBe("/s/local%3Alive-a");
   vi.unstubAllGlobals();
+});
+
+// --- keybinding chord policy: editable targets, modals, claimed events, IME ---
+
+// A focused plain <input> appended beside the shell: the editable target the
+// editable-policy tests fire their chords from. Returns a cleanup.
+function focusedInput(): { input: HTMLInputElement; remove: () => void } {
+  const input = document.createElement("input");
+  document.body.appendChild(input);
+  input.focus();
+  return { input, remove: () => input.remove() };
+}
+
+// An [aria-modal="true"] stand-in for an OverlayPanel Dialog/Sheet, with a
+// focusable element inside so chords can be fired from within it.
+async function openFakeModal(): Promise<{
+  modal: HTMLElement;
+  inside: HTMLButtonElement;
+  close: () => Promise<void>;
+}> {
+  const modal = document.createElement("div");
+  modal.setAttribute("aria-modal", "true");
+  const inside = document.createElement("button");
+  modal.appendChild(inside);
+  // The shell's needs-you controller observes aria-modal and publishes a
+  // snapshot, so inserting or removing this stand-in updates React. Outside
+  // act that update lands after the test's last flush and React reports it as
+  // an unwrapped update, which fails the test for the harness rather than for
+  // the chord behavior under test.
+  await act(async () => {
+    document.body.appendChild(modal);
+  });
+  inside.focus();
+  return {
+    modal,
+    inside,
+    close: () =>
+      act(async () => {
+        modal.remove();
+      }),
+  };
+}
+
+test("Mod+K fires while an input is focused", async () => {
+  render(<AppShell client={new FakeClient("ready")} />);
+  await findShellLandmark("welcome");
+  const { input, remove } = focusedInput();
+
+  fireEvent.keyDown(input, { key: "k", metaKey: true });
+
+  expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
+  remove();
+});
+
+test("Mod+I fires while an input is focused", async () => {
+  const focusSpy = vi.spyOn(composerFocus, "requestComposerFocus");
+  window.history.pushState({}, "", "/s/local:ref_abc123");
+  installLocationForRoute("local:ref_abc123");
+  render(<AppShell client={new FakeClient("ready")} />);
+  await screen.findByText(/loading transcript/i);
+  const { input, remove } = focusedInput();
+
+  fireEvent.keyDown(input, { key: "i", metaKey: true });
+
+  expect(focusSpy).toHaveBeenCalledWith("local:ref_abc123", workspaceStore.getState().focusedPaneId);
+  remove();
+});
+
+// settings.open (Phase 4a, the p4 plan's Design decision 2): ⌘, runs exactly
+// what the palette's "settings" command runs - navigate("/settings") - and
+// fires from editable targets (⌘, never collides with typing).
+test("Mod+, opens the Settings pane while an input is focused", async () => {
+  render(<AppShell client={new FakeClient("ready")} />);
+  await findShellLandmark("welcome");
+  const { input, remove } = focusedInput();
+
+  fireEvent.keyDown(input, { key: ",", metaKey: true });
+
+  await waitFor(() => expect(workspaceStore.getState().mainPane()?.type).toBe("settings"));
+  expect(window.location.pathname).toBe("/settings");
+  remove();
+});
+
+test("Mod+B is suppressed from editable targets (Ctrl+B keeps its emacs meaning)", async () => {
+  render(<AppShell client={new FakeClient("ready")} />);
+  await findShellLandmark("welcome");
+  const { input, remove } = focusedInput();
+
+  const metaEvent = new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true, cancelable: true });
+  act(() => {
+    input.dispatchEvent(metaEvent);
+  });
+  const ctrlEvent = new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true });
+  act(() => {
+    input.dispatchEvent(ctrlEvent);
+  });
+
+  expect(prefsStore.getState().sidebarHidden).toBe(false);
+  // A suppressed binding claims nothing: the text field's own Ctrl+B behavior
+  // (cursor back) must not be preventDefault'd either.
+  expect(metaEvent.defaultPrevented).toBe(false);
+  expect(ctrlEvent.defaultPrevented).toBe(false);
+  remove();
+});
+
+test("Mod+K fired while the palette is already open re-opens it (the deliberate exemption)", async () => {
+  const user = userEvent.setup();
+  render(<AppShell client={new FakeClient("ready")} />);
+  await findShellLandmark("welcome");
+  await user.keyboard("{Meta>}k{/Meta}");
+  await screen.findByRole("dialog", { name: "Command palette" });
+  const openSeq = paletteStore.getState().openSeq;
+
+  await user.keyboard("{Meta>}k{/Meta}");
+
+  // Every openPalette() call bumps openSeq - the remount-on-open contract the
+  // exemption exists to preserve (paletteController.ts's own comment).
+  expect(paletteStore.getState().openSeq).toBe(openSeq + 1);
+  expect(screen.getByRole("dialog", { name: "Command palette" })).toBeTruthy();
+});
+
+test("Mod+K and Mod+B still fire while an [aria-modal] dialog is open", async () => {
+  render(<AppShell client={new FakeClient("ready")} />);
+  await findShellLandmark("welcome");
+  const { inside, close } = await openFakeModal();
+
+  fireEvent.keyDown(inside, { key: "k", metaKey: true });
+  expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
+
+  act(() => closePalette());
+  inside.focus();
+  fireEvent.keyDown(inside, { key: "b", metaKey: true });
+  expect(prefsStore.getState().sidebarHidden).toBe(true);
+  await close();
+});
+
+test("Mod+I and Mod+J are suppressed while an [aria-modal] dialog is open", async () => {
+  const focusSpy = vi.spyOn(composerFocus, "requestComposerFocus");
+  installNeedsYouRows();
+  window.history.pushState({}, "", "/s/local:ref_abc123");
+  installLocationForRoute("local:ref_abc123");
+  render(<AppShell client={navClient()} />);
+  await screen.findByText(/loading transcript/i);
+  const { inside, close } = await openFakeModal();
+
+  fireEvent.keyDown(inside, { key: "i", metaKey: true });
+  fireEvent.keyDown(inside, { key: "j", metaKey: true });
+
+  expect(focusSpy).not.toHaveBeenCalled();
+  expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:ref_abc123" });
+  await close();
+});
+
+test("Mod+, is suppressed while an [aria-modal] dialog is open (allowInModal: false)", async () => {
+  render(<AppShell client={new FakeClient("ready")} />);
+  await findShellLandmark("welcome");
+  const { inside, close } = await openFakeModal();
+
+  fireEvent.keyDown(inside, { key: ",", metaKey: true });
+
+  expect(workspaceStore.getState().mainPane()?.type).not.toBe("settings");
+  expect(window.location.pathname).not.toBe("/settings");
+  await close();
+});
+
+test("an isComposing keydown is ignored (IME input never triggers a chord)", async () => {
+  render(<AppShell client={new FakeClient("ready")} />);
+  await findShellLandmark("welcome");
+
+  fireEvent.keyDown(window, { key: "k", metaKey: true, isComposing: true });
+
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(paletteStore.getState().open).toBe(false);
+});
+
+test("Escape claimed by an earlier handler (defaultPrevented) does not close Settings", async () => {
+  window.history.pushState({}, "", "/settings");
+  render(<AppShell client={new FakeClient("ready")} />);
+  await screen.findByRole("navigation", { name: "Settings sections" });
+  const claimEscape = (event: globalThis.KeyboardEvent) => {
+    if (event.key === "Escape") event.preventDefault();
+  };
+  document.addEventListener("keydown", claimEscape, true);
+
+  try {
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(workspaceStore.getState().mainPane()?.type).toBe("settings");
+  } finally {
+    document.removeEventListener("keydown", claimEscape, true);
+  }
+
+  // Mechanism check: with the claiming handler gone, the same Escape DOES
+  // close the pane - the suppression above was the gate, not a dead chord.
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  await findShellLandmark("welcome");
+  expect(workspaceStore.getState().mainPane()?.type).not.toBe("settings");
+});
+
+test("FocusScope Tab cycling from a text field is unaffected by the dispatcher", async () => {
+  const user = userEvent.setup();
+  render(<AppShell client={new FakeClient("ready")} />);
+  await findShellLandmark("welcome");
+  render(
+    <FocusScope trap>
+      <input aria-label="Field" />
+      <button type="button">After</button>
+    </FocusScope>,
+  );
+
+  const field = screen.getByRole("textbox", { name: "Field" });
+  field.focus();
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "After" }));
+  // Trapped: Tabbing past the last tabbable loops back to the first.
+  await user.tab();
+  expect(document.activeElement).toBe(field);
 });

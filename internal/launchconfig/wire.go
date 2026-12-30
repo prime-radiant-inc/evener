@@ -15,6 +15,8 @@ func FromWire(in appwire.LaunchConfigLayer) Layer {
 		ProviderIdleTimeout:         in.ProviderIdleTimeout,
 		Sandbox:                     in.Sandbox,
 		CommitProvenance:            in.CommitProvenance,
+		SessionSpawning:             appwire.ClonePointer(in.SessionSpawning),
+		WorktreeDir:                 in.WorktreeDir,
 		SandboxNet:                  appwire.ClonePointer(in.SandboxNet),
 		MaxRounds:                   appwire.ClonePointer(in.MaxRounds),
 		MaxSubagentDepth:            appwire.ClonePointer(in.MaxSubagentDepth),
@@ -65,6 +67,8 @@ func ToWire(in Layer) appwire.LaunchConfigLayer {
 		ProviderIdleTimeout:         in.ProviderIdleTimeout,
 		Sandbox:                     in.Sandbox,
 		CommitProvenance:            in.CommitProvenance,
+		SessionSpawning:             appwire.ClonePointer(in.SessionSpawning),
+		WorktreeDir:                 in.WorktreeDir,
 		SandboxNet:                  appwire.ClonePointer(in.SandboxNet),
 		MaxRounds:                   appwire.ClonePointer(in.MaxRounds),
 		MaxSubagentDepth:            appwire.ClonePointer(in.MaxSubagentDepth),
@@ -119,6 +123,9 @@ func ResolvedToWire(r Resolved) appwire.LaunchConfigResolved {
 	out.Repo = repoStatusToWire(r.Repo)
 	out.Local = repoStatusToWire(r.Local)
 	out.MCP = repoStatusToWire(r.MCP)
+	for _, status := range r.NamedMCP {
+		out.NamedMCP = append(out.NamedMCP, *repoStatusToWire(status))
+	}
 	for _, d := range r.Diagnostics {
 		out.Diagnostics = append(out.Diagnostics, appwire.LaunchConfigDiagnostic{
 			Layer: string(d.Layer), Field: d.Field, Message: d.Message,

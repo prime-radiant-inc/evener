@@ -7,7 +7,7 @@ import (
 	"primeradiant.com/evener/envvars"
 )
 
-func checkLaunchOptionSchema_FieldCoverage(t *testing.T) {
+func TestLaunchOptionSchema_FieldCoverage(t *testing.T) {
 	got := map[string]bool{}
 	for _, opt := range LaunchOptionSchema() {
 		got[opt.Field] = true
@@ -21,7 +21,7 @@ func checkLaunchOptionSchema_FieldCoverage(t *testing.T) {
 		"system_prompt_append_mode", "system_prompt_append_file", "system_prompt_append_text",
 		"skills_dirs", "plugin_dirs", "mcp_configs", "mcps",
 		"model_fallbacks", "enabled_plugins", "env",
-		"sandbox", "sandbox_net", "commit_provenance",
+		"sandbox", "sandbox_net", "commit_provenance", "session_spawning", "worktree_dir",
 		"verbose", "trace_file", "cpu_profile", "export_atif_path", "export_atif_provider_handles",
 		"api_log",
 	}
@@ -61,7 +61,7 @@ func TestLaunchOptionSchemaEnabledPlugins(t *testing.T) {
 	}
 }
 
-func checkLaunchOptionSchema_OpenAIResponsesContinuation(t *testing.T) {
+func TestLaunchOptionSchema_OpenAIResponsesContinuation(t *testing.T) {
 	opts := LaunchOptionSchema()
 	idx := indexOption(opts, "openai_responses_continuation")
 	if idx < 0 {
@@ -94,7 +94,7 @@ func checkLaunchOptionSchema_OpenAIResponsesContinuation(t *testing.T) {
 	}
 }
 
-func checkLaunchOptionSchema_ExportATIFProviderHandles(t *testing.T) {
+func TestLaunchOptionSchema_ExportATIFProviderHandles(t *testing.T) {
 	opts := LaunchOptionSchema()
 	idx := indexOption(opts, "export_atif_provider_handles")
 	if idx < 0 {
@@ -124,7 +124,7 @@ func checkLaunchOptionSchema_ExportATIFProviderHandles(t *testing.T) {
 	}
 }
 
-func checkLaunchOptionSchema_Sandbox(t *testing.T) {
+func TestLaunchOptionSchema_Sandbox(t *testing.T) {
 	opts := LaunchOptionSchema()
 
 	sb := indexOption(opts, "sandbox")
@@ -191,13 +191,7 @@ func checkLaunchOptionSchema_Sandbox(t *testing.T) {
 	}
 }
 
-func checkLaunchOptionSchema_OmitsObsoleteRawHTTPLogging(t *testing.T) {
-	if indexOption(LaunchOptionSchema(), "raw_http_logging") >= 0 {
-		t.Fatal("launch schema still exposes the obsolete raw HTTP logging control")
-	}
-}
-
-func checkLaunchOptionSchema_GroupOrder(t *testing.T) {
+func TestLaunchOptionSchema_GroupOrder(t *testing.T) {
 	opts := LaunchOptionSchema()
 	if len(opts) == 0 {
 		t.Fatal("empty schema")
@@ -219,7 +213,7 @@ func checkLaunchOptionSchema_GroupOrder(t *testing.T) {
 	}
 }
 
-func checkLaunchOptionSchema_ExclusionsAreExplicit(t *testing.T) {
+func TestLaunchOptionSchema_ExclusionsAreExplicit(t *testing.T) {
 	excluded := LaunchOptionExclusions()
 	for _, flag := range []string{"addr", "run_dir", "resume", "resume_last", "state_dir", "system_prompt_as_user", "output_schema", "result_tool_name", "share_task_store"} {
 		if excluded[flag] == "" {
@@ -228,7 +222,7 @@ func checkLaunchOptionSchema_ExclusionsAreExplicit(t *testing.T) {
 	}
 }
 
-func checkContextChoices_NoRecall(t *testing.T) {
+func TestContextChoices_NoRecall(t *testing.T) {
 	choices := contextChoices()
 	wantValues := map[string]bool{"": true, "compact": true, "session-log": true, "ooda": true}
 	for _, c := range choices {

@@ -12,9 +12,13 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/activityquery"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm"
 )
 
 func summaryRefreshPending(t *testing.T, summary appwire.SessionActivitySummary) bool {
@@ -66,13 +70,13 @@ func TestSessionActivityWarmCountsRecoverDeliveredDescendantWatch(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer index.release()
-	if index.jobs[f.source.ID()].DeliveryCounts[cfg.watchID] != 1 {
+	if index.Jobs[f.source.ID()].DeliveryCounts[cfg.watchID] != 1 {
 		t.Fatal("summary did not fold accepted descendant delivery")
 	}
 }
 
 func TestSessionActivityWarmCountsBoundedSuffixAcrossOwners(t *testing.T) {
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-AGENTS.md")}))
+	s := newActivitySession(t, "no-AGENTS.md")
 	at := time.Unix(100, 0).UTC()
 	stores := make(map[string]*jobstore.Store)
 	for i := range 2 {
@@ -100,7 +104,7 @@ func TestSessionActivityWarmCountsBoundedSuffixAcrossOwners(t *testing.T) {
 	index.release()
 	folded := func() int {
 		n := 0
-		for _, source := range index.jobs {
+		for _, source := range index.Jobs {
 			n += len(source.Jobs)
 		}
 		return n
@@ -115,7 +119,7 @@ func TestSessionActivityWarmCountsBoundedSuffixAcrossOwners(t *testing.T) {
 	}
 	var busy string
 	for owner := range stores {
-		if len(index.jobs[owner].Jobs) > 0 {
+		if len(index.Jobs[owner].Jobs) > 0 {
 			busy = owner
 		}
 	}
@@ -138,7 +142,7 @@ func TestSessionActivityWarmCountsBoundedSuffixAcrossOwners(t *testing.T) {
 		previous = current
 		if attempt == 0 {
 			for owner := range stores {
-				if owner != busy && len(index.jobs[owner].Jobs) == 0 {
+				if owner != busy && len(index.Jobs[owner].Jobs) == 0 {
 					t.Fatal("growing first source starved the next warm owner")
 				}
 			}
@@ -147,11 +151,11 @@ func TestSessionActivityWarmCountsBoundedSuffixAcrossOwners(t *testing.T) {
 			if next.Jobs.Total != 2*(activityMaxWorkUnits+1)+len(extra) || summaryRefreshPending(t, next) {
 				t.Fatalf("recovered=%+v", next)
 			}
-			bytes, scans := index.rawBytes, index.scanCalls
+			bytes, scans := index.RawBytes, index.scanCalls
 			if _, err := s.ActivitySummary(t.Context(), params); err != nil {
 				t.Fatal(err)
 			}
-			if index.rawBytes != bytes || index.scanCalls != scans {
+			if index.RawBytes != bytes || index.scanCalls != scans {
 				t.Fatal("current warm summary repeated source probes")
 			}
 			return
@@ -179,7 +183,7 @@ func TestSessionActivityWarmCountsColdReadsAndReplacementDoNotScan(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(index.jobs) != 0 || index.scanCalls != 0 {
+	if len(index.Jobs) != 0 || index.scanCalls != 0 {
 		t.Fatal("cold badge created or scanned sources")
 	}
 	index.release()
@@ -197,7 +201,7 @@ func TestSessionActivityWarmCountsColdReadsAndReplacementDoNotScan(t *testing.T)
 			t.Fatalf("replacement summary=%+v error=%v", summary, err)
 		}
 	}
-	if index.scanCalls != 1 || len(index.jobs) != 0 {
+	if index.scanCalls != 1 || len(index.Jobs) != 0 {
 		t.Fatal("replacement badge reconstructed cold authority")
 	}
 }
@@ -238,7 +242,7 @@ func TestSessionActivityWarmCountsDoNotAdvancePartialColdSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	index.release()
-	offset, scans := index.jobs[id].Cursor.Journal.Offset, index.scanCalls
+	offset, scans := index.Jobs[id].Cursor.Journal.Offset, index.scanCalls
 	index.revision.Add(1)
 	for range 3 {
 		summary, err := LoadSessionActivitySummary(t.Context(), stateDir, id, params)
@@ -246,7 +250,7 @@ func TestSessionActivityWarmCountsDoNotAdvancePartialColdSource(t *testing.T) {
 			t.Fatalf("partial cold summary=%+v error=%v", summary, err)
 		}
 	}
-	if index.jobs[id].Cursor.Journal.Offset != offset || index.scanCalls != scans {
+	if index.Jobs[id].Cursor.Journal.Offset != offset || index.scanCalls != scans {
 		t.Fatal("badge continued unestablished reconstruction")
 	}
 }
@@ -282,7 +286,7 @@ func TestSessionActivityWarmCountsMissingAndShrunkenSourcesBecomeCold(t *testing
 					t.Fatalf("retired source=%+v error=%v", summary, err)
 				}
 			}
-			if len(index.jobs) != 0 || index.scanCalls != 1 {
+			if len(index.Jobs) != 0 || index.scanCalls != 1 {
 				t.Fatal("lost source evidence allowed cold reconstruction")
 			}
 		})
@@ -303,7 +307,7 @@ func TestSessionActivityWarmCountsUnavailableSourceRetriesWithoutLosingCursor(t 
 		t.Fatal(err)
 	}
 	index.release()
-	offset := index.jobs[id].Cursor.Journal.Offset
+	offset := index.Jobs[id].Cursor.Journal.Offset
 	if err := os.Rename(path, path+".held"); err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +324,7 @@ func TestSessionActivityWarmCountsUnavailableSourceRetriesWithoutLosingCursor(t 
 	if !ok || data.RetryDisposition != appwire.RetryDispositionAutomatic {
 		t.Fatalf("warm retry disposition=%+v", wire)
 	}
-	if index.jobs[id].Cursor.Journal.Offset != offset {
+	if index.Jobs[id].Cursor.Journal.Offset != offset {
 		t.Fatal("failed warm read lost accepted cursor")
 	}
 	if err := os.Remove(path); err != nil {
@@ -338,13 +342,13 @@ func TestSessionActivityWarmCountsUnavailableSourceRetriesWithoutLosingCursor(t 
 // The callback runs at a fold boundary, without concurrent fixture mutation.
 type sessionActivityInvalidateDuringFold struct {
 	context.Context
-	source     *sessionActivityJobIndex
+	source     *activityquery.JobIndex
 	invalidate func()
 	fired      bool
 }
 
 func (ctx *sessionActivityInvalidateDuringFold) Err() error {
-	if !ctx.fired && ctx.source.PendingPosition == 1 {
+	if !ctx.fired && ctx.source.Jobs["second"] != nil && ctx.source.Jobs["third"] == nil {
 		ctx.fired = true
 		ctx.invalidate()
 	}
@@ -380,7 +384,7 @@ func TestSessionActivityWarmCountsInvalidationDuringFoldRetainsDemand(t *testing
 	appendJob("second")
 	appendJob("third")
 	index.revision.Add(1)
-	ctx := &sessionActivityInvalidateDuringFold{Context: t.Context(), source: index.jobs[id], invalidate: func() { appendJob("fourth"); index.revision.Add(1) }}
+	ctx := &sessionActivityInvalidateDuringFold{Context: t.Context(), source: index.Jobs[id], invalidate: func() { appendJob("fourth"); index.revision.Add(1) }}
 	summary, err := LoadSessionActivitySummary(ctx, stateDir, id, params)
 	if err != nil || !ctx.fired || summary.Jobs.Known || !summaryRefreshPending(t, summary) {
 		t.Fatalf("raced summary=%+v fired=%v error=%v", summary, ctx.fired, err)
@@ -394,7 +398,7 @@ func TestSessionActivityWarmCountsInvalidationDuringFoldRetainsDemand(t *testing
 func TestSessionActivityWarmCountsUnavailableDescendantPreservesRootJobs(t *testing.T) {
 	for _, failure := range []string{"io", "corrupt"} {
 		t.Run(failure, func(t *testing.T) {
-			s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-AGENTS.md")}))
+			s := newActivitySession(t, "no-AGENTS.md")
 			child, store := newSessionActivityChildJournal(t, s, "dlg_unavailable", time.Unix(100, 0).UTC())
 			writeActivityJobLogFast(t, s.stateDir, s.ID(), 1)
 			params := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID())}
@@ -446,7 +450,7 @@ func TestSessionActivityWarmCountsUnavailableDescendantPreservesRootJobs(t *test
 }
 
 func TestSessionActivityWarmCountsInvalidationIncludesInitiallyCurrentOwner(t *testing.T) {
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-AGENTS.md")}))
+	s := newActivitySession(t, "no-AGENTS.md")
 	at := time.Unix(100, 0).UTC()
 	child, store := newSessionActivityChildJournal(t, s, "dlg_invalidation", at)
 	writeActivityJobLogFast(t, s.stateDir, s.ID(), 1)
@@ -472,7 +476,7 @@ func TestSessionActivityWarmCountsInvalidationIncludesInitiallyCurrentOwner(t *t
 		t.Fatal(err)
 	}
 	index.release()
-	ctx := &sessionActivityInvalidateDuringFold{Context: t.Context(), source: index.jobs[child], invalidate: func() { appendJob("fourth"); s.emitSessionActivityChanged(child, appwire.SessionActivityResourceJobs) }}
+	ctx := &sessionActivityInvalidateDuringFold{Context: t.Context(), source: index.Jobs[child], invalidate: func() { appendJob("fourth"); s.emitSessionActivityChanged(child, appwire.SessionActivityResourceJobs) }}
 	summary, err := s.ActivitySummary(ctx, params)
 	if err != nil || !ctx.fired || summary.Jobs.Known || !summary.RefreshPending {
 		t.Fatalf("initially current owner summary=%+v fired=%v error=%v", summary, ctx.fired, err)
@@ -485,7 +489,7 @@ func TestSessionActivityWarmCountsInvalidationIncludesInitiallyCurrentOwner(t *t
 
 func establishedUnavailableSummarySources(t *testing.T, count int, padding string) (*Session, []string) {
 	t.Helper()
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-AGENTS.md")}))
+	s := newActivitySession(t, "no-AGENTS.md")
 	owners := make([]string, 0, count)
 	for i := range count {
 		id := fmt.Sprintf("dlg_%04d_%s", i, padding)
@@ -531,8 +535,8 @@ func TestSessionActivityWarmSummaryIssuesRespectResponseBudget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(encoded) > sessionActivityPageBytes {
-			t.Fatalf("summary encoded %d bytes, budget %d", len(encoded), sessionActivityPageBytes)
+		if len(encoded) > activityquery.PageBytes {
+			t.Fatalf("summary encoded %d bytes, budget %d", len(encoded), activityquery.PageBytes)
 		}
 		if !summary.Jobs.Known || summary.Jobs.Total != 1 || summary.Watches.Known || !summary.RefreshPending || len(summary.Issues) == 0 || len(summary.Issues) >= len(owners) {
 			t.Fatalf("bounded summary lost healthy authority or pending work: jobs=%+v watches=%+v pending=%v issues=%d", summary.Jobs, summary.Watches, summary.RefreshPending, len(summary.Issues))
@@ -586,14 +590,231 @@ func TestSessionActivityWarmSummaryRejectsUnrepresentableEnvelope(t *testing.T) 
 	defer read.index.release()
 	// The context alone fits its boundary, but leaves no room for summary
 	// counters and metadata. The response must retain a typed failure.
-	read.context.Ref = strings.Repeat("x", sessionActivityPageBytes-2300)
+	read.context.Ref = strings.Repeat("x", activityquery.PageBytes-2300)
 	encoded, err := json.Marshal(read.context)
-	if err != nil || len(encoded) > sessionActivityPageBytes-2048 {
+	if err != nil || len(encoded) > activityquery.PageBytes-2048 {
 		t.Fatalf("context does not fit its own boundary: bytes=%d error=%v", len(encoded), err)
 	}
 	_, err = read.summary(t.Context())
 	var wire appwire.WireError
 	if !errors.As(err, &wire) || wire.Code != appwire.CodeUnavailable {
 		t.Fatalf("unrepresentable summary envelope: %v", err)
+	}
+}
+
+// A saved session's journal grows in the process that runs the session, so no
+// invalidation reaches the reader that indexed it before.
+func TestSessionActivityWarmCountsOfSavedSessionFollowItsJournal(t *testing.T) {
+	t.Parallel()
+	for _, existing := range []int{0, 1} {
+		t.Run(fmt.Sprintf("%d jobs before", existing), func(t *testing.T) {
+			t.Parallel()
+			stateDir, sessionID := t.TempDir(), "savedcountsroot"
+			savePastActivityMeta(t, stateDir, sessionID, "Saved counts")
+			at := time.Unix(100, 0).UTC()
+			run := func(n int) {
+				t.Helper()
+				dir := jobsDir(stateDir, sessionID)
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				store, err := jobstore.Open(filepath.Join(dir, "jobs.jsonl"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				jobID, watchID := fmt.Sprintf("job_%d", n), fmt.Sprintf("watch_%d", n)
+				for _, event := range []jobstore.Event{
+					{Kind: jobstore.EventJobStarted, JobID: jobID, Type: jobstore.JobShell, Background: true, OwnerSessionID: sessionID, TS: at, StartedAt: &at},
+					{Kind: jobstore.EventJobFinished, JobID: jobID, Status: jobstore.StatusCompleted, TerminalGen: "done", TS: at},
+					{Kind: jobstore.EventWatchRegistered, WatchID: watchID, TS: at, Watch: &jobstore.WatchEvent{
+						Generation: "g", OwnerSessionID: sessionID, VisibleSessionID: sessionID, Target: "timer", ConfigHash: "hash",
+						Config: &jobstore.WatchConfigSnapshot{Target: "timer", ReceiverSessionID: sessionID},
+					}},
+					{Kind: jobstore.EventWatchCleared, WatchID: watchID, TS: at, Watch: &jobstore.WatchEvent{Generation: "g", EndReason: "cleared"}},
+				} {
+					if err := store.Append(event); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := store.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for n := range existing {
+				run(n)
+			}
+			ref := encodeRef("", sessionID)
+			if page, err := LoadSessionActivityJobs(t.Context(), stateDir, sessionID, appwire.SessionActivityListParams{Ref: ref}); err != nil || !page.Page.Complete {
+				t.Fatalf("establish the saved source: complete=%v error=%v", page.Page.Complete, err)
+			}
+			counts := func(want int) {
+				t.Helper()
+				summary, err := LoadSessionActivitySummary(t.Context(), stateDir, sessionID, appwire.SessionActivityReadParams{Ref: ref})
+				if err != nil {
+					t.Fatal(err)
+				}
+				expected := appwire.SessionActivityCounts{Known: true, Total: want, Completed: want}
+				if summary.Jobs != expected || summary.Watches != expected || summaryRefreshPending(t, summary) {
+					t.Fatalf("jobs=%+v watches=%+v pending=%v, want %+v", summary.Jobs, summary.Watches, summaryRefreshPending(t, summary), expected)
+				}
+			}
+			counts(existing)
+			run(existing)
+			counts(existing + 1)
+		})
+	}
+}
+
+// A descendant admitted after its parent's source was established has recorded
+// every job since then, so an open client's summary alone counts them, at any
+// depth and however many summaries the new branch went without.
+func TestSessionActivityWarmCountsIncludeNewDescendants(t *testing.T) {
+	t.Parallel()
+	s := newActivitySession(t, "no-AGENTS.md")
+	at := time.Unix(100, 0).UTC()
+	writeActivityJobLogFast(t, s.stateDir, s.ID(), 1)
+	subtree := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
+	if page, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: subtree.Ref, Scope: subtree.Scope}); err != nil || !page.Page.Complete {
+		t.Fatalf("establish: %+v error=%v", page, err)
+	}
+	start := func(store *jobstore.Store, owner, id string) {
+		t.Helper()
+		if err := store.Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: id, Type: jobstore.JobShell, Background: true, OwnerSessionID: owner, TS: at, StartedAt: &at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireTotal := func(want int) {
+		t.Helper()
+		summary, err := s.ActivitySummary(t.Context(), subtree)
+		if err != nil || !summary.Jobs.Known || summary.Jobs.Total != want || !summary.Watches.Known || summaryRefreshPending(t, summary) {
+			t.Fatalf("summary=%+v error=%v, want %d known jobs", summary, err, want)
+		}
+	}
+
+	child, childStore := newSessionActivityChildJournal(t, s, "dlg_new", at)
+	grandchild, grandchildStore := newSessionActivityNestedJournal(t, s, "dlg_new_nested", "dlg_new", at)
+	start(childStore, child, "child-shell")
+	start(grandchildStore, grandchild, "grandchild-shell")
+	s.emitSessionActivityChanged(s.ID(), appwire.SessionActivityResourceDelegates)
+	requireTotal(3)
+
+	late, lateStore := newSessionActivityNestedJournal(t, s, "dlg_late_nested", "dlg_new", at)
+	start(lateStore, late, "late-shell")
+	s.emitSessionActivityChanged(child, appwire.SessionActivityResourceDelegates)
+	requireTotal(4)
+	start(lateStore, late, "later-shell")
+	s.emitSessionActivityChanged(late, appwire.SessionActivityResourceJobs)
+	requireTotal(5)
+}
+
+// Opening a new descendant's own list opens its source later than the branch
+// below it was admitted. The branch is still newer than the source above both.
+func TestSessionActivityWarmCountsIncludeBranchBelowOpenedDescendant(t *testing.T) {
+	t.Parallel()
+	s := newActivitySession(t, "no-AGENTS.md")
+	at := time.Unix(100, 0).UTC()
+	establish := func(sessionID string) {
+		t.Helper()
+		if page, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", sessionID)}); err != nil || !page.Page.Complete {
+			t.Fatalf("establish %s: %+v error=%v", sessionID, page, err)
+		}
+	}
+	establish(s.ID())
+	child, _ := newSessionActivityChildJournal(t, s, "dlg_opened", at)
+	grandchild, store := newSessionActivityNestedJournal(t, s, "dlg_below", "dlg_opened", at)
+	if err := store.Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "below-shell", Type: jobstore.JobShell, Background: true, OwnerSessionID: grandchild, TS: at, StartedAt: &at}); err != nil {
+		t.Fatal(err)
+	}
+	establish(child)
+	summary, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
+	if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 1 || !summary.Watches.Known || summaryRefreshPending(t, summary) {
+		t.Fatalf("summary=%+v error=%v, want one known job", summary, err)
+	}
+}
+
+// A new descendant's journal that outgrows one summary's budget is folded over
+// several, and each unfinished one asks for the next.
+func TestSessionActivityWarmCountsFoldNewDescendantInBoundedSteps(t *testing.T) {
+	t.Parallel()
+	s := newActivitySession(t, "no-AGENTS.md")
+	at := time.Unix(100, 0).UTC()
+	subtree := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
+	if _, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: subtree.Ref, Scope: subtree.Scope}); err != nil {
+		t.Fatal(err)
+	}
+	child, store := newSessionActivityChildJournal(t, s, "dlg_new", at)
+	batch := make([]jobstore.Event, activityMaxWorkUnits+1)
+	for i := range batch {
+		batch[i] = jobstore.Event{Kind: jobstore.EventJobStarted, JobID: fmt.Sprintf("shell_%d", i), Type: jobstore.JobShell, Background: true, OwnerSessionID: child, TS: at, StartedAt: &at}
+	}
+	if err := store.AppendBatch(batch); err != nil {
+		t.Fatal(err)
+	}
+	s.emitSessionActivityChanged(child, appwire.SessionActivityResourceJobs)
+	first, err := s.ActivitySummary(t.Context(), subtree)
+	if err != nil || first.Jobs.Known || !summaryRefreshPending(t, first) {
+		t.Fatalf("first summary known=%v pending=%v error=%v, want a pending continuation", first.Jobs.Known, summaryRefreshPending(t, first), err)
+	}
+	second, err := s.ActivitySummary(t.Context(), subtree)
+	if err != nil || !second.Jobs.Known || second.Jobs.Total != len(batch) || summaryRefreshPending(t, second) {
+		t.Fatalf("second summary=%+v error=%v", second.Jobs, err)
+	}
+}
+
+// Establishing the root alone never makes descendants that predate it warm: a
+// badge does not read their journals.
+func TestSessionActivityWarmCountsLeaveEarlierDescendantsCold(t *testing.T) {
+	t.Parallel()
+	s := newActivitySession(t, "no-AGENTS.md")
+	at := time.Unix(100, 0).UTC()
+	old, _ := newSessionActivityChildJournal(t, s, "dlg_old", at)
+	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
+	if page, err := s.ListActivityJobs(t.Context(), params); err != nil || !page.Page.Complete {
+		t.Fatalf("establish root: %+v error=%v", page, err)
+	}
+	nested, _ := newSessionActivityNestedJournal(t, s, "dlg_under_old", "dlg_old", at)
+	s.emitSessionActivityChanged(s.ID(), appwire.SessionActivityResourceDelegates)
+	summary, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: params.Ref, Scope: appwire.SessionActivityScopeSubtree})
+	if err != nil || summary.Jobs.Known || summaryRefreshPending(t, summary) {
+		t.Fatalf("summary=%+v error=%v, want unknown without demand", summary, err)
+	}
+	index, err := acquireSessionActivityIndex(t.Context(), s.stateDir+"\x00"+s.ID(), s.delegateController)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer index.release()
+	if index.Jobs[old] != nil || index.Jobs[nested] != nil {
+		t.Fatal("badge read a descendant whose branch was never established")
+	}
+}
+
+// Admitting a real delegate tells the open client to read a summary, and that
+// summary already states the tree's job count.
+func TestSessionActivityDelegateAdmissionNoticeCarriesKnownJobCount(t *testing.T) {
+	t.Parallel()
+	workspace := t.TempDir()
+	s := newSession(t, withDir(workspace), withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, ForceRealIO: true, testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, sandboxProber: bwrapCapableProber(workspace), disableDelegateIdleRelease: true}}), withSteps(
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
+	))
+	subtree := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
+	if page, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: subtree.Ref, Scope: subtree.Scope}); err != nil || !page.Page.Complete {
+		t.Fatalf("establish: %+v error=%v", page, err)
+	}
+	if created := s.createDelegate(t.Context(), delegateArgs{Task: "settle at once"}); created.Err != nil {
+		t.Fatal(created.Err)
+	}
+	requireSessionActivityInvalidation(t, s.Events(), s.ID(), s.ID(), appwire.SessionActivityResourceDelegates)
+	// The delegate runs on, and each of its own notices can overtake a read,
+	// which then asks for the next. The client reads until one does not.
+	var summary appwire.SessionActivitySummary
+	testwait.Until(t, "a summary that no notice overtakes", func() bool {
+		var err error
+		if summary, err = s.ActivitySummary(t.Context(), subtree); err != nil {
+			t.Fatal(err)
+		}
+		return !summaryRefreshPending(t, summary)
+	})
+	if summary.Delegates.Total != 1 || !summary.Jobs.Known || summary.Jobs.Total != 0 {
+		t.Fatalf("summary after admission=%+v", summary)
 	}
 }

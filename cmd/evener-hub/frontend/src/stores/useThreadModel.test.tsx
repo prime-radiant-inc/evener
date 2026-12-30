@@ -18,7 +18,6 @@ import {
   TRANSCRIPT_ITEM_PAGE_SIZE,
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
-import { versionedReadResponse as readResponse } from "./threadHydrationTestUtils";
 import { backgroundHolds, foregroundHolds } from "./threadOwners";
 import {
   acquireBackgroundThread,
@@ -32,6 +31,7 @@ import {
   threadsStore,
   useOutlineHydrator,
 } from "./threads";
+import { readResponse } from "./threadsSessionActionsTestUtils";
 import { useThreadClaim } from "./useThreadModel";
 
 function ClaimingSession({ ref }: { ref: string }) {
@@ -220,7 +220,7 @@ test("an unmount after a rejected claim never releases another reader's hold", a
 
   // A second reader acquires the ref on a real client.
   const b = new FakeClient("ready");
-  b.on("thread/read", (params: { requestGeneration?: number }) => readResponse(ref, {}, params.requestGeneration ?? 1));
+  b.on("thread/read", () => readResponse(ref, {}));
   b.on("thread/unsubscribe", () => ({}));
   await act(async () => {
     await b.connect();
@@ -381,7 +381,7 @@ test("transitioning from connecting to ready on an outline peer upgrades the hyd
       heldSnapshot: params.heldSnapshot,
       requestGeneration: params.requestGeneration,
     });
-    const resp = readResponse(ref, { name: "Live Confirmed" }, params.requestGeneration ?? 1);
+    const resp = readResponse(ref, { name: "Live Confirmed" });
     resp.snapshot = { incarnation: INCARNATION, length: 41 };
     resp.deltaOnly = true;
     resp.thread.evener.diagnostics = { skills };
@@ -484,29 +484,25 @@ test("transitioning from connecting to ready on a legacy peer replaces the cache
   const client = new FakeClient("connecting");
   client.on("thread/read", (params) => {
     readCalls.push({ itemsView: params.itemsView, heldSnapshot: params.heldSnapshot });
-    return readResponse(
-      ref,
-      {
-        name: "Legacy Live",
-        turns: [
-          {
-            id: "turn_legacy",
-            status: "completed",
-            itemsView: "full",
-            version: 1,
-            items: [
-              wireItem({
-                id: "item_legacy",
-                turnId: "turn_legacy",
-                transcriptKey: "tk_legacy",
-                text: "LEGACY_FULL_BODY",
-              }),
-            ],
-          } as Turn,
-        ],
-      },
-      params.requestGeneration ?? 1,
-    );
+    return readResponse(ref, {
+      name: "Legacy Live",
+      turns: [
+        {
+          id: "turn_legacy",
+          status: "completed",
+          itemsView: "full",
+          version: 1,
+          items: [
+            wireItem({
+              id: "item_legacy",
+              turnId: "turn_legacy",
+              transcriptKey: "tk_legacy",
+              text: "LEGACY_FULL_BODY",
+            }),
+          ],
+        } as Turn,
+      ],
+    });
   });
   client.on("thread/unsubscribe", () => ({}));
   connectionStore.getState().connect(client);
@@ -545,11 +541,11 @@ test("confirming read returning transcriptHistoryFailed keeps the mounted claim 
     let directMode: "fail" | "ok" = "fail";
     const directClient = new FakeClient("connecting");
     directClient.scriptHandshake(outlineInitialize());
-    directClient.on("thread/read", (params) => {
+    directClient.on("thread/read", () => {
       if (directMode === "fail") {
         throw new WireError("history corrupt", -32000, { evenerErrorInfo: "transcriptHistoryFailed" });
       }
-      const resp = readResponse(directRef, { name: "Recovered Direct" }, params.requestGeneration ?? 1);
+      const resp = readResponse(directRef, { name: "Recovered Direct" });
       resp.snapshot = { incarnation: INCARNATION, length: 40 };
       resp.deltaOnly = true;
       return resp;
@@ -593,14 +589,14 @@ test("confirming read returning transcriptHistoryFailed keeps the mounted claim 
     const retryRef = "ref_preview_history_failed_after_retry";
     await seedCachedOutlineWithBody(cache, retryRef, { cachedBodyText: "CACHED_RETRY" });
     let retryMode: "rebuilding" | "terminal" | "ok" = "rebuilding";
-    directClient.on("thread/read", (params) => {
+    directClient.on("thread/read", () => {
       if (retryMode === "rebuilding") {
         throw new WireError("rebuilding", -32000, { evenerErrorInfo: "transcriptIndexRebuilding" });
       }
       if (retryMode === "terminal") {
         throw new WireError("history failed", -32000, { evenerErrorInfo: "transcriptHistoryFailed" });
       }
-      const resp = readResponse(retryRef, { name: "Recovered Retry" }, params.requestGeneration ?? 1);
+      const resp = readResponse(retryRef, { name: "Recovered Retry" });
       resp.snapshot = { incarnation: INCARNATION, length: 40 };
       resp.deltaOnly = true;
       return resp;
@@ -668,33 +664,29 @@ test("opening a background-pruned cached Live session before reconnect completes
   let readCount = 0;
   const client = connectReadyFakeClient((fake) => {
     fake.scriptHandshake(outlineInitialize());
-    fake.on("thread/read", (params) => {
+    fake.on("thread/read", () => {
       readCount += 1;
-      const resp = readResponse(
-        ref,
-        {
-          name: "Live Background",
-          turns: [
-            {
-              id: "turn_bg",
-              status: "completed",
-              itemsView: "outline",
-              version: 1,
-              items: [
-                wireItem({
-                  id: "item_bg",
-                  turnId: "turn_bg",
-                  transcriptKey: "tk_bg",
-                  position: { entry: 1, item: 0 },
-                  version: 1,
-                  text: "BACKGROUND_CACHED_ROW",
-                }),
-              ],
-            } as Turn,
-          ],
-        },
-        params.requestGeneration ?? 1,
-      );
+      const resp = readResponse(ref, {
+        name: "Live Background",
+        turns: [
+          {
+            id: "turn_bg",
+            status: "completed",
+            itemsView: "outline",
+            version: 1,
+            items: [
+              wireItem({
+                id: "item_bg",
+                turnId: "turn_bg",
+                transcriptKey: "tk_bg",
+                position: { entry: 1, item: 0 },
+                version: 1,
+                text: "BACKGROUND_CACHED_ROW",
+              }),
+            ],
+          } as Turn,
+        ],
+      });
       resp.snapshot = { incarnation: INCARNATION, length: 10 };
       resp.olderCursor = "older-bg-1";
       resp.thread.evener.diagnostics = { skills };
@@ -893,9 +885,7 @@ test("aborted clearCachedSessions preserves already-painted pre-ready previews w
 test("a reader mounted during reconnect and unmounted before readiness releases nothing", async () => {
   const ref = "ref_claim_reconnect";
   const owner = connectReadyFakeClient((fake) => {
-    fake.on("thread/read", (params: { requestGeneration?: number }) =>
-      readResponse(ref, {}, params.requestGeneration ?? 1),
-    );
+    fake.on("thread/read", () => readResponse(ref, {}));
     fake.on("thread/unsubscribe", () => ({}));
   });
   const holder = render(<ClaimingSession ref={ref} />);
@@ -925,9 +915,7 @@ test("a reader mounted during reconnect and unmounted before readiness releases 
 test("a claim that acquires still releases on unmount", async () => {
   const ref = "ref_claim_release";
   connectReadyFakeClient((fake) => {
-    fake.on("thread/read", (params: { requestGeneration?: number }) =>
-      readResponse(ref, {}, params.requestGeneration ?? 1),
-    );
+    fake.on("thread/read", () => readResponse(ref, {}));
     fake.on("thread/unsubscribe", () => ({}));
   });
   const holder = render(<ClaimingSession ref={ref} />);

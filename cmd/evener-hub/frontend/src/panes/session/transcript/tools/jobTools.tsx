@@ -131,6 +131,10 @@ registerToolRenderer({
   body: HeadClippedOutputBody,
 });
 
+function isDelegateSendPeerSession(item: ItemModel): boolean {
+  return isValidTranscriptRef(delegateSendTarget(item));
+}
+
 // The target transcript ref enables the row's open-in-pane action.
 function delegateSendTranscriptRef(item: ItemModel): string | undefined {
   const target = delegateSendTarget(item);
@@ -218,6 +222,7 @@ registerToolRenderer({
   fold: "never",
   summary: delegateSendSummary,
   openTranscriptRef: delegateSendTranscriptRef,
+  openTranscriptIsPeerSession: isDelegateSendPeerSession,
   // The summary quotes the delegate target verbatim before the status meta
   // ("Sent a message to delegate <id> · <status>"), so the "open transcript"
   // control rides INLINE between the delegate it opens and the running-state

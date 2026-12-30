@@ -47,11 +47,11 @@ func validateACPLaunch(fs *flag.FlagSet, fullMode bool) error {
 			return
 		case "sandbox", "sandbox-net", "disable-memory",
 			"skills-dir", "plugin-dir", "enabled-plugins", "plugin-root",
-			"mcp", "mcp-config",
+			"mcp", "mcp-config", "trust-project-mcp",
 			"system-prompt", "system-prompt-append", "agents-doc", "agent",
 			"non-interactive", "manager",
 			"preload-tool", "code-mode", "tool-mode",
-			"commit-provenance":
+			"commit-provenance", "worktree-dir":
 			if fullMode {
 				return
 			}
@@ -113,18 +113,11 @@ func initialConfigOptions(entries []string) ([]acp.InitialSessionConfigOption, e
 }
 
 func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int, configOptions []string, diagnosticFile string, fullCfg acpFullLaunchConfig) (result error) {
-	configuredHubToken := envvars.EVENERHubToken.Getenv()
-	bindAddr, err := checkServeTokenAddress(addr, configuredHubToken, deps.resolveTCPAddr)
-	if err != nil {
-		return err
-	}
 	if err := validateLaunchConfigRoot(); err != nil {
 		return err
 	}
-	if err := userdirs.EnsurePrivateSessionStateRoot(stateDir); err != nil {
-		return err
-	}
-	cwd, err = filepath.Abs(cwd)
+	userdirs.PrepareStateDir(stateDir)
+	cwd, err := filepath.Abs(cwd)
 	if err != nil {
 		return err
 	}
@@ -291,6 +284,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				if resumedMeta.Config.CommitProvenance != "" && effectiveLaunch.commitProvenance == "" {
 					effectiveLaunch.commitProvenance = resumedMeta.Config.CommitProvenance
 				}
+				if resumedMeta.Config.WorktreeDir != "" && effectiveLaunch.worktreeDir == "" {
+					effectiveLaunch.worktreeDir = resumedMeta.Config.WorktreeDir
+				}
 				if resumedMeta.Config.CodeMode && !effectiveLaunch.codeMode {
 					effectiveLaunch.codeMode = true
 				}
@@ -316,6 +312,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				tasks:                tasks,
 				updateMeta:           surfaces.updateMetaThroughStore,
 				resumed:              resume != "",
+				scratchTempDir:       resumedMeta.ScratchTempDir,
 				launch:               effectiveLaunch,
 				externalChildSession: w.liveChildFullHostSession,
 				externalCompaction:   externalCompaction,
@@ -497,6 +494,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				meta.Config.Manager = fullCfg.manager
 				meta.Manager = fullCfg.manager
 				meta.Config.CommitProvenance = fullCfg.commitProvenance
+				meta.Config.WorktreeDir = fullCfg.worktreeDir
 				meta.Config.PreloadTools = slices.Clone(fullCfg.preloadTools)
 				meta.Config.CodeMode = fullCfg.codeMode
 				meta.Config.ToolMode = fullCfg.toolMode
@@ -572,15 +570,12 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// no child and never commits.
 		surfaces.markCommitted()
 	}
-	listener, err := listenServe(ctx, deps.listen, bindAddr, runDir)
+	listener, err := listenServe(ctx, deps.listen, addr, runDir)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = listener.Close() }() // Serve closes the listener; setup errors must close it too.
-	token, err := resolveServeHubToken(listener, configuredHubToken)
-	if err != nil {
-		return err
-	}
+	token := resolveServeHubToken(envvars.EVENERHubToken.Getenv())
 	listenerLifetime, err := daemonprocess.PrepareListenerLifetime(stateDir, id)
 	if err != nil {
 		return fmt.Errorf("prepare listener lifetime: %w", err)

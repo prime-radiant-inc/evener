@@ -6,7 +6,7 @@ import { capability, manifest, wireSnapshot } from "@evener/appwire-client/testi
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { MotionProvider } from "../../motion";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../shell/clientContext";
@@ -33,7 +33,6 @@ import { installMobileViewport } from "./testing/mobileViewport";
 import { installTranscriptGeometry } from "./transcript/transcriptReadingGeometryTestUtils";
 import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import {
   readResponse,
@@ -190,10 +189,6 @@ let mutationStorage: MutationOutboxIndexedDB;
 // shape - so a pane rendered here pages on its own, the way a real browser's
 // short first page does. LoadOlderRow's own suite drives the geometry and the
 // resize re-check explicitly.
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 beforeEach(() => {
   stubSessionSlots();

@@ -175,7 +175,22 @@ extension SessionScope {
 
     public func compact() async throws {
         guard supports(.compact) else { throw ComposerSubmitError.unavailable }
-        _ = try await context.session.call(.threadCompactStart, ThreadCompactStartParams(ref: ref))
+        let baseline = CompactionBaseline(thread.model)
+        do {
+            _ = try await context.session.call(.threadCompactStart, ThreadCompactStartParams(ref: ref))
+        } catch let timeout as HubConnectionError where timeout == .timedOut {
+            // An older daemon answers only when compaction ends, while a dead
+            // link or lost request leaves the session untouched. Re-read the
+            // latest window and succeed only when compaction is running or
+            // landed a newer compaction entry.
+            do {
+                _ = try await thread.readLatestWindow()
+            } catch {
+                throw timeout
+            }
+            guard baseline.compactionObserved(in: thread.model) else { throw timeout }
+            return
+        }
         thread.requestRead()
     }
 
@@ -208,10 +223,76 @@ extension SessionScope {
             guard supports(.aside) else { throw ComposerSubmitError.unavailable }
             params = ThreadForkParams(ref: ref, aside: true)
         }
-        return try await context.session.call(.threadFork, params)
+        return try await context.forks.send(params, from: thread.model, over: context.session)
     }
 
     public func fileMatches(_ query: String) async throws -> [FileSearchItem] {
         try await context.session.call(.evenerFilesSearch, FilesSearchParams(ref: ref, query: query, limit: 15)).items
+    }
+}
+
+private struct CompactionBaseline {
+    private var instanceId: String?
+    private var incarnation: String?
+    private var newestPosition: ThreadItemPosition?
+    private var maxEntryIndex: Int?
+    private let captured: Bool
+
+    init(_ model: ThreadModel?) {
+        guard let model else {
+            captured = false
+            return
+        }
+        captured = true
+        instanceId = model.instanceId
+        incarnation = model.history?.incarnation
+        for turn in Self.recordedTurns(in: model) {
+            for item in turn.items where item.overlayKey == nil {
+                if let position = item.position,
+                   newestPosition == nil || comparePositions(position, newestPosition) == .orderedDescending {
+                    newestPosition = position
+                }
+                if let index = item.transcriptEntryIndex, maxEntryIndex == nil || index > (maxEntryIndex ?? 0) {
+                    maxEntryIndex = index
+                }
+            }
+        }
+    }
+
+    func compactionObserved(in after: ThreadModel?) -> Bool {
+        guard let after else { return false }
+        if let instanceId, let afterInstance = after.instanceId, instanceId != afterInstance { return false }
+        if let incarnation, let afterIncarnation = after.history?.incarnation, !incarnation.isEmpty,
+           !afterIncarnation.isEmpty, incarnation != afterIncarnation {
+            return false
+        }
+        if after.status.type == ThreadStatusValue.active,
+           after.runningTurnId == nil,
+           after.activeTurnId == nil,
+           after.capabilities.send {
+            return true
+        }
+        guard captured else { return false }
+        for turn in Self.recordedTurns(in: after) {
+            for item in turn.items where item.overlayKey == nil && item.eventKind == .compaction {
+                if let position = item.position, let newestPosition {
+                    if comparePositions(position, newestPosition) == .orderedDescending { return true }
+                    continue
+                }
+                if let index = item.transcriptEntryIndex, let maxEntryIndex {
+                    if index > maxEntryIndex { return true }
+                    continue
+                }
+                if newestPosition == nil, maxEntryIndex == nil,
+                   item.position != nil || item.transcriptEntryIndex != nil {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func recordedTurns(in model: ThreadModel) -> [TurnModel] {
+        model.history?.turns ?? model.turns
     }
 }

@@ -3,13 +3,17 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
@@ -25,12 +29,12 @@ import (
 const (
 	// ToolModeHybrid advertises direct tools plus run_code in full upfront
 	// and partitions MCP tools into run_code.
-	ToolModeHybrid = "hybrid"
+	ToolModeHybrid = toolcatalog.ModeHybrid
 	// ToolModeCodeModeOnly advertises run_code in full plus direct control/lifecycle
 	// tools, keeping all other authorized tools callable via tools.* inside run_code.
-	ToolModeCodeModeOnly = "code_mode_only"
+	ToolModeCodeModeOnly = toolcatalog.ModeCodeModeOnly
 	// ToolModeDirect advertises direct tools only and omits run_code.
-	ToolModeDirect = "direct"
+	ToolModeDirect = toolcatalog.ModeDirect
 )
 
 // NormalizeToolMode validates and canonicalizes a configured tool mode.
@@ -99,6 +103,11 @@ type SessionConfig struct {
 	// end commit messages with the Evener provenance trailer. Empty and
 	// "coauthor" enable it; "off" disables it. Persisted with the session.
 	CommitProvenance string `json:"commit_provenance,omitempty"`
+
+	// WorktreeDir changes where new managed worktrees are created. Absolute:
+	// <dir>/<project id>/<name>. Relative: <main checkout>/<dir>/<name>. Empty
+	// keeps them under the state root. Persisted with the session.
+	WorktreeDir string `json:"worktree_dir,omitempty"`
 
 	// Project is the resolved canonical project identity for this launch. It is
 	// separate from the execution environment's active working directory, which
@@ -184,6 +193,11 @@ type SessionConfig struct {
 	// MCPConfigFiles are paths to .mcp.json files (--mcp-config flag).
 	MCPConfigFiles []string `json:"mcp_config_files,omitempty"`
 
+	// ProjectMCPConfigFiles are the MCPConfigFiles that the project's launch
+	// settings named inside the project (--project-mcp-config flag). They load
+	// only while ApproveProjectMCP accepts their content.
+	ProjectMCPConfigFiles []string `json:"project_mcp_config_files,omitzero"`
+
 	// MCPInline are inline MCP server specs (--mcp flag, format: name:command args...).
 	MCPInline []string `json:"mcp_inline,omitempty"`
 
@@ -199,7 +213,8 @@ type SessionConfig struct {
 	StartupMCPProjectEvidence *mcpconfig.LayerEvidence `json:"-"`
 
 	// ApproveProjectMCP reports whether the user approved the project's
-	// .evener/mcp.json. Nil approves nothing, so its servers are not started.
+	// .evener/mcp.json, or one of ProjectMCPConfigFiles. Nil approves nothing, so
+	// its servers are not started.
 	// Children and restored sessions use the live process's answer.
 	ApproveProjectMCP mcpconfig.ProjectApproval `json:"-"`
 
@@ -207,7 +222,7 @@ type SessionConfig struct {
 	// launching process found; children and resumed sessions do not repeat them.
 	StartupWarnings []events.WarningData `json:"-"`
 
-	// PluginDirs are directories to scan for plugins (each contains a plugin.yaml manifest).
+	// PluginDirs records the selected plugin roots. Resume loads those paths again.
 	PluginDirs []string `json:"plugin_dirs,omitempty"`
 
 	// SessionStartKind controls the matcher target for plugin SessionStart hooks.
@@ -238,6 +253,9 @@ type SessionConfig struct {
 	// reach. A start-time property: set once at launch, persisted with the
 	// session, and never changed afterwards.
 	Manager bool `json:"manager,omitempty"`
+	// SessionSpawning lets this session start independent sessions. Resume
+	// restores the original launch decision, regardless of the hub default.
+	SessionSpawning bool `json:"session_spawning,omitempty"`
 	// PeerMessaging offers this session the tools for listing and messaging its
 	// hub's other sessions. The hub decides it at each launch, so it is never
 	// persisted: a resume follows the hub's current switch.
@@ -251,11 +269,10 @@ type SessionConfig struct {
 	// the snapshot.
 	AskResponderAttached bool `json:"-"`
 
-	// TurnEndsProcess indicates the process exits when the current turn's work is
-	// drained, as in a one-shot `evener run`: there is no later turn in which a
-	// background job could report, so ending the turn kills it. Distinct from
-	// NonInteractive, which asks whether a human can be questioned — a long-lived
-	// serve session is frequently non-interactive and must never set this.
+	// TurnEndsProcess marks a one-shot run. The drain can deliver completions
+	// after the first answer. Exit stops any remaining managed jobs.
+	// NonInteractive controls whether the agent can ask a human. Even a
+	// non-interactive serve session must leave TurnEndsProcess false.
 	//
 	// It is persisted so a CHILD session inherits it: children are built from the
 	// parent's own toSnapshot, and a delegate of a one-shot run dies with the same
@@ -274,9 +291,8 @@ type SessionConfig struct {
 	// the same task list, enabling cross-session task coordination.
 	ShareTasksWithChildren bool `json:"share_tasks_with_children,omitempty"`
 
-	// ResultToolName overrides the name of the result tool.
-	// When set, all internal references use this name instead of "communicate".
-	// Used for A/B testing tool names. Empty means "communicate".
+	// ResultToolName names the session's result tool. Empty selects
+	// communicate. A custom name replaces the canonical registration.
 	ResultToolName string `json:"result_tool_name,omitempty"`
 
 	// EnableLoopDetection toggles repeated-tool-call loop detection, which
@@ -482,6 +498,7 @@ type spawnConfig struct {
 	// delegateController is the single root-owned authority inherited by every
 	// child session in the live tree.
 	delegateController *delegateTreeController
+	lockTracer         *locktrace.Tracer
 	// retirementController is inherited before initialization can launch work.
 	retirementController *RetirementController
 
@@ -512,15 +529,6 @@ type spawnConfig struct {
 	// parentItemID is the provider/tool item ID that spawned this sub-agent session.
 	parentItemID string
 
-	// parentJobActivity reports parent-observable child progress for the stable
-	// delegate that owns this session.
-	parentJobActivity func(delegateID, phase string)
-	// parentJobIntent states the child's newest tool-call intent on its own
-	// stable delegate row through the intent channel: a stated line, or the
-	// explicit empty clear at the child's execution start. A call stating no
-	// intent reports nothing.
-	parentJobIntent func(delegateID, intent string)
-
 	// descendantEvent reports every event emitted by this session to the root
 	// daemon. It is inherited unchanged by descendants, so one callback observes
 	// the whole in-process tree without consuming any child's event channel.
@@ -535,11 +543,12 @@ type spawnConfig struct {
 	descendantPublication func(sessionID string) TranscriptPublicationHooks
 
 	// parentDelegateID is the durable delegate handle that owns this child
-	// session in its parent.
+	// session in its parent. The job manager takes it at construction.
 	parentDelegateID string
 
 	// forwardJobEvent lets child job managers send nested job events to the
-	// parent manager. The forwarding behavior is installed by later phases.
+	// parent manager. The job manager takes it at construction; a later binding
+	// reaches the job manager itself.
 	forwardJobEvent func(jobstore.Event) error
 
 	// parentSteer routes runtime alias messages from a live sub-agent to its
@@ -630,6 +639,11 @@ type spawnConfig struct {
 	// including all-tools agent types — the one piece of §9 step 2's deny
 	// that allowedToolNames/deniedToolNames cannot express on their own.
 	isolation string
+
+	// ownWorktree marks a delegate whose worktree was created for it. isolation
+	// does not say that: a child spawned without one starts from its parent's
+	// configuration and keeps the parent's tool restrictions.
+	ownWorktree bool
 }
 
 // defaultMaxSubagentDepth is the nesting depth a launch gets when it does not
@@ -684,7 +698,8 @@ func (c *SessionConfig) applyDefaults() {
 
 // noOneToAsk reports whether nobody can answer an ask_user question in this
 // session: no human, and no responder attached by this process.
-func (c SessionConfig) noOneToAsk() bool {
+// It takes the config by pointer for the reason interactiveRootSession does.
+func (c *SessionConfig) noOneToAsk() bool {
 	return c.NonInteractive && !c.AskResponderAttached
 }
 
@@ -693,6 +708,11 @@ func (c SessionConfig) noOneToAsk() bool {
 // serialized. The field set mirrors schema.ConfigSnapshot exactly; the converter
 // round-trip test guards against any field being dropped or misrouted.
 func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
+	projectMCPConfigFiles := c.ProjectMCPConfigFiles
+	if projectMCPConfigFiles == nil && len(c.MCPConfigFiles) > 0 {
+		// Recorded as none. A nil list means nobody recorded it.
+		projectMCPConfigFiles = []string{}
+	}
 	return schema.ConfigSnapshot{
 		MemoryProjectID:             c.MemoryProjectID,
 		DisableMemory:               c.DisableMemory,
@@ -710,6 +730,7 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 		ReasoningEffort:             c.ReasoningEffort,
 		SkillsDirs:                  c.SkillsDirs,
 		MCPConfigFiles:              c.MCPConfigFiles,
+		ProjectMCPConfigFiles:       projectMCPConfigFiles,
 		MCPInline:                   c.MCPInline,
 		PluginDirs:                  c.PluginDirs,
 		SystemPromptFile:            c.SystemPromptFile,
@@ -717,6 +738,7 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 		AgentsDocPath:               c.AgentsDocPath,
 		NonInteractive:              c.NonInteractive,
 		Manager:                     c.Manager,
+		SessionSpawning:             c.SessionSpawning,
 		TurnEndsProcess:             c.TurnEndsProcess,
 		ContextStrategy:             c.ContextStrategy,
 		CompactAtPercent:            c.CompactAtPercent,
@@ -731,12 +753,48 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 		Sandbox:                     c.Sandbox,
 		SandboxNet:                  c.SandboxNet,
 		CommitProvenance:            c.CommitProvenance,
+		WorktreeDir:                 c.WorktreeDir,
 		VisionModel:                 c.VisionModel,
 		PreloadTools:                c.PreloadTools,
 		CodeMode:                    c.CodeMode,
 		ToolMode:                    c.ToolMode,
 		CodeLLMModel:                c.CodeLLMModel,
 	}
+}
+
+// mcpConfigFiles is MCPConfigFiles for discovery by a session working in env.
+func (c SessionConfig) mcpConfigFiles(env execenv.ExecutionEnvironment) []mcpconfig.ConfigFile {
+	dir := ""
+	if env != nil {
+		dir = env.WorkingDirectory()
+	}
+	return mcpconfig.ConfigFiles(c.MCPConfigFiles, c.ProjectMCPConfigFiles, dir)
+}
+
+// restoredProjectMCPConfigFiles is the ProjectMCPConfigFiles of a session restored
+// in dir with cfg from its snapshot. A snapshot that does not record who named its
+// files gets every one that lies in the project, and any saved file that projectFiles
+// currently classifies as project-named requires approval too. userFiles are the
+// ones the user names now, which are theirs.
+func restoredProjectMCPConfigFiles(cfg SessionConfig, dir string, userFiles, projectFiles []string) []string {
+	project, projectErr := identifier.ResolveProject(dir)
+	files := slices.Clone(cfg.ProjectMCPConfigFiles)
+	wasRecorded := files != nil
+	if !wasRecorded && len(cfg.MCPConfigFiles) > 0 {
+		files = slices.Clone(cfg.MCPConfigFiles)
+		if projectErr == nil {
+			files = identifier.PathsInProject(project, files)
+		}
+	}
+	for _, path := range cfg.MCPConfigFiles {
+		if wasRecorded && projectErr == nil && len(identifier.PathsInProject(project, []string{path})) > 0 {
+			continue
+		}
+		if slices.Contains(projectFiles, path) && !slices.Contains(files, path) {
+			files = append(files, path)
+		}
+	}
+	return slices.DeleteFunc(files, func(path string) bool { return slices.Contains(userFiles, path) })
 }
 
 // configFromSnapshot rebuilds a SessionConfig from its persisted wire fields.
@@ -760,9 +818,11 @@ func configFromSnapshot(s schema.ConfigSnapshot) SessionConfig {
 		UserInstructionOverride:     s.UserInstructionOverride,
 		AgentName:                   s.AgentName,
 		Manager:                     s.Manager,
+		SessionSpawning:             s.SessionSpawning,
 		ReasoningEffort:             s.ReasoningEffort,
 		SkillsDirs:                  s.SkillsDirs,
 		MCPConfigFiles:              s.MCPConfigFiles,
+		ProjectMCPConfigFiles:       s.ProjectMCPConfigFiles,
 		MCPInline:                   s.MCPInline,
 		PluginDirs:                  s.PluginDirs,
 		SystemPromptFile:            s.SystemPromptFile,
@@ -783,6 +843,7 @@ func configFromSnapshot(s schema.ConfigSnapshot) SessionConfig {
 		Sandbox:                     s.Sandbox,
 		SandboxNet:                  s.SandboxNet,
 		CommitProvenance:            s.CommitProvenance,
+		WorktreeDir:                 s.WorktreeDir,
 		VisionModel:                 s.VisionModel,
 		PreloadTools:                s.PreloadTools,
 		CodeMode:                    s.CodeMode,

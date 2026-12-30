@@ -236,6 +236,7 @@ func (p *AppEventProjector) Project(event events.SessionEvent) []AppNotification
 				IDs:               data.IDs,
 				ClientMutationIDs: data.ClientMutationIDs,
 				Texts:             data.Texts,
+				Actors:            data.Actors,
 				SkillNames:        data.SkillNames,
 				CommandNames:      data.CommandNames,
 				Mentions:          data.Mentions,

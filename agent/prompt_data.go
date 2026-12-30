@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/frontmatter"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
@@ -21,6 +22,10 @@ type promptData struct {
 	// forked root): delegates get their own delegation guidance and none of
 	// the root-only sections.
 	IsSubagent bool
+	// ToolsOnlyChild identifies a hosted ACP child with a per-prompt deadline.
+	ToolsOnlyChild bool
+	// SuppliedWorktree marks a delegate working in a worktree of its own.
+	SuppliedWorktree bool
 	// InteractiveEntityLinks is true for an interactive human-partner root
 	// session (isInteractiveRoot); one-shot/headless sessions (including
 	// --ask-responder) and subagents never receive this guidance.
@@ -261,7 +266,7 @@ func unavailableToolNamesWithCallable(profileDefs, actualDefs []llm.ToolDefiniti
 		if td.Name == "" || actual[td.Name] {
 			continue
 		}
-		if callable[canonicalToolName(td.Name, nameMap)] {
+		if callable[toolcatalog.CanonicalName(td.Name, nameMap)] {
 			continue
 		}
 		missing = append(missing, td.Name)

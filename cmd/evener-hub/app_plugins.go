@@ -209,32 +209,11 @@ var hubPluginsReconcileAfterCloneLitter = func() {}
 // matching hubPluginsReconcileAfterCloneLitter's shape.
 var hubPluginsReconcileAfterAppliedRemove = func() {}
 
-// RemoveMarketplace unregisters a marketplace and returns the updated list.
-// Its one refusal, an unknown name, is classified by marketplaceRefusalToWire.
-// A clone-removal failure after the unregister has already landed is not
-// that refusal: the marketplace is already gone, so folding it into the same
-// plain-error path would read as "removal failed" when it applied, and a
-// retry would then land on ErrMarketplaceNotFound instead of ever surfacing
-// the litter. Its own WireError carries the updated list in Data.Applied
-// instead - the shape ErrorKeybindingsPostRename established for an
-// applied-then-a-durable-step-fails outcome - so the caller reconciles from
-// Applied instead of retrying. Re-listing to build Applied is itself a fresh
-// read that can fail on its own account (a fault landing in the narrow window
-// after RemoveMarketplace already returned), unrelated to whether the
-// removal applied; that must never drop the typed outcome back to a plain
-// error indistinguishable from an ordinary failure, so it sets
-// Data.AppliedUnavailable instead and keeps the same WireError shape. The
-// discarded read's own text is logged to the hub's stderr - the same
-// server-side diagnostic the success path's failed re-list uses (#1951) - so
-// the secondary failure leaves a trace. The success path's own re-list can
-// fail the same way, after an unregister and a
-// clone cleanup that both completed; it too must never read as "removal
-// failed" (a retry would land on ErrMarketplaceNotFound), so it answers with
-// its own post-apply outcome, ErrorMarketplaceRemoveApplied - the same
-// reconcile-don't-retry rule minus the litter warning, which had no cause
-// here. Binding that outcome in a consumer is deliberately deferred to the
-// marketplace reconciliation successors (#1954 SDK, #1960 web); until one
-// lands, a client treats the unclassified error as a failed removal.
+// RemoveMarketplace unregisters the source before cleaning up its clone.
+// A cleanup failure returns ErrorMarketplaceUnregisteredCloneRemains
+// with an updated list when available. A failed list read after successful
+// cleanup returns ErrorMarketplaceRemoveApplied. In both cases the client
+// reconciles the list instead of sending a second removal.
 func (c *hubPluginsController) RemoveMarketplace(ctx context.Context, params appwire.MarketplaceNameParams) (appwire.MarketplaceListResponse, error) {
 	if err := c.mgr.RemoveMarketplace(ctx, params.Name); err != nil {
 		if errors.Is(err, plugins.ErrMarketplaceUnregisteredCloneRemains) {
@@ -459,7 +438,8 @@ func pluginComponentsToWire(components plugins.PluginComponents) *appwire.Plugin
 }
 
 // CheckUpdates runs plugins.Manager.CheckUpdates and returns the list carrying
-// its answers. It installs nothing, so it broadcasts nothing.
+// its answers. A catalog change during refresh can send a marketplace
+// notification. The check itself installs no plugins.
 func (c *hubPluginsController) CheckUpdates(ctx context.Context) (appwire.PluginListResponse, error) {
 	if err := c.mgr.CheckUpdates(ctx); err != nil {
 		return appwire.PluginListResponse{}, err

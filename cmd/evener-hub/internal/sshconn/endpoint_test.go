@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/internal/hubendpoint"
 )
@@ -227,12 +228,7 @@ func TestEndpointInstalledUnsupportedStopsEnsureBeforeMutation(t *testing.T) {
 	if !errors.Is(err, ErrEndpointMigration) || !isTerminal(err) {
 		t.Fatalf("err=%v, terminal=%v", err, isTerminal(err))
 	}
-	for _, argv := range fr.recordedRuns() {
-		remote := sshRemoteCommand(argv)
-		if strings.Contains(remote, "api/health") || strings.Contains(remote, "systemctl") || strings.Contains(remote, "kill") {
-			t.Fatalf("unsupported installation reached lifecycle: %v", argv)
-		}
-	}
+	requireNoRemoteOps(t, fr, "an unsupported installation was replaced or started", opBinaryInstall, opRelaunch)
 	if len(fr.recordedStarts()) != 1 {
 		t.Fatal("read-only attachment was not attempted exactly once")
 	}
@@ -368,7 +364,7 @@ func TestEndpointCapabilityRefresh(t *testing.T) {
 	for _, schema := range []int{0, 1, 2} {
 		t.Run(strconv.Itoa(schema), func(t *testing.T) {
 			fr := &fakeRunner{runFn: func(context.Context, []string, io.Reader) ([]byte, error) {
-				return []byte(fmt.Sprintf(`{"protocol":"evener-appwire-v7","version":"new","launch_flags":["api-log"],"hub_endpoint_schema":%d}`, schema)), nil
+				return []byte(fmt.Sprintf(`{"protocol":"`+appwire.ProtocolVersion+`","version":"new","launch_flags":["api-log"],"hub_endpoint_schema":%d}`, schema)), nil
 			}}
 			m := newTestManager(t, testRegistry(t, host), fr, Options{})
 			got, err := m.refreshLaunchContract(t.Context(), host, Preflight{LaunchCheckKnown: true, HubEndpointSchema: 1, Version: "old"})
