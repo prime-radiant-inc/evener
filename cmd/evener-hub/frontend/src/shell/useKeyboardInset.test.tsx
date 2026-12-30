@@ -6,6 +6,7 @@
 // boundary (the browser's own object); everything under test is the real hook.
 import { renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { RecordingResizeObserver } from "../resizeObserverTestUtils";
 import { keyboardInset, useKeyboardInset } from "./useKeyboardInset";
 
 class FakeVisualViewport extends EventTarget {
@@ -41,6 +42,7 @@ afterEach(() => {
   if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
   if (originalClientHeight) Object.defineProperty(document.documentElement, "clientHeight", originalClientHeight);
   else Reflect.deleteProperty(document.documentElement, "clientHeight");
+  document.documentElement.scrollTop = 0;
   document.documentElement.style.removeProperty("--keyboard-inset");
 });
 
@@ -118,6 +120,50 @@ describe("useKeyboardInset", () => {
     expect(document.documentElement.style.getPropertyValue("--keyboard-inset")).toBe("0px");
 
     unmount();
+  });
+
+  test("returns a panned mobile shell to the top when Safari already fits it above the keyboard", () => {
+    const vv = installVisualViewport();
+    const root = document.documentElement;
+    const shell = document.createElement("div");
+    vi.spyOn(shell, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, -root.scrollTop, 402, 384));
+    const { unmount } = renderHook(() => useKeyboardInset({ current: shell }));
+
+    vv.height = 286;
+    vv.offsetTop = 98;
+    root.scrollTop = 98;
+    vv.scale = 2;
+    vv.fire("scroll");
+    expect(root.scrollTop).toBe(98);
+
+    vv.scale = 1;
+    vv.fire("scroll");
+    expect(root.scrollTop).toBe(0);
+    expect(root.style.getPropertyValue("--keyboard-inset")).toBe("0px");
+    unmount();
+  });
+
+  test("clears the inset when Safari fits the shell after the final viewport event", () => {
+    RecordingResizeObserver.reset();
+    vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
+    const vv = installVisualViewport();
+    const shell = document.createElement("div");
+    let height = 714;
+    vi.spyOn(shell, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 402, height));
+    vv.height = height;
+    const { unmount } = renderHook(() => useKeyboardInset({ current: shell }));
+    const style = document.documentElement.style;
+
+    vv.height = 384;
+    vv.fire("resize");
+    expect(style.getPropertyValue("--keyboard-inset")).toBe("330px");
+
+    height = vv.height;
+    const observer = RecordingResizeObserver.instances.find((item) => item.observed.includes(shell));
+    observer?.resize();
+    expect(style.getPropertyValue("--keyboard-inset")).toBe("0px");
+    unmount();
+    expect(observer?.disconnected).toBe(true);
   });
 
   test("measures the rendered mobile shell height when 100dvh exceeds documentElement.clientHeight in standalone black-translucent portrait", () => {
