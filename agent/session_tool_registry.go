@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/agent/internal/webfetch"
 	"primeradiant.com/evener/agent/provider"
@@ -41,7 +42,7 @@ type toolDeps struct {
 
 	// postDelegateUpdate hands a delegate's end_turn=false message to its
 	// parent (Session.postDelegateUpdate); it returns nil for a root.
-	postDelegateUpdate func(ctx context.Context, message string) *delegateUpdateDelivery
+	postDelegateUpdate func(ctx context.Context, message string) *toolexec.DelegateUpdateDelivery
 
 	// inlineDelegateProgress reports whether the running generation is
 	// InlineOnly and forwards concise progress telemetry to the owning cell

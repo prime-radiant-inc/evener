@@ -342,7 +342,7 @@ func TestExecTool_HookContextFailureKeepsToolState(t *testing.T) {
 	defer sess.Close()
 	sess.registerTool("stateful_probe", "returns tool state", map[string]any{"type": "object"}, func(context.Context, any) (any, error) {
 		quiet := true
-		return tool.StateResult{Output: "ok", State: communicateEndState{Quiet: &quiet}}, nil
+		return tool.StateResult{Output: "ok", State: schema.CommunicateToolState{Quiet: &quiet}}, nil
 	})
 	// A retiring session refuses the hook context's steering.
 	retirement, err := NewRetirementController(0, clock.Real())

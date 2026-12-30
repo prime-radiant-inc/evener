@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -74,113 +72,45 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 		Definition:             resultToolDef,
 		OmitIntent:             true,
 		CommunicateOutputBound: deps.communicateOutputBound,
-		UnmarshalArgs:          unmarshalCommunicateArguments,
+		UnmarshalArgs:          toolexec.UnmarshalCommunicateArguments,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = env
 			if err := deps.abort(ctx); err != nil {
 				return nil, err
 			}
 			canAwaitAnswer := deps.canAwaitAnswer != nil && deps.canAwaitAnswer()
-			if _, hasLegacy := args["end_turn"]; hasLegacy {
-				if canAwaitAnswer {
-					return nil, errors.New(`communicate no longer takes end_turn; pass next ("send_and_end_turn", "send_and_await_answer", "send_and_continue", or "log_quietly_and_end_turn")`)
-				}
-				return nil, errors.New(`communicate no longer takes end_turn; pass next ("send_and_end_turn", "send_and_continue", or "log_quietly_and_end_turn")`)
+			call, err := toolexec.ParseCommunicate(args, structuredRequired, canAwaitAnswer)
+			if err != nil {
+				return nil, err
 			}
-			next := tool.CommunicateNextSendAndEndTurn
-			if rawNext, ok := args["next"]; ok && rawNext != nil {
-				s, isString := rawNext.(string)
-				if !isString {
-					return nil, errors.New("communicate next must be a string")
-				}
-				s = strings.TrimSpace(s)
-				if s != "" {
-					next = s
-				}
+			if err := deps.abort(ctx); err != nil {
+				return nil, err
 			}
-			if next == tool.CommunicateNextSendAndAwaitAnswer && !canAwaitAnswer {
-				return nil, errors.New(`communicate with next="send_and_await_answer" needs a human partner to answer; this session has none`)
-			}
-			if !slices.Contains(schema.CommunicateNextValuesWithAwaitAnswer, next) {
-				return nil, fmt.Errorf("unknown communicate next value %q", next)
-			}
-			message := ""
-			if v, ok := args["content"]; ok && v != nil {
-				message = strings.TrimSpace(fmt.Sprint(v))
-			}
-			rawOutput, outputPresent := args["output"]
-			originalOutput := normalizeNodeOutput(rawOutput)
-			explicitNodeOutput := hasMeaningfulNodeOutput(originalOutput)
-			meaningfulOutput := outputPresent
-			if !structuredRequired {
-				meaningfulOutput = explicitNodeOutput || hasMeaningfulRawOutput(rawOutput)
-			}
-			if next == tool.CommunicateNextLogQuietlyAndEndTurn {
-				if message == "" {
-					return nil, errors.New(`communicate with next="log_quietly_and_end_turn" requires a non-empty content`)
-				}
-				if meaningfulOutput {
-					return nil, errors.New(`communicate with next="log_quietly_and_end_turn" does not accept output`)
-				}
-				if err := deps.abort(ctx); err != nil {
-					return nil, err
-				}
+			if call.Next == tool.CommunicateNextLogQuietlyAndEndTurn {
 				if deps.canQuietlyYield == nil {
 					return nil, errQuietYieldWithoutWake
 				}
 				if err := deps.canQuietlyYield(ctx); err != nil {
 					return nil, err
 				}
-				quietNote := schema.NormalizeQuietNote(message)
+				quietNote := schema.NormalizeQuietNote(call.Message)
 				deps.recordQuietYield()
 				inbox, inboxKeys := drainCommunicateInbox(deps)
-				accepted := true
 				companion, _ := ctx.Value(communicateCompanionKey{}).(*communicateCompanion)
-				b, _ := json.Marshal(map[string]any{"accepted": true, "next": next, "quiet": true, "inbox": inbox})
-				output := string(b)
-				return tool.StateResult{Output: output, State: communicateEndState{
-					Accepted: &accepted, EndTurn: &accepted, Quiet: &accepted, QuietNote: quietNote,
-					QuietCommentary: companion.claim(),
-				}, SchemaDisclosures: inboxSchemaSpans(output, inbox, inboxKeys)}, nil
-			}
-			if message == "" {
-				if !structuredRequired {
-					message = strings.TrimSpace(originalOutput.Message)
-				} else if outMap, ok := rawOutput.(map[string]any); ok {
-					if outMsg, ok := outMap["message"].(string); ok {
-						message = strings.TrimSpace(outMsg)
-					}
+				verdict := toolexec.CommunicateVerdict{
+					Next: call.Next, Accepted: true, Inbox: inbox,
+					QuietNote: quietNote,
 				}
-			}
-			if message == "" {
-				return nil, fmt.Errorf("communicate with next=%q requires a non-empty content", next)
-			}
-			awaitAnswer := next == tool.CommunicateNextSendAndAwaitAnswer
-			if awaitAnswer && meaningfulOutput {
-				return nil, errors.New(`communicate with next="send_and_await_answer" does not accept output`)
-			}
-			endTurn := next == tool.CommunicateNextSendAndEndTurn || awaitAnswer
-			if next == tool.CommunicateNextSendAndEndTurn && structuredRequired && !outputPresent {
-				return nil, errors.New("communicate requires output on a final reply with a result schema or allowed decisions")
-			}
-			effectiveOutput := originalOutput
-			if strings.TrimSpace(effectiveOutput.Message) == "" {
-				effectiveOutput.Message = message
-			}
-			resultText := message
-			structuredText := canonicalNodeOutputText(effectiveOutput)
-			if explicitNodeOutput {
-				resultText = structuredText
-			}
-			if err := deps.abort(ctx); err != nil {
-				return nil, err
+				output, state := verdict.Encode()
+				state.QuietCommentary = companion.claim()
+				return tool.StateResult{Output: output, State: state, SchemaDisclosures: inboxSchemaSpans(output, inbox, inboxKeys)}, nil
 			}
 
 			if err := deps.deliverCommunicate(events.CommunicateData{
 				CallID:      callIDFromContext(ctx),
-				EndTurn:     endTurn,
-				AwaitAnswer: awaitAnswer,
-				Message:     message,
+				EndTurn:     call.EndTurn,
+				AwaitAnswer: call.AwaitAnswer,
+				Message:     call.Message,
 			}); err != nil {
 				// The transcript refused the entry (a poisoned or closed
 				// writer, or a served session failing closed): nothing
@@ -193,61 +123,35 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			// A delegate's send_and_continue message is an update for its parent.
 			// The message is already in this transcript, so delivery never
 			// fails the call; the result says where the update stands.
-			var update *delegateUpdateDelivery
+			verdict := toolexec.CommunicateVerdict{Next: call.Next, Accepted: !call.EndTurn, Inbox: []string{}}
 			// InlineOnly generations forward concise progress telemetry to the
 			// owning cell without touching PendingDeliveries.
-			if !endTurn && deps.postDelegateUpdate != nil && (deps.inlineDelegateProgress == nil || !deps.inlineDelegateProgress(ctx, message)) {
-				update = deps.postDelegateUpdate(ctx, message)
+			if !call.EndTurn && deps.postDelegateUpdate != nil && (deps.inlineDelegateProgress == nil || !deps.inlineDelegateProgress(ctx, call.Message)) {
+				verdict.Update = deps.postDelegateUpdate(ctx, call.Message)
 			}
 
-			inbox := []string{}
 			var inboxKeys map[int][]string
-			if endTurn {
-				inbox, inboxKeys = drainCommunicateInbox(deps)
-			}
-
-			// send_and_continue calls never reach the terminal capture, so they stay
-			// accepted; send_and_end_turn calls are accepted iff they won the capture.
-			accepted := !endTurn
-			if endTurn {
+			if call.EndTurn {
+				verdict.Inbox, inboxKeys = drainCommunicateInbox(deps)
 				// Atomic terminal capture (issue #570): the call's message,
 				// canonical output, and raw structured value (when it carries
 				// one) are handed to the setter together, so a later competing
 				// terminal call can never pair its structured value with this
 				// call's message — and a losing call reports accepted:false.
-				var capturedOutput any
-				if meaningfulOutput {
-					capturedOutput = rawOutput
-					if capturedOutput == nil && outputPresent {
-						capturedOutput = json.RawMessage(`null`)
-					}
-				}
 				if deps.setCommunicateTerminalAwaitAnswer != nil {
-					accepted = deps.setCommunicateTerminalAwaitAnswer(ctx, message, resultText, structuredText, capturedOutput, awaitAnswer)
+					verdict.Accepted = deps.setCommunicateTerminalAwaitAnswer(ctx, call.Message, call.Reply, call.StructuredText, call.CapturedOutput, call.AwaitAnswer)
 				} else if deps.setCommunicateTerminal != nil {
-					accepted = deps.setCommunicateTerminal(ctx, message, resultText, structuredText, capturedOutput)
+					verdict.Accepted = deps.setCommunicateTerminal(ctx, call.Message, call.Reply, call.StructuredText, call.CapturedOutput)
+				}
+				if deps.runningJobIDs != nil {
+					verdict.RunningJobIDs = deps.runningJobIDs()
+					verdict.TurnEndsProcess = deps.turnEndsProcess
 				}
 			}
 
-			resp, state := communicateVerdict(next, accepted, inbox)
-			if update != nil {
-				resp["delivery"] = update.Status
-				if update.Reason != "" {
-					resp["reason"] = update.Reason
-				}
-			}
-			if endTurn && deps.runningJobIDs != nil {
-				if ids := deps.runningJobIDs(); len(ids) > 0 {
-					resp["warning"] = runningJobsEndTurnWarning(ids, deps.turnEndsProcess)
-				}
-			}
-			b, _ := json.Marshal(resp)
-			output := string(b)
-			// Durable acceptance evidence belongs in typed state, not display
-			// output: the registry may truncate the latter before transcript
-			// persistence. The result remains linked to this call by ToolCallID.
-			state.BoundaryPending = accepted && endTurn && !awaitAnswer && deps.communicateStopPending != nil && deps.communicateStopPending()
-			return tool.StateResult{Output: output, State: state, SchemaDisclosures: inboxSchemaSpans(output, inbox, inboxKeys)}, nil
+			output, state := verdict.Encode()
+			state.BoundaryPending = verdict.Accepted && call.EndTurn && !call.AwaitAnswer && deps.communicateStopPending != nil && deps.communicateStopPending()
+			return tool.StateResult{Output: output, State: state, SchemaDisclosures: inboxSchemaSpans(output, verdict.Inbox, inboxKeys)}, nil
 		},
 	}); err != nil {
 		if resultToolName != tool.DefaultResultToolName {
@@ -262,19 +166,6 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 		reg.Remove(tool.DefaultResultToolName)
 	}
 	return nil
-}
-
-// communicateVerdict is what the call of a delivered message answers the model,
-// and the typed state its recorded result carries.
-func communicateVerdict(next string, accepted bool, inbox []string) (map[string]any, communicateEndState) {
-	response := map[string]any{"accepted": accepted, "next": next, "inbox": inbox}
-	endTurn := next != tool.CommunicateNextSendAndContinue
-	state := communicateEndState{Accepted: &accepted, EndTurn: &endTurn}
-	if next == tool.CommunicateNextSendAndAwaitAnswer {
-		response["await_answer"] = true
-		state.AwaitAnswer = &accepted
-	}
-	return response, state
 }
 
 // Client-authored steering stays queued for the next wake. Daemon entries
@@ -459,49 +350,6 @@ func (s *Session) oneShotNoWakeRefusal() error {
 	return fmt.Errorf("nothing can wake this turn. Start the needed work, or report the result and any pending handoff with `%s(next=\"send_and_end_turn\", content=\"...\")`, including any required `output`", s.resultToolName())
 }
 
-// unmarshalCommunicateArguments keeps the structured output's numbers exact.
-// The registry's ordinary decoder turns every JSON number into float64, which
-// rounds an integer outside binary64's exact range before communicate can put
-// it in the canonical report packet. Only the output subtree takes
-// json.Number; every other argument keeps encoding/json's ordinary types, so
-// this does not change the types any other handler or validator sees.
-func unmarshalCommunicateArguments(raw []byte, args *map[string]any) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return json.Unmarshal(raw, args)
-	}
-	outputRaw, present := fields["output"]
-	if !present || string(outputRaw) == "null" {
-		return json.Unmarshal(raw, args)
-	}
-	ordinary := map[string]any{}
-	if err := json.Unmarshal(raw, &ordinary); err != nil {
-		return err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(outputRaw))
-	decoder.UseNumber()
-	var output any
-	if err := decoder.Decode(&output); err != nil {
-		return err
-	}
-	ordinary["output"] = output
-	if *args == nil {
-		*args = ordinary
-	} else {
-		maps.Copy(*args, ordinary)
-	}
-	return nil
-}
-
-type communicateEndState = schema.CommunicateToolState
-
-// delegateUpdateDelivery is where a delegate's update stands when its
-// communicate(next="send_and_continue") call returns: the result's delivery and reason.
-type delegateUpdateDelivery struct {
-	Status string
-	Reason string
-}
-
 const (
 	// The update is in the parent's transcript as attention.
 	delegateUpdateDelivered = "delivered"
@@ -525,12 +373,12 @@ const (
 // event, which the watch on the sender delivers through its every setting, the
 // runaway self-influence guard on its send rail, and the folding of its
 // undelivered frames.
-func (s *Session) postDelegateUpdate(ctx context.Context, message string) *delegateUpdateDelivery {
+func (s *Session) postDelegateUpdate(ctx context.Context, message string) *toolexec.DelegateUpdateDelivery {
 	if !s.reportsToParent() {
 		return nil
 	}
 	if s.delegateController == nil || s.owningDelegateID == "" {
-		return &delegateUpdateDelivery{Status: delegateUpdateNotDelivered, Reason: "this session has no route to a parent agent"}
+		return &toolexec.DelegateUpdateDelivery{Status: delegateUpdateNotDelivered, Reason: "this session has no route to a parent agent"}
 	}
 	actor, err := s.delegateActor(ctx)
 	if err != nil {
@@ -556,14 +404,14 @@ func (s *Session) postDelegateUpdate(ctx context.Context, message string) *deleg
 	// A missing aggregate reads as not pending: it cannot occur while the run
 	// that just posted is open.
 	if s.delegateController.deliveryPending(s.owningDelegateID, deliveryID) {
-		return &delegateUpdateDelivery{Status: delegateUpdateQueued}
+		return &toolexec.DelegateUpdateDelivery{Status: delegateUpdateQueued}
 	}
-	return &delegateUpdateDelivery{Status: delegateUpdateDelivered}
+	return &toolexec.DelegateUpdateDelivery{Status: delegateUpdateDelivered}
 }
 
 // notDeliveredUpdate says, for the delegate's model, why its update was
 // refused.
-func notDeliveredUpdate(err error) *delegateUpdateDelivery {
+func notDeliveredUpdate(err error) *toolexec.DelegateUpdateDelivery {
 	reason := "it could not be recorded: " + err.Error()
 	switch {
 	case errors.Is(err, errDelegateStaleLease):
@@ -571,67 +419,7 @@ func notDeliveredUpdate(err error) *delegateUpdateDelivery {
 	case errors.Is(err, errDelegateTargetBusy), errors.Is(err, errDelegateNotControllable), errors.Is(err, ErrRetirementUnavailable):
 		reason = "you are stopping or finishing, or this run can no longer report to your parent"
 	}
-	return &delegateUpdateDelivery{Status: delegateUpdateNotDelivered, Reason: reason}
-}
-
-// runningJobsEndTurnWarning builds the send_and_end_turn warning naming this
-// session's still-running managed jobs, detached processes, or live stable
-// delegates. Warn-first (2026-08-06 ruling): the communicate call still
-// succeeds, there is no refusal path.
-//
-// The promise the warning can make about managed jobs depends on whether the
-// session outlives the turn. Where it does, the warning complements
-// docs/internals/job-control.md's notification contract rather than duplicating it —
-// those jobs remain notification-armed and report on their own when they
-// finish.
-//
-// Where turnEndsProcess holds, that promise is false: a one-shot `evener run`
-// exits once the turn's work is drained, so a job that keeps running is killed
-// rather than reported on. The drain gives such a job a further turn to be
-// disposed of (see undisposedBackgroundJobsMessage), which is a remedy, not a
-// reprieve — so this warning must not imply the job is safe. That shell-job
-// guidance is reserved for warnings that list a managed job; a delegate-only
-// warning leaves it out.
-func runningJobsEndTurnWarning(jobIDs []string, turnEndsProcess bool) string {
-	hasJob := false
-	detached := false
-	delegate := false
-	for _, id := range jobIDs {
-		switch {
-		case strings.HasPrefix(id, "detached process "):
-			detached = true
-		case strings.HasPrefix(id, "delegate "):
-			delegate = true
-		default:
-			hasJob = true
-		}
-	}
-	var nouns []string
-	if hasJob {
-		nouns = append(nouns, "job(s)")
-	}
-	if detached {
-		nouns = append(nouns, "detached process(es)")
-	}
-	if delegate {
-		nouns = append(nouns, "delegate(s)")
-	}
-	noun := strings.Join(nouns, " or ")
-	outcome := ""
-	switch {
-	case detached:
-		outcome = "a detached process has no completion notification, so its result is not collected by this run."
-	case hasJob && turnEndsProcess:
-		outcome = "a job that finishes is reported in a further turn, but this run's process exits once that work is drained, so a job that keeps running is killed at exit rather than reported on later."
-	case hasJob:
-		outcome = "each job remains notification-armed and will report separately on completion."
-	}
-	warning := fmt.Sprintf("ending turn while %d %s are still running: %s. The call still succeeds",
-		len(jobIDs), noun, strings.Join(jobIDs, ", "))
-	if outcome != "" {
-		warning += "; " + outcome
-	}
-	return warning + "."
+	return &toolexec.DelegateUpdateDelivery{Status: delegateUpdateNotDelivered, Reason: reason}
 }
 
 func registerSkillTool(reg *tool.Registry, deps *toolDeps) error {
@@ -652,115 +440,4 @@ func registerSkillTool(reg *tool.Registry, deps *toolDeps) error {
 		}
 	}
 	return nil
-}
-
-type nodeOutput struct {
-	Decision  string         `json:"decision,omitempty"`
-	Message   string         `json:"message"`
-	Data      map[string]any `json:"data"`
-	Artifacts []string       `json:"artifacts"`
-}
-
-func normalizeNodeOutput(raw any) nodeOutput {
-	out := nodeOutput{
-		Message:   "",
-		Data:      map[string]any{},
-		Artifacts: []string{},
-	}
-	if raw == nil {
-		return out
-	}
-	if typed, ok := raw.(nodeOutput); ok {
-		if typed.Data == nil {
-			typed.Data = map[string]any{}
-		}
-		if typed.Artifacts == nil {
-			typed.Artifacts = []string{}
-		}
-		return typed
-	}
-	m, ok := raw.(map[string]any)
-	if !ok {
-		return out
-	}
-
-	if d, ok := m["decision"].(string); ok {
-		out.Decision = d
-	}
-	if msg, ok := m["message"].(string); ok {
-		out.Message = msg
-	} else if v, ok := m["message"]; ok && v != nil {
-		out.Message = fmt.Sprint(v)
-	}
-	if data, ok := m["data"].(map[string]any); ok {
-		out.Data = data
-	}
-	if arts, ok := m["artifacts"]; ok {
-		switch v := arts.(type) {
-		case []string:
-			out.Artifacts = append([]string{}, v...)
-		case []any:
-			out.Artifacts = make([]string, 0, len(v))
-			for _, a := range v {
-				out.Artifacts = append(out.Artifacts, fmt.Sprint(a))
-			}
-		}
-	}
-	return out
-}
-
-func hasMeaningfulNodeOutput(out nodeOutput) bool {
-	return strings.TrimSpace(out.Decision) != "" ||
-		strings.TrimSpace(out.Message) != "" ||
-		len(out.Data) > 0 ||
-		len(out.Artifacts) > 0
-}
-func hasMeaningfulRawOutput(raw any) bool {
-	if raw == nil {
-		return false
-	}
-	m, ok := raw.(map[string]any)
-	if !ok {
-		return true
-	}
-	for k, v := range m {
-		switch k {
-		case "decision", "message":
-			if strings.TrimSpace(fmt.Sprint(v)) != "" {
-				return true
-			}
-		case "data":
-			if data, ok := v.(map[string]any); ok && len(data) == 0 {
-				continue
-			}
-			if v != nil {
-				return true
-			}
-		case "artifacts":
-			switch arts := v.(type) {
-			case []string:
-				if len(arts) > 0 {
-					return true
-				}
-			case []any:
-				if len(arts) > 0 {
-					return true
-				}
-			case nil:
-			default:
-				return true
-			}
-		default:
-			return true
-		}
-	}
-	return false
-}
-
-func canonicalNodeOutputText(raw any) string {
-	b, err := json.Marshal(normalizeNodeOutput(raw))
-	if err != nil {
-		return "{}"
-	}
-	return string(b)
 }

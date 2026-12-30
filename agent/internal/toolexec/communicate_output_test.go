@@ -1,6 +1,7 @@
-package agent
+package toolexec
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -104,23 +105,6 @@ func TestHasMeaningfulRawOutput(t *testing.T) {
 	}
 }
 
-func TestPredictionMessage(t *testing.T) {
-	t.Parallel()
-	pinnedLight := predictionMessage(false, lowPressurePredict-0.1, false)
-	if !strings.HasPrefix(pinnedLight, "Note pinned.") || !strings.Contains(pinnedLight, "Context is light") {
-		t.Fatalf("pinned-light: %q", pinnedLight)
-	}
-	pinnedLightFoldable := predictionMessage(false, lowPressurePredict-0.1, true)
-	wantSeam := predictionMessage(false, lowPressurePredict+0.1, true)
-	if pinnedLightFoldable != wantSeam || pinnedLightFoldable == pinnedLight {
-		t.Fatalf("pinned-light-foldable: %q, want %q (diff from %q)", pinnedLightFoldable, wantSeam, pinnedLight)
-	}
-	clearedHeavy := predictionMessage(true, lowPressurePredict+0.1, true)
-	if !strings.HasPrefix(clearedHeavy, "Note cleared.") || !strings.Contains(clearedHeavy, "compaction will run at the seam") {
-		t.Fatalf("cleared-heavy: %q", clearedHeavy)
-	}
-}
-
 func TestCanonicalNodeOutputText(t *testing.T) {
 	t.Parallel()
 	got := canonicalNodeOutputText(map[string]any{"message": "hi"})
@@ -130,5 +114,39 @@ func TestCanonicalNodeOutputText(t *testing.T) {
 	// nil normalizes to the empty envelope, still valid JSON.
 	if got := canonicalNodeOutputText(nil); !strings.HasPrefix(got, "{") {
 		t.Fatalf("nil canonical text = %q", got)
+	}
+	t.Run("exact signed output and ordinary arguments", func(t *testing.T) {
+		var args map[string]any
+		if err := UnmarshalCommunicateArguments([]byte(`{"content":"ok","other":1,"output":{"data":{"id":-9007199254740993}}}`), &args); err != nil {
+			t.Fatal(err)
+		}
+		call, err := ParseCommunicate(args, true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := call.CapturedOutput.(map[string]any)["data"].(map[string]any)["id"]
+		if id != json.Number("-9007199254740993") || args["other"] != float64(1) || call.Reply != `{"message":"ok","data":{"id":-9007199254740993},"artifacts":[]}` {
+			t.Fatalf("args=%#v call=%+v", args, call)
+		}
+		if err := UnmarshalCommunicateArguments([]byte(`{"output":`), &args); err == nil {
+			t.Fatal("accepted incomplete output")
+		}
+	})
+}
+
+// TestCommunicate_EndTurnWarningGuidanceTracksManagedJobs pins that a
+// delegate-only warning does not change with the shell-job lifecycle mode: the
+// shell-job completion guidance belongs only to warnings that list a managed
+// job. A managed-job warning still reflects whether the session outlives the
+// turn.
+func TestCommunicate_EndTurnWarningGuidanceTracksManagedJobs(t *testing.T) {
+	t.Parallel()
+	delegateOnly := []string{"delegate dlg_child"}
+	if oneShot, serve := runningJobsEndTurnWarning(delegateOnly, true), runningJobsEndTurnWarning(delegateOnly, false); oneShot != serve {
+		t.Fatalf("delegate-only warning changes with turnEndsProcess: one-shot %q, serve %q", oneShot, serve)
+	}
+	managedJob := []string{"job_1"}
+	if oneShot, serve := runningJobsEndTurnWarning(managedJob, true), runningJobsEndTurnWarning(managedJob, false); oneShot == serve {
+		t.Fatalf("managed-job warning = %q, want one-shot and serve guidance to differ", oneShot)
 	}
 }

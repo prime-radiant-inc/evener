@@ -175,6 +175,24 @@ func TestCompactTool_DoubleCompact_Errors(t *testing.T) {
 	}
 }
 
+func TestPredictionMessage(t *testing.T) {
+	t.Parallel()
+	pinnedLight := predictionMessage(false, lowPressurePredict-0.1, false)
+	clearedLight := predictionMessage(true, lowPressurePredict-0.1, false)
+	if pinnedLight == "" || pinnedLight == clearedLight {
+		t.Fatalf("pinned-light: %q, cleared-light: %q", pinnedLight, clearedLight)
+	}
+	pinnedLightFoldable := predictionMessage(false, lowPressurePredict-0.1, true)
+	wantSeam := predictionMessage(false, lowPressurePredict+0.1, true)
+	if pinnedLightFoldable != wantSeam || pinnedLightFoldable == pinnedLight {
+		t.Fatalf("pinned-light-foldable: %q, want %q (diff from %q)", pinnedLightFoldable, wantSeam, pinnedLight)
+	}
+	clearedHeavy := predictionMessage(true, lowPressurePredict+0.1, true)
+	if clearedHeavy == "" || clearedHeavy == wantSeam || clearedHeavy == clearedLight {
+		t.Fatalf("cleared-heavy: %q", clearedHeavy)
+	}
+}
+
 func TestCompactTool_LowPressurePredictionReflectsFoldableHistory(t *testing.T) {
 	t.Parallel()
 	// 1. With empty history (no foldable turns) and light pressure, it matches predictionMessage for non-foldable light context.
