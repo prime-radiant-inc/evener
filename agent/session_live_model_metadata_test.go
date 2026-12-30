@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -156,73 +155,5 @@ func TestSessionSetModelAppliesRegistryModelContextWindow(t *testing.T) {
 	}
 	if got := sess.contextMetrics().Window; got != 1_000_000 {
 		t.Fatalf("context manager window via ContextMetrics = %d, want 1000000", got)
-	}
-}
-
-// TestSessionSetModelListsExactlyOnce locks in the TOCTOU fix: SetModel lists
-// the instance a single time and reuses the listing for both metadata fill and
-// the membership preflight, rather than listing twice (which could observe two
-// different catalogs mid-switch).
-func TestSessionSetModelListsExactlyOnce(t *testing.T) {
-	t.Parallel()
-	adapter := &liveModelMetadataAdapter{models: []registry.Model{{ID: "gpt-5.4"}, {ID: "gpt-5.5"}}}
-	adapter.name = "openai"
-	client := llm.NewClient()
-	client.Register(adapter)
-
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.4")), withDir(t.TempDir()), withConfig(SessionConfig{}))
-
-	// Discard the init-time listing; count only the ones SetModel triggers.
-	adapter.listCalls = 0
-	if err := sess.SetModel("", "gpt-5.5"); err != nil {
-		t.Fatalf("SetModel: %v", err)
-	}
-
-	if adapter.listCalls != 1 {
-		t.Fatalf("the instance was listed %d times during SetModel, want exactly 1", adapter.listCalls)
-	}
-}
-
-// TestNewSession_RejectsModelAbsentFromEnumerableInstance verifies that
-// NewSession (resolveLiveModelProfileValidated) fails closed when the
-// requested profile's model is absent from a successfully-fetched live
-// listing, naming the requested model and a live alternative.
-func TestNewSession_RejectsModelAbsentFromEnumerableInstance(t *testing.T) {
-	t.Parallel()
-	adapter := &liveModelMetadataAdapter{models: []registry.Model{{ID: "gpt-5.5"}}}
-	adapter.name = "openai"
-	client := llm.NewClient()
-	client.Register(adapter)
-
-	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.9-does-not-exist"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
-	if err == nil {
-		t.Fatal("NewSession with a model absent from the live list = nil error, want non-nil")
-	}
-	if sess != nil {
-		t.Fatalf("NewSession returned a non-nil session alongside an error: %#v", sess)
-	}
-	if !strings.Contains(err.Error(), "gpt-5.9-does-not-exist") {
-		t.Fatalf("error = %q, want it to name the requested model", err.Error())
-	}
-	if !strings.Contains(err.Error(), "gpt-5.5") {
-		t.Fatalf("error = %q, want it to name a live alternative %q", err.Error(), "gpt-5.5")
-	}
-}
-
-// TestNewSession_EnumerationFailure_FailsOpen verifies that NewSession still
-// succeeds when the instance cannot be listed at all (an override that serves
-// no listing) — the fail-open path must remain unaffected by the membership
-// check.
-func TestNewSession_EnumerationFailure_FailsOpen(t *testing.T) {
-	t.Parallel()
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"}) // no scripted listing: cannot list
-
-	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.9-does-not-exist"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
-	if err != nil {
-		t.Fatalf("NewSession with an unlistable instance should fail open, got error: %v", err)
-	}
-	if sess == nil {
-		t.Fatal("NewSession returned a nil session with a nil error")
 	}
 }

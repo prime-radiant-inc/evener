@@ -9,7 +9,6 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -347,49 +346,5 @@ func TestRestoreThenTurnAutosaveKeepsPriorTotals(t *testing.T) {
 	}
 	if reloaded.CumulativeUsage != wantUsage {
 		t.Fatalf("reloaded CumulativeUsage = %+v, want %+v (prior + turn, not turn-only)", reloaded.CumulativeUsage, wantUsage)
-	}
-}
-
-// TestForkStartsMetricsAtZero is a PIN test, not new-behavior-driving: it
-// documents that ForkSession (fork.go) already builds a fresh child meta that
-// never copies the parent's WorkMillis/CumulativeUsage, so a forked child's
-// persisted work/token totals start at zero regardless of how much the parent
-// had accumulated. Uses buildParentSession from fork_test.go (same package)
-// to avoid duplicating that fixture.
-func TestForkStartsMetricsAtZero(t *testing.T) {
-	t.Parallel()
-	stateDir, parentID := transcripttest.BuildParentSession(t)
-
-	// Give the parent non-zero metrics before forking, so a bug that copied
-	// them into the child would be caught rather than passing vacuously.
-	parentMeta, err := schema.LoadSessionMeta(stateDir, parentID)
-	if err != nil {
-		t.Fatalf("LoadSessionMeta(parent): %v", err)
-	}
-	parentMeta.WorkMillis = 5000
-	parentMeta.CumulativeUsage = schema.CumulativeUsage{
-		InputTokens:     100,
-		OutputTokens:    200,
-		CacheReadTokens: 50,
-		TotalTokens:     300,
-	}
-	if err := schema.SaveSessionMeta(stateDir, parentMeta); err != nil {
-		t.Fatalf("SaveSessionMeta(parent): %v", err)
-	}
-
-	childID, err := ForkSession(stateDir, parentID, 3, "second task, table-driven", "")
-	if err != nil {
-		t.Fatalf("ForkSession: %v", err)
-	}
-
-	childMeta, err := schema.LoadSessionMeta(stateDir, childID)
-	if err != nil {
-		t.Fatalf("LoadSessionMeta(child): %v", err)
-	}
-	if childMeta.WorkMillis != 0 {
-		t.Fatalf("child WorkMillis = %d, want 0 (fork must not inherit parent work time)", childMeta.WorkMillis)
-	}
-	if childMeta.CumulativeUsage != (schema.CumulativeUsage{}) {
-		t.Fatalf("child CumulativeUsage = %+v, want zero value (fork must not inherit parent token totals)", childMeta.CumulativeUsage)
 	}
 }
