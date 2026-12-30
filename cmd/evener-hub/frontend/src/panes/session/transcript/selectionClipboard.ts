@@ -78,9 +78,10 @@ function escapeMarkdownText(value: string): string {
   return value
     .replace(/([\\`*_{}[\]<>#~!])/g, "\\$1")
     .replace(/&(?=#?\w+;)/g, "\\&")
-    .replace(/^(\s*\d+)([.)])(?=\s|$)/, "$1\\$2")
-    .replace(/^(\s*)(-)(?=(?:\s*-){2,}\s*$)/, "$1\\$2")
-    .replace(/^(\s*)([-+])(?=\s|$)/, "$1\\$2");
+    .replace(/^([ \t\n\f\r]*\d+)([.)])(?=[ \t\n\f\r]|$)/, "$1\\$2")
+    .replace(/^([ \t\n\f\r]*)(-)(?=[- \t]*$)/, "$1\\$2")
+    .replace(/^([ \t\n\f\r]*)(=)(?=[= \t]*$)/, "$1\\$2")
+    .replace(/^([ \t\n\f\r]*)([-+])(?=[ \t\n\f\r]|$)/, "$1\\$2");
 }
 
 function normalizeInlineText(value: string): string {
@@ -611,10 +612,7 @@ function tidyMarkdown(value: string): string {
   return trimCollapsible(value);
 }
 
-/** Reads a live selection range into plain, rich HTML, and Markdown forms.
- * `messageRoot` bounds the cloned ancestor chain to the selected message;
- * `selectedText` lets callers keep the browser's own plain-text selection. */
-export function selectionFormats(range: Range, messageRoot: Element, selectedText?: string): SelectionFormats {
+function selectionFormatsForRange(range: Range, messageRoot: Element, selectedText?: string): SelectionFormats {
   const text = selectedText ?? range.toString();
   const fallback: SelectionFormats = { text, html: escapeHtml(text), markdown: text };
   try {
@@ -631,4 +629,41 @@ export function selectionFormats(range: Range, messageRoot: Element, selectedTex
   } catch {
     return fallback;
   }
+}
+
+/** Reads a live selection range into plain, rich HTML, and Markdown forms.
+ * `messageRoot` bounds the cloned ancestor chain to the selected message;
+ * `selectedText` lets callers keep the browser's own plain-text selection. */
+export function selectionFormats(range: Range, messageRoot: Element, selectedText?: string): SelectionFormats {
+  return selectionFormatsForRange(range, messageRoot, selectedText);
+}
+
+/** Reads every selected range within the message in document order. */
+export function selectionFormatsForRanges(
+  ranges: Range[],
+  messageRoot: Element,
+  selectedText?: string,
+): SelectionFormats {
+  if (ranges.length === 0) {
+    const text = selectedText ?? "";
+    return { text, html: escapeHtml(text), markdown: text };
+  }
+  const ordered = [...ranges].sort((a, b) => a.compareBoundaryPoints(a.START_TO_START, b));
+  const only = ordered[0];
+  if (ordered.length === 1 && only) return selectionFormatsForRange(only, messageRoot, selectedText);
+  const parts = ordered.map((range) => selectionFormatsForRange(range, messageRoot));
+  const text = selectedText ?? parts.map((part) => part.text).join("\n");
+  const html =
+    parts
+      .map((part) => part.html)
+      .filter((part) => part !== "")
+      .join("\n") || escapeHtml(text);
+  const markdown =
+    tidyMarkdown(
+      parts
+        .map((part) => part.markdown)
+        .filter((part) => part !== "")
+        .join("\n\n"),
+    ) || text;
+  return { text, html, markdown };
 }

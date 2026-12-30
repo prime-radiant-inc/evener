@@ -38,7 +38,7 @@ import { installKeybindings } from "../../../shell/installKeybindings";
 import { Button } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { usePresence } from "../../../widgets/internal/usePresence";
-import { type SelectionFormats, selectionFormats } from "./selectionClipboard";
+import { type SelectionFormats, selectionFormatsForRanges } from "./selectionClipboard";
 import { clampToBounds, messageContentElement } from "./selectionQuoteLogic";
 import styles from "./selectionquote.module.css";
 
@@ -162,7 +162,15 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
       setSelection(null);
       return;
     }
-    setSelection({ ...selectionFormats(range, messageRoot, text), rect: range.getBoundingClientRect() });
+    const ranges: Range[] = [range];
+    for (let index = 1; index < sel.rangeCount; index += 1) {
+      const candidate = sel.getRangeAt(index);
+      if (messageRoot.contains(candidate.commonAncestorContainer)) ranges.push(candidate);
+    }
+    setSelection({
+      ...selectionFormatsForRanges(ranges, messageRoot, text),
+      rect: range.getBoundingClientRect(),
+    });
   }, [containerRef]);
 
   useEffect(() => {

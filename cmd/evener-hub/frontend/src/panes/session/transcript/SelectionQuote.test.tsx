@@ -490,3 +490,52 @@ test("Mod+' does nothing when no action claims the keyboard shortcut", () => {
   expect(onInvoke).not.toHaveBeenCalled();
   expect(screen.getByRole("toolbar", { name: "Selection actions" })).toBeTruthy();
 });
+
+test("captures all selected ranges in the message in document order", () => {
+  const onInvoke = vi.fn();
+  const containerRef = createRef<HTMLDivElement>();
+  render(
+    <div ref={containerRef} data-testid="transcript-container">
+      <div data-view-anchor-message="true">
+        <p data-testid="first">
+          first <strong>bold</strong>
+        </p>
+        <p data-testid="second">
+          <em>italic</em> last
+        </p>
+      </div>
+      <SelectionQuote containerRef={containerRef} actions={[{ label: "Copy", onInvoke }]} />
+    </div>,
+  );
+  const bold = screen.getByTestId("first").querySelector("strong")?.firstChild;
+  const italic = screen.getByTestId("second").querySelector("em")?.firstChild;
+  if (!bold || !italic) throw new Error("fixture has no selected inline text");
+  const makeRange = (node: Text, offset: number) => {
+    const range = document.createRange();
+    range.setStart(node, 0);
+    range.setEnd(node, offset);
+    Object.defineProperty(range, "getBoundingClientRect", { value: () => fakeRect() });
+    return range;
+  };
+  const first = makeRange(bold as Text, 4);
+  const second = makeRange(italic as Text, 6);
+  vi.spyOn(window, "getSelection").mockReturnValue({
+    isCollapsed: false,
+    rangeCount: 2,
+    toString: () => "bold italic",
+    getRangeAt: (index: number) => (index === 0 ? second : first),
+  } as unknown as Selection);
+
+  act(() => {
+    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+  expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      text: "bold italic",
+      html: "<p><strong>bold</strong></p>\n<p><em>italic</em></p>",
+      markdown: "**bold**\n\n*italic*",
+    }),
+  );
+});

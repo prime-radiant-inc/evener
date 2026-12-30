@@ -1,7 +1,7 @@
 import { render } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { Markdown } from "../../../widgets";
-import { selectionFormats } from "./selectionClipboard";
+import { selectionFormats, selectionFormatsForRanges } from "./selectionClipboard";
 
 function withFixture(markup: string, run: (root: Element, messageRoot: Element) => void): void {
   const host = document.createElement("div");
@@ -638,5 +638,38 @@ test("keeps a blank line before a nested ordered list starting above one", () =>
       "three",
       "four",
     ]);
+  });
+});
+
+test("escapes literal setext underline runs after a hard break", () => {
+  withFixture("<p>Status<br>--</p>", (root, messageRoot) => {
+    const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("Status  \n\\--");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("h2")).toBeNull();
+    expect(container.querySelector("p")?.textContent).toContain("--");
+  });
+  withFixture("<p>Status<br>==</p>", (root, messageRoot) => {
+    const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("Status  \n\\==");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("h1")).toBeNull();
+    expect(container.querySelector("p")?.textContent).toContain("==");
+  });
+});
+
+test("serializes multiple selected ranges in document order", () => {
+  withFixture("<p>first <strong>bold</strong></p><p><em>italic</em> last</p>", (root, messageRoot) => {
+    const bold = root.querySelector("strong")?.firstChild;
+    const italic = root.querySelector("em")?.firstChild;
+    if (!bold || !italic) throw new Error("fixture has no selected inline text");
+    const formats = selectionFormatsForRanges(
+      [selectRange(italic, 0, italic, 6), selectRange(bold, 0, bold, 4)],
+      messageRoot,
+      "bold\nitalic",
+    );
+    expect(formats.text).toBe("bold\nitalic");
+    expect(formats.markdown).toBe("**bold**\n\n*italic*");
+    expect(formats.html).toBe("<p><strong>bold</strong></p>\n<p><em>italic</em></p>");
   });
 });
