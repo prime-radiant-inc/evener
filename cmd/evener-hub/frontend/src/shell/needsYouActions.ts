@@ -439,7 +439,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
         state = navigationStore.getState();
         if (disposed || serial !== actionSerial) return;
         if (sourceIdentity() !== sourceAtStart || routeSerial !== routeAtStart || snapshot.blocked) return;
-        nextRef = destination(state);
+        nextRef = pressedRef ?? destination(state);
         // Recent activity can put the entire new page before the reader.
         // Advance within that page without changing the picker order.
         if (!nextRef && loadedKey && !preferred) {

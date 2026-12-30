@@ -270,6 +270,9 @@ row has no known successor. Wrapping there would skip sessions.
   and recalculate. Demand retries the earliest visible failed page at
   its original offset and limit before advancing. **Load more** requests
   a page without navigating. Fresh rows on other pages stay selectable.
+- A press on a named session stays bound to that session through a
+  refresh or retry. If it disappears, the reader stays put until the
+  next press.
 
 ### Stale choices
 

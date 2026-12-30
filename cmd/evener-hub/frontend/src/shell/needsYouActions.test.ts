@@ -71,6 +71,7 @@ const seedSectionPage = (offset: number, refs: string[], patch: Partial<Resource
 type NeedsYouPageSpec = {
   sessions?: Array<string | NavigationSessionSummary>;
   remaining?: number;
+  revision?: number;
   error?: Error;
 };
 
@@ -116,8 +117,8 @@ function needsYouClient(
         sessions: (page.sessions ?? []).map((session) => (typeof session === "string" ? { ref: session } : session)),
         remaining: page.remaining ?? 0,
       },
-      '"page"',
-      1,
+      `"page-${page.revision ?? 1}"`,
+      page.revision ?? 1,
       generationId,
     );
   });
@@ -641,6 +642,49 @@ test("a stale resource blocks selection until its actual refreshed response rest
     .panes.find((pane) => (pane.params as { ref?: string } | undefined)?.ref === "local:b");
   expect(workspaceStore.getState().focusedPaneId).toBe(b?.id);
   expect(window.history.length).toBe(before + 1);
+  controller.dispose();
+});
+
+test.each([
+  { read: "refresh", returned: "local:c", expected: "local:a" },
+  { read: "retry", returned: "local:c", expected: "local:a" },
+  { read: "refresh", returned: "local:b", expected: "local:b" },
+  { read: "retry", returned: "local:b", expected: "local:b" },
+])("a press on local:b keeps its target when a $read returns $returned", async ({ read, returned, expected }) => {
+  const generationId = "pressed-target";
+  let firstPageReads = 0;
+  const { client } = needsYouClient(
+    (offset) => {
+      if (offset !== 0) return { sessions: [] };
+      if (++firstPageReads === 1) return { sessions: ["local:b"] };
+      if (read === "retry" && firstPageReads === 2) return { error: new Error("refresh failed") };
+      return { sessions: [returned], revision: 2 };
+    },
+    { generationId, count: 1 },
+  );
+  navigationStore.init(client, capability(generationId));
+  await whenSectionSettled();
+  window.history.replaceState({}, "", "/s/local%3Aa");
+  workspaceStore.getState().openPane("session", { ref: "local:a" });
+  const controller = createNeedsYouController();
+  client.emitNotification({
+    method: "evener/navigation/invalidated",
+    params: { generationId, sequence: 1, targets: [{ kind: "section", section: "needs_you", revision: 2 }] },
+  } as never);
+  if (read === "retry") {
+    await whenSectionFailed();
+  } else {
+    await whenNavigation((state) =>
+      [...state.resources.values()].some((page) => page.key.kind === "section" && page.stale && page.loading),
+    );
+  }
+  expect(controller.getSnapshot().choices[0]).toMatchObject({ summary: { ref: "local:b" }, selectable: false });
+
+  await controller.next("local:b");
+
+  expect(controller.getSnapshot().choices[0]).toMatchObject({ summary: { ref: returned }, selectable: true });
+  expect(focusedSessionRef()).toBe(expected);
+  expect(window.location.pathname).toBe(`/s/${encodeURIComponent(expected)}`);
   controller.dispose();
 });
 
