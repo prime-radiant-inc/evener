@@ -61,7 +61,7 @@ These instructions guide the model. They grant no access. Use a
 
 1. Start a session in the project's directory so it appears in the sidebar.
 2. Open the project row's menu and choose **Project settings**.
-3. Under **Local overrides**, change the setting, then select **Save launch defaults**. Evener writes `.evener/launch.local.toml` in that directory. Keep it out of version control.
+3. Under **Local overrides**, change the setting, then select **Save project overrides**. Evener writes `.evener/launch.local.toml` in that directory. Keep it out of version control.
 4. Start a new session and check its settings.
 
 ## Override one command-line run

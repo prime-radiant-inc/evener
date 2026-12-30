@@ -215,7 +215,8 @@ chevron to choose a destination. See [the queue control](../web-ui/README.md#nee
 for keyboard and touch behavior.
 
 [ConversationBody](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)
-places the control in the footer above the composer, including in an empty
+lets the transcript scroll beside the control. It shares the desktop task or
+goal row when present and stays in the footer in an empty
 conversation. On desktop it stays with the main conversation when focus
 moves to a file or agent beside it. On a phone it follows the visible
 conversation, including a linked session above the one retained for Back.

@@ -3038,3 +3038,18 @@ test("Custom with only calls shows a usable summary without its intent", () => {
   fireEvent.click(screen.getByTestId("tool-row-trigger"));
   expect(screen.getByText("output")).toBeTruthy();
 });
+
+test.each([
+  ["inProgress", "Patch requested"],
+  ["failed", "Patch attempt"],
+])("a %s patch keeps its targets in the summary without opening a file", (status, label) => {
+  const source = seedSourceThread("ref_a", "/home/proj");
+  const patch = "*** Begin Patch\n*** Add File: a.md\n+one\n*** Delete File: b.md\n*** End Patch";
+  const call = item({ toolName: "apply_patch", status, argumentsJSON: JSON.stringify({ patch }) });
+  renderTools(
+    <ToolCallItem item={call} turn={{ ...turn, items: [call] }} live={status === "inProgress"} sessionRef="ref_a" />,
+    source,
+  );
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(`${label} · a.md, b.md`);
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBeNull();
+});

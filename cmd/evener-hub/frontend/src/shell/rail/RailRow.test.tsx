@@ -3586,9 +3586,10 @@ describe("band row counts", () => {
     expect(within(title).getByText("prime-radiant")).toBeTruthy();
     expect(within(title).getByTestId("rail-row-why-host").textContent).toBe("Build box");
     expect(within(screen.getByTestId("rail-row-status")).getByText("prime-radiant")).toBeTruthy();
+    expect(within(screen.getByTestId("rail-row-status")).getByTestId("rail-row-signal")).toBe(signal);
     const signalLabel = within(signal).getByRole("img").getAttribute("aria-label");
     expect(accessibleName(title).replace(/\s*·\s*/, " · ")).toBe(
-      `Fix flaky test, prime-radiant · ${why.textContent}, ${signalLabel}, Build box, ${age.textContent}`,
+      `Fix flaky test, ${signalLabel}, prime-radiant · ${why.textContent}, Build box, ${age.textContent}`,
     );
     fireEvent.click(row?.firstElementChild as HTMLElement);
     expect(rowInfo.activate).toHaveBeenCalledTimes(1);

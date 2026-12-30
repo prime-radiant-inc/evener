@@ -494,7 +494,7 @@ test("mobile: a focused draft stays visible and composition suppression clears w
   // A saved draft does not hide the control, focused or not.
   await waitFor(() => expect(screen.getByTestId("next-needs-you")).toBeTruthy());
   expect(editor.textContent).toContain("keep this draft");
-  expect(screen.queryByTestId("flow-overlay-attention")).toBeNull();
+  expect(screen.getByTestId("flow-overlay-attention")).toBeTruthy();
   const composerForm = screen.getByTestId("composer-form");
   expect(
     screen.getByTestId("next-needs-you").compareDocumentPosition(composerForm) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -513,7 +513,7 @@ test("mobile: a focused draft stays visible and composition suppression clears w
   expect(screen.queryByTestId("flow-overlay-attention")).toBeNull();
   fireEvent.compositionEnd(editor);
   await waitFor(() => expect(screen.getByTestId("next-needs-you")).toBeTruthy());
-  expect(screen.getByTestId("next-needs-you").closest("[data-composer-footer]")).toBeTruthy();
+  expect(within(screen.getByTestId("flow-overlay-attention")).getByTestId("next-needs-you")).toBeTruthy();
   expect(readDraft("ref_a")).toBe("keep this draft");
 });
 
@@ -542,13 +542,13 @@ test("mobile: the queue stays above the composer when the scroll arrow appears",
   await screen.findByRole("textbox", { name: "Message" });
   await flushPendingTurnsProjectionForTests();
   await waitFor(() => expect(screen.getByTestId("next-needs-you")).toBeTruthy());
-  // The scroll arrow and inline queue occupy separate surfaces.
+  // Only the persistent queue adds clearance at the end of the transcript.
   stubScrolledAway(scrollRootOf(view.container));
   fireEvent.scroll(scrollRootOf(view.container));
   await screen.findByTestId("flow-overlay-pill");
-  expect(screen.queryByTestId("flow-overlay-attention")).toBeNull();
-  expect(screen.queryByTestId("transcript-end-clearance")).toBeNull();
-  expect(screen.getByTestId("next-needs-you").closest("[data-composer-footer]")).toBeTruthy();
+  expect(within(screen.getByTestId("flow-overlay-attention")).getByTestId("next-needs-you")).toBeTruthy();
+  expect(screen.getByTestId("transcript-end-clearance").style.height).toBe("96px");
+
   view.unmount();
 });
 
@@ -616,7 +616,7 @@ test("nothing floating: the stack and its slots stay unmounted", async () => {
   expect(screen.queryByTestId("transcript-end-clearance")).toBeNull();
 });
 
-test("desktop queue stays in the composer footer without reserving overlay space", async () => {
+test("desktop queue floats without a dedicated footer row", async () => {
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => attentionRead("ref_a"));
@@ -629,8 +629,8 @@ test("desktop queue stays in the composer footer without reserving overlay space
   await screen.findByTestId("composer-form");
   await flushPendingTurnsProjectionForTests();
 
-  expect((await screen.findByTestId("next-needs-you")).closest("[data-composer-footer]")).toBeTruthy();
-  expect(screen.queryByTestId("flow-overlay-stack")).toBeNull();
+  expect((await screen.findByTestId("next-needs-you")).closest("[data-composer-footer]")).toBeNull();
+  expect(within(screen.getByTestId("flow-overlay-stack")).getByTestId("next-needs-you")).toBeTruthy();
 });
 
 test("a visible pill mounts its slot without an empty attention slot below it or extra end clearance", async ({

@@ -5,6 +5,7 @@ import {
   type ItemModel,
   isInProgressStatus,
   type TurnModel,
+  toolStepWords,
 } from "@evener/appwire-client";
 
 const actions = new Map([
@@ -75,5 +76,6 @@ export function fileCallOutcome(item: ItemModel, turn?: TurnModel, cwd?: string,
   const isDenied = !!(failed && path && turn && denied(item, path, turn, cwd));
   const state = isDenied ? "denied" : failed ? "failed" : "requested";
   const verb = isDenied ? `${action} denied` : failed ? `${action} attempt` : `${action} requested`;
-  return { state, summary: path ? `${verb} · ${path}` : verb };
+  const target = item.toolName === "apply_patch" ? (toolStepWords(item).target ?? path) : path;
+  return { state, summary: target ? `${verb} · ${target}` : verb };
 }

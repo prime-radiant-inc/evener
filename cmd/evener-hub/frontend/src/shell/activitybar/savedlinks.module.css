@@ -27,16 +27,6 @@
 
 .links [role="radiogroup"] {
   width: 100%;
-  box-shadow: none;
-  background: var(--surface-inset);
-  border: none;
-  border-radius: var(--radius-control);
-}
-
-.links [role="radiogroup"] > span {
-  border: none;
-  border-radius: 6px;
-  box-shadow: none;
 }
 
 .links [role="radio"] {

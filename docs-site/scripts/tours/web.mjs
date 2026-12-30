@@ -185,7 +185,7 @@ export async function open(options) {
      await page.getByRole('menuitem',{name:'Project settings',exact:true}).click();
      await page.waitForURL(u=>u.pathname==='/settings/project'&&workspaceLabels(selectedWorkspace).includes(u.searchParams.get('cwd')));
      await page.getByRole('spinbutton', { name: 'Max rounds', exact: true }).fill(String(args.value));
-     await page.getByRole('button', { name: 'Save launch defaults', exact: true }).click();
+     await page.getByTestId('save-defaults').click();
      await page.locator('[data-testid="launch-config-status"][data-state="saved"]').waitFor();
      return {events:await page.evaluate(()=>window.__evenerProjectNavigation?.events??[])};
      } catch(error) {

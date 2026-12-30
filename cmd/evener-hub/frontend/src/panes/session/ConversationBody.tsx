@@ -67,6 +67,7 @@ import { TopNotesPanel } from "./chrome/TopNotesPanel";
 import { ColdStartSkeleton, useColdStartSkeleton } from "./coldStart";
 import { AskDock, AskDockAnnouncements, useAskDockActivationEpoch, useAskDockPending } from "./composer/askDock";
 import { Composer } from "./composer/Composer";
+import { useLandscapePhoneLayout } from "./composer/narrowComposer";
 import {
   useBlockedMessageEntries,
   useCanceledMessageEntries,
@@ -365,6 +366,7 @@ function LiveConversationBody({
   const restartPending = useThreadsStore((s) => s.restartBlockingObligations.has(ref));
   const mutationStateAuthoritative = useThreadsStore((s) => s.mutationAuthorityRefs.has(ref));
   const isMobile = useIsMobile();
+  const landscapePhone = useLandscapePhoneLayout();
   const notesExpanded = useTopNotesExpanded(ref);
 
   // While any question batch is pending, the answering surface is the
@@ -773,6 +775,10 @@ function LiveConversationBody({
   // stack and its announcements mount (the steering-ghost spec §2 rule,
   // extended to every pending family).
   const showDormantSurface = isDormantTranscript(model.turns) && !pendingRowsVisible;
+  // Share an existing work row. Otherwise let the transcript scroll beside the control.
+  const inlineQueue =
+    showDormantSurface ||
+    (!isMobile && !landscapePhone && !!(model.tasks?.current?.description?.trim() || model.goal?.objective?.trim()));
   const dormantSurface = showColdStartSkeleton ? (
     <ColdStartSkeleton />
   ) : (
@@ -864,6 +870,7 @@ function LiveConversationBody({
             />
           )
         }
+        attentionOverlay={inlineQueue ? undefined : queue}
         liveOverlay={pendingDecision ? undefined : scrollControl}
         onOverlayHeightChange={handleOverlayHeightChange}
         listRef={virtualListRef}
@@ -949,7 +956,7 @@ function LiveConversationBody({
             transcript row in the live-edge trailing region (the
             one-rendering rule), so the composer's measure row carries no
             message renderings. */}
-        {(recoveryOwnerRef || !seat.composerSource) && queue}
+        {inlineQueue && (recoveryOwnerRef || !seat.composerSource) && queue}
         {agentBar}
         {recoveryOwnerRef
           ? !agentBar && (
@@ -963,7 +970,7 @@ function LiveConversationBody({
                 ref={ref}
                 paneId={seat.viewFallbackId}
                 source={seat.composerSource}
-                attention={queue}
+                attention={inlineQueue ? queue : undefined}
                 submission={submission}
                 focused={seat.focused}
                 mountAutofocus={seat.mountAutofocus}

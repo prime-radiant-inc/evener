@@ -591,7 +591,8 @@ If none qualify it focuses the list itself. Escape returns focus to More.
 Scrolling inside the list keeps it open. Outside clicks, outer scrolling,
 and resizing dismiss it without forcing focus back to More.
 
-Needs you sits in the composer footer above the input. On desktop
+Needs you floats above the input with clearance at the end of the transcript.
+It shares the desktop work row when a task or goal is visible. On desktop
 it stays in the main conversation. On phones it follows the visible
 conversation and disappears in the agent inspector. A pending question,
 approval or permission request hides it until the decision is resolved.

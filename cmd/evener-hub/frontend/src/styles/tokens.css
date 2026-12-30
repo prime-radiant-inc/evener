@@ -68,6 +68,9 @@
   --danger-bg: color-mix(in oklab, var(--danger) 15%, var(--surface-1));
   --danger-edge: color-mix(in oklab, var(--danger) 40%, var(--edge));
   --accent-bg: color-mix(in oklab, var(--accent) 15%, var(--surface-1));
+  --segment-track: transparent;
+  --segment-selected: var(--accent-bg);
+  --segment-ink: var(--accent-ink);
   --accent-edge: color-mix(in oklab, var(--accent) 40%, var(--edge));
   --selection-bg: color-mix(in oklab, var(--accent) 40%, var(--surface-1));
 
@@ -344,6 +347,9 @@
   --danger-bg: color-mix(in oklab, var(--danger) 15%, var(--surface-1));
   --danger-edge: color-mix(in oklab, var(--danger) 40%, var(--edge));
   --accent-bg: color-mix(in oklab, var(--accent) 15%, var(--surface-1));
+  --segment-track: transparent;
+  --segment-selected: var(--accent-bg);
+  --segment-ink: var(--accent-ink);
   --accent-edge: color-mix(in oklab, var(--accent) 40%, var(--edge));
   --selection-bg: color-mix(in oklab, var(--accent) 40%, var(--surface-1));
 

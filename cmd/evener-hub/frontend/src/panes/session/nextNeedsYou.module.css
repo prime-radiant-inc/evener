@@ -37,7 +37,7 @@
   color: var(--ink-hi);
 }
 @container (min-width: 560px) {
-  .root { max-width: 46%; }
+  .root { max-width: var(--queue-max, 100%); }
 }
 @media (max-width: 899px) {
   .root button { min-height: 44px; }

@@ -210,11 +210,8 @@ function RowGutter({ className, testId, children }: { className: string; testId:
 
 // The status dot, shared by session and project rows. Renders ONLY for a
 // signal state - working / needs-you / failed - and holds no space otherwise.
-// Compact rows seat it first in the title line, outdented by .signal's
-// negative margin into the row's leading padding, so a dotted row's title and
-// a quiet row's title start at the same x. Three-line rows seat it at the
-// head of the metadata line instead (.flatMeta .signal cancels the outdent),
-// inline just before the age, so the title and status text keep the full row
+// Live rows lead the intent with the same slot for every signal. Project
+// rows use the title gutter in compact mode and metadata in three-line mode.
 // width.
 function Signal({ state }: { state: CadenceState }) {
   if (!SIGNAL_STATES.has(state)) return null;
@@ -1070,8 +1067,8 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
   const compactLive = node.live !== undefined && !flat;
   const metaProject = compactLive ? undefined : project;
   const hasMetadata = hasAge || Boolean(metaProject) || host !== undefined;
-  const showSpinner = node.live !== undefined && signalState === "working";
-  const signalInMeta = threeLine && hasSignal && !showSpinner;
+  const signalByIntent = node.live !== undefined && hasSignal;
+  const signalInMeta = threeLine && hasSignal && !signalByIntent;
   const metadata =
     threeLine && (hasMetadata || signalInMeta) ? (
       <span className={`${CLASS.meta} ${CLASS.flatMeta}`} data-signal-only={!hasMetadata || undefined}>
@@ -1116,7 +1113,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
               <span data-testid="rail-row-status" className={CLASS.flatStatus}>
                 <MetadataSeparator />
                 <span className={CLASS.statusLine}>
-                  {showSpinner && (
+                  {signalByIntent && (
                     <>
                       <Signal state={signalState} />
                       <MetadataSeparator />
