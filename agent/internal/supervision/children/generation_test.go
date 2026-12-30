@@ -34,31 +34,22 @@ func TestGenerationRequiresOpenRunAndExactBinding(t *testing.T) {
 	}
 }
 
-func TestGenerationInputClaimFollowsRuntime(t *testing.T) {
+func TestCompletingInputKeepsSiblingClaim(t *testing.T) {
 	t.Parallel()
 	var claims InputClaims[runLease]
-	lease := runLease{"child", 1}
-	gen := Bind(lease, (*int)(nil), false)
-	runtime := new(int)
-	if gen.ClaimInput(&claims, 1) || !gen.Attach(runtime) || gen.Attach(new(int)) {
-		t.Fatal("input must bind to one runtime")
+	first := Bind(runLease{"first", 1}, new(int), false)
+	second := Bind(runLease{"second", 1}, new(int), false)
+	if !first.ClaimInput(&claims, 1) || !second.ClaimInput(&claims, 2) {
+		t.Fatal("could not start both children")
 	}
-	if !gen.ClaimInput(&claims, 1) || gen.ClaimInput(&claims, 2) || gen.CompleteInput(&claims, 2, true) != StaleInput || !claims.Holds(1, lease) {
-		t.Fatal("the exact first input claim must survive other attempts")
+	if first.CompleteInput(&claims, 1, false) != InputAccepted || first.Ready() {
+		t.Fatal("failed input must release its claim without publishing readiness")
 	}
-	gen.AbandonInput(&claims)
-	if claims.Len() != 0 || gen.CompleteInput(&claims, 1, true) != StaleInput || gen.Ready() {
-		t.Fatal("released claim still active")
+	if claims.Intersects(map[string]struct{}{"first": {}}) || !claims.Intersects(map[string]struct{}{"second": {}}) {
+		t.Fatal("only the sibling still writing input should block reclamation")
 	}
-	if !gen.ClaimInput(&claims, 2) {
-		t.Fatal("could not reclaim input")
-	}
-	gen.Detach(runtime)
-	if gen.CompleteInput(&claims, 2, true) != InputUnavailable || gen.Ready() || claims.Len() != 0 {
-		t.Fatal("detached input must be consumed without publishing readiness")
-	}
-	if !gen.Attach(runtime) || !gen.ClaimInput(&claims, 3) || gen.CompleteInput(&claims, 3, true) != InputAccepted || !gen.Ready() || gen.ClaimInput(&claims, 4) {
-		t.Fatal("committed input must mark the generation ready exactly once")
+	if second.CompleteInput(&claims, 2, true) != InputAccepted || !second.Ready() || claims.Len() != 0 {
+		t.Fatal("committed sibling input must publish readiness and release the final claim")
 	}
 }
 

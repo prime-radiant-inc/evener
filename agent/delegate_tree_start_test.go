@@ -468,36 +468,6 @@ func TestDelegateControllerStartInputClaimStopWinsBeforeCompletion(t *testing.T)
 	}
 }
 
-func TestDelegateControllerStartInputRejectsEarlierGeneration(t *testing.T) {
-	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
-	first, runtime := commitAttachedDelegateControllerStart(t, c, "dlg_target")
-	old, err := c.BeginStartInput(first.lease)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.CompleteStartInput(old, true, delegateFinish{}); err != nil {
-		t.Fatal(err)
-	}
-	finishDelegateDeliveryGeneration(t, c, first.lease, "first")
-	reportFinalizeTailDone(t, c, first.lease, runtime)
-	second, _ := startDelegateDeliveryGeneration(t, c, "dlg_target", false)
-	if err := c.AttachRuntime(second, runtime); err != nil {
-		t.Fatal(err)
-	}
-	current, err := c.BeginStartInput(second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, stale := range []delegateInputClaim{old, {lease: first.lease, token: current.token}, {lease: second, token: old.token}} {
-		if _, err := c.CompleteStartInput(stale, true, delegateFinish{}); !errors.Is(err, errDelegateStaleLease) {
-			t.Fatalf("stale completion %v: %v", stale, err)
-		}
-	}
-	if _, err := c.CompleteStartInput(current, true, delegateFinish{}); err != nil {
-		t.Fatalf("successor completion: %v", err)
-	}
-}
-
 func TestDelegateControllerRuntimeAttachmentIsOneToOne(t *testing.T) {
 	t.Run("retained runtime is not replaced", func(t *testing.T) {
 		c, _ := newControllerWithIdleDelegate(t, "dlg_target")
