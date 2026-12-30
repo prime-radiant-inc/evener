@@ -27,7 +27,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { computeTextDigest, type WebInputAttachment } from "../../stores/attachmentHydration";
 import { createSecureUUID } from "../../stores/secureUUID";
 import { createAttachmentStore, removeAttachmentsByStagedId } from "../session/composer/attachments/useAttachments";
-import { patchSelectionText, type SkillEditorValue } from "../session/composer/skillDocument";
+import { patchSelectionText, type SkillEditorValue, submissionMentions } from "../session/composer/skillDocument";
 import type { SessionInstanceSelection } from "./instanceAvailability";
 import { resolveInitialDefaults } from "./spawnDefaults";
 import {
@@ -413,7 +413,7 @@ function byName(settings: object): [string, unknown][] {
 export function startFormKey(cwd: string, form: StartForm, attachments: StartFormAttachments): string {
   const { env, ...overrides } = form.advancedOverrides;
   // File mentions are editing-only identity, as in spawnRequestFingerprint.
-  const mentions = form.mentions?.filter((mention) => mention.kind !== "file") ?? [];
+  const mentions = wireMentions(form.mentions);
   return computeTextDigest(
     JSON.stringify([
       cwd,
@@ -441,19 +441,30 @@ function bodyFormKey(body: SavedSpawnBody): string {
   return startFormKey(body.cwd, body.fields, body.attachments);
 }
 
+function wireMentions(mentions: readonly ComposerMention[] | undefined): readonly ComposerMention[] {
+  return mentions?.filter((mention) => mention.kind !== "file") ?? [];
+}
+
 /** What the person would lose with a record: the words, the attachments and the
  * identity of an unanswered Start. */
 function messageParts(
-  fields: Pick<DraftFields, "prompt" | "skillNames" | "commandNames">,
+  fields: Pick<DraftFields, "prompt" | "skillNames" | "commandNames" | "mentions">,
   stagedIds: readonly string[],
 ): readonly unknown[] {
-  return [fields.prompt, fields.skillNames, fields.commandNames, stagedIds];
+  const mentions =
+    submissionMentions({
+      text: fields.prompt,
+      skillNames: fields.skillNames,
+      commandNames: fields.commandNames,
+      mentions: fields.mentions,
+    }) ?? [];
+  return [fields.prompt, fields.skillNames, fields.commandNames, mentions, stagedIds];
 }
 
 /** The shared message a launch carried, for clearing every folder's saved copy
  * once the hub has accepted it. */
 export function spawnMessageKey(
-  fields: Pick<DraftFields, "prompt" | "skillNames" | "commandNames">,
+  fields: Pick<DraftFields, "prompt" | "skillNames" | "commandNames" | "mentions">,
   stagedIds: readonly string[],
 ): string {
   return JSON.stringify(messageParts(fields, stagedIds));

@@ -15,6 +15,7 @@ import {
   selectSpawnDirectory,
   setDraftField,
   spawnDraftsStore,
+  spawnMessageKey,
   updateSpawnPrompt,
 } from "./spawnDrafts";
 
@@ -26,6 +27,25 @@ beforeEach(() => {
 afterEach(() => {
   localStorage.clear();
   resetSpawnDraftsForTests();
+});
+
+describe("spawnMessageKey", () => {
+  test("ignores the redundant skill offset a file mention emits", () => {
+    const plain = {
+      prompt: "/same @src/app.go",
+      skillNames: ["same"],
+      commandNames: [],
+      mentions: undefined,
+    };
+    const completed = {
+      ...plain,
+      mentions: [
+        { kind: "skill" as const, name: "same", offset: 0 },
+        { kind: "file" as const, name: "src/app.go", offset: 6 },
+      ],
+    };
+    expect(spawnMessageKey(completed, [])).toBe(spawnMessageKey(plain, []));
+  });
 });
 
 describe("modelChoiceRevision", () => {

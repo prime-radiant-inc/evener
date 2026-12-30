@@ -696,6 +696,15 @@ function SpawnForm({
   const [commandNames] = useDraftField(draft, "commandNames");
   const [mentions] = useDraftField(draft, "mentions");
   const [stagedImageRanges] = useDraftField(draft, "stagedImageRanges");
+  // Markers that once had a tracked spelling keep that provenance after the
+  // text change removes their range, so a late start cleanup does not fall
+  // back to deleting an identical literal the person typed.
+  const positionedStagedMarkers = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    for (const range of stagedImageRanges ?? []) {
+      positionedStagedMarkers.current.add(attachmentMarkerKey(range.kind, range.marker));
+    }
+  }, [stagedImageRanges]);
   const [missingAttachments] = useDraftField(draft, "missingAttachments");
   const [omittedForm, setOmittedForm] = useDraftField(draft, "omittedForm");
   const [selectionRestoreRevision] = useDraftField(draft, "selectionRestoreRevision");
@@ -1197,6 +1206,16 @@ function SpawnForm({
         draft.fields.setState((fields) => ({ selectionRestoreRevision: fields.selectionRestoreRevision + 1 }));
       if (isCurrentDraft()) cursorRef.current = cursor;
     },
+    stagedRangeFor: (marker, kind) => ({
+      range: (draft.fields.getState().stagedImageRanges ?? []).find(
+        (item) => item.marker === marker && (kind === undefined || (item.kind ?? "image") === kind),
+      ),
+      positioned:
+        kind === undefined
+          ? positionedStagedMarkers.current.has(`image:${marker}`) ||
+            positionedStagedMarkers.current.has(`file:${marker}`)
+          : positionedStagedMarkers.current.has(`${kind}:${marker}`),
+    }),
   };
   // The menu is only ever open when a token matched AND the merged catalog
   // has at least one fuzzy label hit for it - a matched-but-empty token
@@ -2566,7 +2585,7 @@ function SpawnForm({
   const sessionModelExcluded = usesEvenerModels && (modelDecision.excluded || modelDecision.secondaryExcluded);
 
   function captureLaunchPrompt() {
-    const { prompt, promptRevision, pendingShares, skillNames, commandNames } = draft.fields.getState();
+    const { prompt, promptRevision, pendingShares, skillNames, commandNames, mentions } = draft.fields.getState();
     // Snapshot settled attachments and their tile keys together with the prompt
     // before directory preflight or creation awaits, so anything staged during
     // the wait stays in the draft rather than riding the earlier launch.
@@ -2577,7 +2596,7 @@ function SpawnForm({
     const attachmentStagedIds = new Set(stagedIdsOf(carriedTiles));
     return {
       revision: promptRevision,
-      message: spawnMessageKey({ prompt, skillNames, commandNames }, [...attachmentStagedIds]),
+      message: spawnMessageKey({ prompt, skillNames, commandNames, mentions }, [...attachmentStagedIds]),
       shareIds: pendingShares
         .filter((share) => shareIsPlaced(share, prompt, attachmentStagedIds))
         .map((share) => share.id),
@@ -2941,6 +2960,7 @@ function SpawnForm({
         updatePrompt("");
       }
       attachments.clearSubmitted(survivingSubmittedAttachmentMarkers(submission));
+      if (draft.fields.getState().prompt === "") positionedStagedMarkers.current.clear();
     });
     if (builtinMatch && builtinMatch.command.id === "goal") {
       // Post-start application runs AFTER navigation below: awaiting goal/set
