@@ -281,11 +281,16 @@ also captures one [tool advertisement](../../agent/internal/toolcatalog/advertis
 so the list sent to the model and the byte count used for admission agree.
 
 `session_model_call.go` builds and dispatches the request and `session_stream.go`
-decodes the stream. The [model round](../../agent/internal/model/round.go)
+routes stream events. The [preview decoder](../../agent/internal/model/preview.go)
+and [partial response reader](../../agent/internal/model/salvage.go) share a
+scanner for strings split across argument fragments.
+The [model round](../../agent/internal/model/round.go)
 keeps evidence from the primary, continuation recovery and fallbacks. If
 the round fails, [settlement](../../agent/internal/model/settlement.go) considers
 all those attempts so a short fallback cannot displace a longer partial reply.
-`session_tool_round.go` and `session_tools_*.go` execute tools.
+`session_tool_round.go` and `session_tools_*.go` execute tools. The native run
+tracks [repeated calls](../../agent/internal/turn/tool_loops.go) in execution
+order until the input ends.
 `agent/internal/contextmgr` backs `ManageContext` compaction.
 
 [Code Mode result history](../../agent/internal/codemode/result_history.go)
