@@ -1,10 +1,10 @@
+import { hostIdOf, LOCAL_HOST } from "@evener/appwire-client";
 import {
   createDocumentReadDemand,
   DOC_IMAGE_MAX_BYTES,
   type DocFileContent,
   DocFileError,
   type DocFileErrorKind,
-  type DocPort,
   type DocumentReadDemand,
   docImageReadURL,
   type FileReference,
@@ -14,7 +14,7 @@ import {
 import { useLayoutEffect, useRef, useState } from "react";
 import { usePaneDocument } from "../../shell/paneDocument";
 import { connectionStore, onConnectionNotification, readyConnectionTransition } from "../../stores/connection";
-import { browserDocPort } from "./browserDocPort";
+import { browserDocPort, type PreviewPort } from "./browserDocPort";
 
 export interface DocumentReadState {
   readonly content: DocFileContent | undefined;
@@ -43,7 +43,7 @@ export function useDocumentRead(
   reference: FileReference,
   reopen: number,
   visible: boolean,
-  port: DocPort = browserDocPort,
+  port: PreviewPort = browserDocPort,
   watchChanges = false,
 ): DocumentReadState {
   const paneDocument = usePaneDocument();
@@ -81,27 +81,43 @@ export function useDocumentRead(
           ...next,
         }));
       };
-      const scheduleRecheck = () => {
-        recheck = setTimeout(() => {
-          if (canPublish()) owner.refresh();
-        }, 3000);
+      const target = captured.reference;
+      const mutable =
+        watchChanges && !isImagePath(target.path) && target.expectedSha === undefined && target.root !== "attached";
+      const probeRemote = mutable && hostIdOf(captured.session) !== LOCAL_HOST && !!captured.port.version;
+      const version = async () => {
+        try {
+          return await captured.port.version?.(captured.session, target.readTarget);
+        } catch {
+          return null;
+        }
+      };
+      const scheduleRecheck = (baseline?: string | null) => {
+        recheck = setTimeout(
+          async () => {
+            if (!canPublish()) return;
+            if (baseline && (await version()) === baseline) {
+              if (canPublish()) scheduleRecheck(baseline);
+              return;
+            }
+            if (canPublish()) owner.refresh();
+          },
+          probeRemote && !baseline ? 60000 : 3000,
+        );
       };
       const readRawFile = async (): Promise<RawRead> => {
         try {
+          // Read metadata first so a write racing the preview cannot be
+          // mistaken for a version whose bytes we already have.
+          const baseline = probeRemote ? await version() : undefined;
+          if (!canPublish()) return { outcome: "success" };
           const content = await readDocFile(captured.session, captured.reference.readTarget, captured.port, {
             expectedSha: captured.reference.expectedSha,
           });
           publish({ content });
-          if (
-            watchChanges &&
-            canPublish() &&
-            !content.binary &&
-            !isImagePath(captured.reference.path) &&
-            captured.reference.expectedSha === undefined &&
-            captured.reference.root !== "attached"
-          ) {
+          if (mutable && canPublish() && !content.binary) {
             watchedIdentity = captured.identity;
-            scheduleRecheck();
+            scheduleRecheck(baseline);
           } else {
             watchedIdentity = undefined;
           }

@@ -62,6 +62,7 @@ function thread(cwd = "/work/a"): Thread {
 let cwd: string;
 let client: FakeClient;
 let requests: URL[];
+let probes: URL[];
 let answer: (request: IncomingMessage, response: ServerResponse) => void;
 let closeHTTP: () => Promise<void>;
 const nativeFetch = globalThis.fetch;
@@ -95,6 +96,7 @@ beforeEach(async () => {
   resetWorkspaceStoreForTests();
   cwd = "/work/a";
   requests = [];
+  probes = [];
   images = [];
   client = new FakeClient("ready");
   client.on("thread/read", () => ({ thread: thread(cwd) }));
@@ -107,7 +109,14 @@ beforeEach(async () => {
   const server = createServer((request, response) => {
     // Do not leave native fetch pooled sockets alive across fixture retirement.
     response.setHeader("Connection", "close");
-    requests.push(new URL(request.url ?? "", "http://fixture"));
+    const url = new URL(request.url ?? "", "http://fixture");
+    if (request.method === "HEAD") {
+      probes.push(url);
+      response.setHeader("X-Doc-Version", "stable");
+      response.end();
+      return;
+    }
+    requests.push(url);
     answer(request, response);
   });
   const origin = await listenHTTP(server);
@@ -369,6 +378,9 @@ test.each([false, true])("restore hydrates the saved session (with origin %s)", 
   expect(
     client.calls.filter((call) => call.method === "thread/read").map((call) => (call.params as { ref: string }).ref),
   ).toEqual([ref]);
+  expect(probes[0]?.searchParams.get("format")).toBe("download");
+  expect(probes[0]?.searchParams.get("session")).toBe(ref);
+  expect(probes[0]?.searchParams.get("path")).toBe("/work/a/plan.md");
   expect(requests[0]?.searchParams.get("path")).toBe("/work/a/plan.md");
   expect(documentPaneState(pane)?.reference?.cwd).toBe("/work/a");
   view.unmount();
