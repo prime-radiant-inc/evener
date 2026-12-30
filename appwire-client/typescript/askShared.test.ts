@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
+import { type AskResolution, composeAskAnswers } from "./askAnswers";
 import { answeredAskUserReply, answeredAskUserSuffix, parseAskUserQuestions } from "./askShared";
 import type { ItemModel, ThreadModel, TurnModel } from "./model";
 
@@ -278,6 +279,57 @@ test("answeredAskUserSuffix strips a trailing note from the recap", () => {
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION) });
   const reply = answered('1. [Deploy?] → "Yes" — note: "ship it now"');
   expect(answeredAskUserSuffix(threadModel([ask, reply]), ask)).toBe(' — answered: "Yes"');
+});
+
+function composedRecap(resolution: AskResolution, note = "") {
+  const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION) });
+  const reply = userMessage({ text: composeAskAnswers([{ header: "Deploy?", resolution, note }]) });
+  const model = threadModel([ask, reply]);
+  return {
+    suffix: answeredAskUserSuffix(model, ask),
+    coversReply: answeredAskUserReply(model, ask) === reply,
+  };
+}
+
+test.each<{ name: string; resolution: AskResolution; answer: string }>([
+  {
+    name: "Other free text",
+    resolution: { kind: "free", text: "Yes — note: only on staging" },
+    answer: 'free text: "Yes — note: only on staging"',
+  },
+  {
+    name: "free text with the marker between escaped quotes",
+    resolution: { kind: "free", text: 'Keep "Yes — note: only on staging" for now' },
+    answer: 'free text: "Keep \\"Yes — note: only on staging\\" for now"',
+  },
+  {
+    name: "a choice label",
+    resolution: { kind: "option", labels: ["Yes — note: only on staging"] },
+    answer: '"Yes — note: only on staging"',
+  },
+])("a literal note marker in $name survives the composed recap", ({ resolution, answer }) => {
+  const recap = composedRecap(resolution);
+  expect(recap.suffix).toBe(` — answered: ${answer}`);
+  expect(recap.coversReply).toBe(true);
+});
+
+test.each<{ name: string; note: string }>([
+  { name: "a plain note", note: "only on staging" },
+  { name: "a note containing another marker", note: "only on staging — note: then production" },
+  { name: "a note containing escaped quotes and a marker", note: 'wait for "prod — note: hold"' },
+])("$name is omitted from the composed recap", ({ note }) => {
+  const recap = composedRecap({ kind: "option", labels: ["Yes"] }, note);
+  expect(recap.suffix).toBe(' — answered: "Yes"');
+  expect(recap.coversReply).toBe(false);
+});
+
+test("a genuine trailing note does not truncate an answer containing a literal marker", () => {
+  const recap = composedRecap(
+    { kind: "free", text: 'Keep "Yes — note: only on staging" for now' },
+    "wait for the freeze",
+  );
+  expect(recap.suffix).toBe(' — answered: free text: "Keep \\"Yes — note: only on staging\\" for now"');
+  expect(recap.coversReply).toBe(false);
 });
 
 test("answeredAskUserSuffix labels each answer by header when a call carries multiple questions", () => {
