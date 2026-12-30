@@ -80,9 +80,8 @@ func TestInjectPostToolSteering_PersistsTaskReminderKind(t *testing.T) {
 	s.totalRounds = 25
 	s.mu.Unlock()
 
-	var toolSigs []string
-	var toolSigFailed []bool
-	if _, err := s.injectPostToolSteering(context.Background(), nil, nil, &toolSigs, &toolSigFailed); err != nil {
+	var loops turn.ToolLoops
+	if _, err := s.injectPostToolSteering(context.Background(), nil, nil, &loops); err != nil {
 		t.Fatalf("injectPostToolSteering: %v", err)
 	}
 
@@ -114,11 +113,10 @@ func TestInjectPostToolSteering_LoopDetectionKeepsVisionCleanupOwnedUntilDrainCo
 		{Name: "read_file", Arguments: json.RawMessage(`{"file_path":"same"}`)},
 	}
 	results := []tool.ExecResult{{}, {}}
-	var toolSigs []string
-	var toolSigFailed []bool
+	var loops turn.ToolLoops
 	drainErr := errors.New("watch drain failed")
 	ctx := context.WithValue(context.Background(), sessionToolRoundHooksKey{}, sessionToolRoundHooks{drainErr: drainErr})
-	if _, err := s.injectPostToolSteering(ctx, calls, results, &toolSigs, &toolSigFailed); !errors.Is(err, drainErr) {
+	if _, err := s.injectPostToolSteering(ctx, calls, results, &loops); !errors.Is(err, drainErr) {
 		t.Fatalf("injectPostToolSteering error = %v, want %v", err, drainErr)
 	}
 

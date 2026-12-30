@@ -234,7 +234,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 			}
 			return turn.End(reply, err)
 		}
-		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, nil, nil, &run.toolSigs, &run.toolSigFailed)
+		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, nil, nil, &run.loops)
 		if steerErr != nil {
 			return turn.End("", steerErr)
 		}

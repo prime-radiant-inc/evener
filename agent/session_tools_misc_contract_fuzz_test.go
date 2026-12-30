@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testfs"
@@ -247,13 +248,12 @@ func stmRunRoundContracts(t *testing.T, program []byte) {
 	}
 
 	s.Steer("queued " + value)
-	var sigs []string
-	var sigFailed []bool
-	if _, err := s.injectPostToolSteering(ctx, calls, nil, &sigs, &sigFailed); err != nil {
+	var loops turn.ToolLoops
+	if _, err := s.injectPostToolSteering(ctx, calls, nil, &loops); err != nil {
 		t.Fatalf("inject post-tool steering: %v", err)
 	}
-	if len(sigs) != len(calls) {
-		t.Fatalf("tool signatures = %#v, want %d", sigs, len(calls))
+	if len(loops) != len(calls) {
+		t.Fatalf("tool signatures = %#v, want %d", loops, len(calls))
 	}
 	if !stmHistoryContains(stmHistory(s), "queued "+value) {
 		t.Fatalf("queued steering was not persisted in history: %#v", stmHistory(s))

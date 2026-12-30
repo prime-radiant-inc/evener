@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/llm"
@@ -77,9 +78,8 @@ func TestSwapEnvAndRefresh_UpdatesEnvInfoAndPromptCache(t *testing.T) {
 		t.Errorf("cachedSystemPrompt does not stay byte-identical across the swap:\n%s", prompt)
 	}
 	// The next round of this same turn is where the move has to reach the model.
-	var toolSigs []string
-	var toolSigFailed []bool
-	if _, err := sess.injectPostToolSteering(t.Context(), nil, nil, &toolSigs, &toolSigFailed); err != nil {
+	var loops turn.ToolLoops
+	if _, err := sess.injectPostToolSteering(t.Context(), nil, nil, &loops); err != nil {
 		t.Fatalf("injectPostToolSteering: %v", err)
 	}
 	environment := lastTurnOfKind(t, sess, schema.TurnEnvironment)

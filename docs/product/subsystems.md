@@ -623,13 +623,17 @@ One [native run](../../agent/turn_run.go) lasts for one input. Its
 [round driver](../../agent/internal/turn/rounds.go) decides when to repeat,
 advance or end a round. The [session](../../agent/session_lifecycle.go) makes
 the model call, handles the [response](../../agent/turn_round.go) and tracks
-[tool progress](../../agent/turn_tools.go). The driver counts tool rounds,
-server continuations and empty or bare-text retries separately. A
+[tool progress](../../agent/turn_tools.go). The run checks for [repeated tool calls](../../agent/internal/turn/tool_loops.go)
+across rounds of that input. The driver counts tool rounds, server continuations
+and empty or bare-text retries separately. A
 [provider attempt](../../agent/turn_attempt.go) uses the model selected for
 that attempt, so a quota retry can switch models within the same turn.
 The [prepared call](../../agent/prepared_model_call.go) carries that attempt's
 priced request and original inputs for fallback. The [model round](../../agent/internal/model/round.go)
 keeps retry evidence across routes and selects the best partial reply.
+Each [streamed tool call](../../agent/internal/model/preview.go) tracks its own
+preview. If the stream fails, [salvage](../../agent/internal/model/salvage.go)
+recovers text and unfinished arguments without executing the call.
 [Responses planning](../../agent/internal/model/continuation.go) chooses between
 full history and the turns after a [matching response](../../agent/internal/model/continuation_anchor.go).
 The model decides [which group runs next](../../agent/internal/model/fallback.go)

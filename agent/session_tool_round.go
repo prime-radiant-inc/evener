@@ -472,51 +472,33 @@ func (s *Session) notifyStrategyAfterAction(ctx context.Context) error {
 }
 
 // injectPostToolSteering runs the post-tool-round bookkeeping that may inject
-// steering before the next model call: it appends the round's tool-call signatures
-// to toolSigs and whether each call failed to toolSigFailed, runs loop detection,
+// steering before the next model call: it checks for repeated tool calls,
 // drains queued steering messages, and injects any task reminder. The bool return
 // asks the turn loop to yield after a watch frame is handed to an observer and no
 // callback steering is ready yet.
-func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCallData, results []tool.ExecResult, toolSigs *[]string, toolSigFailed *[]bool) (bool, error) {
-	// Loop detection: track per-call signatures and check for repeating patterns.
-	// Results match calls positionally, as persistToolResults does. A length
-	// mismatch means the round was aborted before every call produced a result,
-	// so nothing in it is judged a failure rather than guessing which call is which.
-	haveResults := len(results) == len(calls)
-	lastFailure := ""
-	for i, call := range calls {
-		// RawArguments is always empty here: calls come from resp.ToolCalls()
-		// (value copies), before conversation.AssistantHistoryMessage sets RawArguments.
-		*toolSigs = append(*toolSigs, loopToolSignature(call.Name, call.Arguments))
-		failed := haveResults && results[i].IsError
-		*toolSigFailed = append(*toolSigFailed, failed)
-		if failed {
-			lastFailure = results[i].Output
-		}
-	}
-	if len(calls) > 0 && s.cfg.EnableLoopDetection != nil && *s.cfg.EnableLoopDetection {
-		if detectLoop(*toolSigs, s.cfg.LoopDetectionWindow) {
-			s.mu.Lock()
-			s.loopDetectionCount++
-			count := s.loopDetectionCount
-			s.mu.Unlock()
+func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCallData, results []tool.ExecResult, loops *turn.ToolLoops) (bool, error) {
+	enabled := s.cfg.EnableLoopDetection != nil && *s.cfg.EnableLoopDetection
+	loop := loops.Observe(calls, results, enabled, s.cfg.LoopDetectionWindow)
+	if loop.Detected {
+		// The count spans inputs and advances even when an all-failed loop
+		// calls for a structural intervention instead of the next tier.
+		s.mu.Lock()
+		s.loopDetectionCount++
+		count := s.loopDetectionCount
+		s.mu.Unlock()
 
-			// A window with no successes in it needs a structural intervention, not
-			// more reasoning effort. The count still advances so a later mixed loop
-			// escalates from the right tier.
-			var warning string
-			if allFailed(*toolSigFailed, s.cfg.LoopDetectionWindow) {
-				warning = failureLoopIntervention(*toolSigs, s.cfg.LoopDetectionWindow, lastFailure)
-			} else {
-				warning = s.stuckEscalation(count)
-			}
-			if abortErr := s.withResponseSideEffects(ctx, func() {
-				s.emit(events.LoopDetectionData{Message: warning})
-				s.appendSteeringTurn(warning, events.SteeringKindLoopDetected)
-			}); abortErr != nil {
-				s.removeAllTurnOwnedSteering()
-				return false, abortErr
-			}
+		var warning string
+		if loop.Failure != nil {
+			warning = failureLoopIntervention(*loop.Failure)
+		} else {
+			warning = s.stuckEscalation(count)
+		}
+		if abortErr := s.withResponseSideEffects(ctx, func() {
+			s.emit(events.LoopDetectionData{Message: warning})
+			s.appendSteeringTurn(warning, events.SteeringKindLoopDetected)
+		}); abortErr != nil {
+			s.removeAllTurnOwnedSteering()
+			return false, abortErr
 		}
 	}
 

@@ -1,6 +1,6 @@
 //go:build evenerfuzz
 
-package agent
+package model
 
 import (
 	"encoding/json"
@@ -8,14 +8,6 @@ import (
 	"unicode/utf8"
 )
 
-// partialJSONStringField / unquoteJSONUnicodeEscape are the lenient, streaming
-// JSON string-field extractor session_stream.go uses to pull a named field
-// (e.g. an assistant text or a model id) out of a possibly-truncated response
-// body while the stream is still arriving. They hand-roll a JSON string scanner
-// (quote handling, `\/`, `\uXXXX` with surrogate-pair decoding, strconv escape
-// fallback) rather than json.Unmarshal, because the body may be cut mid-string.
-// That hand-rolled path eats untrusted bytes and had no fuzz coverage.
-//
 // FuzzAcPartialJSONStringField asserts three properties:
 //
 //   - never-panic + determinism: the extractor and the escape decoder run twice
