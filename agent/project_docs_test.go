@@ -4,11 +4,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/envvars/userdirs"
 )
 
@@ -19,14 +20,9 @@ func TestLoadProjectDocs_WalksFromGitRootToWorkingDir_InDepthOrder(t *testing.T)
 
 	// Working directory is nested inside the repo.
 	nested := filepath.Join(root, "a", "b")
-	if err := os.MkdirAll(nested, 0o755); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
-
-	// Instruction files at each level.
-	_ = os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("ROOT\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(root, "a", "AGENTS.md"), []byte("A\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(root, "a", "b", "AGENTS.md"), []byte("B\n"), 0o644)
+	writeTestFile(t, filepath.Join(root, "AGENTS.md"), "ROOT\n")
+	writeTestFile(t, filepath.Join(root, "a", "AGENTS.md"), "A\n")
+	writeTestFile(t, filepath.Join(nested, "AGENTS.md"), "B\n")
 
 	env := execenv.NewLocalExecutionEnvironment(nested)
 	docs, truncated := LoadProjectDocs(env, "AGENTS.md")
@@ -45,44 +41,11 @@ func TestLoadProjectDocs_WalksFromGitRootToWorkingDir_InDepthOrder(t *testing.T)
 	if docs[2].Path != filepath.Join("a", "b", "AGENTS.md") {
 		t.Fatalf("doc2 path: %q", docs[2].Path)
 	}
-}
-
-func TestLoadProjectDocs_TruncatesTo32KBAndAddsMarker(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	markGitRoot(t, root)
-
-	huge := strings.Repeat("x", projectDocByteBudget+4096)
-	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(huge), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
+	if docs, truncated := LoadProjectDocs(nil, UserDocFile); docs != nil || truncated {
+		t.Fatal("absent workspace must return nil docs without overflow")
 	}
-
-	env := execenv.NewLocalExecutionEnvironment(root)
-	docs, truncated := LoadProjectDocs(env, "AGENTS.md")
-	if !truncated {
-		t.Fatalf("expected truncation")
-	}
-	if got, want := len(docs), 1; got != want {
-		t.Fatalf("docs: got %d want %d", got, want)
-	}
-	if !strings.Contains(docs[0].Content, projectDocTruncMark) {
-		t.Fatalf("expected truncation marker, got:\n%s", docs[0].Content)
-	}
-}
-
-// A doc that exactly fills the byte budget is kept whole.
-func TestLoadProjectDocs_KeepsADocThatExactlyFillsTheBudget(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	markGitRoot(t, root)
-	exact := strings.Repeat("x", projectDocByteBudget)
-	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(exact), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	docs, truncated := LoadProjectDocs(execenv.NewLocalExecutionEnvironment(root), "AGENTS.md")
-	if truncated || len(docs) != 1 || docs[0].Content != exact {
-		t.Fatalf("exact-fit doc: truncated = %v, docs = %d, kept whole = %v", truncated, len(docs), len(docs) == 1 && docs[0].Content == exact)
+	if docs, truncated := LoadProjectDocs(env, "missing"); docs == nil || len(docs) != 0 || truncated {
+		t.Fatal("valid empty search must return an empty slice without overflow")
 	}
 }
 
@@ -193,6 +156,9 @@ func TestLoadUserDoc_ReadsTheGivenPathNotTheEnvironment(t *testing.T) {
 	if doc.Content != "EXPLICIT\n" {
 		t.Fatalf("content = %q, want the file at the given path", doc.Content)
 	}
+	if docs, truncated := LoadInstructionDocs(nil, ""); docs == nil || len(docs) != 0 || truncated {
+		t.Fatal("empty user path must disable the personal doc even with a populated config root")
+	}
 }
 
 func TestLoadInstructionDocs_PersonalDocComesFirst(t *testing.T) {
@@ -221,6 +187,26 @@ func TestLoadInstructionDocs_PersonalDocComesFirst(t *testing.T) {
 	if docs[1].Path != "AGENTS.md" || docs[1].Content != "ROOT\n" {
 		t.Fatalf("doc1 = %+v, want the repo doc second", docs[1])
 	}
+
+	t.Run("same file in both scopes and repeated provider names", func(t *testing.T) {
+		path := filepath.Join(root, UserDocFile)
+		writeTestFile(t, filepath.Join(root, "extra"), "other")
+		want := []ProjectDoc{{Path: path, Content: "ROOT\n"}, docs[1], {Path: "extra", Content: "other"}, docs[1]}
+		got, truncated := LoadInstructionDocs(env, path, UserDocFile, " ", " extra ", UserDocFile)
+		if truncated || !slices.Equal(got, want) {
+			t.Fatalf("repeated inputs: docs = %+v, truncated = %t", got, truncated)
+		}
+		body := strings.Repeat("x", 32_769)
+		writeTestFile(t, path, body)
+		if raw, ok := LoadUserDoc(path); !ok || raw.Content != body {
+			t.Fatal("the standalone loader must read the entire file")
+		}
+		project, projectCut := LoadProjectDocs(env, UserDocFile)
+		both, bothCut := LoadInstructionDocs(env, path, UserDocFile)
+		if !projectCut || !bothCut || len(both) != 2 || !slices.Equal(project, both[1:]) || both[0].Content == both[1].Content {
+			t.Fatal("both public loaders must signal overflow and keep scope-specific markers")
+		}
+	})
 }
 
 func TestLoadInstructionDocs_MissingPersonalDocChangesNothing(t *testing.T) {
@@ -234,160 +220,6 @@ func TestLoadInstructionDocs_MissingPersonalDocChangesNothing(t *testing.T) {
 	docs, _ := LoadInstructionDocs(env, filepath.Join(t.TempDir(), "AGENTS.md"), "AGENTS.md")
 	if len(docs) != 1 || docs[0].Path != "AGENTS.md" {
 		t.Fatalf("docs = %+v, want only the repo doc", docs)
-	}
-}
-
-func TestLoadInstructionDocs_PersonalDocHasItsOwnBudget(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	markGitRoot(t, root)
-	repo := strings.Repeat("r", projectDocByteBudget/2+1024)
-	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(repo), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	configRoot := t.TempDir()
-	personal := strings.Repeat("p", projectDocByteBudget/2)
-	if err := os.WriteFile(filepath.Join(configRoot, "AGENTS.md"), []byte(personal), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	env := execenv.NewLocalExecutionEnvironment(root)
-	docs, truncated := LoadInstructionDocs(env, filepath.Join(configRoot, "AGENTS.md"), "AGENTS.md")
-	if truncated {
-		t.Fatal("neither doc exceeds its own budget; expected no truncation")
-	}
-	if len(docs) != 2 {
-		t.Fatalf("docs: got %d want 2", len(docs))
-	}
-	if docs[0].Content != personal {
-		t.Fatal("the personal doc must land intact")
-	}
-	if docs[1].Content != repo {
-		t.Fatal("the repo doc must land intact; the personal doc does not spend the repo's budget")
-	}
-}
-
-func TestLoadInstructionDocs_OversizedPersonalDocIsTruncatedAlone(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	markGitRoot(t, root)
-	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("ROOT\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	configRoot := t.TempDir()
-	huge := strings.Repeat("p", projectDocByteBudget+4096)
-	if err := os.WriteFile(filepath.Join(configRoot, "AGENTS.md"), []byte(huge), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	env := execenv.NewLocalExecutionEnvironment(root)
-	docs, truncated := LoadInstructionDocs(env, filepath.Join(configRoot, "AGENTS.md"), "AGENTS.md")
-	if !truncated {
-		t.Fatal("expected the personal doc to be truncated")
-	}
-	if len(docs) != 2 {
-		t.Fatalf("docs: got %d want 2; the repo doc survives an oversized personal doc", len(docs))
-	}
-	if !strings.Contains(docs[0].Content, userDocTruncMark) {
-		t.Fatal("expected the personal truncation marker on the personal doc")
-	}
-	if len(docs[0].Content) > projectDocByteBudget+len(userDocTruncMark)+2 {
-		t.Fatalf("the personal doc exceeds its own budget: %d bytes", len(docs[0].Content))
-	}
-	if docs[1].Content != "ROOT\n" {
-		t.Fatalf("doc1 = %q, want the repo doc whole", docs[1].Content)
-	}
-}
-
-func TestLoadInstructionDocs_OversizedRepoDocLeavesThePersonalDocIntact(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	markGitRoot(t, root)
-	huge := strings.Repeat("r", projectDocByteBudget+4096)
-	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(huge), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	configRoot := t.TempDir()
-	if err := os.WriteFile(filepath.Join(configRoot, "AGENTS.md"), []byte("PERSONAL\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	env := execenv.NewLocalExecutionEnvironment(root)
-	docs, truncated := LoadInstructionDocs(env, filepath.Join(configRoot, "AGENTS.md"), "AGENTS.md")
-	if !truncated {
-		t.Fatal("expected the repo doc to be truncated")
-	}
-	if len(docs) != 2 {
-		t.Fatalf("docs: got %d want 2", len(docs))
-	}
-	if docs[0].Content != "PERSONAL\n" {
-		t.Fatalf("doc0 = %q, want the personal doc whole", docs[0].Content)
-	}
-	if !strings.Contains(docs[1].Content, projectDocTruncMark) {
-		t.Fatal("expected the project truncation marker on the repo doc")
-	}
-}
-
-func TestPersonalDocPath_ConfiguredWins(t *testing.T) {
-	t.Parallel()
-	if got := personalDocPath("/hub/AGENTS.md"); got != "/hub/AGENTS.md" {
-		t.Fatalf("personalDocPath = %q, want the configured path untouched", got)
-	}
-}
-
-// A daemon whose config root cannot be resolved must read no personal doc at
-// all: joining an empty root would leave the relative "AGENTS.md", and the
-// daemon would take whatever file sits in its working directory as the user's
-// own instructions.
-func TestPersonalDocPath_EmptyRootIsEmpty(t *testing.T) {
-	t.Setenv("HOME", "home") // relative: names no home
-	t.Setenv("XDG_CONFIG_HOME", "")
-	if got := personalDocPath(""); got != "" {
-		t.Fatalf("personalDocPath = %q, want no path when the config root is unresolvable", got)
-	}
-}
-
-func TestPersonalDocPath_DefaultsUnderTheConfigRoot(t *testing.T) {
-	configHome := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", configHome)
-	want := filepath.Join(configHome, "evener", UserDocFile)
-	if got := personalDocPath(""); got != want {
-		t.Fatalf("personalDocPath = %q, want %q", got, want)
-	}
-}
-
-// A relative XDG_CONFIG_HOME is ignored, so the repository's
-// conf/evener/AGENTS.md never becomes the user's standing instructions: the
-// path falls back to the home, and with a relative home too there is none.
-func TestPersonalDocPath_IgnoresARelativeRoot(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", "conf")
-	if got, want := personalDocPath(""), filepath.Join(home, ".config", "evener", UserDocFile); got != want {
-		t.Fatalf("personalDocPath = %q, want %q", got, want)
-	}
-	t.Setenv("HOME", "home")
-	if got := personalDocPath(""); got != "" {
-		t.Fatalf("personalDocPath = %q, want no path when every base is relative", got)
-	}
-}
-
-// The same rule holds for a path an operator named outright: `--agents-doc
-// ./AGENTS.md` resolves against the daemon's working directory exactly as a
-// derived relative path does, so it is refused for the same reason.
-func TestPersonalDocPath_RefusesARelativeConfiguredPath(t *testing.T) {
-	t.Parallel()
-	if got := personalDocPath("./AGENTS.md"); got != "" {
-		t.Fatalf("personalDocPath = %q, want no path when the configured path is relative", got)
-	}
-}
-
-// A hub hands over its own concrete config root, and stray whitespace around
-// it must not switch the personal doc off: RestoreSessionFromMetaWithConfig
-// trims the override it stores and LoadUserDoc trims the path it reads, so
-// the resolver trims too.
-func TestPersonalDocPath_TrimsSurroundingWhitespace(t *testing.T) {
-	t.Parallel()
-	if got := personalDocPath("  /hub/AGENTS.md  "); got != "/hub/AGENTS.md" {
-		t.Fatalf("personalDocPath = %q, want the trimmed absolute path", got)
 	}
 }
 
@@ -405,91 +237,16 @@ func TestNewSession_DefaultIsolatesThePersonalDoc(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	sess := newSession(t)
-	if got := personalDocPath(sess.cfg.AgentsDocPath); got == "" {
+	path := workspace.PersonalDocPath(sess.cfg.AgentsDocPath, UserDocFile)
+	if path == "" {
 		t.Fatal("default AgentsDocPath resolves to no path, want an isolated path")
 	}
-	if _, ok := LoadUserDoc(personalDocPath(sess.cfg.AgentsDocPath)); ok {
+	if _, ok := LoadUserDoc(path); ok {
 		t.Fatalf("default AgentsDocPath %q loads a personal doc, want an absent one", sess.cfg.AgentsDocPath)
 	}
 	for _, doc := range sess.projectDocs {
 		if doc.Content == "AMBIENT\n" {
 			t.Fatalf("cached project docs contain the ambient personal doc: %+v", sess.projectDocs)
-		}
-	}
-}
-
-// The budget is counted in bytes, so it can land inside a multi-byte rune: a
-// doc of two-byte runes cut at an odd byte would put half a rune into the
-// system prompt. The cut keeps whole runes and never invalid UTF-8.
-func TestTruncateDocKeepsRuneBoundaries(t *testing.T) {
-	t.Parallel()
-	content := strings.Repeat("é", 8)
-	for _, remain := range []int{7, 6} {
-		got, kept := truncateDoc(content, remain, userDocTruncMark)
-		if !utf8.ValidString(got) {
-			t.Fatalf("truncateDoc(remain=%d) = %q, want valid UTF-8", remain, got)
-		}
-		if kept != 6 {
-			t.Fatalf("truncateDoc(remain=%d) kept = %d, want 6", remain, kept)
-		}
-		want := content[:6] + "\n" + userDocTruncMark + "\n"
-		if got != want {
-			t.Fatalf("truncateDoc(remain=%d) = %q, want %q (three whole runes plus the marker)", remain, got, want)
-		}
-	}
-	// When remaining budget is smaller than the first multi-byte rune, kept must be 0.
-	if _, kept := truncateDoc("é", 1, projectDocTruncMark); kept != 0 {
-		t.Fatalf("truncateDoc(remain=1 on 2-byte rune) kept = %d, want 0", kept)
-	}
-}
-
-func TestLoadProjectDocs_RecordsTruncatedAndOmittedEntries(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	markGitRoot(t, root)
-	mid := filepath.Join(root, "mid")
-	deep := filepath.Join(mid, "deep")
-	writeTestFile(t, filepath.Join(root, "AGENTS.md"), strings.Repeat("a", 20_000))
-	writeTestFile(t, filepath.Join(mid, "AGENTS.md"), strings.Repeat("b", 18_000))
-	writeTestFile(t, filepath.Join(deep, "AGENTS.md"), strings.Repeat("c", 4_000))
-	// Empty trailing files lose no instructions and must not be reported as omitted.
-	writeTestFile(t, filepath.Join(deep, "EXTRA.md"), "")
-
-	docs, entries := loadProjectDocs(execenv.NewLocalExecutionEnvironment(deep), "AGENTS.md", "EXTRA.md")
-	if got, want := len(docs), 2; got != want {
-		t.Fatalf("loaded docs = %d, want %d (omitted trailing file must not be added to prompt)", got, want)
-	}
-	wantEntries := []instructionDocEntry{
-		{path: "AGENTS.md", size: 20_000, kept: 20_000},
-		{path: filepath.Join("mid", "AGENTS.md"), size: 18_000, kept: projectDocByteBudget - 20_000},
-		{path: filepath.Join("mid", "deep", "AGENTS.md"), size: 4_000, kept: 0},
-	}
-	if len(entries) != len(wantEntries) {
-		t.Fatalf("entries = %+v, want %+v", entries, wantEntries)
-	}
-	for i, want := range wantEntries {
-		if entries[i] != want {
-			t.Fatalf("entries[%d] = %+v, want %+v", i, entries[i], want)
-		}
-	}
-}
-
-func TestFormatByteCount(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		in   int
-		want string
-	}{
-		{0, "0 B"},
-		{512, "512 B"},
-		{999, "999 B"},
-		{1_000, "1,000 B"},
-		{32_768, "32,768 B"},
-		{1_048_576, "1,048,576 B"},
-	}
-	for _, tc := range cases {
-		if got := formatByteCount(tc.in); got != tc.want {
-			t.Fatalf("formatByteCount(%d) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

@@ -31,7 +31,7 @@ func TestOversizedInstructionsEmitAWarningAfterSessionStart(t *testing.T) {
 		{
 			name:          "personal",
 			agentsDocPath: personalDoc,
-			wantPath:      tildeCollapse(personalDoc),
+			wantPath:      personalDoc,
 		},
 		{
 			name:          "project",
@@ -88,7 +88,7 @@ func TestInstructionTruncationWarning_MultiFileOverflowAndOmission(t *testing.T)
 		root := t.TempDir()
 		markGitRoot(t, root)
 		nested := filepath.Join(root, "nested")
-		writeTestFile(t, filepath.Join(root, "AGENTS.md"), strings.Repeat("a", projectDocByteBudget))
+		writeTestFile(t, filepath.Join(root, "AGENTS.md"), strings.Repeat("a", 32_768))
 		writeTestFile(t, filepath.Join(nested, "AGENTS.md"), strings.Repeat("b", 1_024))
 		sess := newInstructionTruncationTestSession(t, nested, filepath.Join(t.TempDir(), "absent-AGENTS.md"))
 		warning := requireInstructionTruncationWarning(t, sess)
@@ -133,13 +133,13 @@ func TestInstructionTruncationWarning_MultiFileOverflowAndOmission(t *testing.T)
 		root := t.TempDir()
 		markGitRoot(t, root)
 		personalDoc := filepath.Join(t.TempDir(), "personal-AGENTS.md")
-		writeTestFile(t, personalDoc, strings.Repeat("p", projectDocByteBudget+2_000))
-		writeTestFile(t, filepath.Join(root, "AGENTS.md"), strings.Repeat("r", projectDocByteBudget+3_000))
+		writeTestFile(t, personalDoc, strings.Repeat("p", 32_768+2_000))
+		writeTestFile(t, filepath.Join(root, "AGENTS.md"), strings.Repeat("r", 32_768+3_000))
 		sess := newInstructionTruncationTestSession(t, root, personalDoc)
 		warning := requireInstructionTruncationWarning(t, sess)
 		assertInstructionWarningMetadata(t, warning)
 		assertContainsAll(t, warning.Message,
-			tildeCollapse(personalDoc),
+			personalDoc,
 			"AGENTS.md",
 			"34,768 B",
 			"35,768 B",
@@ -153,7 +153,7 @@ func TestInstructionTruncationWarning_MultiFileOverflowAndOmission(t *testing.T)
 		markGitRoot(t, root)
 		weirdDir := "dir\x1b[31m\rname"
 		weird := filepath.Join(root, weirdDir)
-		writeTestFile(t, filepath.Join(weird, "AGENTS.md"), strings.Repeat("x", projectDocByteBudget+512))
+		writeTestFile(t, filepath.Join(weird, "AGENTS.md"), strings.Repeat("x", 32_768+512))
 		sess := newInstructionTruncationTestSession(t, weird, filepath.Join(t.TempDir(), "absent-AGENTS.md"))
 		warning := requireInstructionTruncationWarning(t, sess)
 		assertInstructionWarningMetadata(t, warning)
@@ -169,7 +169,7 @@ func TestInstructionTruncationWarning_TildeCollapsesPersonalDocPath(t *testing.T
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	personalDoc := filepath.Join(home, ".config", "evener", "AGENTS.md")
-	writeTestFile(t, personalDoc, strings.Repeat("p", projectDocByteBudget+1_000))
+	writeTestFile(t, personalDoc, strings.Repeat("p", 32_768+1_000))
 	sess := newInstructionTruncationTestSession(t, t.TempDir(), personalDoc)
 	warning := requireInstructionTruncationWarning(t, sess)
 	assertInstructionWarningMetadata(t, warning)
@@ -183,8 +183,8 @@ func TestUnderBudgetInstructionDocsEmitNoTruncationWarning(t *testing.T) {
 	// Personal and project docs each have their own 32 KiB budget, so 16 KiB
 	// personal + 17 KiB project must emit zero truncation warnings.
 	personalDoc := filepath.Join(t.TempDir(), "AGENTS.md")
-	writeTestFile(t, personalDoc, strings.Repeat("p", projectDocByteBudget/2))
-	writeTestFile(t, filepath.Join(root, "AGENTS.md"), strings.Repeat("r", projectDocByteBudget/2+1024))
+	writeTestFile(t, personalDoc, strings.Repeat("p", 32_768/2))
+	writeTestFile(t, filepath.Join(root, "AGENTS.md"), strings.Repeat("r", 32_768/2+1024))
 	sess := newInstructionTruncationTestSession(t, root, personalDoc)
 	for _, ev := range transcriptWarningOrderingDrainAll(t, sess) {
 		warning, ok := ev.Data.(events.WarningData)
