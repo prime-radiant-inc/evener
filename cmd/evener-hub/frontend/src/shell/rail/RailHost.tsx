@@ -20,7 +20,6 @@ import { requireClass } from "../../widgets/internal/requireClass";
 import { activitySidebarStore } from "../activitybar/activitySidebarStore";
 import { chromeStore, useChromeStore } from "../chromeStore";
 import { useDesktopEdges } from "../desktopEdges";
-import { EvenerMark } from "../EvenerMark";
 import { installKeybindings } from "../installKeybindings";
 import { NavigationChromeProvider, useDismissNavigationChrome } from "../navigationChrome";
 import { PaneVisibilityContext } from "../paneVisibility";
@@ -260,21 +259,21 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
           />
         )}
       </ReducedMotionPresence>
-      <div className={CLASS.chipBar} data-rail-chip={effectiveHidden ? "" : undefined}>
-        <EvenerMark testId="collapsed-rail-mark" />
-        {effectiveHidden && !(overlay && drawerOpen) && (
-          <IconButton
-            data-rail-toggle=""
-            label={label}
-            icon={<SidebarIcon />}
-            variant="quiet"
-            size="md"
-            badge={needsYou > 0 ? { count: needsYou, tone: "attention" } : undefined}
-            onClick={show}
-            aria-expanded={overlay ? drawerOpen : undefined}
-          />
-        )}
-      </div>
+      {effectiveHidden && (
+        <div className={CLASS.chipBar} data-rail-chip="">
+          {!(overlay && drawerOpen) && (
+            <IconButton
+              data-rail-toggle=""
+              label={label}
+              icon={<SidebarIcon />}
+              variant="quiet"
+              size="md"
+              onClick={show}
+              aria-expanded={overlay ? drawerOpen : undefined}
+            />
+          )}
+        </div>
+      )}
     </>
   );
 }

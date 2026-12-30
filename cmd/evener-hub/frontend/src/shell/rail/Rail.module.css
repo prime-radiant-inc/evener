@@ -288,10 +288,7 @@
 }
 .rail .brand {min-height: 52px; padding-left: 4px;}
 .rail .wordmark {font-size: calc(17px * var(--font-scale)); font-weight: 650; letter-spacing: -.035em; text-transform: capitalize;}
-/* The desktop shell owns the stationary mark. Keep its place beside the
-   wordmark even at the narrow end of the resize range. */
 .rail[data-desktop-list] .mark {
-  visibility: hidden;
   width: var(--speaker-avatar-size);
   height: var(--speaker-avatar-size);
 }

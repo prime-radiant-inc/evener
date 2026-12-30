@@ -1,19 +1,6 @@
-/* The mark stays at the workspace origin while the panel slides beneath it.
- * Reserve the same header height with and without the toggle. */
 .chipBar {
   composes: chip from "../../styles/dockedEdge.module.css";
   left: 0;
-  gap: var(--space-2);
-  min-height: calc(var(--space-3) * 2 + var(--space-6));
-  --chip-padding-left: var(--space-4);
-  pointer-events: none;
-}
-
-.chipBar button { pointer-events: auto; }
-.chipBar:not(:has(button)) { z-index: calc(var(--z-sticky-bar) + 5); }
-
-@media (any-pointer: coarse) {
-  .chipBar { min-height: calc(var(--space-2) * 2 + var(--tap-min)); }
 }
 
 /* Desktop frame: inherits the rail's own width so RailResizeHandle's

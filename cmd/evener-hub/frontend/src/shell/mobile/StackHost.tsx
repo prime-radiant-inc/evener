@@ -1252,7 +1252,6 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       aria-expanded={boardVisible}
       variant="quiet"
       icon={<SidebarIcon />}
-      badge={needsYou > 0 ? { count: needsYou, tone: "attention" } : undefined}
       onClick={toggleBoard}
     />
   ) : null;

@@ -131,9 +131,8 @@ describe("hide / show", () => {
     const show = screen.getByRole("button", { name: /show sidebar/i });
     const chipBar = show.closest("[data-rail-chip]");
     expect(chipBar).toBe(show.parentElement);
-    const collapsedMark = screen.getByTestId("collapsed-rail-mark");
-    expect(chipBar?.contains(collapsedMark)).toBe(true);
-    expect(collapsedMark.getAttribute("aria-hidden")).toBe("true");
+    expect(chipBar?.querySelectorAll("button")).toHaveLength(1);
+    expect(screen.queryByTestId("collapsed-rail-mark")).toBeNull();
 
     await user.click(show);
     expect(prefsStore.getState().sidebarHidden).toBe(false);
@@ -150,7 +149,7 @@ describe("hide / show", () => {
     expect(prefsStore.getState().sidebarHidden).toBe(true);
   });
 
-  test("the chip surfaces the needs-you count in its accessible name (color-is-attention badge)", () => {
+  test("the chip surfaces the needs-you count in its accessible name", () => {
     prefsStore.getState().setSidebarHidden(true);
     navigationStore.setState({
       mode: "v3",
@@ -170,7 +169,7 @@ describe("hide / show", () => {
       },
     });
     render(<RailHost />);
-    expect(screen.getByRole("button", { name: /show sidebar.*3 need attention/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /show sidebar.*3 need attention/i }).textContent).toBe("");
   });
 });
 
@@ -324,16 +323,16 @@ describe("desktop dock visibility", () => {
         <RailHost />
       </MotionProvider>,
     );
-    const mark = screen.getByTestId("collapsed-rail-mark");
+    const mark = screen.getByTestId("rail-mark");
     for (let i = 0; i < 3; i++) {
       const frame = screen.getByRole("complementary", { name: "Sessions" });
-      expect(frame.contains(mark)).toBe(false);
+      expect(frame.contains(mark)).toBe(true);
       fireEvent.click(screen.getByRole("button", { name: /hide sidebar/i }));
       expect(frame.hasAttribute("inert")).toBe(true);
-      expect(screen.getByTestId("collapsed-rail-mark")).toBe(mark);
+      expect(screen.getByTestId("rail-mark")).toBe(mark);
       fireEvent.click(screen.getByRole("button", { name: /show sidebar/i }));
       expect(screen.getAllByRole("complementary", { name: "Sessions" })).toHaveLength(1);
-      expect(screen.getByTestId("collapsed-rail-mark")).toBe(mark);
+      expect(screen.getByTestId("rail-mark")).toBe(mark);
     }
   });
 

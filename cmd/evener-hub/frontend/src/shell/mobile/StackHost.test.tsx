@@ -2525,15 +2525,11 @@ function setNeedsYouCount(needsYou: number): void {
   });
 }
 
-test("collapsed tablet Board toggle carries the Needs You badge and count only while hidden with attention waiting", async () => {
+test("collapsed tablet Board toggle announces the Needs You count without a badge only while hidden with attention waiting", async () => {
   const originalMedia = window.matchMedia;
   window.matchMedia = (query) =>
     ({ matches: query === MOBILE_QUERY || query === TABLET_QUERY, media: query }) as MediaQueryList;
   try {
-    const attentionSample = render(<Badge count={3} tone="attention" />);
-    const attentionBadgeClass = attentionSample.container.firstElementChild?.className;
-    attentionSample.unmount();
-
     const user = userEvent.setup();
     setNeedsYouCount(3);
     workspaceStore.getState().openPane("doc", { ref: "tablet_badge" });
@@ -2549,7 +2545,7 @@ test("collapsed tablet Board toggle carries the Needs You badge and count only w
     expect(screen.queryByTestId("board-column")).toBeNull();
     const collapsedToggle = within(screen.getByTestId("topbar")).getByTestId("board-toggle");
     expect(collapsedToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(within(collapsedToggle).getByText("3").className).toBe(attentionBadgeClass);
+    expect(within(collapsedToggle).queryByText("3")).toBeNull();
     expect(within(screen.getByTestId("topbar")).getByRole("button", { name: /\b3\b/ })).toBe(collapsedToggle);
 
     act(() => setNeedsYouCount(0));
@@ -2558,7 +2554,7 @@ test("collapsed tablet Board toggle carries the Needs You badge and count only w
     expect(collapsedToggle.getAttribute("aria-label")).not.toMatch(/\d/);
 
     act(() => setNeedsYouCount(2));
-    expect(within(collapsedToggle).getByText("2").className).toBe(attentionBadgeClass);
+    expect(within(collapsedToggle).queryByText("2")).toBeNull();
     expect(within(screen.getByTestId("topbar")).getByRole("button", { name: /\b2\b/ })).toBe(collapsedToggle);
 
     await user.click(collapsedToggle);
