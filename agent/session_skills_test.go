@@ -78,7 +78,18 @@ func rebuildPromptToolCacheForTest(s *Session, keep ...string) {
 	s.rebuildToolDefsCache()
 }
 
-// use_skill tests exercise provider profiles that expose the use_skill tool.
+func newUseSkillSession(t *testing.T, root, name string) (*Session, *fakeAdapter) {
+	t.Helper()
+	adapter := newFakeAdapter("anthropic", func(llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(useSkillCall("s1", name))
+	}, func(llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(communicateCall("c1", "done"))
+	})
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess := newSession(t, withClient(client), withProfile(newAnthropicProfile("claude-test")), withDir(root), withConfig(SessionConfig{}))
+	return sess, adapter
+}
 
 func TestUseSkill_ReturnsBody(t *testing.T) {
 	t.Parallel()
@@ -86,14 +97,7 @@ func TestUseSkill_ReturnsBody(t *testing.T) {
 	markGitRoot(t, root)
 	writeSkillMD(t, root, "greet", "---\nname: greet\ndescription: \"Greeting skill\"\n---\nGreet people warmly.\n")
 
-	c := llm.NewClient()
-	skill := useSkillCall("s1", "greet")
-	comm := communicateCall("c1", "done")
-
-	f := newFakeAdapter("anthropic", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(skill) }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(comm) })
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(root), withConfig(SessionConfig{}))
+	sess, f := newUseSkillSession(t, root, "greet")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -136,22 +140,8 @@ func TestUseSkill_InlineMentionPreservesUserInput(t *testing.T) {
 
 	input := "Please use /greet for Jesse"
 	skillBody := "Greet people warmly."
-	c := llm.NewClient()
-	skillCall := useSkillCall("s1", "greet")
-	comm := communicateCall("c1", "done")
-	adapter := newFakeAdapter("anthropic", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(skillCall) }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(comm) })
-	c.Register(adapter)
-
-	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(root), withConfig(SessionConfig{}))
-
-	var eventsSeen []events.SessionEvent
-	eventsDone := make(chan struct{})
-	go func() {
-		defer close(eventsDone)
-		for ev := range sess.Events() {
-			eventsSeen = append(eventsSeen, ev)
-		}
-	}()
+	sess, adapter := newUseSkillSession(t, root, "greet")
+	collect := drainEvents(sess)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -159,7 +149,7 @@ func TestUseSkill_InlineMentionPreservesUserInput(t *testing.T) {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	sess.Close()
-	<-eventsDone
+	eventsSeen := collect()
 
 	var userInputs []string
 	for _, ev := range eventsSeen {
@@ -182,12 +172,7 @@ func TestUseSkill_InlineMentionPreservesUserInput(t *testing.T) {
 	if len(requests) < 2 {
 		t.Fatalf("expected tool follow-up request, got %d requests", len(requests))
 	}
-	var requestUserTexts []string
-	for _, msg := range requests[0].Messages {
-		if msg.Role == llm.RoleUser {
-			requestUserTexts = append(requestUserTexts, msg.Text())
-		}
-	}
+	requestUserTexts := userMessageTexts(requests[0])
 	if len(requestUserTexts) == 0 || requestUserTexts[len(requestUserTexts)-1] != input {
 		t.Fatalf("provider user messages = %q, want final message exactly %q", requestUserTexts, input)
 	}
@@ -266,23 +251,8 @@ func TestUseSkill_EmitsEvent(t *testing.T) {
 	markGitRoot(t, root)
 	writeSkillMD(t, root, "deploy", "---\nname: deploy\ndescription: \"Deploy skill\"\n---\nDeploy instructions.\n")
 
-	c := llm.NewClient()
-	skill := useSkillCall("s1", "deploy")
-	comm := communicateCall("c1", "done")
-
-	f := newFakeAdapter("anthropic", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(skill) }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(comm) })
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(root), withConfig(SessionConfig{}))
-
-	var evs []events.SessionEvent
-	evDone := make(chan struct{})
-	go func() {
-		defer close(evDone)
-		for ev := range sess.Events() {
-			evs = append(evs, ev)
-		}
-	}()
+	sess, _ := newUseSkillSession(t, root, "deploy")
+	collect := drainEvents(sess)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -291,7 +261,7 @@ func TestUseSkill_EmitsEvent(t *testing.T) {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	sess.Close()
-	<-evDone
+	evs := collect()
 
 	var skillEvents []events.SessionEvent
 	for _, ev := range evs {
@@ -421,6 +391,20 @@ func TestOpenAIUseSkillToolExecutes(t *testing.T) {
 	}
 }
 
+// discoverProjectSkills returns the available skills Discover finds for env and
+// extraDirs outside the bundled set, keyed by catalog name.
+func discoverProjectSkills(t *testing.T, env execenv.ExecutionEnvironment, extraDirs ...string) map[string]skill.SkillMeta {
+	t.Helper()
+	out := map[string]skill.SkillMeta{}
+	for name, d := range skill.Discover(env, skill.DiscoverOptions{ExtraDirs: extraDirs}).Entries {
+		if d.Unavailable || d.Bundled {
+			continue
+		}
+		out[name] = d.Meta
+	}
+	return out
+}
+
 func TestDiscover_NonGitDirectory(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -431,11 +415,7 @@ func TestDiscover_NonGitDirectory(t *testing.T) {
 	// field test is in TestUseSkill_SystemPromptContainsSkillList above.
 	// Also verify that a non-git directory (skill dir created manually) still works.
 	nonGit := t.TempDir()
-	skillDir := filepath.Join(nonGit, "skills", "manual")
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
-	_ = os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: manual\ndescription: \"Manual skill\"\n---\nManual.\n"), 0o644)
+	writeSkillMD(t, nonGit, "manual", "---\nname: manual\ndescription: \"Manual skill\"\n---\nManual.\n")
 
 	env := execenv.NewLocalExecutionEnvironment(nonGit)
 	skills := discoverProjectSkills(t, env)
@@ -445,20 +425,12 @@ func TestDiscover_NonGitDirectory(t *testing.T) {
 }
 
 func TestNewSessionAutomaticallyDiscoversUserSkill(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	user := isolateSkillHomes(t)
 	project := t.TempDir()
 	markGitRoot(t, project)
 
-	userSkillDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "evener", "skills", "automatic-user")
-	if err := os.MkdirAll(userSkillDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
 	const body = "automatic user skill sentinel"
-	if err := os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: automatic-user\ndescription: automatic user skill\n---\n"+body+"\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
+	writeSkillMD(t, user, "automatic-user", "---\nname: automatic-user\ndescription: automatic user skill\n---\n"+body+"\n")
 
 	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(project), SessionConfig{testOnly: testConfig{skipGitSnapshot: true}})
 	if err != nil {
@@ -481,15 +453,13 @@ func TestNewSessionAutomaticallyDiscoversUserSkill(t *testing.T) {
 // skills, while bundled and project skills remain. Without it an eval round's
 // catalog would depend on who runs it (#3227).
 func TestNoUserSkillsEnvHidesUserAndPluginSkills(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	user := isolateSkillHomes(t)
 	t.Setenv(envvars.EVENERNoUserSkills.Name, "1")
 	project := t.TempDir()
 	markGitRoot(t, project)
 
 	writeSkillMD(t, filepath.Join(os.Getenv("HOME"), ".agents"), "home-skill", "---\nname: home-skill\ndescription: home\n---\nHOME_BODY\n")
-	writeSkillMD(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "evener"), "user-skill", "---\nname: user-skill\ndescription: user\n---\nUSER_BODY\n")
+	writeSkillMD(t, user, "user-skill", "---\nname: user-skill\ndescription: user\n---\nUSER_BODY\n")
 	writeSkillMD(t, project, "project-skill", "---\nname: project-skill\ndescription: project\n---\nPROJECT_BODY\n")
 
 	pluginDir := t.TempDir()
@@ -518,28 +488,14 @@ func TestNoUserSkillsEnvHidesUserAndPluginSkills(t *testing.T) {
 }
 
 func TestConfiguredSkillDirShadowsAutomaticUserSkill(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	user := isolateSkillHomes(t)
 	project := t.TempDir()
 	markGitRoot(t, project)
 
-	userSkillDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "evener", "skills", "same-name")
-	if err := os.MkdirAll(userSkillDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll user skill: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: same-name\ndescription: user\n---\nuser body\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile user skill: %v", err)
-	}
+	writeSkillMD(t, user, "same-name", "---\nname: same-name\ndescription: user\n---\nuser body\n")
 
 	extraDir := t.TempDir()
-	extraSkillDir := filepath.Join(extraDir, "same-name")
-	if err := os.MkdirAll(extraSkillDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll configured skill: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(extraSkillDir, "SKILL.md"), []byte("---\nname: same-name\ndescription: configured\n---\nconfigured body\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile configured skill: %v", err)
-	}
+	writeSkillDirect(t, extraDir, "same-name", "---\nname: same-name\ndescription: configured\n---\nconfigured body\n")
 
 	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(project), SessionConfig{SkillsDirs: []string{extraDir}, testOnly: testConfig{skipGitSnapshot: true}})
 	if err != nil {
@@ -553,20 +509,12 @@ func TestConfiguredSkillDirShadowsAutomaticUserSkill(t *testing.T) {
 }
 
 func TestProjectSkillShadowsAutomaticUserSkill(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	user := isolateSkillHomes(t)
 	project := t.TempDir()
 	markGitRoot(t, project)
 	writeSkillMD(t, project, "same-name", "---\nname: same-name\ndescription: project\n---\nproject body\n")
 
-	userSkillDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "evener", "skills", "same-name")
-	if err := os.MkdirAll(userSkillDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll user skill: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(userSkillDir, "SKILL.md"), []byte("---\nname: same-name\ndescription: user\n---\nuser body\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile user skill: %v", err)
-	}
+	writeSkillMD(t, user, "same-name", "---\nname: same-name\ndescription: user\n---\nuser body\n")
 
 	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(project), SessionConfig{testOnly: testConfig{skipGitSnapshot: true}})
 	if err != nil {
@@ -585,13 +533,7 @@ func TestSkillCatalogPortableFilteredStartup(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	for _, f := range []struct{ name, controls string }{{"portable-both", ""}, {"portable-user", "disable-model-invocation: true\n"}, {"portable-model", "user-invocable: false\n"}, {"portable-invalid", "user-invocable: \"true\"\n"}} {
-		dir := filepath.Join(home, ".agents", "skills", f.name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+f.name+"\ndescription: fixture\n"+f.controls+"---\nPORTABLE_SESSION_1\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeSkillMD(t, filepath.Join(home, ".agents"), f.name, "---\nname: "+f.name+"\ndescription: fixture\n"+f.controls+"---\nPORTABLE_SESSION_1\n")
 	}
 	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(root), SessionConfig{testOnly: testConfig{skipGitSnapshot: true}})
 	if err != nil {
@@ -624,25 +566,10 @@ func TestSkillCatalogPortableFilteredStartup(t *testing.T) {
 }
 
 func TestSkillCatalogInspectionCopiesFullMetadata(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	root, plug := skillFixtureRoot(t), skillFixtureRoot(t)
-	dir := filepath.Join(plug, ".claude-plugin")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(`{"name":"inspect"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	isolateSkillHomes(t)
+	root, plug := skillFixtureRoot(t), makePluginDir(t, "inspect")
 	for _, f := range []struct{ name, controls string }{{"hidden", "disable-model-invocation: true\nuser-invocable: false\n"}, {"invalid", "user-invocable: \"true\"\n"}} {
-		dir := filepath.Join(plug, "skills", f.name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+f.name+"\ndescription: fixture\nallowed-tools: [read_file]\nmetadata:\n  nested: [ORIGINAL_1]\n"+f.controls+"---\nINSPECT_1\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeSkillMD(t, plug, f.name, "---\nname: "+f.name+"\ndescription: fixture\nallowed-tools: [read_file]\nmetadata:\n  nested: [ORIGINAL_1]\n"+f.controls+"---\nINSPECT_1\n")
 	}
 	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(root), SessionConfig{PluginDirs: []string{plug}, testOnly: testConfig{skipGitSnapshot: true}})
 	if err != nil {
@@ -698,85 +625,10 @@ func TestSkillCatalogInspectionCopiesFullMetadata(t *testing.T) {
 	}
 }
 
-func TestInitPlugins_SkillCompatibilityWarningsAreInformational(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	pluginDir := makePluginDir(t, "compatibility-plugin")
-	writeSkillMD(t, pluginDir, "advisory", "---\nname: advisory\ndescription: fixture\nallowed-tools: [read_file]\ncontext: fork\n---\nBODY\n")
-	writeSkillMD(t, pluginDir, "invalid", "---\nname: invalid\ndescription: fixture\nuser-invocable: \"true\"\n---\nBODY\n")
-	// A skill written from scratch without its opening delimiter is read
-	// tolerantly; the recovery is advisory, not an error the user must act on.
-	writeSkillMD(t, pluginDir, "recovered", "name: recovered\ndescription: fixture\n---\nBODY\n")
-
-	warnings := sessionWarnings(t, pluginDir)
-	counts := map[string]int{}
-	for _, warning := range warnings {
-		counts[warning.Code]++
-	}
-	if want := map[string]int{events.WarningCodePluginCompatibility: 3, "skill_diagnostic": 1}; !reflect.DeepEqual(counts, want) {
-		t.Errorf("warning codes=%v want=%v", counts, want)
-	}
-}
-
-func TestSkillCatalogPluginStartupMetadataOnly(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	first, second := skillFixtureRoot(t), skillFixtureRoot(t)
-	for _, dir := range []string{first, second} {
-		for _, sub := range []string{".claude-plugin", "skills/probe"} {
-			if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(`{"name":"selected"}`), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "skills", "probe", "SKILL.md"), []byte("---\nname: probe\ndescription: fixture\n---\nPLUGIN_STARTUP_1\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.MkdirAll(filepath.Join(first, "hooks"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(first, "hooks", "hooks.json"), []byte("{"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{PluginDirs: []string{first, second}, testOnly: testConfig{skipGitSnapshot: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-	d, err := sess.skills.ResolveExact("selected:probe")
-	if err != nil || d.Meta.SkillFile != filepath.Join(first, "skills", "probe", "SKILL.md") {
-		t.Fatalf("startup source=%+v err=%v", d, err)
-	}
-	if len(sess.plugins) != 0 {
-		t.Fatalf("malformed and reserved duplicate plugins loaded: %+v", sess.plugins)
-	}
-	found := false
-	for _, diag := range sess.DetailedStatus().SkillDiagnostics {
-		if diag.Category == "collision" && diag.Name == "selected" && diag.Source == first && diag.OtherSource == second {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("plugin reservation diagnostic missing")
-	}
-}
-
 func TestSkillCatalogStatusCopiesNonStringKeyMetadata(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	isolateSkillHomes(t)
 	root := t.TempDir()
-	dir := filepath.Join(root, "skills", "numeric")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: numeric\ndescription: fixture\nmetadata:\n  1:\n    - ORIGINAL\n    - true: [ORIGINAL]\n---\nBODY\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSkillMD(t, root, "numeric", "---\nname: numeric\ndescription: fixture\nmetadata:\n  1:\n    - ORIGINAL\n    - true: [ORIGINAL]\n---\nBODY\n")
 	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(root), SessionConfig{testOnly: testConfig{skipGitSnapshot: true}})
 	if err != nil {
 		t.Fatal(err)

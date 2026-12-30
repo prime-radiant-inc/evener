@@ -135,6 +135,23 @@ func sbxSandboxedParent(t *testing.T, s *Session, facts sandbox.HostFacts, cwd s
 	return extra
 }
 
+// rootGrantsAny reports whether any root equals or is an ancestor of target.
+func rootGrantsAny(roots []string, target string) bool {
+	for _, r := range roots {
+		if r == target {
+			return true
+		}
+		if rel, err := filepath.Rel(r, target); err == nil && rel != ".." && !hasDotDotPrefix(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDotDotPrefix(rel string) bool {
+	return rel == ".." || (len(rel) >= 3 && rel[0] == '.' && rel[1] == '.' && rel[2] == filepath.Separator)
+}
+
 func sbxDelegateSession(t *testing.T, facts sandbox.HostFacts) *Session {
 	t.Helper()
 	return sbxDelegateSessionWithProber(t, sandboxtest.FakeProber{Facts: facts})

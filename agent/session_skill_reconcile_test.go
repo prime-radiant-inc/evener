@@ -1,6 +1,5 @@
-// Tests that a user skill selection whose admission was lost to a metadata
-// save failure (or a crash in the same window) is reconciled from the durable
-// typed input record at restore, never silently dropped.
+// A failed admission may be retried from a durable typed input record. Without
+// that record, neither an obligation nor its carrier may survive a restart.
 package agent
 
 import (
@@ -11,10 +10,104 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/llm"
 )
+
+// TestSkillActivation_AdmissionSaveFailureAdmitsNothing forces the metadata
+// save inside admission to fail (the same breakSessionMetaPath injection the
+// compaction save-failure tests use): the batch must admit NOTHING — no live
+// obligation, no live or durable carrier — so a restart can never restore a
+// durable carrier whose obligation was lost in the crash window between the
+// transcript write and the metadata save. After the repair, a retry admits
+// cleanly and the restored session sees the obligation.
+func TestSkillActivation_AdmissionSaveFailureAdmitsNothing(t *testing.T) {
+	root := t.TempDir()
+	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\nBODY_admit_save")
+	stateDir := t.TempDir()
+	s := newSession(t, withDir(root), withConfig(SessionConfig{StateDir: stateDir}))
+	batch, err := s.prepareSelectedInput(context.Background(), queuedInput{
+		ID:         "q-admit-save",
+		SkillNames: []string{"opaque"},
+	}, "user_selection")
+	if err != nil || batch == nil || len(batch.Items) != 1 {
+		t.Fatalf("prepare: batch=%+v err=%v", batch, err)
+	}
+
+	repair := breakSessionMetaPath(t, s)
+	if err := s.admitSkillActivationBatch(batch); err == nil {
+		t.Fatal("a failed metadata save must not report admission success")
+	}
+	// Nothing half-admits: the obligation rolls back out of memory and no
+	// carrier joined the live history.
+	if got := lifecycleObligations(s); len(got) != 0 {
+		t.Fatalf("failed admission left live obligations: %+v", got)
+	}
+	for _, state := range skillTurnStates(s) {
+		if len(state.Outcomes) != 0 || len(state.Obligations) != 0 {
+			t.Fatalf("failed admission recorded skill turn state: %+v", state)
+		}
+	}
+	repair()
+
+	// The next successful save persists the clean (obligation-free) state.
+	if err := s.saveMeta(); err != nil {
+		t.Fatalf("save after repair: %v", err)
+	}
+
+	// Crash-equivalent restore: the durable state carries neither the
+	// obligation nor the carrier — the window cannot strand one without the
+	// other.
+	restored := restartSkillSession(t, t.TempDir(), stateDir, s.id)
+	if got := lifecycleObligations(restored); len(got) != 0 {
+		t.Fatalf("restore recovered an obligation whose admission failed: %+v", got)
+	}
+	for _, state := range skillTurnStates(restored) {
+		if len(state.Outcomes) != 0 || len(state.Obligations) != 0 {
+			t.Fatalf("restore recovered a carrier whose obligation was lost: %+v", state)
+		}
+	}
+
+	// A retry after the repair admits cleanly, and the restored session sees
+	// the obligation with its carrier.
+	if err := s.admitSkillActivationBatch(batch); err != nil {
+		t.Fatalf("retry after repair: %v", err)
+	}
+	for _, turn := range currentHistory(t, s) {
+		if turn.SkillState != nil && len(turn.Message.Content) > 0 && !turn.Message.Content[0].Machinery {
+			t.Fatal("skill carrier must be marked as session machinery, not user-authored input")
+		}
+	}
+	if got := lifecycleObligations(s); len(got) != 1 {
+		t.Fatalf("retry admission obligations = %+v, want exactly one", got)
+	}
+	restored = restartSkillSession(t, t.TempDir(), stateDir, s.id)
+	if got := lifecycleObligations(restored); len(got) != 1 {
+		t.Fatalf("restored obligations = %+v, want exactly one", got)
+	}
+	carrierSeen := false
+	for _, state := range skillTurnStates(restored) {
+		if len(state.Obligations) == 1 {
+			carrierSeen = true
+		}
+	}
+	if !carrierSeen {
+		t.Fatal("restored history lost the admitted carrier turn")
+	}
+}
+
+// The steering input reaches the transcript, but its admission rolls back.
+// Repair the store without admitting the selection or saving the session.
+func failSteeringSkillAdmission(t *testing.T, s *Session) {
+	t.Helper()
+	repair := breakSessionMetaPath(t, s)
+	if s.consumeSteeringMessage(steeringMessage{Text: "steer with a skill", SkillNames: []string{"opaque"}}) == steeringAppendFailed {
+		t.Fatal("steering message was not durably consumed")
+	}
+	if got := lifecycleObligations(s); len(got) != 0 {
+		t.Fatalf("failed admission left live obligations: %+v", got)
+	}
+	repair()
+}
 
 // TestSkillActivation_SteeringSelectionReconciledAfterAdmissionSaveFailure
 // drives the exact production steering path (consumeSteeringMessage) with a
@@ -31,38 +124,14 @@ func TestSkillActivation_SteeringSelectionReconciledAfterAdmissionSaveFailure(t 
 	stateDir := t.TempDir()
 	s := newSession(t, withDir(root), withConfig(SessionConfig{StateDir: stateDir}))
 
-	repair := breakSessionMetaPath(t, s)
-	if s.consumeSteeringMessage(steeringMessage{Text: "steer with a skill", SkillNames: []string{"opaque"}}) == steeringAppendFailed {
-		t.Fatal("steering message was not durably consumed")
-	}
-	// The admission's save failed: nothing half-admits into the live session.
-	if got := lifecycleObligations(s); len(got) != 0 {
-		t.Fatalf("failed admission left live obligations: %+v", got)
-	}
-	repair()
+	failSteeringSkillAdmission(t, s)
 	// Persist the clean (obligation-free) snapshot a crash would have left.
 	if err := s.saveMeta(); err != nil {
 		t.Fatalf("save after repair: %v", err)
 	}
 	s.Close()
 
-	restore := func() *Session {
-		t.Helper()
-		meta, err := schema.LoadSessionMeta(stateDir, s.Meta().ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c := llm.NewClient()
-		c.Register(&fakeAdapter{name: "openai"})
-		restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(root), meta, stateDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { restored.Close() })
-		return restored
-	}
-
-	restored := restore()
+	restored := restartSkillSession(t, root, stateDir, s.Meta().ID)
 	obligations := lifecycleObligations(restored)
 	if len(obligations) != 1 {
 		t.Fatalf("restored obligations = %+v, want exactly one reconciled from the durable steering input record", obligations)
@@ -117,7 +186,7 @@ func TestSkillActivation_SteeringSelectionReconciledAfterAdmissionSaveFailure(t 
 
 	// Idempotency: a second restore sees the obligation and carrier already
 	// durable and must not re-drive the admission.
-	again := restore()
+	again := restartSkillSession(t, root, stateDir, s.Meta().ID)
 	if got := lifecycleObligations(again); len(got) != 1 {
 		t.Fatalf("second restore obligations = %+v, want exactly one (no duplicate reconciliation)", got)
 	}
@@ -146,12 +215,7 @@ func TestSkillActivation_AdmittedSelectionIsNotReReconciled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(root), meta, stateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	restored := restoreSkillSession(t, root, stateDir, meta)
 	defer restored.Close()
 	if got := lifecycleObligations(restored); len(got) != 1 {
 		t.Fatalf("restored obligations = %+v, want exactly one (the admission must not be re-driven)", got)
@@ -210,12 +274,7 @@ func TestSkillActivation_FailedPreparationIsNotReDeliveredAtRestore(t *testing.T
 		t.Fatalf("persisted obligations %+v for a failed preparation, want none", meta.Skills.Obligations)
 	}
 
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(root), meta, stateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	restored := restoreSkillSession(t, root, stateDir, meta)
 	defer restored.Close()
 
 	if got := lifecycleObligations(restored); len(got) != 0 {
@@ -239,23 +298,15 @@ func TestSkillActivation_FailedPreparationIsNotReDeliveredAtRestore(t *testing.T
 func TestSkillActivation_PreparedSelectionPinsRecordedSource(t *testing.T) {
 	root := t.TempDir()
 	markGitRoot(t, root)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\nBODY_pinned_source")
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
+	source := writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\nBODY_pinned_source")
 	stateDir := t.TempDir()
 	s := newSession(t, withDir(root), withConfig(SessionConfig{StateDir: stateDir}))
 
-	repair := breakSessionMetaPath(t, s)
-	if s.consumeSteeringMessage(steeringMessage{Text: "steer with a skill", SkillNames: []string{"opaque"}}) == steeringAppendFailed {
-		t.Fatal("steering message was not durably consumed")
-	}
-	if got := lifecycleObligations(s); len(got) != 0 {
-		t.Fatalf("failed admission left live obligations: %+v", got)
-	}
-	repair()
+	failSteeringSkillAdmission(t, s)
 	// The recorded source is gone while a same-name replacement appears at a
 	// different location: reconciliation must fail on the recorded source and
 	// never adopt the replacement.
-	writeSkillMDRel(t, root, filepath.Join(".agents", "skills"), "opaque",
+	writeSkillMD(t, filepath.Join(root, ".agents"), "opaque",
 		"---\nname: opaque\ndescription: replacement\n---\nBODY_replacement_retarget")
 	if err := os.Remove(source); err != nil {
 		t.Fatalf("remove source: %v", err)
@@ -269,12 +320,7 @@ func TestSkillActivation_PreparedSelectionPinsRecordedSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(root), meta, stateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	restored := restoreSkillSession(t, root, stateDir, meta)
 	defer restored.Close()
 
 	if got := lifecycleObligations(restored); len(got) != 0 {
@@ -310,14 +356,7 @@ func TestSkillActivation_LostSteeringAdmissionGatesNextDispatch(t *testing.T) {
 		writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
 		s := newSession(t, withDir(root), withConfig(SessionConfig{StateDir: stateDir}))
 
-		repair := breakSessionMetaPath(t, s)
-		if s.consumeSteeringMessage(steeringMessage{Text: "steer with a skill", SkillNames: []string{"opaque"}}) == steeringAppendFailed {
-			t.Fatal("steering message was not durably consumed")
-		}
-		if got := lifecycleObligations(s); len(got) != 0 {
-			t.Fatalf("failed admission left live obligations: %+v", got)
-		}
-		repair()
+		failSteeringSkillAdmission(t, s)
 
 		var rt events.RoundTimings
 		prepared, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
@@ -396,14 +435,7 @@ func TestSkillActivation_RestoredSelectionAdmissionGatesNextDispatch(t *testing.
 	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
 	s := newSession(t, withDir(root), withConfig(SessionConfig{StateDir: stateDir}))
 
-	repair := breakSessionMetaPath(t, s)
-	if s.consumeSteeringMessage(steeringMessage{Text: "steer with a skill", SkillNames: []string{"opaque"}}) == steeringAppendFailed {
-		t.Fatal("steering message was not durably consumed")
-	}
-	if got := lifecycleObligations(s); len(got) != 0 {
-		t.Fatalf("failed admission left live obligations: %+v", got)
-	}
-	repair()
+	failSteeringSkillAdmission(t, s)
 	if err := s.saveMeta(); err != nil {
 		t.Fatalf("save after repair: %v", err)
 	}
@@ -415,24 +447,10 @@ func TestSkillActivation_RestoredSelectionAdmissionGatesNextDispatch(t *testing.
 	}
 	// The metadata store is read-only for the restore: the reconciliation can
 	// read the durable prepared record but cannot persist an admission.
-	metaPath := schema.SessionMetaPath(stateDir, s.Meta().ID)
-	if err := os.Remove(metaPath); err != nil {
-		t.Fatalf("remove meta file: %v", err)
-	}
-	if err := os.Mkdir(metaPath, 0o755); err != nil {
-		t.Fatalf("break meta path: %v", err)
-	}
-	restoreMeta := func() {
-		_ = os.Remove(metaPath)
-	}
+	restoreMeta := breakSessionMetaPath(t, s)
 	defer restoreMeta()
 
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(root), meta, stateDir)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMeta: %v", err)
-	}
+	restored := restoreSkillSession(t, root, stateDir, meta)
 	defer restored.Close()
 
 	// Preparing a request while the store is still unwritable must not dispatch

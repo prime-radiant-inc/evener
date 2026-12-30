@@ -240,25 +240,3 @@ func TestExecutionFrontierPairConcurrentCommits(t *testing.T) {
 		s.completeExecution(schema.TurnCompleted)
 	}
 }
-
-func TestExecutionFrontierSequenceNeverEntersEventJSON(t *testing.T) {
-	t.Parallel()
-	for _, sequence := range []uint64{0, 42} {
-		start := events.SessionStartData{LatestExecutionTurnID: "turn_m520", LatestExecutionSequence: sequence}
-		encoded, err := json.Marshal(start)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(encoded, &fields); err != nil {
-			t.Fatal(err)
-		}
-		if len(fields) != 3 || string(fields["latest_execution_turn_id"]) != `"turn_m520"` || string(fields["profile"]) != `""` || string(fields["model"]) != `""` {
-			t.Fatalf("sequence=%d changed SessionStart JSON keys: %s", sequence, encoded)
-		}
-		pair, err := json.Marshal(events.ExecutionFrontier{TurnID: "turn_m520", Sequence: sequence})
-		if err != nil || string(pair) != `{"turn_id":"turn_m520"}` {
-			t.Fatalf("sequence=%d escaped pair: %s err=%v", sequence, pair, err)
-		}
-	}
-}

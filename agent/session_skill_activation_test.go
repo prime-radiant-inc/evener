@@ -24,55 +24,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// This literal is independent of runtime snapshot/restore construction.
-const skillActivationSnapshotFixture = `{"revision":7,"inventory":{"scope:alpha":{"ordinary":{"identity":{"name":"scope:alpha","declared_name":"alpha","source":"/fixture/alpha/SKILL.md","file_digest":"file-1","rendered_digest":"render-1"},"description":"fixture-description","controls":{"disable_model_invocation":false,"user_invocable":false},"route":"user_slash","invocation_id":"inv-1","user_authorized":true},"preload":{"name":"scope:alpha","description":"frozen-description","source":"/fixture/frozen/SKILL.md","file_digest":"frozen-file","rendered_digest":"frozen-render"}}},"obligations":[{"invocation_id":"inv-1","tool_call_id":"tool-1","client_mutation_id":"mutation-1","atomic_group_id":"group-1","identity":{"name":"scope:alpha","declared_name":"alpha","source":"/fixture/alpha/SKILL.md","file_digest":"file-1","rendered_digest":"render-1"},"route":"user_slash"}],"pinned_note_gen":19,"next_operation_gen":23}`
-
-func TestSkillActivation_RestoreSessionFromMeta(t *testing.T) {
-	t.Parallel()
-	var meta schema.SessionMeta
-	if err := json.Unmarshal([]byte(`{"id":"resume-skills","profile_id":"openai","model":"gpt-5.2","pinned_note":"opaque-note","skills":`+skillActivationSnapshotFixture+`}`), &meta); err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	if err := schema.SaveSessionMeta(dir, meta); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := schema.LoadSessionMeta(dir, meta.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	s, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), saved, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	actual, err := json.Marshal(s.Meta())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wire map[string]json.RawMessage
-	if err := json.Unmarshal(actual, &wire); err != nil {
-		t.Fatal(err)
-	}
-	var want, got any
-	if err := json.Unmarshal([]byte(skillActivationSnapshotFixture), &want); err != nil {
-		t.Fatal(err)
-	}
-	if raw, ok := wire["skills"]; ok {
-		if err := json.Unmarshal(raw, &got); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("RestoreSessionFromMeta lifecycle mismatch: got=%s want=%s", wire["skills"], skillActivationSnapshotFixture)
-	}
-	if s.pinnedNote() != "opaque-note" || s.pinnedNoteGen != 19 {
-		t.Fatalf("note=%q gen=%d", s.pinnedNote(), s.pinnedNoteGen)
-	}
-}
-
 func activationSource(t *testing.T, dir, controls, body string) skill.Descriptor {
 	t.Helper()
 	path := filepath.Join(dir, "SKILL.md")
@@ -227,12 +178,7 @@ func TestSkillActivation_ContinuationWithoutCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, s.stateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	restored := restoreSkillSession(t, t.TempDir(), s.stateDir, meta)
 	defer restored.Close()
 	// The fixture source is outside every restored discovery root, like a
 	// formerly materialized builtin that is absent from the new catalog.
@@ -264,97 +210,6 @@ func TestSkillActivation_PrepareUnknownAndCancelled(t *testing.T) {
 	cancel()
 	if _, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{{Name: "missing", Route: "model_tool"}}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel error=%v", err)
-	}
-}
-
-func TestSkillActivation_SaveMetaAndSnapshotIsolation(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	if err := json.Unmarshal([]byte(skillActivationSnapshotFixture), &s.skillLifecycle); err != nil {
-		t.Fatal(err)
-	}
-	s.pinnedNoteText = "opaque-note"
-	s.pinnedNoteGen = 31 // Existing note generation, not stale lifecycle gen 19, wins.
-	snapshot := s.Meta()
-	snapshot.Skills.Inventory["scope:alpha"].Ordinary.Identity.Source = "mutated-ordinary"
-	snapshot.Skills.Inventory["scope:alpha"].Preload.Source = "mutated-preload"
-	snapshot.Skills.Obligations[0].Identity.Source = "mutated-obligation"
-	delete(snapshot.Skills.Inventory, "scope:alpha")
-	if s.skillLifecycle.Inventory["scope:alpha"].Ordinary.Identity.Source != "/fixture/alpha/SKILL.md" || s.skillLifecycle.Inventory["scope:alpha"].Preload.Source != "/fixture/frozen/SKILL.md" || s.skillLifecycle.Obligations[0].Identity.Source != "/fixture/alpha/SKILL.md" {
-		t.Fatal("Meta aliased runtime state")
-	}
-	s.stateDir = t.TempDir()
-	if err := s.saveMeta(); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := schema.LoadSessionMeta(s.stateDir, s.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Skills.PinnedNoteGen != 31 || saved.PinnedNote != "opaque-note" {
-		t.Fatalf("note/gen not authoritative: %+v", saved)
-	}
-	// Restore copies the caller-owned snapshot, including pointed-to records.
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), saved, s.stateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer restored.Close()
-	saved.Skills.Inventory["scope:alpha"].Ordinary.Controls.UserInvocable = true
-	saved.Skills.Inventory["scope:alpha"].Preload.Source = "mutated-preload"
-	saved.Skills.Obligations[0].InvocationID = "mutated-invocation"
-	if restored.skillLifecycle.Inventory["scope:alpha"].Ordinary.Controls.UserInvocable || restored.skillLifecycle.Inventory["scope:alpha"].Preload.Source != "/fixture/frozen/SKILL.md" || restored.skillLifecycle.Obligations[0].InvocationID != "inv-1" {
-		t.Fatal("restore aliased caller metadata")
-	}
-	if restored.pinnedNoteGen != 31 {
-		t.Fatalf("restored note generation=%d", restored.pinnedNoteGen)
-	}
-}
-
-func TestSkillActivation_SaveMetaReturnsFilesystemFailure(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	blocker := filepath.Join(t.TempDir(), "not-a-directory")
-	if err := os.WriteFile(blocker, []byte("opaque-blocker"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	s.stateDir = blocker
-	err := s.saveMeta()
-	if _, ok := errors.AsType[*os.PathError](err); !ok {
-		t.Fatalf("save must return real filesystem error: %v", err)
-	}
-	// Avoid a warning from Close retrying the intentional failure fixture.
-	s.stateDir = ""
-	if err := s.saveMeta(); err != nil {
-		t.Fatalf("unpersisted session save=%v", err)
-	}
-}
-
-func TestSkillActivation_LegacyRestoreHasEmptyOrdinaryState(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	meta := schema.SessionMeta{ID: "legacy-skill-session", ProfileID: "openai", Model: "gpt-5.2", PinnedNote: "opaque-legacy-note"}
-	dir := t.TempDir()
-	if err := schema.SaveSessionMeta(dir, meta); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := schema.LoadSessionMeta(dir, meta.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), saved, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if s.skillLifecycle.Inventory == nil || len(s.skillLifecycle.Inventory) != 0 || len(s.skillLifecycle.Obligations) != 0 || s.pinnedNoteGen != 0 {
-		t.Fatalf("legacy state inferred: %+v gen=%d", s.skillLifecycle, s.pinnedNoteGen)
-	}
-	if s.pinnedNote() != "opaque-legacy-note" {
-		t.Fatal("legacy note lost")
 	}
 }
 
@@ -606,16 +461,6 @@ func requireOrdinaryActivation(t *testing.T, s *Session, name, source, route str
 		t.Fatalf("recorded rendered digest %q does not match the delivered envelope bytes", ordinary.Identity.RenderedDigest)
 	}
 	return ordinary
-}
-
-func userMessageTexts(req llm.Request) []string {
-	var out []string
-	for _, msg := range req.Messages {
-		if msg.Role == llm.RoleUser {
-			out = append(out, msg.Text())
-		}
-	}
-	return out
 }
 
 func TestSkillActivation_Routes(t *testing.T) {
@@ -1402,102 +1247,5 @@ func TestPrepareSelectedInput_DuplicateNamesInvokeOnce(t *testing.T) {
 	}
 	if batch.Items[0].Invocation.Name != "opaque" || batch.Items[1].Invocation.Name != "second" {
 		t.Fatalf("request order not preserved: %+v", batch.Items)
-	}
-}
-
-// TestSkillActivation_AdmissionSaveFailureAdmitsNothing forces the metadata
-// save inside admission to fail (the same breakSessionMetaPath injection the
-// compaction save-failure tests use): the batch must admit NOTHING — no live
-// obligation, no live or durable carrier — so a restart can never restore a
-// durable carrier whose obligation was lost in the crash window between the
-// transcript write and the metadata save. After the repair, a retry admits
-// cleanly and the restored session sees the obligation.
-func TestSkillActivation_AdmissionSaveFailureAdmitsNothing(t *testing.T) {
-	root := t.TempDir()
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\nBODY_admit_save")
-	stateDir := t.TempDir()
-	s := newSession(t, withDir(root), withConfig(SessionConfig{StateDir: stateDir}))
-	batch, err := s.prepareSelectedInput(context.Background(), queuedInput{
-		ID:         "q-admit-save",
-		SkillNames: []string{"opaque"},
-	}, "user_selection")
-	if err != nil || batch == nil || len(batch.Items) != 1 {
-		t.Fatalf("prepare: batch=%+v err=%v", batch, err)
-	}
-
-	repair := breakSessionMetaPath(t, s)
-	if err := s.admitSkillActivationBatch(batch); err == nil {
-		t.Fatal("a failed metadata save must not report admission success")
-	}
-	// Nothing half-admits: the obligation rolls back out of memory and no
-	// carrier joined the live history.
-	if got := lifecycleObligations(s); len(got) != 0 {
-		t.Fatalf("failed admission left live obligations: %+v", got)
-	}
-	for _, state := range skillTurnStates(s) {
-		if len(state.Outcomes) != 0 || len(state.Obligations) != 0 {
-			t.Fatalf("failed admission recorded skill turn state: %+v", state)
-		}
-	}
-	repair()
-
-	// The next successful save persists the clean (obligation-free) state.
-	if err := s.saveMeta(); err != nil {
-		t.Fatalf("save after repair: %v", err)
-	}
-	restore := func() *Session {
-		t.Helper()
-		meta, err := schema.LoadSessionMeta(stateDir, s.id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c := llm.NewClient()
-		c.Register(&fakeAdapter{name: "openai"})
-		restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, stateDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { restored.Close() })
-		return restored
-	}
-
-	// Crash-equivalent restore: the durable state carries neither the
-	// obligation nor the carrier — the window cannot strand one without the
-	// other.
-	restored := restore()
-	if got := lifecycleObligations(restored); len(got) != 0 {
-		t.Fatalf("restore recovered an obligation whose admission failed: %+v", got)
-	}
-	for _, state := range skillTurnStates(restored) {
-		if len(state.Outcomes) != 0 || len(state.Obligations) != 0 {
-			t.Fatalf("restore recovered a carrier whose obligation was lost: %+v", state)
-		}
-	}
-
-	// A retry after the repair admits cleanly, and the restored session sees
-	// the obligation with its carrier.
-	if err := s.admitSkillActivationBatch(batch); err != nil {
-		t.Fatalf("retry after repair: %v", err)
-	}
-	for _, turn := range currentHistory(t, s) {
-		if turn.SkillState != nil && len(turn.Message.Content) > 0 && !turn.Message.Content[0].Machinery {
-			t.Fatal("skill carrier must be marked as session machinery, not user-authored input")
-		}
-	}
-	if got := lifecycleObligations(s); len(got) != 1 {
-		t.Fatalf("retry admission obligations = %+v, want exactly one", got)
-	}
-	restored = restore()
-	if got := lifecycleObligations(restored); len(got) != 1 {
-		t.Fatalf("restored obligations = %+v, want exactly one", got)
-	}
-	carrierSeen := false
-	for _, state := range skillTurnStates(restored) {
-		if len(state.Obligations) == 1 {
-			carrierSeen = true
-		}
-	}
-	if !carrierSeen {
-		t.Fatal("restored history lost the admitted carrier turn")
 	}
 }

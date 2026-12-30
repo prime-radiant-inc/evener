@@ -3,10 +3,15 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -711,5 +716,441 @@ func TestSetModel_SameTagSwitch_KeepsValidFallbacks(t *testing.T) {
 	}
 	if len(sess.cfg.ModelFallbacks) != 1 || sess.cfg.ModelFallbacks[0] != "openai/gpt-4.1" {
 		t.Fatalf("cfg.ModelFallbacks after same-tag switch = %v, want [openai/gpt-4.1]", sess.cfg.ModelFallbacks)
+	}
+}
+
+// TestUnrepresentableHistoryKinds_UnknownProtocol covers the early return
+// when unrepresentableContentKinds returns nil for a protocol with no
+// restricted kinds.
+func TestUnrepresentableHistoryKinds_UnknownProtocol(t *testing.T) {
+	t.Parallel()
+	history := newSetModelHistoryWithContent(llm.ContentDocument)
+	got := unrepresentableHistoryKinds(history, "unknown-protocol")
+	if got != nil {
+		t.Fatalf("expected nil for an unknown protocol, got %v", got)
+	}
+}
+
+// TestValidateModelSwitchMembership_NilClient covers the nil-client/profile
+// guard.
+func TestValidateModelSwitchMembership_NilClient(t *testing.T) {
+	t.Parallel()
+	if err := validateModelSwitchMembership(nil, nil, llm.ModelListing{}); err != nil {
+		t.Fatalf("expected nil for nil client, got %v", err)
+	}
+}
+
+// TestCappedModelIDs_Duplicate covers the dedupe branch: a listing that names
+// the same id twice reports it once.
+func TestCappedModelIDs_Duplicate(t *testing.T) {
+	t.Parallel()
+	models := []registry.Resolved{
+		{ModelID: "model-a"},
+		{ModelID: "model-a"}, // duplicate
+	}
+	if got := cappedModelIDs(models); len(got) != 1 || got[0] != "model-a" {
+		t.Fatalf("cappedModelIDs = %v, want [model-a]", got)
+	}
+}
+
+// TestCappedModelIDs_MoreThanMax covers the truncation branch when there are
+// more than maxModelAlternatives rows.
+func TestCappedModelIDs_MoreThanMax(t *testing.T) {
+	t.Parallel()
+	// Generate more than maxModelAlternatives unique model IDs.
+	models := make([]registry.Resolved, maxModelAlternatives+5)
+	for i := range models {
+		models[i] = registry.Resolved{ModelID: "model-" + string(rune('a'+i%26)) + string(rune('a'+(i/26)%26))}
+	}
+	got := cappedModelIDs(models)
+	if len(got) != maxModelAlternatives+1 || got[len(got)-1] != "+5 more" {
+		t.Fatalf("cappedModelIDs = %v, want %d ids plus the overflow count", got, maxModelAlternatives)
+	}
+}
+
+// TestCappedModelIDs_Empty covers the empty case.
+func TestCappedModelIDs_Empty(t *testing.T) {
+	t.Parallel()
+	if got := cappedModelIDs(nil); len(got) != 0 {
+		t.Fatalf("cappedModelIDs(nil) = %v, want none", got)
+	}
+}
+
+// TestValidateModelSwitchMembership_ProfileNil covers the case where
+// only profile is nil.
+func TestValidateModelSwitchMembership_ProfileNil(t *testing.T) {
+	t.Parallel()
+	client := &llm.Client{}
+	if err := validateModelSwitchMembership(client, nil, llm.ModelListing{}); err != nil {
+		t.Fatalf("expected nil for nil profile, got %v", err)
+	}
+}
+
+// Helper: create a history with a specific content kind.
+func newSetModelHistoryWithContent(kind llm.ContentKind) []schema.Turn {
+	return []schema.Turn{
+		{
+			Message: llm.Message{
+				Role: llm.RoleUser,
+				Content: []llm.ContentPart{
+					{Kind: kind, Text: "test"},
+				},
+			},
+		},
+	}
+}
+
+// stagedCodexLiveProtocol is a Codex instance whose live roster gains a model
+// after the first listing: the session's startup capture sees only the bundled
+// id, and the switch's own listing sees the live-only id.
+type stagedCodexLiveProtocol struct {
+	id    string
+	mu    sync.Mutex
+	calls map[string]int
+}
+
+func (p *stagedCodexLiveProtocol) ID() string { return p.id }
+func (*stagedCodexLiveProtocol) PrunablePaths() []string {
+	return nil
+}
+func (*stagedCodexLiveProtocol) BuildBody(llm.Request, registry.Resolved) (map[string]any, error) {
+	return map[string]any{}, nil
+}
+func (*stagedCodexLiveProtocol) Complete(context.Context, llm.Request, registry.Resolved) (llm.Response, error) {
+	return llm.Response{}, nil
+}
+func (*stagedCodexLiveProtocol) Stream(context.Context, llm.Request, registry.Resolved) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+func (p *stagedCodexLiveProtocol) ListModels(_ context.Context, res registry.Resolved) ([]registry.Model, error) {
+	p.mu.Lock()
+	p.calls[res.Instance]++
+	call := p.calls[res.Instance]
+	p.mu.Unlock()
+	if res.Instance == "codex-target" && call >= 2 {
+		return []registry.Model{{ID: "gpt-reserve"}}, nil
+	}
+	return []registry.Model{{ID: "gpt-5.6"}}, nil
+}
+
+func (p *stagedCodexLiveProtocol) callCount(instance string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls[instance]
+}
+
+func (*stagedCodexLiveProtocol) CountTokens(context.Context, llm.Request, registry.Resolved) (int, error) {
+	return 0, llm.ErrInputTokenCountUnsupported
+}
+
+// stagedCodexProtocol returns the id's registered protocol, resetting its
+// counters for a repeated test run, or registers a new one.
+func stagedCodexProtocol(id string) *stagedCodexLiveProtocol {
+	if existing, ok := llm.ProtocolFor(id); ok {
+		p, ok := existing.(*stagedCodexLiveProtocol)
+		if !ok {
+			panic("staged codex protocol registered with another type")
+		}
+		p.mu.Lock()
+		p.calls = map[string]int{}
+		p.mu.Unlock()
+		return p
+	}
+	p := &stagedCodexLiveProtocol{id: id, calls: map[string]int{}}
+	llm.RegisterProtocol(p)
+	return p
+}
+
+// TestSetModel_SwitchesToLiveListedCodexModel pins the in-session door: a
+// running session's registry may hold only the startup capture's roster (or
+// none of the target's rows), while the model the picker offered is in the
+// instance's live listing. The switch must list before it takes the session
+// lock so the strict cross-provider resolve accepts the model.
+func TestSetModel_SwitchesToLiveListedCodexModel(t *testing.T) {
+	const protocolID = "test-proto-agent-codex-live"
+	proto := stagedCodexProtocol(protocolID)
+
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"codex-home":   {Base: "openai-codex", Protocol: protocolID},
+			"codex-target": {Base: "openai-codex", Protocol: protocolID},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	// Every other instance, including the implicit local Ollama, gets a
+	// scripted adapter: session startup enumerates all of them, and the
+	// registry's offline mode does not disable a listing request.
+	for _, inst := range r.Instances() {
+		if inst.Name != "codex-home" && inst.Name != "codex-target" {
+			client.Register(&fakeAdapter{name: inst.Name})
+		}
+	}
+	profile, err := provider.Resolve(r, "codex-home/gpt-5.6")
+	if err != nil {
+		t.Fatalf("home profile: %v", err)
+	}
+
+	sess := newSession(t,
+		withClient(client),
+		withProfile(profile),
+		withConfig(SessionConfig{
+			MaxSubagentDepth: 1,
+			ResolveProfile: func(ref string) (*provider.Profile, error) {
+				return provider.Resolve(r, ref)
+			},
+			testOnly: testConfig{skipGitSnapshot: true},
+		}),
+	)
+	before := proto.callCount("codex-target")
+	if err := sess.SetModel("", "codex-target/gpt-reserve"); err != nil {
+		t.Fatalf("SetModel to a model the target lists live: %v", err)
+	}
+	if got := proto.callCount("codex-target") - before; got != 1 {
+		t.Fatalf("target listed %d times during the switch, want the primed listing reused", got)
+	}
+	got := sess.currentProfile()
+	if got.ID() != "codex-target" || got.Model() != "gpt-reserve" {
+		t.Fatalf("profile = %s/%s, want codex-target/gpt-reserve", got.ID(), got.Model())
+	}
+}
+
+// TestSetModel_DisabledNamespacedRowDoesNotMaskSwitch pins the classifier
+// against a disabled row on the current instance whose name looks like another
+// instance's model. The row cannot serve the id, so CrossProviderRef calls it a
+// provider switch; priming must still fetch the target's live roster.
+func TestSetModel_DisabledNamespacedRowDoesNotMaskSwitch(t *testing.T) {
+	const protocolID = "test-proto-agent-codex-disabled-namespace"
+	proto := stagedCodexProtocol(protocolID)
+
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"codex-home": {
+				Base:     "openai-codex",
+				Protocol: protocolID,
+				Models: map[string]registry.Model{
+					"codex-target/gpt-reserve": {Disabled: new(true)},
+				},
+			},
+			"codex-target": {Base: "openai-codex", Protocol: protocolID},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	for _, inst := range r.Instances() {
+		if inst.Name != "codex-home" && inst.Name != "codex-target" {
+			client.Register(&fakeAdapter{name: inst.Name})
+		}
+	}
+	profile, err := provider.Resolve(r, "codex-home/gpt-5.6")
+	if err != nil {
+		t.Fatalf("home profile: %v", err)
+	}
+
+	sess := newSession(t,
+		withClient(client),
+		withProfile(profile),
+		withConfig(SessionConfig{
+			MaxSubagentDepth: 1,
+			ResolveProfile: func(ref string) (*provider.Profile, error) {
+				return provider.Resolve(r, ref)
+			},
+			testOnly: testConfig{skipGitSnapshot: true},
+		}),
+	)
+	before := proto.callCount("codex-target")
+	if err := sess.SetModel("", "codex-target/gpt-reserve"); err != nil {
+		t.Fatalf("a disabled namespaced row masked a provider switch: %v", err)
+	}
+	if got := proto.callCount("codex-target") - before; got != 1 {
+		t.Fatalf("target listed %d times during the switch, want the primed listing reused", got)
+	}
+	if got := sess.currentProfile(); got.ID() != "codex-target" || got.Model() != "gpt-reserve" {
+		t.Fatalf("profile = %s/%s, want codex-target/gpt-reserve", got.ID(), got.Model())
+	}
+}
+
+// TestModelSwitchRefusalNamesConfiguredAlternatives pins that a switch-time
+// membership refusal names another configured, credentialed instance that
+// serves the model, without issuing an HTTP request.
+func TestModelSwitchRefusalNamesConfiguredAlternatives(t *testing.T) {
+	t.Parallel()
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	r := mustTestRegistry(map[string]registry.Provider{
+		"anthropic": {APIKey: "k", Transport: registry.Transport{BaseURL: srv.URL + "/v1"}},
+		"altsrc":    {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"rejected-model": {}}, Transport: registry.Transport{BaseURL: srv.URL + "/v1"}},
+	})
+	client := llm.NewClient(llm.WithRegistry(r))
+	profile := resolveClientProfile(t, client, "anthropic/rejected-model")
+
+	listing := llm.ModelListing{Live: true, Usable: true, Models: []registry.Resolved{{ModelID: "claude-opus-4-6"}}}
+	err := validateModelSwitchMembership(client, profile, listing)
+	if err == nil {
+		t.Fatal("membership refusal = nil, want an error")
+	}
+	if want := (registry.Ref{Instance: "altsrc", Model: "rejected-model"}).String(); !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want it to name %s", err.Error(), want)
+	}
+	if hits != 0 {
+		t.Fatalf("network requests = %d, want 0", hits)
+	}
+}
+
+// TestModelSwitchVertexUnsupportedModelCarriesTypedRefusal pins the Vertex
+// Interactions refusal: it is the typed model refusal whose cause is the
+// validator's own explanation, so a resumed session can add the saved-model
+// hint on top of it.
+func TestModelSwitchVertexUnsupportedModelCarriesTypedRefusal(t *testing.T) {
+	t.Parallel()
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(k string) (string, bool) {
+			switch k {
+			case "GOOGLE_VERTEX_PROJECT":
+				return "p", true
+			case "GOOGLE_VERTEX_LOCATION":
+				return "global", true
+			}
+			return "", false
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	res, err := r.Resolve("google-vertex/gemini-3-flash-preview")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	profile := provider.FromResolved(res, r)
+
+	err = validateModelSwitchMembership(client, profile, llm.ModelListing{Usable: false})
+	var notAvailable *llm.ModelNotAvailableError
+	if !errors.As(err, &notAvailable) {
+		t.Fatalf("error = %T, want the typed model refusal", err)
+	}
+	if notAvailable.Instance != profile.ID() || notAvailable.Model != profile.Model() {
+		t.Fatalf("refusal = %s/%s, want %s/%s", notAvailable.Instance, notAvailable.Model, profile.ID(), profile.Model())
+	}
+	if notAvailable.Cause == nil {
+		t.Fatal("refusal has no cause, want the Vertex explanation preserved")
+	}
+	if want := notAvailable.Cause.Error(); !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want the cause %q kept in the message", err.Error(), want)
+	}
+}
+
+// TestGoogleMigrationTargetErrorCarriesTypedRefusal pins that retired or
+// unsupported migration targets use the typed model refusal, preserving the
+// migration cause.
+func TestGoogleMigrationTargetErrorCarriesTypedRefusal(t *testing.T) {
+	t.Parallel()
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(k string) (string, bool) {
+			switch k {
+			case "GOOGLE_VERTEX_PROJECT":
+				return "p", true
+			case "GOOGLE_VERTEX_LOCATION":
+				return "global", true
+			}
+			return "", false
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+
+	for _, tc := range []struct {
+		name     string
+		provider string
+		model    string
+		wantErr  bool
+	}{
+		{name: "retired google-vertex-express", provider: "google-vertex-express", model: "gemini-2.5-flash", wantErr: true},
+		{name: "unsupported Vertex Gemini", provider: "google-vertex", model: "gemini-2.5-flash", wantErr: true},
+		{name: "served Vertex Gemini", provider: "google-vertex", model: "gemini-3.8-flash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := googleMigrationTargetError(client, r, tc.provider, tc.model)
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("googleMigrationTargetError = %v, want nil", err)
+				}
+				return
+			}
+			var notAvailable *llm.ModelNotAvailableError
+			if !errors.As(err, &notAvailable) {
+				t.Fatalf("error = %T, want the typed model refusal", err)
+			}
+			if notAvailable.Instance != tc.provider || notAvailable.Model != tc.model {
+				t.Fatalf("refusal = %s/%s, want %s/%s", notAvailable.Instance, notAvailable.Model, tc.provider, tc.model)
+			}
+			if notAvailable.Cause == nil {
+				t.Fatal("refusal has no cause, want the migration explanation preserved")
+			}
+			if want := notAvailable.Cause.Error(); !strings.Contains(err.Error(), want) {
+				t.Fatalf("error = %q, want the cause %q kept in the message", err.Error(), want)
+			}
+		})
+	}
+}
+
+// TestModelSwitchCodexRosterMissNamesAlternatives pins the other refusal shape:
+// an id off the Codex allowlist keeps the registry's sentinel and names the
+// other configured, credentialed instance that serves it, without an HTTP
+// request.
+func TestModelSwitchCodexRosterMissNamesAlternatives(t *testing.T) {
+	t.Parallel()
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	r := mustTestRegistry(map[string]registry.Provider{
+		"altsrc": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"altsrc-only-model": {}}, Transport: registry.Transport{BaseURL: srv.URL + "/v1"}},
+	})
+	client := llm.NewClient(llm.WithRegistry(r))
+	profile := codexProfile(t, "altsrc-only-model")
+
+	listing := llm.ModelListing{Live: true, Usable: true, Models: []registry.Resolved{{ModelID: "gpt-5.6"}}}
+	err := validateModelSwitchMembership(client, profile, listing)
+	if !errors.Is(err, registry.ErrCodexModelNotListed) {
+		t.Fatalf("error = %v, want the Codex roster sentinel", err)
+	}
+	var notAvailable *llm.ModelNotAvailableError
+	if !errors.As(err, &notAvailable) {
+		t.Fatalf("error = %T, want the typed model refusal", err)
+	}
+	if want := []string{"altsrc"}; !slices.Equal(notAvailable.Alternatives, want) {
+		t.Fatalf("alternatives = %v, want %v", notAvailable.Alternatives, want)
+	}
+	if want := (registry.Ref{Instance: "altsrc", Model: "altsrc-only-model"}).String(); !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want it to name %s", err.Error(), want)
+	}
+	if hits != 0 {
+		t.Fatalf("network requests = %d, want 0", hits)
 	}
 }

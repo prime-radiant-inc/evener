@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"os"
 	"reflect"
 	"testing"
 
@@ -196,89 +195,6 @@ func TestSkillCompaction_StaleAcceptanceRejectedWhileOperationPending(t *testing
 	}
 }
 
-// TestSkillCompaction_LatchNonemptyNoteSkipsElicitation pins the nonempty-note
-// latch: high pressure must not re-elicit over an already-pinned note.
-func TestSkillCompaction_LatchNonemptyNoteSkipsElicitation(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	called := false
-	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) {
-		called = true
-		return "ELICITED — MUST NOT REPLACE", nil
-	}
-	s.setPinnedNote("AGENT'S OWN NOTE")
-	seedSessionHistory(t, s, 10)
-	forcePressureAbove(t, s, s.contextMgr.CheckpointThreshold)
-
-	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
-	if called {
-		t.Fatal("elicitor must not be called when a note is already set")
-	}
-	if got := s.pinnedNote(); got != "AGENT'S OWN NOTE" {
-		t.Fatalf("agent note must be preserved, got %q", got)
-	}
-}
-
-// TestSkillCompaction_LatchPendingOperationSkipsElicitation pins the
-// pending-operation latch: with an empty note but a pending compaction
-// operation, high pressure must not fire the elicitor at all.
-func TestSkillCompaction_LatchPendingOperationSkipsElicitation(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	called := false
-	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) {
-		called = true
-		return "ELICITED — MUST NOT FIRE", nil
-	}
-	if _, err := s.requestSkillCompaction(context.Background(), "", "",
-		schema.SkillReloadSelection{State: "valid", Names: []string{}}); err != nil {
-		t.Fatal(err)
-	}
-	seedSessionHistory(t, s, 10)
-	forcePressureAbove(t, s, s.contextMgr.CheckpointThreshold)
-
-	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
-	if called {
-		t.Fatal("a pending compaction operation must latch elicitation")
-	}
-	if got := s.pinnedNote(); got != "" {
-		t.Fatalf("empty note must stay empty, got %q", got)
-	}
-}
-
-// TestSkillCompaction_LatchFirstSelectionWins pins the first-wins rule for the
-// deferred Task 6 question (invalid-elicitation-overwrites-valid): once a
-// concrete reload selection is pending for the current compaction cycle, a
-// later elicitation in the same cycle must not overwrite it — not even to
-// replace it with an invalid one. A selection-only first elicitation leaves no
-// pinned note, so only the pending-operation latch can hold the cycle.
-func TestSkillCompaction_LatchFirstSelectionWins(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	s.skillLifecycle.Inventory["scope:probe"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{Description: "opaque-probe"}}
-	calls := 0
-	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) {
-		calls++
-		if calls == 1 {
-			return `<skill-reload-selection>{"reload_skills":["scope:probe"]}</skill-reload-selection>`, nil
-		}
-		return "later note\n<skill-reload-selection>{\"reload_skills\":[\"scope:missing\"]}</skill-reload-selection>", nil
-	}
-	seedSessionHistory(t, s, 10)
-	forcePressureAbove(t, s, s.contextMgr.CheckpointThreshold)
-
-	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
-	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
-
-	if calls != 1 {
-		t.Fatalf("second elicitation in the same cycle must be latched, elicitor called %d times", calls)
-	}
-	sel := cycleSkillReloadSelection(s)
-	if sel.State != "valid" || !reflect.DeepEqual(sel.Names, []string{"scope:probe"}) {
-		t.Fatalf("pending selection = %+v, want the first valid selection preserved", sel)
-	}
-}
-
 // TestSkillCompaction_ClearNoteCancelsAutomaticOperation: an explicit clear
 // (empty note, no instructions, absent selection) cancels the associated
 // pending automatic operation — and its selection — durably, without
@@ -434,21 +350,6 @@ func TestSkillCompaction_CancellationReceiptsAreRetired(t *testing.T) {
 	if loaded := loadSkillsSnapshot(t, stateDir, s.Meta().ID); loaded == nil || len(loaded.PendingHandoffs) != 0 {
 		t.Fatalf("persisted cancellation receipts = %+v, want none", loaded)
 	}
-}
-
-// breakSessionMetaPath replaces the session's real meta.json path with a
-// directory so the real filesystem refuses every subsequent metadata write,
-// and returns the repair that restores writability.
-func breakSessionMetaPath(t *testing.T, s *Session) func() {
-	t.Helper()
-	metaPath := schema.SessionMetaPath(s.stateDir, s.Meta().ID)
-	if err := os.Remove(metaPath); err != nil {
-		t.Fatalf("remove meta file: %v", err)
-	}
-	if err := os.Mkdir(metaPath, 0o755); err != nil {
-		t.Fatalf("break meta path: %v", err)
-	}
-	return func() { _ = os.Remove(metaPath) }
 }
 
 // TestSkillCompaction_SaveFailedRequestIsTypedAndRetryable: a real-filesystem

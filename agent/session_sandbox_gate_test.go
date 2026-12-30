@@ -105,3 +105,37 @@ func TestRestoreOffSandboxUnchanged(t *testing.T) {
 		}
 	}
 }
+
+func TestProvisionRestoredSandbox_Off(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{Sandbox: "off"}
+	if err := provisionRestoredSandbox(cfg, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestProvisionRestoredSandbox_NonLocalWithMode(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{Sandbox: "read-only"}
+	err := provisionRestoredSandbox(cfg, nil)
+	if err == nil {
+		t.Fatal("expected error for non-local env with non-off mode")
+	}
+	if _, ok := errors.AsType[*sandbox.RefusalError](err); ok {
+		t.Fatalf("non-local environment reached sandbox resolution: %v", err)
+	}
+}
+
+// TestRestoreOnAnUnconfirmedHostResumesWithTheSandboxPending: a session
+// persisted sandboxed resumes on a host whose bwrap check has not answered,
+// with its box enforced but unconfirmed, instead of failing the resume.
+func TestRestoreOnAnUnconfirmedHostResumesWithTheSandboxPending(t *testing.T) {
+	t.Parallel()
+	env, err := restoreWithSandbox(t, "workspace-write", sandboxtest.FakeProber{Facts: sbxUnconfirmedBwrapFacts(t.TempDir())})
+	if err != nil {
+		t.Fatalf("an unanswered host check must not fail the resume: %v", err)
+	}
+	if env.Sandbox == nil || !env.Sandbox.Enforced() || !env.Sandbox.Unconfirmed() {
+		t.Fatalf("the resumed sandbox must be enforced and unconfirmed, got %+v", env.Sandbox)
+	}
+}

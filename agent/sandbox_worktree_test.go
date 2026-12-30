@@ -170,23 +170,6 @@ func TestEnterWorktreeRefusesUnsatisfiableReRoot(t *testing.T) {
 	}
 }
 
-// rootGrantsAny reports whether any root equals or is an ancestor of target.
-func rootGrantsAny(roots []string, target string) bool {
-	for _, r := range roots {
-		if r == target {
-			return true
-		}
-		if rel, err := filepath.Rel(r, target); err == nil && rel != ".." && !hasDotDotPrefix(rel) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasDotDotPrefix(rel string) bool {
-	return rel == ".." || (len(rel) >= 3 && rel[0] == '.' && rel[1] == '.' && rel[2] == filepath.Separator)
-}
-
 // A sandboxed session is not moved to a worktree that contains its scratch and
 // temp directories, and goes on working where it was.
 func TestEnterWorktreeRefusesARootHoldingTheSessionDirs(t *testing.T) {

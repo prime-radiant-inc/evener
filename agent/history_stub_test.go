@@ -15,13 +15,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// newHistoryStubTestSession builds a session whose transcript writes land on
-// disk, so a resident turn can be decoded back through its recorded range.
-func newHistoryStubTestSession(t *testing.T) *Session {
-	t.Helper()
-	return newSession(t, withDir(t.TempDir()), withStateDir(t.TempDir()))
-}
-
 func residentLastTurn(t *testing.T, s *Session) schema.Turn {
 	t.Helper()
 	s.mu.Lock()
