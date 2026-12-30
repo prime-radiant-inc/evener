@@ -24,7 +24,7 @@ func ListenSocket(ctx context.Context, stateRoot string) (net.Listener, error) {
 	link := socketPath(stateRoot)
 	// A predecessor that crashed or was replaced in place left its socket.
 	replaced, err := os.Readlink(link)
-	if err != nil || filepath.Base(replaced) != userdirs.HubSocketFileName {
+	if err != nil || !filepath.IsAbs(replaced) || filepath.Base(replaced) != userdirs.HubSocketFileName {
 		replaced = ""
 	}
 	var config net.ListenConfig

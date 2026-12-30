@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
@@ -44,40 +45,80 @@ func ListenSocket(ctx context.Context, listen func(context.Context, string, stri
 // live listeners. When neither shared root can be used, it falls back to a
 // fresh directory under /tmp without shared-root reaping.
 func ListenPrivateSocket(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), name string) (net.Listener, error) {
-	if root, ok := privateSocketBaseDir(name); ok {
-		return listenPrivateSocketIn(ctx, listen, root, name, true, time.Now, privateSocketReapGrace, privateSocketReapBudget)
+	var lastErr error
+	for _, root := range privateSocketBaseDirs(name) {
+		ln, err := listenPrivateSocketIn(ctx, listen, root, name, true, time.Now, privateSocketReapGrace, privateSocketReapBudget)
+		if err == nil {
+			return ln, nil
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		lastErr = err
 	}
-	return listenPrivateSocketFallback(ctx, listen, name)
+	ln, err := listenPrivateSocketFallback(ctx, listen, name)
+	if err == nil {
+		return ln, nil
+	}
+	if lastErr != nil {
+		return nil, errors.Join(lastErr, err)
+	}
+	return nil, err
 }
 
 // RemovePrivateSocket removes a socket created by ListenPrivateSocket along
-// with its lock file and directory, leaving the directory in place if anything
-// else sits in it.
+// with its lock file and directory. If socketPath is not absolute, its parent
+// is not a real directory, or the directory contains anything besides the
+// socket and its lock file, only socketPath itself is removed (for absolute
+// paths), leaving unrelated files and directories untouched.
 func RemovePrivateSocket(socketPath string) {
-	if socketPath == "" {
+	if socketPath == "" || !filepath.IsAbs(socketPath) {
 		return
 	}
 	dir := filepath.Dir(socketPath)
+	base := filepath.Base(socketPath)
+	if info, err := os.Lstat(dir); err == nil && info.Mode().IsDir() {
+		if entries, err := os.ReadDir(dir); err == nil && onlyPrivateSocketEntries(entries, base) {
+			_ = os.Remove(socketPath)
+			_ = os.Remove(filepath.Join(dir, socketLockFileName))
+			_ = os.Remove(dir)
+			return
+		}
+	}
 	_ = os.Remove(socketPath)
-	_ = os.Remove(filepath.Join(dir, socketLockFileName))
-	_ = os.Remove(dir)
+}
+
+func onlyPrivateSocketEntries(entries []os.DirEntry, socketName string) bool {
+	for _, entry := range entries {
+		name := entry.Name()
+		if name != socketName && name != socketLockFileName {
+			return false
+		}
+	}
+	return true
 }
 
 func privateSocketRootFits(root, name string) bool {
 	return len(root)+1+privateSocketEntryBudget+1+len(name) <= maxUnixSocketPath
 }
 
-func privateSocketBaseDir(name string) (string, bool) {
-	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" && filepath.IsAbs(xdg) && isOwnerOnlyDir(xdg) {
-		candidate := filepath.Join(xdg, "evr")
-		if privateSocketRootFits(candidate, name) && ensurePrivateSocketRoot(candidate) == nil {
-			return candidate, true
+func privateSocketBaseDirs(name string) []string {
+	var roots []string
+	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" && filepath.IsAbs(xdg) {
+		xdg = filepath.Clean(xdg)
+		if isOwnerOnlyDir(xdg) {
+			candidate := filepath.Join(xdg, "evr")
+			if privateSocketRootFits(candidate, name) && ensurePrivateSocketRoot(candidate) == nil {
+				roots = append(roots, candidate)
+			}
 		}
 	}
 	if fallback := privateFallbackRoot(); fallback != "" && privateSocketRootFits(fallback, name) && ensurePrivateSocketRoot(fallback) == nil {
-		return fallback, true
+		if len(roots) == 0 || roots[0] != fallback {
+			roots = append(roots, fallback)
+		}
 	}
-	return "", false
+	return roots
 }
 
 func listenPrivateSocketIn(
@@ -139,18 +180,28 @@ func listenPrivateSocketFallback(ctx context.Context, listen func(context.Contex
 }
 
 func reapStalePrivateSockets(root string, now time.Time, grace time.Duration, budget int) {
+	reapStalePrivateSocketsFrom(root, now, grace, budget, -1)
+}
+
+func reapStalePrivateSocketsFrom(root string, now time.Time, grace time.Duration, budget int, start int) {
 	if budget <= 0 {
 		return
 	}
 	entries, err := os.ReadDir(root)
-	if err != nil {
+	if err != nil || len(entries) == 0 {
 		return
 	}
+	if start < 0 {
+		start = rand.IntN(len(entries))
+	} else {
+		start %= len(entries)
+	}
 	checked := 0
-	for _, entry := range entries {
+	for i := range entries {
 		if checked >= budget {
 			return
 		}
+		entry := entries[(start+i)%len(entries)]
 		if !entry.IsDir() {
 			continue
 		}

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testperm"
 )
 
 func shortTempRoot(t *testing.T, prefix string) string {
@@ -75,6 +77,45 @@ func TestListenPrivateSocketRootSelection(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("XDG_RUNTIME_DIR", link)
+		ln, err := ListenPrivateSocket(t.Context(), config.Listen, "hub.sock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ln.Close() }()
+		entryDir := filepath.Dir(ln.Addr().String())
+		if filepath.Dir(entryDir) != privateFallbackRoot() {
+			t.Fatalf("socket dir %q not under fallback %q", entryDir, privateFallbackRoot())
+		}
+	})
+
+	t.Run("symlinked XDG_RUNTIME_DIR with trailing slash falls back", func(t *testing.T) {
+		target := shortTempRoot(t, "evr-tgt-")
+		linkParent := shortTempRoot(t, "evr-lnk-")
+		link := filepath.Join(linkParent, "run")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("XDG_RUNTIME_DIR", link+string(filepath.Separator))
+		ln, err := ListenPrivateSocket(t.Context(), config.Listen, "hub.sock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ln.Close() }()
+		entryDir := filepath.Dir(ln.Addr().String())
+		if filepath.Dir(entryDir) != privateFallbackRoot() {
+			t.Fatalf("socket dir %q not under fallback %q", entryDir, privateFallbackRoot())
+		}
+	})
+
+	t.Run("unwritable XDG_RUNTIME_DIR/evr falls back", func(t *testing.T) {
+		testperm.RequireUnwritableDirEnforced(t)
+		xdg := shortTempRoot(t, "evr-ro-")
+		evr := filepath.Join(xdg, "evr")
+		if err := os.Mkdir(evr, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(evr, 0o700) })
+		t.Setenv("XDG_RUNTIME_DIR", xdg)
 		ln, err := ListenPrivateSocket(t.Context(), config.Listen, "hub.sock")
 		if err != nil {
 			t.Fatal(err)
@@ -161,6 +202,52 @@ func TestListenPrivateSocketReapsStaleEntriesAndPreservesLive(t *testing.T) {
 	_ = conn.Close()
 }
 
+func TestListenPrivateSocketReapsPastLockedEntriesWithOffset(t *testing.T) {
+	t.Parallel()
+	root := shortTempRoot(t, "evr-rot-")
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-time.Minute)
+
+	makeLocked := func(name string) func() {
+		t.Helper()
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		f, err := acquirePrivateSocketLock(filepath.Join(dir, socketLockFileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(dir, old, old); err != nil {
+			releasePrivateSocketLock(f)
+			t.Fatal(err)
+		}
+		return func() { releasePrivateSocketLock(f) }
+	}
+	t.Cleanup(makeLocked("100-a"))
+	t.Cleanup(makeLocked("100-b"))
+
+	staleDir := filepath.Join(root, "999-stale")
+	if err := os.Mkdir(staleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleDir, socketLockFileName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(staleDir, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	reapStalePrivateSocketsFrom(root, now, 10*time.Second, 1, 0)
+	if _, err := os.Lstat(staleDir); err != nil {
+		t.Fatalf("budget=1 from start=0 should not have reached %s: %v", staleDir, err)
+	}
+	reapStalePrivateSocketsFrom(root, now, 10*time.Second, 1, 2)
+	if _, err := os.Lstat(staleDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale entry past locked prefix was not reaped from rotated start: %v", err)
+	}
+}
+
 func TestListenPrivateSocketReapsKilledChildSocket(t *testing.T) {
 	if root := os.Getenv("EVENER_SOCKET_HELPER_ROOT"); root != "" {
 		var config net.ListenConfig
@@ -239,7 +326,7 @@ func TestListenPrivateSocketReapsKilledChildSocket(t *testing.T) {
 }
 
 func TestRemovePrivateSocketRemovesSocketLockAndEmptyDirOnly(t *testing.T) {
-	t.Parallel()
+	// Not parallel: t.Chdir changes the process working directory.
 	emptyDir := t.TempDir()
 	emptySock := filepath.Join(emptyDir, "hub.sock")
 	if err := os.WriteFile(emptySock, nil, 0o600); err != nil {
@@ -265,10 +352,22 @@ func TestRemovePrivateSocketRemovesSocketLockAndEmptyDirOnly(t *testing.T) {
 	if _, err := os.Lstat(nonEmptySock); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("socket file still exists: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(nonEmptyDir, socketLockFileName)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("lock file still exists: %v", err)
+	if _, err := os.Lstat(filepath.Join(nonEmptyDir, socketLockFileName)); err != nil {
+		t.Errorf("sibling lock file in non-private dir was removed: %v", err)
 	}
 	if _, err := os.Lstat(keepPath); err != nil {
 		t.Errorf("unrelated file missing: %v", err)
+	}
+
+	relDir := t.TempDir()
+	t.Chdir(relDir)
+	for _, p := range []string{"hub.sock", socketLockFileName} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	RemovePrivateSocket("hub.sock")
+	if _, err := os.Lstat(socketLockFileName); err != nil {
+		t.Errorf("relative path removed sibling lock file: %v", err)
 	}
 }
