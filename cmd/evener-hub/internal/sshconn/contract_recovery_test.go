@@ -171,12 +171,13 @@ func TestDeploymentRecoveryRetainsUnverifiedContract(t *testing.T) {
 
 func TestRestartRecoveryValidatesExecutableBeforeMutation(t *testing.T) {
 	testswap.Swap(t, &buildinfo.Channel, "snapshot")
-	testswap.Swap(t, &buildinfo.GitSHA, "requested-sha")
 	absentExit := exitStatus(t, 1)
 	for _, ingress := range []string{"ensure", "reconnect", "restart"} {
 		for _, disabled := range []bool{true, false} {
 			for _, drift := range []string{"protocol", "protocol-pinned", "startup-flag", "absent", "unknown", "matching-build", "different-build", "different-build-wrong-live", "different-build-unknown-live", "completed-build"} {
 				t.Run(fmt.Sprintf("%s/disabled=%t/%s", ingress, disabled, drift), func(t *testing.T) {
+					// Restore the pin only after the manager has joined its reconnect supervisors.
+					testswap.Swap(t, &buildinfo.GitSHA, "requested-sha")
 					target, controller, expectedPin := "host-A", "controller-B", ""
 					if drift == "protocol-pinned" {
 						target, controller = "snapshot", "snapshot"
@@ -219,7 +220,7 @@ func TestRestartRecoveryValidatesExecutableBeforeMutation(t *testing.T) {
 						t.Fatalf("launch intent: %+v, effects=%d writes=%d", pending, effects, writes)
 					}
 					m.opts.controllerVersionOverride = "later-controller"
-					testswap.Swap(t, &buildinfo.GitSHA, "later-pin")
+					buildinfo.GitSHA = "later-pin"
 					var wantErr error
 					switch drift {
 					case "protocol", "protocol-pinned":
