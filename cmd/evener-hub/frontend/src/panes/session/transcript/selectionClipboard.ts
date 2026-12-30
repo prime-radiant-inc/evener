@@ -307,15 +307,23 @@ function wrapInline(marker: string, content: string): string {
   return `${leading}${marker}${inner}${marker}${trailing}`;
 }
 
-function longestBacktickRun(value: string): number {
+function longestRun(value: string, character: string): number {
   let longest = 0;
-  for (const run of value.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
+  let current = 0;
+  for (const char of value) {
+    if (char === character) {
+      current += 1;
+      longest = Math.max(longest, current);
+    } else {
+      current = 0;
+    }
+  }
   return longest;
 }
 
 function inlineCode(content: string): string {
   if (content === "") return "";
-  const fence = "`".repeat(longestBacktickRun(content) + 1);
+  const fence = "`".repeat(longestRun(content, "`") + 1);
   const needsPadding =
     content.startsWith("`") ||
     content.endsWith("`") ||
@@ -337,7 +345,8 @@ function markdownLink(label: string, href: string | null, title: string | null):
 function markdownCodeBlock(element: Element, languageOverride?: string): string {
   const content = visibleText(element);
   const language = (languageOverride ?? element.getAttribute("data-code-language") ?? "").trim();
-  const fence = "`".repeat(Math.max(3, longestBacktickRun(content) + 1));
+  const fenceCharacter = language.includes("`") ? "~" : "`";
+  const fence = fenceCharacter.repeat(Math.max(3, longestRun(content, fenceCharacter) + 1));
   return `${fence}${language}\n${content}\n${fence}\n\n`;
 }
 
@@ -403,7 +412,7 @@ function alignClonedTable(table: Element, rowSources: Map<Element, ClonedRowSour
 }
 
 function tableCellFragmentMarkdown(cell: Element): string {
-  return trimCollapsible(Array.from(cell.childNodes).map(markdownFromNode).join("").replace(/\n+/g, " "));
+  return trimCollapsible(markdownChildren(cell).replace(/\n+/g, " "));
 }
 
 function tableCellMarkdown(cell: Element): string {
@@ -470,7 +479,11 @@ function renderListItem(item: Element, marker: string, indent: string, hasSiblin
     }
     inline = "";
   };
-  for (const child of Array.from(item.childNodes)) {
+  const childNodes = Array.from(item.childNodes);
+  let childIndex = 0;
+  while (childIndex < childNodes.length) {
+    const child = childNodes[childIndex];
+    if (!child) break;
     if (isElement(child) && (tagOf(child) === "UL" || tagOf(child) === "OL")) {
       flushInline();
       if (
@@ -483,11 +496,28 @@ function renderListItem(item: Element, marker: string, indent: string, hasSiblin
       }
       chunks.push(renderList(child, ""));
       afterNestedList = true;
-    } else {
-      const isBlockChild = isElement(child) && (BLOCK_TAGS.has(tagOf(child)) || child.querySelector("pre") !== null);
-      if (isBlockChild && inline !== "" && !inline.endsWith("\n")) inline += "\n";
-      inline += markdownFromNode(child);
+      childIndex += 1;
+      continue;
     }
+    const isBlockChild = isElement(child) && (BLOCK_TAGS.has(tagOf(child)) || child.querySelector("pre") !== null);
+    if (isBlockChild) {
+      if (inline !== "" && !inline.endsWith("\n")) inline += "\n";
+      inline += markdownFromNode(child);
+      childIndex += 1;
+      continue;
+    }
+    const inlineRun: Node[] = [];
+    while (childIndex < childNodes.length) {
+      const candidate = childNodes[childIndex];
+      if (!candidate) break;
+      if (isElement(candidate) && (tagOf(candidate) === "UL" || tagOf(candidate) === "OL")) break;
+      const candidateIsBlock =
+        isElement(candidate) && (BLOCK_TAGS.has(tagOf(candidate)) || candidate.querySelector("pre") !== null);
+      if (candidateIsBlock) break;
+      inlineRun.push(candidate);
+      childIndex += 1;
+    }
+    inline += markdownInlineChildren(inlineRun);
   }
   flushInline();
   if (!hasInline) {
@@ -543,8 +573,7 @@ function emphasisMarker(node: Node): string | null {
   return null;
 }
 
-function markdownChildren(node: Element): string {
-  const childNodes = Array.from(node.childNodes);
+function markdownInlineChildren(childNodes: Node[]): string {
   const parts: string[] = [];
   for (let index = 0; index < childNodes.length; index += 1) {
     const child = childNodes[index];
@@ -571,6 +600,10 @@ function markdownChildren(node: Element): string {
     parts.push(markdownFromNode(child));
   }
   return parts.join("");
+}
+
+function markdownChildren(node: Element): string {
+  return markdownInlineChildren(Array.from(node.childNodes));
 }
 
 function markdownBlockquote(element: Element): string {
@@ -643,6 +676,10 @@ function markdownFromNode(node: Node): string {
       return markdownBlockquote(node);
     case "TABLE":
       return markdownTable(node);
+    case "DIV": {
+      const content = trimCollapsible(children());
+      return content === "" ? "" : `${content}\n\n`;
+    }
     default:
       return children();
   }

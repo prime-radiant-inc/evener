@@ -698,3 +698,40 @@ test("keeps a blank line before a nested ordered list starting at zero", () => {
     ]);
   });
 });
+
+test("separates a selected speaker header from the following markdown heading", () => {
+  withFixture(
+    "<div><div><span>Agent</span> <span>10:00</span></div><div><h1>Heading</h1></div></div>",
+    (root, messageRoot) => {
+      const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+      expect(formats.markdown).toBe("Agent 10:00\n\n# Heading");
+      const { container } = render(<Markdown source={formats.markdown} />);
+      expect(container.querySelector("h1")?.textContent).toBe("Heading");
+    },
+  );
+});
+
+test("merges adjacent emphasis runs inside list items and table cells", () => {
+  withFixture("<ul><li><strong>one</strong><strong>two</strong></li></ul>", (root, messageRoot) => {
+    const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("- **onetwo**");
+  });
+  withFixture(
+    "<table><tbody><tr><td><strong>one</strong><strong>two</strong></td></tr></tbody></table>",
+    (root, messageRoot) => {
+      const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+      expect(formats.markdown).toBe("**onetwo**");
+    },
+  );
+});
+
+test("uses a tilde fence when a code language label contains a backtick", () => {
+  withFixture('<pre data-code-language="foo`bar"><code>a~~~b</code></pre>', (root, messageRoot) => {
+    const code = root.querySelector("code")?.firstChild;
+    if (!code) throw new Error("fixture has no code text");
+    const formats = selectionFormats(selectRange(code, 0, code, (code.textContent ?? "").length), messageRoot);
+    expect(formats.markdown).toBe("~~~~foo`bar\na~~~b\n~~~~");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("code")?.textContent).toContain("a~~~b");
+  });
+});
