@@ -1,5 +1,6 @@
 import AppWireTypes
-import EvenerCore
+@testable import EvenerCore
+import EvenerDesign
 import Foundation
 import HubPairing
 import SwiftUI
@@ -14,6 +15,25 @@ struct PersonBubbleTests {
         persistence: InMemoryPersistence(), http: URLSessionHubHTTPClient(),
         client: ClientInfo(name: "evener-ios-tests", version: "1")))
     private let sender = SessionActor(kind: "agent", agentRef: "local:assigner", agentSessionId: "assigner")
+
+    @Test(arguments: [ColorScheme.light, .dark])
+    func aShortDeliveredMessageKeepsBodyAndLinkInkOnATint(_ appearance: ColorScheme) throws {
+        func pixels(_ view: some View) throws -> Data {
+            let picture = try drawnPicture(of: view.background(Theme.paper).environment(\.colorScheme, appearance))
+            let data = picture.cgImage?.dataProvider?.data as Data?
+            return try #require(data)
+        }
+
+        let message = UserMessage(files: [], inherited: false, text: "Read [**this**](https://example.org)",
+                                  actor: nil, transcriptEntryIndex: nil, steered: false)
+        let drawn = try pixels(PersonBubble(message: message).frame(width: 320).environment(app))
+        for ink in [Theme.ink, Theme.accentInk, Theme.selection.opacity(0.35)] {
+            let swatch = try pixels(ink.frame(width: 1, height: 1))
+            #expect(drawn.range(of: swatch) != nil)
+        }
+        let solid = try pixels(Theme.accentFill.frame(width: 8, height: 1))
+        #expect(drawn.range(of: solid) == nil)
+    }
 
     @Test func openingTaskCreditsTheAssigningAgentOnScreenAndInVoiceOver() throws {
         var item = ItemModel(id: "opening", turnId: "turn", type: "userMessage", text: "Check <literal> & **formatting**")

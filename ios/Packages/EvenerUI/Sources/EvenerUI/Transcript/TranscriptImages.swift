@@ -98,14 +98,10 @@ struct ImageStrip: View {
     var body: some View {
         let height = images.count == 1 ? single : several
         if fromSender {
-            GeometryReader { proxy in
-                ScrollView(.horizontal) {
-                    strip(height: height)
-                        .frame(minWidth: proxy.size.width, alignment: .trailing)
-                        .disabled(!isEnabled)
-                }
-                .modifier(SidewaysPan())
+            ScrollView(.horizontal) {
+                strip(height: height).disabled(!isEnabled)
             }
+            .modifier(SidewaysPan())
             .frame(height: height)
         } else {
             let size: GridItem.Size = images.count == 1 ? .flexible() : .adaptive(minimum: min(height, 140))

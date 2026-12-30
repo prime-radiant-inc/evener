@@ -5,6 +5,38 @@ import EvenerMarkdown
 import SwiftUI
 import UIKit
 
+extension EnvironmentValues {
+    @Entry var transcriptOpeners: Set<String> = []
+}
+
+struct TranscriptByline: View {
+    let block: TranscriptBlock
+    @Environment(\.transcriptOpeners) private var openers
+
+    var body: some View {
+        Group {
+            switch block.content {
+            case .prose where openers.contains(block.id):
+                Label {
+                    Text("Evener").accessibilityIdentifier("transcript.byline.agent")
+                } icon: {
+                    Image(systemName: "equal.circle.fill").accessibilityHidden(true)
+                }
+            case .row(let row, _):
+                if case .user(let message) = row.content, message.actor?.managerSessionRef == nil,
+                   message.actor?.kind != "agent" {
+                    // The message already names its sender to VoiceOver.
+                    Label("You", systemImage: "person.fill").accessibilityHidden(true)
+                }
+            default: EmptyView()
+            }
+        }
+        .textStyle(.groupLabel)
+        .foregroundStyle(Theme.inkSecondary)
+        .padding(.bottom, Space.xs)
+    }
+}
+
 struct TranscriptTime: ViewModifier {
     let timestamp: Date?
     @Environment(\.transcriptTimeReveal) private var timeReveal
@@ -113,6 +145,7 @@ struct TranscriptBlockView: View, Equatable {
     @ViewBuilder private var content: some View {
         switch block.content {
         case .prose(let prose):
+            TranscriptByline(block: block)
             ReplyRowView(prose: prose, findWords: findWords, matched: matchedProse, passage: { block.searchText })
         case .row(let row, let isOpen):
             rowContent(row, isOpen: isOpen)
@@ -145,12 +178,12 @@ struct TranscriptBlockView: View, Equatable {
     private func rowContent(_ row: TranscriptRow, isOpen: Bool) -> some View {
         switch row.content {
         case .user(let message):
+            TranscriptByline(block: block)
             if let ref = message.actor?.managerSessionRef {
                 ManagerSenderLink(ref: ref)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             if !message.files.isEmpty {
-                VStack(alignment: .trailing, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(message.files.enumerated()), id: \.offset) { _, attachment in
                         let label = Label(attachment.name, systemImage: "paperclip")
                         if let model = scope.thread.model,
@@ -163,7 +196,6 @@ struct TranscriptBlockView: View, Equatable {
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .trailing)
             }
             PersonBubble(message: message, findWords: findWords, keptMatch: keptMatch, scope: scope, sourceItemKey: row.transcriptKey)
                 .equatable()

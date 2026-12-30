@@ -45,8 +45,7 @@ struct StepLine: View, Equatable {
                             RowGlyph(symbol: activity.symbol)
                         }
                     } words: {
-                        // The agent's own words, so New York, but a row's size:
-                        // its errands read quieter than its replies.
+                        // The agent's intent reads at the quieter row size.
                         FoldLine(
                             words: Text(verbatim: words.intent).italic(),
                             failure: failed
@@ -392,21 +391,26 @@ func breakableAnywhere(_ text: String) -> String {
 
 /// The line that heads a stretch of work and opens to it: how many actions
 /// the stretch holds and how many of them failed, with the working ring
-/// while any of its work runs, or else the failed mark, in the mark column.
+/// while any of its work runs, or else the failed mark, at the trailing edge.
 struct ActionGroupLine: View {
     let tally: ActionTally
     let isOpen: Bool
     let toggle: () -> Void
+    private let column = MarkColumn()
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
+        ZStack(alignment: .topTrailing) {
             if let signal {
                 RowSlotMark(
                     signal: signal,
                     identifier: signal == .working ? "transcript.actionGroup.working" : "transcript.actionGroup.failed")
             }
             Button(action: toggle) {
-                RowSlot { FoldLine(words: Self.count(tally), failure: Self.failed(tally), isOpen: isOpen) }
+                FoldLine(words: Self.count(tally), failure: Self.failed(tally), isOpen: isOpen)
+                    .padding(.trailing, signal == nil ? 0 : column.width)
+                    .padding(.vertical, Metrics.rowLineInset)
+                    .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             // One element however its words wrap.

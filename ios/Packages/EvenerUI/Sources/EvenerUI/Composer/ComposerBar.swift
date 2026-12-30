@@ -244,18 +244,14 @@ struct AddMenu: View {
                 "dock.add.paste", "doc.on.clipboard",
                 Text("Paste", comment: "Item of the composer's add menu: paste an image or text."), action: paste)
         } label: {
-            AddLabel()
-                .labelStyle(.iconOnly)
-                .font(.system(.body, design: .default, weight: .medium))
-                .foregroundStyle(Theme.ink)
-                .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
-                .contentShape(Circle())
+            ComposerIcon(
+                title: Text("Add to message", comment: "The composer's add button for attachments and paste."),
+                systemImage: "plus"
+            )
+            .font(.system(.body, design: .default, weight: .medium))
+            .foregroundStyle(Theme.ink)
         }
         .buttonStyle(.plain)
-        // A round control keeps its size at every text size, as the
-        // design system's round buttons do; a long press shows it large.
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .accessibilityShowsLargeContentViewer { AddLabel() }
         .accessibilityIdentifier("dock.add")
         .photosPicker(
             isPresented: presenting(.photos), selection: $photos, maxSelectionCount: max(1, room),
@@ -314,13 +310,20 @@ struct AddMenu: View {
     }
 }
 
-private struct AddLabel: View {
+/// The controls keep their targets at every text size. A long press at
+/// accessibility sizes shows both the symbol and its name.
+private struct ComposerIcon: View {
+    let title: Text
+    let systemImage: String
+
     var body: some View {
-        Label {
-            Text("Add to message", comment: "The composer's add button for attachments and paste.")
-        } icon: {
-            Image(systemName: "plus")
-        }
+        let label = Label { title } icon: { Image(systemName: systemImage) }
+        label.labelStyle(.iconOnly)
+            .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
+            .contentShape(Circle())
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .accessibilityShowsLargeContentViewer { label }
+            .help(title)
     }
 }
 
@@ -444,12 +447,13 @@ private struct ComposerActionButtons: View {
             case .stop:
                 StopButton { submit.run { try composer.stop() } }
             case .send:
+                let title = ComposerWords.sendTitle(actions.sendDecision.action)
                 InkIconButton(
-                    ComposerWords.sendTitle(actions.sendDecision.action),
-                    systemImage: actions.sendDecision.action == .queue ? "text.badge.plus" : "arrow.up"
+                    title, systemImage: actions.sendDecision.action == .queue ? "text.badge.plus" : "paperplane.fill"
                 ) {
                     send()
                 }
+                .help(Text(title))
                 .disabled(!actions.send.isAvailable || preparing || scope.runningComposerCommand)
                 // Command-Return sends while the field has the keyboard
                 // (the field handles the press itself) and while it does
@@ -520,10 +524,15 @@ private struct StopButton: View {
     private static let armingDelay: Duration = .milliseconds(500)
 
     var body: some View {
-        InkIconButton("Stop", systemImage: "stop.fill") {
+        Button {
             guard armed, !pressed else { return }
             pressed = stop()
+        } label: {
+            ComposerIcon(title: Text("Stop"), systemImage: "octagon.fill")
+                .font(.title2)
+                .foregroundStyle(Signal.failed.ink)
         }
+        .buttonStyle(.plain)
         .disabled(pressed)
         .task {
             try? await Task.sleep(for: Self.armingDelay)
@@ -541,26 +550,18 @@ private struct SteerButton: View {
 
     var body: some View {
         Button(action: steer) {
-            SteerLabel()
-                .labelStyle(.titleOnly)
+            ComposerIcon(
+                title: Text("Steer", comment: "Composer button: send the message into the work underway."),
+                systemImage: "steeringwheel"
+            )
+            .font(.title3)
+            .foregroundStyle(Theme.accentInk)
         }
-        .buttonStyle(.quiet)
+        .buttonStyle(.plain)
         .disabled(disabled)
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .accessibilityShowsLargeContentViewer { SteerLabel() }
         .accessibilityHint(
             Text("Changes the work underway with this message", comment: "VoiceOver hint of the composer's Steer button."))
         .accessibilityIdentifier("dock.steer")
-    }
-}
-
-private struct SteerLabel: View {
-    var body: some View {
-        Label {
-            Text("Steer", comment: "Composer button: send the message into the work underway.")
-        } icon: {
-            Image(systemName: "arrow.turn.up.right")
-        }
     }
 }
 
