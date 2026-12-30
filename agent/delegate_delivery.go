@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 
 	"primeradiant.com/evener/agent/internal/backoff"
@@ -669,11 +670,11 @@ func callerCommittedDelegateDelivery(c *delegateTreeController, plan delegateDel
 	if err != nil {
 		return false, err
 	}
-	fold, err := readDelegateAttentionFold(path, sessionID)
+	fold, err := attentionfold.Read(path, sessionID)
 	if err != nil {
 		return false, err
 	}
-	if fold.deliveryCommits[plan.deliveryID] == "" {
+	if fold.DeliveryCommits[plan.deliveryID] == "" {
 		return false, nil
 	}
 	open := c.attentionOpen
@@ -685,11 +686,11 @@ func callerCommittedDelegateDelivery(c *delegateTreeController, plan delegateDel
 		return false, err
 	}
 	defer func() { _ = writer.Close() }()
-	verified, err := foldDelegateAttention(entries)
+	verified, err := attentionfold.FromEntries(entries)
 	if err != nil {
 		return false, err
 	}
-	if verified.deliveryCommits[plan.deliveryID] == "" {
+	if verified.DeliveryCommits[plan.deliveryID] == "" {
 		return false, nil
 	}
 	if err := writer.EstablishDurability(); err != nil {

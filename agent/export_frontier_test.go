@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -84,11 +85,11 @@ func NewFrontierAttentionWireHarness(t *testing.T, mode string) FrontierAttentio
 	appendAttention := func() error {
 		if mode == "failed-read-back" {
 			updateSessionTestConfig(s, func(cfg *testConfig) {
-				cfg.delegateAttentionReadFold = func(path, id string) (delegateAttentionFold, error) {
+				cfg.delegateAttentionReadFold = func(path, id string) (attentionfold.Fold, error) {
 					if reads.Add(1) == 2 {
-						return delegateAttentionFold{}, errFrontierFileFault
+						return attentionfold.Fold{}, errFrontierFileFault
 					}
-					return readDelegateAttentionFold(path, id)
+					return attentionfold.Read(path, id)
 				}
 			})
 		}

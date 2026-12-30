@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/oklog/ulid/v2"
 
 	"primeradiant.com/evener/agent/envctx"
@@ -1253,7 +1255,7 @@ type Session struct {
 	pendingDelegateDeliveries []delegateDeliveryPlan
 	// attentionFoldCursor is the incremental fold of this Session's own
 	// transcript behind its attention reads. Guarded by attentionMu.
-	attentionFoldCursor delegateAttentionFoldCursor
+	attentionFoldCursor attentionfold.Cursor
 	// rootAttentionWakeIDs is a process-local wake cache keyed by unresolved
 	// attention IDs from the root transcript. The transcript fold remains the
 	// sole durable authority; restart rebuilds this map from that fold.

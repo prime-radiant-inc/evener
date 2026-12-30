@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"primeradiant.com/evener/agent/schema"
 )
@@ -80,4 +81,42 @@ func TestCovQueuedEntryPreviewLine(t *testing.T) {
 			t.Errorf("previews %q and %q do not distinguish %d images from %d files", images, files, n, n)
 		}
 	}
+}
+
+func TestQueuedEntryPreviewLineIntegration(t *testing.T) {
+	t.Parallel()
+	t.Run("text", func(t *testing.T) {
+		preview := Input[testImage]{Text: "first line\nsecond line"}.PreviewLine()
+		if preview != "first line" {
+			t.Fatalf("preview = %q", preview)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		n    int
+	}{
+		{"single image", 1},
+		{"multiple images", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			preview := Input[testImage]{Images: make([]testImage, tc.n)}.PreviewLine()
+			files := Input[testImage]{Files: make([]schema.AttachedFile, tc.n)}.PreviewLine()
+			if preview == "" || preview == files {
+				t.Fatalf("image preview %q, file preview %q", preview, files)
+			}
+			var wantCount string
+			if tc.n > 1 {
+				wantCount = strconv.Itoa(tc.n)
+			}
+			if count := strings.TrimFunc(preview, func(r rune) bool { return !unicode.IsDigit(r) }); count != wantCount {
+				t.Fatalf("count in preview %q = %q, want %q", preview, count, wantCount)
+			}
+		})
+	}
+	t.Run("empty", func(t *testing.T) {
+		preview := Input[testImage]{}.PreviewLine()
+		if preview != "" {
+			t.Fatalf("preview = %q", preview)
+		}
+	})
 }

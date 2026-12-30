@@ -305,9 +305,9 @@ launch.
   `--resume-with` builds a new aside and replaces its directories
   with a fresh resolution.
 
-Resolve the selection **before sandbox setup**. `SessionInfraRoots` in
-`agent/sandbox_infra.go` derives read and execution grants for hooks
-and servers from `PluginDirs`, subject to root checks. Waiting until
+Resolve the selection **before sandbox setup**. `SessionInfraRoots` passes
+`PluginDirs` to the [sandbox root checks](../../agent/internal/sandboxinfra/roots.go)
+to derive read and execution grants for hooks and servers. Waiting until
 `initPlugins` to filter the list could grant access for plugins the
 user excluded. Keep this ordering even when an independent sandbox
 rule already allows access to the same files.

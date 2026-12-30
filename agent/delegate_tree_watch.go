@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -431,11 +432,11 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 		if sessionID != receiver.sessionID {
 			return fmt.Errorf("stable watch receiver transcript session %q does not match %q", sessionID, receiver.sessionID)
 		}
-		fold, err := readDelegateAttentionFold(path, sessionID)
+		fold, err := attentionfold.Read(path, sessionID)
 		if err != nil {
 			return err
 		}
-		if _, exists := fold.content[stableWatchAttentionID(state)]; !exists {
+		if _, exists := fold.Content[stableWatchAttentionID(state)]; !exists {
 			continue
 		}
 		now := time.Now().UTC()

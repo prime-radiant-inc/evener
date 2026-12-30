@@ -264,7 +264,7 @@ func (s *Session) validateRetirementRestore(ctx context.Context) error {
 	// Attention state is transcript-backed. The fold read is the strict
 	// readiness check (it stats before and after); EstablishDurability above
 	// already flushed any pending attention bytes.
-	if _, err := readExistingDelegateAttentionFold(s.TranscriptPath(), s.id); err != nil {
+	if _, err := attentionReader.Existing(s.TranscriptPath(), s.id); err != nil {
 		return fmt.Errorf("retirement preparation: attention reconstruction: %w", err)
 	}
 	s.clientMutationsInitMu.Lock()

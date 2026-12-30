@@ -8,14 +8,20 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
+func newInterruptFencedSession(t *testing.T) *Session {
+	t.Helper()
+	sess := newTestSession(t)
+	armTestInterruptFence(t, sess, "interrupt-in-flight")
+	return sess
+}
+
 // TestClientMutation_QueueRejectionIsRecordedDurably pins what a refused queue
 // must do regardless of WHICH precondition refused it: record the rejection in
 // the journal, leave the queue untouched, and replay the same rejection rather
 // than applying on the second attempt.
 func TestClientMutation_QueueRejectionIsRecordedDurably(t *testing.T) {
 	t.Parallel()
-	sess := newTestSession(t)
-	armTestInterruptFence(t, sess, "interrupt-in-flight")
+	sess := newInterruptFencedSession(t)
 	params := appwire.TurnQueueParams{
 		ClientMutationID: "mutation-stale",
 		Input:            []appwire.InputItem{{Type: "text", Text: "must not queue"}},
@@ -55,8 +61,7 @@ func TestClientMutation_QueueRejectionIsRecordedDurably(t *testing.T) {
 // because both rebuild from record.Rejection.
 func TestClientMutation_RejectionCarriesJournaledRejectionCause(t *testing.T) {
 	t.Parallel()
-	sess := newTestSession(t)
-	armTestInterruptFence(t, sess, "interrupt-in-flight")
+	sess := newInterruptFencedSession(t)
 	params := appwire.TurnQueueParams{
 		ClientMutationID: "mutation-stamped",
 		Input:            []appwire.InputItem{{Type: "text", Text: "must not queue"}},
@@ -114,8 +119,7 @@ func TestClientMutation_RejectionCarriesJournaledRejectionCause(t *testing.T) {
 // conflict cleared.
 func TestClientMutation_PreUpgradeRejectionReplayCarriesTheStamp(t *testing.T) {
 	t.Parallel()
-	sess := newTestSession(t)
-	armTestInterruptFence(t, sess, "interrupt-in-flight")
+	sess := newInterruptFencedSession(t)
 	params := appwire.TurnQueueParams{
 		ClientMutationID: "mutation-preupgrade",
 		Input:            []appwire.InputItem{{Type: "text", Text: "must not queue"}},
@@ -155,30 +159,9 @@ func TestClientMutation_PreUpgradeRejectionReplayCarriesTheStamp(t *testing.T) {
 	}
 }
 
-// The stamp must not ride on absence: an error that already carries a cause
-// (the producer set of refusal arms grows with main) is overwritten, or a
-// stale cause would reclassify a journaled rejection on the client.
-func TestClientMutation_RejectionCauseOverwritesInheritedCause(t *testing.T) {
-	t.Parallel()
-	record := &mutationstore.Record{ClientMutationID: "mutation-overwrite"}
-	mutationstore.Reject(record, appwire.WireError{
-		Code:    appwire.CodeConflict,
-		Message: "refused",
-		Data:    appwire.ErrorData{Cause: "someInheritedCause"},
-	})
-	data, ok := appwire.ErrorDataOf(record.Rejection.Data)
-	if !ok {
-		t.Fatal("rejection carries no readable error data")
-	}
-	if data.Cause != "journaledRejection" {
-		t.Fatalf("cause = %q, want journaledRejection (the inherited cause must be overwritten)", data.Cause)
-	}
-}
-
 func TestClientMutation_QueueRejectedImagePayloadIsCompactedAndReplayable(t *testing.T) {
 	t.Parallel()
-	sess := newTestSession(t)
-	armTestInterruptFence(t, sess, "interrupt-in-flight")
+	sess := newInterruptFencedSession(t)
 	params := appwire.TurnQueueParams{
 		ClientMutationID: "rejected-image",
 		Input: []appwire.InputItem{{
@@ -202,128 +185,6 @@ func TestClientMutation_QueueRejectedImagePayloadIsCompactedAndReplayable(t *tes
 	mismatch.Input[0].Data = []byte("different")
 	if _, err := sess.AcceptClientMutationQueue(mismatch); !errors.Is(err, mutationstore.ErrMismatch) {
 		t.Fatalf("rejected mismatch error = %v, want %v", err, mutationstore.ErrMismatch)
-	}
-}
-
-func TestRejectClientMutationWithWireError(t *testing.T) {
-	t.Parallel()
-	record := &mutationstore.Record{ClientMutationID: "cm_1"}
-	wireErr := appwire.Conflict("some conflict")
-	mutationstore.Reject(record, wireErr)
-	if record.OperationState != mutationstore.OperationRejected {
-		t.Fatalf("operationState = %v", record.OperationState)
-	}
-	if record.ExecutionState != "rejected" {
-		t.Fatalf("executionState = %q", record.ExecutionState)
-	}
-	if record.ProjectionState != appwire.MutationProjectionRemoved {
-		t.Fatalf("projectionState = %v", record.ProjectionState)
-	}
-	if record.Rejection == nil {
-		t.Fatalf("expected rejection to be set")
-	}
-	if record.Rejection.Message != wireErr.Message {
-		t.Fatalf("rejection message = %q", record.Rejection.Message)
-	}
-	if record.Payload != nil {
-		t.Fatalf("expected payload to be nil")
-	}
-}
-
-func TestRejectClientMutationWithNonWireError(t *testing.T) {
-	t.Parallel()
-	record := &mutationstore.Record{ClientMutationID: "cm_2"}
-	// A plain error (not a WireError) should be wrapped as Conflict
-	cause := errors.New("plain error")
-	mutationstore.Reject(record, cause)
-	if record.Rejection == nil {
-		t.Fatalf("expected rejection")
-	}
-	if record.Rejection.Message != cause.Error() {
-		t.Fatalf("rejection message = %q", record.Rejection.Message)
-	}
-}
-
-// A refusal whose data wraps the standard data still records the mark, and
-// keeps its category: the rejection stores the ErrorData the wrapper embeds.
-// Round-14 disclosed rewrite: every journaled rejection positively carries
-// the journaledRejection cause (the stamp the client's certainty split reads),
-// so the want gains it - the old assertion pinned the pre-stamp premise that
-// a rejection's data carries no cause.
-func TestRejectClientMutationKeepsTheMarkOfWrappedData(t *testing.T) {
-	t.Parallel()
-	record := &mutationstore.Record{ClientMutationID: "cm_wrapped"}
-	mutationstore.Reject(record, appwire.InvalidHostField("hostname", "hostname is taken"))
-	want := appwire.ErrorData{
-		EvenerErrorInfo:  appwire.ErrorInvalidHostField,
-		ClientMutationID: "cm_wrapped",
-		MutationOutcome:  appwire.MutationOutcomeNotAccepted,
-		RetryDisposition: appwire.RetryDispositionNone,
-		Cause:            appwire.JournaledRejectionCause,
-	}
-	if record.Rejection == nil || record.Rejection.Data != want {
-		t.Fatalf("rejection = %+v, want data %+v", record.Rejection, want)
-	}
-}
-
-func TestRejectClientMutationDataHasClientMutationID(t *testing.T) {
-	t.Parallel()
-	record := &mutationstore.Record{ClientMutationID: "cm_3"}
-	mutationstore.Reject(record, appwire.InvalidParams("bad params"))
-	if record.Rejection.Data.ClientMutationID != "cm_3" {
-		t.Fatalf("expected ClientMutationID in rejection data, got %q", record.Rejection.Data.ClientMutationID)
-	}
-	if record.Rejection.Data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
-		t.Fatalf("expected MutationOutcomeNotAccepted, got %v", record.Rejection.Data.MutationOutcome)
-	}
-	if record.Rejection.Data.RetryDisposition != appwire.RetryDispositionNone {
-		t.Fatalf("expected RetryDispositionNone, got %v", record.Rejection.Data.RetryDisposition)
-	}
-}
-
-func TestClientMutationRejectionError(t *testing.T) {
-	t.Parallel()
-	t.Run("with rejection", func(t *testing.T) {
-		record := mutationstore.Record{
-			Rejection: &mutationstore.Rejection{
-				Code:    409,
-				Message: "conflict occurred",
-				Data:    appwire.ErrorData{ClientMutationID: "cm_1"},
-			},
-		}
-		err := mutationstore.RejectionError(record)
-		wireErr := requireWireCode(t, err, record.Rejection.Code)
-		if wireErr.Message != record.Rejection.Message {
-			t.Fatalf("message = %q", wireErr.Message)
-		}
-	})
-	t.Run("nil rejection", func(t *testing.T) {
-		record := mutationstore.Record{}
-		err := mutationstore.RejectionError(record)
-		requireWireCode(t, err, appwire.CodeInternalError)
-	})
-}
-
-func TestRejectClientMutationPreservesCode(t *testing.T) {
-	t.Parallel()
-	record := &mutationstore.Record{ClientMutationID: "cm_1"}
-	wireErr := appwire.Conflict("test")
-	mutationstore.Reject(record, wireErr)
-	if record.Rejection.Code != wireErr.Code {
-		t.Fatalf("code = %d, want %d", record.Rejection.Code, wireErr.Code)
-	}
-}
-
-func TestRejectClientMutationWithInvalidParams(t *testing.T) {
-	t.Parallel()
-	record := &mutationstore.Record{ClientMutationID: "cm_invalid"}
-	mutationstore.Reject(record, appwire.InvalidParams("bad input"))
-	if record.Rejection == nil {
-		t.Fatalf("expected rejection")
-	}
-	// InvalidParams has a specific code
-	if record.Rejection.Code != appwire.CodeInvalidParams {
-		t.Fatalf("code = %d, want %d", record.Rejection.Code, appwire.CodeInvalidParams)
 	}
 }
 

@@ -461,6 +461,6 @@ func childTranscriptFolds(path, root, childID string) bool {
 		return false
 	}
 	_ = f.Close()
-	_, err = readExistingDelegateAttentionFold(path, childID)
+	_, err = attentionReader.Existing(path, childID)
 	return err == nil
 }

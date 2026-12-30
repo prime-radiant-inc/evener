@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/hooks"
@@ -597,12 +599,12 @@ func appendColdAttentionRow(t *testing.T, path, sessionID, attentionID, content 
 
 func appendColdConsumedClaim(t *testing.T, path, sessionID, attentionID string, generation uint64) {
 	t.Helper()
-	appendColdAttentionResolutionMarker(t, path, sessionID, attentionID, delegateAttentionConsumed, generation)
+	appendColdAttentionResolutionMarker(t, path, sessionID, attentionID, attentionfold.Consumed, generation)
 }
 
 // appendColdAttentionResolutionMarker seeds a legacy on-disk resolution marker.
 // Production no longer writes them; the read side still honors them.
-func appendColdAttentionResolutionMarker(t *testing.T, path, sessionID, attentionID string, disposition delegateAttentionResolution, generation uint64) {
+func appendColdAttentionResolutionMarker(t *testing.T, path, sessionID, attentionID string, disposition attentionfold.Resolution, generation uint64) {
 	t.Helper()
 	writer, _, err := transcript.OpenWriterForSession(path, sessionID)
 	if err != nil {
@@ -621,7 +623,7 @@ func writeDelegateAttentionTranscriptState(t *testing.T, stateDir, sessionID, at
 	t.Helper()
 	writeDelegateAttentionTranscript(t, stateDir, sessionID, attentionID)
 	if resolved {
-		appendColdAttentionResolutionMarker(t, transcriptPath(stateDir, sessionID), sessionID, attentionID, delegateAttentionDiscarded, 0)
+		appendColdAttentionResolutionMarker(t, transcriptPath(stateDir, sessionID), sessionID, attentionID, attentionfold.Discarded, 0)
 	}
 }
 

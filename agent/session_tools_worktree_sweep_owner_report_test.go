@@ -97,6 +97,27 @@ func requireLaneReportedSkippedAndKept(t *testing.T, r *wtRepo, lane, path, want
 	}
 }
 
+func TestSweepPolicy(t *testing.T) {
+	t.Parallel()
+	policy := sweepPolicy()
+	if !policy.abortOnError {
+		t.Fatalf("expected abortOnError=true for sweep")
+	}
+	if policy.collection != worktree.Explicit {
+		t.Fatalf("sweep uses collection mode %v", policy.collection)
+	}
+}
+
+func newSweepOwner(t *testing.T) (*wtRepo, string) {
+	t.Helper()
+	requireSessionLivelock(t)
+	r := newWorktreeRepo(t)
+	hermeticRendezvous(t, r)
+	owner := identifier.MustNewSessionID()
+	seedOwnerRootSession(t, r.stateDir, owner)
+	return r, owner
+}
+
 // TestWorktreeSweepReportsDeadLookingDelegateLaneOwner: the issue's shape —
 // an owner root whose process is long gone. Its livelock file exists but the
 // flock is free (the OS released it at process death), and no rendezvous
@@ -106,11 +127,7 @@ func requireLaneReportedSkippedAndKept(t *testing.T, r *wtRepo, lane, path, want
 // manual recipe's job.
 func TestWorktreeSweepReportsDeadLookingDelegateLaneOwner(t *testing.T) {
 	t.Parallel()
-	requireSessionLivelock(t)
-	r := newWorktreeRepo(t)
-	hermeticRendezvous(t, r)
-	owner := identifier.MustNewSessionID()
-	seedOwnerRootSession(t, r.stateDir, owner)
+	r, owner := newSweepOwner(t)
 	// Present-but-free: the file without the flock.
 	if err := os.MkdirAll(schema.SessionsDir(r.stateDir), 0o755); err != nil {
 		t.Fatalf("mkdir sessions dir: %v", err)
@@ -129,11 +146,7 @@ func TestWorktreeSweepReportsDeadLookingDelegateLaneOwner(t *testing.T) {
 // still not collected.
 func TestWorktreeSweepReportsLiveDelegateLaneOwner(t *testing.T) {
 	t.Parallel()
-	requireSessionLivelock(t)
-	r := newWorktreeRepo(t)
-	hermeticRendezvous(t, r)
-	owner := identifier.MustNewSessionID()
-	seedOwnerRootSession(t, r.stateDir, owner)
+	r, owner := newSweepOwner(t)
 	release, applied, err := schema.AcquireSessionLivelock(r.stateDir, owner)
 	if err != nil || !applied || release == nil {
 		t.Fatalf("hold owner livelock: applied=%t err=%v", applied, err)
@@ -172,11 +185,7 @@ func TestWorktreeSweepReportsUnverifiableDelegateLaneOwner(t *testing.T) {
 // same lane still reports the verdict. The lane is collected by neither.
 func TestLaneResidueSweepSkipsOwnerLivenessProbes(t *testing.T) {
 	t.Parallel()
-	requireSessionLivelock(t)
-	r := newWorktreeRepo(t)
-	hermeticRendezvous(t, r)
-	owner := identifier.MustNewSessionID()
-	seedOwnerRootSession(t, r.stateDir, owner)
+	r, owner := newSweepOwner(t)
 	// Present-but-free livelock: dead-looking evidence a probe would report.
 	if err := os.MkdirAll(schema.SessionsDir(r.stateDir), 0o755); err != nil {
 		t.Fatalf("mkdir sessions dir: %v", err)

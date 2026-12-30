@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
@@ -226,4 +227,42 @@ func sandboxScratchDirs(t *testing.T, base string) []string {
 		}
 	}
 	return out
+}
+
+// hermeticInfraEnv points the global MCP config layer at an empty temp dir so
+// SessionInfraRoots never picks up the developer's real ~/.config/evener/mcp.json.
+func hermeticInfraEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv(envvars.XDGConfigHome.Name, t.TempDir())
+}
+
+func infraSandboxHost(t *testing.T) sandbox.HostFacts {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("resolve test home: %v", err)
+	}
+	return (sandboxtest.FakeProber{Facts: sandbox.HostFacts{
+		OS: "linux", Home: home, BwrapPath: "/fixture/bwrap", BwrapCapable: true,
+	}}).Probe()
+}
+
+func writeInfraFile(t *testing.T, path, content string, mode os.FileMode) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func runInfraGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
 }

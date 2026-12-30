@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -21,11 +22,11 @@ func verifiedAttention(entries *transcript.Entries) conversation.VerifiedAttenti
 		if entry.Turn.AttentionID == "" {
 			continue
 		}
-		fold, err := extendDelegateAttention(newDelegateAttentionFold(), entries.All())
+		fold, err := attentionfold.Extend(attentionfold.New(), entries.All())
 		if err != nil {
 			break
 		}
-		return conversation.VerifiedAttention{Generations: fold.resumeGenerations, Messages: fold.content}
+		return conversation.VerifiedAttention{Generations: fold.ResumeGenerations, Messages: fold.Content}
 	}
 	return conversation.VerifiedAttention{}
 }

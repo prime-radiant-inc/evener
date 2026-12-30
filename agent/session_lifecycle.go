@@ -1195,38 +1195,24 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	run.admittedToRounds = true
 	s.beginAttentionCoverageRounds()
 	defer s.endAttentionCoverageRounds()
-	for run.rounds.More() {
+	text, atLimit, roundErr := run.rounds.Run(func() turn.RoundResult {
 		if err := s.beginInputRound(ctx, run); err != nil {
-			return "", run.progressed, err
+			return turn.End("", err)
 		}
 
 		retryRound, callErr := s.callRoundModelWithRecovery(ctx, run)
 		if callErr != nil {
-			return "", run.progressed, callErr
+			return turn.End("", callErr)
 		}
 		if retryRound {
-			run.rounds.Advance()
-			continue
+			return turn.NextRound()
 		}
-		stageOut, returnNow, continueRound, retrySameRound, retErr := s.processRoundResponse(ctx, run)
-		if returnNow {
-			return stageOut, run.progressed, retErr
-		}
-		if continueRound {
-			if !retrySameRound {
-				run.rounds.Advance()
-			}
-			continue
-		}
-
-		stageOut, returnNow, retErr = s.executeRoundTools(ctx, run)
-		if returnNow {
-			return stageOut, run.progressed, retErr
-		}
-		run.rounds.Advance()
+		return s.processRoundResponse(ctx, run)
+	})
+	if atLimit {
+		return s.finalizeInputRounds(ctx, run)
 	}
-
-	return s.finalizeInputRounds(ctx, run)
+	return text, run.progressed, roundErr
 }
 
 // Slash-command interception (design §10, P3). Gated on EntryUserInput so

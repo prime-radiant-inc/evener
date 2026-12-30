@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 )
 
@@ -58,8 +59,8 @@ func TestDelegateAttention_LiveStopCompletionDiscardsLateBoundWake(t *testing.T)
 			t.Fatalf("Reconcile: %v", err)
 		}
 		for _, plan := range plans.attention {
-			if plan.disposition != delegateAttentionDiscarded {
-				t.Fatalf("stop-bound attention disposition = %q, want %q", plan.disposition, delegateAttentionDiscarded)
+			if plan.disposition != attentionfold.Discarded {
+				t.Fatalf("stop-bound attention disposition = %q, want %q", plan.disposition, attentionfold.Discarded)
 			}
 			if err := c.executeDelegateAttentionCleanup(plan); err != nil {
 				t.Fatalf("executeDelegateAttentionCleanup: %v", err)

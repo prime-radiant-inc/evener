@@ -12,7 +12,7 @@ check without a provider, run these tests from the repository root.
 
 ```bash
 go test -count=1 ./cmd/evener -run '^TestServeAsk_'
-go test -count=1 ./agent -run '^TestAskUser_(BoundaryEndsTurnAwaiting|ComposesWithCommunicate|MultipleAsksOneRound)$'
+go test -count=1 ./agent ./agent/internal/admission -run '^TestAskUser_(BoundaryEndsTurnAwaiting|ComposesWithCommunicate|MultipleAsksOneRound)$'
 ```
 
 For the browser check, build the embedded app before changing homes.

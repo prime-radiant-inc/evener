@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -355,11 +357,11 @@ func TestDelegateWatch_ReceiverFsyncPrecedesDeliveredAck(t *testing.T) {
 			t.Fatal("source acknowledgement preceded receiver durability barrier")
 		}
 	}
-	if fold, err := readDelegateAttentionFold(fixture.rootTranscriptPath, fixture.root.ID()); err != nil {
+	if fold, err := attentionfold.Read(fixture.rootTranscriptPath, fixture.root.ID()); err != nil {
 		fs.release()
 		<-done
 		t.Fatalf("fold receiver transcript at fsync barrier: %v", err)
-	} else if _, ok := fold.content[stableWatchAttentionID(pending.state)]; !ok {
+	} else if _, ok := fold.Content[stableWatchAttentionID(pending.state)]; !ok {
 		fs.release()
 		<-done
 		t.Fatal("receiver attention was not present at its durability barrier")
@@ -1224,11 +1226,11 @@ func TestDelegateWatch_RestartReplaysANoticeBearingFrameUnchanged(t *testing.T) 
 	if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); !errors.Is(err, sourceAckFailure) {
 		t.Fatalf("notice-bearing delivery error = %v, want %v", err, sourceAckFailure)
 	}
-	fold, err := readDelegateAttentionFold(fixture.rootTranscriptPath, fixture.root.ID())
+	fold, err := attentionfold.Read(fixture.rootTranscriptPath, fixture.root.ID())
 	if err != nil {
 		t.Fatalf("read receiver fold: %v", err)
 	}
-	row, reached := fold.content[attentionID]
+	row, reached := fold.Content[attentionID]
 	if !reached {
 		t.Fatal("the notice-bearing frame never reached the receiver transcript")
 	}

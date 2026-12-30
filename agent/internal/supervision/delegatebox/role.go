@@ -26,6 +26,16 @@ func Parent(env execenv.ExecutionEnvironment) Floor {
 	return Floor{Mode: sandbox.ModeOff, Network: true}
 }
 
+// ResolveForLaunch keeps the delegate's own box in the repository and
+// workspace its parent's was chosen for.
+func ResolveForLaunch(local *execenv.LocalExecutionEnvironment, policy sandbox.SandboxPolicy, host sandbox.HostFacts) (sandbox.ResolvedPolicy, error) {
+	resolved, err := sandbox.Resolve(policy, host, local.WorkingDirectory())
+	if err != nil {
+		return resolved, err
+	}
+	return local.Sandbox.AcceptDerived(resolved)
+}
+
 // ReadOnly returns the box for a structured read-only delegate
 // scope. A restricted parent already has a narrower read surface than
 // ModeReadOnly, so the two modes are incomparable; in that case the child keeps

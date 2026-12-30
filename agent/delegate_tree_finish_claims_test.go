@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 )
 
@@ -179,7 +180,7 @@ func TestAttentionResolutionPlansLocked_WithIDs(t *testing.T) {
 	if plans[0].transcriptRef != "local:child-sess" {
 		t.Fatalf("unexpected transcript ref: %q", plans[0].transcriptRef)
 	}
-	if plans[0].disposition != delegateAttentionConsumed {
+	if plans[0].disposition != attentionfold.Consumed {
 		t.Fatalf("expected consumed disposition, got %v", plans[0].disposition)
 	}
 }

@@ -1,6 +1,11 @@
 package worktree
 
-import "testing"
+import (
+	"errors"
+	"os"
+	"slices"
+	"testing"
+)
 
 func TestCheckoutLocationOf(t *testing.T) {
 	t.Parallel()
@@ -85,5 +90,66 @@ func TestCovBranchAtRoot(t *testing.T) {
 	}
 	if got := BranchAtRoot(run, t.TempDir()); got != "" {
 		t.Fatalf("branch outside repo = %q", got)
+	}
+}
+
+func TestCovBranchExists(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		branch string
+		output string
+		err    error
+		want   bool
+	}{
+		{"nonexistent", "", &os.PathError{Op: "git", Path: ".", Err: os.ErrNotExist}, false},
+		{"test-branch", "refs/heads/test-branch", nil, true},
+	} {
+		run := func(args ...string) (string, error) {
+			want := []string{"show-ref", "--verify", "--quiet", "refs/heads/" + tc.branch}
+			if !slices.Equal(args, want) {
+				t.Fatalf("git args = %v, want %v", args, want)
+			}
+			return tc.output, tc.err
+		}
+		if got := BranchExists(run, tc.branch); got != tc.want {
+			t.Errorf("BranchExists(%q) = %v, want %v", tc.branch, got, tc.want)
+		}
+	}
+}
+
+func TestLaneAheadCount(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		output string
+		err    error
+		want   int
+		ok     bool
+	}{
+		{"valid count", "5\n", nil, 5, true},
+		{"zero count", "0\n", nil, 0, true},
+		{"git error", "", errors.New("git failed"), 0, false},
+		{"non-numeric output", "not-a-number\n", nil, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(args ...string) (string, error) {
+				want := []string{"-C", "/path", "rev-list", "--count", "baseSHA..HEAD"}
+				if !slices.Equal(args, want) {
+					t.Fatalf("git args = %v, want %v", args, want)
+				}
+				return tc.output, tc.err
+			}
+			if n, _, ok := AheadCount(run, "/path", "baseSHA", ""); n != tc.want || ok != tc.ok {
+				t.Fatalf("n=%d ok=%v, want %d, %v", n, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestLaneAheadCountWhitespaceTrimmed(t *testing.T) {
+	t.Parallel()
+	run := func(args ...string) (string, error) { return "  42  \n", nil }
+	if n, _, ok := AheadCount(run, "/path", "baseSHA", ""); !ok || n != 42 {
+		t.Fatalf("n=%d ok=%v, want 42", n, ok)
 	}
 }

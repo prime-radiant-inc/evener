@@ -117,34 +117,6 @@ func TestCovWorktreeRootForProject(t *testing.T) {
 	}
 }
 
-// TestCovBranchExists covers branchExists: using a scripted git runner.
-func TestCovBranchExists(t *testing.T) {
-	t.Parallel()
-	// Scripted runner that simulates branch not found (error).
-	run := func(args ...string) (string, error) {
-		want := []string{"show-ref", "--verify", "--quiet", "refs/heads/nonexistent"}
-		if !reflect.DeepEqual(args, want) {
-			t.Fatalf("git args = %v, want %v", args, want)
-		}
-		return "", &os.PathError{Op: "git", Path: ".", Err: os.ErrNotExist}
-	}
-	if worktree.BranchExists(run, "nonexistent") {
-		t.Fatal("nonexistent branch should return false")
-	}
-
-	// Scripted runner that simulates branch found (no error).
-	runOK := func(args ...string) (string, error) {
-		want := []string{"show-ref", "--verify", "--quiet", "refs/heads/test-branch"}
-		if !reflect.DeepEqual(args, want) {
-			t.Fatalf("git args = %v, want %v", args, want)
-		}
-		return "refs/heads/test-branch", nil
-	}
-	if !worktree.BranchExists(runOK, "test-branch") {
-		t.Fatal("existing branch should return true")
-	}
-}
-
 // ---- jobs_nested.go ----
 
 // TestCovShouldRecoverForwardedTerminalRecord covers

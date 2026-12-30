@@ -230,8 +230,10 @@ flowchart TD
     DL -->|no| R
 ```
 
-One [round budget](../../agent/internal/turn/rounds.go) lasts for the entire
-input. A goal continuation can impose a tighter cap. A server pause spends
+The [round driver](../../agent/internal/turn/rounds.go) runs one input under
+a single budget. The [session](../../agent/session_lifecycle.go) executes each
+round and returns whether to finish, advance or retry the same round.
+A goal continuation can impose a tighter cap. A server pause spends
 the consecutive continuation budget but leaves the tool round available.
 Tool calls reset consecutive empty and bare-text retries, while totals
 still bound repeated bursts across the input.

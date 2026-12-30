@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -101,13 +103,13 @@ func TestEscalatedDelegateAttentionKeepsItsCauseForTheRoot(t *testing.T) {
 	if len(plans) != 1 {
 		t.Fatalf("fenced escalation plans = %d, want exactly one", len(plans))
 	}
-	if err := root.escalateOneUnreachableDelegateAttention(plans[0], readDelegateAttentionFold); err != nil {
+	if err := root.escalateOneUnreachableDelegateAttention(plans[0], attentionfold.Read); err != nil {
 		t.Fatalf("escalate unreachable delegate attention: %v", err)
 	}
 	if got := root.delegateController.attentionCauses.union([]string{fenced.attentionID}); got == nil {
 		t.Fatal("the transfer resolved the source row before the root's receiving turn could adopt its cause")
 	}
-	if err := root.resolveAttentionDurably([]string{fenced.attentionID}, delegateAttentionConsumed); err != nil {
+	if err := root.resolveAttentionDurably([]string{fenced.attentionID}, attentionfold.Consumed); err != nil {
 		t.Fatalf("root resolves the transferred attention: %v", err)
 	}
 	if got := root.delegateController.attentionCauses.union([]string{fenced.attentionID}); got != nil {

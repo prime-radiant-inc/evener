@@ -27,7 +27,9 @@ func TestReadOnlyDelegateSandbox_RestrictedParentBlocksWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := Parent(&execenv.LocalExecutionEnvironment{Sandbox: &resolved})
+	local := execenv.NewLocalExecutionEnvironment(lane)
+	local.Sandbox = &resolved
+	parent := Parent(local)
 
 	policy, err := parent.ReadOnly(func() sandbox.HostFacts {
 		t.Fatal("a restricted parent must not probe the host")
@@ -39,7 +41,7 @@ func TestReadOnlyDelegateSandbox_RestrictedParentBlocksWrites(t *testing.T) {
 	if policy == nil || policy.Mode != sandbox.ModeRestricted || !policy.WriteBlocked {
 		t.Fatalf("restricted read-only delegate policy = %+v, want restricted/write-blocked", policy)
 	}
-	rp, err := sandbox.Resolve(*policy, facts, lane)
+	rp, err := ResolveForLaunch(local, *policy, facts)
 	if err != nil {
 		t.Fatalf("Resolve restricted read-only delegate policy: %v", err)
 	}

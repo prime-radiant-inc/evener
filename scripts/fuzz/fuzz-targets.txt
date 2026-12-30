@@ -62,7 +62,7 @@ native:agent:./internal/singlecall:FuzzValidateResponseJSON
 native:agent:.:FuzzDelegateControllerTransitions
 native:agent:.:FuzzDelegateConversationTransitions
 native:agent:.:FuzzDelegateRestartEquivalence
-native:agent:.:FuzzDelegateAttentionFold
+native:agent:./internal/attentionfold:FuzzDelegateAttentionFold
 native:agent:.:FuzzDelegateWatchDelivery
 native:agent:.:FuzzTranscriptReplay
 native:agent:.:FuzzTranscriptReplayStructured

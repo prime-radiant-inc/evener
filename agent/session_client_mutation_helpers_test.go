@@ -311,6 +311,13 @@ func skillSelectionFixtureBody(marker string) string {
 	return strings.Repeat(marker+"\n", 64)
 }
 
+func newServedMutationSession(t *testing.T) *Session {
+	t.Helper()
+	s := newTestSessionForEnvctx(t)
+	serveSessionWithMutationStore(t, s)
+	return s
+}
+
 // newSkillSelectionDiskSession is newQueuePersistTestSession with a scripted
 // adapter, for tests that restart the session from the real on-disk state.
 func newSkillSelectionDiskSession(t *testing.T, dir string, adapter llm.ProviderAdapter) *Session {
@@ -423,4 +430,28 @@ func acceptHeadlessStart(t *testing.T, store *HeadlessClientMutationStore, id, t
 		t.Fatalf("AcceptTurnStart(%s): %v", id, err)
 	}
 	return response
+}
+
+// runAcceptedInput runs every accepted start and queued message, as the serve
+// loop does after a wake, and returns the refusal that stopped it, if any.
+func runAcceptedInput(s *Session) error {
+	for {
+		_, ran, err := s.ProcessClientMutationStart(context.Background(), nil)
+		if !ran && err == nil {
+			_, ran, err = s.ProcessPendingUserInput(context.Background(), nil)
+		}
+		if err != nil || !ran {
+			return err
+		}
+	}
+}
+
+func acceptStart(t *testing.T, s *Session, id string) {
+	t.Helper()
+	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: id, ExpectedInstanceID: s.ID(),
+		Input: []appwire.InputItem{{Type: "text", Text: id}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

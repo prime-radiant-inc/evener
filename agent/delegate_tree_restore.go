@@ -13,22 +13,19 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 )
 
-type delegateAttentionResolution string
-
 const (
-	delegateAttentionConsumed  delegateAttentionResolution = "consumed"
-	delegateAttentionDiscarded delegateAttentionResolution = "discarded"
 	// delegateAttentionDiscardUnlessResolved is a resolver mode, never a
 	// recordable disposition: the resolver keeps the transcript's own recorded
 	// resolution when it has one, and records discarded with no resume
 	// generation otherwise.
-	delegateAttentionDiscardUnlessResolved delegateAttentionResolution = "discard-unless-resolved"
+	delegateAttentionDiscardUnlessResolved attentionfold.Resolution = "discard-unless-resolved"
 )
 
 type shellNotificationIdentity struct {
@@ -50,7 +47,7 @@ type delegateAttentionCleanupPlan struct {
 	delegateID      string
 	transcriptRef   string
 	attentionID     string
-	disposition     delegateAttentionResolution
+	disposition     attentionfold.Resolution
 	runtime         *Session
 	stabilize       bool
 }
@@ -145,7 +142,7 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 		if err != nil {
 			return nil, err
 		}
-		fold, err := readExistingDelegateAttentionFold(path, sessionID)
+		fold, err := attentionReader.Existing(path, sessionID)
 		if err != nil {
 			return nil, fmt.Errorf("delegate %s attention transcript: %w", ref.delegateID, err)
 		}
@@ -153,8 +150,8 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 			attentionID string
 			generation  uint64
 		}
-		resumes := make([]owedResume, 0, len(fold.resumeGenerations))
-		for attentionID, generation := range fold.resumeGenerations {
+		resumes := make([]owedResume, 0, len(fold.ResumeGenerations))
+		for attentionID, generation := range fold.ResumeGenerations {
 			if generation != 0 {
 				resumes = append(resumes, owedResume{attentionID: attentionID, generation: generation})
 			}
@@ -174,7 +171,7 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 			// claim instead would double-present the report, and a chained
 			// refusal's next claim would read as a second owed generation for
 			// one delegate.
-			if _, reopened := fold.content[conversation.ReopenID(resume.attentionID, resume.generation)]; reopened {
+			if _, reopened := fold.Content[conversation.ReopenID(resume.attentionID, resume.generation)]; reopened {
 				continue
 			}
 			lease := delegateLease{delegateID: ref.delegateID, generation: resume.generation}
@@ -198,7 +195,7 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 				parentID:    parents[ref.delegateID],
 				attentionID: resume.attentionID,
 				generation:  resume.generation,
-				turns:       fold.pendingTurns(resume.attentionID),
+				turns:       fold.PendingTurns(resume.attentionID),
 			})
 		}
 	}
@@ -441,7 +438,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 				delegateID:      id,
 				transcriptRef:   c.durable[id].Descriptor.TranscriptRef,
 				attentionID:     attentionID,
-				disposition:     delegateAttentionDiscarded,
+				disposition:     attentionfold.Discarded,
 				runtime:         runtime,
 			})
 			return plans, nil
@@ -933,15 +930,15 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 				return fmt.Errorf("delegate %s ancestor %s transcript: %w", plan.sourceDelegateID, plan.targetDelegateID, err)
 			}
 		}
-		fold, err := readDelegateAttentionFold(sourcePath, sourceSessionID)
+		fold, err := attentionfold.Read(sourcePath, sourceSessionID)
 		if err != nil {
 			return fmt.Errorf("delegate %s attention fold: %w", plan.sourceDelegateID, err)
 		}
-		for _, attentionID := range fold.pendingIDs() {
+		for _, attentionID := range fold.PendingIDs() {
 			if _, done := resolved[plan.sourceDelegateID][attentionID]; done {
 				continue
 			}
-			message := fold.content[attentionID]
+			message := fold.Content[attentionID]
 			if _, err := appendColdDelegateAttentionMessageDurablyWithOpen(targetPath, targetSessionID, attentionID, message, now(), open); err != nil {
 				return fmt.Errorf("delegate %s transfer attention %s: %w", plan.sourceDelegateID, attentionID, err)
 			}
@@ -1059,10 +1056,10 @@ func delegateReconcileEvidenceMatchesState(evidence delegateReconcileEvidence, s
 	return true
 }
 
-func (c *delegateTreeController) ReportAttentionResolved(requestSeq, evidenceVersion uint64, delegateID, attentionID string, disposition delegateAttentionResolution, runtime *Session) (delegateMutationPlans, error) {
+func (c *delegateTreeController) ReportAttentionResolved(requestSeq, evidenceVersion uint64, delegateID, attentionID string, disposition attentionfold.Resolution, runtime *Session) (delegateMutationPlans, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stop == nil || c.stop.requestSeq != requestSeq || c.evidenceVersion != evidenceVersion || attentionID == "" || disposition != delegateAttentionDiscarded {
+	if c.stop == nil || c.stop.requestSeq != requestSeq || c.evidenceVersion != evidenceVersion || attentionID == "" || disposition != attentionfold.Discarded {
 		return delegateMutationPlans{}, errDelegateStaleLease
 	}
 	if _, covered := c.stop.members[delegateID]; !covered {
@@ -1145,7 +1142,7 @@ func (c *delegateTreeController) executeDelegateAttentionCleanup(plan delegateAt
 	// repeat forget of an already-resolved row appends nothing. No
 	// child transcript marker is written, so a stop resolves cleanly with no
 	// attached transcript writer.
-	if plan.disposition == delegateAttentionConsumed {
+	if plan.disposition == attentionfold.Consumed {
 		_, err := c.ReportAttentionConsumed(plan.lease, plan.attentionID, plan.runtime)
 		return err
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/runetrim"
 )
@@ -161,7 +162,7 @@ func (c *delegateTreeController) attentionResolutionPlansLocked(lease delegateLe
 			delegateID:    lease.delegateID,
 			transcriptRef: aggregate.Descriptor.TranscriptRef,
 			attentionID:   attentionID,
-			disposition:   delegateAttentionConsumed,
+			disposition:   attentionfold.Consumed,
 			runtime:       live.runtime,
 		})
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -50,19 +51,19 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 
 	stored := loadStableShellRecord(t, tree.childJM, rec.JobID)
 	attentionID := stableShellAttentionID(rec.JobID, stored.TerminalGen)
-	childFold, err := readDelegateAttentionFold(transcriptPath(tree.controller.stateDir, tree.child.ID()), tree.child.ID())
+	childFold, err := attentionfold.Read(transcriptPath(tree.controller.stateDir, tree.child.ID()), tree.child.ID())
 	if err != nil {
 		t.Fatalf("read direct owner attention: %v", err)
 	}
-	message, pending := childFold.content[attentionID]
+	message, pending := childFold.Content[attentionID]
 	if !pending {
 		t.Fatalf("direct owner attention missing exact shell identity %q", attentionID)
 	}
-	rootFold, err := readDelegateAttentionFold(transcriptPath(tree.controller.stateDir, tree.root.ID()), tree.root.ID())
+	rootFold, err := attentionfold.Read(transcriptPath(tree.controller.stateDir, tree.root.ID()), tree.root.ID())
 	if err != nil {
 		t.Fatalf("read ancestor attention: %v", err)
 	}
-	if _, leaked := rootFold.content[attentionID]; leaked {
+	if _, leaked := rootFold.Content[attentionID]; leaked {
 		t.Fatalf("ancestor transcript received child-owned shell attention %q", attentionID)
 	}
 	if !strings.Contains(message.Text(), `<job-notification job_id="`+rec.JobID+`"`) ||
@@ -130,11 +131,11 @@ func TestDelegateShell_CompletionUsesExactDurableAttention(t *testing.T) {
 
 	stored := loadStableShellRecord(t, tree.childJM, rec.JobID)
 	attentionID := "shell:" + rec.JobID + ":" + stored.TerminalGen
-	fold, err := readDelegateAttentionFold(path, tree.child.ID())
+	fold, err := attentionfold.Read(path, tree.child.ID())
 	if err != nil {
 		t.Fatalf("read shell attention: %v", err)
 	}
-	message, pending := fold.content[attentionID]
+	message, pending := fold.Content[attentionID]
 	if !pending || !strings.Contains(message.Text(), `<job-notification job_id="`+rec.JobID+`"`) {
 		t.Fatalf("shell attention %q = %#v, want exact durable terminal block", attentionID, message)
 	}
@@ -304,11 +305,11 @@ func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
 		t.Fatalf("repaired shell durable events = finished:%d pending:%d, want 1/1", finished, pending)
 	}
 	attentionID := stableShellAttentionID(rec.JobID, loadStableShellRecord(t, restoredJM, rec.JobID).TerminalGen)
-	fold, err := readDelegateAttentionFold(transcriptPath(tree.controller.stateDir, tree.child.ID()), tree.child.ID())
+	fold, err := attentionfold.Read(transcriptPath(tree.controller.stateDir, tree.child.ID()), tree.child.ID())
 	if err != nil {
 		t.Fatalf("read repaired shell attention: %v", err)
 	}
-	message, pendingAttention := fold.content[attentionID]
+	message, pendingAttention := fold.Content[attentionID]
 	if !pendingAttention || !strings.Contains(message.Text(), `<job-notification job_id="`+rec.JobID+`"`) || !strings.Contains(message.Text(), `job_type="shell"`) {
 		t.Fatalf("repaired shell completion attention %q = %#v", attentionID, message)
 	}

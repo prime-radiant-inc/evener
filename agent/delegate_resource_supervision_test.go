@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -433,12 +434,12 @@ func TestDelegateResourceSupervision_UnleasedTurnWithholdsWatchAttentionOnly(t *
 	if _, err := sub.sess.appendDelegateNotificationDurably(wantID, notice); err != nil {
 		t.Fatalf("append the deferred watch notice: %v", err)
 	}
-	fold, foldErr := readDelegateAttentionFold(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	fold, foldErr := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if foldErr != nil {
 		t.Fatalf("read the child's attention fold: %v", foldErr)
 	}
-	if !slices.Contains(fold.pendingIDs(), wantID) {
-		t.Fatalf("pending attention rows = %v, want %q: the notice is not the pending item this proof needs", fold.pendingIDs(), wantID)
+	if !slices.Contains(fold.PendingIDs(), wantID) {
+		t.Fatalf("pending attention rows = %v, want %q: the notice is not the pending item this proof needs", fold.PendingIDs(), wantID)
 	}
 	prepared, err := sub.sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
 	history := prepared.history
@@ -531,19 +532,19 @@ func TestDelegateResourceSupervision_LateWatchNoticeNeverReachesAnUnleasedReques
 		t.Fatal("the late watch notice is still on the ordinary queue after the round-boundary write")
 	}
 	// ...and it is DURABLE, so a leased generation still presents it.
-	fold, err := readDelegateAttentionFold(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	fold, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold: %v", err)
 	}
 	wantID := deferredWatchAttentionID(late)
 	found := false
-	for _, id := range fold.order {
+	for _, id := range fold.Order {
 		if id == wantID {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("child attention rows = %v, want the late notice under %q: it was neither carried nor deferred", fold.order, wantID)
+		t.Fatalf("child attention rows = %v, want the late notice under %q: it was neither carried nor deferred", fold.Order, wantID)
 	}
 	// And the unleased request that follows is admitted without the notice: with
 	// nothing queued there is no unleased watch turn to prepare, so the request
@@ -589,7 +590,7 @@ func TestDelegateResourceSupervision_MixedBatchCarriesTheCompletionAndDefersTheW
 	if queuedWatchNotices(t, sub.sess) != 1 || queuedOrdinaryNotices(t, sub.sess) != 1 {
 		t.Fatal("the mixed batch did not land as one watch notice plus one ordinary completion")
 	}
-	foldBefore, err := readDelegateAttentionFold(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	foldBefore, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold before the turn: %v", err)
 	}
@@ -608,17 +609,17 @@ func TestDelegateResourceSupervision_MixedBatchCarriesTheCompletionAndDefersTheW
 	// And it is DURABLE, not dropped: the child's own attention fold holds a row
 	// under the deferral identity this half owns. The fold is the model-visible
 	// surface, so a row there is what a leased generation presents.
-	foldAfter, err := readDelegateAttentionFold(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	foldAfter, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold after the turn: %v", err)
 	}
-	if len(foldAfter.order) <= len(foldBefore.order) {
-		t.Fatalf("child attention rows = %v, want the deferred watch notice appended (was %v)", foldAfter.order, foldBefore.order)
+	if len(foldAfter.Order) <= len(foldBefore.Order) {
+		t.Fatalf("child attention rows = %v, want the deferred watch notice appended (was %v)", foldAfter.Order, foldBefore.Order)
 	}
-	if !slices.ContainsFunc(foldAfter.order, func(id string) bool {
+	if !slices.ContainsFunc(foldAfter.Order, func(id string) bool {
 		return strings.HasPrefix(id, deferredWatchAttentionPrefix)
 	}) {
-		t.Fatalf("child attention rows = %v, want one under the deferral identity", foldAfter.order)
+		t.Fatalf("child attention rows = %v, want one under the deferral identity", foldAfter.Order)
 	}
 }
 
@@ -694,14 +695,14 @@ func TestDelegateResourceSupervision_NotificationDriveIsAnUnleasedInputTurn(t *t
 	if got := queuedWatchNotices(t, sub.sess); got != 0 {
 		t.Fatalf("watch notices still queued after the drive turn = %d, want the notice deferred", got)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	fold, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold: %v", err)
 	}
-	if !slices.ContainsFunc(fold.order, func(id string) bool {
+	if !slices.ContainsFunc(fold.Order, func(id string) bool {
 		return strings.HasPrefix(id, deferredWatchAttentionPrefix)
 	}) {
-		t.Fatalf("child attention rows = %v, want the watch notice deferred under %q", fold.order, deferredWatchAttentionPrefix)
+		t.Fatalf("child attention rows = %v, want the watch notice deferred under %q", fold.Order, deferredWatchAttentionPrefix)
 	}
 
 	// The deferral is not a drop: a leased generation presents the notice and
@@ -1255,7 +1256,7 @@ func TestDelegateResourceSupervision_QuietShellAttentionCompletesNoActionWithout
 		len(aggregate.PendingDeliveries) != 0 {
 		t.Fatalf("private no-action completion = finished:%#v aggregate:%#v", finished, aggregate)
 	}
-	parentPending, err := readPendingDelegateAttention(transcriptPath(root.stateDir, root.ID()), root.ID())
+	parentPending, err := attentionReader.Pending(transcriptPath(root.stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read parent attention: %v", err)
 	}
@@ -2951,14 +2952,14 @@ func TestDelegateResourceSupervision_QuietWatchdogRepeatFramesNameTheMeasuredSil
 			t.Fatalf("window %d tick: %v", i, err)
 		}
 		fold := rootAttentionFold(t, root)
-		if len(fold.order) != i {
-			t.Fatalf("after %d quiet window(s) attention = %#v, want %d", i, fold.order, i)
+		if len(fold.Order) != i {
+			t.Fatalf("after %d quiet window(s) attention = %#v, want %d", i, fold.Order, i)
 		}
-		attentionID := fold.order[len(fold.order)-1]
+		attentionID := fold.Order[len(fold.Order)-1]
 		if want := delegateQuietAttentionIDForStretch(lease, uint64(i)); attentionID != want {
 			t.Fatalf("window %d attention id = %q, want %q", i, attentionID, want)
 		}
-		frame := fold.content[attentionID].Text()
+		frame := fold.Content[attentionID].Text()
 		want := fmt.Sprintf("%dm", i*int(delegateQuietWindow/time.Minute))
 		if got := quietFrameSilence(t, frame); got != want {
 			t.Fatalf("window %d frame silence = %q, want the measured silence %q (frame %q)", i, got, want, frame)
@@ -3002,15 +3003,15 @@ func TestDelegateResourceSupervision_QuietWatchdogDeferredClaimReadmitsIdentical
 		t.Fatal(err)
 	}
 	fold := rootAttentionFold(t, root)
-	if len(fold.order) != 1 {
-		t.Fatalf("re-admitted quiet attention = %#v, want exactly one", fold.order)
+	if len(fold.Order) != 1 {
+		t.Fatalf("re-admitted quiet attention = %#v, want exactly one", fold.Order)
 	}
-	attentionID := fold.order[0]
+	attentionID := fold.Order[0]
 	if want := delegateQuietAttentionIDForStretch(lease, 1); attentionID != want {
 		t.Fatalf("re-admitted attention id = %q, want %q", attentionID, want)
 	}
 	want := fmt.Sprintf("%dm", int(delegateQuietWindow/time.Minute))
-	if got := quietFrameSilence(t, fold.content[attentionID].Text()); got != want {
+	if got := quietFrameSilence(t, fold.Content[attentionID].Text()); got != want {
 		t.Fatalf("re-admitted frame silence = %q, want the due-boundary silence %q", got, want)
 	}
 }
@@ -4088,7 +4089,7 @@ func stableSupervisionAttentionRefusal(sess *Session) string {
 // stableSupervisionPendingAttentionLocked lists sess's durable pending attention
 // ids, mirroring pendingDelegateAttentionIDs -> delegateAttentionFoldLocked. The
 // caller holds sess.attentionMu, which guards the fold cursor
-// (Session.attentionFoldCursor) that readDelegateAttentionFold reads. It keeps
+// (Session.attentionFoldCursor) that attentionfold.Read reads. It keeps
 // delegateAttentionFoldLocked's early return: no ready transcript, session id,
 // or state dir reads as no pending attention. A busy sess.mu — whose fields the
 // fold needs to locate the transcript — is reported busy so the caller refuses
@@ -4686,11 +4687,11 @@ func newStableQuietSupervisionHarness(t *testing.T) (*Session, *delegateTreeCont
 
 func pendingQuietAttention(t *testing.T, root *Session) []string {
 	t.Helper()
-	fold, err := readDelegateAttentionFold(transcriptPath(root.stateDir, root.id), root.id)
+	fold, err := attentionfold.Read(transcriptPath(root.stateDir, root.id), root.id)
 	if err != nil {
 		t.Fatalf("read quiet attention: %v", err)
 	}
-	return append([]string(nil), fold.order...)
+	return append([]string(nil), fold.Order...)
 }
 
 // The child's initial-prompt session namer runs detached and can outlive the
@@ -4814,7 +4815,7 @@ func TestDelegateResourceSupervision_WatchFilteredFoldDoesNotDuplicateHistory(t 
 // pins the lock the unleased watch filter's fold read must hold.
 //
 // The fold reader resumes from a cursor the session keeps resident
-// (delegateAttentionFoldCursor), and every writer that moves that cursor — a
+// (attentionfold.Cursor), and every writer that moves that cursor — a
 // watch delivery, a resolution, a parent wake read — holds attentionMu. A read
 // taken outside that lock is an unsynchronized pair with all of them.
 //
@@ -4839,13 +4840,13 @@ func TestDelegateResourceSupervision_UnleasedWatchFilterReadsTheFoldUnderTheAtte
 
 	var reads, unlocked atomic.Int64
 	updateSessionTestConfig(sub.sess, func(cfg *testConfig) {
-		cfg.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+		cfg.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 			reads.Add(1)
 			if sub.sess.attentionMu.TryLock() {
 				sub.sess.attentionMu.Unlock()
 				unlocked.Add(1)
 			}
-			return readDelegateAttentionFold(path, sessionID)
+			return attentionfold.Read(path, sessionID)
 		}
 	})
 	defer updateSessionTestConfig(sub.sess, func(cfg *testConfig) { cfg.delegateAttentionReadFold = nil })
@@ -4896,14 +4897,14 @@ func TestDelegateResourceSupervision_UnleasedProjectionWithholdsBothWatchRowProd
 			t.Fatalf("append attention row %q = appended:%t err:%v", id, appended, err)
 		}
 	}
-	if err := sub.sess.resolveAttentionDurably([]string{settledRowID}, delegateAttentionConsumed); err != nil {
+	if err := sub.sess.resolveAttentionDurably([]string{settledRowID}, attentionfold.Consumed); err != nil {
 		t.Fatalf("resolve the settled control row: %v", err)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	fold, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold: %v", err)
 	}
-	pending := fold.pendingIDs()
+	pending := fold.PendingIDs()
 	if !slices.Contains(pending, sendRowID) || !slices.Contains(pending, deferRowID) {
 		t.Fatalf("pending attention rows = %v, want both watch producers' rows pending", pending)
 	}
@@ -4951,11 +4952,11 @@ func TestUnleasedWatchFilterKeepsJournalResolvedFrame(t *testing.T) {
 	if err := controller.forgetDelegateAttention("dlg_watch", resolvedID); err != nil {
 		t.Fatalf("resolve the settled watch row: %v", err)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(sess.stateDir, sess.id), sess.id)
+	fold, err := attentionfold.Read(transcriptPath(sess.stateDir, sess.id), sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold: %v", err)
 	}
-	if _, legacy := fold.resolutions[resolvedID]; legacy {
+	if _, legacy := fold.Resolutions[resolvedID]; legacy {
 		t.Fatal("test setup: the settled watch row has a transcript resolution marker")
 	}
 	kept, droppedAt := sess.dropUnleasedWatchAttentionTurns(context.Background(), []schema.Turn{
@@ -5039,12 +5040,12 @@ func TestDelegateResourceSupervision_SkillRebuildWithholdsAPendingWatchRow(t *te
 		t.Fatal("the rebuilt request carries the pending watch row: the appended tail bypassed the unleased projection")
 	}
 	// And the row is still owed: withholding is not resolution.
-	fold, err := readDelegateAttentionFold(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	fold, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold: %v", err)
 	}
-	if !slices.Contains(fold.pendingIDs(), "watch:rebuild-row:1") {
-		t.Fatalf("pending attention rows = %v, want the withheld watch row still pending", fold.pendingIDs())
+	if !slices.Contains(fold.PendingIDs(), "watch:rebuild-row:1") {
+		t.Fatalf("pending attention rows = %v, want the withheld watch row still pending", fold.PendingIDs())
 	}
 }
 
@@ -5078,7 +5079,7 @@ func TestDelegateResourceSupervision_AfterActionSeesTheUnleasedProjection(t *tes
 			t.Fatalf("append attention row %q = appended:%t err:%v", id, appended, err)
 		}
 	}
-	if err := sub.sess.resolveAttentionDurably([]string{settledID}, delegateAttentionConsumed); err != nil {
+	if err := sub.sess.resolveAttentionDurably([]string{settledID}, attentionfold.Consumed); err != nil {
 		t.Fatalf("resolve the settled control row: %v", err)
 	}
 
@@ -5241,12 +5242,12 @@ func TestDelegateResourceSupervision_FailedWatchDeferralStaysOwedForTheLeasedRun
 	// reminder write that carries the completion does not read this fold, so
 	// the turn still runs and the mixed batch keeps its ordinary half.
 	injected := errors.New("injected attention append failure")
-	setFoldFault := func(fault func(string, string) (delegateAttentionFold, error)) {
+	setFoldFault := func(fault func(string, string) (attentionfold.Fold, error)) {
 		sub.sess.mu.Lock()
 		sub.sess.cfg.testOnly.delegateAttentionReadFold = fault
 		sub.sess.mu.Unlock()
 	}
-	setFoldFault(func(string, string) (delegateAttentionFold, error) { return delegateAttentionFold{}, injected })
+	setFoldFault(func(string, string) (attentionfold.Fold, error) { return attentionfold.Fold{}, injected })
 	t.Cleanup(func() { setFoldFault(nil) })
 
 	seedOwnedDurablePending(t, sub.sess.jobManager, "job_failed_deferral", jobstore.JobShell)
@@ -5299,14 +5300,14 @@ func TestDelegateResourceSupervision_FailedWatchDeferralStaysOwedForTheLeasedRun
 	if got := queuedWatchNotices(t, sub.sess); got != 0 {
 		t.Fatalf("watch notices still queued = %d, want 0 after the append succeeded", got)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	fold, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold: %v", err)
 	}
-	if !slices.ContainsFunc(fold.order, func(id string) bool {
+	if !slices.ContainsFunc(fold.Order, func(id string) bool {
 		return strings.HasPrefix(id, deferredWatchAttentionPrefix)
 	}) {
-		t.Fatalf("child attention rows = %v, want the recovered watch notice under %q", fold.order, deferredWatchAttentionPrefix)
+		t.Fatalf("child attention rows = %v, want the recovered watch notice under %q", fold.Order, deferredWatchAttentionPrefix)
 	}
 }
 
@@ -5359,12 +5360,12 @@ func TestDelegateResourceSupervision_ForcedFoldWithholdsAPendingWatchRow(t *test
 	if kept := applyUnleasedWatchSplit(t, sub.sess); len(kept) != 0 {
 		t.Fatalf("notices carried by the split = %v, want the watch notice deferred and nothing else", carriedNotificationJobIDs(kept))
 	}
-	deferredFold, err := readDelegateAttentionFold(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	deferredFold, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold: %v", err)
 	}
-	if !slices.Contains(deferredFold.pendingIDs(), attentionID) {
-		t.Fatalf("pending attention rows = %v, want %q", deferredFold.pendingIDs(), attentionID)
+	if !slices.Contains(deferredFold.PendingIDs(), attentionID) {
+		t.Fatalf("pending attention rows = %v, want %q", deferredFold.PendingIDs(), attentionID)
 	}
 
 	// Ordinary turns on both sides make the withhold an interior removal, not a
@@ -5573,15 +5574,15 @@ func TestDelegateResourceSupervision_RestartCancellationNoticeKeysOnTheBatch(t *
 	if got := wakes.Load(); got <= wakesAfterConsume {
 		t.Fatalf("wakes after the second batch = %d, want more than %d: the new cancellation armed nothing", got, wakesAfterConsume)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	fold, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold: %v", err)
 	}
-	if _, exists := fold.content[secondID]; !exists {
-		t.Fatalf("child attention rows = %v, want the second batch's cancellation under %q", fold.order, secondID)
+	if _, exists := fold.Content[secondID]; !exists {
+		t.Fatalf("child attention rows = %v, want the second batch's cancellation under %q", fold.Order, secondID)
 	}
-	if !slices.Contains(fold.pendingIDs(), secondID) {
-		t.Fatalf("pending attention rows = %v, want the second batch's cancellation pending under %q", fold.pendingIDs(), secondID)
+	if !slices.Contains(fold.PendingIDs(), secondID) {
+		t.Fatalf("pending attention rows = %v, want the second batch's cancellation pending under %q", fold.PendingIDs(), secondID)
 	}
 }
 
@@ -5687,13 +5688,13 @@ func TestDelegateResourceSupervision_RestartCancelledCallbackWatchBecomesLeasedA
 	}
 
 	attentionID := restartCancelledCallbackWatchAttentionID(sub.sess.id, jm.watchesLostAtRestore)
-	fold, err := readDelegateAttentionFold(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	fold, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold: %v", err)
 	}
-	_, ok := fold.content[attentionID]
+	_, ok := fold.Content[attentionID]
 	if !ok {
-		t.Fatalf("child attention rows = %v, want the cancellation under %q", fold.order, attentionID)
+		t.Fatalf("child attention rows = %v, want the cancellation under %q", fold.Order, attentionID)
 	}
 	if !isWatchNoticeAttentionID(attentionID) {
 		t.Fatalf("attention identity %q does not read as a watch notice: an unleased projection would present it", attentionID)
@@ -5751,12 +5752,12 @@ func TestDelegateResourceSupervision_StableAncestorReceiverTakesRestartCancellat
 		t.Fatal("a stable ancestor receiver was not resolved from the descendant's watch sources: the notice falls back to steering an unleased turn presents")
 	}
 
-	fold, err := readDelegateAttentionFold(transcriptPath(c.stateDir, parentSessionID), parentSessionID)
+	fold, err := attentionfold.Read(transcriptPath(c.stateDir, parentSessionID), parentSessionID)
 	if err != nil {
 		t.Fatalf("read the receiver's attention fold: %v", err)
 	}
-	if !slices.Contains(fold.pendingIDs(), attentionID) {
-		t.Fatalf("receiver attention rows = %v, want the cancellation pending under %q", fold.pendingIDs(), attentionID)
+	if !slices.Contains(fold.PendingIDs(), attentionID) {
+		t.Fatalf("receiver attention rows = %v, want the cancellation pending under %q", fold.PendingIDs(), attentionID)
 	}
 	if !isWatchNoticeAttentionID(attentionID) {
 		t.Fatalf("attention identity %q does not read as a watch notice: an unleased projection would present it", attentionID)
@@ -5828,9 +5829,9 @@ func TestDelegateResourceSupervision_UnleasedProjectionSkipsTheFoldWithoutWatchR
 
 	var reads atomic.Int64
 	updateSessionTestConfig(sub.sess, func(cfg *testConfig) {
-		cfg.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+		cfg.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 			reads.Add(1)
-			return readDelegateAttentionFold(path, sessionID)
+			return attentionfold.Read(path, sessionID)
 		}
 	})
 	defer updateSessionTestConfig(sub.sess, func(cfg *testConfig) { cfg.delegateAttentionReadFold = nil })
@@ -6058,13 +6059,13 @@ func TestLongRunningReminderAfterRestoreAppendsBesideThePreRestoreRow(t *testing
 	if _, err := sub.sess.persistDeferredWatchNotice(after); err != nil {
 		t.Fatalf("append the post-restore reminder beside the pre-restore row: %v", err)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	fold, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold: %v", err)
 	}
 	for _, wantID := range []string{beforeID, afterID} {
-		if _, ok := fold.content[wantID]; !ok {
-			t.Fatalf("child attention rows = %v, want %q", fold.order, wantID)
+		if _, ok := fold.Content[wantID]; !ok {
+			t.Fatalf("child attention rows = %v, want %q", fold.Order, wantID)
 		}
 	}
 
@@ -6074,12 +6075,12 @@ func TestLongRunningReminderAfterRestoreAppendsBesideThePreRestoreRow(t *testing
 	if _, err := sub.sess.persistDeferredWatchNotice(after); err != nil {
 		t.Fatalf("retry the same reminder: %v", err)
 	}
-	retried, err := readDelegateAttentionFold(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	retried, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold after the retry: %v", err)
 	}
 	rows := 0
-	for _, id := range retried.order {
+	for _, id := range retried.Order {
 		if id == afterID {
 			rows++
 		}

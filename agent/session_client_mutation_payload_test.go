@@ -7,13 +7,9 @@ import (
 	"errors"
 	"reflect"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
-	"unicode"
 
 	"primeradiant.com/evener/agent/internal/mutationstore"
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -358,45 +354,6 @@ func TestClientMutationInput(t *testing.T) {
 	})
 }
 
-func TestCloneClientMutationInput(t *testing.T) {
-	t.Parallel()
-	t.Run("empty", func(t *testing.T) {
-		dst := mutationstore.CloneInput(nil)
-		if len(dst) != 0 {
-			t.Fatalf("expected 0 items")
-		}
-	})
-	t.Run("deep copy", func(t *testing.T) {
-		src := []appwire.InputItem{
-			{Type: "image", Data: []byte("original"), Metadata: map[string]string{"k": "v"}},
-		}
-		dst := mutationstore.CloneInput(src)
-		if len(dst) != 1 {
-			t.Fatalf("expected 1 item")
-		}
-		// Verify data is copied
-		dst[0].Data[0] = 'X'
-		if src[0].Data[0] == 'X' {
-			t.Fatalf("expected data to be deep-copied")
-		}
-		// Verify metadata is copied
-		dst[0].Metadata["k"] = "modified"
-		if src[0].Metadata["k"] == "modified" {
-			t.Fatalf("expected metadata to be deep-copied")
-		}
-	})
-	t.Run("nil metadata", func(t *testing.T) {
-		src := []appwire.InputItem{{Type: "text", Text: "hello"}}
-		dst := mutationstore.CloneInput(src)
-		if dst[0].Text != "hello" {
-			t.Fatalf("text = %q", dst[0].Text)
-		}
-		if dst[0].Metadata != nil {
-			t.Fatalf("expected nil metadata preserved")
-		}
-	})
-}
-
 func TestCombineClientMutationInputs(t *testing.T) {
 	t.Parallel()
 	t.Run("entries only", func(t *testing.T) {
@@ -477,44 +434,6 @@ func TestCombineClientMutationInputs(t *testing.T) {
 		result := combineClientMutationInputs(nil, nil)
 		if len(result) != 0 {
 			t.Fatalf("expected 0 items, got %d", len(result))
-		}
-	})
-}
-
-func TestQueuedEntryPreviewLineIntegration(t *testing.T) {
-	t.Parallel()
-	t.Run("text", func(t *testing.T) {
-		preview := queuedInput{Text: "first line\nsecond line"}.PreviewLine()
-		if preview != "first line" {
-			t.Fatalf("preview = %q", preview)
-		}
-	})
-	for _, tc := range []struct {
-		name string
-		n    int
-	}{
-		{"single image", 1},
-		{"multiple images", 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			preview := queuedInput{Images: make([]ImageAttachment, tc.n)}.PreviewLine()
-			files := queuedInput{Files: make([]schema.AttachedFile, tc.n)}.PreviewLine()
-			if preview == "" || preview == files {
-				t.Fatalf("image preview %q, file preview %q", preview, files)
-			}
-			var wantCount string
-			if tc.n > 1 {
-				wantCount = strconv.Itoa(tc.n)
-			}
-			if count := strings.TrimFunc(preview, func(r rune) bool { return !unicode.IsDigit(r) }); count != wantCount {
-				t.Fatalf("count in preview %q = %q, want %q", preview, count, wantCount)
-			}
-		})
-	}
-	t.Run("empty", func(t *testing.T) {
-		preview := queuedInput{}.PreviewLine()
-		if preview != "" {
-			t.Fatalf("preview = %q", preview)
 		}
 	})
 }

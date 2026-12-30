@@ -1,8 +1,7 @@
-// Package turn owns the decisions of one native input turn that depend only on
-// counts and response shape: the tool-round cap, the pause_turn continuation
-// budget, the degenerate-response retry budgets, and round-content
-// classification. The agent Session keeps every effect: model calls, hooks,
-// private errors, timing, dispatch and the order they run in.
+// Package turn drives the rounds of one admitted native input. It owns round
+// progression, response classification and retry budgets. The agent Session
+// keeps every effect: model calls, hooks, private errors, timing, dispatch
+// and the order they run in.
 package turn
 
 import (
@@ -74,20 +73,50 @@ func NewRounds(continuation bool, configuredCap, spent int) Rounds {
 	}
 }
 
-// More reports whether the turn runs another round.
-func (r Rounds) More() bool {
-	return r.roundCap < 0 || r.round < r.roundCap
+type roundAction uint8
+
+const (
+	endTurn roundAction = iota
+	nextRound
+	retrySameRound
+)
+
+// RoundResult tells the driver how the live round settled. Only a terminal
+// result carries the text and error returned to the caller.
+type RoundResult struct {
+	action roundAction
+	text   string
+	err    error
+}
+
+func End(text string, err error) RoundResult {
+	return RoundResult{action: endTurn, text: text, err: err}
+}
+
+func NextRound() RoundResult { return RoundResult{action: nextRound} }
+
+func RetrySameRound() RoundResult { return RoundResult{action: retrySameRound} }
+
+// Run invokes one live round at a time. Only a budget cut needs the caller
+// to sample the live goal and finalize the input through Finish.
+func (r *Rounds) Run(one func() RoundResult) (text string, atLimit bool, err error) {
+	for r.roundCap < 0 || r.round < r.roundCap {
+		result := one()
+		switch result.action {
+		case endTurn:
+			return result.text, false, result.err
+		case nextRound:
+			r.round++
+		case retrySameRound:
+			continue
+		}
+	}
+	return "", true, nil
 }
 
 // Index is the number of the round in progress, counting from zero.
 func (r *Rounds) Index() int {
 	return r.round
-}
-
-// Advance moves to the next round. A provider-attempt retry and a completed
-// round both advance; a same-round response retry leaves the index.
-func (r *Rounds) Advance() {
-	r.round++
 }
 
 // Outcome is how a turn ends once its rounds run out. Limit is the configured

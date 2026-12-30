@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/model/replay"
 
 	"github.com/spf13/afero"
@@ -775,12 +776,12 @@ func TestDelegateResourceRuntime_CallerCannotWriteIntoUnfinishedRootToolRound(t 
 	if err := receiver.executeDelegateMutationPlans(plans); err != nil {
 		t.Fatalf("execute delivery plan: %v", err)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(receiver.stateDir, receiver.id), receiver.id)
+	fold, err := attentionfold.Read(transcriptPath(receiver.stateDir, receiver.id), receiver.id)
 	if err != nil {
 		t.Fatalf("read attention fold: %v", err)
 	}
-	if len(fold.order) != 0 {
-		t.Fatalf("delegate delivery appended into unfinished caller tool round: %#v", fold.order)
+	if len(fold.Order) != 0 {
+		t.Fatalf("delegate delivery appended into unfinished caller tool round: %#v", fold.Order)
 	}
 	if got := len(c.durable["dlg_target"].PendingDeliveries); got != 1 {
 		t.Fatalf("pending deliveries = %d, want 1 until caller boundary fsync", got)

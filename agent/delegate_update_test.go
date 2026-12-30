@@ -14,6 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -208,7 +210,7 @@ func TestDelegateUpdateWakesAnIdleRoot(t *testing.T) {
 	if len(pending) != 1 || !strings.HasPrefix(pending[0], delegateAttentionID(fixture.delegateID+"/update/")) {
 		t.Fatalf("root attention = %v, want the delegate's update alone", pending)
 	}
-	frame := rootAttentionFold(t, root).content[pending[0]].Text()
+	frame := rootAttentionFold(t, root).Content[pending[0]].Text()
 	for _, attr := range []string{`delegate_id="` + fixture.delegateID + `"`, `kind="update"`, ">need the heading from you</delegate-notification>"} {
 		if !strings.Contains(frame, attr) {
 			t.Fatalf("update frame %q lacks %q", frame, attr)
@@ -241,7 +243,7 @@ func TestDelegateUpdateWakesAnIdleRoot(t *testing.T) {
 	if !requestContainsText(requests[len(requests)-1], "need the heading from you") {
 		t.Fatal("the root's notification turn did not present the update")
 	}
-	if got := rootAttentionFold(t, root).resolutions[pending[0]]; got != delegateAttentionConsumed {
+	if got := rootAttentionFold(t, root).Resolutions[pending[0]]; got != attentionfold.Consumed {
 		t.Fatalf("update attention = %q, want consumed", got)
 	}
 }
@@ -355,13 +357,13 @@ func TestDelegateUpdateReachesARunningRootAtItsNextModelBoundary(t *testing.T) {
 	}
 	fold := rootAttentionFold(t, root)
 	var updateID string
-	for _, id := range fold.order {
+	for _, id := range fold.Order {
 		if isDelegateUpdateAttentionID(id) {
 			updateID = id
 		}
 	}
-	if updateID == "" || fold.resolutions[updateID] != delegateAttentionConsumed {
-		t.Fatalf("update attention %q = %q, want consumed by the turn that presented it", updateID, fold.resolutions[updateID])
+	if updateID == "" || fold.Resolutions[updateID] != attentionfold.Consumed {
+		t.Fatalf("update attention %q = %q, want consumed by the turn that presented it", updateID, fold.Resolutions[updateID])
 	}
 }
 
@@ -445,7 +447,7 @@ func TestDelegateSendWaitCarriesAnUpdateAheadOfTheReport(t *testing.T) {
 	if pending := rootPendingAttention(root); len(pending) != 0 {
 		t.Fatalf("root attention after the reply = %v, want none", pending)
 	}
-	for _, attentionID := range rootAttentionFold(t, root).order {
+	for _, attentionID := range rootAttentionFold(t, root).Order {
 		if isDelegateUpdateAttentionID(attentionID) {
 			t.Fatalf("the root holds update attention %q, want the update only in the reply", attentionID)
 		}
@@ -486,7 +488,7 @@ func TestDelegateUpdateWaitsForTheAnswerToAPendingQuestion(t *testing.T) {
 	}
 	close(release)
 	pending := waitForRootAttention(t, root, 2)
-	if !isDelegateUpdateAttentionID(pending[0]) || !strings.Contains(rootAttentionFold(t, root).content[pending[1]].Text(), `kind="report"`) {
+	if !isDelegateUpdateAttentionID(pending[0]) || !strings.Contains(rootAttentionFold(t, root).Content[pending[1]].Text(), `kind="report"`) {
 		t.Fatalf("root attention = %v, want the update, then the report", pending)
 	}
 	before := len(adapter.requestsFor("root"))
@@ -516,8 +518,8 @@ func TestDelegateUpdateWaitsForTheAnswerToAPendingQuestion(t *testing.T) {
 	}
 	fold := rootAttentionFold(t, root)
 	for _, id := range pending {
-		if fold.resolutions[id] != delegateAttentionConsumed {
-			t.Fatalf("attention %q = %q, want consumed after the answer", id, fold.resolutions[id])
+		if fold.Resolutions[id] != attentionfold.Consumed {
+			t.Fatalf("attention %q = %q, want consumed after the answer", id, fold.Resolutions[id])
 		}
 	}
 }
@@ -542,11 +544,11 @@ func TestDelegateUpdatesArriveInOrderBeforeTheReportInOneTurn(t *testing.T) {
 	pending := waitForRootAttention(t, root, 3)
 	fold := rootAttentionFold(t, root)
 	for i, want := range []string{"FIRST_UPDATE", "SECOND_UPDATE", "THE_REPORT"} {
-		if frame := fold.content[pending[i]].Text(); !strings.Contains(frame, want) {
+		if frame := fold.Content[pending[i]].Text(); !strings.Contains(frame, want) {
 			t.Fatalf("attention %d = %q, want %s", i, frame, want)
 		}
 	}
-	if !strings.Contains(fold.content[pending[2]].Text(), `kind="report"`) {
+	if !strings.Contains(fold.Content[pending[2]].Text(), `kind="report"`) {
 		t.Fatal("the last attention item is not the report")
 	}
 	before := len(fixture.adapter.Requests())
@@ -559,8 +561,8 @@ func TestDelegateUpdatesArriveInOrderBeforeTheReportInOneTurn(t *testing.T) {
 	}
 	fold = rootAttentionFold(t, root)
 	for _, id := range pending {
-		if fold.resolutions[id] != delegateAttentionConsumed {
-			t.Fatalf("attention %q = %q, want consumed by the one turn", id, fold.resolutions[id])
+		if fold.Resolutions[id] != attentionfold.Consumed {
+			t.Fatalf("attention %q = %q, want consumed by the one turn", id, fold.Resolutions[id])
 		}
 	}
 }
@@ -705,12 +707,12 @@ func TestDelegateUpdateFromADrainTurnReachesTheRootBeforeTheReport(t *testing.T)
 		}
 		requireSettledRootReport(t, root)
 		fold := rootAttentionFold(t, root)
-		updateAt := slices.IndexFunc(fold.order, isDelegateUpdateAttentionID)
-		reportAt := slices.IndexFunc(fold.order, func(id string) bool { return !isDelegateUpdateAttentionID(id) })
+		updateAt := slices.IndexFunc(fold.Order, isDelegateUpdateAttentionID)
+		reportAt := slices.IndexFunc(fold.Order, func(id string) bool { return !isDelegateUpdateAttentionID(id) })
 		if updateAt < 0 || reportAt < updateAt {
-			t.Fatalf("root attention order = %v, want the coordinator's update before its report", fold.order)
+			t.Fatalf("root attention order = %v, want the coordinator's update before its report", fold.Order)
 		}
-		frame := fold.content[fold.order[updateAt]].Text()
+		frame := fold.Content[fold.Order[updateAt]].Text()
 		if !strings.Contains(frame, `kind="update"`) || !strings.Contains(frame, "COORD_RELAY") {
 			t.Fatalf("the root's first attention = %q, want the coordinator's relayed update", frame)
 		}
@@ -856,9 +858,9 @@ func drainingCoordinatorWaitsForAnUpdate(t *testing.T, failedMarkerWrites int) {
 	if failingWrites != nil {
 		// The coordinator's run was not failed by the bookkeeping error.
 		fold := rootAttentionFold(t, root)
-		for _, id := range fold.order {
-			if !isDelegateUpdateAttentionID(id) && !strings.Contains(fold.content[id].Text(), `"outcome":"completed"`) {
-				t.Fatalf("the coordinator's report = %q, want a completed outcome", fold.content[id].Text())
+		for _, id := range fold.Order {
+			if !isDelegateUpdateAttentionID(id) && !strings.Contains(fold.Content[id].Text(), `"outcome":"completed"`) {
+				t.Fatalf("the coordinator's report = %q, want a completed outcome", fold.Content[id].Text())
 			}
 		}
 	}
@@ -1227,7 +1229,7 @@ func TestDelegateUpdateSurvivesRestart(t *testing.T) {
 		if !requestContainsText(requests[len(requests)-1], "UNREAD_UPDATE") {
 			t.Fatal("the restored root's turn did not present the update")
 		}
-		if got := rootAttentionFold(t, restored).resolutions[pending[0]]; got != delegateAttentionConsumed {
+		if got := rootAttentionFold(t, restored).Resolutions[pending[0]]; got != attentionfold.Consumed {
 			t.Fatalf("update attention after restart = %q, want consumed", got)
 		}
 	})
@@ -1273,8 +1275,8 @@ func TestDelegateUpdateAdmitsOnlyATurnThatConsumesIt(t *testing.T) {
 // rootHoldsReport reports whether the root's transcript holds attention for a
 // delegate's report, which is any attention that is not an update.
 func rootHoldsReport(root *Session) bool {
-	fold, err := readDelegateAttentionFold(transcriptPath(root.stateDir, root.ID()), root.ID())
-	return err == nil && slices.ContainsFunc(fold.order, func(id string) bool { return !isDelegateUpdateAttentionID(id) })
+	fold, err := attentionfold.Read(transcriptPath(root.stateDir, root.ID()), root.ID())
+	return err == nil && slices.ContainsFunc(fold.Order, func(id string) bool { return !isDelegateUpdateAttentionID(id) })
 }
 
 // awaitRootReport waits until rootHoldsReport, for a test outside a synctest
@@ -1416,11 +1418,11 @@ func drainingCoordinatorReport(t *testing.T, undisposedJob bool, drainTurns ...f
 	release()
 	requireSettledRootReport(t, root)
 	fold := rootAttentionFold(t, root)
-	reportAt := slices.IndexFunc(fold.order, func(id string) bool { return !isDelegateUpdateAttentionID(id) })
-	if id := fold.order[reportAt]; !strings.HasSuffix(id, "/delivery/1") {
+	reportAt := slices.IndexFunc(fold.Order, func(id string) bool { return !isDelegateUpdateAttentionID(id) })
+	if id := fold.Order[reportAt]; !strings.HasSuffix(id, "/delivery/1") {
 		t.Fatalf("the root's first report is %q, want the first generation's delivery", id)
 	}
-	frame = fold.content[fold.order[reportAt]].Text()
+	frame = fold.Content[fold.Order[reportAt]].Text()
 	transcriptRaw, err := os.ReadFile(transcriptPath(coordinator.stateDir, coordinator.ID()))
 	if err != nil {
 		t.Fatalf("read the coordinator's transcript: %v", err)

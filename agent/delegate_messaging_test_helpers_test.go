@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -177,17 +178,17 @@ func delegateToolCall(id string, arguments map[string]any) llm.Response {
 // read from its transcript the way restore reads it, or nil when the read
 // fails.
 func rootPendingAttention(root *Session) []string {
-	fold, err := readDelegateAttentionFold(transcriptPath(root.stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(root.stateDir, root.ID()), root.ID())
 	if err != nil {
 		return nil
 	}
-	return fold.pendingIDs()
+	return fold.PendingIDs()
 }
 
 // rootAttentionFold is root's attention fold, read from its transcript.
-func rootAttentionFold(t *testing.T, root *Session) delegateAttentionFold {
+func rootAttentionFold(t *testing.T, root *Session) attentionfold.Fold {
 	t.Helper()
-	fold, err := readDelegateAttentionFold(transcriptPath(root.stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(root.stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("fold root attention: %v", err)
 	}

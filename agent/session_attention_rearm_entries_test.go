@@ -6,10 +6,12 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"weak"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -22,7 +24,7 @@ import (
 // whose transcript carries one unresolved and one consumed delegate
 // attention, and returns the restored session plus the durable pending id the
 // fold must re-arm. The fixture supplies StateDir.
-func rearmFixtureSessionWithConfig(t *testing.T, restoreCfg RestoreSessionConfig) (*Session, string) {
+func rearmFixtureSessionWithConfig(t *testing.T, restoreCfg RestoreSessionConfig, prefix ...schema.Turn) (*Session, string) {
 	t.Helper()
 	stateDir := t.TempDir()
 	rootID := identifier.MustNewSessionID()
@@ -37,11 +39,11 @@ func rearmFixtureSessionWithConfig(t *testing.T, restoreCfg RestoreSessionConfig
 	resolution := schema.NewTurn(schema.TurnAttentionResolution, llm.User(""))
 	resolution.AttentionResolution = &schema.AttentionResolutionInfo{
 		AttentionID:      consumedID,
-		Disposition:      string(delegateAttentionConsumed),
+		Disposition:      string(attentionfold.Consumed),
 		ResumeGeneration: 0,
 	}
 	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}
-	transcripttest.SeedTranscript(t, stateDir, meta, pending, consumed, resolution)
+	transcripttest.SeedTranscript(t, stateDir, meta, append(prefix, pending, consumed, resolution)...)
 	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 		t.Fatalf("save root metadata: %v", err)
 	}
@@ -60,10 +62,10 @@ func rearmFixtureSessionWithConfig(t *testing.T, restoreCfg RestoreSessionConfig
 func TestRootDelegateAttention_RestoreRearmFoldsTheRetainedEntries(t *testing.T) {
 	var foldedEntries []transcript.Entry
 	restoreCfg := RestoreSessionConfig{}
-	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (delegateAttentionFold, error) {
+	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (attentionfold.Fold, error) {
 		entries := restored.Retained()
 		foldedEntries = entries
-		return foldDelegateAttention(entries)
+		return attentionfold.FromEntries(entries)
 	}
 	restored, pendingID := rearmFixtureSessionWithConfig(t, restoreCfg)
 	defer restored.Close()
@@ -84,11 +86,11 @@ func TestRootDelegateAttention_RestoreRearmFoldsTheRetainedEntries(t *testing.T)
 			t.Fatalf("folded entry %d stable turn = %q, want the retained %q", i, foldedEntries[i].Turn.StableTurnID, retained[i].Turn.StableTurnID)
 		}
 	}
-	fold, err := foldDelegateAttention(foldedEntries)
+	fold, err := attentionfold.FromEntries(foldedEntries)
 	if err != nil {
 		t.Fatalf("fold captured entries: %v", err)
 	}
-	if got := fold.pendingIDs(); !reflect.DeepEqual(got, []string{pendingID}) {
+	if got := fold.PendingIDs(); !reflect.DeepEqual(got, []string{pendingID}) {
 		t.Fatalf("pending from the captured entries = %#v, want exactly the unresolved attention", got)
 	}
 }
@@ -101,14 +103,14 @@ func TestRootDelegateAttention_RestoreRearmFoldsTheRetainedEntries(t *testing.T)
 func TestRootDelegateAttention_RearmFromTranscriptDoesNotOpenTheFile(t *testing.T) {
 	var foldedEntries []transcript.Entry
 	restoreCfg := RestoreSessionConfig{}
-	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (delegateAttentionFold, error) {
+	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (attentionfold.Fold, error) {
 		entries := restored.Retained()
 		foldedEntries = entries
-		return foldDelegateAttention(entries)
+		return attentionfold.FromEntries(entries)
 	}
-	restoreCfg.testOnly.delegateAttentionReadFold = func(string, string) (delegateAttentionFold, error) {
+	restoreCfg.testOnly.delegateAttentionReadFold = func(string, string) (attentionfold.Fold, error) {
 		t.Fatal("rearm opened the transcript file instead of folding in-memory entries")
-		return delegateAttentionFold{}, nil
+		return attentionfold.Fold{}, nil
 	}
 	restored, pendingID := rearmFixtureSessionWithConfig(t, restoreCfg)
 	defer restored.Close()
@@ -134,11 +136,11 @@ func TestRootDelegateAttention_RearmFromTranscriptDoesNotOpenTheFile(t *testing.
 	if !woke || !hasPending || wakeCount != 1 {
 		t.Fatalf("wake after file removal: woke=%t hasPending=%t count=%d, want woke=true with only %q", woke, hasPending, wakeCount, pendingID)
 	}
-	fold, err := foldDelegateAttention(foldedEntries)
+	fold, err := attentionfold.FromEntries(foldedEntries)
 	if err != nil {
 		t.Fatalf("fold entries: %v", err)
 	}
-	if got := fold.pendingIDs(); !reflect.DeepEqual(got, []string{pendingID}) {
+	if got := fold.PendingIDs(); !reflect.DeepEqual(got, []string{pendingID}) {
 		t.Fatalf("pending after file removal = %#v, want exactly the unresolved attention", got)
 	}
 }
@@ -149,10 +151,10 @@ func TestRootDelegateAttention_RearmFromTranscriptDoesNotOpenTheFile(t *testing.
 func TestRootDelegateAttention_RearmYieldsSamePendingIDsAsFileFold(t *testing.T) {
 	var foldedEntries []transcript.Entry
 	restoreCfg := RestoreSessionConfig{}
-	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (delegateAttentionFold, error) {
+	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (attentionfold.Fold, error) {
 		entries := restored.Retained()
 		foldedEntries = entries
-		return foldDelegateAttention(entries)
+		return attentionfold.FromEntries(entries)
 	}
 	restored, pendingID := rearmFixtureSessionWithConfig(t, restoreCfg)
 	defer restored.Close()
@@ -160,16 +162,16 @@ func TestRootDelegateAttention_RearmYieldsSamePendingIDsAsFileFold(t *testing.T)
 	if foldedEntries == nil {
 		t.Fatal("restore rearm never took the entries fold branch")
 	}
-	fileFold, err := readDelegateAttentionFold(transcriptPath(restored.stateDir, restored.id), restored.id)
+	fileFold, err := attentionfold.Read(transcriptPath(restored.stateDir, restored.id), restored.id)
 	if err != nil {
 		t.Fatalf("read file fold: %v", err)
 	}
-	entriesFold, err := foldDelegateAttention(foldedEntries)
+	entriesFold, err := attentionfold.FromEntries(foldedEntries)
 	if err != nil {
 		t.Fatalf("fold retained entries: %v", err)
 	}
-	if want := fileFold.pendingIDs(); !reflect.DeepEqual(entriesFold.pendingIDs(), want) || !reflect.DeepEqual(want, []string{pendingID}) {
-		t.Fatalf("pending diverge: file=%#v entries=%#v, want exactly the unresolved attention", fileFold.pendingIDs(), entriesFold.pendingIDs())
+	if want := fileFold.PendingIDs(); !reflect.DeepEqual(entriesFold.PendingIDs(), want) || !reflect.DeepEqual(want, []string{pendingID}) {
+		t.Fatalf("pending diverge: file=%#v entries=%#v, want exactly the unresolved attention", fileFold.PendingIDs(), entriesFold.PendingIDs())
 	}
 }
 
@@ -179,12 +181,12 @@ func TestRootDelegateAttention_RearmYieldsSamePendingIDsAsFileFold(t *testing.T)
 func TestRestoredSessionRetainsNoDecodedTranscript(t *testing.T) {
 	var first weak.Pointer[transcript.Entry]
 	restoreCfg := RestoreSessionConfig{}
-	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (delegateAttentionFold, error) {
+	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (attentionfold.Fold, error) {
 		entries := restored.Retained()
 		if len(entries) > 0 {
 			first = weak.Make(&entries[0])
 		}
-		return foldDelegateAttention(entries)
+		return attentionfold.FromEntries(entries)
 	}
 	restored, _ := rearmFixtureSessionWithConfig(t, restoreCfg)
 	defer restored.Close()
@@ -202,33 +204,24 @@ func TestRestoredSessionRetainsNoDecodedTranscript(t *testing.T) {
 // made. Reading the transcript again from its start would decode the whole
 // session a second time on its first turn.
 func TestRestoredSessionResumesItsAttentionFold(t *testing.T) {
-	restored, pendingID := rearmFixtureSessionWithConfig(t, RestoreSessionConfig{})
+	// Put the probe outside the tail the cursor checks before resuming.
+	prefix := schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("p", 8192)))
+	restored, pendingID := rearmFixtureSessionWithConfig(t, RestoreSessionConfig{}, prefix)
 	defer restored.Close()
 	path := transcriptPath(restored.stateDir, restored.id)
 
 	restored.attentionMu.Lock()
 	defer restored.attentionMu.Unlock()
-	f, err := os.Open(path)
+	want, err := attentionfold.Read(path, restored.id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	info, err := f.Stat()
+	corruptAttentionPrefix(t, path, restored.id)
+	got, err := restored.attentionFoldCursor.Read(path, restored.id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !restored.attentionFoldCursor.resumes(f, info, restored.id) {
-		t.Fatal("restore left the session to fold its transcript from the start")
-	}
-	want, err := readDelegateAttentionFold(path, restored.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := restored.attentionFoldCursor.read(path, restored.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(want.pendingIDs(), []string{pendingID}) || !reflect.DeepEqual(got, want) {
+	if !slices.Equal(want.PendingIDs(), []string{pendingID}) || !reflect.DeepEqual(got, want) {
 		t.Fatalf("resumed fold = %+v, want the file's fold %+v", got, want)
 	}
 }
@@ -251,13 +244,13 @@ func TestRestoreHoldsNoSupersededPayloads(t *testing.T) {
 
 	var replies []string
 	restoreCfg := RestoreSessionConfig{StateDir: stateDir}
-	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (delegateAttentionFold, error) {
+	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (attentionfold.Fold, error) {
 		for _, entry := range restored.All() {
 			if entry.Turn.Kind == schema.TurnAssistant {
 				replies = append(replies, entry.Turn.Message.Text())
 			}
 		}
-		return extendDelegateAttention(newDelegateAttentionFold(), restored.All())
+		return attentionfold.Extend(attentionfold.New(), restored.All())
 	}
 	restored, err := RestoreSessionFromMetaWithConfig(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(stateDir), meta, restoreCfg)
 	if err != nil {
@@ -288,9 +281,9 @@ func TestRestoreAfterACrashReadsOnlyWhatItAppended(t *testing.T) {
 	}
 	var folded *transcript.Entries
 	cfg := RestoreSessionConfig{StateDir: stateDir}
-	cfg.testOnly.delegateAttentionFoldEntries = func(entries *transcript.Entries) (delegateAttentionFold, error) {
+	cfg.testOnly.delegateAttentionFoldEntries = func(entries *transcript.Entries) (attentionfold.Fold, error) {
 		folded = entries
-		return extendDelegateAttention(newDelegateAttentionFold(), entries.All())
+		return attentionfold.Extend(attentionfold.New(), entries.All())
 	}
 	restored, err := RestoreSessionFromMetaWithConfig(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(stateDir), meta, cfg)
 	if err != nil {

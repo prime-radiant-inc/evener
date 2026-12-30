@@ -567,3 +567,25 @@ func TestQueueHeadTurnIDRespectsInterruptFenceAndQueueHold(t *testing.T) {
 		}
 	})
 }
+
+// TestWithQueuedClientMutationAndExtraction covers withQueuedClientMutation
+// and queuedClientMutationFromContext.
+func TestWithQueuedClientMutationAndExtraction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// No queued mutation in bare context.
+	if got := queuedClientMutationFromContext(ctx); got.ClientMutationID != "" || got.StableTurnID != "" || got.QueueEntryID != "" {
+		t.Fatalf("bare context: %+v, want zero", got)
+	}
+	// With a queued mutation.
+	queued := queuedInput{
+		ClientMutationID: "mut_1",
+		StableTurnID:     "turn_1",
+		ID:               "queue_1",
+	}
+	ctx = withQueuedClientMutation(ctx, queued)
+	got := queuedClientMutationFromContext(ctx)
+	if got.ClientMutationID != "mut_1" || got.StableTurnID != "turn_1" || got.QueueEntryID != "queue_1" {
+		t.Fatalf("extracted: %+v, want mut_1/turn_1/queue_1", got)
+	}
+}

@@ -200,7 +200,7 @@ func collectDelegateReconcileEvidence(stateDir string, requirements delegateReco
 			if err != nil {
 				return delegateReconcileEvidence{}, err
 			}
-			pending, err := readPendingDelegateAttention(path, expectedSessionID)
+			pending, err := attentionReader.Pending(path, expectedSessionID)
 			if err != nil {
 				return delegateReconcileEvidence{}, err
 			}
