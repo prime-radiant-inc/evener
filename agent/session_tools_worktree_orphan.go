@@ -68,7 +68,7 @@ func (s *Session) orphanedDelegateMarker(ctx context.Context, reason string, min
 	// leaves a live tree's transcript stale for a whole long command's run,
 	// so inactivity alone must not release a live owner's lane.
 	if info, err := os.Stat(schema.SessionTranscriptPath(s.stateDir, m.SessionID)); err == nil {
-		if now.Sub(info.ModTime()) >= minInactivity && !s.parentProvenLive(m) {
+		if now.Sub(info.ModTime()) >= minInactivity && !s.worktreeOwnerProbe().ParentMayBeLive(m) {
 			return m, orphanedByInactivity, true
 		}
 	} else if os.IsNotExist(err) {
@@ -169,7 +169,7 @@ func (s *Session) releaseOrphanedDelegateMarker(files execenv.FileMutator, laneP
 // claim, is what catches a parent that resumed between the plan and the
 // release; its lock is then put back untouched.
 func (s *Session) parentStillInactive(m worktree.Marker, minInactivity time.Duration) bool {
-	if s.parentProvenLive(m) {
+	if s.worktreeOwnerProbe().ParentMayBeLive(m) {
 		return false
 	}
 	info, err := os.Stat(schema.SessionTranscriptPath(s.stateDir, m.SessionID))
@@ -177,38 +177,4 @@ func (s *Session) parentStillInactive(m worktree.Marker, minInactivity time.Dura
 		return os.IsNotExist(err)
 	}
 	return time.Since(info.ModTime()) >= minInactivity
-}
-
-// parentProvenLive reports whether a live process is proven to host the
-// lane's parent tree, or cannot be ruled out — the durable witness against
-// the inactivity clock. The marker names the immediate parent, but a
-// subagent never takes a livelock: only the hosting root's process does, so
-// the parent is resolved to its tree root and the root's livelock is probed.
-// A parent whose chain cannot be resolved (a missing meta — the seeded
-// residue shape) keeps its own livelock probed: a root parent's livelock is
-// its own. A held livelock is conclusive, and a livelock whose state cannot
-// be read is not a license to release, so it reads as held. Without a held
-// livelock — the flock free, or no file at all: a daemon from before livelock
-// support, or a resumed process that could not take the flock — the liveness
-// oracle's rendezvous evidence is the remaining witness: an owner it proves
-// live withholds the release, and so does its unresolved doubt — an
-// attributed live pid that may still be the tree's daemon — because
-// uncertainty about a live owner is not permission to release.
-func (s *Session) parentProvenLive(m worktree.Marker) bool {
-	if s == nil || s.stateDir == "" || m.SessionID == "" {
-		return false
-	}
-	owner := m.SessionID
-	if root, ok := s.sessionTreeRootSID(m.SessionID); ok {
-		owner = root
-	}
-	held, _, err := schema.SessionLivelockHeld(s.stateDir, owner)
-	if err != nil {
-		return true
-	}
-	if held {
-		return true
-	}
-	verdict, liveDoubt := s.delegateLaneOwnerLivenessDetail(m)
-	return verdict == ownerLive || liveDoubt
 }

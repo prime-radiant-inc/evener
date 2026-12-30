@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/execsupport/procgroup"
 )
 
 const (
@@ -416,7 +417,7 @@ func (jm *jobManager) setShellSignal(run *runningJob, signal func()) {
 // this group if the daemon dies without teardown (#4843). A command that has
 // already ended has no identity to record and none to reap.
 func (jm *jobManager) setShellProcessIdentity(run *runningJob, pid int) {
-	started, ok := processStartedAt(pid)
+	started, ok := procgroup.ProcessStartTime(pid)
 	if pid <= 0 || !ok {
 		return
 	}

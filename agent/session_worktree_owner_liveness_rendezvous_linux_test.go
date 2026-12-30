@@ -4,7 +4,7 @@ package agent
 
 // Regressions for the owner-liveness verdict's rendezvous arm (issue #5471's
 // reporting PR). Linux-only: the daemon identity check reads the process
-// start time from /proc (processStartedAt), and the tests pin verdicts that
+// start time from /proc (procgroup.ProcessStartTime), and the tests pin verdicts that
 // depend on establishing or refuting that identity.
 //
 //   - An independently resumed coordinator (serve --resume of a
@@ -234,9 +234,7 @@ func TestWorktreeSweep_OrphanArmWithholdsReleaseForRendezvousDoubt(t *testing.T)
 // tree's root process holds its livelock, and an attributed rendezvous entry
 // whose daemon identity cannot be established (no registration time) is only
 // doubt — it must not turn the verdict owner-unverifiable when the livelock
-// is held. This is also the darwin shape (processStartedAt has no reader
-// there): a served owner must never read unverifiable while its livelock is
-// held. The lane is still not collected.
+// is held. The lane is still not collected.
 func TestWorktreeSweepHeldLivelockOutranksUnestablishableEntry(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
