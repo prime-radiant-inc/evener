@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/sessiontest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
@@ -57,7 +58,7 @@ func TestAssistantNotificationTextDoesNotConsumeCompletionWake(t *testing.T) {
 			if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 				t.Fatal(err)
 			}
-			assistants := assistantEntries(t, sess)
+			assistants := sessiontest.AssistantEntries(transcriptTurnsOf(t, sess))
 			if len(assistants) == 0 || assistants[0].Message.Text() != tc.recorded {
 				t.Fatalf("assistant record = %+v, want %q", assistants, tc.recorded)
 			}

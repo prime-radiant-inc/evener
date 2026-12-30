@@ -1,12 +1,17 @@
 package agent
 
 import (
+	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
+	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testperm"
 	"primeradiant.com/evener/llm"
 )
 
@@ -21,12 +26,49 @@ func pinTestSnapshotConfigHome() {
 		return
 	}
 	testSnapshotConfigHome = dir
-	// Disable Go telemetry in TestMain's isolated config home so a launch
-	// snapshot that forks `go env` there cannot leave a background telemetry
-	// sidecar writing into testHome during TestMain's teardown.
-	telDir := filepath.Join(dir, "go", "telemetry")
-	if os.MkdirAll(telDir, 0o700) == nil {
-		_ = os.WriteFile(filepath.Join(telDir, "mode"), []byte("off\n"), 0o600)
+}
+
+func TestMainPreservesCallerConfigWhenHomeCreationFails(t *testing.T) {
+	testperm.RequireUnwritableDirEnforced(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := filepath.Join(dir, "go", "telemetry", "mode")
+	const sentinel = "preserve-caller\n"
+	testfs.WriteFile(t, mode, sentinel)
+
+	// The child can inherit host-temp but cannot create a home beside it.
+	t.Setenv(sandboxtest.RootVar, "")
+	hostTemp, err := sandboxtest.RedirectHostTemp("evener-agent-home-denied-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(hostTemp.Root(), 0o700); err != nil {
+			t.Error(err)
+		}
+		if err := hostTemp.Discard(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Chmod(hostTemp.Root(), 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$", "-test.parallel=2")
+	_, err = cmd.Output()
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	if !ok || exit.ExitCode() != 2 {
+		t.Fatalf("TestMain exit = %v, want setup failure", err)
+	}
+	if !bytes.Contains(exit.Stderr, []byte(hostTemp.Root())) {
+		t.Errorf("TestMain did not identify the unwritable root: %s", exit.Stderr)
+	}
+	if got, err := os.ReadFile(mode); err != nil || string(got) != sentinel {
+		t.Fatalf("caller telemetry mode = %q (err=%v), want %q", got, err, sentinel)
 	}
 }
 

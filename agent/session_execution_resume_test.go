@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/sessiontest"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -25,10 +26,10 @@ import (
 // a new session, as a restarted daemon would.
 func restoreExecutionSession(t *testing.T, stateDir, id string) *Session {
 	t.Helper()
-	return restoreExecutionSessionWith(t, stateDir, id, &executionAdapter{})
+	return restoreExecutionSessionWith(t, stateDir, id, &agenttest.ExecutionAdapter{})
 }
 
-func restoreExecutionSessionWith(t *testing.T, stateDir, id string, adapter *executionAdapter) *Session {
+func restoreExecutionSessionWith(t *testing.T, stateDir, id string, adapter *agenttest.ExecutionAdapter) *Session {
 	t.Helper()
 	return restoreExecutionSessionOn(t, stateDir, id, adapter, nil)
 }
@@ -534,10 +535,10 @@ func sayCall(id, content, next string) llm.ToolCallData {
 }
 
 // countingAdapter answers every model call and counts them.
-func countingAdapter(calls *int) *executionAdapter {
-	adapter := &executionAdapter{}
+func countingAdapter(calls *int) *agenttest.ExecutionAdapter {
+	adapter := &agenttest.ExecutionAdapter{}
 	for range 4 {
-		adapter.script(func(context.Context) (llm.Response, error) {
+		adapter.Script(func(context.Context) (llm.Response, error) {
 			*calls++
 			return agenttest.CommunicateResponse(true, "the next answer"), nil
 		})
@@ -662,7 +663,7 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, adapter := newExecutionSession(t)
 			image := crashImageAt(t, s, tc.cut)
-			adapter.script(tc.round)
+			adapter.Script(tc.round)
 			if tc.send != nil {
 				tc.send(t, s)
 			} else {
@@ -687,8 +688,8 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 			}
 			turns := transcriptTurnsOf(t, restored)
 			turnID := firstInputTurn(t, turns)
-			_, spans := entriesByTurn(turns)
-			requireExecution(t, spans[turnID], schema.TurnCompleted)
+			_, spans := sessiontest.EntriesByTurn(turns)
+			sessiontest.RequireExecution(t, spans[turnID], schema.TurnCompleted)
 			kinds := spanKinds(turns, turnID)
 			if slices.Contains(kinds, schema.TurnReopen) {
 				t.Errorf("the answered turn was reopened: %v", kinds)
@@ -777,7 +778,7 @@ func TestResumeFinishesAnAnsweredTurnAnEarlierResumeLeftOpen(t *testing.T) {
 			t.Parallel()
 			s, adapter := newExecutionSession(t)
 			image := crashImageAt(t, s, recordedMessage("c1"))
-			adapter.script(toolRound(sayCall("c1", "the answer", schema.CommunicateNextSendAndEndTurn)))
+			adapter.Script(toolRound(sayCall("c1", "the answer", schema.CommunicateNextSendAndEndTurn)))
 			acceptStart(t, s, "cm-answered")
 			if err := runAcceptedInput(s); err != nil {
 				t.Fatal(err)
@@ -904,7 +905,7 @@ func TestResumeKeepsInputAcceptedAfterTheAnswer(t *testing.T) {
 				}
 				return "ok", nil
 			})
-			adapter.script(toolRound(
+			adapter.Script(toolRound(
 				sayCall("c1", "the answer", schema.CommunicateNextSendAndEndTurn),
 				llm.ToolCallData{ID: "c2", Name: "crash_point", Arguments: []byte(`{}`), Type: "function"},
 			))
@@ -965,7 +966,7 @@ func TestResumeRunsAgainATurnWithNoSettledAnswer(t *testing.T) {
 			}
 			s, adapter := newExecutionSession(t, plugins...)
 			image := crashImageAt(t, s, tc.cut)
-			adapter.script(toolRound(append([]llm.ToolCallData{sayCall("c1", "a message", tc.next)}, tc.beside...)...))
+			adapter.Script(toolRound(append([]llm.ToolCallData{sayCall("c1", "a message", tc.next)}, tc.beside...)...))
 			acceptStart(t, s, "cm-open")
 			if err := runAcceptedInput(s); err != nil {
 				t.Fatal(err)

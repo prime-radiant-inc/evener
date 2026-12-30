@@ -31,7 +31,7 @@ func TestExecutionFrontierAttentionFirstPersistDuringHeldProvider(t *testing.T) 
 			}
 			armOneRootAttention(t, s, "dlg_first", "delegate:first-frontier")
 			gate := newFrontierFileGate(t)
-			adapter.script(func(context.Context) (llm.Response, error) {
+			adapter.Script(func(context.Context) (llm.Response, error) {
 				gate.wait()
 				return agenttest.FinalResponse("opaque-attention-response"), nil
 			})
@@ -127,7 +127,7 @@ func TestExecutionFrontierAutomaticCompactionFirstPersist(t *testing.T) {
 	forcePressureAbove(t, s, 0.85)
 	armOneRootAttention(t, s, "dlg_compact", "delegate:compact-frontier")
 	gate := newFrontierFileGate(t)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		gate.wait()
 		return agenttest.FinalResponse("opaque-compaction-response"), nil
 	})

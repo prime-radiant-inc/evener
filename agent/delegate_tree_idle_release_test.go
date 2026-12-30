@@ -198,7 +198,7 @@ func driveWideSubtreeIdleRelease(t *testing.T, wideChildren, limit int, parkDead
 	// The adapter scripts the parent's turn as ONE response carrying
 	// every delegate spawn. The spawns all fire inside the parent's first
 	// turn, so the tree's SHAPE is fixed before any follow-up call
-	// happens. Every later turn is answered by executionAdapter's
+	// happens. Every later turn is answered by agenttest.ExecutionAdapter's
 	// exhausted-script fallback, a terminal communicate: the parent's
 	// post-tool call and each child's first call end their member's turn
 	// in whatever global order they race, and a wake that presents a
@@ -206,8 +206,8 @@ func driveWideSubtreeIdleRelease(t *testing.T, wideChildren, limit int, parkDead
 	// Spawning from a finished parent is not an option (its lease is
 	// spent), and spawning one-at-a-time across turns lets the parent eat
 	// a child's finish — the one-response spawn wave avoids both.
-	adapter := &executionAdapter{}
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter := &agenttest.ExecutionAdapter{}
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		calls := make([]llm.ToolCallData, wideChildren)
 		for i := range calls {
 			calls[i] = llm.ToolCallData{

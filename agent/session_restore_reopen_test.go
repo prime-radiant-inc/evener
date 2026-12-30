@@ -249,7 +249,7 @@ func TestAReopenedTurnRecordsTheResultsItsCrashCutOff(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, adapter := newExecutionSession(t)
 			image := crashImageAt(t, s, tc.cut)
-			adapter.script(toolRound(tc.round...))
+			adapter.Script(toolRound(tc.round...))
 			acceptStart(t, s, "cm-cut-off")
 			if err := runAcceptedInput(s); err != nil {
 				t.Fatal(err)
