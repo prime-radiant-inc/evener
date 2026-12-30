@@ -52,6 +52,7 @@ export interface SelectionAction {
   label: string;
   icon?: ReactNode;
   keyboardShortcut?: boolean;
+  isAvailable?: (selection: SelectionFormats) => boolean;
   onInvoke: (selection: SelectionFormats) => void | Promise<void>;
 }
 
@@ -150,7 +151,9 @@ export function SelectionQuote({ containerRef, ownerDocument, actions }: Selecti
     // the rest.
     return keybindingsRegistry.getState().registerAction(ACTIONS.selectionQuote, (event) => {
       const current = selectionRef.current;
-      const shortcut = actionsRef.current.find((action) => action.keyboardShortcut);
+      const shortcut = current
+        ? actionsRef.current.find((action) => action.keyboardShortcut && (action.isAvailable?.(current) ?? true))
+        : undefined;
       if (!current || !shortcut) return false;
       if (keyEventDocument(event) !== current.ownerDocument) return false;
       shortcut.onInvoke(current);
@@ -208,8 +211,13 @@ export function SelectionQuote({ containerRef, ownerDocument, actions }: Selecti
       return;
     }
     const browserText = preserveSelectionText && containedRoot !== null ? text : undefined;
+    const formats = selectionFormatsForMessageRanges([firstFragment, ...remainingFragments], browserText);
+    if (!actionsRef.current.some((action) => action.isAvailable?.(formats) ?? true)) {
+      setSelection(null);
+      return;
+    }
     setSelection({
-      ...selectionFormatsForMessageRanges([firstFragment, ...remainingFragments], browserText),
+      ...formats,
       rect: anchorRange.getBoundingClientRect(),
       ownerDocument: doc,
     });
@@ -282,6 +290,8 @@ export function SelectionQuote({ containerRef, ownerDocument, actions }: Selecti
 
   const shown = shownRef.current;
   if (!mounted || shown === null || actions.length === 0) return null;
+  const shownActions = actions.filter((action) => action.isAvailable?.(shown.selection) ?? true);
+  if (shownActions.length === 0) return null;
   const closing = phase === "closing";
 
   return (
@@ -298,7 +308,7 @@ export function SelectionQuote({ containerRef, ownerDocument, actions }: Selecti
       // click handler ever reads `selection.text`.
       onMouseDown={(event) => event.preventDefault()}
     >
-      {actions.map((action) => (
+      {shownActions.map((action) => (
         <Button
           key={action.label}
           variant="quiet"

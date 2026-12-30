@@ -694,6 +694,66 @@ test("filters code-block chrome from clipboard plain text while keeping browser 
   );
 });
 
+test("offers only actions whose filtered payload has content", () => {
+  const quote = vi.fn();
+  const copy = vi.fn();
+  const copyMarkdown = vi.fn();
+  const containerRef = createRef<HTMLDivElement>();
+  render(
+    <div ref={containerRef} data-testid="transcript-container">
+      <div data-view-anchor-message="true">
+        <div data-code-block="">
+          <div data-code-header="" data-testid="code-header">
+            <span>go</span>
+          </div>
+          <pre data-code-language="go">
+            <code>{"func main() {}"}</code>
+          </pre>
+        </div>
+      </div>
+      <SelectionQuote
+        containerRef={containerRef}
+        actions={[
+          {
+            label: "Quote in reply",
+            keyboardShortcut: true,
+            isAvailable: (selection) => (selection.browserText ?? selection.text).trim() !== "",
+            onInvoke: quote,
+          },
+          {
+            label: "Copy",
+            isAvailable: (selection) => selection.html !== "" || selection.text !== "",
+            onInvoke: copy,
+          },
+          {
+            label: "Copy Markdown",
+            isAvailable: (selection) => selection.markdown !== "",
+            onInvoke: copyMarkdown,
+          },
+        ]}
+      />
+    </div>,
+  );
+  const label = screen.getByTestId("code-header").querySelector("span")?.firstChild;
+  if (!label) throw new Error("fixture has no code language label");
+  const range = withRect(document.createRange());
+  range.setStart(label, 0);
+  range.setEnd(label, 2);
+  vi.spyOn(window, "getSelection").mockReturnValue(fakeSelection([range], "go"));
+
+  act(() => {
+    containerRef.current?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  });
+
+  expect(screen.getByRole("button", { name: "Quote in reply" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Copy Markdown" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Quote in reply" }));
+  expect(quote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "", browserText: "go" }));
+  expect(copy).not.toHaveBeenCalled();
+  expect(copyMarkdown).not.toHaveBeenCalled();
+});
+
 test("separates a speaker header from the following reply in cross-message plain text", () => {
   const onInvoke = vi.fn();
   const containerRef = createRef<HTMLDivElement>();

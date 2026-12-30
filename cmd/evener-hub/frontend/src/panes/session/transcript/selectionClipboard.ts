@@ -79,6 +79,8 @@ const BLOCK_TAGS = new Set([
   "UL",
 ]);
 
+const PLAIN_TEXT_BLOCK_BREAK = "\uE000";
+
 const PLAIN_TEXT_BLOCK_TAGS = new Set([
   ...BLOCK_TAGS,
   "ADDRESS",
@@ -107,7 +109,11 @@ function tagOf(element: Element): string {
 
 function shouldSkip(element: Element): boolean {
   if (SKIPPED_TAGS.has(tagOf(element))) return true;
-  if (element.hasAttribute("data-file-action") || element.hasAttribute("data-code-header")) {
+  if (
+    element.hasAttribute("data-file-action") ||
+    element.hasAttribute("data-code-header") ||
+    element.hasAttribute("data-file-attachment-list")
+  ) {
     return true;
   }
   return element.getAttribute("aria-hidden") === "true";
@@ -256,41 +262,6 @@ function clipNestedListWrappers(node: Node): void {
   if (!parent) return;
   parent.insertBefore(nested, node);
   parent.removeChild(node);
-}
-
-function hasSerializableContent(node: Node): boolean {
-  if (node.nodeType === 3) return trimCollapsible(node.nodeValue ?? "") !== "";
-  if (!isElement(node) || shouldSkip(node)) return false;
-  const children = Array.from(node.childNodes);
-  if (children.length === 0) return true;
-  return children.some(hasSerializableContent);
-}
-
-function hasSkippedControl(node: Node): boolean {
-  if (!isElement(node)) return false;
-  if (shouldSkip(node)) return true;
-  return Array.from(node.childNodes).some(hasSkippedControl);
-}
-
-function isControlOnlyListItem(item: Element): boolean {
-  const children = Array.from(item.childNodes);
-  if (children.length === 0) return false;
-  if (children.some(hasSerializableContent)) return false;
-  return children.some(hasSkippedControl);
-}
-
-function pruneControlOnlyListItems(node: Node): void {
-  if (!isElement(node)) return;
-  for (const child of Array.from(node.childNodes)) pruneControlOnlyListItems(child);
-  const tag = tagOf(node);
-  if (tag !== "UL" && tag !== "OL") return;
-  const items = Array.from(node.children).filter((child) => tagOf(child) === "LI");
-  for (const item of items) {
-    if (isControlOnlyListItem(item)) node.removeChild(item);
-  }
-  if (items.length > 0 && !Array.from(node.children).some((child) => tagOf(child) === "LI")) {
-    node.parentNode?.removeChild(node);
-  }
 }
 
 function cloneRangeContents(range: Range, messageRoot: Element): Node {
@@ -794,19 +765,6 @@ function isPlainTextBlock(node: Node | null): boolean {
   return node !== null && isElement(node) && PLAIN_TEXT_BLOCK_TAGS.has(tagOf(node));
 }
 
-function plainTextChildren(element: Element): string {
-  let value = "";
-  for (const child of Array.from(element.childNodes)) {
-    const part = plainTextFromNode(child);
-    if (part === "") continue;
-    if (isPlainTextBlock(child) && value !== "" && !value.endsWith("\n")) {
-      value = `${value.replace(/[ \t]+$/, "")}\n`;
-    }
-    value += part;
-  }
-  return value;
-}
-
 function plainTextFromNode(node: Node): string {
   if (node.nodeType === 3) {
     const value = node.nodeValue ?? "";
@@ -824,18 +782,33 @@ function plainTextFromNode(node: Node): string {
     return pre ? plainTextFromNode(pre) : "";
   }
   const tag = tagOf(node);
-  if (tag === "BR" || tag === "HR") return "\n";
-  if (tag === "PRE") return `${visibleText(node)}\n`;
-  const content = plainTextChildren(node);
+  if (tag === "BR") return "\n";
+  if (tag === "HR") return PLAIN_TEXT_BLOCK_BREAK;
+  if (tag === "PRE") {
+    return `${PLAIN_TEXT_BLOCK_BREAK}${visibleText(node)}${PLAIN_TEXT_BLOCK_BREAK}`;
+  }
+  const content = Array.from(node.childNodes).map(plainTextFromNode).join("");
   if (PLAIN_TEXT_BLOCK_TAGS.has(tag)) {
-    const trimmed = content.replace(/^\n+|\n+$/g, "");
-    return trimmed === "" ? "" : `${trimmed}\n`;
+    return content === "" ? "" : `${PLAIN_TEXT_BLOCK_BREAK}${content}${PLAIN_TEXT_BLOCK_BREAK}`;
   }
   return content;
 }
 
-function tidyPlainText(value: string): string {
-  return value.replace(/^\n+|\n+$/g, "");
+function finalizePlainText(value: string): string {
+  let result = "";
+  let pendingBreak = false;
+  for (const character of value) {
+    if (character === PLAIN_TEXT_BLOCK_BREAK) {
+      if (result !== "") pendingBreak = true;
+      continue;
+    }
+    if (pendingBreak) {
+      result += "\n";
+      pendingBreak = false;
+    }
+    result += character;
+  }
+  return result;
 }
 
 interface SerializedRange {
@@ -851,8 +824,7 @@ function serializeRange(range: Range, messageRoot: Element): SerializedRange {
     const container = doc.createElement("div");
     container.appendChild(cloneRangeContents(range, messageRoot));
     clipNestedListWrappers(container);
-    pruneControlOnlyListItems(container);
-    const text = tidyPlainText(Array.from(container.childNodes).map(plainTextFromNode).join(""));
+    const text = finalizePlainText(Array.from(container.childNodes).map(plainTextFromNode).join(""));
     const html = htmlFromNode(container) || escapeHtml(text);
     const blocks = flowNodesFromContainer(container);
     return { text, html, blocks };

@@ -794,6 +794,7 @@ function LiveConversationBody({
                 {
                   label: "Quote in reply",
                   keyboardShortcut: true,
+                  isAvailable: (selection: SelectionFormats) => (selection.browserText ?? selection.text).trim() !== "",
                   onInvoke: (selection: SelectionFormats) => {
                     const quoted = formatQuoteBlock(selection.browserText ?? selection.text);
                     if (quoted !== "") requestQuoteInsert(ref, quoted, "append", seat.viewFallbackId);
@@ -804,6 +805,7 @@ function LiveConversationBody({
           {
             label: "Copy",
             icon: <SelectionCopyIcon />,
+            isAvailable: (selection: SelectionFormats) => selection.html !== "" || selection.text !== "",
             onInvoke: async (selection: SelectionFormats) => {
               const ok = await copyRichText(selection.html, selection.text, ownerDocument);
               pushToast(ok ? "success" : "error", ok ? "Copied as formatted text" : "Couldn't copy to clipboard.");
@@ -811,6 +813,7 @@ function LiveConversationBody({
           },
           {
             label: "Copy Markdown",
+            isAvailable: (selection: SelectionFormats) => selection.markdown !== "",
             onInvoke: async (selection: SelectionFormats) => {
               const ok = await copyText(selection.markdown, ownerDocument);
               pushToast(ok ? "success" : "error", ok ? "Copied as Markdown" : "Couldn't copy to clipboard.");

@@ -490,6 +490,17 @@ test("preserves a trailing newline in a selected code fence", () => {
   });
 });
 
+test("preserves a selected code line ending", () => {
+  withFixture('<pre data-code-language="go"><code>line one\nline two</code></pre>', (root, messageRoot) => {
+    const code = root.querySelector("code")?.firstChild;
+    if (!code) throw new Error("fixture has no code text");
+    const text = code.textContent ?? "";
+    const end = text.indexOf("\n") + 1;
+    const formats = selectionFormatsForRanges([selectRange(code, 0, code, end)], messageRoot);
+    expect(formats.text).toBe("line one\n");
+  });
+});
+
 test("does not escape a pipe in a standalone table cell code span", () => {
   withFixture("<table><tbody><tr><td><code>ls | sort</code></td></tr></tbody></table>", (root, messageRoot) => {
     const code = root.querySelector("code")?.firstChild;
@@ -652,7 +663,16 @@ test("preserves nonbreaking spaces in prose", () => {
 
 test("omits attachment-only list wrappers while preserving authored empty items", () => {
   withFixture(
-    '<p>Before</p><ul><li><button type="button">report.pdf</button></li></ul><p>After</p>',
+    '<p>Before</p><ul data-file-attachment-list=""><li><button type="button">report.pdf</button></li></ul><p>After</p>',
+    (root, messageRoot) => {
+      const formats = selectionFormatsForRanges([selectRange(root, 0, root, root.childNodes.length)], messageRoot);
+      expect(formats.text).toBe("Before\nAfter");
+      expect(formats.markdown).toBe("Before\n\nAfter");
+      expect(formats.html).toBe("<p>Before</p><p>After</p>");
+    },
+  );
+  withFixture(
+    '<p>Before</p><ul data-file-attachment-list=""><li><span>inherited report.pdf</span></li></ul><p>After</p>',
     (root, messageRoot) => {
       const formats = selectionFormatsForRanges([selectRange(root, 0, root, root.childNodes.length)], messageRoot);
       expect(formats.markdown).toBe("Before\n\nAfter");
