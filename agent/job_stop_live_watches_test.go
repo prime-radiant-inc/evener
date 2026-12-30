@@ -31,8 +31,7 @@ func seedObserverDelegate(t *testing.T, f *stableWatchRuntimeFixture) *Session {
 		state:                 SessionIdle,
 	}
 	f.controller.mu.Lock()
-	f.controller.live["dlg_observer"].runtime = observer
-	f.controller.live["dlg_observer"].binding.runtime = observer
+	f.controller.live["dlg_observer"].bindFixtureRuntime(observer)
 	f.controller.mu.Unlock()
 	return observer
 }

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
 func TestDelegateGenerationEvidenceInitialRequirement(t *testing.T) {
@@ -16,7 +17,7 @@ func TestDelegateGenerationEvidenceInitialRequirement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("attention completionSnapshot: %v", err)
 	}
-	if attention.requirement != delegateCompletionAttentionOnly || attention.outcome != delegateCompletionOutcomeNone || attention.terminalSeen {
+	if attention.requirement != children.AttentionOnly || attention.outcome != children.NoOutcome || attention.terminalSeen {
 		t.Fatalf("attention evidence = %#v, want attention-only, empty, terminal-unseen", attention)
 	}
 
@@ -26,8 +27,29 @@ func TestDelegateGenerationEvidenceInitialRequirement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("owner completionSnapshot: %v", err)
 	}
-	if owner.requirement != delegateCompletionReportRequired || owner.outcome != delegateCompletionOutcomeNone || owner.terminalSeen {
+	if owner.requirement != children.ReportRequired || owner.outcome != children.NoOutcome || owner.terminalSeen {
 		t.Fatalf("owner evidence = %#v, want report-required, empty, terminal-unseen", owner)
+	}
+
+	c.mu.Lock()
+	before := c.evidenceVersion
+	c.mu.Unlock()
+	for range 2 {
+		if err := c.escalateCompletionRequirement(attentionLease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if recorded, err := c.recordAttentionNoAction(attentionLease); err != nil || recorded {
+		t.Fatalf("no-action after escalation: recorded=%t err=%v", recorded, err)
+	}
+	escalated, err := c.completionSnapshot(attentionLease)
+	if err != nil || escalated != owner {
+		t.Fatalf("escalated evidence = %#v, err=%v, want %#v", escalated, err, owner)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.evidenceVersion != before+1 {
+		t.Fatalf("repeated escalation moved evidence version from %d to %d", before, c.evidenceVersion)
 	}
 }
 
@@ -84,28 +106,6 @@ func TestDelegateGenerationEvidenceRejectsStaleLease(t *testing.T) {
 	}
 }
 
-func TestDelegateGenerationEvidenceEscalationIsMonotonic(t *testing.T) {
-	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
-	lease := startDelegateAttentionEvidenceGeneration(t, c, "dlg_target")
-
-	if err := c.escalateCompletionRequirement(lease); err != nil {
-		t.Fatalf("first escalation: %v", err)
-	}
-	if err := c.escalateCompletionRequirement(lease); err != nil {
-		t.Fatalf("second escalation: %v", err)
-	}
-	if recorded, err := c.recordAttentionNoAction(lease); err != nil || recorded {
-		t.Fatalf("no-action after escalation = recorded %t err %v, want refusal", recorded, err)
-	}
-	snapshot, err := c.completionSnapshot(lease)
-	if err != nil {
-		t.Fatalf("completionSnapshot: %v", err)
-	}
-	if snapshot.requirement != delegateCompletionReportRequired || snapshot.outcome != delegateCompletionOutcomeNone || snapshot.terminalSeen {
-		t.Fatalf("escalated evidence = %#v, want report-required with no outcome", snapshot)
-	}
-}
-
 func TestDelegateGenerationEvidenceClearsOnRelease(t *testing.T) {
 	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 	lease, _ := startDelegateDeliveryGeneration(t, c, "dlg_target", false)
@@ -131,7 +131,7 @@ func TestDelegateGenerationEvidenceSnapshotDeepClonesFallback(t *testing.T) {
 	resumable := true
 	valid := true
 	c.mu.Lock()
-	c.live[lease.delegateID].binding.evidence.fallback = &delegateFinish{
+	c.live[lease.delegateID].binding.evidence.RetainFallback(delegateFinish{
 		outcome:             delegatestore.OutcomeExhausted,
 		disposition:         delegatestore.DispositionReported,
 		reason:              "original reason",
@@ -139,7 +139,7 @@ func TestDelegateGenerationEvidenceSnapshotDeepClonesFallback(t *testing.T) {
 		exhaustionBudget:    delegatestore.ExhaustionBudgetTurns,
 		exhaustionLimit:     3,
 		exhaustionResumable: &resumable,
-	}
+	})
 	c.mu.Unlock()
 
 	snapshot, err := c.completionSnapshot(lease)

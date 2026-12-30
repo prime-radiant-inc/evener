@@ -210,7 +210,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	middle.mu.Unlock()
 	c := root.delegateController
 	c.mu.Lock()
-	lease := c.live[middleResult.DelegateID].binding.lease
+	lease := c.live[middleResult.DelegateID].binding.Lease()
 	c.mu.Unlock()
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	result := middle.createDelegate(ctx, delegateArgs{Task: "nested-input", Name: "Leaf", ForkContext: true, DelegationAllowance: new(0)})

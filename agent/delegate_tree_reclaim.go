@@ -381,10 +381,8 @@ func (c *delegateTreeController) runtimeReclamationIntersectsProcessWorkLocked(m
 			return true
 		}
 	}
-	for _, lease := range c.inputClaims {
-		if delegateIDInSet(lease.delegateID, members) {
-			return true
-		}
+	if c.inputClaims.Intersects(members) {
+		return true
 	}
 	for _, claim := range c.steeringClaims {
 		if claim != nil && delegateIDInSet(claim.delegateID, members) {

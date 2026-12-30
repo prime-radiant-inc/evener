@@ -50,7 +50,7 @@ func TestDelegateReportFromAnEarlierBindingLeavesTheNewRunAlone(t *testing.T) {
 	next := delegateLease{delegateID: f.delegateID, generation: f.lease.generation + 1}
 	aggregate, live := c.durable[f.delegateID], c.live[f.delegateID]
 	aggregate.Generation, aggregate.Phase = next.generation, delegatestore.PhaseRunning
-	live.binding = &delegateRuntimeBinding{lease: next, runtime: f.child, cancel: func() {}, ready: true}
+	live.binding = readyDelegateBinding(next, f.child)
 	c.mu.Unlock()
 
 	f.child.noteParentJobIntent("late from the first run")

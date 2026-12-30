@@ -89,8 +89,7 @@ func TestDelegateRebuildWithholdsSteerAppendedAfterSnapshot(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	runtime.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = runtime
-	c.live[lease.delegateID].binding.runtime = runtime
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 
 	// One pending delivery obligation whose skill this session cannot follow
@@ -170,8 +169,7 @@ func TestDelegateRebuildEstimatesWithoutWithheldSteer(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	runtime.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = runtime
-	c.live[lease.delegateID].binding.runtime = runtime
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 
 	runtime.mu.Lock()

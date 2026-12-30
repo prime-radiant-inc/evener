@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -79,6 +80,17 @@ func seedDelegateControllerIdle(t *testing.T, c *delegateTreeController, id, par
 	}
 }
 
+func readyDelegateBinding(lease delegateLease, runtime *Session) *delegateRuntimeBinding {
+	return &delegateRuntimeBinding{Generation: children.Bind(lease, runtime, true), cancel: func() {}}
+}
+
+// An attention fixture may already have a placeholder runtime from CommitStart.
+func (live *delegateLiveState) bindFixtureRuntime(runtime *Session) {
+	live.binding.Detach(live.binding.Runtime())
+	live.binding.Attach(runtime)
+	live.runtime = runtime
+}
+
 func seedDelegateControllerRunning(t testing.TB, c *delegateTreeController, id, parentID string) {
 	t.Helper()
 	c.mu.Lock()
@@ -90,16 +102,9 @@ func seedDelegateControllerRunning(t testing.TB, c *delegateTreeController, id, 
 	if err != nil {
 		t.Fatalf("seed running delegate %s: %v", id, err)
 	}
-	c.live[id] = &delegateLiveState{
-		binding: &delegateRuntimeBinding{
-			lease:  delegateLease{delegateID: id, generation: 1},
-			cancel: func() {},
-			ready:  true,
-			// An initial run's binding always carries report-required
-			// evidence, as CommitStart attaches it.
-			evidence: &delegateGenerationEvidence{requirement: delegateCompletionReportRequired},
-		},
-	}
+	binding := readyDelegateBinding(delegateLease{delegateID: id, generation: 1}, nil)
+	binding.evidence = children.NewEvidence[delegateFinish](delegatestore.TriggerInitial)
+	c.live[id] = &delegateLiveState{binding: binding}
 }
 
 // seedDelegateControllerRunningWithoutEvidence seeds a running delegate whose
@@ -318,9 +323,7 @@ func attachDelegateSteerRuntime(t *testing.T, c *delegateTreeController, delegat
 	runtime := &Session{}
 	runtime.attachTranscript(writer, nil)
 	c.mu.Lock()
-	live := c.live[delegateID]
-	live.runtime = runtime
-	live.binding.runtime = runtime
+	c.live[delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 	return runtime
 }
@@ -668,9 +671,7 @@ func seedDelegateReclaimRuntimeSession(t testing.TB, c *delegateTreeController, 
 	t.Cleanup(func() { c.now = originalNow })
 	seedDelegateControllerRunning(t, c, id, parentID)
 	c.mu.Lock()
-	live := c.live[id]
-	live.runtime = runtime
-	live.binding.runtime = runtime
+	c.live[id].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 	finishDelegateReclaimRuntime(t, c, delegateLease{delegateID: id, generation: 1}, delegateFinish{
 		outcome: delegatestore.OutcomeCompleted,

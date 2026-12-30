@@ -58,7 +58,7 @@ func TestDelegateUpdatePendingAcrossCompactionIsPresentedAndConsumedOnce(t *test
 	controller, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, controller, "dlg_coordinator", "")
 	controller.mu.Lock()
-	controller.live["dlg_coordinator"].binding.runtime = sess
+	controller.live["dlg_coordinator"].binding.Attach(sess)
 	controller.mu.Unlock()
 	sess.delegateController = controller
 	sess.owningDelegateID = "dlg_coordinator"
@@ -671,7 +671,7 @@ func TestPresentedTriggerStaysCoveredAcrossMidTurnCompaction(t *testing.T) {
 	controller, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, controller, delegateID, "")
 	controller.mu.Lock()
-	controller.live[delegateID].binding.runtime = sess
+	controller.live[delegateID].binding.Attach(sess)
 	controller.mu.Unlock()
 	sess.delegateController = controller
 	sess.owningDelegateID = delegateID
@@ -726,7 +726,7 @@ func TestRetainPendingAttentionTurnsSkipsCoveredTrigger(t *testing.T) {
 	controller, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, controller, delegateID, "")
 	controller.mu.Lock()
-	controller.live[delegateID].binding.runtime = sess
+	controller.live[delegateID].binding.Attach(sess)
 	controller.mu.Unlock()
 	sess.delegateController = controller
 	sess.owningDelegateID = delegateID

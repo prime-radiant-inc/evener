@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 
 	"github.com/spf13/afero"
 
@@ -377,7 +378,7 @@ func TestDelegateControllerBoundSteeringRequiresReport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("completionSnapshot: %v", err)
 	}
-	if snapshot.requirement != delegateCompletionReportRequired {
+	if snapshot.requirement != children.ReportRequired {
 		t.Fatalf("bound steering requirement = %v, want report-required", snapshot.requirement)
 	}
 	c.mu.Lock()
@@ -539,7 +540,7 @@ func TestDelegateControllerLateSteeringEscalatesOnNextRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("completionSnapshot before next request: %v", err)
 	}
-	if before.requirement != delegateCompletionAttentionOnly {
+	if before.requirement != children.AttentionOnly {
 		t.Fatalf("late steering escalated first request to %v, want attention-only", before.requirement)
 	}
 
@@ -550,7 +551,7 @@ func TestDelegateControllerLateSteeringEscalatesOnNextRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("completionSnapshot after next request: %v", err)
 	}
-	if after.requirement != delegateCompletionReportRequired {
+	if after.requirement != children.ReportRequired {
 		t.Fatalf("next request requirement = %v, want report-required", after.requirement)
 	}
 }
@@ -630,8 +631,7 @@ func TestDelegateFallbackSourceUsesControllerFilteredTurns(t *testing.T) {
 	}))
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = runtime
-	c.live[lease.delegateID].binding.runtime = runtime
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 
 	const input = "input before steering"
@@ -733,8 +733,7 @@ func TestDelegateControllerModelRequestUsesOutgoingReplayScope(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	runtime.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = runtime
-	c.live[lease.delegateID].binding.runtime = runtime
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 	prior := assistantThinkingTurn("ant", "claude-opus-4-6", "claude-opus-4-6")
 	prior.StableTurnID = "turn_prior_model"
@@ -771,8 +770,7 @@ func TestHeldAttentionDropShiftsTheInFlightBoundary(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	runtime.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = runtime
-	c.live[lease.delegateID].binding.runtime = runtime
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 
 	const heldID = "delegate:dlg_worker/delivery/1/reopened/2"
@@ -828,8 +826,7 @@ func TestDelegateControllerSteerDuringContextManagementEntersNextRequestOnce(t *
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	runtime.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = runtime
-	c.live[lease.delegateID].binding.runtime = runtime
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 
 	type prepareResult struct {

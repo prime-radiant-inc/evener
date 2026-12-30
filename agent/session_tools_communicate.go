@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/toolexec"
@@ -435,12 +436,12 @@ func (s *Session) canQuietlyYield(ctx context.Context) error {
 			// The same input can consume another notification after an
 			// attention-only acknowledgement. The lease still owns that verdict.
 			decision, err := s.delegateController.completionDecision(lease)
-			if err != nil || decision != delegateCompletionNeedsNudge {
+			if err != nil || decision != children.NeedsNudge {
 				return err
 			}
 		default:
 			decision, err := s.delegateController.completionDecision(lease)
-			if err != nil || decision == delegateCompletionUseExistingTerminal {
+			if err != nil || decision == children.UseExistingTerminal {
 				return err
 			}
 		}

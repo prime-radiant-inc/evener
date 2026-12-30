@@ -4125,8 +4125,7 @@ func TestAskUser_LiveStateAfterObserverYieldMatchesRestore(t *testing.T) {
 	sess.jobManager.delegateController = fixture.controller
 	sess.jobManager.retirementOwner = sess
 	fixture.controller.mu.Lock()
-	fixture.controller.live["dlg_source"].runtime = sess
-	fixture.controller.live["dlg_source"].binding.runtime = sess
+	fixture.controller.live["dlg_source"].bindFixtureRuntime(sess)
 	fixture.controller.mu.Unlock()
 	if _, err := jobWatchToolWithContext(context.Background(), fixture.root, map[string]any{
 		"operation": "create",

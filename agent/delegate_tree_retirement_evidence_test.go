@@ -420,7 +420,7 @@ func TestRetirementDelegateQuietSourceAndBoundRuntime(t *testing.T) {
 	retirementAwait(t, adapter.entered)
 	tree.mu.Lock()
 	live := tree.live[d.DelegateID]
-	lease, original := live.binding.lease, live.runtime
+	lease, original := live.binding.Lease(), live.runtime
 	now := live.activityAt.Add(delegateQuietWindow)
 	tree.mu.Unlock()
 	// This source reports through the real activity API using a controlled
@@ -447,7 +447,7 @@ func TestRetirementDelegateQuietSourceAndBoundRuntime(t *testing.T) {
 		t.Fatalf("duplicate quiet entry did not refuse existing source: %v", err)
 	}
 	tree.mu.Lock()
-	exact := tree.quietClaims[quiet.token] == quiet && tree.live[d.DelegateID].quietClaim == quiet && tree.live[d.DelegateID].binding.lease == lease
+	exact := tree.quietClaims[quiet.token] == quiet && tree.live[d.DelegateID].quietClaim == quiet && tree.live[d.DelegateID].binding.Lease() == lease
 	tree.mu.Unlock()
 	if !exact {
 		t.Fatal("refusal replaced original quiet source/generation")

@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
 )
@@ -115,7 +116,7 @@ type delegateTreeController struct {
 	drivesInUse         int
 	nextToken           uint64
 	reservations        map[uint64]*delegateStartRecord
-	inputClaims         map[uint64]delegateLease
+	inputClaims         children.InputClaims[delegateLease]
 	steeringClaims      map[uint64]*delegateSteeringClaim
 	modelClaims         map[uint64]*delegateModelRequestClaim
 	settlementClaims    map[uint64]*delegateSettlementClaim
@@ -192,45 +193,12 @@ type delegateLease struct {
 	generation uint64
 }
 
-type delegateCompletionRequirement uint8
-
-const (
-	delegateCompletionAttentionOnly delegateCompletionRequirement = iota
-	delegateCompletionReportRequired
-)
-
-type delegateCompletionOutcome uint8
-
-const (
-	delegateCompletionOutcomeNone delegateCompletionOutcome = iota
-	delegateCompletionOutcomeAttentionNoAction
-)
-
-type delegateGenerationEvidence struct {
-	requirement  delegateCompletionRequirement
-	outcome      delegateCompletionOutcome
-	terminalSeen bool
-	fallback     *delegateFinish
-}
+func (l delegateLease) DelegateRun() (string, uint64) { return l.delegateID, l.generation }
 
 type delegateRuntimeBinding struct {
-	lease      delegateLease
-	runtime    *Session
-	cancel     context.CancelFunc
-	ready      bool
-	inputClaim uint64
-	evidence   *delegateGenerationEvidence
-}
-
-// delegateFinalization is a finished generation whose runtime has not yet
-// reported its finalize tail done.
-type delegateFinalization struct {
-	delegateID string
-	runtime    *Session
-	generation uint64
-	// released closes when the finalization is released, so a send refused
-	// in the meantime can wait for it.
-	released chan struct{}
+	children.Generation[delegateLease, *Session]
+	cancel   context.CancelFunc
+	evidence *children.Evidence[delegateFinish]
 }
 
 // delegateFinalizingError refuses a start because the delegate's finished
@@ -400,7 +368,7 @@ type delegateLiveState struct {
 	// tail reports quiescence (ReportFinalizationQuiesced) for that
 	// generation. ReserveStart refuses while the runtime is still resident,
 	// so idle means ready for a send.
-	finalizing *delegateFinalization
+	finalizing *children.Finalization[delegateLease, *Session]
 }
 
 type delegateSnapshot struct {
@@ -527,7 +495,6 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		newDelegateID:       cfg.newDelegateID,
 		attentionOpen:       cfg.attentionOpen,
 		reservations:        make(map[uint64]*delegateStartRecord),
-		inputClaims:         make(map[uint64]delegateLease),
 		steeringClaims:      make(map[uint64]*delegateSteeringClaim),
 		modelClaims:         make(map[uint64]*delegateModelRequestClaim),
 		settlementClaims:    make(map[uint64]*delegateSettlementClaim),
@@ -1263,7 +1230,7 @@ func (c *delegateTreeController) delegateOwnerCanInstructTool(reporter *Session,
 	if live := c.live[desc.ParentDelegateID]; live != nil {
 		ownerRuntime = live.runtime
 		if ownerRuntime == nil && live.binding != nil {
-			ownerRuntime = live.binding.runtime
+			ownerRuntime = live.binding.Runtime()
 		}
 	}
 	c.mu.Unlock()
@@ -1468,22 +1435,26 @@ func (c *delegateTreeController) closeSharedDelegateResumability(owner *Session,
 
 func (c *delegateTreeController) exactLeaseLocked(lease delegateLease) (*delegatestore.Aggregate, *delegateLiveState, error) {
 	aggregate := c.durable[lease.delegateID]
-	if aggregate == nil || aggregate.Generation != lease.generation || !aggregate.CurrentRunOpen {
-		return nil, nil, fmt.Errorf("%w: %s generation %d", errDelegateStaleLease, lease.delegateID, lease.generation)
-	}
 	live := c.live[lease.delegateID]
-	if live == nil || live.binding == nil || live.binding.lease != lease {
+	var binding *children.Generation[delegateLease, *Session]
+	if live != nil && live.binding != nil {
+		binding = &live.binding.Generation
+	}
+	switch binding.Check(lease, aggregate) {
+	case children.Expired:
+		return nil, nil, fmt.Errorf("%w: %s generation %d", errDelegateStaleLease, lease.delegateID, lease.generation)
+	case children.Unbound:
 		return nil, nil, fmt.Errorf("%w: %s generation %d has no exact binding", errDelegateStaleLease, lease.delegateID, lease.generation)
 	}
 	return aggregate, live, nil
 }
 
-func (c *delegateTreeController) completionEvidenceLocked(lease delegateLease) (*delegateGenerationEvidence, error) {
+func (c *delegateTreeController) completionEvidenceLocked(lease delegateLease) (*children.Evidence[delegateFinish], error) {
 	_, live, err := c.exactLeaseLocked(lease)
 	if err != nil {
 		return nil, err
 	}
-	if live.binding == nil || live.binding.lease != lease || live.binding.evidence == nil {
+	if live.binding.evidence == nil {
 		return nil, fmt.Errorf("%w: %s generation %d has no exact evidence", errDelegateStaleLease, lease.delegateID, lease.generation)
 	}
 	return live.binding.evidence, nil
@@ -1532,7 +1503,7 @@ func (c *delegateTreeController) admitLeaseLocked(lease delegateLease, phases ..
 	if err != nil {
 		return nil, nil, err
 	}
-	if live.recoveryRequired || aggregate.PendingStopSeq != 0 || !aggregate.Resumable || live.binding == nil || !live.binding.ready {
+	if live.recoveryRequired || aggregate.PendingStopSeq != 0 || !aggregate.Resumable || live.binding == nil || !live.binding.Ready() {
 		return nil, nil, errDelegateTargetBusy
 	}
 	if blocked, _ := c.ancestorFenceLocked(aggregate.Descriptor.ParentDelegateID); blocked {

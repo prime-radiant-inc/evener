@@ -29,8 +29,7 @@ func seedQuietHubLease(t *testing.T, controller *delegateTreeController, clk *ag
 	t.Helper()
 	seedDelegateControllerRunning(t, controller, id, "")
 	child := &Session{clock: clk, delegateController: controller}
-	controller.live[id].runtime = child
-	controller.live[id].binding.runtime = child
+	controller.live[id].bindFixtureRuntime(child)
 	controller.live[id].activityAt = clk.Now()
 	return delegateLease{delegateID: id, generation: 1}
 }

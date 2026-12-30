@@ -224,7 +224,7 @@ func TestDelegateControllerCreateCommitIsOneAtomicBatch(t *testing.T) {
 		t.Fatalf("create commit plan = %#v", row)
 	}
 	live := c.live[reservation.delegateID]
-	if live == nil || live.binding == nil || live.binding.lease != started.lease || live.binding.runtime != nil || live.binding.ready {
+	if live == nil || live.binding == nil || live.binding.Lease() != started.lease || live.binding.Runtime() != nil || live.binding.Ready() {
 		t.Fatalf("create commit live state = %#v, want exact non-launched binding", live)
 	}
 	if turns, drives := c.capacityInUse(); turns != 1 || drives != 0 {
@@ -468,6 +468,36 @@ func TestDelegateControllerStartInputClaimStopWinsBeforeCompletion(t *testing.T)
 	}
 }
 
+func TestDelegateControllerStartInputRejectsEarlierGeneration(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
+	first, runtime := commitAttachedDelegateControllerStart(t, c, "dlg_target")
+	old, err := c.BeginStartInput(first.lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CompleteStartInput(old, true, delegateFinish{}); err != nil {
+		t.Fatal(err)
+	}
+	finishDelegateDeliveryGeneration(t, c, first.lease, "first")
+	reportFinalizeTailDone(t, c, first.lease, runtime)
+	second, _ := startDelegateDeliveryGeneration(t, c, "dlg_target", false)
+	if err := c.AttachRuntime(second, runtime); err != nil {
+		t.Fatal(err)
+	}
+	current, err := c.BeginStartInput(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []delegateInputClaim{old, {lease: first.lease, token: current.token}, {lease: second, token: old.token}} {
+		if _, err := c.CompleteStartInput(stale, true, delegateFinish{}); !errors.Is(err, errDelegateStaleLease) {
+			t.Fatalf("stale completion %v: %v", stale, err)
+		}
+	}
+	if _, err := c.CompleteStartInput(current, true, delegateFinish{}); err != nil {
+		t.Fatalf("successor completion: %v", err)
+	}
+}
+
 func TestDelegateControllerRuntimeAttachmentIsOneToOne(t *testing.T) {
 	t.Run("retained runtime is not replaced", func(t *testing.T) {
 		c, _ := newControllerWithIdleDelegate(t, "dlg_target")
@@ -492,7 +522,7 @@ func TestDelegateControllerRuntimeAttachmentIsOneToOne(t *testing.T) {
 			t.Fatalf("AttachRuntime replacement error = %v, want busy", err)
 		}
 		live := c.live["dlg_target"]
-		if live.runtime != retained || live.binding == nil || live.binding.runtime != nil {
+		if live.runtime != retained || live.binding == nil || live.binding.Runtime() != nil {
 			t.Fatalf("live state after rejected replacement = %#v, want retained runtime and unattached binding", live)
 		}
 		if err := c.AttachRuntime(second.lease, retained); err != nil {
@@ -528,7 +558,7 @@ func TestDelegateControllerRuntimeAttachmentIsOneToOne(t *testing.T) {
 		if err := c.AttachRuntime(second.lease, runtime); !errors.Is(err, errDelegateTargetBusy) {
 			t.Fatalf("AttachRuntime second owner error = %v, want busy", err)
 		}
-		if live := c.live["dlg_second"]; live.runtime != nil || live.binding == nil || live.binding.runtime != nil {
+		if live := c.live["dlg_second"]; live.runtime != nil || live.binding == nil || live.binding.Runtime() != nil {
 			t.Fatalf("second live state after rejected attachment = %#v", live)
 		}
 	})
@@ -594,7 +624,7 @@ func TestDelegateControllerReserveAttentionRequiresResidentRuntime(t *testing.T)
 		t.Fatalf("attention aggregate = %#v, want generation 2 attention", aggregate)
 	}
 	live := c.live["dlg_target"]
-	if live.binding == nil || live.binding.runtime != runtime || !live.binding.ready {
+	if live.binding == nil || live.binding.Runtime() != runtime || !live.binding.Ready() {
 		t.Fatalf("attention binding = %#v, want exact ready resident runtime", live.binding)
 	}
 	if _, err := completeDelegateModelRequest(c, attention.lease); err != nil {

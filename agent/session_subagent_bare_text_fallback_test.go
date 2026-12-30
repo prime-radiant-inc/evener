@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
@@ -414,8 +415,8 @@ func TestSubagentBareTextFallback(t *testing.T) {
 		if err != nil {
 			t.Fatalf("completionDecision: %v", err)
 		}
-		if decision != delegateCompletionFinishNoAction {
-			t.Fatalf("completionDecision = %v, want delegateCompletionFinishNoAction", decision)
+		if decision != children.FinishNoAction {
+			t.Fatalf("completionDecision = %v, want children.FinishNoAction", decision)
 		}
 		var sawQuietTurn bool
 		for _, turn := range transcriptTurnsOf(t, s) {

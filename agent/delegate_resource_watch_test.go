@@ -167,8 +167,7 @@ func TestDelegateWatch_ParentGrantIsNonTransitive(t *testing.T) {
 	parent := &Session{id: "child-dlg_parent"}
 	c.mu.Lock()
 	c.durable["dlg_parent"].Descriptor.ParentWatchGranted = true
-	c.live["dlg_parent"].runtime = parent
-	c.live["dlg_parent"].binding.runtime = parent
+	c.live["dlg_parent"].bindFixtureRuntime(parent)
 	c.mu.Unlock()
 	childLease := delegateLease{delegateID: "dlg_child", generation: 1}
 	if _, err := c.ResolveParentWatchSource(delegateActor{lease: &childLease}); err == nil {
@@ -1008,8 +1007,7 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 		}
 		receiver.attachTranscript(receiverWriter, nil)
 		fixture.controller.mu.Lock()
-		fixture.controller.live["dlg_receiver"].runtime = receiver
-		fixture.controller.live["dlg_receiver"].binding.runtime = receiver
+		fixture.controller.live["dlg_receiver"].bindFixtureRuntime(receiver)
 		fixture.controller.mu.Unlock()
 		if _, err := fixture.sourceJM.configureWatch(watch.Request{
 			Source:               "dlg_source",
@@ -1402,8 +1400,7 @@ func newStableWatchRuntimeBase(t *testing.T, rootFS afero.Fs) *stableWatchRuntim
 	root.attachTranscript(writer, nil)
 	controller.mu.Lock()
 	controller.rootRuntime = root
-	controller.live["dlg_source"].runtime = source
-	controller.live["dlg_source"].binding.runtime = source
+	controller.live["dlg_source"].bindFixtureRuntime(source)
 	controller.mu.Unlock()
 	fixture := &stableWatchRuntimeFixture{
 		controller: controller, root: root, source: source,

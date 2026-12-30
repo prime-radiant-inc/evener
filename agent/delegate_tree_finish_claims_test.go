@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
 func setDelegatePhase(c *delegateTreeController, id string, phase delegatestore.Phase) {
@@ -241,7 +242,7 @@ func readySettlementFixture() (*delegateTreeController, *delegateSettlementClaim
 	c := &delegateTreeController{
 		settlementClaims: map[uint64]*delegateSettlementClaim{1: claim},
 		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: &delegateRuntimeBinding{lease: lease}},
+			"dlg_1": {binding: &delegateRuntimeBinding{Generation: children.Bind(lease, (*Session)(nil), false)}},
 		},
 	}
 	return c, claim
@@ -250,7 +251,7 @@ func readySettlementFixture() (*delegateTreeController, *delegateSettlementClaim
 func TestFinalizationReadyLocked_LeaseMismatch(t *testing.T) {
 	t.Parallel()
 	c, claim := readySettlementFixture()
-	c.live["dlg_1"].binding.lease.generation = 2
+	c.live["dlg_1"].binding.Generation = children.Bind(delegateLease{delegateID: "dlg_1", generation: 2}, (*Session)(nil), false)
 	if err := c.finalizationReadyLocked(claim); !errors.Is(err, errDelegateStaleLease) {
 		t.Fatalf("expected stale lease for lease mismatch, got %v", err)
 	}

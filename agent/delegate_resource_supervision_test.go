@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
@@ -45,7 +46,7 @@ func TestDelegateTerminalCommunicateMarksGenerationEvidence(t *testing.T) {
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
 	lease := startDelegateAttentionEvidenceGeneration(t, c, "dlg_target")
 	c.mu.Lock()
-	runtime := c.live[lease.delegateID].binding.runtime
+	runtime := c.live[lease.delegateID].binding.Runtime()
 	c.mu.Unlock()
 	runtime.profile = NewOpenAIProfile("gpt-5.2")
 
@@ -68,7 +69,7 @@ func TestDelegateTerminalCommunicateMarksGenerationEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("completionSnapshot: %v", err)
 	}
-	if !snapshot.terminalSeen || snapshot.outcome != delegateCompletionOutcomeNone {
+	if !snapshot.terminalSeen || snapshot.outcome != children.NoOutcome {
 		t.Fatalf("terminal evidence = %#v, want terminal-seen with no no-action outcome", snapshot)
 	}
 }
@@ -90,7 +91,7 @@ func TestDelegateResourceSupervision_AttentionQuietYieldRecordsExplicitNoAction(
 	armStableSupervisionAttention(t, sub, "attention:no-action", "inspect the completed work")
 	waitForStableSupervisionRun(t, root, fixture.childID)
 	snapshot := <-snapshots
-	if snapshot.requirement != delegateCompletionAttentionOnly || snapshot.outcome != delegateCompletionOutcomeAttentionNoAction || snapshot.terminalSeen {
+	if snapshot.requirement != children.AttentionOnly || snapshot.outcome != children.AttentionNoAction || snapshot.terminalSeen {
 		t.Fatalf("quiet attention evidence = %#v, want explicit attention no-action", snapshot)
 	}
 	if got := supervisionRequestCount(fixture.adapter); got != 2 {
@@ -125,7 +126,7 @@ func TestDelegateResourceSupervision_AttentionFollowUpRequiresReport(t *testing.
 	waitForStableSupervisionRun(t, root, fixture.childID)
 
 	snapshot := <-snapshots
-	if snapshot.requirement != delegateCompletionReportRequired || !snapshot.terminalSeen {
+	if snapshot.requirement != children.ReportRequired || !snapshot.terminalSeen {
 		t.Fatalf("attention follow-up evidence = %#v, want report-required terminal", snapshot)
 	}
 	finished := latestDelegateControllerRunFinished(t, root.delegateController, fixture.delegateID)
@@ -249,7 +250,7 @@ func TestDelegateResourceSupervision_CommittedAttentionStartRefusesASecondTurn(t
 		t.Fatal("a committed attention start left the child drivable as a plain notification turn")
 	}
 	snapshot := <-snapshots
-	if snapshot.requirement != delegateCompletionReportRequired || !snapshot.terminalSeen {
+	if snapshot.requirement != children.ReportRequired || !snapshot.terminalSeen {
 		t.Fatalf("committed-start attention evidence = %#v, want report-required terminal", snapshot)
 	}
 	if got := supervisionRequestCount(fixture.adapter); got != 7 {
@@ -1167,7 +1168,7 @@ func TestDelegateResourceSupervision_AttentionGoalContinuationRequiresReport(t *
 	waitForStableSupervisionRun(t, root, fixture.childID)
 
 	snapshot := <-snapshots
-	if snapshot.requirement != delegateCompletionReportRequired || !snapshot.terminalSeen {
+	if snapshot.requirement != children.ReportRequired || !snapshot.terminalSeen {
 		t.Fatalf("attention continuation evidence = %#v, want report-required terminal", snapshot)
 	}
 	finished := latestDelegateControllerRunFinished(t, root.delegateController, fixture.delegateID)
@@ -1207,7 +1208,7 @@ func TestDelegateResourceSupervision_AttentionNotificationRemainsNoAction(t *tes
 	waitForStableSupervisionRun(t, root, fixture.childID)
 
 	snapshot := <-snapshots
-	if snapshot.requirement != delegateCompletionAttentionOnly || snapshot.outcome != delegateCompletionOutcomeAttentionNoAction || snapshot.terminalSeen {
+	if snapshot.requirement != children.AttentionOnly || snapshot.outcome != children.AttentionNoAction || snapshot.terminalSeen {
 		t.Fatalf("system-only attention evidence = %#v, want attention no-action", snapshot)
 	}
 	finished := latestDelegateControllerRunFinished(t, root.delegateController, fixture.delegateID)
@@ -1280,7 +1281,7 @@ func TestDelegateResourceSupervision_ExplicitAttentionCommunicateRemainsReported
 	armStableSupervisionAttention(t, sub, "attention:reported", "report the completed work")
 	waitForStableSupervisionRun(t, root, fixture.childID)
 	snapshot := <-snapshots
-	if !snapshot.terminalSeen || snapshot.outcome != delegateCompletionOutcomeNone {
+	if !snapshot.terminalSeen || snapshot.outcome != children.NoOutcome {
 		t.Fatalf("explicit attention evidence = %#v, want existing reported path", snapshot)
 	}
 	if got := supervisionRequestCount(fixture.adapter); got != 2 {
@@ -1302,7 +1303,7 @@ func TestDelegateResourceSupervision_UserRunWithoutCommunicateRemainsMissingTerm
 	outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "inspect", 60_000)
 	abortUnpersistedDelegateOutcome(t, outcome)
 	snapshot := <-snapshots
-	if snapshot.requirement != delegateCompletionReportRequired || snapshot.outcome != delegateCompletionOutcomeNone || snapshot.terminalSeen {
+	if snapshot.requirement != children.ReportRequired || snapshot.outcome != children.NoOutcome || snapshot.terminalSeen {
 		t.Fatalf("user-run evidence = %#v, want report-required missing terminal", snapshot)
 	}
 	assertSingleRecoveryNudge(t, fixture.adapter)
@@ -1596,7 +1597,7 @@ func TestDelegateResourceSupervision_PostAcknowledgementAttentionBeforeRelease(t
 				t.Helper()
 				c.mu.Lock()
 				aggregate, live := c.durable[fixture.delegateID], c.live[fixture.delegateID]
-				retained := live != nil && live.finalizing != nil && live.finalizing.generation == warmLease.generation && live.finalizing.runtime == sub.sess
+				retained := live != nil && live.finalizing.Matches(warmLease, sub.sess)
 				closedRun := aggregate != nil && aggregate.Generation == warmLease.generation && !aggregate.CurrentRunOpen && len(aggregate.PendingDeliveries) == 0
 				c.mu.Unlock()
 				sub.mu.Lock()
@@ -3030,8 +3031,7 @@ func quietSteerHarness(t *testing.T) (*Session, *delegateTreeController, delegat
 	child := &Session{clock: clock, delegateController: controller}
 	child.attachTranscript(childWriter, nil)
 	controller.mu.Lock()
-	controller.live[lease.delegateID].runtime = child
-	controller.live[lease.delegateID].binding.runtime = child
+	controller.live[lease.delegateID].bindFixtureRuntime(child)
 	controller.mu.Unlock()
 	return root, controller, lease, clock
 }
@@ -3286,10 +3286,8 @@ func TestDelegateResourceSupervision_QuietAttentionAppendFailureRetriesSameIdent
 	owner.SetNotifyFunc(func() { retryWake <- struct{}{} })
 	controller.mu.Lock()
 	controller.rootRuntime = &Session{id: "root-session", delegateController: controller}
-	controller.live["dlg_owner"].runtime = owner
-	controller.live["dlg_owner"].binding.runtime = owner
-	controller.live["dlg_nested"].runtime = &Session{delegateController: controller}
-	controller.live["dlg_nested"].binding.runtime = controller.live["dlg_nested"].runtime
+	controller.live["dlg_owner"].bindFixtureRuntime(owner)
+	controller.live["dlg_nested"].bindFixtureRuntime(&Session{delegateController: controller})
 	controller.live["dlg_nested"].activityAt = nestedClock.Now()
 	controller.mu.Unlock()
 	injected := errors.New("injected nested quiet arm failure")
@@ -3691,7 +3689,7 @@ func TestDelegateResourceSupervision_StopBeforeOrdinaryFinalizationDrainsQuietAt
 		root.delegateController.mu.Lock()
 		_, active := stop.active[lease]
 		live := root.delegateController.live[lease.delegateID]
-		bindingRetained := live != nil && live.binding != nil && live.binding.lease == lease
+		bindingRetained := live != nil && live.binding != nil && live.binding.Lease() == lease
 		root.delegateController.mu.Unlock()
 		if err := root.delegateController.CompleteQuietAttention(observed.quiet, false); err != nil {
 			t.Fatalf("cleanup CompleteQuietAttention: %v", err)
@@ -4590,8 +4588,8 @@ func armStableSupervisionAttention(t *testing.T, sub *subagent, attentionID, con
 }
 
 type delegateCompletionSnapshot struct {
-	requirement  delegateCompletionRequirement
-	outcome      delegateCompletionOutcome
+	requirement  children.Requirement
+	outcome      children.Outcome
 	terminalSeen bool
 	fallback     *delegateFinish
 }
@@ -4603,7 +4601,7 @@ func captureStableCompletionSnapshot(ch chan<- delegateCompletionSnapshot) func(
 		live := controller.live[sub.sess.owningDelegateID]
 		var lease delegateLease
 		if live != nil && live.binding != nil {
-			lease = live.binding.lease
+			lease = live.binding.Lease()
 		}
 		controller.mu.Unlock()
 		if lease == (delegateLease{}) {
@@ -4679,8 +4677,7 @@ func newStableQuietSupervisionHarness(t *testing.T) (*Session, *delegateTreeCont
 	root.delegateController = controller
 	seedDelegateControllerRunning(t, controller, "dlg_target", "")
 	child := &Session{clock: clock, delegateController: controller}
-	controller.live["dlg_target"].runtime = child
-	controller.live["dlg_target"].binding.runtime = child
+	controller.live["dlg_target"].bindFixtureRuntime(child)
 	controller.live["dlg_target"].activityAt = clock.Now()
 	return root, controller, delegateLease{delegateID: "dlg_target", generation: 1}, clock
 }

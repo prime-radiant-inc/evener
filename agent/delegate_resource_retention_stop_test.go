@@ -292,8 +292,7 @@ func TestDelegateResourceStop_DrainsRuntimeShellWatchAttentionAndDeliveryReceipt
 	rootRuntime := &Session{}
 	c.rootRuntime = rootRuntime
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
-	c.live["dlg_target"].runtime = rootRuntime
-	c.live["dlg_target"].binding.runtime = rootRuntime
+	c.live["dlg_target"].bindFixtureRuntime(rootRuntime)
 	seedDelegateControllerIdle(t, c, "dlg_delivery", "dlg_target")
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 

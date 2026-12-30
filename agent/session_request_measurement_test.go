@@ -418,8 +418,7 @@ func TestRequestMeasurementFollowsTheDelegateSnapshot(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_measurement", generation: 1}
 	runtime.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = runtime
-	c.live[lease.delegateID].binding.runtime = runtime
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 
 	// Land a turn after the round's history copy and before the controller's
