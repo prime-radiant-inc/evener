@@ -127,7 +127,7 @@ func TestPersistToolResults_VisionSteeringIncludesLatencyAndUsage(t *testing.T) 
 	drainSessionEvents(sess)
 
 	imagePath := filepath.Join(dir, "image.png")
-	if err := os.WriteFile(imagePath, validPNGFixture(t), 0o600); err != nil {
+	if err := os.WriteFile(imagePath, agenttest.PNG(t), 0o600); err != nil {
 		t.Fatalf("write image fixture: %v", err)
 	}
 	ctx := tripwireCtx(t)
@@ -187,7 +187,7 @@ func TestPersistToolResults_VisionSteeringOmitsAbsentUsage(t *testing.T) {
 	drainSessionEvents(sess)
 
 	imagePath := filepath.Join(dir, "image.png")
-	if err := os.WriteFile(imagePath, validPNGFixture(t), 0o600); err != nil {
+	if err := os.WriteFile(imagePath, agenttest.PNG(t), 0o600); err != nil {
 		t.Fatalf("write image fixture: %v", err)
 	}
 	ctx := tripwireCtx(t)

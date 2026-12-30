@@ -1,31 +1,45 @@
-package filetool
+package agenttest
 
 import (
 	"bytes"
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
+	"io"
 	"testing"
 )
 
-// validPNGFixture is a one-pixel PNG, the smallest image the media parsers
-// accept.
-func validPNGFixture(t *testing.T) []byte {
+func validImageFixture(t *testing.T, format string, encode func(io.Writer, image.Image) error) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
 	img.Set(0, 0, color.RGBA{R: 0x10, G: 0x20, B: 0x30, A: 0xff})
 	var data bytes.Buffer
-	if err := png.Encode(&data, img); err != nil {
-		t.Fatalf("encode PNG fixture: %v", err)
+	if err := encode(&data, img); err != nil {
+		t.Fatalf("encode %s fixture: %v", format, err)
 	}
 	return data.Bytes()
 }
 
-// validPDFFixture builds the smallest PDF a parser will open: a catalog, a
+// PNG returns a one-pixel PNG.
+func PNG(t *testing.T) []byte {
+	t.Helper()
+	return validImageFixture(t, "PNG", png.Encode)
+}
+
+// JPEG returns a one-pixel JPEG.
+func JPEG(t *testing.T) []byte {
+	t.Helper()
+	return validImageFixture(t, "JPEG", func(w io.Writer, img image.Image) error {
+		return jpeg.Encode(w, img, nil)
+	})
+}
+
+// PDF builds the smallest PDF a parser will open: a catalog, a
 // page tree and one page, with the cross-reference offsets recorded as the
 // objects are written so they are correct by construction.
-func validPDFFixture(t *testing.T) []byte {
+func PDF(t *testing.T) []byte {
 	t.Helper()
 	objects := []string{
 		"<< /Type /Catalog /Pages 2 0 R >>",
@@ -40,6 +54,7 @@ func validPDFFixture(t *testing.T) []byte {
 		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", i+1, body)
 	}
 	xrefOffset := buf.Len()
+	// Each entry takes exactly 20 bytes. Object 0 heads the free list.
 	fmt.Fprintf(&buf, "xref\n0 %d\n", len(objects)+1)
 	buf.WriteString("0000000000 65535 f \n")
 	for _, offset := range offsets {

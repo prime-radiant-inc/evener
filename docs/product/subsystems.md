@@ -613,6 +613,9 @@ See [job control](../internals/job-control.md).
 
 S09's [session loop](../../agent/session_lifecycle.go) admits inputs and
 checks that an execution is still current before accepting its results.
+The [attachment store](../../agent/internal/attachments/uploads.go) stages and
+publishes input files. The [session](../../agent/session_client_mutation.go)
+ties publication to the journal decision and discards unused staged files.
 After each turn, S11 [chooses the next action](../../agent/internal/admission/drain.go).
 Claimed input takes priority over notifications and goal continuations.
 The loop owns queue claims and evaluates the goal when admission allows it.
@@ -636,6 +639,9 @@ The session dispatches requests, applies recovery and settles the round.
 The session retains [media replay decisions](../../agent/internal/model/replay/media.go) and publishes the tool
 list, deferred schemas, byte count and generation as one
 [advertisement](../../agent/internal/toolcatalog/advertisement.go).
+The [catalog](../../agent/internal/toolcatalog/disclosure.go) compares the live
+schema with the latest pending or delivered revision for that tool. The session
+queues missing schemas.
 An [explicit aggregate image rejection](../../agent/provider_image_budget.go) permits up to three smaller requests
 in the same round. Replay applies the learned [image byte budget](../../agent/internal/model/replay/image_budget.go)
 before token admission for that provider and model. Only request copies lose
@@ -644,6 +650,9 @@ documents or compacting history.
 [External turns](../../agent/tools_only.go) share tools without a native run.
 S18's [skill reload receipts](../../agent/internal/skillstate/handoffs.go) keep
 handoffs in delivery order across compaction, failed saves and restore.
+The [skill document reader](../../agent/internal/skillstate/documents.go) resolves
+companion paths and separates document text from read notices. The session
+runs the authorized read.
 The [notes store](../../agent/internal/notes/state.go) publishes saved notes and links
 together. The [mutation journal](../../agent/internal/mutationstore) remains
 the source of the human note. [Session projection](../../agent/session_notes_projection.go)

@@ -6,9 +6,9 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/model/replay"
-	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -17,48 +17,9 @@ import (
 )
 
 const (
-	oneTurnPreviewItemMaxBytes  = 32 << 10
 	oneTurnPreviewBatchMaxBytes = 48 << 10
 	oneTurnGrepFoldMinBytes     = 6 * 1024
 )
-
-func boundOneTurnPreview(raw string, total, dropped int64, transcriptRef string, maxBytes int) string {
-	if len(raw) <= maxBytes {
-		return raw
-	}
-	effTotal := max(total, int64(len(raw)))
-	markerSlack := 320
-	for range 3 {
-		avail := max(maxBytes-markerSlack, 512)
-		headBudget := (avail * 3) / 10
-		tailBudget := max(avail-headBudget, 256)
-		head, _, tail, _ := shellInlineDigestSlices(raw, headBudget, tailBudget, 1000, 1500)
-		assembled := assembleOutputDigestWithRef(head, tail, effTotal, dropped, transcriptRef)
-		if len(assembled) <= maxBytes {
-			return assembled
-		}
-		markerSlack += (len(assembled) - maxBytes) + 64
-	}
-	return runetrim.Cut(raw, maxBytes)
-}
-
-func formatOneTurnPreview(raw string, total, dropped int64, transcriptRef, footer string) string {
-	footerBytes := 0
-	if footer != "" {
-		footerBytes = len(footer) + 1
-	}
-	budget := max(oneTurnPreviewItemMaxBytes-footerBytes, 512)
-	body := strings.TrimRight(boundOneTurnPreview(raw, total, dropped, transcriptRef, budget), "\n")
-	if footer != "" {
-		out := body + "\n" + footer
-		if len(out) <= oneTurnPreviewItemMaxBytes {
-			return out
-		}
-		trimBudget := max(oneTurnPreviewItemMaxBytes-footerBytes, 0)
-		return strings.TrimRight(runetrim.Cut(body, trimBudget), "\n") + "\n" + footer
-	}
-	return body
-}
 
 func hasExplicitToolOutputLimitInMap(limits map[string]schema.ToolOutputLimit, toolName string) bool {
 	if len(limits) == 0 {
@@ -106,8 +67,8 @@ func (s *Session) stageToolOutputFold(call llm.ToolCallData, res *tool.ExecResul
 					interventionSuffix = res.FullOutput[len(res.RecoverableOutput):]
 				}
 				footer := artifactTranscriptFooter(navRef) + interventionSuffix
-				res.EphemeralPostFold = shellInlineDigestWithinWithRef(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, navRef) + "\n" + footer
-				res.UncachedTurnOutput = formatOneTurnPreview(raw, int64(len(raw)), 0, navRef, footer)
+				res.EphemeralPostFold = jobview.InlineDigest(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, navRef) + "\n" + footer
+				res.UncachedTurnOutput = jobview.OneTurnPreview(raw, int64(len(raw)), 0, navRef, footer)
 			}
 		}
 	}
@@ -398,9 +359,9 @@ func foldTranscriptGrepResults(
 			}
 			var digest string
 			if cleanBody, artRef, artSize, live := extractLiveArtifactRef(raw, store); live {
-				digest = shellInlineDigestWithinWithRef(cleanBody, artSize, 0, 0, shellToolResultDefaultMaxChars, artRef) + "\n" + artifactTranscriptFooter(artRef)
+				digest = jobview.InlineDigest(cleanBody, artSize, 0, 0, shellToolResultDefaultMaxChars, artRef) + "\n" + artifactTranscriptFooter(artRef)
 			} else {
-				digest = shellInlineDigestForTranscriptTurn(raw, pubSeq, shellToolResultDefaultMaxChars)
+				digest = jobview.TranscriptTurnDigest(raw, pubSeq, shellToolResultDefaultMaxChars)
 				if firstColdDigestRewrite < 0 {
 					firstColdDigestRewrite = i
 				}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -61,7 +62,7 @@ func readFileResult(t *testing.T, env execenv.ExecutionEnvironment, path string)
 // side-channel (filetool.go image arm).
 func TestW3Sub_RegisterFileTools_ImageResult(t *testing.T) {
 	t.Parallel()
-	payload := "[image: pic.png]\n" + base64.StdEncoding.EncodeToString(validPNGFixture(t))
+	payload := "[image: pic.png]\n" + base64.StdEncoding.EncodeToString(agenttest.PNG(t))
 	res := readFileResult(t, &w3sub_readFileEnv{output: payload}, "pic.png")
 	if res.IsError {
 		t.Fatalf("unexpected error: %q", res.Output)
@@ -80,7 +81,7 @@ func TestW3Sub_RegisterFileTools_DocumentResult(t *testing.T) {
 	t.Parallel()
 	// read_file validates document payloads as PDFs before dispatch, so the
 	// fixture must be a real one-page PDF rather than arbitrary bytes.
-	payload := "[document: doc.pdf]\n" + base64.StdEncoding.EncodeToString(validPDFFixture(t))
+	payload := "[document: doc.pdf]\n" + base64.StdEncoding.EncodeToString(agenttest.PDF(t))
 	res := readFileResult(t, &w3sub_readFileEnv{output: payload}, "doc.pdf")
 	if res.IsError {
 		t.Fatalf("unexpected error: %q", res.Output)

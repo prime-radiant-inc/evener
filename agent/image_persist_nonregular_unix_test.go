@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -25,7 +26,7 @@ import (
 func TestProcessInput_NonRegularAttachmentEntry_NotFollowed(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
 	uploadsDir := expectedUploadsDir(t, sess)

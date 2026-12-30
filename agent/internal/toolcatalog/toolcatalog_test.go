@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -257,6 +258,104 @@ func TestEncodeLiveToolSchemaIsCompactJSON(t *testing.T) {
 	}
 	if got[len(got)-1] == '\n' {
 		t.Fatal("encoded schema ends with a newline")
+	}
+}
+
+func TestSearchDisclosureKeysIdentifyCompleteRenderedItems(t *testing.T) {
+	t.Parallel()
+	advert := Advertisement{DeferredFull: map[string]llm.ToolDefinition{"job_list": testTool("jobs_list")}}
+	names := map[string]string{"job_list": "jobs_list"}
+	const spaced = `{"name": "jobs_list","description":"","parameters":{"type":"object"}}`
+	const compact = `{"name":"jobs_list","description":"","parameters":{"type":"object"}}`
+	// Persisted keys distinguish byte-for-byte revisions even when the JSON values agree.
+	want := []string{
+		"job_list\x005e64f460cfb8a99ae5bb3e8b8508760f872838542539e3f65fee0251718df93f",
+		"job_list\x0082cfc1c6e6d70c49150862bfad68c78397b7dbdc41e16c97fd7a5b4bc2ae2f23",
+	}
+	output := `[` + spaced + `,null,{},42,{"name":"read_file"},` + compact + `,{"name":"jobs_list"`
+	if got := advert.SearchDisclosureKeys(output, names); !slices.Equal(got, want) {
+		t.Fatalf("search keys = %q, want %q", got, want)
+	}
+	for _, invalid := range []string{"", ` [` + compact + `]`, `[!,` + compact + `]`} {
+		if got := advert.SearchDisclosureKeys(invalid, names); got != nil {
+			t.Errorf("search keys for %q = %q, want nil", invalid, got)
+		}
+	}
+}
+
+func TestNoticeSchemaItemsKeepCompleteItemsInBlockOrder(t *testing.T) {
+	t.Parallel()
+	const first, second = `{"name": "one"}`, `{"name":"two"}`
+	text := `[` + second + `]#[` + first + `,broken]#[` + second + `,{"name":`
+	want := []json.RawMessage{json.RawMessage(first), json.RawMessage(second)}
+	if got := NoticeSchemaItems(text, "#"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("notice items = %q, want %q", got, want)
+	}
+}
+
+func TestMissingSchemaUsesLatestSameNameRevision(t *testing.T) {
+	t.Parallel()
+	def := testTool("jobs_list")
+	item := EncodeLiveToolSchema(def)
+	advert := Advertisement{DeferredFull: map[string]llm.ToolDefinition{"job_list": def}}
+	keys := advert.SearchDisclosureKeys("["+item+"]", map[string]string{"job_list": "jobs_list"})
+	if len(keys) != 1 {
+		t.Fatalf("search keys = %q, want one", keys)
+	}
+	current := keys[0]
+	const stale = "job_list\x00older"
+	turn := func(parts ...[]string) schema.Turn {
+		msg := llm.Message{Role: llm.RoleUser}
+		for _, keys := range parts {
+			msg.Content = append(msg.Content, llm.ContentPart{SchemaDisclosureKeys: &keys})
+		}
+		return schema.NewTurn(schema.TurnSteering, msg)
+	}
+	for _, tc := range []struct {
+		name    string
+		pending [][]string
+		history []schema.Turn
+		missing bool
+	}{
+		{"unseen", nil, nil, true},
+		{"newer turn", nil, []schema.Turn{turn([]string{stale}), turn(keys)}, false},
+		{"newer part", nil, []schema.Turn{turn(keys, []string{stale})}, true},
+		{"later item", nil, []schema.Turn{turn([]string{current, stale, "other"})}, true},
+		{"pending supersedes visible", [][]string{{stale}, keys}, []schema.Turn{turn(keys)}, true},
+		{"latest pending wins", [][]string{{"other"}, keys, {stale}}, []schema.Turn{turn([]string{stale})}, false},
+	} {
+		got, key := MissingSchema("job_list", def, slices.Values(tc.pending), tc.history)
+		var wantItem, wantKey string
+		if tc.missing {
+			wantItem, wantKey = item, current
+		}
+		if got != wantItem || key != wantKey {
+			t.Errorf("%s: item = %q, key = %q, want %q and %q", tc.name, got, key, wantItem, wantKey)
+		}
+	}
+	def.Parameters["invalid"] = make(chan int)
+	if got, key := MissingSchema("job_list", def, slices.Values([][]string(nil)), nil); got != "" || key != "" {
+		t.Errorf("unencodable definition produced an item %q and key %q", got, key)
+	}
+}
+
+func TestDeferredToolsInHistoryKeepFirstCallOrDisclosure(t *testing.T) {
+	t.Parallel()
+	advert := Advertisement{DeferredFull: map[string]llm.ToolDefinition{
+		"job_list": testTool("jobs_list"), "job_stop": testTool("job_stop"), "job_watch": testTool("job_watch"),
+	}}
+	names := map[string]string{"job_list": "jobs_list"}
+	history := []schema.Turn{
+		schema.NewTurn(schema.TurnAssistant, llm.Message{Content: []llm.ContentPart{
+			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{Name: "jobs_list"}},
+		}}),
+		schema.NewTurn(schema.TurnSteering, llm.Message{Content: []llm.ContentPart{
+			{SchemaDisclosureKeys: &[]string{"job_watch\x00a", "read_file", "job_list", "job_stop", "job_watch\x00b"}},
+		}}),
+	}
+	want := []string{"job_list", "job_watch", "job_stop"}
+	if got := advert.DeferredToolsInHistory(history, names); !slices.Equal(got, want) {
+		t.Fatalf("folded tool names = %q, want %q", got, want)
 	}
 }
 

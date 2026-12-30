@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -193,7 +194,7 @@ func TestDescribeImage_ChatRouteWithPdfInputCarriesFilePart(t *testing.T) {
 	sess, requests := chatFileVisionSession(t)
 
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
-		ImageData:      validPDFFixture(t),
+		ImageData:      agenttest.PDF(t),
 		ImageMediaType: "application/pdf",
 		ImagePrompt:    "describe the document",
 	})
@@ -227,7 +228,7 @@ func TestDescribeImage_ChatRoutePDFNeverReachesTheWire(t *testing.T) {
 	sess, requests := chatVisionSession(t)
 
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
-		ImageData:      validPDFFixture(t),
+		ImageData:      agenttest.PDF(t),
 		ImageMediaType: "application/pdf",
 		ImagePrompt:    "describe the document",
 	})
@@ -248,7 +249,7 @@ func TestDescribeImage_ChatRoutePDFNeverReachesTheWire(t *testing.T) {
 func TestPersistToolResults_UndeliverablePDFSteersUnavailableNotFailed(t *testing.T) {
 	t.Parallel()
 	sess, requests := chatVisionSession(t)
-	pdf := validPDFFixture(t)
+	pdf := agenttest.PDF(t)
 
 	calls := []llm.ToolCallData{{
 		ID: "call-pdf", Name: "read_file", Type: "function",
@@ -284,7 +285,7 @@ func TestDescribeImage_ConfiguredChatVisionRouteBlocksDocumentsOnly(t *testing.T
 	sess.cfg.VisionModel = "chatvision/other-model"
 
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
-		ImageData:      validPDFFixture(t),
+		ImageData:      agenttest.PDF(t),
 		ImageMediaType: "application/pdf",
 		ImagePrompt:    "describe the document",
 	})
@@ -296,7 +297,7 @@ func TestDescribeImage_ConfiguredChatVisionRouteBlocksDocumentsOnly(t *testing.T
 	}
 
 	image := sess.describeImageCall(context.Background(), tool.ExecResult{
-		ImageData:      validPNGFixture(t),
+		ImageData:      agenttest.PNG(t),
 		ImageMediaType: "image/png",
 		ImagePrompt:    "describe the image",
 	})
@@ -313,7 +314,7 @@ func TestDescribeImage_ChatRouteStillDescribesImages(t *testing.T) {
 	sess, requests := chatVisionSession(t)
 
 	native := sess.describeImageCall(context.Background(), tool.ExecResult{
-		ImageData:      validPNGFixture(t),
+		ImageData:      agenttest.PNG(t),
 		ImageMediaType: "image/png",
 		ImagePrompt:    "describe the image",
 	})
@@ -322,7 +323,7 @@ func TestDescribeImage_ChatRouteStillDescribesImages(t *testing.T) {
 	}
 	sess.cfg.VisionModel = "chatvision/vision-model"
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
-		ImageData:      validPNGFixture(t),
+		ImageData:      agenttest.PNG(t),
 		ImageMediaType: "image/png",
 		ImagePrompt:    "describe the image",
 	})
@@ -401,7 +402,7 @@ func TestDescribeImage_ChatVisionRouteFallsBackToDocumentCapableSessionModel(t *
 	sess := newSession(t, withClient(client), withProfile(resolveClientProfile(t, client, "pdfgoogle/pdf-model")), withConfig(cfg))
 
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
-		ImageData:      validPDFFixture(t),
+		ImageData:      agenttest.PDF(t),
 		ImageMediaType: "application/pdf",
 		ImagePrompt:    "describe the document",
 	})

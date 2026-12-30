@@ -104,7 +104,7 @@ func TestClientMutationFileInFlightTakeoverPromotesIdempotently(t *testing.T) {
 	entries := uploadsEntries(t, s)
 	var staged, finals int
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), stagedAttachmentPrefix) {
+		if strings.HasPrefix(entry.Name(), ".staging-") {
 			staged++
 			continue
 		}
@@ -144,7 +144,7 @@ func TestClientMutationFilePromotionFailureRejectsAndReleasesReservations(t *tes
 	if err != nil {
 		t.Fatalf("ensureUploadsDir: %v", err)
 	}
-	fallbackName := attachmentCollisionName("blocked.csv", sha256Hex(data))
+	fallbackName := filepath.Base(collisionPathFor(t, uploads, "blocked.csv", data))
 	for _, blocker := range []string{"blocked.csv", fallbackName} {
 		if err := os.WriteFile(filepath.Join(uploads, blocker), []byte("occupied-"+blocker), 0o600); err != nil {
 			t.Fatalf("write collision blocker %q: %v", blocker, err)
@@ -220,7 +220,7 @@ func TestClientMutationFileStagingFailureReturnsNotAcceptedAndAllowsSameIDRetry(
 	defer s.Close()
 
 	scratch := sessionScratchDir(t, s)
-	uploadsBlocker := filepath.Join(scratch, uploadsSubdir)
+	uploadsBlocker := filepath.Join(scratch, "uploads")
 	if err := os.WriteFile(uploadsBlocker, []byte("not a directory"), 0o600); err != nil {
 		t.Fatalf("plant uploads blocker: %v", err)
 	}

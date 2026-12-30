@@ -13,6 +13,7 @@ import (
 	"golang.org/x/image/bmp"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 )
 
@@ -81,7 +82,7 @@ func TestReadFileSmallBMPReencodeHasNoCoordinateNote(t *testing.T) {
 // succeeds and tracks.
 func TestReadFilePagesOnNonPDFIsRefusedBeforeTracking(t *testing.T) {
 	t.Parallel()
-	pngPayload := "[image: pic.png]\n" + base64.StdEncoding.EncodeToString(validPNGFixture(t))
+	pngPayload := "[image: pic.png]\n" + base64.StdEncoding.EncodeToString(agenttest.PNG(t))
 	for _, tc := range []struct{ name, path, payload string }{
 		{name: "text", path: "notes.txt", payload: "1\tplain text\n"},
 		{name: "image", path: "pic.png", payload: pngPayload},

@@ -1129,7 +1129,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 			t.Fatalf("tiny cap result = truncated:%v out:%q, want non-truncated omitted message naming job_watch", tinyRes.Truncated, tinyRes.Output)
 		}
 		tinySess.mu.Lock()
-		tinyKeys := tinySess.schemaKeysInRenderedTextLocked(tinyRes.Output)
+		tinyKeys := tinySess.toolAdvert.SearchDisclosureKeys(tinyRes.Output, tinySess.toolNameMap())
 		tinySess.mu.Unlock()
 		if len(tinyKeys) != 0 {
 			t.Fatalf("oversize single schema job_watch produced %d disclosure keys, want 0", len(tinyKeys))
@@ -1174,9 +1174,10 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 		}
 		assertParamsRequireIntent(t, "MaxLines=1 job_watch", got1[0].Parameters)
 		s1.mu.Lock()
-		deliveredKeys := s1.schemaKeysInRenderedTextLocked(res1.Output)
+		deliveredKeys := s1.toolAdvert.SearchDisclosureKeys(res1.Output, s1.toolNameMap())
+		_, wantKey := s1.missingDeferredSchemaLocked("job_watch")
 		s1.mu.Unlock()
-		if len(deliveredKeys) != 1 || schemaKeyName(deliveredKeys[0]) != "job_watch" {
+		if wantKey == "" || len(deliveredKeys) != 1 || deliveredKeys[0] != wantKey {
 			t.Fatalf("delivered job_watch schema under MaxLines=1 was not recorded: %v", deliveredKeys)
 		}
 

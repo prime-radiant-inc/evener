@@ -215,7 +215,8 @@ a structured, data-safe context. The context includes `base_directory`, the
 skill directory against which relative references to scripts, references, or
 other collateral are resolved. Referenced resources are loaded lazily only when
 the task needs them; they are not eagerly included with the skill body.
-`use_skill(skill_name, doc)` loads one relative companion doc on the same terms:
+`use_skill(skill_name, doc)` [resolves the relative path](../../agent/internal/skillstate/documents.go)
+and loads one companion doc on the same terms:
 a bundled skill reads it from Evener's embedded bundle without filesystem or
 sandbox access, while a filesystem skill requires `read_file` authorization and
 runs the read through that tool's hooks, sandbox confinement, and escalation.

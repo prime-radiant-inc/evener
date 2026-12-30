@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/apptranscript"
@@ -328,7 +329,7 @@ func inboxSchemaSpans(output string, inbox []string, keys map[int][]string) []to
 			continue
 		}
 		remaining--
-		items := noticeSchemaItems(inbox[i])
+		items := toolcatalog.NoticeSchemaItems(inbox[i], deferredSchemaNoticeHeading)
 		if len(items) != len(keys[i]) {
 			continue
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,8 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
+	"primeradiant.com/evener/internal/bundled"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -107,6 +110,25 @@ func skillLifecycleJSON(t *testing.T, s *Session) string {
 	return string(encoded)
 }
 
+func checkBundledDoc(t *testing.T, s *Session, name, path string) {
+	t.Helper()
+	want, err := fs.ReadFile(bundled.Skills(), name+"/"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := callUseSkillDoc(s, name, path)
+	if res.IsError {
+		t.Fatalf("bundled companion doc %q: %s", path, res.Output)
+	}
+	doc := decodeSkillDocEnvelope(t, res.FullOutput)
+	if doc.Skill != name || doc.Doc != path || doc.Source != "bundled://"+name+"/"+path {
+		t.Fatalf("skill-doc identity = %q %q %q", doc.Skill, doc.Doc, doc.Source)
+	}
+	if doc.Content != string(want) {
+		t.Fatalf("companion content differs from %s", doc.Source)
+	}
+}
+
 // TestUseSkillDoc_BundledUsingCodeModeUnderOneShotRestricted proves a bundled
 // skill's companion doc loads from the embedded tree with no read_file, hooks,
 // or filesystem carve-out — the non-interactive restricted shape.
@@ -120,20 +142,7 @@ func TestUseSkillDoc_BundledUsingCodeModeUnderOneShotRestricted(t *testing.T) {
 		t.Fatalf("using-code-mode descriptor = %+v present=%v, want bundled", d, ok)
 	}
 
-	res := callUseSkillDoc(s, skill.UsingCodeModeSkillName, "references/api-reference.md")
-	if res.IsError {
-		t.Fatalf("bundled companion doc under restricted one-shot: %s", res.Output)
-	}
-	doc := decodeSkillDocEnvelope(t, res.FullOutput)
-	if doc.Skill != skill.UsingCodeModeSkillName || doc.Doc != "references/api-reference.md" {
-		t.Fatalf("skill-doc identity = %+v", doc)
-	}
-	if doc.Source != "bundled://using-code-mode/references/api-reference.md" {
-		t.Fatalf("skill-doc source = %q", doc.Source)
-	}
-	if !strings.Contains(doc.Content, "# `run_code` API Reference") {
-		t.Fatalf("skill-doc content does not carry the embedded doc: %q", doc.Content)
-	}
+	checkBundledDoc(t, s, skill.UsingCodeModeSkillName, "references/api-reference.md")
 }
 
 // TestUseSkillDoc_BundledDoctoringEvenerUnderOneShotRestricted covers the second
@@ -147,26 +156,9 @@ func TestUseSkillDoc_BundledDoctoringEvenerUnderOneShotRestricted(t *testing.T) 
 		t.Fatalf("doctoring-evener descriptor = %+v present=%v, want bundled", d, ok)
 	}
 
-	cases := []struct {
-		doc    string
-		marker string
-	}{
-		{"references/data-model.md", "# Data model"},
-		{"runbooks/error-loop.md", "# Runbook: error-loop"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.doc, func(t *testing.T) {
-			res := callUseSkillDoc(s, "doctoring-evener", tc.doc)
-			if res.IsError {
-				t.Fatalf("bundled companion doc %q: %s", tc.doc, res.Output)
-			}
-			doc := decodeSkillDocEnvelope(t, res.FullOutput)
-			if doc.Skill != "doctoring-evener" || doc.Doc != tc.doc {
-				t.Fatalf("skill-doc identity = %+v", doc)
-			}
-			if !strings.Contains(doc.Content, tc.marker) {
-				t.Fatalf("skill-doc content missing %q: %q", tc.marker, doc.Content)
-			}
+	for _, path := range []string{"references/data-model.md", "runbooks/error-loop.md"} {
+		t.Run(path, func(t *testing.T) {
+			checkBundledDoc(t, s, "doctoring-evener", path)
 		})
 	}
 }
@@ -274,16 +266,13 @@ func TestUseSkillDoc_ProjectOverrideUsesReadFilePipeline(t *testing.T) {
 	})
 	s.hookRunner = runner
 
-	res := callUseSkillDoc(s, skill.UsingCodeModeSkillName, "references/api-reference.md")
+	res := callUseSkillDoc(s, skill.UsingCodeModeSkillName, " ./references/api-reference.md ")
 	if res.IsError {
 		t.Fatalf("project override doc read: %s", res.Output)
 	}
 	doc := decodeSkillDocEnvelope(t, res.FullOutput)
-	if !strings.Contains(doc.Content, marker) {
+	if doc.Doc != "references/api-reference.md" || doc.Content != marker {
 		t.Fatalf("project override doc content = %q, want project file", doc.Content)
-	}
-	if strings.Contains(doc.Content, "# `run_code` API Reference") {
-		t.Fatal("project override read the embedded bundled doc instead of the project file")
 	}
 	if _, err := os.Stat(hookMarker); err != nil {
 		t.Fatalf("read_file PreToolUse hook did not run: %v", err)
@@ -496,66 +485,6 @@ func TestUseSkillDoc_OutputLimitEnforcesCompleteEnvelope(t *testing.T) {
 			})
 		})
 	}
-}
-
-// TestExtractSkillDocContent_Shapes covers the read_file result shapes the
-// companion-doc extraction must rewrite beyond the ordinary numbered window:
-// an unnumbered huge-file tail, a past-EOF or notice-only read, and an output
-// the registry truncated.
-func TestExtractSkillDocContent_Shapes(t *testing.T) {
-	t.Parallel()
-	t.Run("unnumbered tail", func(t *testing.T) {
-		res := tool.ExecResult{
-			Output:             "[tail huge.jsonl: 2 lines from -2 (>2 MiB, unnumbered)]\n{\"id\":1}\n{\"id\":2}\n[10 more tail lines; offset=-10]\n",
-			ReadUnnumberedTail: true,
-			StructuredValue:    map[string]any{"numbered": false, "header_lines": 1, "shown_lines": 2},
-		}
-		content, notice := extractSkillDocContent(res)
-		if content != "{\"id\":1}\n{\"id\":2}" {
-			t.Fatalf("unnumbered tail content = %q", content)
-		}
-		if !strings.Contains(notice, "tail huge.jsonl") || !strings.Contains(notice, "10 more tail lines") {
-			t.Fatalf("unnumbered tail notice = %q", notice)
-		}
-	})
-
-	t.Run("past EOF notice only", func(t *testing.T) {
-		res := tool.ExecResult{
-			Output:          "[offset=5 past EOF (3 lines)]",
-			ReadPastEOF:     true,
-			StructuredValue: map[string]any{"numbered": false},
-		}
-		content, notice := extractSkillDocContent(res)
-		if content != "" || notice != "[offset=5 past EOF (3 lines)]" {
-			t.Fatalf("past EOF content=%q notice=%q", content, notice)
-		}
-	})
-
-	t.Run("plain unnumbered output passes through", func(t *testing.T) {
-		res := tool.ExecResult{Output: "hello\n", StructuredValue: map[string]any{"numbered": false}}
-		content, notice := extractSkillDocContent(res)
-		if content != "hello\n" || notice != "" {
-			t.Fatalf("plain content=%q notice=%q", content, notice)
-		}
-	})
-
-	t.Run("registry-truncated output", func(t *testing.T) {
-		res := tool.ExecResult{
-			Output:          "1\t# Title\n2\t\n\n[Output truncated: 4000 characters removed from the middle.]\n\n48\tlast\n[Tool output was truncated.]\n[Lines 3-47 were cut; read_file with offset=3 limit=45 returns them.]\n",
-			Truncated:       true,
-			StructuredValue: map[string]any{"numbered": true},
-		}
-		content, notice := extractSkillDocContent(res)
-		if !strings.Contains(content, "# Title") || !strings.Contains(content, "last") {
-			t.Fatalf("truncated content lost its body: %q", content)
-		}
-		if strings.Contains(content, "\t") || strings.Contains(content, "[") {
-			t.Fatalf("truncated content kept prefixes or notices: %q", content)
-		}
-		if strings.Count(notice, "\n") != 2 || !strings.Contains(notice, "were cut") {
-			t.Fatalf("truncated notice = %q", notice)
-		}
-	})
 }
 
 func TestUseSkillDoc_PostToolUseHooksMatchReadFile(t *testing.T) {
@@ -888,31 +817,47 @@ func TestUseSkillDoc_RestrictedOutsideRootsNoExistenceOracle(t *testing.T) {
 	})
 }
 
-// TestUseSkillDoc_RestrictedOutsideRootsEscalationApproval proves an interactive
-// session can approve reading a companion doc outside the restricted roots, and
-// that the denial is the same curable read_file denial an approval can cure.
 func TestUseSkillDoc_RestrictedOutsideRootsEscalationApproval(t *testing.T) {
 	t.Parallel()
 	root := skillFixtureRoot(t)
 	skillsDir, _ := writeExternalSkillDocFixture(t)
-	s := newSkillDocSession(t, SessionConfig{SkillsDirs: []string{skillsDir}},
-		withDir(root), withEnv(restrictedSkillDocEnv(t, root)))
-	s.SetSubscriberCountFunc(func() int { return 1 })
+	for _, decision := range []string{"approve", "cancel"} {
+		t.Run(decision, func(t *testing.T) {
+			s := newSkillDocSession(t, SessionConfig{SkillsDirs: []string{skillsDir}},
+				withDir(root), withEnv(restrictedSkillDocEnv(t, root)))
+			s.SetSubscriberCountFunc(func() int { return 1 })
 
-	done := make(chan tool.ExecResult, 1)
-	go func() { done <- callUseSkillDoc(s, "ext-skill", "references/exists.md") }()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			call := useSkillDocCall("doc-call", "ext-skill", "references/exists.md")
+			done := make(chan tool.ExecResult, 1)
+			go func() { done <- s.reg.ExecuteCall(ctx, s.currentEnv(), call) }()
 
-	ids := awaitPending(t, s, 1)
-	if err := s.ResolveSandboxEscalation(ids[0], true); err != nil {
-		t.Fatalf("resolve approve: %v", err)
-	}
-	res := <-done
-	if res.IsError {
-		t.Fatalf("approved outside-root companion read: %s", res.Output)
-	}
-	doc := decodeSkillDocEnvelope(t, res.FullOutput)
-	if !strings.Contains(doc.Content, "EXISTS_be31") {
-		t.Fatalf("approved companion content = %q", doc.Content)
+			ids := awaitPending(t, s, 1)
+			if decision == "cancel" {
+				cancel()
+			} else if err := s.ResolveSandboxEscalation(ids[0], true); err != nil {
+				t.Fatalf("resolve approve: %v", err)
+			}
+			res := testwait.Receive(t, "outside-root companion read", done)
+			if ids := pendingIDs(s); len(ids) != 0 {
+				t.Fatalf("pending after %s: %v", decision, ids)
+			}
+			if decision == "cancel" {
+				denied, ok := sandbox.AsDenied(res.Err)
+				if !res.IsError || !ok || denied.ReasonKind != sandbox.DenialOutsideReadRoots {
+					t.Fatalf("cancelled companion read: IsError=%v Err=%v", res.IsError, res.Err)
+				}
+				return
+			}
+			if res.IsError {
+				t.Fatalf("approved outside-root companion read: %s", res.Output)
+			}
+			doc := decodeSkillDocEnvelope(t, res.FullOutput)
+			if !strings.Contains(doc.Content, "EXISTS_be31") {
+				t.Fatalf("approved companion content = %q", doc.Content)
+			}
+		})
 	}
 }
 

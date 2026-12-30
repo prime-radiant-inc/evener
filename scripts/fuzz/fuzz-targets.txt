@@ -353,9 +353,9 @@ native:agent:.:FuzzLcyc_ReserveSlot
 native:agent:.:FuzzLcyc_InitPlugins
 native:agent:./internal/transcriptview:FuzzArBoundOutline
 native:agent:./internal/transcriptview:FuzzArResultSizeNote
-native:agent:.:FuzzArShellInlineDigest
-native:agent:.:FuzzArAssembleOutputDigest
-native:agent:.:FuzzArHumanBytes
+native:agent:./internal/jobview:FuzzArShellInlineDigest
+native:agent:./internal/jobview:FuzzArAssembleOutputDigest
+native:agent:./internal/jobview:FuzzArHumanBytes
 native:agent:./internal/transcriptview:FuzzArTruncRunes
 native:agent:./internal/transcriptview:FuzzArFirstLineClamp
 native:agent:./internal/transcriptsearch:FuzzArMakeSnippet

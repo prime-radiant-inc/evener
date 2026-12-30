@@ -104,7 +104,7 @@ func TestNativeVisionTryOnce_UnknownModalityChatModelSucceedsNatively(t *testing
 
 	workDir := t.TempDir()
 	initGitRepo(t, workDir)
-	if err := os.WriteFile(filepath.Join(workDir, "pic.png"), validPNGFixture(t), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(workDir, "pic.png"), agenttest.PNG(t), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	stateDir := t.TempDir()
@@ -228,7 +228,7 @@ func testNativeVisionRejection(t *testing.T, rejection string) {
 
 	workDir := t.TempDir()
 	initGitRepo(t, workDir)
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	for _, name := range []string{"a.png", "b.png", "c.png"} {
 		if err := os.WriteFile(filepath.Join(workDir, name), png, 0o644); err != nil {
 			t.Fatal(err)

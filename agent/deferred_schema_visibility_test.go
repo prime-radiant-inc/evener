@@ -359,3 +359,107 @@ func TestDeferredSchemaOrdinaryInboxQuoteDoesNotReplaceFirstNotice(t *testing.T)
 		t.Fatalf("new automatic definitions after ordinary quote: got %d, want 1", got)
 	}
 }
+
+func TestDeferredSchemaRecoverySharesBatchWithSiblings(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		label, name, args string
+		lookup            bool
+		wantAuto          int
+	}{
+		{"parallel failures", "job_status", `{}`, false, 1},
+		{"parallel lookup", "job_status", `{}`, true, 0},
+		{"lookup after serial failure", "manage_worktree", `{"operation":"bogus"}`, true, 0},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			dir := t.TempDir()
+			initGitRepo(t, dir)
+			calls := []llm.ToolCallData{
+				{ID: "invalid-1", Name: tc.name, Arguments: json.RawMessage(tc.args)},
+				{ID: "invalid-2", Name: tc.name, Arguments: json.RawMessage(tc.args)},
+			}
+			if tc.lookup {
+				args, err := json.Marshal(map[string]any{"names": []string{tc.name}, "intent": "Checking the schema"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls = append(calls, llm.ToolCallData{ID: "lookup", Name: "tool_search", Arguments: args})
+			}
+			adapter := newFakeAdapter("openai",
+				func(llm.Request) llm.Response { return agenttest.ToolCallResponse(calls...) },
+				func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
+			)
+			sess := newSession(t, withDir(dir), withAdapter(adapter), withStateDir(t.TempDir()), withEnvironmentSnapshot())
+			if _, err := sess.ProcessInput(tripwireCtx(t), "try the batch", nil); err != nil {
+				t.Fatal(err)
+			}
+			reqs := adapter.Requests()
+			if len(reqs) != 2 {
+				t.Fatalf("got %d requests, want 2", len(reqs))
+			}
+			req := reqs[1]
+			auto := len(requestNoticeSchemas(req, tc.name))
+			for _, call := range calls {
+				result, ok := liveDelegateToolResult(req, call.ID)
+				if !ok || result.IsError != (call.ID != "lookup") {
+					t.Fatalf("fixture: %s present=%t IsError=%t", call.ID, ok, result.IsError)
+				}
+				text, _ := result.Content.(string)
+				n := len(schemaItemsInText(text, tc.name))
+				if call.ID == "lookup" {
+					if n != 1 {
+						t.Fatalf("explicit lookup returned %d items, want 1", n)
+					}
+				} else {
+					auto += n
+				}
+			}
+			if auto != tc.wantAuto {
+				t.Errorf("got %d automatic definitions in the batch, want %d", auto, tc.wantAuto)
+			}
+		})
+	}
+}
+
+func TestDeferredSchemaPendingNoticeSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sess := newQueuePersistTestSession(t, dir)
+	trigger := toolRoundDisclosures{needReadTranscript: true}
+	sess.steerToolRoundSchemaDisclosures(trigger)
+	pending := sess.SteeringQueueSnapshot()
+	id := sess.ID()
+	sess.Close()
+	if len(pending) != 1 {
+		t.Fatalf("queued %d notices, want 1", len(pending))
+	}
+	restored := restoreQueuePersistTestSession(t, dir, id)
+	defer restored.Close()
+	if items := restored.SteeringQueueSnapshot(); len(items) != 1 || items[0].Text != pending[0].Text {
+		t.Fatalf("restored %d notices, want the original notice before any new disclosure", len(items))
+	}
+	restored.steerToolRoundSchemaDisclosures(trigger)
+	items := restored.SteeringQueueSnapshot()
+	if len(items) != 1 || items[0].Text != pending[0].Text {
+		t.Errorf("repeat trigger on restore left %d queued notices, want only the original", len(items))
+	}
+}
+
+func TestDeferredSchemaAbandonedNoticeAndUserEchoDoNotSuppressDelivery(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withStateDir(t.TempDir()))
+	trigger := toolRoundDisclosures{needReadTranscript: true}
+	sess.steerToolRoundSchemaDisclosures(trigger)
+	first, ok := sess.popSteeringHead()
+	if !ok {
+		t.Fatal("fixture did not enqueue a notice")
+	}
+	// The original was removed without delivery. A user quotes its exact bytes.
+	echo := schema.NewTurn(schema.TurnUserInput, llm.User(first.Text))
+	sess.recordTurn(echo, echo)
+	sess.steerToolRoundSchemaDisclosures(trigger)
+	second := sess.SteeringQueueSnapshot()
+	if len(second) != 1 || second[0].Text != first.Text {
+		t.Errorf("trigger after abandoned delivery left %d notices, want one fresh copy", len(second))
+	}
+}

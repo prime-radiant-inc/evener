@@ -253,7 +253,7 @@ func TestSession_PersistsImageToolResultFromExecResult(t *testing.T) {
 	drainSessionEvents(sess)
 
 	const toolName = "image_fixture"
-	imageBytes := validPNGFixture(t)
+	imageBytes := agenttest.PNG(t)
 	if err := sess.reg.Register(tool.RegisteredTool{
 		Definition: llm.ToolDefinition{
 			Name:        toolName,

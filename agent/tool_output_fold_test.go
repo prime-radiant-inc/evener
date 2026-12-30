@@ -423,32 +423,6 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 	}
 }
 
-func TestToolOutputFold_PreviewStaysWithin32KiBOnLongSingleLine(t *testing.T) {
-	t.Parallel()
-	raw := strings.Repeat("A", 40_000)
-	footer := `[exit 0 · output windowed · read_transcript(transcript_ref="job:job_0123456789abcdef_0123456789ab")]`
-	got := formatOneTurnPreview(raw, int64(len(raw)), 0, "job:job_0123456789abcdef_0123456789ab", footer)
-	if len(got) > oneTurnPreviewItemMaxBytes {
-		t.Fatalf("preview len = %d, want <= %d", len(got), oneTurnPreviewItemMaxBytes)
-	}
-}
-
-func TestToolOutputFold_DigestWithRefPreserves500ByteFinalDiagnosticLine(t *testing.T) {
-	t.Parallel()
-	var b strings.Builder
-	for i := range 60 {
-		fmt.Fprintf(&b, "build step %02d ok %s\n", i, strings.Repeat("p", 40))
-	}
-	finalDiag := "FINAL_DIAG_500: " + strings.Repeat("d", 483) + "\n"
-	b.WriteString(finalDiag)
-	raw := b.String()
-
-	got := shellInlineDigestWithinWithRef(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, "job:job_0123456789abcdef_0123456789ab")
-	if !strings.Contains(got, "FINAL_DIAG_500:") {
-		t.Fatalf("digest with transcriptRef dropped 500-byte final diagnostic line:\n%s", got)
-	}
-}
-
 func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1608,7 +1582,7 @@ func TestToolOutputFold_ProviderContextLengthRetryDropsPendingPreview(t *testing
 	t.Run("http_413_with_pdf_and_preview_retries_digest_preserving_pdf", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "spec.pdf"), validPDFFixture(t), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "spec.pdf"), agenttest.PDF(t), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		var lines []string
