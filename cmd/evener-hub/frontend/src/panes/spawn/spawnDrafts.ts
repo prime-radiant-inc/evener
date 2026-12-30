@@ -307,12 +307,7 @@ function createDraft(cwd: string) {
       fields.pendingStart !== previous.pendingStart
     )
       draft.saved.held = false;
-    if (active) {
-      saveDraft(draft);
-      return;
-    }
-    const body = inactiveDraftBody(draft);
-    if (body) saveDraft(draft, body);
+    saveDraft(draft);
   });
   const unsubscribeAttachments = draft.attachments.subscribe(() => {
     if (spawnDraftsStore.getState().current?.fields === draft.fields) saveDraft(draft);
@@ -575,9 +570,12 @@ function isBlankBody(body: DraftBody): boolean {
 /** Writes the draft's record, or removes it when nothing is left to lose.
  * Storage that refuses leaves the draft in this page's memory, and the next
  * change tries again. */
-function saveDraft(draft: DraftStores, body: DraftBody = draftBody(draft)): void {
+function saveDraft(draft: DraftStores): void {
   const { saved } = draft;
   if (saved.held || saved.adopting) return;
+  const active = spawnDraftsStore.getState().current?.fields === draft.fields;
+  const body = active ? draftBody(draft) : inactiveDraftBody(draft);
+  if (body === null) return;
   const encoded = JSON.stringify(body);
   if (encoded === saved.body) {
     saveNewBytes(draft, body);
@@ -802,14 +800,13 @@ function forgetSavedCopiesOfMessage(submittedMessage: string): void {
   }
 }
 
-function siblingAwaitsSubmittedMessage(draft: SpawnDraft, submittedMessage: string): boolean {
+function siblingAwaitsCurrentForm(draft: SpawnDraft): boolean {
   for (const other of spawnDraftsStore.getState().drafts.values()) {
     if (other === draft) continue;
     const fields = other.fields.getState();
     if (fields.pendingStart === null) continue;
     const body = draftBody(other);
     if (fields.pendingStart.form !== (fields.omittedForm ?? bodyFormKey(body))) continue;
-    if (messageKey(body) !== submittedMessage) continue;
     return true;
   }
   return false;
@@ -826,7 +823,7 @@ export function settleStartedForm(
   submittedMessage: string,
   clear: (preserveSharedComposition: boolean) => void,
 ): void {
-  const preserveSharedComposition = siblingAwaitsSubmittedMessage(draft, submittedMessage);
+  const preserveSharedComposition = siblingAwaitsCurrentForm(draft);
   if (clientMutationId) forgetStartedForm(clientMutationId);
   forgetSavedCopiesOfMessage(submittedMessage);
   draft.saved.adopting = true;

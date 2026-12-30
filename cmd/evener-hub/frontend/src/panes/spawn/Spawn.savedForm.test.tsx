@@ -518,6 +518,63 @@ test("an earlier folder's success keeps a still-waiting shared start saved", asy
   await waitFor(async () => expect(await storedBytes()).toBe(0));
 });
 
+test("an earlier folder's success does not save another folder's newer prompt under the settled folder", async () => {
+  const first = deferred<ThreadStartResponse>();
+  const client = capableClient((fake) => fake.on("thread/start", () => first.promise));
+  window.history.pushState({}, "", "/new?dir=/tmp/settled-copy-a");
+  await openForm(client);
+  type("prompt from a");
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+
+  await visitSpawnURL("/new?dir=/tmp/settled-copy-b");
+  type("newer prompt in b");
+  await act(async () => first.resolve(startResponse("local:answered-a")));
+
+  await waitFor(() =>
+    expect(
+      savedDrafts()
+        .map((saved) => `${saved.cwd}:${saved.fields.prompt}`)
+        .sort(),
+    ).toEqual(["/tmp/settled-copy-b:newer prompt in b"]),
+  );
+});
+
+test("an earlier folder's success keeps a sibling unanswered start with the same image after its text edit", async () => {
+  const first = deferred<ThreadStartResponse>();
+  const second = deferred<ThreadStartResponse>();
+  const client = capableClient((fake) =>
+    fake.on("thread/start", ({ cwd }) => (cwd === "/tmp/edited-pending-a" ? first.promise : second.promise)),
+  );
+  window.history.pushState({}, "", "/new?dir=/tmp/edited-pending-a");
+  await openForm(client);
+  type("prompt a");
+  await pastePicture();
+  await waitFor(async () => expect(await storedBytes()).toBe(1));
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+
+  await visitSpawnURL("/new?dir=/tmp/edited-pending-b");
+  act(() => insertEditorTextAt(promptField(), 0, "edited "));
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(2));
+  await act(async () => first.resolve(startResponse("local:edited-answered-a")));
+
+  await waitFor(() =>
+    expect(savedDrafts().map((saved) => ({ cwd: saved.cwd, prompt: saved.fields.prompt }))).toEqual([
+      { cwd: "/tmp/edited-pending-b", prompt: "edited prompt a[image 1]" },
+    ]),
+  );
+  expect(savedDrafts()[0]?.pendingStart?.clientMutationId).toBe(starts(client)[1]?.clientMutationId);
+  expect(draft().fields.getState().prompt).toBe("edited prompt a[image 1]");
+  expect(await storedBytes()).toBe(1);
+
+  await act(async () => second.resolve(startResponse("local:edited-answered-b")));
+  await waitFor(() => expect(savedDrafts()).toEqual([]));
+  expect(draft().fields.getState().prompt).toBe("");
+  await waitFor(async () => expect(await storedBytes()).toBe(0));
+});
+
 test("a pasted literal marker under an ACP harness stays prose across reload", async () => {
   const user = setupUser();
   const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
