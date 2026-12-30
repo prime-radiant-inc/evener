@@ -170,11 +170,23 @@ interface CapturedKey {
   shifted?: boolean;
 }
 
+/** The keycap that identifies the recorded key for a dispatch key: the
+ * recorded character while Shift still matches its layout, or the code's own
+ * display label when the display table knows one (Digit2 -> 2, Period -> .).
+ * A raw hardware code such as KeyM names a key the user cannot find on their
+ * keyboard, so fall back to the recorded character there. */
+function keycapLabel(capturedKey: CapturedKey | null, dispatchKey: string): string {
+  if (capturedKey === null || dispatchKey === "") return dispatchKey;
+  if (!capturedKey.code || dispatchKey === capturedKey.value) return capturedKey.value;
+  const codeLabel = chordDisplayKeys({ key: dispatchKey, modifiers: [], optionalModifiers: [] })[0];
+  return codeLabel !== undefined && codeLabel !== dispatchKey ? codeLabel : capturedKey.value;
+}
+
 interface CaptureBoxProps {
   title: string;
   active: boolean;
   /** Returns null on success (the box unmounts) or the message to show. */
-  onSave: (chord: Chord) => Promise<string | null>;
+  onSave: (chord: Chord, keycap: string) => Promise<string | null>;
   /** `refocus` is true when the capture ended from the keyboard (Escape) -
    * the row returns focus to its chord button - and false when it ended by
    * clicking away (focus already went where the user put it). */
@@ -301,19 +313,24 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
     },
   });
 
-  // Only a change in Shift needs the physical key. Otherwise the recorded
-  // character still matches the layout and must participate in conflict checks.
-  const key =
+  // Only a change in Shift needs the physical dispatch key. Otherwise the
+  // recorded character still matches the layout and must participate in
+  // conflict checks. The recorded character remains the keycap label: a
+  // physical code such as KeyM only names the key's US position.
+  const dispatchKey =
     capturedKey?.code && capturedKey.shifted !== selected.includes("Shift")
       ? capturedKey.code
       : (capturedKey?.value ?? "");
-  const captured: Chord | null = key ? { key, modifiers: selected, optionalModifiers: [] } : null;
+  const recordedKey = keycapLabel(capturedKey, dispatchKey);
+  const captured: Chord | null = dispatchKey ? { key: dispatchKey, modifiers: selected, optionalModifiers: [] } : null;
+  const previewKeys = captured !== null ? chordDisplayKeys({ ...captured, key: recordedKey }) : [];
 
   function save() {
     if (savingRef.current || !captured || !canWriteOverrides(keybindingsStore.getState())) return;
     savingRef.current = true;
     setSaving(true);
-    void onSave(captured).then((saveError) => {
+    const keycap = previewKeys[previewKeys.length - 1] ?? recordedKey;
+    void onSave(captured, keycap).then((saveError) => {
       savingRef.current = false;
       setSaving(false);
       if (saveError !== null) setError(saveError);
@@ -323,7 +340,11 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
   const availableKeys = selected.length
     ? KEY_OPTIONS
     : KEY_OPTIONS.filter(({ value }) => value !== "Escape" && value !== "Enter");
-  const selectedKey = availableKeys.find((option) => option.value === capturedKey?.code)?.value ?? key;
+  const pickerValue = pickerKeyCode(recordedKey);
+  const selectedKey =
+    availableKeys.find((option) => option.value === capturedKey?.code)?.value ??
+    availableKeys.find((option) => option.value === pickerValue)?.value ??
+    pickerValue;
   function chooseKey(choice: CapturedKey | null, modifiers: string[]) {
     setError(null);
     setSelected(modifiers);
@@ -425,7 +446,7 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
         onKeyUp={handleKeyUp}
       >
         {captured !== null ? (
-          <KeyHint keys={chordDisplayKeys(captured)} />
+          <KeyHint keys={previewKeys} />
         ) : held.length > 0 ? (
           <KeyHint keys={held.map(modifierDisplayKey)} />
         ) : (
@@ -508,6 +529,10 @@ function KeybindingRow({
 }: KeybindingRowProps) {
   const [capturing, setCapturing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The recorded keycap for a saved physical-key override while this editor
+  // stays mounted: the hub stores only the chord, so a reload loses the
+  // recorded character and falls back to the physical code.
+  const [savedKeycap, setSavedKeycap] = useState<{ chord: string; keycap: string } | null>(null);
   // A failed save leaves this row's inline error AND the store's hubError
   // set. When a later confirmed hub payload (refresh or notification) clears
   // hubError, the row's stale error clears with it - the bindings it
@@ -590,14 +615,15 @@ function KeybindingRow({
     (entry) => entry.id === CHARACTER_KEY_TRIGGER_BINDING_ID,
   );
 
-  async function saveCapture(chord: Chord): Promise<string | null> {
+  async function saveCapture(chord: Chord, keycap: string): Promise<string | null> {
     const generation = captureGenerationRef.current;
+    const serialized = serializeChord([chord]);
     try {
       // A THUNK: the store serializes writes, so this composition must run
       // when the write executes (against the raw set the previous write left
       // behind), not now - composing at call time would race an in-flight
       // edit from another row with a stale expectedRevision and payload.
-      await keybindingsStore.getState().patchOverrides(() => replacementRules(actionId, serializeChord([chord])));
+      await keybindingsStore.getState().patchOverrides(() => replacementRules(actionId, serialized));
     } catch (saveError) {
       return errorMessage(saveError, mobile);
     }
@@ -606,6 +632,7 @@ function KeybindingRow({
     // touch the row's current capture state.
     if (captureGenerationRef.current !== generation) return null;
     refocusOnCloseRef.current = rowRef.current?.contains(document.activeElement) ?? false;
+    setSavedKeycap({ chord: serialized, keycap });
     setCapturing(false);
     setError(null);
     return null;
@@ -626,15 +653,23 @@ function KeybindingRow({
     }
   }
 
+  const bindingSerialized = binding === undefined ? null : serializeChord(binding.chord);
   const chordCell =
     binding === undefined ? (
       <span className={CLASS.unbound}>Unbound</span>
     ) : (
       <span className={CLASS.chord}>
-        {binding.chord.map((press, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: repeated presses in a multi-press sequence ("g g") are content-identical, position is identity, and the list is static per binding
-          <KeyHint key={`${i}:${serializeChord([press])}`} keys={chordDisplayKeys(press)} />
-        ))}
+        {binding.chord.map((press, i) => {
+          const keys = chordDisplayKeys(press);
+          const displayed =
+            savedKeycap !== null && savedKeycap.chord === bindingSerialized && i === binding.chord.length - 1
+              ? [...keys.slice(0, -1), savedKeycap.keycap]
+              : keys;
+          return (
+            // biome-ignore lint/suspicious/noArrayIndexKey: repeated presses in a multi-press sequence ("g g") are content-identical, position is identity, and the list is static per binding
+            <KeyHint key={`${i}:${serializeChord([press])}`} keys={displayed} />
+          );
+        })}
       </span>
     );
 

@@ -2053,3 +2053,68 @@ test("removing Ctrl from a captured AZERTY question mark still checks the Help s
     vi.unstubAllGlobals();
   }
 });
+
+test("French Ctrl+, then tapping Shift keeps the recorded comma label and saves the physical key", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  try {
+    const client = await wireEditableClient();
+    const focusSpy = vi.fn();
+    const unregister = keybindingsRegistry.getState().registerAction(ACTIONS.paletteOpen, focusSpy);
+    try {
+      await withDispatcher(async () => {
+        const user = userEvent.setup();
+        renderEditor();
+        const box = await enterCapture("Open the command palette");
+        fireEvent.keyDown(box, { key: ",", code: "KeyM", ctrlKey: true });
+        expect(keysOf(box)).toEqual(["Ctrl", ","]);
+        const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: "Shortcut key" });
+        expect(picker.selectedOptions[0]?.textContent).toBe(",");
+        await user.click(screen.getByRole("button", { name: "Shift" }));
+        expect(keysOf(box)).toEqual(["Ctrl", "Shift", ","]);
+        expect(picker.selectedOptions[0]?.textContent).toBe(",");
+        expect(within(picker).queryByRole("option", { name: "KeyM" })).toBeNull();
+        await user.click(screen.getByRole("button", { name: "Save" }));
+        await waitFor(() => expect(screen.queryByRole("textbox", { name: /Press the new shortcut/ })).toBeNull());
+        expect(patchCallsOf(client)[0]?.params).toEqual({
+          expectedRevision: 1,
+          config: { version: 1, rules: [{ action: ACTIONS.paletteOpen, chord: "Control+Shift+KeyM" }] },
+        });
+        expect(keybindingsStore.getState().rawOverrides).toEqual([
+          { action: ACTIONS.paletteOpen, chord: "Control+Shift+KeyM" },
+        ]);
+        expect(keysOf(rowFor("Open the command palette"))).toEqual(["Ctrl", "Shift", ","]);
+        fireEvent.keyDown(document.body, { key: "?", code: "KeyM", ctrlKey: true, shiftKey: true });
+        expect(focusSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      unregister();
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("replacing the captured key in the picker does not inherit the recorded label", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  try {
+    const client = await wireEditableClient();
+    const user = userEvent.setup();
+    renderEditor();
+    const box = await enterCapture("Open the command palette");
+    fireEvent.keyDown(box, { key: ",", code: "KeyM", ctrlKey: true });
+    await user.click(screen.getByRole("button", { name: "Shift" }));
+    const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: "Shortcut key" });
+    await user.selectOptions(picker, "K");
+    expect(keysOf(box)).toEqual(["Ctrl", "Shift", "K"]);
+    expect(picker.selectedOptions[0]?.textContent).toBe("K");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: /Press the new shortcut/ })).toBeNull());
+    expect(patchCallsOf(client)[0]?.params).toEqual({
+      expectedRevision: 1,
+      config: { version: 1, rules: [{ action: ACTIONS.paletteOpen, chord: "Control+Shift+K" }] },
+    });
+    expect(keysOf(rowFor("Open the command palette"))).toEqual(["Ctrl", "Shift", "K"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
