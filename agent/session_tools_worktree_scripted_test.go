@@ -912,7 +912,7 @@ func (f *worktreeFaults) run(args ...string) (string, error) {
 		switch f.mergeMode {
 		case worktreeFaultUnmerged, worktreeFaultCherry:
 			f.record(args)
-			return "", scriptedGitExitOne("not an ancestor")
+			return "", scriptedGitExitError("not an ancestor")
 		case worktreeFaultMergeError:
 			f.record(args)
 			return "", errors.New("scripted merge-base failure")

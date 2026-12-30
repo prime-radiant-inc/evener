@@ -27,7 +27,7 @@ func (e *gitCommandEnv) ExecCommand(_ context.Context, command string, _ int, _ 
 
 func TestGitRunner_MapsEnvironmentResult(t *testing.T) {
 	t.Parallel()
-	env := &gitCommandEnv{DenyEnv: agenttest.DenyEnv{WorkDir: t.TempDir()}}
+	env := &gitCommandEnv{}
 	run := NewGitRunner(t.Context(), env)
 
 	env.result = execenv.ExecResult{Stdout: "clean\n", ExitCode: 0}

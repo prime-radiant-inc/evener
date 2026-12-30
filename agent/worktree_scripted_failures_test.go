@@ -11,10 +11,10 @@ import (
 )
 
 // An exit of one is a negative answer to merge-base, unlike an execution error.
-type scriptedGitExitOne string
+type scriptedGitExitError string
 
-func (e scriptedGitExitOne) Error() string { return string(e) }
-func (scriptedGitExitOne) ExitCode() int   { return 1 }
+func (e scriptedGitExitError) Error() string { return string(e) }
+func (scriptedGitExitError) ExitCode() int   { return 1 }
 
 // These tests cover porcelain-listing failure branches that are reached only
 // after an earlier listing succeeded. A `git` shim cannot express that: the
@@ -85,7 +85,7 @@ func failNthPorcelainRead(n int, stderr string) func(args []string) (string, err
 		}
 		seen++
 		if seen == n {
-			return "", scriptedGitExitOne(stderr), true
+			return "", scriptedGitExitError(stderr), true
 		}
 		return "", nil, false
 	}
@@ -166,7 +166,7 @@ func failGitArgsFrom(n int, argv ...string) func([]string) (string, error, bool)
 		if seen < n {
 			return "", nil, false
 		}
-		return "", scriptedGitExitOne("forced read failure"), true
+		return "", scriptedGitExitError("forced read failure"), true
 	}
 }
 
