@@ -160,7 +160,7 @@ type SessionConfig struct {
 
 	// MaxConcurrentDelegateTurns bounds concurrently running delegate turns
 	// across the whole session tree (the tree-counter cap). Zero defaults to
-	// defaultMaxConcurrentDelegateTurns (50). Idle delegates hold no slot.
+	// supervision.DefaultMaxConcurrentDelegateTurns (50). Idle delegates hold no slot.
 	MaxConcurrentDelegateTurns int `json:"max_concurrent_delegate_turns,omitempty"`
 
 	// MaxRetainedTerminal bounds how many resident idle terminal child-runtime

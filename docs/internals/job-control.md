@@ -613,8 +613,9 @@ The following bounds apply at that layer.
 A direct managed shell renders text with a footer. For retained output,
 [jobview](../../agent/internal/jobview/output_digest.go) builds the compact
 digest and the bounded one-turn preview. The
-[shell handler](../../agent/session_tools_shell.go) supplies the transcript
-reference and footer. The JSON below
+[shell result](../../agent/internal/shelltool/result.go) supplies the transcript
+reference. [State.Format](../../agent/internal/shelltool/format.go) adds the footer.
+The JSON below
 shows [`TOOL_CALL_END` state](../../agent/events/payloads.go)
 for a streaming shell. The first example finishes in the foreground.
 
@@ -668,7 +669,7 @@ A foreground command can return while still running.
 In this tool state, `timed_out` signals promotion. Check the reason
 for `run_timeout` to identify a process deadline.
 
-Inside `run_code`, [`tools.shell`](../../agent/session_tools_shell.go)
+Inside `run_code`, [`tools.shell`](../../agent/internal/shelltool/result.go)
 returns a separate value for managed commands. Inspect `status`,
 `mode`, `output`, `total_bytes`, `truncated`, and `timed_out`.
 Look for `exit_code` when available and `job_id` with `transcript_ref`
@@ -679,7 +680,7 @@ deadline. Check whether the status is still `running`.
 A positive nested `timeout_ms` sets a process deadline. With this
 override a streaming foreground command can wait past 600 seconds.
 The [runner](../../agent/internal/supervision/job/process.go) skips the promotion timer.
-[Nested dispatch](../../agent/session_codemode_nested.go) accepts
+[Nested shell arguments](../../agent/internal/shelltool/nested.go) accept
 integer limits through 1,800,000 ms and uses the smaller positive
 limit if a compatibility `max_runtime_ms` also reaches it. The
 outer cell or caller can still end the wait early.

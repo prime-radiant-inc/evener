@@ -520,8 +520,8 @@ test("the exit code stops being the headline and no longer rides the row's hover
 
 // A title alone is mouse-only: no keyboard path, uneven screen-reader support.
 // "Reachable" has to mean reachable without a mouse - but the exit code is
-// ALREADY real text in the expanded body, because agent/session_tools_shell.go's
-// formatShellResult bakes a trailing "[exit N]" footer into the captured
+// ALREADY real text in the expanded body, because agent/internal/shelltool/format.go's
+// shelltool.State.Format bakes a trailing "[exit N]" footer into the captured
 // output itself (the model reads that same text as its tool result). A
 // second, client-synthesized copy of the same fact (kata wksf) is pure
 // duplication, not a second reachability path, so ToolCallItem no longer
