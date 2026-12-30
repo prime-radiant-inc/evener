@@ -91,6 +91,7 @@ public final class HubScope {
     @ObservationIgnored private let cacheAccess: ConversationCache.Access
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private var scopes: [String: Entry] = [:]
+    @ObservationIgnored private var questionDrafts: [String: QuestionStore.Draft] = [:]
     @ObservationIgnored private var conversationHandle: SessionScopeHandle?
     @ObservationIgnored private var rememberConversation = true
     @ObservationIgnored private var paused = false
@@ -218,10 +219,13 @@ public final class HubScope {
         recentConversations.removeAll { refs.contains($0.ref) }
         if let ref = conversation?.ref, refs.contains(ref) { rememberConversation = false }
         for ref in refs {
+            questionDrafts[ref] = nil
             scopes[ref]?.scope.deletedFromHub()
             await conversationCache.forget(ref, for: cacheAccess)
         }
     }
+
+    func scopeIfOpen(_ ref: String) -> SessionScope? { scopes[ref]?.scope }
 
     /// Takes a share of `ref`'s session scope, opening it on first use. The
     /// scope closes when its last holder releases, or drops, its handle.
@@ -230,7 +234,8 @@ public final class HubScope {
         if let held = scopes[ref] {
             entry = held
         } else {
-            entry = Entry(scope: SessionScope(ref: ref, context: context))
+            let draft = questionDrafts.removeValue(forKey: ref)
+            entry = Entry(scope: SessionScope(ref: ref, context: context, questionDraft: draft))
             scopes[ref] = entry
         }
         entry.holders += 1
@@ -264,6 +269,7 @@ public final class HubScope {
         guard let entry = scopes[scope.ref], entry.scope === scope else { return }
         entry.holders -= 1
         guard entry.holders <= 0 else { return }
+        questionDrafts[scope.ref] = scope.questionDraft
         scopes[scope.ref] = nil
         scope.close()
     }
@@ -521,6 +527,7 @@ public final class HubScope {
         refresher.close()
         let open = scopes.values.map(\.scope)
         scopes.removeAll()
+        questionDrafts.removeAll()
         for scope in open { scope.close() }
         mutations.close()
         transcriptDisplay.close()
@@ -598,7 +605,7 @@ public final class HubScope {
     /// Cards and session events use the same settled Board.
     private func boardChanged() {
         let bands = board.bands
-        deck.sync(with: bands.needsYou)
+        deck.sync(with: board)
         // Rows kept from an earlier connection say nothing about now.
         guard board.loaded, !board.retained else { return }
         if paused {

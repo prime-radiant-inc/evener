@@ -188,9 +188,9 @@ struct BoardStoreTests {
     let liveKey = NavigationResourceKey.section(.live, offset: 0, limit: 50)
     let needsYouKey = NavigationResourceKey.section(.needsYou, offset: 0, limit: 50)
 
-    func started(features: String = "{}") async throws -> (BoardHarness, BoardStore) {
+    func started(features: String = "{}", persistence: any Persistence = InMemoryPersistence()) async throws -> (BoardHarness, BoardStore) {
         let harness = try BoardHarness(features: features)
-        let store = BoardStore(session: harness.session)
+        let store = BoardStore(session: harness.session, persistence: persistence)
         store.start()
         try await harness.connect()
         return (harness, store)
@@ -215,6 +215,10 @@ struct BoardStoreTests {
         await until { store.loaded && !store.reading }
         #expect(store.servesNavigation == true)
         #expect(store.bands.needsYou.map(\.ref) == ["local:ask"])
+        let deck = NeedsYouDeck()
+        deck.sync(with: store)
+        #expect(deck.next(after: "local:ask") == nil)
+        #expect(deck.next(after: "local:work") == "local:ask")
         #expect(store.bands.working.map(\.ref) == ["local:work"])
         #expect(store.bands.idle.map(\.ref) == ["local:done"])
         #expect(store.manifest != nil)
@@ -262,15 +266,54 @@ struct BoardStoreTests {
         await harness.close()
     }
 
-    @Test func readsNeedsYouToCompletion() async throws {
+    @Test func liveOrderSurvivesRelaunchAndLeavesProjectsAndPageReadsAlone() async throws {
+        let persistence = InMemoryPersistence()
+        let (harness, store) = try await started(persistence: persistence)
+        let failure = row("local:failure", state: "errored") {
+            $0.createdAt = "2026-12-01T00:00:00Z"; $0.updatedAt = "2026-12-03T00:00:00Z"
+        }
+        let question = row("local:question", state: "awaiting") {
+            $0.askPending = true; $0.createdAt = "2026-12-02T00:00:00Z"; $0.updatedAt = $0.createdAt
+        }
+        await harness.answerBoot(live: [failure, question], needsYou: [failure, question])
+        await until { store.loaded && !store.reading }
+        let deck = NeedsYouDeck()
+        deck.sync(with: store)
+        let card = try #require(deck.cards.first { $0.ref == failure.ref })
+        #expect(store.live.rows.map(\.ref) == [question.ref, failure.ref])
+        #expect(deck.cards.map(\.ref) == [question.ref, failure.ref])
+        store.selectLiveOrder(.lastActivity)
+        deck.sync(with: store)
+        #expect(store.live.rows.map(\.ref) == [failure.ref, question.ref])
+        #expect(store.bands.needsYou.map(\.ref) == [failure.ref, question.ref])
+        #expect(deck.cards.map(\.ref) == [failure.ref, question.ref])
+        #expect(deck.cards.first === card)
+        #expect(await harness.sentBeforeProbe().allSatisfy { $0.navigationRead == nil })
+        store.stop()
+        let restored = BoardStore(session: harness.session, persistence: persistence)
+        #expect(restored.liveOrder == .lastActivity)
+        #expect(restored.projectOrder == .created)
+        await harness.close()
+    }
+
+    @Test func readsNeedsYouToCompletionBeforeWrapping() async throws {
         let (harness, store) = try await started()
         let first = (0..<50).map { row("local:n\($0)", state: "errored") }
         harness.reply(await harness.read(liveKey), NavFixture.response(liveKey, sessions: []))
         harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey, sessions: first, remaining: 1))
         let second = needsYouKey.at(offset: 50)
+        await until { store.bands.needsYou.count == 50 }
+        let deck = NeedsYouDeck()
+        deck.sync(with: store)
+        let last = try #require(deck.cards.last?.ref)
+        #expect(deck.next(after: last) == nil)
+        #expect(deck.next(after: deck.cards.first?.ref) == deck.cards[1].ref)
         harness.reply(
             await harness.read(second), NavFixture.response(second, sessions: [row("local:last", state: "errored")]))
         await until { store.bands.needsYou.count == 51 }
+        deck.sync(with: store)
+        #expect(deck.next(after: last) == "local:last")
+        #expect(deck.next(after: "local:last") == deck.cards.first?.ref)
         store.stop()
         await harness.close()
     }

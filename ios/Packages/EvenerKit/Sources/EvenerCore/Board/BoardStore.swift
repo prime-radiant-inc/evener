@@ -29,9 +29,9 @@ public final class BoardStore {
     public private(set) var servesNavigation: Bool?
     /// The hub's sources and section counts.
     public private(set) var manifest: NavigationManifest?
-    /// Live split into Needs you, Working, and Idle, each in its order.
+    /// Needs you, Working, Waiting and Idle, each in Live order.
     public private(set) var bands = BoardBands()
-    /// Live's own pages, in the hub's order, for paging.
+    /// Live's own pages, presented in Live order.
     public private(set) var live = NavigationPageState<BoardRow>()
     /// The pinned sections, in the catalog's order.
     public private(set) var pinSections: [BoardPinSection] = []
@@ -147,6 +147,7 @@ public final class BoardStore {
         self.session = session
         clock = session.clock
         self.persistence = persistence
+        liveOrder = (try? persistence.load(ProjectSessionOrder.self, forKey: "board.liveSessionOrder")) ?? .created
         projectOrder = (try? persistence.load(ProjectSessionOrder.self, forKey: "board.projectSessionOrder")) ?? .created
         snapshotKey = Self.snapshotKey(for: session.hub.id)
         journal = NavigationActionJournal(hubID: session.hub.id, persistence: persistence)
@@ -404,6 +405,15 @@ public final class BoardStore {
 
     private func projectSource(_ key: String) -> NavigationCatalog {
         projectSources[key] ?? visibleCatalog
+    }
+
+    public private(set) var liveOrder: ProjectSessionOrder
+
+    public func selectLiveOrder(_ next: ProjectSessionOrder) {
+        guard next != liveOrder else { return }
+        liveOrder = next
+        try? persistence.save(next, forKey: "board.liveSessionOrder")
+        derive()
     }
 
     public var supportsProjectOrder: Bool { session.features.navigationProjectSort }
@@ -1003,9 +1013,10 @@ public final class BoardStore {
             sinceRead: activity.sinceFreshRead ?? .zero
         )
         if manifest != nextManifest { manifest = nextManifest }
-        let nextBands = classifier.bands(live: liveSummaries.rows, needsYou: needsYouSummaries.rows)
+        let nextBands = classifier.bands(live: liveSummaries.rows, needsYou: needsYouSummaries.rows, order: liveOrder)
         if bands != nextBands { bands = nextBands }
-        let nextLive = liveSummaries.mapRows(classifier.row)
+        var nextLive = liveSummaries.mapRows(classifier.row)
+        nextLive.rows = liveOrder.sorted(nextLive.rows)
         if live != nextLive { live = nextLive }
         return classifier
     }
@@ -1173,10 +1184,16 @@ public struct BoardProjectGroup: Identifiable, Hashable, Sendable {
     /// The current and recent sessions, each once.
     public var sessions: [BoardRow] {
         var seen: Set<String> = []
-        let stamped = (current.rows + recent.rows).filter { seen.insert($0.ref).inserted }.map { row in
+        return order.sorted((current.rows + recent.rows).filter { seen.insert($0.ref).inserted })
+    }
+}
+
+extension ProjectSessionOrder {
+    func sorted(_ rows: [BoardRow]) -> [BoardRow] {
+        let stamped = rows.map { row in
             let updated = row.updatedAt
             let created = row.createdAt ?? updated ?? .distantPast
-            return (row: row, created: created, stamp: order == .lastActivity ? updated ?? created : created)
+            return (row: row, created: created, stamp: self == .lastActivity ? updated ?? created : created)
         }
         return stamped.sorted { lhs, rhs in
             if lhs.stamp != rhs.stamp { return lhs.stamp > rhs.stamp }

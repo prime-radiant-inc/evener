@@ -40,6 +40,27 @@ public final class QuestionStore {
     @ObservationIgnored private var sentAnswers: [String: [AskQuestion.ID: AskAnswer]] = [:]
     @ObservationIgnored private var mintedBatches = 0
 
+    /// Keep values, never a reader or a live thread. The whole question
+    /// guards against reusing a choice after its options changed.
+    struct Draft {
+        let target: MutationTarget
+        let answers: [AskQuestion: AskAnswer]
+        let active: AskQuestion?
+    }
+
+    @ObservationIgnored var savedDraft: Draft?
+
+    var draft: Draft? {
+        if let savedDraft { return savedDraft }
+        guard let thread = source.thread, let batch = batches.first(where: { !$0.sending }),
+            answers != AskQuestions.seeded([:], for: batch.questions) || activeKey[batch.id] != nil
+        else { return nil }
+        var edits: [AskQuestion: AskAnswer] = [:]
+        for question in batch.questions { edits[question] = answers[question.key] }
+        let active = batch.questions.first { $0.key == activeKey[batch.id] }
+        return Draft(target: MutationTarget(thread), answers: edits, active: active)
+    }
+
     /// `send` writes the composed reply as the person's own message and
     /// returns that message's id; the composer's `sendText` is the production
     /// one.
@@ -63,6 +84,15 @@ public final class QuestionStore {
         let next = AskBatch.reconcile(batches, live: visible) {
             mintedBatches += 1
             return "ask-batch-\(mintedBatches)"
+        }
+        if let savedDraft, let thread = source.thread {
+            self.savedDraft = nil
+            if savedDraft.target == MutationTarget(thread), let batch = next.first {
+                for question in batch.questions {
+                    answers[question.key] = savedDraft.answers[question]
+                    if question == savedDraft.active { activeKey[batch.id] = question.key }
+                }
+            }
         }
         guard next != batches else { return }
         let tracked = Set(next.flatMap { $0.questions.map(\.key) })

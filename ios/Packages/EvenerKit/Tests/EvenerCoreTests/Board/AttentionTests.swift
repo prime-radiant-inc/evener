@@ -240,10 +240,10 @@ import Testing
         #expect(BoardState.shutDown.band == nil)
     }
 
-    @Test func anAwaitedReplyKeepsItsPlaceAheadOfWarningsAndRunningJobs() {
+    @Test func anAwaitedReplyWithRunningJobsUsesLiveOrderAlongsideWarnings() {
         let waiting = row("reply") { $0.state = "awaiting"; $0.awaitingAnswer = true; $0.runningJobCount = 2 }
         let warning = row("warning") { $0.state = "warning"; $0.updatedAt = at(1) }
-        #expect(bands([warning, waiting]).needsYou.map(\.ref) == ["reply", "warning"])
+        #expect(bands([warning, waiting]).needsYou.map(\.ref) == ["warning", "reply"])
         #expect(bands([waiting]).needsYou.first?.state == .awaitingAnswer)
         var busy = waiting
         busy.state = "active"
@@ -446,7 +446,7 @@ import Testing
             .bands(live: live, needsYou: needsYou)
     }
 
-    @Test func keepsOwnErrorsAheadOfQuestionsWhileDelegateFailuresStayOut() {
+    @Test func includesOwnErrorsWhileDelegateFailuresStayOut() {
         let settled = NavigationSubagentTally(running: 0, failed: 3, done: 0)
         let result = bands([
             row("question") { $0.state = "awaiting"; $0.askPending = true; $0.updatedAt = at(1); $0.subagents = settled },
@@ -455,12 +455,12 @@ import Testing
             row("working") { $0.state = "active"; $0.askPending = true; $0.subagents = settled },
             row("offline") { $0.state = "errored"; $0.offline = true; $0.askPending = true; $0.subagents = settled },
         ])
-        #expect(result.needsYou.map(\.ref) == ["error", "question", "approval"])
-        #expect(result.needsYou.map(\.state) == [.failed, .question, .approval])
+        #expect(result.needsYou.map(\.ref) == ["error", "approval", "question"])
+        #expect(result.needsYou.map(\.state) == [.failed, .approval, .question])
         #expect(result.working.map(\.ref) == ["working"])
     }
 
-    @Test func sortsNeedsYouByFailedThenBlockedThenTheRestOldestFirst() {
+    @Test func needsYouUsesTheUpdateWhenAHubOmitsCreationDates() {
         let live = [
             row("f-new") { $0.state = "errored"; $0.updatedAt = at(8) },
             row("f-old") { $0.state = "errored"; $0.updatedAt = at(7) },
@@ -471,10 +471,10 @@ import Testing
             row("r") { $0.state = "restartRequired"; $0.updatedAt = at(2) },
             row("w-old") { $0.state = "warning"; $0.updatedAt = at(1) },
         ]
-        #expect(bands(live).needsYou.map(\.ref) == ["f-old", "f-new", "q-old", "a", "q-new", "w-old", "r", "w-new"])
+        #expect(bands(live).needsYou.map(\.ref) == ["f-new", "f-old", "q-new", "a", "q-old", "w-new", "r", "w-old"])
     }
 
-    @Test func aWarningThatAsksSortsWithTheQuestionsButKeepsItsMark() {
+    @Test func aWarningThatAsksKeepsItsMark() {
         let result = bands([
             row("w-plain") { $0.state = "warning"; $0.updatedAt = at(5) },
             row("w-asking") { $0.state = "warning"; $0.askPending = true; $0.updatedAt = at(30) },
@@ -483,25 +483,25 @@ import Testing
         #expect(result.needsYou.first?.state == .warning)
     }
 
-    @Test func aRestartWithAStaleApprovalStaysInTheLastGroup() {
+    @Test func aRestartWithAStaleApprovalKeepsItsMarkAndOrder() {
         let result = bands([
             row("r-stale") { $0.state = "restartRequired"; $0.approvalPending = true; $0.updatedAt = at(1) },
             row("q") { $0.state = "awaiting"; $0.askPending = true; $0.updatedAt = at(30) },
             row("r-plain") { $0.state = "restartRequired"; $0.updatedAt = at(5) },
         ])
-        #expect(result.needsYou.map(\.ref) == ["q", "r-stale", "r-plain"])
+        #expect(result.needsYou.map(\.ref) == ["q", "r-plain", "r-stale"])
         #expect(result.needsYou.first { $0.ref == "r-stale" }?.state == .restartNeeded)
     }
 
-    @Test func anInferredApprovalSortsWithTheBlockedRows() {
+    @Test func anInferredApprovalKeepsItsLiveOrder() {
         let result = bands(
             [row("w") { $0.state = "warning"; $0.updatedAt = at(30) }, row("inferred") { $0.state = "active"; $0.updatedAt = at(1) }],
             [row("inferred") { $0.state = "active" }])
-        #expect(result.needsYou.map(\.ref) == ["inferred", "w"])
-        #expect(result.needsYou.first?.state == .approval)
+        #expect(result.needsYou.map(\.ref) == ["w", "inferred"])
+        #expect(result.needsYou.last?.state == .approval)
     }
 
-    @Test func ordersIdleNewestFirstAndKeepsTheHubsOrderForWorking() {
+    @Test func ordersIdleAndWorkingNewestFirst() {
         let result = bands(
             [
                 row("work-b") { $0.state = "active"; $0.updatedAt = at(1) },
@@ -512,7 +512,7 @@ import Testing
                 row("seen-new") { $0.updatedAt = at(4) },
             ],
             seen: { $0.ref.hasPrefix("seen") })
-        #expect(result.working.map(\.ref) == ["work-b", "work-a"])
+        #expect(result.working.map(\.ref) == ["work-a", "work-b"])
         #expect(result.idle.map(\.ref) == ["done-new", "seen-new", "seen-old", "done-old"])
         #expect(result.idle.map(\.unseen) == [true, false, false, true])
     }
@@ -553,7 +553,7 @@ import Testing
             [row("dead-new") { $0.turnEndedAt = at(10) }] + restsThatWillWake(hubFlag: hubFlag)
                 + [row("dead-old") { $0.turnEndedAt = at(1) }])
         #expect(result.working.isEmpty)
-        #expect(result.waiting.map(\.ref) == ["job", "children", "finished", "watch"])
+        #expect(result.waiting.map(\.ref) == ["children", "job", "watch", "finished"])
         #expect(result.waiting.allSatisfy { $0.state == .waiting })
         #expect(result.idle.map(\.ref) == ["dead-new", "dead-old"])
         #expect(result.needsYou.isEmpty)
@@ -575,7 +575,7 @@ import Testing
         #expect(result.waiting.first?.state == .waiting)
     }
 
-    @Test func leadsWorkingWithRunningTurnsStuckFirstAndFilesWaitingRestsNewestEndedFirst() {
+    @Test func aStuckSignalDoesNotReorderWorkOrMoveAWaitingRest() {
         let result = bands(
             [
                 row("wait-old") { $0.wakePending = true; $0.turnEndedAt = self.at(2); $0.updatedAt = self.at(20) },
@@ -590,8 +590,8 @@ import Testing
             activity: { ref in
                 ref.hasSuffix("-stuck") ? self.activity(ref, quietFor: SessionActivityRules.stuckAfter) : nil
             })
-        #expect(result.working.map(\.ref) == ["work-b-stuck", "work-a", "work-c"])
-        #expect(result.waiting.map(\.ref) == ["wait-new", "wait-mid-stuck", "wait-old"])
+        #expect(result.working.map(\.ref) == ["work-c", "work-b-stuck", "work-a"])
+        #expect(result.waiting.map(\.ref) == ["wait-old", "wait-new", "wait-mid-stuck"])
     }
 
     @Test func keepsASessionBlockedOnAPersonInNeedsYouWhateverWillWakeIt() {
@@ -665,7 +665,7 @@ import Testing
             quietForMs: quietFor.map { Int($0.components.seconds * 1000) }, latestIntent: intent)
     }
 
-    @Test func floatsStuckSessionsToTheTopOfWorkingInTheirOwnOrder() {
+    @Test func stuckSessionsKeepTheirPlaceAmongOtherWorkingSessions() {
         let live = ["work-a", "work-b-stuck", "work-c", "work-d-stuck"].enumerated().map { index, ref in
             row(ref) { $0.state = "active"; $0.updatedAt = self.at(index + 1) }
         }
@@ -674,11 +674,11 @@ import Testing
             activity: { ref in
                 ref.hasSuffix("-stuck") ? self.activity(ref, quietFor: SessionActivityRules.stuckAfter) : nil
             })
-        #expect(result.working.map(\.ref) == ["work-b-stuck", "work-d-stuck", "work-a", "work-c"])
-        #expect(bands(live).working.map(\.ref) == ["work-a", "work-b-stuck", "work-c", "work-d-stuck"])
+        #expect(result.working.map(\.ref) == ["work-d-stuck", "work-c", "work-b-stuck", "work-a"])
+        #expect(bands(live).working.map(\.ref) == result.working.map(\.ref))
     }
 
-    @Test func ordersIdleByTurnEndFallingBackToTheLastUpdate() {
+    @Test func turnEndDoesNotOverrideTheLiveOrder() {
         let result = bands(
             [
                 row("done-renamed") { $0.updatedAt = at(59); $0.turnEndedAt = at(10); $0.unseen = true },
@@ -693,9 +693,9 @@ import Testing
             seen: { $0.ref.hasPrefix("seen") })
         #expect(
             result.idle.map(\.ref) == [
-                "seen-ended", "done-ended", "done-older-hub", "done-renamed", "seen-garbled", "seen-renamed",
+                "done-renamed", "seen-renamed", "done-ended", "done-older-hub", "seen-garbled", "seen-ended",
             ])
-        #expect(result.needsYou.map(\.ref) == ["f-ended-late", "f-ended-early"])
+        #expect(result.needsYou.map(\.ref) == ["f-ended-early", "f-ended-late"])
     }
 
     @Test func sortsAMissingOrUnreadableUpdateAsTheOldest() {
@@ -706,8 +706,8 @@ import Testing
             row("failed-dated") { $0.state = "errored"; $0.updatedAt = at(10) },
             row("failed-missing") { $0.state = "errored" },
         ])
-        #expect(result.idle.map(\.ref) == ["done-dated", "done-garbled", "done-missing"])
-        #expect(result.needsYou.map(\.ref) == ["failed-missing", "failed-dated"])
+        #expect(result.idle.map(\.ref) == ["done-dated", "done-missing", "done-garbled"])
+        #expect(result.needsYou.map(\.ref) == ["failed-dated", "failed-missing"])
     }
 
     @Test func showsASessionThatNeedsYouPastTheLoadedLivePages() {

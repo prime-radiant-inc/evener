@@ -108,7 +108,11 @@ public final class SessionScope {
     @ObservationIgnored private var lastCheckpoint: ConversationCheckpoint?
     @ObservationIgnored private var savingStopped = false
 
-    init(ref: String, context: SessionScopeContext) {
+    var questionDraft: QuestionStore.Draft? {
+        deleted || thread.readFailure?.targetDeleted == true ? nil : questions.draft
+    }
+
+    init(ref: String, context: SessionScopeContext, questionDraft: QuestionStore.Draft? = nil) {
         self.ref = ref
         self.context = context
         let cache = context.cache
@@ -125,6 +129,7 @@ public final class SessionScope {
         let questions = QuestionStore(source: thread) { [composer] text in
             try composer.sendText(text).clientMutationId
         }
+        questions.savedDraft = questionDraft
         self.questions = questions
         composer.onTakenBack = { [weak questions] id in questions?.takeBack(id) }
         approvals = ApprovalStore(ref: ref, source: thread, transport: context.mutations.transport)
