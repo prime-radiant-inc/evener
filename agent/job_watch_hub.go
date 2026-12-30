@@ -26,11 +26,6 @@ const (
 	// against a healthy connection; the cost of waiting only for a rebind is an
 	// observation that never resumes.
 	hubWatchRetryDelay = 2 * time.Second
-	// hubWatchStateFailureLimit bounds the consecutive failed continuation
-	// reads a suspended watch retries before that recovery is exhausted, so a
-	// genuinely broken read path produces a notice instead of an indefinite
-	// retry loop.
-	hubWatchStateFailureLimit = 5
 	// hubWatchStateOutageBudget bounds how long the rebind loop keeps a watch
 	// armed through failed state reads or retryable rebind attempts, before
 	// connection recovery counts as exhausted and the watch ends durably with
@@ -544,7 +539,7 @@ func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.Ses
 		}
 	}
 	if m.CausalKnown && !complete {
-		cfg.conditionFires++
+		cfg.accounting.Match()
 	}
 	// The completion's dedup marker commits only after its terminal send
 	// persists (in the end retry below): a failed end leaves the watch
@@ -684,7 +679,7 @@ func (jm *jobManager) endHubWatch(watchID, reason string, completion *watchSendD
 		ended.endNotice = true
 	}
 	ended.allowAfterTerminalExpiry = true
-	deliveries := cfg.deliveries
+	deliveries := cfg.accounting.Deliveries()
 	jm.mu.Unlock()
 	if jm.testOnlyBeforeTerminalWatchSend != nil {
 		jm.testOnlyBeforeTerminalWatchSend()
@@ -1038,10 +1033,6 @@ func (s *Session) cancelHubWatch(id string) {
 	}
 }
 
-// hubWatchReadBudget bounds one observation-side operation, not the watch's
-// lifetime. State checks and continuation queries share this existing budget.
-const hubWatchReadBudget = 2 * time.Second
-
 // consumeHubWatch owns just a transport subscription. The job manager owns
 // durable watch state, delivery identities, provenance and restart teardown.
 // callerRef and callerInstance name the Manager whose binding admitted the
@@ -1072,29 +1063,18 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 	}
 	stateFailures := 0
 	var outageStart time.Time
-	var held *appwire.SnapshotIdentity
-	var epoch uint64
+	var history watch.HubHistory
 	observe := func(update appwire.SessionWatchUpdate) error {
 		if request.Scope == "top_level" {
 			return jm.onHubRoster(id, update)
 		}
-		if read := update.Snapshot; read != nil && read.Snapshot != nil {
-			sameHistory := held != nil && held.Incarnation == read.Snapshot.Incarnation && epoch == read.Epoch
-			if sameHistory && read.Snapshot.Length < held.Length {
-				return errors.New("answer continuation history identity changed")
-			}
-			// A same-target history rebuild replaces the window the held
-			// cut sampled. The snapshot branch below replays the fresh
-			// recorded window under the watch's own delivery dedup, so the
-			// held cut re-anchors on it instead of ending the watch
-			// (job-control.md: index contention or rebuilding recovers
-			// without re-registration).
-			cut := *read.Snapshot
-			held, epoch = &cut, read.Epoch
+		if err := history.Observe(update.Snapshot); err != nil {
+			return err
 		}
 		return jm.onHubObservationLookup(id, update, false, func(ref, instance, generation, ancestor, candidate string) (bool, error) {
-			if held == nil {
-				return false, errors.New("answer continuation has no history identity")
+			lookup, err := history.Continuation(ref, instance, generation, ancestor, candidate)
+			if err != nil {
+				return false, err
 			}
 			s.mu.Lock()
 			client := s.hubClient
@@ -1102,49 +1082,16 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 			if client == nil {
 				return false, errors.New("answer continuation transport unavailable")
 			}
-			query := &appwire.AnswerContinuationQuery{AncestorTurnID: ancestor, CandidateTurnID: candidate}
-			var result appwire.SessionOperationResponse
-			// The cut and epoch the verdict is answered against stay local to
-			// this lookup. Advancing the stream's held watermark from a fresh
-			// continuation cut would make a queued snapshot from the same
-			// rebuild look like a length regression and end a healthy watch.
-			cut, cutEpoch := held, epoch
-			for failures := 1; ; failures++ {
-				readCtx, cancel := context.WithTimeout(ctx, hubWatchReadBudget)
-				var err error
-				result, err = client.Invoke(readCtx, appwire.SessionOperationRequest{Read: &appwire.ThreadReadParams{Ref: ref, HeldSnapshot: cut, AnswerContinuation: query}})
+			for {
+				matches, retry, err := lookup.Read(ctx, client.Invoke)
 				if err == nil {
-					err = readCtx.Err()
+					jm.resumeHubWatch(id)
+					return matches, nil
 				}
-				cancel()
-				if ctx.Err() != nil {
-					return false, ctx.Err()
-				}
-				if err == nil {
-					break
-				}
-				if staleHubContinuationCut(err) {
-					// The index repair completed behind the retry and replaced
-					// the held cut. Keep the candidate: read the fresh cut and
-					// re-ask the same verdict against it. Waiting for a snapshot
-					// is not enough here because the rebuild's resync can be
-					// consumed while this lookup retries.
-					fresh, freshEpoch, freshErr := freshHubContinuationCut(ctx, client, ref, generation)
-					if freshErr == nil {
-						cut, cutEpoch = fresh, freshEpoch
-						continue
-					}
-					// A transient fresh-cut read uses the same bounded retry
-					// budget as the verdict call; the candidate stays intact.
-					err = freshErr
-				}
-				if !retryableHubContinuationRead(err) || failures >= hubWatchStateFailureLimit {
+				if !retry {
 					return false, err
 				}
 				jm.suspendHubWatch(id)
-				// Retain this exact query and held cut, not a newer snapshot that
-				// may no longer contain the failed terminal candidate. Only call
-				// failures retry, never missing or incompatible evidence below.
 				select {
 				case <-ctx.Done():
 					return false, ctx.Err()
@@ -1154,19 +1101,6 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 					return false, context.Canceled
 				}
 			}
-			read := result.Read
-			if read == nil {
-				return false, errors.New("answer continuation response missing")
-			}
-			if read.Thread.Evener.Ref != ref || read.Thread.Evener.InstanceID != instance || read.BootGeneration != generation || read.Epoch != cutEpoch || read.Snapshot == nil || read.Snapshot.Incarnation != cut.Incarnation || read.Snapshot.Length < cut.Length {
-				return false, fmt.Errorf("answer continuation response identity mismatch: ref=%t instance=%t boot=%t epoch=%d/%d snapshot=%+v held=%+v", read.Thread.Evener.Ref == ref, read.Thread.Evener.InstanceID == instance, read.BootGeneration == generation, read.Epoch, cutEpoch, read.Snapshot, cut)
-			}
-			verdict := read.AnswerContinuation
-			if verdict == nil || verdict.AncestorTurnID != ancestor || verdict.CandidateTurnID != candidate {
-				return false, errors.New("answer continuation response omitted requested verdict")
-			}
-			jm.resumeHubWatch(id)
-			return verdict.Matches, nil
 		})
 	}
 	for {
@@ -1225,7 +1159,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 			// "ended unexpectedly" arm a successful read would have reached,
 			// instead of parking on a signal that only fires on a rebind.
 			var recoveryErr error
-			stateCtx, cancel := context.WithTimeout(ctx, hubWatchReadBudget)
+			stateCtx, cancel := context.WithTimeout(ctx, watch.HubReadBudget)
 			state, err := client.State(stateCtx)
 			cancel()
 			if err == nil {
@@ -1357,73 +1291,6 @@ func (s *Session) hubWatchStateOutageBudget() time.Duration {
 		return s.cfg.testOnly.hubWatchStateOutageBudget
 	}
 	return hubWatchStateOutageBudget
-}
-
-// The daemon maps an untyped index-lock error to InternalError. Retry that
-// ambiguous read failure finitely, but do not retry typed permanent history or
-// request errors. Response evidence is validated outside this retry boundary.
-func retryableHubContinuationRead(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) || appwire.IsTransportFailure(err) {
-		return true
-	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		return false
-	}
-	data, _ := appwire.DecodedErrorData(wire.Data)
-	switch data.EvenerErrorInfo {
-	case appwire.ErrorTranscriptIndexLocked, appwire.ErrorTranscriptIndexRebuilding:
-		return true
-	case "", appwire.ErrorInternal, appwire.ErrorSessionUnavailable, appwire.ErrorActionUnavailable:
-		return wire.Code == appwire.CodeInternalError || wire.Code == appwire.CodeUnavailable
-	default:
-		return false
-	}
-}
-
-// staleHubContinuationCut reports the typed answer for a held cut that no
-// longer addresses the current history. Unlike a transient read failure it is
-// not retryable against the same cut: the caller keeps the watch armed and asks
-// again against the next snapshot's fresh cut.
-func staleHubContinuationCut(err error) bool {
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		return false
-	}
-	data, _ := appwire.DecodedErrorData(wire.Data)
-	return data.EvenerErrorInfo == appwire.ErrorTranscriptItemCursorStale
-}
-
-// freshHubContinuationCut reads the authoritative latest cut after a held cut
-// has gone stale. The caller re-asks the same continuation verdict against it,
-// so a rebuild that lands mid-lookup does not discard the candidate while the
-// watch waits for a snapshot that may never arrive.
-func freshHubContinuationCut(ctx context.Context, client SessionHubClient, ref, generation string) (*appwire.SnapshotIdentity, uint64, error) {
-	readCtx, cancel := context.WithTimeout(ctx, hubWatchReadBudget)
-	defer cancel()
-	// A session-operation Read is a status read: it rejects IncludeTurns on
-	// the real connection. The turns operation with no cursor serves the
-	// latest page with the snapshot identity this recovery needs.
-	request := appwire.SessionOperationRequest{Turns: &appwire.ThreadTurnsListParams{Ref: ref, ItemLimit: 1}}
-	if err := request.Validate(); err != nil {
-		return nil, 0, err
-	}
-	result, err := client.Invoke(readCtx, request)
-	if err == nil {
-		err = readCtx.Err()
-	}
-	if err != nil {
-		return nil, 0, err
-	}
-	page := result.Turns
-	if page == nil || page.Snapshot == nil {
-		return nil, 0, errors.New("fresh continuation cut missing")
-	}
-	if page.BootGeneration != "" && page.BootGeneration != generation {
-		return nil, 0, errors.New("fresh continuation cut target replaced")
-	}
-	cut := *page.Snapshot
-	return &cut, page.Epoch, nil
 }
 
 // A server refusing the request or its selector cannot be repaired by another

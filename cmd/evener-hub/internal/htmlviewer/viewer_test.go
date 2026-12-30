@@ -216,8 +216,7 @@ func TestBrowserPolicies(t *testing.T) {
 	}
 	mux.HandleFunc("GET /viewer-absent", withPolicy(false))
 	mux.HandleFunc("GET /viewer-report-only", withPolicy(true))
-	// The enforcing viewer with its high-entropy client hints withheld: the
-	// boundary proof must not depend on version evidence.
+	// Rendering must not depend on high-entropy client hints.
 	mux.HandleFunc("GET /viewer-withheld", func(w http.ResponseWriter, r *http.Request) {
 		serveVariant(w, r, func(header http.Header) {
 			header.Set("Permissions-Policy", header.Get("Permissions-Policy")+", ch-ua-high-entropy-values=()")

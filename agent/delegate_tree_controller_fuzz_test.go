@@ -104,10 +104,10 @@ func firstDelegateControllerBinding(c *delegateTreeController, requireReady bool
 	ids := delegateControllerSortedIDs(c.durable)
 	for _, id := range ids {
 		live := c.live[id]
-		if live == nil || live.binding == nil || requireReady && !live.binding.ready {
+		if live == nil || live.binding == nil || requireReady && !live.binding.Ready() {
 			continue
 		}
-		return live.binding.lease, true
+		return live.binding.Lease(), true
 	}
 	return delegateLease{}, false
 }
@@ -162,7 +162,7 @@ func assertDelegateControllerFuzzInvariants(t *testing.T, c *delegateTreeControl
 		}
 		live := c.live[id]
 		if live != nil && live.binding != nil {
-			if !aggregate.CurrentRunOpen || live.binding.lease.delegateID != id || live.binding.lease.generation != aggregate.Generation {
+			if !aggregate.CurrentRunOpen || live.binding.Lease().delegateID != id || live.binding.Lease().generation != aggregate.Generation {
 				t.Fatalf("delegate %s binding %#v does not match durable aggregate %#v", id, live.binding, aggregate)
 			}
 			if aggregate.Trigger == delegatestore.TriggerAttention {

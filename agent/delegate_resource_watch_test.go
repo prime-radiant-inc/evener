@@ -167,8 +167,7 @@ func TestDelegateWatch_ParentGrantIsNonTransitive(t *testing.T) {
 	parent := &Session{id: "child-dlg_parent"}
 	c.mu.Lock()
 	c.durable["dlg_parent"].Descriptor.ParentWatchGranted = true
-	c.live["dlg_parent"].runtime = parent
-	c.live["dlg_parent"].binding.runtime = parent
+	c.live["dlg_parent"].bindFixtureRuntime(parent)
 	c.mu.Unlock()
 	childLease := delegateLease{delegateID: "dlg_child", generation: 1}
 	if _, err := c.ResolveParentWatchSource(delegateActor{lease: &childLease}); err == nil {
@@ -603,7 +602,7 @@ func TestDelegateWatch_ConcurrentRedrainsClaimSupersededAckOnce(t *testing.T) {
 	old, newer, originalAppend := seedSupersededStableWatchAckFailure(t, fixture, fs)
 	cfg := fixture.onlyWatchConfig(t)
 	fixture.sourceJM.mu.Lock()
-	deliveriesBefore := cfg.deliveries
+	deliveriesBefore := cfg.accounting.Deliveries()
 	fixture.sourceJM.mu.Unlock()
 
 	oldAckEntered := make(chan struct{}, 2)
@@ -658,7 +657,7 @@ func TestDelegateWatch_ConcurrentRedrainsClaimSupersededAckOnce(t *testing.T) {
 		t.Fatalf("concurrent old source acknowledgements = %d, want exactly 1", got)
 	}
 	fixture.sourceJM.mu.Lock()
-	deliveriesAfter := cfg.deliveries
+	deliveriesAfter := cfg.accounting.Deliveries()
 	fixture.sourceJM.mu.Unlock()
 	if deliveriesAfter != deliveriesBefore+1 {
 		t.Fatalf("concurrent old delivery budget = %d, want %d", deliveriesAfter, deliveriesBefore+1)
@@ -1008,8 +1007,7 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 		}
 		receiver.attachTranscript(receiverWriter, nil)
 		fixture.controller.mu.Lock()
-		fixture.controller.live["dlg_receiver"].runtime = receiver
-		fixture.controller.live["dlg_receiver"].binding.runtime = receiver
+		fixture.controller.live["dlg_receiver"].bindFixtureRuntime(receiver)
 		fixture.controller.mu.Unlock()
 		if _, err := fixture.sourceJM.configureWatch(watch.Request{
 			Source:               "dlg_source",
@@ -1206,8 +1204,9 @@ func TestDelegateWatch_RestartReplaysANoticeBearingFrameUnchanged(t *testing.T) 
 	// so the frame this test delivers carries the notice.
 	fixture.sourceJM.mu.Lock()
 	seeded := time.Now().UTC()
-	for i := range watchBackstopFires {
-		cfg.recentDeliveries = append(cfg.recentDeliveries, seeded.Add(-time.Duration(i+1)*time.Second))
+	for i := range 60 {
+		at := seeded.Add(-time.Duration(i+1) * time.Second)
+		cfg.accounting.Notify(at, at)
 	}
 	fixture.sourceJM.mu.Unlock()
 
@@ -1401,8 +1400,7 @@ func newStableWatchRuntimeBase(t *testing.T, rootFS afero.Fs) *stableWatchRuntim
 	root.attachTranscript(writer, nil)
 	controller.mu.Lock()
 	controller.rootRuntime = root
-	controller.live["dlg_source"].runtime = source
-	controller.live["dlg_source"].binding.runtime = source
+	controller.live["dlg_source"].bindFixtureRuntime(source)
 	controller.mu.Unlock()
 	fixture := &stableWatchRuntimeFixture{
 		controller: controller, root: root, source: source,
@@ -1566,7 +1564,7 @@ func TestStableWatchBoundarySettleWakesOwnerForEnvelopeRefresh(t *testing.T) {
 	cfg := fixture.onlyWatchConfig(t)
 
 	fixture.sourceJM.mu.Lock()
-	before := cfg.deliveries
+	before := cfg.accounting.Deliveries()
 	fixture.sourceJM.mu.Unlock()
 
 	if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); err != nil {
@@ -1574,7 +1572,7 @@ func TestStableWatchBoundarySettleWakesOwnerForEnvelopeRefresh(t *testing.T) {
 	}
 
 	fixture.sourceJM.mu.Lock()
-	after := cfg.deliveries
+	after := cfg.accounting.Deliveries()
 	fixture.sourceJM.mu.Unlock()
 	if after != before+1 {
 		t.Fatalf("watch deliveries = %d, want %d after the boundary drain settled the frame", after, before+1)

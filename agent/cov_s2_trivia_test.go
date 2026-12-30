@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -34,73 +33,5 @@ func TestS2Cov_JobNotifications(t *testing.T) {
 	out := delivery.Notifications[watchSendSettlement](in)
 	if len(out) != 2 || out[0].JobID != "j1" || out[1].JobID != "j2" {
 		t.Fatalf("out = %+v, want the two unwrapped notifications", out)
-	}
-}
-
-func TestS2Cov_SanitizeSessionName(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		in, want string
-	}{
-		{"  Fix Flaky Test  ", "Fix Flaky Test"},
-		{`"Quoted Title"`, "Quoted Title"},
-		{`" "0`, "0"},
-		{"Trailing Punctuation!!!", "Trailing Punctuation"},
-		{"0`!", "0"},
-		{"a  b   c", "a b c"},
-		{strings.Repeat("A", 80), strings.Repeat("A", sessionNameMaxRunes)},
-		{strings.Repeat("0", sessionNameMaxRunes-1) + "`0", strings.Repeat("0", sessionNameMaxRunes-1)},
-	}
-	for _, tc := range cases {
-		if got := sanitizeSessionName(tc.in); got != tc.want {
-			t.Fatalf("sanitizeSessionName(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
-func TestS2Cov_TrimForSessionNamer(t *testing.T) {
-	t.Parallel()
-	if got := trimForSessionNamer("  short  "); got != "short" {
-		t.Fatalf("short = %q, want short", got)
-	}
-	long := strings.Repeat("x", 5000)
-	got := trimForSessionNamer(long)
-	if !strings.HasSuffix(got, "...[truncated]") {
-		t.Fatalf("long input not truncated: %q", got[len(got)-20:])
-	}
-	if len([]rune(got)) != 4000+len([]rune("\n...[truncated]")) {
-		t.Fatalf("truncated length = %d runes", len([]rune(got)))
-	}
-}
-
-func TestS2Cov_SessionNameSourceLabel(t *testing.T) {
-	t.Parallel()
-	if got := sessionNameSourceLabel(sessionNameSourceCompaction); got != "compaction" {
-		t.Fatalf("compaction label = %q", got)
-	}
-	if got := sessionNameSourceLabel(sessionNameSourcePrompt); got != "prompt" {
-		t.Fatalf("prompt label = %q", got)
-	}
-	if got := sessionNameSourceLabel("anything-else"); got != "prompt" {
-		t.Fatalf("default label = %q, want prompt", got)
-	}
-}
-
-func TestS2Cov_SessionNamerModelGuards(t *testing.T) {
-	t.Parallel()
-	// Nil profile: every accessor returns the empty / disabled value.
-	if sessionNamerEnabled(nil) {
-		t.Fatal("nil profile should not enable the namer")
-	}
-	if got := sessionNamerModel(nil); got != "" {
-		t.Fatalf("sessionNamerModel(nil) = %q, want empty", got)
-	}
-	if got := configuredSessionNamerModel(nil); got != "" {
-		t.Fatalf("configuredSessionNamerModel(nil) = %q, want empty", got)
-	}
-	// A profile with no configured cheap model falls back to the active model.
-	p := NewOpenAIProfile("gpt-5.2")
-	if got := sessionNamerModel(p); got != "gpt-5.2" {
-		t.Fatalf("sessionNamerModel = %q, want gpt-5.2 fallback", got)
 	}
 }

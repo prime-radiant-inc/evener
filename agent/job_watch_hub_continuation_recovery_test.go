@@ -66,15 +66,7 @@ func newContinuationRecoveryFixture(t *testing.T, replay bool) *continuationReco
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	index, err := transcriptindex.Open(path, filepath.Join(t.TempDir(), "index"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = index.Close() })
-	window, err := index.Latest(20)
-	if err != nil {
-		t.Fatal(err)
-	}
+	index, window := openWatchReplay(t, path, 20)
 	scope := appwire.SessionObservationMetadata{Ref: "local:worker", InstanceID: "instance", GenerationID: "7@worker"}
 	snapshot := &appwire.ThreadReadResponse{BootGeneration: scope.GenerationID, Epoch: 3, Snapshot: &appwire.SnapshotIdentity{Incarnation: window.Incarnation, Length: window.Length}, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: scope.Ref, InstanceID: scope.InstanceID, ActiveTurnID: "A"}}}
 	var winner appwire.ThreadItem

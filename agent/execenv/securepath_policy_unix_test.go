@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/gittest"
 )
 
 // wantDenial fails unless err is a file-tool denial of the given kind.
@@ -210,5 +211,98 @@ func TestFileToolsJudgeTheReportedPath(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A config may include a file by a path through a linked folder. The file tools
+// keep the link and the file as they are and write everything else, by the path
+// the project was opened at, by a relative path and by the real path.
+func TestFileToolsWriteBesideAnIncludeThroughALinkedParent(t *testing.T) {
+	for _, mode := range []sandbox.Mode{sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted} {
+		t.Run(mode.String(), func(t *testing.T) {
+			base := realTempDir(t)
+			data, parent := filepath.Join(base, "data", "me"), filepath.Join(base, "me")
+			if err := os.MkdirAll(filepath.Join(data, "project", "kept"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			opened := filepath.Join(parent, "project")
+			for link, target := range map[string]string{parent: data, filepath.Join(data, "project", "folder"): "kept"} {
+				if err := os.Symlink(target, link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gittest.Run(t, opened, "init", "-q")
+			for _, included := range []string{"shared.cfg", "folder/other.cfg"} {
+				if err := os.WriteFile(filepath.Join(opened, included), []byte("[user]\n\tname = x\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				gittest.Run(t, opened, "config", "--add", "include.path", filepath.Join(opened, included))
+			}
+			env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: mode}, sbTestHost(realTempDir(t)), opened)
+			for _, dir := range []string{opened, "", filepath.Join(data, "project")} {
+				for _, file := range []string{"main.go", "kept/main.go"} {
+					if _, err := env.WriteFile(filepath.Join(dir, file), "package main\n"); err != nil {
+						t.Errorf("writing %s: %v", filepath.Join(dir, file), err)
+					}
+				}
+				for _, held := range []string{"shared.cfg", "kept/other.cfg", "folder/other.cfg", "folder", ".git/config"} {
+					if _, err := env.WriteFile(filepath.Join(dir, held), "x"); err == nil {
+						t.Errorf("wrote %s", filepath.Join(dir, held))
+					}
+				}
+			}
+		})
+	}
+}
+
+// The file tools open a chosen root with no symlink in its path: a workspace
+// that is now a link to somewhere else is refused rather than followed.
+func TestFileToolsRefuseAWorkspaceThatIsNowALink(t *testing.T) {
+	laneA, _, home := twoLanes(t)
+	env := NewLocalExecutionEnvironment(laneA)
+	env.Sandbox = resolvedAt(t, home, laneA, sandbox.ModeWorkspaceWrite)
+
+	elsewhere := evalSym(t, t.TempDir())
+	if err := os.Rename(laneA, laneA+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, laneA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.WriteFile(filepath.Join(laneA, "written"), "x"); err == nil {
+		t.Error("a write through a workspace that is now a link succeeded")
+	}
+	if _, err := os.Lstat(filepath.Join(elsewhere, "written")); !os.IsNotExist(err) {
+		t.Errorf("a write landed behind the link: %v", err)
+	}
+}
+
+// An extra writable root missing when the policy was built and created since
+// as a link is never written through.
+func TestFileToolsRefuseAMissingExtraRootCreatedAsALink(t *testing.T) {
+	laneA, _, home := twoLanes(t)
+	base := evalSym(t, t.TempDir())
+	extra, outside := filepath.Join(base, "extra"), filepath.Join(base, "outside")
+	if err := os.Mkdir(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	net := true
+	rp, err := sandbox.Resolve(
+		sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, Network: &net, ExtraWritableRoots: []string{extra}},
+		sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true},
+		laneA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := NewLocalExecutionEnvironment(laneA)
+	env.Sandbox = &rp
+	if err := os.Symlink(outside, extra); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.WriteFile(filepath.Join(extra, "written"), "x"); err == nil {
+		t.Error("a write through an extra root created as a link succeeded")
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "written")); !os.IsNotExist(err) {
+		t.Errorf("a write landed behind the link: %v", err)
 	}
 }

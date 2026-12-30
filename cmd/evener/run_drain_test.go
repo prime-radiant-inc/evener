@@ -3,14 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/llm"
 )
 
@@ -291,4 +294,171 @@ func chainedShellDrainScenario(t *testing.T, tweak func(*runConfig)) *scriptedPr
 		t.Fatalf("model requests = %d, want exactly five", got)
 	}
 	return adapter
+}
+
+func scriptedDelegateCallWithAllowance(id, task string, allowance int) llm.Response {
+	args, _ := json.Marshal(map[string]any{"prompt": task, "delegation_allowance": allowance})
+	return scriptedToolCalls(llm.ToolCallData{ID: id, Name: "delegate", Arguments: args, Type: "function"})
+}
+
+// TestRunDrainsNestedDelegateSubtree is the roborev nested regression: a
+// one-shot run whose root delegate (a coordinator) itself fire-and-returns a
+// worker delegate must drain the WHOLE subtree before Close(). If the drain
+// only watched the root's own jobs it could quiesce once the coordinator went
+// idle and let Close() cancel the still-running worker.
+//
+// root --delegate(allowance=1)--> coordinator --delegate--> worker (writes file)
+func TestRunDrainsNestedDelegateSubtree(t *testing.T) {
+	tmp := t.TempDir()
+	workerArtifact := filepath.Join(tmp, "worker-artifact.txt")
+
+	const (
+		rootPrompt = "ROOT-BUILD-PROMPT"
+		coordTask  = "COORD-TASK coordinate the worker"
+		workerTask = "WORKER-TASK write the artifact"
+		finalMsg   = "BUILD-COMPLETE"
+	)
+
+	step := func(req llm.Request) llm.Response {
+		text := requestFullText(req)
+		delivered := requestDeliveredText(req)
+		switch {
+		case strings.Contains(text, rootPrompt):
+			// Root coordinator.
+			switch {
+			case strings.Contains(delivered, "<delegate-notification"):
+				return scriptedCommunicate(finalMsg)
+			case strings.Contains(text, "COORD-TASK"):
+				return scriptedCommunicate("root waiting on coordinator")
+			default:
+				return scriptedDelegateCallWithAllowance("del_coord", coordTask, 1)
+			}
+		case strings.Contains(text, "COORD-TASK"):
+			// Mid-tree coordinator: delegate the worker, then wait for it.
+			switch {
+			case strings.Contains(delivered, "<delegate-notification"):
+				return scriptedCommunicate("coordinator done")
+			case strings.Contains(text, "WORKER-TASK"):
+				return scriptedCommunicate("coordinator waiting on worker")
+			default:
+				return scriptedDelegateCall("del_worker", workerTask)
+			}
+		default:
+			// Worker: write the artifact, then report done.
+			if _, err := os.Stat(workerArtifact); err != nil {
+				return scriptedToolCalls(scriptedWriteFileCall("ww_1", workerArtifact, "artifact"))
+			}
+			return scriptedCommunicate("worker wrote artifact")
+		}
+	}
+
+	installRunScriptedProvider(t, &scriptedProvider{name: "openai", steps: repeatedSteps(40, step)})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var stdout, stderr bytes.Buffer
+	err := run(ctx, runConfig{
+		prompt:           rootPrompt + ": delegate a coordinator that delegates a worker; report BUILD-COMPLETE when the whole tree finishes.",
+		model:            "openai/gpt-test",
+		workDir:          tmp,
+		verbose:          true,
+		maxSubagentDepth: -1,
+		stdout:           &stdout,
+		stderr:           &stderr,
+	})
+	if err != nil {
+		t.Fatalf("run: %v\nstderr tail: %s", err, tailString(stderr.String(), 2000))
+	}
+
+	if _, statErr := os.Stat(workerArtifact); statErr != nil {
+		t.Fatalf("expected nested worker artifact %s to exist (subtree drained, worker not killed); stat err: %v", workerArtifact, statErr)
+	}
+	if !strings.Contains(stdout.String(), finalMsg) {
+		t.Fatalf("expected stdout to contain %q (whole subtree drained back to root); got stdout=%q", finalMsg, stdout.String())
+	}
+	if strings.Contains(stderr.String(), "stopped_by_parent") {
+		t.Fatalf("a subtree job was SIGKILLed by Close() (stopped_by_parent) instead of draining; stderr tail: %s", tailString(stderr.String(), 2000))
+	}
+}
+
+func tailString(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[len(s)-n:]
+}
+
+// The root's answer in `evener run` is its latest accepted report. A drain
+// turn driven by a finished delegate either reports again, and the new report
+// wins, or ends without a report, and the earlier report stands and the run
+// still succeeds.
+func TestRunAnswerIsTheRootsLatestReport(t *testing.T) {
+	tests := []struct {
+		name          string
+		afterDelegate llm.Response
+		want          string
+	}{
+		{"drain turn reports again", scriptedCommunicate("REPORT_B"), "REPORT_B"},
+		{"drain turn ends in bare text", llm.Response{Message: llm.Assistant("housekeeping")}, "REPORT_A"},
+		{"drain turn gets empty responses", llm.Response{Message: llm.Assistant("")}, "REPORT_A"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			childArtifact := filepath.Join(tmp, "child-artifact.txt")
+			const rootPrompt = "ROOT-REPORT-PROMPT"
+			// The delegate waits at a gate that opens when the drain starts,
+			// so the root has reported A before any completion can reach it.
+			gate := filepath.Join(tmp, "drain-started")
+			releaseOnDrainStart(t, func() {
+				if err := os.WriteFile(gate, []byte("go\n"), 0o600); err != nil {
+					t.Errorf("open gate: %v", err)
+				}
+			}, nil)
+			gateWait := ": GATE-WAIT; while [ ! -f " + shellquote.Literal(gate) + " ]; do sleep 0.02; done"
+			notified := false
+			step := func(req llm.Request) llm.Response {
+				text := requestFullText(req)
+				if strings.Contains(text, rootPrompt) {
+					switch {
+					case strings.Contains(requestDeliveredText(req), "<delegate-notification"):
+						notified = true
+						return tt.afterDelegate
+					case strings.Contains(text, "CHILD-TASK"):
+						return scriptedCommunicate("REPORT_A")
+					default:
+						return scriptedDelegateCall("del_1", "CHILD-TASK write the artifact")
+					}
+				}
+				if !strings.Contains(text, "GATE-WAIT") {
+					return scriptedToolCalls(scriptedForegroundShellCall("gate_1", gateWait))
+				}
+				if _, err := os.Stat(childArtifact); err != nil {
+					return scriptedToolCalls(scriptedWriteFileCall("cw_1", childArtifact, "artifact"))
+				}
+				return scriptedCommunicate("child wrote artifact")
+			}
+			installRunScriptedProvider(t, &scriptedProvider{name: "openai", steps: repeatedSteps(24, step)})
+
+			var stdout, stderr bytes.Buffer
+			err := run(context.Background(), runConfig{
+				prompt:           rootPrompt + ": delegate, report, then handle its completion.",
+				model:            "openai/gpt-test",
+				workDir:          tmp,
+				maxSubagentDepth: -1,
+				stdout:           &stdout,
+				stderr:           &stderr,
+			})
+			if err != nil {
+				t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
+			}
+			if !notified {
+				t.Fatalf("the delegate's completion never reached the root as a drain turn\nstderr: %s", stderr.String())
+			}
+			if got := strings.TrimSpace(stdout.String()); got != tt.want {
+				t.Fatalf("stdout = %q, want %q", got, tt.want)
+			}
+		})
+	}
 }

@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
@@ -12,7 +13,7 @@ import (
 // manager mutex while taking delegateTreeController.mu. Live paths release
 // the manager mutex before taking sub.mu or calling into a child's Session.
 type subagentManager struct {
-	mu       tracedMutex
+	mu       locktrace.Mutex
 	children children.Registry[*subagent]
 	// testBeforeReconstructionWait observes the exact parent-close join boundary.
 	// Nil in production.
@@ -28,16 +29,16 @@ const (
 	subagentLockRule        = "subagent.mu"
 )
 
-func newSubagentManager(tracer *lockTracer) *subagentManager {
+func newSubagentManager(tracer *locktrace.Tracer) *subagentManager {
 	return &subagentManager{
-		mu: tracedMutex{rule: subagentManagerLockRule, tracer: tracer},
+		mu: locktrace.Mutex{Rule: subagentManagerLockRule, Tracer: tracer},
 	}
 }
 
 // childLock reports to the manager's tracer. A notification drive turn
 // holds the child's mutex while taking Session.mu.
-func (m *subagentManager) childLock() tracedMutex {
-	return tracedMutex{rule: subagentLockRule, tracer: m.mu.tracer}
+func (m *subagentManager) childLock() locktrace.Mutex {
+	return locktrace.Mutex{Rule: subagentLockRule, Tracer: m.mu.Tracer}
 }
 
 // track registers a subagent under its id.

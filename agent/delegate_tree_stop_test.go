@@ -268,8 +268,7 @@ func TestDelegateControllerStopPreservesOwnerDeliveryOutsideSubtree(t *testing.T
 	seedDelegateControllerDelivery(t, c, "dlg_child")
 	parentRuntime := &Session{}
 	c.mu.Lock()
-	c.live["dlg_parent"].runtime = parentRuntime
-	c.live["dlg_parent"].binding.runtime = parentRuntime
+	c.live["dlg_parent"].bindFixtureRuntime(parentRuntime)
 	c.mu.Unlock()
 	parentLease := delegateLease{delegateID: "dlg_parent", generation: 1}
 	if _, _, _, err := c.StopSubtree(delegateActor{lease: &parentLease}, "dlg_child"); err != nil {
@@ -443,7 +442,7 @@ func TestDelegateControllerStopReconcilesRecoveryRequiredSettlementFailure(t *te
 		t.Fatalf("StopSubtree: %v", err)
 	}
 	c.mu.Lock()
-	runtime := c.live[lease.delegateID].binding.runtime
+	runtime := c.live[lease.delegateID].binding.Runtime()
 	c.mu.Unlock()
 	reportFinalizeTailDone(t, c, lease, runtime)
 	c.mu.Lock()

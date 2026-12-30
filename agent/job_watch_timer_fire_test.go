@@ -61,8 +61,8 @@ func TestRepeatTimer_FiresEveryIntervalWithNote(t *testing.T) {
 	if !ok {
 		t.Fatalf("repeat timer %s left the live set", res.WatchID)
 	}
-	if cfg.deliveries != 3 {
-		t.Fatalf("deliveries = %d, want 3", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 3 {
+		t.Fatalf("deliveries = %d, want 3", cfg.accounting.Deliveries())
 	}
 }
 
@@ -163,11 +163,11 @@ func TestUnfiredWatchExcuseFollowsConditionFires(t *testing.T) {
 
 	// Fired once, then ticked many times: no longer unfired, so not an excuse.
 	jm.mu.Lock()
-	cfg.conditionFires = 1
-	cfg.deliveries = 60
+	cfg.accounting = watchAccounting(60)
+	cfg.accounting.Match()
 	jm.mu.Unlock()
 	if jm.hasLiveUnfiredWatchOnTarget(jobID) {
-		t.Fatalf("a watch with %d tick deliveries and one match still excused its target", cfg.deliveries)
+		t.Fatalf("a watch with %d tick deliveries and one match still excused its target", cfg.accounting.Deliveries())
 	}
 }
 

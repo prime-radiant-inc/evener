@@ -420,11 +420,7 @@ func seedControllerRun(t *testing.T, c *delegateTreeController, delegateID strin
 	c.mu.Lock()
 	_, err := c.appendLocked(delegateControllerRunStartedEvent(delegateID, 1, delegatestore.TriggerInitial, time.Unix(10, 0).UTC()))
 	if err == nil {
-		c.live[delegateID] = &delegateLiveState{binding: &delegateRuntimeBinding{
-			lease:  lease,
-			cancel: func() {},
-			ready:  true,
-		}}
+		c.live[delegateID] = &delegateLiveState{binding: readyDelegateBinding(lease, nil)}
 	}
 	c.mu.Unlock()
 	if err != nil {
@@ -594,11 +590,7 @@ func TestDelegateLaneHandoffDisposesNestedLaneUnderParentFence(t *testing.T) {
 		delegateControllerRunStartedEvent(nestedID, 1, delegatestore.TriggerInitial, time.Unix(10, 0).UTC()),
 	)
 	if err == nil {
-		c.live[nestedID] = &delegateLiveState{binding: &delegateRuntimeBinding{
-			lease:  lease,
-			cancel: func() {},
-			ready:  true,
-		}}
+		c.live[nestedID] = &delegateLiveState{binding: readyDelegateBinding(lease, nil)}
 		c.turnsInUse++
 	}
 	c.mu.Unlock()

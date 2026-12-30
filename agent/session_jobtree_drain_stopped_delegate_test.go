@@ -68,7 +68,7 @@ func newWedgedDelegateFixtureIn(t *testing.T, delegateID string, turnEndsProcess
 	// and the stop fence this fixture exists to demonstrate would be invisible.
 	c.live[delegateID] = &delegateLiveState{
 		runtime:              child,
-		binding:              &delegateRuntimeBinding{lease: lease, runtime: child, cancel: func() {}, ready: true},
+		binding:              readyDelegateBinding(lease, child),
 		activityAt:           clk.Now(),
 		productiveActivityAt: clk.Now(),
 	}

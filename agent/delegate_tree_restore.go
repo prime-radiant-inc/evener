@@ -515,9 +515,8 @@ func (c *delegateTreeController) reconcileRecoveryRequiredStopLocked() (delegate
 		if _, covered := stop.members[lease.delegateID]; !covered {
 			continue
 		}
-		aggregate := c.durable[lease.delegateID]
-		live := c.live[lease.delegateID]
-		if aggregate == nil || aggregate.Generation != lease.generation || !aggregate.CurrentRunOpen || aggregate.Phase != delegatestore.PhaseStopping || aggregate.PendingStopSeq != stop.requestSeq || live == nil || live.binding == nil || live.binding.lease != lease || !live.recoveryRequired {
+		aggregate, live, err := c.exactLeaseLocked(lease)
+		if err != nil || aggregate.Phase != delegatestore.PhaseStopping || aggregate.PendingStopSeq != stop.requestSeq || !live.recoveryRequired {
 			continue
 		}
 		if live.recoveryRunnerPending {
@@ -1161,7 +1160,7 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 		if aggregate == nil || !aggregate.CurrentRunOpen || aggregate.Generation != lease.generation {
 			continue
 		}
-		if live := c.live[lease.delegateID]; live != nil && live.binding != nil && live.binding.lease == lease {
+		if live := c.live[lease.delegateID]; live != nil && live.binding != nil && live.binding.Lease() == lease {
 			remaining = append(remaining, lease)
 			continue
 		}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
@@ -378,18 +379,20 @@ func (c *delegateTreeController) AttachRuntime(lease delegateLease, runtime *Ses
 	if err != nil {
 		return err
 	}
-	if runtime == nil || aggregate.Phase != delegatestore.PhaseRunning || aggregate.PendingStopSeq != 0 || live.recoveryRequired || live.binding.ready && aggregate.Trigger != delegatestore.TriggerAttention {
+	if runtime == nil || aggregate.Phase != delegatestore.PhaseRunning || aggregate.PendingStopSeq != 0 || live.recoveryRequired || live.binding.Ready() && aggregate.Trigger != delegatestore.TriggerAttention {
 		return errDelegateTargetBusy
 	}
-	if live.runtime != nil && live.runtime != runtime || live.binding.runtime != nil && live.binding.runtime != runtime {
+	if live.runtime != nil && live.runtime != runtime {
 		return errDelegateTargetBusy
 	}
 	ownerID, _, err := c.runtimeOwnerLocked(runtime)
 	if err != nil || ownerID != "" && ownerID != lease.delegateID {
 		return errDelegateTargetBusy
 	}
+	if !live.binding.Attach(runtime) {
+		return errDelegateTargetBusy
+	}
 	c.setResidentRuntimeLocked(live, runtime)
-	live.binding.runtime = runtime
 	c.evidenceVersion++
 	return nil
 }
@@ -398,7 +401,7 @@ func (c *delegateTreeController) runtimeOwnerLocked(runtime *Session) (string, *
 	var ownerID string
 	var owner *delegateLiveState
 	for id, candidate := range c.live {
-		if candidate == nil || candidate.runtime != runtime && (candidate.binding == nil || candidate.binding.runtime != runtime) {
+		if candidate == nil || candidate.runtime != runtime && (candidate.binding == nil || candidate.binding.Runtime() != runtime) {
 			continue
 		}
 		if owner != nil && ownerID != id {
@@ -417,13 +420,11 @@ func (c *delegateTreeController) BeginStartInput(lease delegateLease) (delegateI
 	if err != nil {
 		return delegateInputClaim{}, err
 	}
-	if aggregate.Phase != delegatestore.PhaseRunning || aggregate.PendingStopSeq != 0 || live.recoveryRequired || live.binding.ready || live.binding.runtime == nil || live.binding.inputClaim != 0 || aggregate.Trigger == delegatestore.TriggerAttention {
+	if aggregate.Phase != delegatestore.PhaseRunning || aggregate.PendingStopSeq != 0 || live.recoveryRequired || aggregate.Trigger == delegatestore.TriggerAttention || !live.binding.ClaimInput(&c.inputClaims, c.nextToken+1) {
 		return delegateInputClaim{}, errDelegateTargetBusy
 	}
 	c.nextToken++
 	claim := delegateInputClaim{lease: lease, token: c.nextToken}
-	c.inputClaims[claim.token] = lease
-	live.binding.inputClaim = claim.token
 	c.evidenceVersion++
 	return claim, nil
 }
@@ -438,25 +439,25 @@ func (c *delegateTreeController) CompleteStartInput(claim delegateInputClaim, co
 			cancel()
 		}
 	}()
-	lease, exists := c.inputClaims[claim.token]
-	if claim.token == 0 || !exists || lease != claim.lease {
+	lease := claim.lease
+	if !c.inputClaims.Holds(claim.token, lease) {
 		return delegateMutationPlans{}, errDelegateStaleLease
 	}
 	aggregate, live, err := c.exactLeaseLocked(lease)
 	if err != nil {
 		return delegateMutationPlans{}, err
 	}
-	if live.binding.inputClaim != claim.token {
+	canStart := aggregate.Phase == delegatestore.PhaseRunning && !live.recoveryRequired && aggregate.Trigger != delegatestore.TriggerAttention
+	result := live.binding.CompleteInput(&c.inputClaims, claim.token, committed && canStart)
+	if result == children.StaleInput {
 		return delegateMutationPlans{}, errDelegateStaleLease
 	}
-	delete(c.inputClaims, claim.token)
-	live.binding.inputClaim = 0
 	if aggregate.Phase == delegatestore.PhaseStopping {
 		plans, generationCancel, _, finishErr := c.finishStoppedStartLocked(lease, live)
 		cancel = generationCancel
 		return plans, finishErr
 	}
-	if aggregate.Phase != delegatestore.PhaseRunning || live.recoveryRequired || live.binding.ready || live.binding.runtime == nil || aggregate.Trigger == delegatestore.TriggerAttention {
+	if !canStart || result == children.InputUnavailable {
 		return delegateMutationPlans{}, errDelegateTargetBusy
 	}
 	if !committed {
@@ -465,7 +466,6 @@ func (c *delegateTreeController) CompleteStartInput(claim delegateInputClaim, co
 		cancel = generationCancel
 		return plans, finishErr
 	}
-	live.binding.ready = true
 	live.activityAt = c.now()
 	live.productiveActivityAt = live.activityAt
 	c.evidenceVersion++
@@ -491,7 +491,7 @@ func (c *delegateTreeController) FailCommittedStart(lease delegateLease, failure
 		claimable := false
 		if runtimeForClose != nil && live.binding != nil {
 			ownerID, owner, ownerErr := c.runtimeOwnerLocked(runtimeForClose)
-			claimable = ownerErr == nil && ownerID == lease.delegateID && owner == live && live.runtime == runtimeForClose && live.binding.runtime == runtimeForClose
+			claimable = ownerErr == nil && ownerID == lease.delegateID && owner == live && live.runtime == runtimeForClose && live.binding.Runtime() == runtimeForClose
 		}
 		plans, generationCancel, disposition, finishErr := c.finishStoppedStartLocked(lease, live)
 		cancel = generationCancel
@@ -507,7 +507,7 @@ func (c *delegateTreeController) FailCommittedStart(lease delegateLease, failure
 		return plans, claimedForClose, &delegateCommittedStartFailureError{disposition: disposition, cause: finishErr}
 	}
 	closeReason = strings.TrimSpace(closeReason)
-	if closeReason == "" || aggregate.Phase != delegatestore.PhaseRunning || live.recoveryRequired || live.binding.ready {
+	if closeReason == "" || aggregate.Phase != delegatestore.PhaseRunning || live.recoveryRequired || live.binding.Ready() {
 		return delegateMutationPlans{}, false, errDelegateTargetBusy
 	}
 	terminal, finish := c.committedStartFailureBatch(lease, failure)
@@ -545,7 +545,7 @@ func (c *delegateTreeController) FailCommittedRestart(lease delegateLease, failu
 		cancel = generationCancel
 		return plans, finishErr
 	}
-	if aggregate.Phase != delegatestore.PhaseRunning || live.recoveryRequired || live.binding.ready {
+	if aggregate.Phase != delegatestore.PhaseRunning || live.recoveryRequired || live.binding.Ready() {
 		return delegateMutationPlans{}, errDelegateTargetBusy
 	}
 	terminal, finish := c.committedStartFailureBatch(lease, failure)
@@ -694,7 +694,7 @@ func (c *delegateTreeController) ReserveStart(actor delegateActor, delegateID st
 	// reported quiescence, so it can't take another generation yet. Refusing
 	// here, under the lock the start commits under, leaves nothing written.
 	if finalizing := c.finalizingLocked(delegateID); finalizing != nil {
-		return nil, delegateFinalizingError{released: finalizing.released}
+		return nil, delegateFinalizingError{released: finalizing.Released()}
 	}
 	for _, existing := range c.reservations {
 		if existing.delegateID == delegateID {
@@ -887,16 +887,10 @@ func (c *delegateTreeController) commitStart(reservation *delegateStartReservati
 		c.live[record.delegateID] = live
 	}
 	lease := delegateLease{delegateID: record.delegateID, generation: record.generation}
-	requirement := delegateCompletionReportRequired
-	if record.trigger == delegatestore.TriggerAttention {
-		requirement = delegateCompletionAttentionOnly
-	}
 	live.binding = &delegateRuntimeBinding{
-		lease:    lease,
-		runtime:  record.runtime,
-		cancel:   record.cancel,
-		ready:    record.trigger == delegatestore.TriggerAttention,
-		evidence: &delegateGenerationEvidence{requirement: requirement},
+		Generation: children.Bind(lease, record.runtime, record.trigger == delegatestore.TriggerAttention),
+		cancel:     record.cancel,
+		evidence:   children.NewEvidence[delegateFinish](record.trigger),
 	}
 	if record.runtime != nil {
 		c.setResidentRuntimeLocked(live, record.runtime)
@@ -928,16 +922,14 @@ func (c *delegateTreeController) commitStart(reservation *delegateStartReservati
 
 func (c *delegateTreeController) releaseGenerationLocked(lease delegateLease) context.CancelFunc {
 	live := c.live[lease.delegateID]
-	if live == nil || live.binding == nil || live.binding.lease != lease {
+	if live == nil || live.binding == nil || live.binding.Lease() != lease {
 		return nil
 	}
 	cancel := live.binding.cancel
-	if live.binding.inputClaim != 0 {
-		delete(c.inputClaims, live.binding.inputClaim)
-	}
+	live.binding.AbandonInput(&c.inputClaims)
 	c.dropRuntimeClaimsForMembersLocked(map[string]struct{}{lease.delegateID: {}})
-	if live.binding.runtime != nil {
-		c.setResidentRuntimeLocked(live, live.binding.runtime)
+	if live.binding.Runtime() != nil {
+		c.setResidentRuntimeLocked(live, live.binding.Runtime())
 	}
 	live.binding = nil
 	// A steer accepted under the covering stop outlives the generation it was

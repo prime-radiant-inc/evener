@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
-	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -80,156 +83,6 @@ func reverseSessionError(t *testing.T, ownerError error) WireError {
 	case <-t.Context().Done():
 		t.Fatal("reverse response did not arrive")
 		return WireError{}
-	}
-}
-
-func TestSessionToolsClosedOperationUnion(t *testing.T) {
-	for _, raw := range []string{`{}`, `{"discover":{},"read":{"ref":"local:a"}}`, `{"fetch":{"ref":"local:a","fetchCursor":"item"},"turns":{"ref":"local:a"}}`, `{"fetch":{"ref":"local:a","fetchCursor":"item"},"jobOutput":{"jobId":"job"}}`, `{"method":"thread/read"}`, `{"discover":{},"caller":"local:forged"}`, `{"read":{"ref":"local:a","includeTurns":true}}`, `{"read":{"ref":"local:a","subscribe":true}}`} {
-		t.Run(raw, func(t *testing.T) {
-			var request SessionOperationRequest
-			if err := json.Unmarshal([]byte(raw), &request); err == nil {
-				t.Fatalf("accepted %s", raw)
-			}
-		})
-	}
-	for _, raw := range []string{
-		`{"discover":{"sourceIds":["local"],"limit":5}}`,
-		`{"read":{"ref":"local:a"}}`,
-		`{"turns":{"ref":"local:a","turnWindow":{"latest":1},"itemTypes":["messages"]}}`,
-		`{"fetch":{"ref":"local:a","fetchCursor":"item"}}`,
-	} {
-		var request SessionOperationRequest
-		if err := json.Unmarshal([]byte(raw), &request); err != nil {
-			t.Fatalf("rejected %s: %v", raw, err)
-		}
-	}
-}
-
-func TestSessionFetchResponseCarriesRangedCanonicalItem(t *testing.T) {
-	want := SessionOperationResponse{Fetch: &SessionFetchResponse{
-		Position:    ThreadItemPosition{Entry: 7, Item: 2},
-		Version:     4,
-		TotalLength: 260_000,
-		Offset:      180_000,
-		Data:        "Y2Fub25pY2Fs",
-		FetchCursor: "next-range",
-	}}
-	encoded, err := json.Marshal(want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got SessionOperationResponse
-	if err := json.Unmarshal(encoded, &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Fetch == nil || *got.Fetch != *want.Fetch {
-		t.Fatalf("fetch response = %+v, want %+v", got.Fetch, want.Fetch)
-	}
-}
-
-func TestSessionOperationRequestAcceptsOnlyMessagesShapedWindowContentSelection(t *testing.T) {
-	yes, no := true, false
-	for _, test := range []struct {
-		name    string
-		content ThreadContentParams
-		valid   bool
-	}{
-		{
-			name: "messages only",
-			content: ThreadContentParams{
-				IncludeThinking: &no, IncludeToolCalls: &no, IncludeToolCallIntents: &no,
-				IncludeSystemMessages: &no, IncludeDiagnostics: &no,
-			},
-			valid: true,
-		},
-		{
-			name: "explicit conversation",
-			content: ThreadContentParams{
-				IncludeConversation: &yes, IncludeThinking: &no, IncludeToolCalls: &no,
-				IncludeToolCallIntents: &no, IncludeSystemMessages: &no, IncludeDiagnostics: &no,
-			},
-			valid: true,
-		},
-		{name: "thinking only exclusion", content: ThreadContentParams{IncludeThinking: &no}},
-		{
-			name: "conversation excluded",
-			content: ThreadContentParams{
-				IncludeConversation: &no, IncludeThinking: &no, IncludeToolCalls: &no,
-				IncludeToolCallIntents: &no, IncludeSystemMessages: &no, IncludeDiagnostics: &no,
-			},
-		},
-		{
-			name: "tool calls included",
-			content: ThreadContentParams{
-				IncludeThinking: &no, IncludeToolCalls: &yes, IncludeToolCallIntents: &no,
-				IncludeSystemMessages: &no, IncludeDiagnostics: &no,
-			},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			request := SessionOperationRequest{Turns: &ThreadTurnsListParams{
-				ThreadContentParams: test.content,
-				Ref:                 "local:session",
-				ItemLimit:           10,
-				TurnWindow:          &ThreadTurnWindow{Latest: 2},
-			}}
-			err := request.Validate()
-			if (err == nil) != test.valid {
-				t.Fatalf("Validate error = %v, valid = %t", err, test.valid)
-			}
-			if err != nil {
-				var wire WireError
-				if !errors.As(err, &wire) {
-					t.Fatalf("Validate error = %T %v, want typed wire error", err, err)
-				}
-				data, ok := DecodedErrorData(wire.Data)
-				if !ok || data.EvenerErrorInfo != ErrorInvalidParams {
-					t.Fatalf("Validate error data = %#v, want invalid params", wire.Data)
-				}
-				return
-			}
-			normalized, err := NormalizeSessionOperationRequest(request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if normalized.Turns.ThreadContentParams != (ThreadContentParams{}) || !slices.Equal(normalized.Turns.ItemTypes, []string{"messages"}) {
-				t.Fatalf("normalized turns = %+v, want exact messages selector", normalized.Turns)
-			}
-		})
-	}
-}
-
-func TestSessionOperationRequestWindowGrammar(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		raw   string
-		valid bool
-	}{
-		{"legacy", `{"turns":{"ref":"local:a"}}`, true},
-		{"latest", `{"turns":{"ref":"local:a","turnWindow":{"latest":2}}}`, true},
-		{"turn", `{"turns":{"ref":"local:a","turnWindow":{"turn":"turn_m2"}}}`, true},
-		{"since", `{"turns":{"ref":"local:a","turnWindow":{"since":"turn_m2","limit":3}}}`, true},
-		{"before", `{"turns":{"ref":"local:a","turnWindow":{"before":{"turnId":"turn_m2","limit":3}}}}`, true},
-		{"selectors", `{"turns":{"ref":"local:a","turnWindow":{"latest":1},"itemTypes":["messages","reasoning","commandExecution"],"previewBytes":256,"messageBytes":512,"windowBudgetBytes":1024,"itemLimit":40}}`, true},
-		{"empty_window", `{"turns":{"ref":"local:a","turnWindow":{}}}`, false},
-		{"zero_latest", `{"turns":{"ref":"local:a","turnWindow":{"latest":0}}}`, false},
-		{"mixed_window", `{"turns":{"ref":"local:a","turnWindow":{"latest":1,"turn":"turn_m2"}}}`, false},
-		{"since_without_limit", `{"turns":{"ref":"local:a","turnWindow":{"since":"turn_m2"}}}`, false},
-		{"before_without_turn", `{"turns":{"ref":"local:a","turnWindow":{"before":{"limit":3}}}}`, false},
-		{"before_without_limit", `{"turns":{"ref":"local:a","turnWindow":{"before":{"turnId":"turn_m2"}}}}`, false},
-		{"types_without_window", `{"turns":{"ref":"local:a","itemTypes":["messages"]}}`, false},
-		{"bounds_without_window", `{"turns":{"ref":"local:a","previewBytes":256}}`, false},
-		{"negative_bound", `{"turns":{"ref":"local:a","turnWindow":{"latest":1},"messageBytes":-1}}`, false},
-		{"item_limit_over_max", `{"turns":{"ref":"local:a","turnWindow":{"latest":1},"itemLimit":41}}`, false},
-		{"unknown_item_type", `{"turns":{"ref":"local:a","turnWindow":{"latest":1},"itemTypes":["unknown"]}}`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var request SessionOperationRequest
-			err := json.Unmarshal([]byte(tc.raw), &request)
-			if (err == nil) != tc.valid {
-				t.Fatalf("valid=%v, want %v: %v", err == nil, tc.valid, err)
-			}
-		})
 	}
 }
 
@@ -391,6 +244,10 @@ type gatedSessionReplyTransport struct {
 	closes  int
 }
 
+func newGatedSessionReplyTransport() *gatedSessionReplyTransport {
+	return &gatedSessionReplyTransport{started: make(chan struct{}, 1), closed: make(chan struct{})}
+}
+
 type failedSessionReplyTransport struct{ *gatedSessionReplyTransport }
 
 func (*failedSessionReplyTransport) Send(context.Context, Message) error {
@@ -427,7 +284,7 @@ func (g *gatedSessionReplyTransport) Close() error {
 func TestSessionToolsReplyWriteBudgetClassifiesTransmissionBoundary(t *testing.T) {
 	for _, bound := range []bool{false, true} {
 		t.Run(fmt.Sprintf("bound=%t", bound), func(t *testing.T) {
-			transport := &gatedSessionReplyTransport{started: make(chan struct{}, 1), closed: make(chan struct{})}
+			transport := newGatedSessionReplyTransport()
 			client := NewClient(transport)
 			if bound {
 				client.SetSessionTools(SessionBinding{BindingID: "binding"}, nil)
@@ -464,7 +321,7 @@ func TestSessionToolsReplyWriteBudgetClassifiesTransmissionBoundary(t *testing.T
 }
 
 func TestSessionToolsBindingCancellationStopsAcceptedWrite(t *testing.T) {
-	transport := &gatedSessionReplyTransport{started: make(chan struct{}, 1), closed: make(chan struct{})}
+	transport := newGatedSessionReplyTransport()
 	client := NewClient(transport)
 	client.SetSessionTools(SessionBinding{BindingID: "binding"}, nil)
 	defer client.sessionTools.cancel()
@@ -482,7 +339,7 @@ func TestSessionToolsBindingCancellationStopsAcceptedWrite(t *testing.T) {
 }
 
 func TestSessionToolsFailedReplyRetiresClientAndPendingCalls(t *testing.T) {
-	inner := &gatedSessionReplyTransport{started: make(chan struct{}, 1), closed: make(chan struct{})}
+	inner := newGatedSessionReplyTransport()
 	client := NewClient(&failedSessionReplyTransport{gatedSessionReplyTransport: inner})
 	client.SetSessionTools(SessionBinding{BindingID: "binding"}, nil)
 	client.pendingMu.Lock()
@@ -517,7 +374,7 @@ func TestSessionToolsFailedReplyRetiresClientAndPendingCalls(t *testing.T) {
 }
 
 func TestSessionToolsCanceledObservationDoesNotRetireHealthyConnection(t *testing.T) {
-	transport := &gatedSessionReplyTransport{started: make(chan struct{}, 1), closed: make(chan struct{})}
+	transport := newGatedSessionReplyTransport()
 	client := NewClient(transport)
 	client.SetSessionTools(SessionBinding{BindingID: "binding"}, nil)
 	defer client.sessionTools.cancel()
@@ -541,7 +398,7 @@ func TestSessionToolsCanceledObservationDoesNotRetireHealthyConnection(t *testin
 }
 
 func TestSessionToolsReplyWaitingForSlotStopsOnClientClose(t *testing.T) {
-	transport := &gatedSessionReplyTransport{started: make(chan struct{}, 1), closed: make(chan struct{})}
+	transport := newGatedSessionReplyTransport()
 	client := NewClient(transport)
 	client.Start(t.Context())
 	if err := client.acquireSendSlot(t.Context()); err != nil {
@@ -574,5 +431,84 @@ func TestSessionToolsReplyWaitingForSlotStopsOnClientClose(t *testing.T) {
 	transport.mu.Unlock()
 	if sends != 0 {
 		t.Fatalf("closed connection wrote %d replies", sends)
+	}
+}
+
+// The barrier delays a real WebSocket send after the client accepts the frame.
+type observationWriteBarrier struct {
+	Transport
+	started chan context.Context
+	release chan struct{}
+}
+
+func (b *observationWriteBarrier) Send(ctx context.Context, msg Message) error {
+	if msg.Notification != nil && msg.Notification.Method == NotificationRuntimeSessionObservation {
+		b.started <- ctx
+		<-b.release
+	}
+	return b.Transport.Send(ctx, msg)
+}
+
+func TestSessionToolsObservationWriteSurvivesWatchCancellation(t *testing.T) {
+	accepted := make(chan *WSTransport, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("accept: %v", err)
+			return
+		}
+		accepted <- NewWSTransport(conn)
+	}))
+	defer server.Close()
+	transport, err := DialWebSocket(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := <-accepted
+	barrier := &observationWriteBarrier{Transport: transport, started: make(chan context.Context, 1), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(barrier.release) })
+	defer release()
+	client := NewClient(barrier)
+	client.SetSessionTools(SessionBinding{BindingID: "binding"}, nil)
+	client.Start(t.Context())
+	defer client.Close()       //nolint:errcheck // test cleanup
+	defer peer.conn.CloseNow() //nolint:errcheck // test cleanup
+	watchCtx, cancelWatch := context.WithCancel(t.Context())
+	defer cancelWatch()
+	written := make(chan error, 1)
+	go func() {
+		written <- client.sendSessionFrameOrClose(watchCtx, NotificationMessage(NotificationRuntimeSessionObservation, SessionRuntimeObservation{BindingID: "binding", WatchID: "watch", Ended: true}))
+	}()
+	writeCtx := <-barrier.started
+	cancelWatch()
+	if err := writeCtx.Err(); err != nil {
+		t.Errorf("watch cancellation interrupted the accepted transport write: %v", err)
+	}
+	release()
+	if err := <-written; err != nil {
+		t.Fatalf("observation write after cancellation: %v", err)
+	}
+	observation, err := peer.Recv(t.Context())
+	if err != nil || observation.Notification == nil || observation.Notification.Method != NotificationRuntimeSessionObservation {
+		t.Fatalf("observation on real websocket = %+v, err=%v", observation, err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		var reply ManagerView
+		err := client.Request(t.Context(), MethodRuntimeSessionState, SessionRuntimeRequest{BindingID: "binding"}, &reply)
+		if err == nil && (reply.Ref != "local:workspace" || !reply.Manager) {
+			t.Errorf("state on retained websocket = %+v", reply)
+		}
+		result <- err
+	}()
+	request, err := peer.Recv(t.Context())
+	if err != nil || request.Request == nil || request.Request.Method != MethodRuntimeSessionState {
+		t.Fatalf("state request on retained websocket = %+v, err=%v", request, err)
+	}
+	if err := peer.Send(t.Context(), ResponseMessage(request.Request.ID, ManagerView{Ref: "local:workspace", Manager: true})); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("state on retained websocket: %v", err)
 	}
 }

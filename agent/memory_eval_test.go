@@ -24,6 +24,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/auth/openai"
@@ -1110,9 +1111,9 @@ func TestMemoryEvalTerminalFailure(t *testing.T) {
 		c, p := memoryEvalFixtureClient(t, b, &memoryEvalAdapter{})
 		var calls atomic.Int32
 		cause := transientRateLimit429()
-		// Override the external adapter only, keeping nameSession's real retry policy.
+		// Override the external adapter only, keeping naming.Infer's real retry policy.
 		c.Register(&memoryEvalFailureAdapter{cause: cause, calls: &calls})
-		_, err := nameSession(context.Background(), c, p, sessionNameSourcePrompt, "opaque-terminal-703", "", noNamerSleep)
+		_, err := naming.Infer(context.Background(), c, p, naming.SourcePrompt, "opaque-terminal-703", "", noNamerSleep)
 		b.active.Wait()
 		if err == nil || calls.Load() != 1 {
 			t.Errorf("auxiliary infrastructure retried, calls=%d error=%v", calls.Load(), err)

@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/memoryview"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -138,11 +139,11 @@ func (s *Session) liveWatchStatuses() []WatchStatusInfo {
 	return rows
 }
 func (s *Session) launchCompactionNamer(ctx context.Context, turn schema.Turn) {
-	s.launchCompactionNamerGated(ctx, turn, ungatedFoldRevision)
+	s.launchCompactionNamerGated(ctx, turn, naming.UngatedFoldRevision)
 }
 
 func (s *Session) nameSessionFromCompactionTurn(ctx context.Context, turn schema.Turn) error {
-	return s.nameSessionFromCompactionTurnGated(ctx, turn, ungatedFoldRevision)
+	return s.nameSessionFromCompactionTurnGated(ctx, turn, naming.UngatedFoldRevision)
 }
 
 func (s *Session) readMemoryIndex(scope string) memoryview.Projection {

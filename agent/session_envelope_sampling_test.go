@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
@@ -261,7 +263,7 @@ func TestEverySamplingRelevantMutexIsClassified(t *testing.T) {
 		{"closeDeadline", reflect.TypeFor[closeDeadline]()},
 		{"children.Drain", reflect.TypeFor[children.Drain]()},
 		{"eventStream", reflect.TypeFor[eventStream]()},
-		{"executionAnnouncements", reflect.TypeFor[executionAnnouncements]()},
+		{"executionAnnouncements", reflect.TypeFor[conversation.ExecutionAnnouncements]()},
 		{"subagent", reflect.TypeFor[subagent]()},
 	}
 
@@ -361,7 +363,7 @@ func mutexFieldNames(typ reflect.Type) []string {
 	mutex := reflect.TypeFor[sync.Mutex]()
 	rwMutex := reflect.TypeFor[sync.RWMutex]()
 	// Blocking on a traced lock is blocking on the mutex it wraps.
-	traced := reflect.TypeFor[tracedMutex]()
+	traced := reflect.TypeFor[locktrace.Mutex]()
 	tracedRW := reflect.TypeFor[tracedRWMutex]()
 	var names []string
 	for field := range typ.Fields() {

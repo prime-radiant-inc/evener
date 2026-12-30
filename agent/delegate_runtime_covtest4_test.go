@@ -40,8 +40,7 @@ func TestCovAbortOwedDelegateBootstrap(t *testing.T) {
 		root.subagents.track(sub)
 		lease := delegateLease{delegateID: delegateID, generation: 1}
 		controller.mu.Lock()
-		controller.live[delegateID].binding.runtime = child
-		controller.live[delegateID].runtime = child
+		controller.live[delegateID].bindFixtureRuntime(child)
 		descriptor := controller.durable[delegateID].Descriptor
 		controller.mu.Unlock()
 		return owedBootstrapRuntime{

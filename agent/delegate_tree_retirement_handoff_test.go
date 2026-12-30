@@ -179,7 +179,7 @@ func TestRetirementDelegateStopDriverHandoff(t *testing.T) {
 			}
 			retirementAwait(t, adapter.entered)
 			tree.mu.Lock()
-			lease := tree.live[d.DelegateID].binding.lease
+			lease := tree.live[d.DelegateID].binding.Lease()
 			tree.mu.Unlock()
 			work, err := tree.BeginShellWork(lease)
 			if err != nil {

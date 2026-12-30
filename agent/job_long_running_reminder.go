@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // longRunningJobNextDue returns the instant run next earns a silence reminder,
@@ -33,7 +34,7 @@ func longRunningJobNextDue(run *runningJob) (time.Time, bool) {
 // already exhausted) cannot schedule a goal-hold check-in either. Callers must
 // hold jm.mu.
 func (jm *jobManager) goalHoldJobNextDueLocked(run *runningJob) (time.Time, bool) {
-	if !jm.goalHoldActive || run == nil || !isOwnedDrainJob(run.rec, jm.sessionID) || !runningShellGuaranteesFutureWakeLocked(run) || run.isTransitioningLocked() {
+	if !jm.goalHoldActive || run == nil || !job.OwnedShell(run.rec, jm.sessionID) || !runningShellGuaranteesFutureWakeLocked(run) || run.isTransitioningLocked() {
 		return time.Time{}, false
 	}
 	if run.goalHoldRemindersSent == 0 {

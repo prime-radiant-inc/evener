@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/rendezvous"
@@ -408,211 +409,6 @@ func TestRemoteIdleNavigationPreservesWhetherSessionHasRun(t *testing.T) {
 	}
 }
 
-func TestAppThreadTreeEntriesPreserveRemoteLineageAndKind(t *testing.T) {
-	meta, _, ok := appThreadTreeEntries(appwire.Thread{
-		ID:     "child",
-		Source: "remote",
-		Evener: appwire.EvenerThread{
-			Ref:       "remote:child",
-			ParentRef: "remote:parent",
-			Kind:      "subagent",
-		},
-	})
-	if !ok {
-		t.Fatal("appThreadTreeEntries rejected remote subagent")
-	}
-	if meta.ID != "remote:child" || meta.ParentSessionID != "remote:parent" || !meta.IsSubagent {
-		t.Fatalf("remote subagent metadata = %+v", meta)
-	}
-}
-
-// A remote host's session carries its unanswered question and its blocked
-// escalation cards into the live entry, as a local session's probe does, so
-// its rows show them and the approval promotes it into NeedsYou.
-func TestAppThreadTreeEntriesCarryRemoteAskAndApproval(t *testing.T) {
-	cards := []appwire.SandboxEscalationRequested{
-		{ThreadID: "thread-remote", Ref: "remote:thread-remote", EscalationID: "esc_1", Tool: "write_file", Kind: "file_tool", DeniedPath: "/srv/docs/a.md"},
-		{ThreadID: "thread-remote", Ref: "remote:thread-remote", EscalationID: "esc_2", Tool: "edit_file", Kind: "file_tool", DeniedPath: "/srv/docs/b.md"},
-	}
-	_, entry, ok := appThreadTreeEntries(appwire.Thread{
-		ID:     "thread-remote",
-		Source: "remote",
-		Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
-		Evener: appwire.EvenerThread{Ref: "remote:thread-remote", AskPending: true, PendingEscalations: cards},
-	})
-	if !ok {
-		t.Fatal("appThreadTreeEntries rejected a valid remote thread")
-	}
-	if !entry.PendingAsk {
-		t.Fatalf("entry = %+v, want the remote question carried", entry)
-	}
-	if !entry.PendingEscalation || !slices.Equal(entry.PendingEscalations, cards) {
-		t.Fatalf("entry flag %v, cards %+v; want the flag and both cards in raise order", entry.PendingEscalation, entry.PendingEscalations)
-	}
-
-	_, quiet, ok := appThreadTreeEntries(appwire.Thread{
-		ID:     "thread-quiet",
-		Source: "remote",
-		Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
-		Evener: appwire.EvenerThread{Ref: "remote:thread-quiet"},
-	})
-	if !ok {
-		t.Fatal("appThreadTreeEntries rejected a valid remote thread")
-	}
-	if quiet.PendingAsk || quiet.PendingEscalation || len(quiet.PendingEscalations) != 0 {
-		t.Fatalf("entry = %+v, want no question and no approval on a working remote row", quiet)
-	}
-}
-
-// A remote row's live entry carries the same thread-row facts a local probe
-// does — the ask flag, cards, jobs, watches, turn end and tasks, and the row
-// summary fields beside them — because both read the one shared reader (#2638).
-// Before that reader, the remote tree built these fields by hand and dropped
-// the ones below it did not list.
-func TestAppThreadTreeEntriesCarryTheSharedThreadRowFacts(t *testing.T) {
-	ended := time.Date(2026, 9, 29, 10, 0, 0, 0, time.UTC)
-	tally := appwire.SubagentTally{Running: 1, Failed: 1, Done: 2}
-	activity := &appwire.ThreadActivity{Minutes: []int{1, 2, 3}, LastActivityAt: ended.UnixMilli()}
-	tasks := &appwire.TaskAggregate{Total: 3, Done: 1, Current: &appwire.TaskSummary{ID: 2, Description: "Resume the migration"}}
-	question := &appwire.PendingQuestion{Question: "keep or drop?", Options: []string{"keep", "drop"}, Count: 1}
-	failure := &appwire.ThreadFailure{Title: "Provider error"}
-	thread := appwire.Thread{
-		ID: "thread-remote", Source: "remote", ModelProvider: "gpt-5.6",
-		Status: appwire.ThreadStatus{Type: appwire.ThreadStatusAwaiting},
-		Evener: appwire.EvenerThread{
-			Ref:             "remote:thread-remote",
-			AskPending:      true,
-			PendingQuestion: question,
-			Failure:         failure,
-			Profile:         "codex-jesse-fsck.com",
-			LastMessage:     "the opening line",
-			Tasks:           tasks,
-			Activity:        activity,
-			Subagents:       &tally,
-			LastTurnEndedAt: ended.UnixMilli(),
-			Diagnostics: &appwire.EvenerDiagnostics{
-				Jobs: []appwire.EvenerJobInfo{
-					{JobID: "job-live", JobType: "shell", Status: "running"},
-					{JobID: "job-done", JobType: "shell", Status: "completed"},
-				},
-				Watches: []appwire.EvenerWatchInfo{{ID: "watch-a", Source: "timer"}},
-			},
-		},
-	}
-	_, entry, ok := appThreadTreeEntries(thread)
-	if !ok {
-		t.Fatal("appThreadTreeEntries rejected a valid remote thread")
-	}
-	if entry.Status != appwire.ThreadStatusAwaiting {
-		t.Errorf("entry status = %q, want %q", entry.Status, appwire.ThreadStatusAwaiting)
-	}
-	if !entry.PendingAsk || entry.PendingQuestion == nil || entry.PendingQuestion.Question != "keep or drop?" {
-		t.Errorf("entry ask = %v/%+v, want the row's pending question", entry.PendingAsk, entry.PendingQuestion)
-	}
-	if entry.Failure == nil || entry.Failure.Title != "Provider error" {
-		t.Errorf("entry failure = %+v, want the row's failure", entry.Failure)
-	}
-	if got := entry.RunningJobs; len(got) != 1 || got[0].JobID != "job-live" {
-		t.Errorf("entry running jobs = %+v, want only job-live", got)
-	}
-	if got := entry.CompletedJobs; len(got) != 1 || got[0].JobID != "job-done" {
-		t.Errorf("entry completed jobs = %+v, want only job-done", got)
-	}
-	if len(entry.Watches) != 1 || entry.Watches[0].ID != "watch-a" {
-		t.Errorf("entry watches = %+v, want watch-a", entry.Watches)
-	}
-	if entry.Subagents != tally {
-		t.Errorf("entry subagents = %+v, want %+v", entry.Subagents, tally)
-	}
-	if !entry.LastTurnEndedAt.Equal(ended) {
-		t.Errorf("entry turn end = %v, want %v", entry.LastTurnEndedAt, ended)
-	}
-	if entry.Tasks == nil || entry.Tasks.Total != 3 {
-		t.Errorf("entry tasks = %+v, want the row's task progress", entry.Tasks)
-	}
-	if entry.Activity == nil || len(entry.Activity.Minutes) != 3 {
-		t.Errorf("entry activity = %+v, want the row's sample", entry.Activity)
-	}
-	if entry.Profile != "codex-jesse-fsck.com" || entry.LastMessage != "the opening line" || entry.CurrentModel != "gpt-5.6" {
-		t.Errorf("entry profile/model/message = %q/%q/%q, want the row's", entry.Profile, entry.CurrentModel, entry.LastMessage)
-	}
-	// Only a local probe reads capabilities; the remote row keeps the tree's own
-	// projection for that.
-	if entry.CapabilitiesKnown {
-		t.Errorf("entry capabilities = %v, want the remote row's own (none)", entry.CapabilitiesKnown)
-	}
-}
-
-// An older daemon omits the watches field entirely, and a probe that listed
-// nothing carries no diagnostics. Both must project an empty watch list onto
-// the tree entry rather than failing the thread.
-func TestAppThreadTreeEntryWithoutWatchesYieldsEmptyList(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		diag *appwire.EvenerDiagnostics
-	}{
-		{name: "nil diagnostics", diag: nil},
-		{name: "diagnostics without watches", diag: &appwire.EvenerDiagnostics{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, entry, ok := appThreadTreeEntries(appwire.Thread{
-				ID:     "thread-empty",
-				Source: "remote",
-				Evener: appwire.EvenerThread{Ref: "remote:thread-empty", Diagnostics: tc.diag},
-			})
-			if !ok {
-				t.Fatal("appThreadTreeEntries rejected a valid remote thread")
-			}
-			if len(entry.Watches) != 0 {
-				t.Fatalf("entry.Watches = %+v, want empty when diagnostics omit Watches", entry.Watches)
-			}
-		})
-	}
-}
-
-// A watch is reported by the session's own daemon. Two sessions that can both
-// see a receiver watch each carry their own diagnostics rows; the entry must
-// never aggregate the other session's rows, or a rollup would double count.
-func TestAppThreadTreeEntryCarriesOnlyItsOwnWatches(t *testing.T) {
-	threadA := appwire.Thread{
-		ID:     "thread-a",
-		Source: "remote",
-		Evener: appwire.EvenerThread{
-			Ref: "remote:thread-a",
-			Diagnostics: &appwire.EvenerDiagnostics{Watches: []appwire.EvenerWatchInfo{
-				{ID: "watch-a", Source: "timer", Note: "owner watch"},
-			}},
-		},
-	}
-	threadB := appwire.Thread{
-		ID:     "thread-b",
-		Source: "remote",
-		Evener: appwire.EvenerThread{
-			Ref: "remote:thread-b",
-			Diagnostics: &appwire.EvenerDiagnostics{Watches: []appwire.EvenerWatchInfo{
-				{ID: "watch-b", Source: "output", Note: "receiver watch"},
-			}},
-		},
-	}
-
-	_, entryA, okA := appThreadTreeEntries(threadA)
-	_, entryB, okB := appThreadTreeEntries(threadB)
-	if !okA || !okB {
-		t.Fatalf("entries rejected: a=%v b=%v", okA, okB)
-	}
-	if len(entryA.Watches) != 1 || entryA.Watches[0].ID != "watch-a" {
-		t.Fatalf("session A watches = %+v, want only watch-a", entryA.Watches)
-	}
-	if len(entryB.Watches) != 1 || entryB.Watches[0].ID != "watch-b" {
-		t.Fatalf("session B watches = %+v, want only watch-b", entryB.Watches)
-	}
-	for _, watch := range entryB.Watches {
-		if watch.ID == "watch-a" {
-			t.Fatalf("session B carries session A's watch: %+v", entryB.Watches)
-		}
-	}
-}
-
 func (s *WebServer) navigationTreeInputs(ctx context.Context) ([]schema.SessionMeta, []hubcore.LiveEntry, map[string]identifier.Project) {
 	snapshot := s.navigationSnapshot(ctx)
 	return snapshot.metas, snapshot.live, snapshot.projects
@@ -824,5 +620,71 @@ func TestAPITreeSourcesLabelsTheLocalSource(t *testing.T) {
 		if strings.TrimSpace(local.Label) == "" || !strings.Contains(local.Label, hostName) {
 			t.Fatalf("host %q: local label = %q, want a non-blank label naming the host", hostName, local.Label)
 		}
+	}
+}
+
+// Sessions that ran inside worktrees which have since been deleted must stay
+// in their original project: the past index already recorded each meta under
+// the canonical project's state dir, so a dead working directory is not a
+// reason to mint a phantom "no-project" group named after the worktree leaf.
+// Two distinct dead lanes of the SAME project make the failure mode visible
+// pre-fix: two archived stubs sharing Key "no-project", which the rail then
+// hydrates from a single navigation project-read detail — the
+// replicated archived rows this regression test guards.
+func TestAPITreeDeletedWorktreeSessionsStayInOriginalProject(t *testing.T) {
+	root := t.TempDir()
+	main := filepath.Join(root, "evener")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Neither lane ever exists on disk during the tree build: both worktrees
+	// were removed after their sessions ended.
+	deadA := filepath.Join(main, ".claude", "worktrees", "webui-workspace-shell")
+	deadB := filepath.Join(root, "state", "worktrees", "scratchpad")
+	mainProject, err := identifier.ResolveProject(main)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stateRoot := t.TempDir()
+	projectDir := filepath.Join(stateRoot, mainProject.ID)
+	old := time.Now().Add(-20 * 24 * time.Hour) // auto-archived
+	seed := func(workingDir string, age time.Duration) string {
+		id := hubtest.SessionID(t)
+		meta := schema.SessionMeta{
+			ID:        id,
+			CreatedAt: old.Add(-age),
+			UpdatedAt: old.Add(-age),
+			EnvInfo:   schema.EnvironmentInfo{WorkingDir: workingDir},
+		}
+		if err := schema.SaveSessionMeta(projectDir, meta); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	seed(main, 2*time.Hour)
+	seed(deadA, time.Hour)
+	seed(deadB, 0)
+
+	past := newRebuiltPastIndex(t, filepath.Join(stateRoot, "*"))
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: &hubcore.RemoteThreadCache{}})
+	snapshot := web.navigationSnapshotInputs(t.Context())
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
+
+	if len(tree.Projects) != 0 {
+		t.Fatalf("all sessions archived, want no active projects, got %+v", tree.Projects)
+	}
+	if len(tree.ArchivedProjects) != 1 {
+		t.Fatalf("want the three sessions in ONE archived project, got %d: %+v", len(tree.ArchivedProjects), tree.ArchivedProjects)
+	}
+	p := tree.ArchivedProjects[0]
+	if p.Key != mainProject.ID {
+		t.Errorf("Key = %q, want canonical %q", p.Key, mainProject.ID)
+	}
+	if p.Name != "evener" {
+		t.Errorf("Name = %q, want the original project's name %q, not a worktree leaf", p.Name, "evener")
+	}
+	if got := p.TotalSessionCount(); got != 3 {
+		t.Errorf("TotalSessionCount = %d, want 3", got)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -156,7 +157,7 @@ func TestAutonomyInFlight_CountsChildInFinalizeTail(t *testing.T) {
 		t.Fatal("a warm idle child with no finalization counted as work")
 	}
 	c.mu.Lock()
-	c.live["dlg_tail"] = &delegateLiveState{runtime: child, finalizing: &delegateFinalization{delegateID: "dlg_tail", runtime: child, released: make(chan struct{})}}
+	c.live["dlg_tail"] = &delegateLiveState{runtime: child, finalizing: children.NewFinalization(delegateLease{delegateID: "dlg_tail"}, child)}
 	c.mu.Unlock()
 	if !parent.autonomyInFlight() {
 		t.Fatal("a child in its finalize tail must count as work")

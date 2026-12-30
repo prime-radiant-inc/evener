@@ -42,14 +42,14 @@ func (c *delegateTreeController) ResolveStableWatchSource(actor delegateActor, s
 	}
 	aggregate := c.durable[sourceID]
 	live := c.live[sourceID]
-	if aggregate == nil || !aggregate.CurrentRunOpen || aggregate.Phase != delegatestore.PhaseRunning || live == nil || live.binding == nil || !live.binding.ready || live.binding.runtime == nil {
+	if aggregate == nil || !aggregate.CurrentRunOpen || aggregate.Phase != delegatestore.PhaseRunning || live == nil || live.binding == nil || !live.binding.Ready() || live.binding.Runtime() == nil {
 		return delegateWatchSourceBinding{}, fmt.Errorf("source_not_watchable: stable delegate %q is not running", sourceID)
 	}
 	if c.stopCoversLocked(sourceID) {
 		return delegateWatchSourceBinding{}, errDelegateTargetBusy
 	}
-	lease := live.binding.lease
-	return delegateWatchSourceBinding{lease: &lease, runtime: live.binding.runtime}, nil
+	lease := live.binding.Lease()
+	return delegateWatchSourceBinding{lease: &lease, runtime: live.binding.Runtime()}, nil
 }
 
 func (c *delegateTreeController) ResolveParentWatchSource(actor delegateActor) (delegateWatchSourceBinding, error) {
@@ -74,11 +74,11 @@ func (c *delegateTreeController) ResolveParentWatchSource(actor delegateActor) (
 	}
 	parent := c.durable[parentID]
 	live := c.live[parentID]
-	if parent == nil || !parent.CurrentRunOpen || parent.Phase != delegatestore.PhaseRunning || live == nil || live.binding == nil || !live.binding.ready || live.binding.runtime == nil {
+	if parent == nil || !parent.CurrentRunOpen || parent.Phase != delegatestore.PhaseRunning || live == nil || live.binding == nil || !live.binding.Ready() || live.binding.Runtime() == nil {
 		return delegateWatchSourceBinding{}, fmt.Errorf("source_not_watchable: parent delegate %q is not running", parentID)
 	}
-	lease := live.binding.lease
-	return delegateWatchSourceBinding{lease: &lease, runtime: live.binding.runtime}, nil
+	lease := live.binding.Lease()
+	return delegateWatchSourceBinding{lease: &lease, runtime: live.binding.Runtime()}, nil
 }
 func (c *delegateTreeController) BeginWatchEnqueue(sourceID string, sourceGeneration uint64, receiverID, deliveryID string, updateSeq uint64, terminalSource bool) (*delegateWatchReceipt, error) {
 	retirementRelease, retirementErr := c.beginRetirementMutation()

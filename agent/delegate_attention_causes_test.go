@@ -199,7 +199,7 @@ func TestDelegateParentPingPongIsMarkedAndStoppedByTheRunawayGuard(t *testing.T)
 		parent.mu.Lock()
 		defer parent.mu.Unlock()
 		_, cfg, _ := parent.watchConfigByIDLocked(res.WatchID)
-		return cfg.deliveries
+		return cfg.accounting.Deliveries()
 	}
 	var causes delegateAttentionCauses
 	var parentTurn *provenance.Causal

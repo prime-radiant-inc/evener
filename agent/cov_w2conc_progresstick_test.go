@@ -138,8 +138,8 @@ func TestW2Conc_FireProgressTickCountsDeliveryAndStaysInstalled(t *testing.T) {
 	if !jm.fireProgressTick(key, cfg) {
 		t.Fatal("fireProgressTick returned false for a live watch, want true")
 	}
-	if cfg.deliveries != 1 {
-		t.Fatalf("deliveries = %d, want 1", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 1 {
+		t.Fatalf("deliveries = %d, want 1", cfg.accounting.Deliveries())
 	}
 	if len(notified) != 1 {
 		t.Fatalf("notifications = %+v, want the one progress tick", notified)

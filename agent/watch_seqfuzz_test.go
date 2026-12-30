@@ -633,7 +633,7 @@ func ws_snapConfig(cfg *watchConfig, live bool) ws_watchSnap {
 		watchID:    cfg.watchID,
 		generation: cfg.generation,
 		target:     cfg.target,
-		deliveries: cfg.deliveries,
+		deliveries: cfg.accounting.Deliveries(),
 		eventCount: cfg.eventCount,
 		nextSeq:    cfg.nextUpdateSeq,
 		live:       live,

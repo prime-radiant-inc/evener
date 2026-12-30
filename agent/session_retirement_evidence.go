@@ -144,7 +144,7 @@ func (s *Session) retirementLocalBlockersWithNaming(includeNaming bool) []Retire
 	if s.questions.HasPendingAskOrAnswer() {
 		blockers = append(blockers, RetirementBlocker{Category: "question", SessionID: s.id})
 	}
-	if includeNaming && s.naming.hasPendingAttempt() {
+	if includeNaming && s.naming.Status().Pending != 0 {
 		blockers = append(blockers, RetirementBlocker{Category: "autonomous", SessionID: s.id})
 	}
 	s.mu.Unlock()

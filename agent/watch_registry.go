@@ -74,7 +74,7 @@ func watchRegisteredEvent(jm *jobManager, cfg *watchConfig) jobstore.Event {
 			ConfigHash:       cfg.configHash,
 			Condition:        watchConditionSummary(cfg),
 			Config:           watchConfigSnapshot(cfg),
-			Deliveries:       cfg.deliveries,
+			Deliveries:       cfg.accounting.Deliveries(),
 		},
 	}
 }
@@ -184,7 +184,7 @@ func (jm *jobManager) recordWatchEndedLocked(key watchKey, cfg *watchConfig, rea
 		sendTo:             sendTo,
 		receiverSessionID:  cfg.receiverSessionID,
 		receiverDelegateID: cfg.receiverDelegateID,
-		deliveries:         cfg.deliveries,
+		deliveries:         cfg.accounting.Deliveries(),
 		endReason:          reason,
 		endedAt:            jm.now(),
 	})

@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/installid"
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/internal/memoryview"
 	"primeradiant.com/evener/agent/internal/model"
@@ -34,6 +35,7 @@ import (
 	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/singlecall"
@@ -416,7 +418,7 @@ type Session struct {
 	// metaSaveMu serializes each metadata snapshot with its write. It is acquired
 	// before mu by maybeAutoSave, preventing an older snapshot from waiting behind
 	// and then overwriting a newer save from another goroutine.
-	metaSaveMu tracedMutex
+	metaSaveMu locktrace.Mutex
 
 	// jobTreeShapeUnsaved records that the activity clock moved for a change
 	// in the tree's shape (a delegate created) whose new revision has not
@@ -425,12 +427,12 @@ type Session struct {
 	// goalUpdateMu serializes each goal-store mutation with the GOAL_UPDATED event
 	// that announces it. It is always acquired before mu; emit runs after mu is
 	// released, so observers see mutation order without event emission under mu.
-	goalUpdateMu tracedMutex
+	goalUpdateMu locktrace.Mutex
 	// notesUpdateMu serializes each shared-notes mutation through emission
 	// so concurrent saves publish in store order. The writer releases mu
 	// before emit, which reads session provenance and takes jobManager.mu
 	// through the event sink while notesUpdateMu remains held.
-	notesUpdateMu tracedMutex
+	notesUpdateMu locktrace.Mutex
 
 	// --- native worktree occupancy (spec §7) ---
 	//
@@ -490,7 +492,7 @@ type Session struct {
 	// responseSideEffectsMu serializes a response's user-visible side-effect
 	// bundle (emit + appendTurn + counter bump) against teardown.
 	// LOCK ORDER: responseSideEffectsMu > mu (Close acquires it before mu).
-	responseSideEffectsMu tracedMutex
+	responseSideEffectsMu locktrace.Mutex
 	// delegateDrain owns this session's shared grace windows and
 	// per-child-generation abandonment stamps. Drain walks and drive paths read
 	// these sets under a child's sub.mu. A drive turn takes Session.mu under
@@ -618,7 +620,7 @@ type Session struct {
 	// queueEventsMu makes an inbox input-queue mutation and its EventQueueChanged
 	// emit atomic to external observers (the client-mutation queue handlers/pop/pushQueueHead).
 	// LOCK ORDER: queueEventsMu > mu.
-	queueEventsMu tracedMutex
+	queueEventsMu locktrace.Mutex
 	// publishedQueueRevision is guarded by queueEventsMu and prevents a late
 	// publisher from installing a queue projection older than one already
 	// emitted.
@@ -635,7 +637,7 @@ type Session struct {
 	// one-directional (queuePersistMu, then briefly mu, for the snapshot copy;
 	// never the reverse, and never held across any other Session lock), so it
 	// cannot invert against queueEventsMu > mu or responseSideEffectsMu > mu.
-	queuePersistMu tracedMutex
+	queuePersistMu locktrace.Mutex
 	// clientMutations owns the durable retry-safe mutation journal and its
 	// materialized client-side queue projection. It has its own serializer;
 	// callers must not hold Session.mu while reserving or updating it because
@@ -725,9 +727,8 @@ type Session struct {
 	transcriptRecorded func(transcript.Record)
 	transcriptFrontier transcriptFrontierBinding
 	// announcements owns the recorded execution frontier and its first-record
-	// announcement queue; see executionAnnouncements. Its leaf lock is taken
-	// without Session.mu by the recorded hook.
-	announcements     executionAnnouncements
+	// announcement queue. The recorded hook takes its leaf without Session.mu.
+	announcements     conversation.ExecutionAnnouncements
 	frontierEmitterWG sync.WaitGroup // lifetime worker, joined at the event-stream close boundary
 	// transcriptPublished runs after adoption, outside mu and the append lock,
 	// while attentionMu still excludes the next canonical mutation.
@@ -942,7 +943,7 @@ type Session struct {
 	treeCounter                      *treeCounter      // tree-wide running delegate-turn counter (spec §4)
 	driveCounter                     *treeCounter      // tree-wide drive-down turn counter, budgeted separately from spawns
 	subagents                        *subagentManager
-	lockTracer                       *lockTracer // shared by the root session and its descendants
+	lockTracer                       *locktrace.Tracer // shared by the root session and its descendants
 	delegateRestoreBeforeSideEffects func(*Session)
 	// delegateRestoreAfterCommit observes a cold attention restore after its
 	// commit and before the owner chain is restored. Test-only.
@@ -983,7 +984,7 @@ type Session struct {
 	// routeWatchNotifications holds jobManager.watchNotifyMu across those
 	// hooks, so that mutex is the outer lock and this one is never held when
 	// jm.mu is taken.
-	pendingJobNotifsMu tracedMutex
+	pendingJobNotifsMu locktrace.Mutex
 	jobNotifs          delivery.Inbox[watchSendSettlement]
 	// jobStatusPolls backs the refusal of repeated job_status calls that carry no news.
 	jobStatusPolls jobStatusPolls
@@ -1138,7 +1139,7 @@ type Session struct {
 	// Guarded by mu; read and written only in session_end.go.
 	sessionEndEmitted bool
 
-	naming sessionName
+	naming naming.State
 
 	nameSessionFromTextFunc func(context.Context, string, string) error
 
@@ -1186,7 +1187,7 @@ type Session struct {
 	// and suppressing the committed publication on its behalf would leave the
 	// session running a model no event ever named. Lock order: acquired
 	// before s.mu, never the other way.
-	modelSwitchPublishMu tracedMutex
+	modelSwitchPublishMu locktrace.Mutex
 	// goalDependentsHeld records that the just-finished turn held its goal
 	// continuation because wake-pending dependents (running delegates or
 	// supervised background jobs) guarantee a future wake, so settleGoalOnIdle
@@ -1248,9 +1249,9 @@ type Session struct {
 	transcript *transcript.Writer
 	// attentionMu serializes transcript-backed attention resolution for this
 	// resident Session. The transcript remains the only stored attention state.
-	attentionMu               tracedMutex
+	attentionMu               locktrace.Mutex
 	attentionCallbacks        int // guarded by attentionMu; includes pre-retirement-attachment callbacks
-	delegateDeliveryMu        tracedMutex
+	delegateDeliveryMu        locktrace.Mutex
 	delegateDeliveryCommits   map[string][]*delegateToolResultCommit
 	pendingDelegateDeliveries []delegateDeliveryPlan
 	// attentionFoldCursor is the incremental fold of this Session's own
@@ -1338,19 +1339,19 @@ type Session struct {
 
 // nameLocks binds the session's locks to the tracer shared by its tree.
 func (s *Session) nameLocks() {
-	s.mu.name("Session.mu", s.lockTracer)
-	s.responseSideEffectsMu.name("Session.responseSideEffectsMu", s.lockTracer)
-	s.delegateDeliveryMu.name("Session.delegateDeliveryMu", s.lockTracer)
-	s.metaSaveMu.name("Session.metaSaveMu", s.lockTracer)
-	s.goalUpdateMu.name("Session.goalUpdateMu", s.lockTracer)
-	s.notesUpdateMu.name("Session.notesUpdateMu", s.lockTracer)
-	s.queueEventsMu.name("Session.queueEventsMu", s.lockTracer)
-	s.queuePersistMu.name("Session.queuePersistMu", s.lockTracer)
-	s.modelSwitchPublishMu.name("Session.modelSwitchPublishMu", s.lockTracer)
-	s.attentionMu.name("Session.attentionMu", s.lockTracer)
-	s.readFilesMu.name("Session.readFilesMu", s.lockTracer)
-	s.announcements.mu.name("executionAnnouncements.mu", s.lockTracer)
-	s.pendingJobNotifsMu.name("Session.pendingJobNotifsMu", s.lockTracer)
+	s.mu.Name("Session.mu", s.lockTracer)
+	s.responseSideEffectsMu.Name("Session.responseSideEffectsMu", s.lockTracer)
+	s.delegateDeliveryMu.Name("Session.delegateDeliveryMu", s.lockTracer)
+	s.metaSaveMu.Name("Session.metaSaveMu", s.lockTracer)
+	s.goalUpdateMu.Name("Session.goalUpdateMu", s.lockTracer)
+	s.notesUpdateMu.Name("Session.notesUpdateMu", s.lockTracer)
+	s.queueEventsMu.Name("Session.queueEventsMu", s.lockTracer)
+	s.queuePersistMu.Name("Session.queuePersistMu", s.lockTracer)
+	s.modelSwitchPublishMu.Name("Session.modelSwitchPublishMu", s.lockTracer)
+	s.attentionMu.Name("Session.attentionMu", s.lockTracer)
+	s.readFilesMu.Name("Session.readFilesMu", s.lockTracer)
+	s.announcements.LockIdentity().Name("executionAnnouncements.mu", s.lockTracer)
+	s.pendingJobNotifsMu.Name("Session.pendingJobNotifsMu", s.lockTracer)
 }
 
 type sessionDetachedProcess struct {
@@ -2077,9 +2078,9 @@ func (s *Session) Rename(name string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	s.naming.applyUser(name, s.sclock().Now().UTC())
+	s.naming.ApplyUser(name, s.sclock().Now().UTC())
 	s.mu.Unlock()
-	s.emit(events.SessionNameChangedData{Name: name, Source: sessionNameSourceUser})
+	s.emit(events.SessionNameChangedData{Name: name, Source: naming.SourceUser})
 	// maybeAutoSave re-acquires s.mu via s.Meta(); must not hold the lock here.
 	s.maybeAutoSave()
 	return nil

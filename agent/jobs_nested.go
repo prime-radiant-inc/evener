@@ -3,14 +3,12 @@ package agent
 import (
 	"errors"
 	"fmt"
-	"maps"
-	"path/filepath"
 	"slices"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -545,100 +543,20 @@ func (jm *jobManager) recoverForwardedTerminalEvents() error {
 		return nil
 	}
 
-	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		return jm.shouldRecoverForwardedTerminalRecord(rec, parentJobID, parentDelegateID)
-	})
+	child := job.ChildJournal{
+		Store: jm.store, OwnerSessionID: jm.sessionID,
+		ParentJobID: parentJobID, ParentDelegateID: parentDelegateID,
+	}
+	replay, err := child.TerminalEvents(jm.now)
 	if err != nil {
 		return err
 	}
-	for _, rec := range recs {
-		startedAt := rec.StartedAt
-		if err := forward(jobstore.Event{
-			Kind:             jobstore.EventJobStarted,
-			TS:               startedAt,
-			JobID:            rec.JobID,
-			Type:             rec.Type,
-			Command:          rec.Command,
-			Background:       rec.Background,
-			Intent:           rec.Intent,
-			WorkingDir:       rec.WorkingDir,
-			Task:             rec.Task,
-			Description:      rec.Description,
-			ParentSessionID:  rec.ParentSessionID,
-			OwnerSessionID:   rec.OwnerSessionID,
-			VisibleToSession: rec.VisibleToSession,
-			ParentJobID:      rec.ParentJobID,
-			ParentDelegateID: rec.ParentDelegateID,
-			OriginTurnID:     rec.OriginTurnID,
-			OriginToolCallID: rec.OriginToolCallID,
-			OriginItemID:     rec.OriginItemID,
-			StartedAt:        &startedAt,
-			OutputPath:       rec.OutputPath,
-			Provenance:       provenance.Clone(rec.Provenance),
-		}); err != nil {
-			return err
-		}
-		if err := forward(recordedEnd(rec, jm.now())); err != nil {
+	for event := range replay {
+		if err := forward(event); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// recordedEnd is the job_finished event that gives a copy of rec the end rec
-// has. now dates an end that carries no time of its own.
-func recordedEnd(rec *jobstore.JobRecord, now time.Time) jobstore.Event {
-	if rec.EndedAt != nil {
-		now = *rec.EndedAt
-	}
-	return jobstore.Event{
-		Kind:                   jobstore.EventJobFinished,
-		TS:                     now,
-		JobID:                  rec.JobID,
-		Status:                 rec.Status,
-		Reason:                 rec.Reason,
-		ExhaustionBudget:       rec.ExhaustionBudget,
-		ExhaustionLimit:        rec.ExhaustionLimit,
-		ExitCode:               rec.ExitCode,
-		EndedAt:                rec.EndedAt,
-		OutputBytes:            rec.OutputBytes,
-		StructuredResult:       rec.StructuredResult,
-		StructuredResultValid:  rec.StructuredResultValid,
-		StructuredResultReason: rec.StructuredResultReason,
-		TerminalGen:            rec.TerminalGen,
-		Provenance:             provenance.Clone(rec.Provenance),
-	}
-}
-
-// endsRecordedByOwners returns the end of each copied job whose owner's journal
-// records one. The owners' session directories lie beside dir, the one the
-// copies are in. It only reads the journals: an owner at work has its own open.
-// One that cannot be read does not keep back the ends the others record: they
-// are returned along with the error.
-func endsRecordedByOwners(dir string, copies map[string]*jobstore.JobRecord, now time.Time) (map[string]jobstore.Event, error) {
-	owned := make(map[string]map[string]bool)
-	for jobID, rec := range copies {
-		if owned[rec.OwnerSessionID] == nil {
-			owned[rec.OwnerSessionID] = make(map[string]bool)
-		}
-		owned[rec.OwnerSessionID][jobID] = true
-	}
-	ends := make(map[string]jobstore.Event)
-	var unread []error
-	for _, ownerID := range slices.Sorted(maps.Keys(owned)) {
-		jobIDs := owned[ownerID]
-		recorded, _, err := jobstore.ReadEventsWhere(filepath.Join(filepath.Dir(dir), ownerID, "jobs.jsonl"), func(event *jobstore.Event) bool { return jobIDs[event.JobID] })
-		if err != nil {
-			unread = append(unread, err)
-			continue
-		}
-		for jobID, rec := range jobstore.Fold(recorded) {
-			if rec.Status.IsTerminal() && rec.TerminalGen != "" {
-				ends[jobID] = recordedEnd(rec, now)
-			}
-		}
-	}
-	return ends, errors.Join(unread...)
 }
 
 func (jm *jobManager) recoverForwardedPendingNotifications() error {
@@ -651,16 +569,18 @@ func (jm *jobManager) recoverForwardedPendingNotifications() error {
 		return nil
 	}
 
-	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		return rec.NotifyState == jobstore.NotifyPending && jm.shouldRecoverForwardedTerminalRecord(rec, parentJobID, parentDelegateID)
-	})
+	child := job.ChildJournal{
+		Store: jm.store, OwnerSessionID: jm.sessionID,
+		ParentJobID: parentJobID, ParentDelegateID: parentDelegateID,
+	}
+	recs, err := child.PendingNotifications()
 	if err != nil {
 		return err
 	}
 	for _, rec := range recs {
 		if err := forward(jobstore.Event{
 			Kind:        jobstore.EventJobNotificationPending,
-			TS:          jm.recoveredEventTime(rec),
+			TS:          job.RecoveredEventTime(rec, jm.now),
 			JobID:       rec.JobID,
 			TerminalGen: rec.TerminalGen,
 			Provenance:  provenance.Clone(delivery.RecordNotificationProvenance(rec)),
@@ -671,39 +591,7 @@ func (jm *jobManager) recoverForwardedPendingNotifications() error {
 	return nil
 }
 
-func (jm *jobManager) shouldRecoverForwardedTerminalRecord(rec *jobstore.JobRecord, parentJobID, parentDelegateID string) bool {
-	if rec == nil ||
-		(rec.ParentJobID != parentJobID || rec.ParentDelegateID != parentDelegateID) ||
-		rec.OwnerSessionID != jm.sessionID ||
-		!rec.Status.IsTerminal() ||
-		rec.TerminalGen == "" {
-		return false
-	}
-	return rec.Status != jobstore.StatusFailed || rec.Reason != "forward_failed"
-}
-
-func (jm *jobManager) recoveredEventTime(rec *jobstore.JobRecord) time.Time {
-	if rec.EndedAt != nil {
-		return *rec.EndedAt
-	}
-	return jm.now()
-}
-
 var forwardEventAfterAppend func(*jobManager)
-
-// alreadyForwarded reports whether this journal already holds the forwarded
-// event: a job_started for the job, or a job_finished or job_notification_pending
-// for the same terminal generation. Child restore re-forwards every terminal
-// record the child owns so a forward interrupted by a crash is repaired; this
-// check is what keeps a completed forward from being repeated on each restore.
-func (jm *jobManager) alreadyForwarded(e jobstore.Event) (bool, error) {
-	switch e.Kind {
-	case jobstore.EventJobStarted, jobstore.EventJobFinished, jobstore.EventJobNotificationPending:
-	default:
-		return false, nil
-	}
-	return jm.store.HasJobEvent(e.Kind, e.JobID, e.TerminalGen)
-}
 
 func (jm *jobManager) forwardEvent(e jobstore.Event) error {
 	e.VisibleToSession = jm.sessionID
@@ -711,7 +599,7 @@ func (jm *jobManager) forwardEvent(e jobstore.Event) error {
 	// branch's repair scans; the live group identity stays in the owner's own
 	// journal, where only the owner's loss may reap it (#4843 review).
 	e.ProcessGroupID, e.ProcessStartTime = 0, nil
-	if held, err := jm.alreadyForwarded(e); err != nil {
+	if held, err := job.AlreadyForwarded(jm.store, e); err != nil {
 		return err
 	} else if held {
 		return nil

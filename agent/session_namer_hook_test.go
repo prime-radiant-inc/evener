@@ -8,15 +8,29 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/naming"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
+func newNamerSession(t *testing.T, profile *provider.Profile, steps ...func(llm.Request) llm.Response) *Session {
+	t.Helper()
+	dir := t.TempDir()
+	client := llm.NewClient()
+	client.Register(newFakeAdapter("openai", steps...))
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	return sess
+}
+
 func TestSessionNameFromPrompt_UpdatesMetaAndAdvisoryLog(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response {
+	sess := newNamerSession(t, NewOpenAIProfile("gpt-5.2"), func(req llm.Request) llm.Response {
 		if req.Model != "gpt-5.2" {
 			t.Fatalf("model = %q, want active model", req.Model)
 		}
@@ -25,16 +39,9 @@ func TestSessionNameFromPrompt_UpdatesMetaAndAdvisoryLog(t *testing.T) {
 			Usage:   llm.Usage{TotalTokens: 7},
 		}
 	})
-	client := llm.NewClient()
-	client.Register(adapter)
-	profile := NewOpenAIProfile("gpt-5.2")
-	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	dir := sess.stateDir
 
-	if err := sess.nameSessionFromText(context.Background(), sessionNameSourcePrompt, "fix the flaky test"); err != nil {
+	if err := sess.nameSessionFromText(context.Background(), naming.SourcePrompt, "fix the flaky test"); err != nil {
 		t.Fatalf("nameSessionFromText: %v", err)
 	}
 
@@ -42,7 +49,7 @@ func TestSessionNameFromPrompt_UpdatesMetaAndAdvisoryLog(t *testing.T) {
 	if meta.Name != "Fix Flaky Test" {
 		t.Fatalf("Name = %q, want Fix Flaky Test", meta.Name)
 	}
-	if meta.NameSource != sessionNameSourcePrompt {
+	if meta.NameSource != naming.SourcePrompt {
 		t.Fatalf("NameSource = %q, want prompt", meta.NameSource)
 	}
 	if meta.NameUpdatedAt.IsZero() {
@@ -66,25 +73,20 @@ func TestSessionNameFromPrompt_UpdatesMetaAndAdvisoryLog(t *testing.T) {
 	if entry.Kind != "advisory" || entry.Action != "session_namer" || entry.Outcome != "success" {
 		t.Fatalf("advisory entry mismatch: %+v", entry)
 	}
-	if !strings.Contains(entry.Summary, "Fix Flaky Test") || !strings.Contains(entry.Summary, "prompt-derived") {
+	if !strings.Contains(entry.Summary, meta.Name) || !strings.Contains(entry.Summary, meta.NameSource) {
 		t.Fatalf("summary = %q, want prompt-derived name", entry.Summary)
 	}
 }
 
 func TestSessionNameFromPrompt_LogsAdvisoryFailureWithoutFailingSession(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return llm.Response{Message: llm.Assistant(`{"name":"!!!"}`)} })
-	client := llm.NewClient()
-	client.Register(adapter)
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano")
-	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newNamerSession(t, WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano"), func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant(`{"name":"!!!"}`)}
+	})
+	dir := sess.stateDir
 
-	if err := sess.nameSessionFromText(context.Background(), sessionNameSourcePrompt, "!!!"); err == nil {
+	namingErr := sess.nameSessionFromText(context.Background(), naming.SourcePrompt, "!!!")
+	if namingErr == nil {
 		t.Fatal("expected naming error")
 	}
 
@@ -100,27 +102,19 @@ func TestSessionNameFromPrompt_LogsAdvisoryFailureWithoutFailingSession(t *testi
 	if entry.Kind != "advisory" || entry.Action != "session_namer" || entry.Outcome != "failure" {
 		t.Fatalf("failure advisory mismatch: %+v", entry)
 	}
-	if len(entry.Failures) != 1 || !strings.Contains(entry.Failures[0], "generated name is empty") {
+	if len(entry.Failures) != 1 || entry.Failures[0] != namingErr.Error() {
 		t.Fatalf("failures = %#v, want generated-name error", entry.Failures)
 	}
 }
 
 func TestSessionLaunchesInitialPromptNamerAsynchronously(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano")
-	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newNamerSession(t, WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano"))
 
 	started := make(chan struct{}, 1)
 	done := make(chan struct{})
 	sess.nameSessionFromTextFunc = func(ctx context.Context, source, text string) error {
-		if source != sessionNameSourcePrompt {
+		if source != naming.SourcePrompt {
 			t.Errorf("source = %q, want prompt", source)
 		}
 		if text != "initial task" {
@@ -138,15 +132,7 @@ func TestSessionLaunchesInitialPromptNamerAsynchronously(t *testing.T) {
 
 func TestSessionInitialPromptNamerSkipsWhilePending(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano")
-	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newNamerSession(t, WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano"))
 
 	// entered is buffered to count namer goroutine launches. Each goroutine sends
 	// once on entry (before blocking on done) so we can tally them deterministically.
@@ -181,21 +167,13 @@ func TestSessionInitialPromptNamerSkipsWhilePending(t *testing.T) {
 
 func TestSessionProcessInput_LaunchesInitialPromptNamerWithoutConfiguredCheapModel(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	client := llm.NewClient()
-	client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
+	sess := newNamerSession(t, NewOpenAIProfile("gpt-5.2"), func(req llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(communicateCall("c1", "done"))
-	}))
-	profile := NewOpenAIProfile("gpt-5.2")
-	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	})
 
 	started := make(chan string, 1)
 	sess.nameSessionFromTextFunc = func(ctx context.Context, source, text string) error {
-		if source != sessionNameSourcePrompt {
+		if source != naming.SourcePrompt {
 			t.Errorf("source = %q, want prompt", source)
 		}
 		started <- text
@@ -213,47 +191,23 @@ func TestSessionProcessInput_LaunchesInitialPromptNamerWithoutConfiguredCheapMod
 
 func TestSessionNameFromCompactionTurn_RefreshesPromptName(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano")
-	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
-
-	sess.mu.Lock()
-	sess.naming.value = "Initial Prompt Name"
-	sess.naming.source = sessionNameSourcePrompt
-	sess.naming.updated = time.Now().UTC()
-	sess.mu.Unlock()
-
-	var gotSource, gotText string
-	sess.nameSessionFromTextFunc = func(ctx context.Context, source, text string) error {
-		gotSource = source
-		gotText = text
-		sess.mu.Lock()
-		sess.naming.value = "Compacted Parser Fixes"
-		sess.naming.source = source
-		sess.naming.updated = time.Now().UTC()
-		sess.mu.Unlock()
-		return nil
-	}
+	var gotText string
+	sess := newNamerSession(t, WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano"), func(req llm.Request) llm.Response {
+		gotText = messagesText(req.Messages)
+		return llm.Response{Message: llm.Assistant(`{"changed":true,"name":"Compacted Parser Fixes"}`)}
+	})
+	seedNamingState(sess, "Initial Prompt Name", naming.SourcePrompt)
 
 	turn := schema.NewTurn(schema.TurnSummary, llm.User("[CONTEXT SUMMARY]\nImplemented parser fixes and regression tests."))
 	if err := sess.nameSessionFromCompactionTurn(context.Background(), turn); err != nil {
 		t.Fatalf("nameSessionFromCompactionTurn: %v", err)
 	}
 
-	if gotSource != sessionNameSourceCompaction {
-		t.Fatalf("source = %q, want compaction", gotSource)
-	}
-	if !strings.Contains(gotText, "parser fixes") {
+	if !strings.Contains(gotText, turn.Message.Text()) {
 		t.Fatalf("text = %q, want compaction turn text", gotText)
 	}
 	meta := sess.Meta()
-	if meta.Name != "Compacted Parser Fixes" || meta.NameSource != sessionNameSourceCompaction {
+	if meta.Name != "Compacted Parser Fixes" || meta.NameSource != naming.SourceCompaction {
 		t.Fatalf("meta name/source = %q/%q, want compaction refresh", meta.Name, meta.NameSource)
 	}
 }
@@ -261,31 +215,17 @@ func TestSessionNameFromCompactionTurn_RefreshesPromptName(t *testing.T) {
 // TestSessionNameFromCompactionTurn_SendsCurrentTitleToLLM proves the session's
 // existing title crosses into the naming request on the compaction refresh
 // path: the model can then keep a goal-level title instead of re-deriving one
-// from checkpoint text that may have lost the original goal (roborev #826).
+// from checkpoint text that may have lost the original goal.
 func TestSessionNameFromCompactionTurn_SendsCurrentTitleToLLM(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response {
+	sess := newNamerSession(t, WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano"), func(req llm.Request) llm.Response {
 		joined := messagesText(req.Messages)
-		if !strings.Contains(joined, "Current title: Fix Parser Crashes") {
+		if !strings.Contains(joined, "Fix Parser Crashes") {
 			t.Errorf("naming request missing current title: %q", joined)
 		}
 		return llm.Response{Message: llm.Assistant(`{"changed":false,"name":""}`)}
 	})
-	client := llm.NewClient()
-	client.Register(adapter)
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano")
-	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
-
-	sess.mu.Lock()
-	sess.naming.value = "Fix Parser Crashes"
-	sess.naming.source = sessionNameSourcePrompt
-	sess.naming.updated = time.Now().UTC()
-	sess.mu.Unlock()
+	seedNamingState(sess, "Fix Parser Crashes", naming.SourcePrompt)
 
 	turn := schema.NewTurn(schema.TurnCheckpoint, llm.User("[CONTEXT CHECKPOINT]\nWorking Notes: debugging test failures"))
 	if err := sess.nameSessionFromCompactionTurn(context.Background(), turn); err != nil {
@@ -298,15 +238,7 @@ func TestSessionNameFromCompactionTurn_SendsCurrentTitleToLLM(t *testing.T) {
 
 func TestSessionNameFromCompactionTurn_SkipsNonCompactionAndManualName(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano")
-	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newNamerSession(t, WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano"))
 
 	calls := 0
 	sess.nameSessionFromTextFunc = func(ctx context.Context, source, text string) error {
@@ -321,11 +253,7 @@ func TestSessionNameFromCompactionTurn_SkipsNonCompactionAndManualName(t *testin
 		t.Fatalf("calls after non-compaction turn = %d, want 0", calls)
 	}
 
-	sess.mu.Lock()
-	sess.naming.value = "Manual Release Name"
-	sess.naming.source = "manual"
-	sess.naming.updated = time.Now().UTC()
-	sess.mu.Unlock()
+	seedNamingState(sess, "Manual Release Name", "manual")
 	if err := sess.nameSessionFromCompactionTurn(context.Background(), schema.NewTurn(schema.TurnCheckpoint, llm.User("[CONTEXT CHECKPOINT]\nRelease work"))); err != nil {
 		t.Fatalf("manual-name compaction turn error: %v", err)
 	}
@@ -339,20 +267,12 @@ func TestSessionNameFromCompactionTurn_SkipsNonCompactionAndManualName(t *testin
 
 func TestSessionLaunchesCompactionNamerAsynchronously(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano")
-	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newNamerSession(t, WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano"))
 
 	started := make(chan struct{}, 1)
 	done := make(chan struct{})
 	sess.nameSessionFromTextFunc = func(ctx context.Context, source, text string) error {
-		if source != sessionNameSourceCompaction {
+		if source != naming.SourceCompaction {
 			t.Errorf("source = %q, want compaction", source)
 		}
 		if !strings.Contains(text, "router cleanup") {

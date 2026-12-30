@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"fmt"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -14,7 +15,7 @@ func TestNavigationHistoryExactTupleMissesWrongETag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := appwire.NavigationReadBase{GenerationID: "g", Revision: 1, ETag: "tag-1"}
+	base := testNavigationVersion(1)
 	if err := history.Remember(view, base, &snapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -58,8 +59,33 @@ func TestNavigationHistoryKeysByCompleteViewWithoutVersion(t *testing.T) {
 func TestNavigationHistoryRejectsNilSnapshot(t *testing.T) {
 	history := newNavigationHistory(4, 1<<20)
 	view := navigationResourceKey{Kind: navigationResourceLive, Limit: 50}
-	base := appwire.NavigationReadBase{GenerationID: "g", Revision: 1, ETag: "tag-1"}
+	base := testNavigationVersion(1)
 	if err := history.Remember(view, base, nil); err == nil {
 		t.Fatal("nil snapshot was accepted")
+	}
+}
+
+func TestNavigationHistoryEvictsOldestGlobally(t *testing.T) {
+	history := newNavigationHistory(2, 1<<20)
+	view := navigationResourceKey{Kind: navigationResourceLive, Limit: 50}
+	for revision := uint64(1); revision <= 3; revision++ {
+		object := hubapi.NavigationSectionResource{
+			GenerationID: "g",
+			Revision:     revision,
+			Sessions: hubapi.NavigationArray[hubapi.NavigationSessionSummary]{
+				navigationSchemaSession(fmt.Sprintf("local:s%d", revision), fmt.Sprintf("s%d", revision)),
+			},
+		}
+		snapshot, err := normalizeNavigationResource(view, object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		version := testNavigationVersion(revision)
+		if err := history.Remember(view, version, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := history.Lookup(view, testNavigationVersion(1)); ok {
+		t.Fatal("oldest version remained retained")
 	}
 }

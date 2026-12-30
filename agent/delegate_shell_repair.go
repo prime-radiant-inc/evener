@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/transcript"
 )
@@ -346,7 +347,7 @@ func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, n
 			copies[jobID] = record
 		}
 	}
-	ownerEnds, err := endsRecordedByOwners(filepath.Dir(plan.storePath), copies, now)
+	ownerEnds, err := job.EndsRecordedByOwners(filepath.Dir(plan.storePath), copies, now)
 	if err != nil {
 		return err
 	}

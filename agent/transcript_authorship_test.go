@@ -210,7 +210,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	middle.mu.Unlock()
 	c := root.delegateController
 	c.mu.Lock()
-	lease := c.live[middleResult.DelegateID].binding.lease
+	lease := c.live[middleResult.DelegateID].binding.Lease()
 	c.mu.Unlock()
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	result := middle.createDelegate(ctx, delegateArgs{Task: "nested-input", Name: "Leaf", ForkContext: true, DelegationAllowance: new(0)})
@@ -360,7 +360,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	middleStreamClosed := middle.stream.closed
 	middle.stream.mu.RUnlock()
 	middle.mu.Lock()
-	pendingAfterClose := middle.naming.pending
+	pendingAfterClose := middle.naming.Status().Pending
 	middle.mu.Unlock()
 	if !settledBeforeClose {
 		t.Fatal("the middle delegate's run had not settled when the expired close began, so the close would have had to abandon it")
@@ -377,7 +377,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	// the cleanup's second run is a no-op on an already-drained group.
 	joinNamers()
 	middle.mu.Lock()
-	stillNaming := middle.naming.pending
+	stillNaming := middle.naming.Status().Pending
 	middle.mu.Unlock()
 	if stillNaming != 0 {
 		t.Fatalf("the namer join returned with %d naming attempt(s) still pending", stillNaming)

@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/transcript"
 )
 
@@ -161,9 +162,10 @@ func (h *delegateLifecycleHarness) observe() delegateLifecycleObservation {
 	if live := h.c.live[h.delegateID]; live != nil && live.binding != nil {
 		obs.evidencePresent = live.binding.evidence != nil
 		if live.binding.evidence != nil {
-			obs.reportRequired = live.binding.evidence.requirement == delegateCompletionReportRequired
-			obs.terminalSeen = live.binding.evidence.terminalSeen
-			obs.attentionNoAction = live.binding.evidence.outcome == delegateCompletionOutcomeAttentionNoAction
+			facts := live.binding.evidence.Facts()
+			obs.reportRequired = facts.Requirement == children.ReportRequired
+			obs.terminalSeen = facts.TerminalSeen
+			obs.attentionNoAction = facts.Outcome == children.AttentionNoAction
 		}
 	}
 	// I4: count acknowledged deliveries for the current generation.
@@ -240,8 +242,8 @@ func (h *delegateLifecycleHarness) assertInvariants(obs delegateLifecycleObserva
 	if aggregate.CurrentRunOpen != hasBinding {
 		h.t.Fatalf("lifecycle I1: CurrentRunOpen=%t but binding present=%t", aggregate.CurrentRunOpen, hasBinding)
 	}
-	if hasBinding && live.binding.lease.generation != aggregate.Generation {
-		h.t.Fatalf("lifecycle I1: binding generation %d != aggregate generation %d", live.binding.lease.generation, aggregate.Generation)
+	if hasBinding && live.binding.Lease().generation != aggregate.Generation {
+		h.t.Fatalf("lifecycle I1: binding generation %d != aggregate generation %d", live.binding.Lease().generation, aggregate.Generation)
 	}
 
 	// I2 — legal transitions: the durable phase sequence is a path in the
@@ -486,18 +488,18 @@ func (h *delegateLifecycleHarness) opAdmitReportWork(_ lifecycleOp) string {
 	// when it is nil (the legacy tolerance path). A production
 	// under-action here must fail this op, not just desync the mirror.
 	h.c.mu.Lock()
-	var requirement delegateCompletionRequirement
+	var requirement children.Requirement
 	requirementSet := false
 	if live := h.c.live[h.delegateID]; live != nil && live.binding != nil && live.binding.evidence != nil {
-		requirement = live.binding.evidence.requirement
+		requirement = live.binding.evidence.Facts().Requirement
 		requirementSet = true
 	}
 	h.c.mu.Unlock()
 	if h.model.evidencePresent {
-		if !requirementSet || requirement != delegateCompletionReportRequired {
+		if !requirementSet || requirement != children.ReportRequired {
 			h.t.Fatalf("lifecycle differential: report work: evidence requirement = %v (set:%t), want report-required on the evidence path", requirement, requirementSet)
 		}
-	} else if requirementSet && requirement == delegateCompletionReportRequired {
+	} else if requirementSet && requirement == children.ReportRequired {
 		h.t.Fatal("lifecycle differential: report work: legacy nil-evidence binding escalated to report-required")
 	}
 	h.model.admitReportRequiringWork()
@@ -599,14 +601,14 @@ func (h *delegateLifecycleHarness) opNudgeContinuation(_ lifecycleOp) string {
 		h.t.Fatalf("lifecycle differential: nudge: completionDecision=%v, model=%v", decision, wantDecision)
 	}
 	switch decision {
-	case delegateCompletionNeedsNudge:
+	case children.NeedsNudge:
 		// The bounded nudge fires when no report has landed yet. The model
 		// records the requirement only when the run's entry kind actually
 		// required a report; the attention trigger starts attention-only, so
 		// a needs-nudge decision alone does not escalate the requirement —
 		// the nudge's outcome (a report or bare response) decides.
 		return "nudge-needs-report"
-	case delegateCompletionFinishNoAction:
+	case children.FinishNoAction:
 		return "nudge-no-action"
 	default:
 		return "nudge-existing-terminal"
@@ -1061,7 +1063,7 @@ func (h *delegateLifecycleHarness) currentLease() delegateLease {
 	if live == nil || live.binding == nil {
 		h.t.Fatal("lifecycle: no live binding for current lease")
 	}
-	return live.binding.lease
+	return live.binding.Lease()
 }
 
 // executeLifecyclePlans executes mutation plans through the harness's root

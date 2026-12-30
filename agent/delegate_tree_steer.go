@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -17,15 +18,7 @@ import (
 
 var errDelegateTranscriptUnavailable = errors.New("delegate transcript is unavailable")
 
-type delegateCompletionDecision uint8
-
-const (
-	delegateCompletionUseExistingTerminal delegateCompletionDecision = iota
-	delegateCompletionFinishNoAction
-	delegateCompletionNeedsNudge
-)
-
-func (c *delegateTreeController) completionDecision(lease delegateLease) (delegateCompletionDecision, error) {
+func (c *delegateTreeController) completionDecision(lease delegateLease) (children.CompletionDecision, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	decision := c.reduceCompletionDecisionIntent(finishIntent{lease: lease})
@@ -94,21 +87,21 @@ func (c *delegateTreeController) BeginSteerPersistence(actor delegateActor, dele
 		return nil, err
 	}
 	live := c.live[delegateID]
-	if live == nil || live.binding == nil || live.binding.runtime == nil {
+	if live == nil || live.binding == nil || live.binding.Runtime() == nil {
 		return nil, errDelegateTargetBusy
 	}
-	if _, _, err := c.admitLeaseLocked(live.binding.lease, delegatestore.PhaseRunning); err != nil {
+	if _, _, err := c.admitLeaseLocked(live.binding.Lease(), delegatestore.PhaseRunning); err != nil {
 		return nil, err
 	}
-	if c.hasSettlementClaimLocked(live.binding.lease) {
+	if c.hasSettlementClaimLocked(live.binding.Lease()) {
 		return nil, errDelegateTargetBusy
 	}
 	c.nextToken++
 	claim := &delegateSteeringClaim{
 		token:      c.nextToken,
 		delegateID: delegateID,
-		lease:      live.binding.lease,
-		runtime:    live.binding.runtime,
+		lease:      live.binding.Lease(),
+		runtime:    live.binding.Runtime(),
 		entryID:    newQueueEntryID(),
 		author:     c.transcriptActorAuthorLocked(actor),
 	}
@@ -162,7 +155,7 @@ func (c *delegateTreeController) CompleteSteerPersistence(claim *delegateSteerin
 		c.evidenceVersion++
 		return delegateMutationPlans{}, err
 	}
-	if live.binding.runtime != claim.runtime || claim.delegateID != claim.lease.delegateID {
+	if live.binding.Runtime() != claim.runtime || claim.delegateID != claim.lease.delegateID {
 		c.evidenceVersion++
 		return delegateMutationPlans{}, errDelegateStaleLease
 	}
@@ -219,7 +212,7 @@ func (c *delegateTreeController) BeginModelRequest(lease delegateLease) (*delega
 	if err != nil {
 		return nil, err
 	}
-	if live.binding.runtime == nil {
+	if live.binding.Runtime() == nil {
 		return nil, errDelegateTargetBusy
 	}
 	if c.hasSettlementClaimLocked(lease) {
@@ -234,7 +227,7 @@ func (c *delegateTreeController) BeginModelRequest(lease delegateLease) (*delega
 	claim := &delegateModelRequestClaim{
 		token:   c.nextToken,
 		lease:   lease,
-		runtime: live.binding.runtime,
+		runtime: live.binding.Runtime(),
 	}
 	for _, pending := range live.pendingSteers {
 		claim.steeringIDs = append(claim.steeringIDs, pending.entryID)
@@ -256,7 +249,7 @@ func (c *delegateTreeController) CompleteModelRequest(claim *delegateModelReques
 		return nil, scope, errDelegateStaleLease
 	}
 	_, live, err := c.admitLeaseLocked(claim.lease, delegatestore.PhaseRunning)
-	if err != nil || live.binding.runtime != claim.runtime {
+	if err != nil || live.binding.Runtime() != claim.runtime {
 		c.releaseModelClaimLocked(claim.token)
 		c.evidenceVersion++
 		if err != nil {

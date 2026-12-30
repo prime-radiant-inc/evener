@@ -222,7 +222,7 @@ func TestDelegateControllerInputAndCompensatingFinishFailureKeepsExactBinding(t 
 		t.Fatalf("double-failure plan = %#v, want captured running state", row)
 	}
 	live := c.live["dlg_target"]
-	if live == nil || live.binding == nil || live.binding.lease != started.lease || live.binding.runtime != runtime || !live.recoveryRequired {
+	if live == nil || live.binding == nil || live.binding.Lease() != started.lease || live.binding.Runtime() != runtime || !live.recoveryRequired {
 		t.Fatalf("double-failure live state = %#v, want exact latched binding", live)
 	}
 	if turns, _ := c.capacityInUse(); turns != 1 {

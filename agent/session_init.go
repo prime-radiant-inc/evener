@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/installid"
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -436,7 +437,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	cfg.spawn.inheritedContext = nil
 	s := &Session{
 		id:                  sessionID,
-		lockTracer:          &lockTracer{},
+		lockTracer:          &locktrace.Tracer{},
 		skillLifecycle:      schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
 		cfg:                 cfg,
 		descendantEvent:     cfg.spawn.descendantEvent,
@@ -457,7 +458,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		hubWatchSignal:      make(chan struct{}),
 		stream:              newEventStream(256),
 		history:             []schema.Turn{},
-		announcements:       executionAnnouncements{startupPending: true},
+		announcements:       conversation.NewExecutionAnnouncements(),
 		sessionCtx:          sessCtx,
 		cancelFunc:          sessCancel,
 		clientMutations:     clientMutations,

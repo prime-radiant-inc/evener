@@ -20,7 +20,9 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -261,7 +263,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	sessCtx, sessCancel, delegationAllowance := startRestoredSessionRuntime(&cfg, &meta)
 	s := &Session{
 		id:                       meta.ID,
-		lockTracer:               &lockTracer{},
+		lockTracer:               &locktrace.Tracer{},
 		skillLifecycle:           schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
 		cfg:                      cfg,
 		descendantEvent:          cfg.spawn.descendantEvent,
@@ -283,7 +285,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		state:                    SessionIdle,
 		stream:                   newEventStream(256),
 		history:                  resumeHistory,
-		announcements:            executionAnnouncements{startupPending: true},
+		announcements:            conversation.NewExecutionAnnouncements(),
 		turns:                    meta.AcceptedInputTurns,
 		turnBudgetWarningEmitted: meta.TurnBudgetWarningEmitted || turnBudgetWarningInHistory(resumeHistory),
 		modelResponses:           meta.TurnCount,
@@ -297,12 +299,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			divergence: meta.DivergenceTurn,
 			label:      meta.ForkLabel,
 		},
-		naming: sessionName{
-			value:   meta.Name,
-			source:  meta.NameSource,
-			updated: meta.NameUpdatedAt,
-			set:     strings.TrimSpace(meta.Name) != "",
-		},
+		naming:                      naming.Restore(meta.Name, meta.NameSource, meta.NameUpdatedAt),
 		sessionCtx:                  sessCtx,
 		cancelFunc:                  sessCancel,
 		clientMutations:             clientMutations,

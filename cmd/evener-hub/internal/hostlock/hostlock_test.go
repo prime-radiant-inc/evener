@@ -11,23 +11,24 @@ import (
 	"time"
 )
 
-func TestAcquireLock_Success(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hub.lock")
+func acquireTestLock(t *testing.T, path string) func() {
+	t.Helper()
 	rel, err := AcquireLock(path)
 	if err != nil {
 		t.Fatalf("AcquireLock: %v", err)
 	}
+	return rel
+}
+
+func TestAcquireLock_Success(t *testing.T) {
+	rel := acquireTestLock(t, filepath.Join(t.TempDir(), "hub.lock"))
 	rel()
 }
 
 func TestAcquireLock_FailsIfHeld(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.lock")
-	rel1, err := AcquireLock(path)
-	if err != nil {
-		t.Fatalf("first AcquireLock: %v", err)
-	}
+	rel1 := acquireTestLock(t, path)
 	defer rel1()
 
 	// Run the second attempt in a goroutine with a timeout so that a missing
@@ -63,16 +64,10 @@ func TestAcquireLock_FailsIfHeld(t *testing.T) {
 func TestAcquireLock_ReleaseUnblocks(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.lock")
-	rel1, err := AcquireLock(path)
-	if err != nil {
-		t.Fatalf("first AcquireLock: %v", err)
-	}
+	rel1 := acquireTestLock(t, path)
 	rel1()
 
-	rel2, err := AcquireLock(path)
-	if err != nil {
-		t.Fatalf("second AcquireLock after release: %v", err)
-	}
+	rel2 := acquireTestLock(t, path)
 	rel2()
 }
 
@@ -121,17 +116,48 @@ func TestAcquireLock_OpenFileError(t *testing.T) {
 func TestAcquireLockCollisionErrorNamesPath(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.lock")
-	rel, err := AcquireLock(path)
-	if err != nil {
-		t.Fatalf("first AcquireLock: %v", err)
-	}
+	rel := acquireTestLock(t, path)
 	defer rel()
 
-	_, err = AcquireLock(path)
+	_, err := AcquireLock(path)
 	if err == nil {
 		t.Fatal("second AcquireLock succeeded, want collision")
 	}
 	if !strings.Contains(err.Error(), path) {
 		t.Fatalf("collision error %q does not name the lock path %q", err, path)
+	}
+}
+
+func TestEndpointIsHeldReadOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub.lock")
+	held, err := IsHeld(path)
+	if err != nil || held {
+		t.Fatalf("missing: %v %v", held, err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("lock created: %v", err)
+	}
+	release := acquireTestLock(t, path)
+	held, err = IsHeld(path)
+	if err != nil || !held {
+		t.Fatalf("held: %v %v", held, err)
+	}
+	release()
+	held, err = IsHeld(path)
+	if err != nil || held {
+		t.Fatalf("released: %v %v", held, err)
+	}
+}
+func TestEndpointIsHeldRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hub.lock")
+	if err := os.WriteFile(filepath.Join(dir, "target"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "target"), path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IsHeld(path); err == nil {
+		t.Fatal("accepted symlink lock")
 	}
 }

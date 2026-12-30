@@ -159,12 +159,7 @@ func TestReadTranscript_PartialLastLine(t *testing.T) {
 
 func TestReadTranscript_EmptyFile(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "empty.jsonl")
-
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
+	path := writeTranscriptFixture(t, "empty.jsonl", "")
 
 	_, _, _, err := ReadTranscript(context.Background(), path, "")
 	if err == nil {
@@ -326,131 +321,171 @@ func TestTranscriptReadersRejectCorruptNonFinalLine(t *testing.T) {
 	}
 }
 
-func TestStrictChildTranscriptSessionMismatch(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "transcript.jsonl")
-	w, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: "other-session",
-		Model:     "test-model",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
+// writeTranscriptFixture writes content to a fresh temp file and returns its path.
+func writeTranscriptFixture(t *testing.T, name, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write temp transcript: %v", err)
 	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
+	return path
+}
 
-	if _, err := ReadStrictChildTranscript(path, "", "child-session", 0); err == nil || !strings.Contains(err.Error(), "transcript_session_mismatch") {
-		t.Fatalf("strict read error = %v, want transcript_session_mismatch", err)
+func TestTranscriptReadersRejectUnsupportedFormat(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"version one", `{"kind":"header","format_version":1,"session_id":"01SESS"}` + "\n"},
+		{"missing version", `{"kind":"header","session_id":"01SESS"}` + "\n"},
+		{"mixed api call", `{"kind":"header","format_version":2,"session_id":"01SESS"}` + "\n" + `{"kind":"api_call"}` + "\n"},
+		{"unknown record", `{"kind":"header","format_version":2,"session_id":"01SESS"}` + "\n" + `{"kind":"mystery"}` + "\n"},
+		{"duplicate header", `{"kind":"header","format_version":2,"session_id":"01SESS"}` + "\n" + `{"kind":"header","format_version":2}` + "\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeTranscriptFixture(t, "transcript.jsonl", tc.body)
+			if _, _, _, err := ReadTranscript(context.Background(), path, ""); !errors.Is(err, transcript.ErrUnsupportedFormat) {
+				t.Fatalf("ReadTranscript error = %v, want ErrUnsupportedFormat", err)
+			}
+			if _, err := ReadTranscriptFull(context.Background(), path, ""); !errors.Is(err, transcript.ErrUnsupportedFormat) {
+				t.Fatalf("ReadTranscriptFull error = %v, want ErrUnsupportedFormat", err)
+			}
+			if _, err := ReadStrictChildTranscript(path, "", "01SESS", 0); !errors.Is(err, transcript.ErrUnsupportedFormat) {
+				t.Fatalf("ReadStrictChildTranscript error = %v, want ErrUnsupportedFormat", err)
+			}
+		})
 	}
 }
 
-func TestStrictChildTranscriptCorruptBodyPrecedesSessionMismatch(t *testing.T) {
+func TestTranscriptReadersAndRawOutputRejectUnknownFields(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "transcript.jsonl")
-	w, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: "other-session",
-		Model:     "test-model",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
+	header := `{"kind":"header","format_version":2,"session_id":"01SESS"}`
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"unknown header field", `{"kind":"header","format_version":2,"session_id":"01SESS","unknown":true}` + "\n"},
+		{"unknown entry field", header + "\n" + `{"kind":"entry","seq":0,"turn":{},"unknown":true}` + "\n"},
+		{"unknown turn field", header + "\n" + `{"kind":"entry","seq":0,"turn":{"unknown":true}}` + "\n"},
 	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnUserInput, llm.User("hello")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append turn: %v", err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeTranscriptFixture(t, "transcript.jsonl", tc.body)
+			if _, _, _, err := ReadTranscript(context.Background(), path, ""); err == nil {
+				t.Fatal("ReadTranscript accepted unknown field")
+			}
+			if _, err := ReadTranscriptFull(context.Background(), path, ""); err == nil {
+				t.Fatal("ReadTranscriptFull accepted unknown field")
+			}
+			if _, err := ReadStrictChildTranscript(path, "", "01SESS", 0); err == nil {
+				t.Fatal("ReadStrictChildTranscript accepted unknown field")
+			}
+			if content, _, _, _, err := rawLinesForRange(context.Background(), path, "", 0, 0); err == nil || content != "" {
+				t.Fatalf("rawLinesForRange = (%q, %v), want no raw bytes and an error", content, err)
+			}
+		})
 	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
-	lines := readTranscriptLines(t, path)
-	if len(lines) != 2 {
-		t.Fatalf("transcript lines = %d, want header and entry", len(lines))
-	}
-	if err := os.WriteFile(path, []byte(lines[0]+"\n{not-json}\n"+lines[1]+"\n"), 0o644); err != nil {
-		t.Fatalf("rewrite transcript: %v", err)
-	}
+}
 
-	if _, err := ReadStrictChildTranscript(path, "", "child-session", 0); err == nil || !strings.Contains(err.Error(), "corrupt_child_transcript") {
-		t.Fatalf("strict read error = %v, want corrupt_child_transcript", err)
+// --- ReadTranscript ---
+
+func TestS4covReadTranscript_HappyPath(t *testing.T) {
+	t.Parallel()
+	content := `{"kind":"header","format_version":2,"session_id":"01SESS"}
+{"kind":"entry","seq":1,"turn":{}}
+{"kind":"entry","seq":2,"turn":{}}
+{"kind":"entry","seq":3,"turn":{}}
+`
+	path := writeTranscriptFixture(t, "transcript.jsonl", content)
+	header, entries, skipped, err := ReadTranscript(context.Background(), path, "")
+	if err != nil {
+		t.Fatalf("ReadTranscript: %v", err)
 	}
+	if header.SessionID != "01SESS" {
+		t.Fatalf("header session = %q, want 01SESS", header.SessionID)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("entries = %d, want 3", len(entries))
+	}
+	if skipped != 0 {
+		t.Fatalf("skipped = %d, want 0", skipped)
+	}
+}
+
+func TestS4covReadTranscript_CorruptInteriorLineRejected(t *testing.T) {
+	t.Parallel()
+	content := `{"kind":"header","format_version":2,"session_id":"01SESS"}
+{"kind":"entry","seq":1,"turn":{}}
+{this is not valid json
+{"kind":"entry","seq":2,"turn":{}}
+`
+	path := writeTranscriptFixture(t, "transcript.jsonl", content)
 	_, entries, skipped, err := ReadTranscript(context.Background(), path, "")
 	if !isTranscriptLineError(err) {
 		t.Fatalf("ReadTranscript = entries %d skipped %d err %v, want corruption error", len(entries), skipped, err)
 	}
 }
 
-func TestStrictChildTranscriptRejectsMalformedHeaderShape(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		line string
-	}{
-		{
-			name: "missing kind",
-			line: `{"session_id":"child-session","format_version":2}`,
-		},
-		{
-			name: "wrong kind",
-			line: `{"kind":"entry","session_id":"child-session","format_version":2}`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "transcript.jsonl")
-			if err := os.WriteFile(path, []byte(tc.line+"\n"), 0o644); err != nil {
-				t.Fatalf("write transcript: %v", err)
-			}
+// isTranscriptLineError reports whether err carries the located transcript read
+// failure every corrupt-line rejection returns.
+func isTranscriptLineError(err error) bool {
+	var lineErr *transcript.LineError
+	return errors.As(err, &lineErr)
+}
 
-			if _, err := ReadStrictChildTranscript(path, "", "child-session", 0); !errors.Is(err, transcript.ErrUnsupportedFormat) {
-				t.Fatalf("strict read error = %v, want ErrUnsupportedFormat", err)
-			}
-			if _, _, _, err := ReadTranscript(context.Background(), path, ""); !errors.Is(err, transcript.ErrUnsupportedFormat) {
-				t.Fatalf("ReadTranscript error = %v, want ErrUnsupportedFormat", err)
-			}
-		})
+func TestS4covReadTranscript_EmptyFile(t *testing.T) {
+	t.Parallel()
+	path := writeTranscriptFixture(t, "transcript.jsonl", "")
+	_, _, _, err := ReadTranscript(context.Background(), path, "")
+	if !errors.Is(err, transcript.ErrMissingHeader) {
+		t.Fatalf("err = %v, want ErrMissingHeader", err)
 	}
 }
 
-func TestStrictChildTranscriptRejectsOversizedHeaderLine(t *testing.T) {
+func TestS4covReadTranscript_BadHeader(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "transcript.jsonl")
-	if err := os.WriteFile(path, []byte(strings.Repeat("x", 65)+"\n"), 0o644); err != nil {
-		t.Fatalf("write transcript: %v", err)
-	}
-
-	if _, err := ReadStrictChildTranscript(path, "", "child-session", 64); err == nil || !strings.Contains(err.Error(), "corrupt_child_transcript") {
-		t.Fatalf("strict read error = %v, want corrupt_child_transcript", err)
-	}
-}
-
-func TestStrictChildTranscriptRejectsOversizedBodyLine(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "transcript.jsonl")
-	w, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: "child-session",
-		Model:     "test-model",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatalf("open transcript for append: %v", err)
-	}
-	if _, err := f.WriteString(strings.Repeat("x", 65) + "\n"); err != nil {
-		t.Fatalf("append oversized line: %v", err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatalf("close append handle: %v", err)
-	}
-
-	if _, err := ReadStrictChildTranscript(path, "", "child-session", 64); err == nil || !strings.Contains(err.Error(), "corrupt_child_transcript") {
-		t.Fatalf("strict read error = %v, want corrupt_child_transcript", err)
-	}
-	_, _, _, err = ReadTranscript(context.Background(), path, "")
+	path := writeTranscriptFixture(t, "transcript.jsonl", "{not valid json}\n")
+	_, _, _, err := ReadTranscript(context.Background(), path, "")
 	if !isTranscriptLineError(err) {
-		t.Fatalf("ReadTranscript error = %v, want corruption error", err)
+		t.Fatalf("err = %v, want a transcript line error", err)
+	}
+}
+
+func TestS4covReadTranscript_OpenFail(t *testing.T) {
+	t.Parallel()
+	_, _, _, err := ReadTranscript(context.Background(), filepath.Join(t.TempDir(), "", "does-not-exist.jsonl"), "")
+	if err == nil || !strings.Contains(err.Error(), "open transcript") {
+		t.Fatalf("err = %v, want 'open transcript'", err)
+	}
+}
+
+// --- ReadTranscriptFull ---
+
+func TestS4covReadTranscriptFull_EmptyFile(t *testing.T) {
+	t.Parallel()
+	path := writeTranscriptFixture(t, "transcript.jsonl", "")
+	_, err := ReadTranscriptFull(context.Background(), path, "")
+	if !errors.Is(err, transcript.ErrMissingHeader) {
+		t.Fatalf("err = %v, want ErrMissingHeader", err)
+	}
+}
+
+func TestS4covReadTranscriptFull_BadHeader(t *testing.T) {
+	t.Parallel()
+	path := writeTranscriptFixture(t, "transcript.jsonl", "{bad header}\n")
+	_, err := ReadTranscriptFull(context.Background(), path, "")
+	if !isTranscriptLineError(err) {
+		t.Fatalf("err = %v, want a transcript line error", err)
+	}
+}
+
+func TestS4covReadTranscriptFull_OpenFail(t *testing.T) {
+	t.Parallel()
+	_, err := ReadTranscriptFull(context.Background(), filepath.Join(t.TempDir(), "", "nope.jsonl"), "")
+	if err == nil || !strings.Contains(err.Error(), "open transcript") {
+		t.Fatalf("err = %v, want 'open transcript'", err)
 	}
 }
 

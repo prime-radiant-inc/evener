@@ -300,7 +300,7 @@ func inspectResultFromWatchConfig(cfg *watchConfig) watch.InspectResult {
 		Watching:   true,
 		Condition:  watchConditionSummary(cfg),
 		Note:       cfg.note,
-		Deliveries: cfg.deliveries,
+		Deliveries: cfg.accounting.Deliveries(),
 		CreatedAt:  cfg.createdAt.Format(time.RFC3339Nano),
 	}
 }
@@ -338,7 +338,7 @@ func formatWatchSummaries(cfgs []*watchConfig) []watchListEntry {
 			ID:         cfg.watchID,
 			Source:     watch.PublicSource(cfg.sourcePublic, cfg.target),
 			Condition:  watchConditionSummary(cfg),
-			Deliveries: cfg.deliveries,
+			Deliveries: cfg.accounting.Deliveries(),
 			CreatedAt:  cfg.createdAt.Format(time.RFC3339Nano),
 		})
 	}
@@ -427,7 +427,7 @@ func (jm *jobManager) visibleWatchConfigSnapshots(sessionID string) []*watchConf
 // install and never mutated.
 func snapshotWatchConfigForProjection(cfg *watchConfig) watchConfig {
 	snapshot := *cfg
-	snapshot.deliveryTimes = append([]time.Time(nil), cfg.deliveryTimes...)
+	snapshot.accounting = cfg.accounting.Projection()
 	return snapshot
 }
 
@@ -565,8 +565,8 @@ func watchStatusInfoFromConfig(cfg *watchConfig) WatchStatusInfo {
 		OutputMatch:    cfg.outputMatch,
 		Events:         append([]string(nil), cfg.events...),
 		WildcardEvents: cfg.wildcardEvents,
-		Deliveries:     cfg.deliveries,
-		DeliveryTimes:  watchDeliveryTimesOf(cfg),
+		Deliveries:     cfg.accounting.Deliveries(),
+		DeliveryTimes:  cfg.accounting.DeliveryTimes(),
 		CreatedAt:      cfg.createdAt.Format(time.RFC3339Nano),
 		// A one-shot that has already fired is no longer armed, even while its
 		// durable teardown is still pending: the armed state and the derived next
@@ -575,34 +575,9 @@ func watchStatusInfoFromConfig(cfg *watchConfig) WatchStatusInfo {
 	}
 }
 
-// watchOneShotHasFired reports whether a one-shot watch has already fired. A
-// one-shot fires once, whatever fires it, so its first delivery of ANY kind ends
-// it -- and no single field marks that moment. firedPendingEnd is written only
-// once the durable teardown starts, a send-routed fire stamps lastClockFire
-// before it counts a delivery, and a condition-fired one-shot has a delivery
-// before either. All three signals therefore read as spent, and both the armed
-// state and the derived next fire take their answer from here so the two can
-// never disagree. A repeating watch never reports spent this way.
+// The delivery ring includes condition fires that the clock cannot observe.
 func watchOneShotHasFired(cfg *watchConfig) bool {
-	if cfg == nil || !cfg.oneShot {
-		return false
-	}
-	return cfg.firedPendingEnd || !cfg.lastClockFire.IsZero() || len(cfg.deliveryTimes) > 0
-}
-
-// watchDeliveryTimesOf renders cfg's bounded delivery-instant ring oldest
-// first, formatting each instant exactly the way watchStatusInfoFromConfig
-// formats CreatedAt (RFC3339Nano). An empty ring yields nil, which the
-// omitempty wire tag renders as an absent field.
-func watchDeliveryTimesOf(cfg *watchConfig) []string {
-	if cfg == nil || len(cfg.deliveryTimes) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(cfg.deliveryTimes))
-	for _, at := range cfg.deliveryTimes {
-		out = append(out, at.Format(time.RFC3339Nano))
-	}
-	return out
+	return cfg != nil && cfg.clock.OneShotSpent(cfg.oneShot, cfg.accounting.HasDeliveryTime())
 }
 
 // watchCadencesOf projects a config's orthogonal trigger sources into cadence
@@ -636,39 +611,16 @@ func watchCadencesOf(cfg *watchConfig) []WatchCadenceInfo {
 	return cadences
 }
 
-// watchDerivedNextFireAt is the best honest next-fire instant for one
-// clock-driven watch, from data the config already holds. A repeating ticker
-// (every/progress) advances from its newest CLOCK fire, or from the install
-// instant when it has not fired yet; a one-shot advances from the install
-// instant. A one-shot that already fired has no next fire. The delivery ring is
-// deliberately not consulted: it holds every delivery kind, so an output match
-// on a watch that also ticks would move the progress cadence's date. The value
-// is approximate - the runtime keeps a Go ticker, whose callback the scheduler
-// can delay and whose missed ticks coalesce - which is why every surface that
-// shows it words it with a "~". Returns "" when no instant can be derived.
+// The next fire is approximate because the Go ticker can delay or skip ticks.
 func watchDerivedNextFireAt(cfg *watchConfig, interval time.Duration) string {
-	if cfg == nil || interval <= 0 {
+	if cfg == nil {
 		return ""
 	}
-	// A one-shot advances from the install instant and fires exactly once. Once
-	// it has fired it has no next fire; its durable teardown is the only thing
-	// still pending, and that is not a fire. watchOneShotHasFired owns that
-	// question, so the countdown cannot outlive the armed state.
-	if watchOneShotHasFired(cfg) {
+	next, ok := cfg.clock.NextFire(cfg.createdAt, interval, cfg.oneShot, cfg.accounting.HasDeliveryTime())
+	if !ok {
 		return ""
 	}
-	// A repeating cadence advances from whichever of its install instant and its
-	// newest CLOCK fire is later: a clock that steps backwards (or a fire stamped
-	// before the install instant during a skew) must not move the next fire
-	// earlier, where the panel would hide it as already past.
-	base := cfg.createdAt
-	if !cfg.lastClockFire.IsZero() && cfg.lastClockFire.After(cfg.createdAt) {
-		base = cfg.lastClockFire
-	}
-	if base.IsZero() {
-		return ""
-	}
-	return base.Add(interval).Format(time.RFC3339Nano)
+	return next.Format(time.RFC3339Nano)
 }
 
 // compareWatchListEntries orders watch rows by (Source, ID) — the shared

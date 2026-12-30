@@ -3340,7 +3340,7 @@ func TestDelegateAttention_RestartRearmsColdChildAndDrainsExactAttention(t *test
 	// The recovered generation's first request is in flight and nothing has
 	// presented the trigger yet, so a fold now must still keep its turn.
 	root.delegateController.mu.Lock()
-	recovered := root.delegateController.live[fixture.delegateID].binding.runtime
+	recovered := root.delegateController.live[fixture.delegateID].binding.Runtime()
 	root.delegateController.mu.Unlock()
 	heldTrigger := recovered.acceptedDelegateAttentionTriggerID()
 	if heldTrigger != owedID {

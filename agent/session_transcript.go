@@ -280,7 +280,7 @@ func (s *Session) attachTranscript(w *transcript.Writer, existing *transcript.En
 func (s *Session) attachTranscriptLocked(w *transcript.Writer, existing *transcript.Entries, warn func(events.WarningData)) {
 	s.mu.Lock()
 	s.setTranscriptLocked(w)
-	s.announcements.seed(existing)
+	s.announcements.Seed(existing)
 	held := s.recorder.Attach()
 	s.mu.Unlock()
 	s.registerTranscriptFrontier()

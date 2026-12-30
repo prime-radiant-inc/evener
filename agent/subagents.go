@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
@@ -94,7 +95,7 @@ type subagent struct {
 	id   string
 	sess *Session
 
-	mu                    tracedMutex
+	mu                    locktrace.Mutex
 	running               bool
 	status                SubagentStatus
 	turnsUsed             int
@@ -2670,7 +2671,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 				err = errors.Join(err, decisionErr)
 				needsNudge = false
 			} else {
-				needsNudge = decision == delegateCompletionNeedsNudge
+				needsNudge = decision == children.NeedsNudge
 			}
 		} else {
 			needsNudge = !a.sess.communicatedUnblocked()
@@ -2728,7 +2729,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			decision, decisionErr := a.sess.delegateController.completionDecision(lease)
 			if decisionErr != nil {
 				err = errors.Join(err, decisionErr)
-			} else if decision == delegateCompletionNeedsNudge {
+			} else if decision == children.NeedsNudge {
 				nudgeAvailable = false
 				if restoreParentDriveNotify != nil {
 					a.sess.SetNotifyFunc(restoreParentDriveNotify)
@@ -2877,7 +2878,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		decision, decisionErr := a.sess.delegateController.completionDecision(lease)
 		if decisionErr != nil {
 			err = errors.Join(err, decisionErr)
-		} else if err == nil && decision == delegateCompletionFinishNoAction {
+		} else if err == nil && decision == children.FinishNoAction {
 			prepared, prepareErr := a.sess.delegateController.prepareNoAction(settlementClaim, finish)
 			if prepareErr != nil {
 				err = errors.Join(err, prepareErr)
@@ -3644,7 +3645,7 @@ func (a *subagent) stopHookOwed(ctx context.Context, attentionRow string, report
 	}
 	// A report of this generation is the lease's own terminal evidence.
 	if lease, ok := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease); ok && a.sess.delegateController != nil {
-		if decision, decisionErr := a.sess.delegateController.completionDecision(lease); decisionErr == nil && decision == delegateCompletionUseExistingTerminal {
+		if decision, decisionErr := a.sess.delegateController.completionDecision(lease); decisionErr == nil && decision == children.UseExistingTerminal {
 			return true
 		}
 	}

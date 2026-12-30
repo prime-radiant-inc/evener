@@ -493,6 +493,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 	if lastInputTokens > 0 {
 		lastInputLenPtr = &lastInputMeasuredLen
 	}
+	title := s.naming.Status()
 	return schema.SessionMeta{
 		ID:                       s.id,
 		ProfileID:                s.profile.ID(),
@@ -513,9 +514,9 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		LastInputTarget:          lastInputTarget,
 		ContextWindow:            contextWindow,
 		ContextWindowSource:      contextWindowSource,
-		Name:                     s.naming.value,
-		NameSource:               s.naming.source,
-		NameUpdatedAt:            s.naming.updated,
+		Name:                     title.Name,
+		NameSource:               title.Source,
+		NameUpdatedAt:            title.UpdatedAt,
 		OriginalPrompt:           originalPrompt,
 		ParentSessionID:          parentID,
 		DivergenceTurn:           divergence,

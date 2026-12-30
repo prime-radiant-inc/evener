@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
@@ -70,14 +71,14 @@ func TestSessionAuxiliaryModelCallsAttributeToSessionAPILog(t *testing.T) {
 			name:     "initial namer",
 			response: `{"name":"Initial Session Name"}`,
 			call: func(s *Session, _ *llm.Client) error {
-				return s.nameSessionFromText(context.Background(), sessionNameSourcePrompt, "initial task")
+				return s.nameSessionFromText(context.Background(), naming.SourcePrompt, "initial task")
 			},
 		},
 		{
 			name:     "compaction namer",
 			response: `{"name":"Compacted Session Name"}`,
 			call: func(s *Session, _ *llm.Client) error {
-				return s.nameSessionFromText(context.Background(), sessionNameSourceCompaction, "compacted task summary")
+				return s.nameSessionFromText(context.Background(), naming.SourceCompaction, "compacted task summary")
 			},
 		},
 		{

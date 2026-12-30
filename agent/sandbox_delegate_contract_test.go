@@ -50,7 +50,7 @@ func requireNoDelegatePreRepairState(t *testing.T, s *Session) {
 	c.mu.Lock()
 	admissionCounts := map[string]int{
 		"reservations":      len(c.reservations),
-		"input_claims":      len(c.inputClaims),
+		"input_claims":      c.inputClaims.Len(),
 		"steering_claims":   len(c.steeringClaims),
 		"model_claims":      len(c.modelClaims),
 		"settlement_claims": len(c.settlementClaims),

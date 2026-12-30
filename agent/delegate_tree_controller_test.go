@@ -179,7 +179,7 @@ func leaseAdmissionFixture() (*delegateTreeController, delegateLease) {
 			"dlg_1": {Generation: 1, CurrentRunOpen: true, Resumable: true, Phase: delegatestore.PhaseRunning},
 		},
 		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: &delegateRuntimeBinding{lease: lease, ready: true}},
+			"dlg_1": {binding: readyDelegateBinding(lease, nil)},
 		},
 		reclaiming: map[string]uint64{},
 	}, lease
@@ -198,7 +198,9 @@ func TestExactLeaseLocked(t *testing.T) {
 		{"run already closed", func(c *delegateTreeController) { c.durable["dlg_1"].CurrentRunOpen = false }},
 		{"no live state", func(c *delegateTreeController) { delete(c.live, "dlg_1") }},
 		{"no binding", func(c *delegateTreeController) { c.live["dlg_1"].binding = nil }},
-		{"binding of another lease", func(c *delegateTreeController) { c.live["dlg_1"].binding.lease.generation = 2 }},
+		{"binding of another lease", func(c *delegateTreeController) {
+			c.live["dlg_1"].binding = readyDelegateBinding(delegateLease{delegateID: "dlg_1", generation: 2}, nil)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -227,7 +229,7 @@ func TestAdmitLeaseLocked(t *testing.T) {
 		{"recovery required", func(c *delegateTreeController) { c.live["dlg_1"].recoveryRequired = true }},
 		{"stop pending", func(c *delegateTreeController) { c.durable["dlg_1"].PendingStopSeq = 1 }},
 		{"no longer resumable", func(c *delegateTreeController) { c.durable["dlg_1"].Resumable = false }},
-		{"runtime not ready", func(c *delegateTreeController) { c.live["dlg_1"].binding.ready = false }},
+		{"runtime not ready", func(c *delegateTreeController) { c.live["dlg_1"].binding.RevokeReady() }},
 		{"ancestor stopping", func(c *delegateTreeController) {
 			c.durable["dlg_1"].Descriptor.ParentDelegateID = "dlg_parent"
 			c.durable["dlg_parent"] = &delegatestore.Aggregate{Resumable: true, PendingStopSeq: 1}
