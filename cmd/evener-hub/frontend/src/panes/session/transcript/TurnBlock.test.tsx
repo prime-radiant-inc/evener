@@ -1028,6 +1028,7 @@ test("daemon-sourced steering, systemMessage, and warning are run rows: they ren
   expectInsideRunContent(screen.getByTestId("system-notice-line"));
   expectInsideRunContent(screen.getByTestId("warning-item"));
   expect(screen.getAllByTestId("run-content")).toHaveLength(3);
+  expect(screen.getByTestId("steering-item").closest('[data-view-anchor-message="true"]')).toBeNull();
 });
 
 test("a user-typed steer is a speaker row: it renders OUTSIDE the wrapper, because its own avatar column IS the gutter", () => {
@@ -1041,7 +1042,9 @@ test("a user-typed steer is a speaker row: it renders OUTSIDE the wrapper, becau
   // full width unwrapped" (layoutRoles.ts).
   const items = [item({ id: "st-user", type: "steering", text: "work in a new worktree.", source: "user" })];
   render(<TurnBlock turn={turn(items)} />);
-  expectOutsideRunContent(screen.getByTestId("user-message-item"));
+  const userMessage = screen.getByTestId("user-message-item");
+  expectOutsideRunContent(userMessage);
+  expect(userMessage.closest('[data-view-anchor-message="true"]')).not.toBeNull();
   expect(screen.queryByTestId("run-content")).toBeNull();
 });
 
@@ -1056,6 +1059,7 @@ test("a human-note steer keeps its run row: the kind routes it to the divider, n
   ];
   render(<TurnBlock turn={turn(items)} />);
   expectInsideRunContent(screen.getByTestId("steering-item"));
+  expect(screen.getByTestId("steering-item").closest('[data-view-anchor-message="true"]')).toBeNull();
 });
 
 test("agentMessage and reasoning render inside a run-content wrapper", () => {

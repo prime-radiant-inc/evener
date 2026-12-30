@@ -552,7 +552,8 @@ test("captures all selected ranges in the message in document order", () => {
 
   expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
-      text: "bold italic",
+      text: "bold\nitalic",
+      browserText: "bold italic",
       html: "<p><strong>bold</strong></p>\n<p><em>italic</em></p>",
       markdown: "**bold**\n\n*italic*",
     }),
@@ -649,6 +650,46 @@ test("offers copy for one continuous range spanning separate messages and exclud
       text: "first\nsecond",
       html: "<p>first</p>\n<p>second</p>",
       markdown: "first\n\nsecond",
+    }),
+  );
+});
+
+test("filters code-block chrome from clipboard plain text while keeping browser text for quoting", () => {
+  const onInvoke = vi.fn();
+  const containerRef = createRef<HTMLDivElement>();
+  render(
+    <div ref={containerRef} data-testid="transcript-container">
+      <div data-view-anchor-message="true">
+        <p data-testid="prose">Intro</p>
+        <div data-code-block="">
+          <div data-code-header="">
+            <span>go</span>
+          </div>
+          <pre data-code-language="go">
+            <code data-testid="code-label">{"func main() {}"}</code>
+          </pre>
+        </div>
+      </div>
+      <SelectionQuote containerRef={containerRef} actions={[{ label: "Copy", onInvoke }]} />
+    </div>,
+  );
+  const prose = screen.getByTestId("prose").firstChild;
+  const code = screen.getByTestId("code-label").firstChild;
+  if (!prose || !code) throw new Error("fixture has no prose and code text");
+  const range = withRect(document.createRange());
+  range.setStart(prose, 0);
+  range.setEnd(code, (code.textContent ?? "").length);
+  vi.spyOn(window, "getSelection").mockReturnValue(fakeSelection([range], "Intro\ngo\nfunc main() {}"));
+
+  act(() => {
+    containerRef.current?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+  expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      text: "Intro\nfunc main() {}",
+      browserText: "Intro\ngo\nfunc main() {}",
     }),
   );
 });

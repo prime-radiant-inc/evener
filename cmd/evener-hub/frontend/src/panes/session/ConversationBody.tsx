@@ -795,7 +795,7 @@ function LiveConversationBody({
                   label: "Quote in reply",
                   keyboardShortcut: true,
                   onInvoke: (selection: SelectionFormats) => {
-                    const quoted = formatQuoteBlock(selection.text);
+                    const quoted = formatQuoteBlock(selection.browserText ?? selection.text);
                     if (quoted !== "") requestQuoteInsert(ref, quoted, "append", seat.viewFallbackId);
                   },
                 },

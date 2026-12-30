@@ -37,9 +37,12 @@ import { ownerDocumentOf } from "../../../widgets/internal/documentRealm";
 import type { MessageContentRange } from "./selectionQuoteLogic";
 
 export interface SelectionFormats {
+  /** Filtered plain text for the clipboard, built from the same fragment as HTML. */
   text: string;
   html: string;
   markdown: string;
+  /** Raw browser selection text preserved for Quote in reply. */
+  browserText?: string;
 }
 
 const SKIPPED_TAGS = new Set([
@@ -841,15 +844,15 @@ interface SerializedRange {
   blocks: RootContent[];
 }
 
-function serializeRange(range: Range, messageRoot: Element, selectedText?: string): SerializedRange {
-  const fallbackText = selectedText ?? range.toString();
+function serializeRange(range: Range, messageRoot: Element): SerializedRange {
+  const fallbackText = range.toString();
   try {
     const doc = ownerDocumentOf(range.startContainer);
     const container = doc.createElement("div");
     container.appendChild(cloneRangeContents(range, messageRoot));
     clipNestedListWrappers(container);
     pruneControlOnlyListItems(container);
-    const text = selectedText ?? tidyPlainText(Array.from(container.childNodes).map(plainTextFromNode).join(""));
+    const text = tidyPlainText(Array.from(container.childNodes).map(plainTextFromNode).join(""));
     const html = htmlFromNode(container) || escapeHtml(text);
     const blocks = flowNodesFromContainer(container);
     return { text, html, blocks };
@@ -879,8 +882,7 @@ export type MessageSelectionRanges = readonly [MessageContentRange, ...MessageCo
 
 /** Reads clipped message ranges in document order. Each range carries its
  * message root so serialization neither searches for roots nor re-sorts them;
- * `selectedText` preserves the browser's plain-text form for single-message
- * selections. */
+ * `selectedText` preserves the browser's plain-text form for Quote in reply. */
 export function selectionFormatsForMessageRanges(
   fragments: MessageSelectionRanges,
   selectedText?: string,
@@ -890,12 +892,18 @@ export function selectionFormatsForMessageRanges(
     ...MessageContentRange[],
   ];
   const [first, ...rest] = ordered;
+  const browserText = selectedText !== undefined ? { browserText: selectedText } : {};
   if (rest.length === 0) {
-    const part = serializeRange(first.range, first.messageRoot, selectedText);
-    return { text: part.text, html: part.html, markdown: stringifyMarkdownBlocks(part.blocks) || part.text };
+    const part = serializeRange(first.range, first.messageRoot);
+    return {
+      text: part.text,
+      html: part.html,
+      markdown: stringifyMarkdownBlocks(part.blocks) || part.text,
+      ...browserText,
+    };
   }
   const parts = ordered.map((fragment) => serializeRange(fragment.range, fragment.messageRoot));
-  const text = selectedText ?? parts.map((part) => part.text).join("\n");
+  const text = parts.map((part) => part.text).join("\n");
   const htmlParts = parts.map((part) => part.html).filter((part) => part !== "");
   let html = escapeHtml(text);
   if (htmlParts.length === 1) html = htmlParts[0] as string;
@@ -903,5 +911,5 @@ export function selectionFormatsForMessageRanges(
     html = htmlParts.map((part) => (htmlHasBlockEdges(part) ? part : `<div>${part}</div>`)).join("\n");
   }
   const markdown = stringifyMarkdownBlocks(parts.flatMap((part) => part.blocks)) || text;
-  return { text, html, markdown };
+  return { text, html, markdown, ...browserText };
 }

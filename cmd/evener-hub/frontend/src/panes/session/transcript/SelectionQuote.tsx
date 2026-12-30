@@ -207,9 +207,9 @@ export function SelectionQuote({ containerRef, ownerDocument, actions }: Selecti
       setSelection(null);
       return;
     }
-    const selectedText = preserveSelectionText && containedRoot !== null ? text : undefined;
+    const browserText = preserveSelectionText && containedRoot !== null ? text : undefined;
     setSelection({
-      ...selectionFormatsForMessageRanges([firstFragment, ...remainingFragments], selectedText),
+      ...selectionFormatsForMessageRanges([firstFragment, ...remainingFragments], browserText),
       rect: anchorRange.getBoundingClientRect(),
       ownerDocument: doc,
     });
