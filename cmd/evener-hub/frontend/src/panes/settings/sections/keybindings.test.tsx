@@ -1991,3 +1991,65 @@ test.each([
     vi.unstubAllGlobals();
   }
 });
+
+test.each([
+  ["1", "!", "Digit1", "Digit1"],
+  [".", ">", "Period", "Period"],
+  ["/", "?", "Slash", "Slash"],
+  ["с", "С", "KeyC", "с"],
+  ["ä", "Ä", "Quote", "ä"],
+  ["é", "2", "Digit2", "Digit2", "2"],
+])(
+  "hardware Ctrl + %s then tapped Shift saves and dispatches the shifted key",
+  async (label, shiftedKey, code, storedKey, display = label) => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    try {
+      await wireEditableClient();
+      const focusSpy = vi.fn();
+      const unregister = keybindingsRegistry.getState().registerAction(ACTIONS.composerFocus, focusSpy);
+      try {
+        await withDispatcher(async () => {
+          const user = userEvent.setup();
+          renderEditor();
+          const box = await enterCapture("Focus the composer");
+          fireEvent.keyDown(box, { key: label, code, ctrlKey: true });
+          expect(keysOf(box)).toEqual(["Ctrl", label]);
+          const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: "Shortcut key" });
+          expect(picker.value).toBe(storedKey);
+          await user.click(screen.getByRole("button", { name: "Shift" }));
+          expect(keysOf(box)).toEqual(["Ctrl", "Shift", display]);
+          await user.click(screen.getByRole("button", { name: "Save" }));
+          await waitFor(() => expect(screen.queryByRole("textbox", { name: /Press the new shortcut/ })).toBeNull());
+          fireEvent.keyDown(document.body, { key: shiftedKey, code, ctrlKey: true, shiftKey: true });
+          expect(focusSpy).toHaveBeenCalledTimes(1);
+          expect(keybindingsStore.getState().rawOverrides).toEqual([
+            { action: ACTIONS.composerFocus, chord: `Control+Shift+${storedKey}` },
+          ]);
+        });
+      } finally {
+        unregister();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+test("removing Ctrl from a captured AZERTY question mark still checks the Help shortcut", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  try {
+    const client = await wireEditableClient();
+    const user = userEvent.setup();
+    renderEditor();
+    const box = await enterCapture("Focus the composer");
+    fireEvent.keyDown(box, { key: "?", code: "KeyM", ctrlKey: true, shiftKey: true });
+    await user.click(screen.getByRole("button", { name: "Ctrl" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(patchCallsOf(client)).toHaveLength(0);
+    expect(keysOf(box)).toEqual(["Shift", "?"]);
+    const message = await within(rowFor("Focus the composer")).findByRole("alert");
+    expect(message.textContent).toContain("already runs");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
