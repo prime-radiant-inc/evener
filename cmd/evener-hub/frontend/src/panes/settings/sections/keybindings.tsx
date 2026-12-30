@@ -306,7 +306,7 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
     });
   }
 
-  const selectedKey = typeof captured?.key === "string" ? captured.key : "";
+  const selectedKey = typeof captured?.key === "string" ? captured.physicalKey || captured.key : "";
   const selected = captured?.modifiers ?? selectedModifiers;
   const availableKeys = selected.length
     ? KEY_OPTIONS
@@ -358,13 +358,14 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
     // purpose: String.toUpperCase can CHANGE LENGTH on non-ASCII input
     // ("ß".toUpperCase() === "SS"), which would corrupt the chord.
     const key = /^[a-z]$/.test(event.key) ? event.key.toUpperCase() : event.key;
+    // The picker edits modifiers without a new keydown. Keep letter keys
+    // layout-relative, but retain Digit2 when Shift changes AZERTY é to 2.
+    const letterKey = /^Key[A-Z]$/.test(event.code) && /\p{L}/u.test(key);
     setCaptured({
       modifiers,
       optionalModifiers: [],
       key: CAPTURE_KEY_NAMES[key] ?? key,
-      // Tapping Shift doesn't produce a new keydown. Keep Digit1 for both
-      // "1" and "!"; letters already match case-insensitively across layouts.
-      physicalKey: key.length === 1 && !/\p{L}/u.test(key) ? event.code : undefined,
+      physicalKey: key.length === 1 && !letterKey ? event.code : undefined,
     });
   }
 
@@ -435,7 +436,7 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
                 aria-pressed={selected.includes(modifier)}
                 onClick={() =>
                   chooseKey(
-                    captured?.physicalKey || selectedKey,
+                    selectedKey,
                     MODIFIERS.filter((m) => (m === modifier ? !selected.includes(m) : selected.includes(m))),
                   )
                 }

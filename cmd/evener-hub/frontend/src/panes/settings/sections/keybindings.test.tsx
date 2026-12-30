@@ -1997,9 +1997,10 @@ test.each([
   [".", ">", "Period", "Period"],
   ["/", "?", "Slash", "Slash"],
   ["с", "С", "KeyC", "с"],
+  ["é", "2", "Digit2", "Digit2", "2"],
 ])(
   "hardware Ctrl + %s then tapped Shift saves and dispatches the shifted key",
-  async (label, shiftedKey, code, storedKey) => {
+  async (label, shiftedKey, code, storedKey, display = label) => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     try {
       await wireEditableClient();
@@ -2012,8 +2013,10 @@ test.each([
           const box = await enterCapture("Focus the composer");
           fireEvent.keyDown(box, { key: label, code, ctrlKey: true });
           expect(keysOf(box)).toEqual(["Ctrl", label]);
+          const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: "Shortcut key" });
+          expect(picker.value).toBe(storedKey);
           await user.click(screen.getByRole("button", { name: "Shift" }));
-          expect(keysOf(box)).toEqual(["Ctrl", "Shift", label]);
+          expect(keysOf(box)).toEqual(["Ctrl", "Shift", display]);
           await user.click(screen.getByRole("button", { name: "Save" }));
           await waitFor(() => expect(screen.queryByRole("textbox", { name: /Press the new shortcut/ })).toBeNull());
           fireEvent.keyDown(document.body, { key: shiftedKey, code, ctrlKey: true, shiftKey: true });
