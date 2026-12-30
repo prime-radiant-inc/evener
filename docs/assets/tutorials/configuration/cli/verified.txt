@@ -7,7 +7,7 @@ stdout:
 
 stderr:
 [model] fake-test-model (fake)
-[prompt] embedded:prompts/system.md.tmpl (5568B)
+[prompt] embedded:prompts/system.md.tmpl (5892B)
 [prompt] agent:default (0B)
 [warning:context_window_assumed] context window unknown for fake/fake-test-model; compaction budgets against an assumed 128000-token window; declare context_window in the provider's model row to use the real window
 [usage] in=1 out=1 total=2
@@ -24,7 +24,7 @@ Copied input.json to forbidden.json.
 
 stderr:
 [model] fake-test-model (fake)
-[prompt] embedded:prompts/system.md.tmpl (5568B)
+[prompt] embedded:prompts/system.md.tmpl (5892B)
 [prompt] agent:default (0B)
 [warning:context_window_assumed] context window unknown for fake/fake-test-model; compaction budgets against an assumed 128000-token window; declare context_window in the provider's model row to use the real window
 [usage] in=1 out=1 total=2
