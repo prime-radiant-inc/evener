@@ -1,11 +1,10 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
-	"path/filepath"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
@@ -83,22 +82,27 @@ func TestConfigureWatchReplacementThatCannotBeWrittenKeepsTheOldWatch(t *testing
 	}
 }
 
-// While a watch install tears down the residue of an earlier watch on its key,
-// another installer can take the key. The first call then returns the watch that
-// won instead of overwriting it.
-func TestConfigureWatchReturnsTheWatchInstalledWhileItToreDownResidue(t *testing.T) {
-	t.Parallel()
+func newRunningWatchTarget(t *testing.T) (*jobManager, watch.Request, watchKey) {
+	t.Helper()
 	jm := newTestJM(t)
-	jm.enqueue = func(delivery.JobNotification) {}
 	rec, err := jm.createShell(createShellOpts{Command: "sleep 30"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
-	w2watch_seedDetachedPending(t, jm, "w_old", rec.JobID, watch.Caller)
-
 	args := watch.Request{Target: rec.JobID, OutputMatch: "ready", Send: &watch.Send{To: watch.Caller}}
-	winner, err := newWatchConfig(watch.Request{Target: rec.JobID, OutputMatch: "other", Send: &watch.Send{To: watch.Caller}}, jm.now(), "")
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: watch.Caller}
+	return jm, args, key
+}
+
+// While a watch install tears down the residue of an earlier watch on its key,
+// another installer can take the key. The first call then returns the watch that
+// won instead of overwriting it.
+func TestConfigureWatchReturnsTheWatchInstalledWhileItToreDownResidue(t *testing.T) {
+	t.Parallel()
+	jm, args, key := newRunningWatchTarget(t)
+	w2watch_seedDetachedPending(t, jm, "w_old", key.Target, key.SendTo)
+	winner, err := newWatchConfig(watch.Request{Target: key.Target, OutputMatch: "other", Send: &watch.Send{To: key.SendTo}}, jm.now(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +117,6 @@ func TestConfigureWatchReturnsTheWatchInstalledWhileItToreDownResidue(t *testing
 	if res.WatchID != winner.watchID {
 		t.Fatalf("returned watch %q, want the one installed meanwhile %q", res.WatchID, winner.watchID)
 	}
-	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: watch.Caller}
 	jm.mu.Lock()
 	live := jm.watches[key]
 	jm.mu.Unlock()
@@ -169,14 +172,31 @@ func TestConfigureWatchOnARunningJobWithAClosedStoreInstallsNothing(t *testing.T
 	}
 }
 
-// An install must reach registration and propagate its failure.
 func TestS1Cov_configureWatch_RegisterAppendFailure(t *testing.T) {
 	t.Parallel()
+	checkWatchRegistrationFailure(t, watch.Caller)
+}
+
+func TestW2Watch_configureWatchRegisteredAppendError(t *testing.T) {
+	t.Parallel()
+	checkWatchRegistrationFailure(t, "*")
+}
+
+func checkWatchRegistrationFailure(t *testing.T, target string) {
+	t.Helper()
 	jm := newTestJM(t)
+	t.Cleanup(func() { closeJobJournal(t, jm.store) })
 	fault := errors.New("injected watch-registered append failure")
 	w2watch_failAppendEventsOnKind(jm, jobstore.EventWatchRegistered, fault)
-	if _, err := jm.configureWatch(watch.Request{Target: watch.Caller, Events: []string{"job.notification"}}); !errors.Is(err, fault) {
+	res, err := jm.configureWatch(watch.Request{Target: target, Events: []string{"job.notification"}})
+	if !errors.Is(err, fault) {
 		t.Fatalf("configureWatch error = %v, want registration failure", err)
+	}
+	if installed := jm.watchCount(); res.Watching || res.Fired || installed != 0 {
+		t.Fatalf("failed registration returned %+v with %d live watches", res, installed)
+	}
+	if records, err := jm.store.LoadWatches(); err != nil || len(records) != 0 {
+		t.Fatalf("durable watches after failed registration = (%+v, %v), want none", records, err)
 	}
 }
 
@@ -185,16 +205,11 @@ func TestS1Cov_configureWatch_RegisterAppendFailure(t *testing.T) {
 // store error propagates out of configureWatch rather than being swallowed.
 func TestW2Watch_configureWatchOutputMatchStoreLoadError(t *testing.T) {
 	t.Parallel()
-	jm := newTestJM(t)
-	// createShell forces the jobs.jsonl to exist before we append garbage.
-	if _, err := jm.createShell(createShellOpts{Command: "x"}); err != nil {
-		t.Fatalf("createShell: %v", err)
-	}
-	s1cov_corruptJobLog(t, filepath.Join(jm.dir, "jobs.jsonl"))
+	jm := newWatchManagerWithCorruptJournal(t)
 
 	_, err := jm.configureWatch(watch.Request{Target: "job_absent", OutputMatch: "ready"})
-	if err == nil {
-		t.Fatal("configureWatch on corrupt store succeeded, want the store load error")
+	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+		t.Fatalf("configureWatch error = %v, want the journal parse failure", err)
 	}
 }
 
@@ -216,23 +231,50 @@ func TestW2Watch_configureWatchTerminalCatchupRejectsBadSendTarget(t *testing.T)
 	}
 }
 
-// A brand-new session watch install must durably append its WatchRegistered
-// event; when that append fails the install aborts with the error and the watch
-// is not added to the live set.
-func TestW2Watch_configureWatchRegisteredAppendError(t *testing.T) {
+// A new watch must drain pending frames on its key before registration.
+func TestW2Watch_configureWatchNewWithDetachedAppendError(t *testing.T) {
 	t.Parallel()
-	jm := newTestJM(t)
-	appendErr := errors.New("registered append failed")
-	w2watch_failAppendEventsOnKind(jm, jobstore.EventWatchRegistered, appendErr)
+	jm, args, key := newRunningWatchTarget(t)
+	w2watch_seedDetachedPending(t, jm, "w_old", key.Target, key.SendTo)
 
-	if _, err := jm.configureWatch(watch.Request{
-		Target: "*",
-		Events: []string{"job.notification"},
-	}); !errors.Is(err, appendErr) {
-		t.Fatalf("configureWatch error = %v, want the registered append failure", err)
+	// The new-watch detached drain writes its dropped tombstones one at a time via
+	// appendEvent, so fault that seam rather than the batch seam.
+	attempts := failAppendN(jm, jobstore.EventWatchSendDropped, 1)
+	if _, err := jm.configureWatch(args); err == nil || attempts.Load() != 1 {
+		t.Fatalf("install error = %v after %d drop attempts, want the first drop to fail", err, attempts.Load())
 	}
 
-	if installed := jm.watchCount(); installed != 0 {
-		t.Fatalf("watch installed despite append failure: %d live watches", installed)
+	jm.mu.Lock()
+	_, installed := jm.watches[key]
+	jm.mu.Unlock()
+	if installed {
+		t.Fatal("watch registered despite the detached snapshot append failure")
+	}
+}
+
+// An idempotent reconfigure must leave the original watch live if the drain fails.
+func TestW2Watch_configureWatchEqualWithDetachedAppendError(t *testing.T) {
+	t.Parallel()
+	jm, args, key := newRunningWatchTarget(t)
+	res, err := jm.configureWatch(args)
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	firstID := res.WatchID
+
+	w2watch_seedDetachedPending(t, jm, "w_old", key.Target, key.SendTo)
+
+	appendErr := errors.New("equal-path detached drain append failed")
+	w2watch_failAppendEventsOnKind(jm, jobstore.EventWatchSendDropped, appendErr)
+
+	if _, err := jm.configureWatch(args); !errors.Is(err, appendErr) {
+		t.Fatalf("idempotent reconfigure error = %v, want the drain append failure", err)
+	}
+
+	jm.mu.Lock()
+	cfg := jm.watches[key]
+	jm.mu.Unlock()
+	if cfg == nil || cfg.watchID != firstID {
+		t.Fatalf("existing watch changed after failed drain: %+v (want %s intact)", cfg, firstID)
 	}
 }
