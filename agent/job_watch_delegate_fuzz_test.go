@@ -131,7 +131,7 @@ func watchdel_checkWatchInvariants(t *testing.T, jm *jobManager) {
 }
 
 // watchdel_sessionFlow drives the same watch paths through a real Session rather
-// than a manager-only fixture. It keeps all effects at the approved boundaries:
+// than a manager-only fixture. It keeps all effects at the approved Boundaries:
 // the scripted adapter, fake clock, DenyEnv, and test-owned persistence root.
 // The program deliberately reaches the durable sequence that tends to regress:
 // create -> replace watch -> repeated output/coalesce -> notification delivery

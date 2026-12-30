@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
@@ -1614,9 +1616,9 @@ func applyHumanNoteCommit(snapshot *mutationstore.Snapshot, record *mutationstor
 		// indents them; clients that show the note strip that indent.
 		var text string
 		if stored == "" {
-			text = humanNoteSteerPrefix + " (whiteboard cleared)"
+			text = replay.HumanNoteSteerPrefix + " (whiteboard cleared)"
 		} else {
-			text = formatNotesField(humanNoteSteerPrefix, stored)
+			text = formatNotesField(replay.HumanNoteSteerPrefix, stored)
 		}
 		addPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: text}})
 		projection = mutationstore.AcceptedProjection(record.Method)

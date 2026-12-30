@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -222,7 +224,7 @@ func TestExpandHistoryProjectsToolResultBeforeInterleavedSteering(t *testing.T) 
 		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(callID, "communicate", `{"accepted":true,"end_turn":true}`, false)),
 	}
 
-	messages := expandHistory(history, replayScope{})
+	messages := replay.Expand(history, replay.Scope{})
 	if len(messages) != 3 {
 		t.Fatalf("projected messages = %d, want 3: %+v", len(messages), messages)
 	}

@@ -27,6 +27,8 @@ import (
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/internal/memoryview"
+	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/readhistory"
@@ -234,7 +236,7 @@ type Session struct {
 	lastDroppedModelFallbacks []string
 	// mediaReplay owns per-call and per-model media omission and replay
 	// decisions. Guarded by mu.
-	mediaReplay mediaReplay
+	mediaReplay replay.Media
 	// httpClient overrides the default transport for web_fetch and MCP discovery.
 	httpClient *http.Client
 	env        execenv.ExecutionEnvironment
@@ -525,17 +527,17 @@ type Session struct {
 	pendingReLock               []isolationLane                      // own undisposed lanes whose resume re-lock failed and await one retry (P3 open timer for top-level, laneReLockRetryTimer for a subagent coordinator); guarded by mu
 	state                       SessionState
 	closing                     bool
-	turns                       int            // user input count (for MaxTurns enforcement)
-	turnBudgetWarningEmitted    bool           // five-turn warning has been queued or recovered from history
-	modelResponses              int            // LLM round-trip count (for meta.json turn_count)
-	createdAt                   time.Time      // stamped once at construction/restore; Meta() reads it rather than re-stamping "now" on every call
-	workMillis                  int64          // accumulated wall-clock work time across turns; seeded from SessionMeta on restore, mapped out via Meta()
-	turnStartedAt               time.Time      // wall-clock instant the current turn began (stamped at the processing-begin transition); zero when no turn is in flight. Guarded by mu, like workMillis.
-	lastTurnEndedAt             time.Time      // when the last turn ended (stamped by endTurnLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu, like workMillis.
-	lastMessage                 string         // the opening of the last agent message the session wrote (S1d, noteAgentMessageLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu.
-	turnBoundaries              turnBoundaries // paired history indexes tracking the in-flight turn: inFlight is the N4 replay-provenance boundary, and image is one past the opening user turn whose attachments stay in an image-blind target's projection (#7719). Both capture and adjust together except a model switch picked during a quota wait moves only inFlight. Guarded by mu.
-	turnBaselineCaptured        bool           // admission captured both boundaries before opening steering; round zero must preserve them. Cleared at each input's start. Guarded by mu.
-	turnInputCarriesImages      bool           // the input the in-flight turn accepted carried image attachments. Their bytes stay on the outbound request even for an image-blind target, so the provider can answer them with its actionable refusal; every older user image is projected out for such a target (#7629). Guarded by mu.
+	turns                       int               // user input count (for MaxTurns enforcement)
+	turnBudgetWarningEmitted    bool              // five-turn warning has been queued or recovered from history
+	modelResponses              int               // LLM round-trip count (for meta.json turn_count)
+	createdAt                   time.Time         // stamped once at construction/restore; Meta() reads it rather than re-stamping "now" on every call
+	workMillis                  int64             // accumulated wall-clock work time across turns; seeded from SessionMeta on restore, mapped out via Meta()
+	turnStartedAt               time.Time         // wall-clock instant the current turn began (stamped at the processing-begin transition); zero when no turn is in flight. Guarded by mu, like workMillis.
+	lastTurnEndedAt             time.Time         // when the last turn ended (stamped by endTurnLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu, like workMillis.
+	lastMessage                 string            // the opening of the last agent message the session wrote (S1d, noteAgentMessageLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu.
+	turnBoundaries              replay.Boundaries // paired history indexes tracking the in-flight turn: inFlight is the N4 replay-provenance boundary, and image is one past the opening user turn whose attachments stay in an image-blind target's projection (#7719). Both capture and adjust together except a model switch picked during a quota wait moves only inFlight. Guarded by mu.
+	turnBaselineCaptured        bool              // admission captured both boundaries before opening steering; round zero must preserve them. Cleared at each input's start. Guarded by mu.
+	turnInputCarriesImages      bool              // the input the in-flight turn accepted carried image attachments. Their bytes stay on the outbound request even for an image-blind target, so the provider can answer them with its actionable refusal; every older user image is projected out for such a target (#7629). Guarded by mu.
 	history                     conversation.History
 	historyRevision             int // bumped by every publishFoldedHistory publish and every other non-append history mutation (orphaned-tool-result repair, attention-turn replace/remove — see bumpHistoryRevisionLocked), never by an ordinary append. Lets a fold snapshot detect whether a competing publish OR mutation already happened since it started, distinct from the ordinary concurrent appends publishFoldedHistory's merge-back already tolerates. Guarded by mu.
 	recorder                    conversation.Recorder
@@ -560,7 +562,7 @@ type Session struct {
 	// Installed fresh at each round's start (so a round that fails before its
 	// model call cannot settle on the previous round's partial) and read by the
 	// settlement path after a terminal failure. Guarded by mu.
-	currentRoundRecorder *roundRecorder
+	currentRoundRecorder *model.Round
 
 	// salvagedTurnRound is the totalRounds value at the moment
 	// persistSalvagedTurn (Component 3 settlement) most recently appended a

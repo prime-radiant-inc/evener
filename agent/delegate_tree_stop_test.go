@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -285,7 +287,7 @@ func TestDelegateControllerStopDrainsSteeringAndModelClaims(t *testing.T) {
 	if _, err := c.CompleteSteerPersistence(steeringClaim, steeringEntry); err != nil {
 		t.Fatalf("CompleteSteerPersistence for fsynced pre-stop steer: %v", err)
 	}
-	if _, _, err := c.CompleteModelRequest(modelClaim, modelSnapshot, replayScope{}); !errors.Is(err, errDelegateStaleLease) {
+	if _, _, err := c.CompleteModelRequest(modelClaim, modelSnapshot, replay.Scope{}); !errors.Is(err, errDelegateStaleLease) {
 		t.Fatalf("CompleteModelRequest after stop error = %v, want stale lease", err)
 	}
 	if _, err := c.Reconcile(emptyDelegateReconcileEvidence(c)); err != nil {

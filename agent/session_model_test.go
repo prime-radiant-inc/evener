@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -1375,7 +1377,7 @@ func TestSession_ContentFilterRecovery_FailsOnSecondFilterHit(t *testing.T) {
 }
 
 // testContentFilterRecoveryAdjustsBaseline pins the N4 in-flight-turn
-// boundary (turnBoundaries.inFlight) through a content-filter ForceCompact retry
+// boundary (replay.Boundaries.InFlight) through a content-filter ForceCompact retry
 // (issue #634). It ground-truths the expected baseline against the ACTUAL
 // post-fold position of the turn that was at the baseline — found by its
 // unique text in the resulting history — rather than a hand-derived formula
@@ -1413,7 +1415,7 @@ func testContentFilterRecoveryAdjustsBaseline(t *testing.T, withGoalSteering boo
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnBoundaries.inFlight = baselineIdx
+	s.turnBoundaries.InFlight = baselineIdx
 	s.mu.Unlock()
 
 	contentFilterErr := llm.ErrorFromHTTPStatus(
@@ -1441,11 +1443,11 @@ func testContentFilterRecoveryAdjustsBaseline(t *testing.T, withGoalSteering boo
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -1531,7 +1533,7 @@ func TestHandleModelError_ContentFilterRetry_PreservesConcurrentAppendDuringSlow
 	}
 }
 
-// testManageContextShrinksBaselineOnFold pins turnBoundaries.inFlight through
+// testManageContextShrinksBaselineOnFold pins replay.Boundaries.InFlight through
 // prepareModelRequestWithError's pre-existing mid-turn ManageContext fold —
 // the computation issue #634 asked the content-filter fix to mirror, which
 // turned out to inherit the same injected-turns under-shrink (see
@@ -1562,7 +1564,7 @@ func testManageContextShrinksBaselineOnFold(t *testing.T, withGoalSteering bool)
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnBoundaries.inFlight = baselineIdx
+	s.turnBoundaries.InFlight = baselineIdx
 	s.mu.Unlock()
 
 	var timings events.RoundTimings
@@ -1581,11 +1583,11 @@ func testManageContextShrinksBaselineOnFold(t *testing.T, withGoalSteering bool)
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -1662,7 +1664,7 @@ func testManageContextShrinksBaselineWithStrategy(t *testing.T, withGoalSteering
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnBoundaries.inFlight = baselineIdx
+	s.turnBoundaries.InFlight = baselineIdx
 	s.mu.Unlock()
 
 	var timings events.RoundTimings
@@ -1702,11 +1704,11 @@ func testManageContextShrinksBaselineWithStrategy(t *testing.T, withGoalSteering
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -1742,7 +1744,7 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_WithGoalAndStrategyInjected
 
 // TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline pins
 // marker-before-baseline correction: a strategy marker (ooda here)
-// planted in an EARLIER turn can end up sitting BEFORE turnBoundaries.inFlight by
+// planted in an EARLIER turn can end up sitting BEFORE replay.Boundaries.InFlight by
 // the time a LATER turn's fold refreshes it. Removing a pre-baseline marker
 // shifts every in-flight turn left by one; the marker's own re-append (always
 // at the end, after baseline) does not restore that. The net turn-count delta
@@ -1809,12 +1811,12 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline(t *tes
 		schema.NewTurn(schema.TurnUserInput, llm.User(inFlight1)),
 		schema.NewTurn(schema.TurnUserInput, llm.User(inFlight2)),
 	)
-	baselineIdx := s.turnBoundaries.inFlight
+	baselineIdx := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	preHistory := currentHistory(t, s)
 	if baselineIdx < 0 || baselineIdx >= len(preHistory) || preHistory[baselineIdx].Message.Text() != inFlight0 {
-		t.Fatalf("test setup invalid: turnBoundaries.inFlight=%d does not point at %q in %d-turn history", baselineIdx, inFlight0, len(preHistory))
+		t.Fatalf("test setup invalid: replay.Boundaries.InFlight=%d does not point at %q in %d-turn history", baselineIdx, inFlight0, len(preHistory))
 	}
 	markerIdx := indexOfSteeringMarker(preHistory, "[SESSION ORIENTATION]")
 	if markerIdx < 0 || markerIdx >= baselineIdx {
@@ -1837,11 +1839,11 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline(t *tes
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -2603,10 +2605,10 @@ func TestEffectiveRecordedInputTokens(t *testing.T) {
 
 func TestResponseHasServerWebSearch(t *testing.T) {
 	t.Parallel()
-	if responseHasServerWebSearch([]llm.ContentPart{{Kind: llm.ContentText, Text: "answer"}}) {
+	if replay.ResponseHasServerWebSearch([]llm.ContentPart{{Kind: llm.ContentText, Text: "answer"}}) {
 		t.Fatal("a text-only response was read as a web search")
 	}
-	if !responseHasServerWebSearch([]llm.ContentPart{{Kind: llm.ContentText}, {Kind: llm.ContentWebSearch}}) {
+	if !replay.ResponseHasServerWebSearch([]llm.ContentPart{{Kind: llm.ContentText}, {Kind: llm.ContentWebSearch}}) {
 		t.Fatal("a response with a web-search part was not detected")
 	}
 }
@@ -2633,7 +2635,7 @@ func TestExpandHistoryKeepsCompactionTurnsInOrder(t *testing.T) {
 		schema.NewTurn(schema.TurnSummary, llm.User("summary")),
 		schema.NewTurn(schema.TurnUserInput, llm.User("next")),
 	}
-	got := expandHistory(turns, replayScope{})
+	got := replay.Expand(turns, replay.Scope{})
 	if len(got) != 3 || got[0].Text() != "checkpoint" || got[1].Text() != "summary" || got[2].Text() != "next" {
 		t.Fatalf("expanded history = %#v, want checkpoint, summary, next in order", got)
 	}

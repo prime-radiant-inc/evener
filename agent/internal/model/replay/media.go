@@ -1,16 +1,16 @@
-package agent
+package replay
 
 import (
 	"maps"
 	"strings"
 )
 
-// mediaReplay owns the session's per-call and per-model media replay
+// Media owns the session's per-call and per-model media replay
 // decisions: rejected and tentative tool-result documents, evicted and
 // described tool-result images, models that rejected native image input, and
-// rejected user-image history. It carries no lock of its own: Session.mu
+// rejected user-image history. It carries no lock of its own: the session lock
 // guards every field, and each method requires the caller to hold it.
-type mediaReplay struct {
+type Media struct {
 	// rejectedToolResultDocuments holds tool-call IDs whose document payload a
 	// provider rejected. Request assembly omits those bytes for the rest of the
 	// session while the transcript keeps them.
@@ -34,21 +34,21 @@ type mediaReplay struct {
 	// nativeImageUnsupported latches (provider, model) pairs after a 4xx
 	// unsupported-image rejection; describedToolResultImages tracks tool-call
 	// IDs already steered by the vision side-channel.
-	nativeImageUnsupported    map[nativeImageUnsupportedKey]bool
+	nativeImageUnsupported    map[NativeImageUnsupportedKey]bool
 	describedToolResultImages map[string]struct{}
 	// rejectedUserImages records models whose user attachments were rejected
 	// for history replay. A rejected user attachment never marks tool images.
-	rejectedUserImages map[nativeImageUnsupportedKey]bool
+	rejectedUserImages map[NativeImageUnsupportedKey]bool
 }
 
-type nativeImageUnsupportedKey struct {
+type NativeImageUnsupportedKey struct {
 	Provider string
 	Model    string
 }
 
-// suppressDocuments records tool-call IDs whose document payload the provider
-// rejected. The caller holds Session.mu.
-func (m *mediaReplay) suppressDocuments(ids []string) {
+// SuppressDocuments records tool-call IDs whose document payload the provider
+// rejected. The caller holds the session lock.
+func (m *Media) SuppressDocuments(ids []string) {
 	if len(ids) == 0 {
 		return
 	}
@@ -60,10 +60,10 @@ func (m *mediaReplay) suppressDocuments(ids []string) {
 	}
 }
 
-// speculateDocuments records IDs whose document bytes a speculative retry
+// SpeculateDocuments records IDs whose document bytes a speculative retry
 // omits. The strip becomes permanent only if the retry resolves the error. The
-// caller holds Session.mu.
-func (m *mediaReplay) speculateDocuments(ids []string) {
+// caller holds the session lock.
+func (m *Media) SpeculateDocuments(ids []string) {
 	if len(ids) == 0 {
 		return
 	}
@@ -75,17 +75,17 @@ func (m *mediaReplay) speculateDocuments(ids []string) {
 	}
 }
 
-// rollbackSpeculatedDocuments drops a speculative strip that did not resolve
+// RollbackSpeculatedDocuments drops a speculative strip that did not resolve
 // the error, so later requests carry the payload again. The caller holds
-// Session.mu.
-func (m *mediaReplay) rollbackSpeculatedDocuments() {
+// the session lock.
+func (m *Media) RollbackSpeculatedDocuments() {
 	m.pendingToolResultDocuments = nil
 }
 
-// commitSpeculatedDocuments promotes a speculative strip whose retry
+// CommitSpeculatedDocuments promotes a speculative strip whose retry
 // succeeded: the rejection was in fact about the documents. The caller holds
-// Session.mu.
-func (m *mediaReplay) commitSpeculatedDocuments() {
+// the session lock.
+func (m *Media) CommitSpeculatedDocuments() {
 	if len(m.pendingToolResultDocuments) == 0 {
 		return
 	}
@@ -96,9 +96,9 @@ func (m *mediaReplay) commitSpeculatedDocuments() {
 	m.pendingToolResultDocuments = nil
 }
 
-// suppressedDocuments returns an immutable snapshot of rejected and tentative
-// tool-result document call IDs for one request. The caller holds Session.mu.
-func (m *mediaReplay) suppressedDocuments() map[string]struct{} {
+// SuppressedDocuments returns an immutable snapshot of rejected and tentative
+// tool-result document call IDs for one request. The caller holds the session lock.
+func (m *Media) SuppressedDocuments() map[string]struct{} {
 	total := len(m.rejectedToolResultDocuments) + len(m.pendingToolResultDocuments)
 	if total == 0 {
 		return nil
@@ -109,11 +109,11 @@ func (m *mediaReplay) suppressedDocuments() map[string]struct{} {
 	return out
 }
 
-// evictImages records tool-call IDs whose image bytes Evener evicted to fit a
+// EvictImages records tool-call IDs whose image bytes Evener evicted to fit a
 // provider's per-request image cap. Request assembly omits those bytes
 // silently while keeping the result text and transcript intact. The caller
-// holds Session.mu.
-func (m *mediaReplay) evictImages(ids []string) {
+// holds the session lock.
+func (m *Media) EvictImages(ids []string) {
 	if len(ids) == 0 {
 		return
 	}
@@ -125,25 +125,25 @@ func (m *mediaReplay) evictImages(ids []string) {
 	}
 }
 
-// evictedImages returns an immutable snapshot of evicted tool-result image
-// call IDs for one request. The caller holds Session.mu.
-func (m *mediaReplay) evictedImages() map[string]struct{} {
+// EvictedImages returns an immutable snapshot of evicted tool-result image
+// call IDs for one request. The caller holds the session lock.
+func (m *Media) EvictedImages() map[string]struct{} {
 	if len(m.evictedToolResultImages) == 0 {
 		return nil
 	}
 	return maps.Clone(m.evictedToolResultImages)
 }
 
-// latchNativeImageUnsupported records that a provider/model pair rejected
+// LatchNativeImageUnsupported records that a provider/model pair rejected
 // native image input. It reports the normalized key and whether this call
-// newly latched it. The caller holds Session.mu.
-func (m *mediaReplay) latchNativeImageUnsupported(providerName, modelID string) (nativeImageUnsupportedKey, bool) {
-	key := nativeImageUnsupportedKey{Provider: strings.TrimSpace(providerName), Model: strings.TrimSpace(modelID)}
+// newly latched it. The caller holds the session lock.
+func (m *Media) LatchNativeImageUnsupported(providerName, modelID string) (NativeImageUnsupportedKey, bool) {
+	key := NativeImageUnsupportedKey{Provider: strings.TrimSpace(providerName), Model: strings.TrimSpace(modelID)}
 	if key.Provider == "" || key.Model == "" {
 		return key, false
 	}
 	if m.nativeImageUnsupported == nil {
-		m.nativeImageUnsupported = map[nativeImageUnsupportedKey]bool{}
+		m.nativeImageUnsupported = map[NativeImageUnsupportedKey]bool{}
 	}
 	if m.nativeImageUnsupported[key] {
 		return key, false
@@ -152,17 +152,17 @@ func (m *mediaReplay) latchNativeImageUnsupported(providerName, modelID string) 
 	return key, true
 }
 
-// isNativeImageUnsupportedFor reports whether provider/model rejected native
-// image input. The caller holds Session.mu.
-func (m *mediaReplay) isNativeImageUnsupportedFor(providerName, modelID string) bool {
-	return m.nativeImageUnsupported[nativeImageUnsupportedKey{
+// IsNativeImageUnsupportedFor reports whether provider/model rejected native
+// image input. The caller holds the session lock.
+func (m *Media) IsNativeImageUnsupportedFor(providerName, modelID string) bool {
+	return m.nativeImageUnsupported[NativeImageUnsupportedKey{
 		Provider: strings.TrimSpace(providerName), Model: strings.TrimSpace(modelID),
 	}]
 }
 
-// markToolResultImageDescribed records that the vision side-channel already
-// steered this tool-call ID. The caller holds Session.mu.
-func (m *mediaReplay) markToolResultImageDescribed(callID string) {
+// MarkToolResultImageDescribed records that the vision side-channel already
+// steered this tool-call ID. The caller holds the session lock.
+func (m *Media) MarkToolResultImageDescribed(callID string) {
 	if callID == "" {
 		return
 	}
@@ -172,9 +172,9 @@ func (m *mediaReplay) markToolResultImageDescribed(callID string) {
 	m.describedToolResultImages[callID] = struct{}{}
 }
 
-// isToolResultImageDescribed reports whether the vision side-channel already
-// steered this tool-call ID. The caller holds Session.mu.
-func (m *mediaReplay) isToolResultImageDescribed(callID string) bool {
+// IsToolResultImageDescribed reports whether the vision side-channel already
+// steered this tool-call ID. The caller holds the session lock.
+func (m *Media) IsToolResultImageDescribed(callID string) bool {
 	if callID == "" {
 		return false
 	}
@@ -182,17 +182,17 @@ func (m *mediaReplay) isToolResultImageDescribed(callID string) bool {
 	return ok
 }
 
-// rejectUserImages records that a provider/model pair rejects user-image
-// history replay. The caller holds Session.mu.
-func (m *mediaReplay) rejectUserImages(key nativeImageUnsupportedKey) {
+// RejectUserImages records that a provider/model pair rejects user-image
+// history replay. The caller holds the session lock.
+func (m *Media) RejectUserImages(key NativeImageUnsupportedKey) {
 	if m.rejectedUserImages == nil {
-		m.rejectedUserImages = make(map[nativeImageUnsupportedKey]bool)
+		m.rejectedUserImages = make(map[NativeImageUnsupportedKey]bool)
 	}
 	m.rejectedUserImages[key] = true
 }
 
-// userImagesRejected reports whether a provider/model pair rejects user-image
-// history replay. The caller holds Session.mu.
-func (m *mediaReplay) userImagesRejected(key nativeImageUnsupportedKey) bool {
+// UserImagesRejected reports whether a provider/model pair rejects user-image
+// history replay. The caller holds the session lock.
+func (m *Media) UserImagesRejected(key NativeImageUnsupportedKey) bool {
 	return m.rejectedUserImages[key]
 }

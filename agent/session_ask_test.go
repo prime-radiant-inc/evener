@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -2322,7 +2324,7 @@ func TestAskUser_HumanNoteDuringPendingAskDoesNotResolveIt(t *testing.T) {
 // through a live session, since a fresh session always stamps kinds and so
 // cannot reproduce the legacy (pre-stamping) shape.
 // The fixture text deliberately does NOT carry the write-path human-note
-// prefix (humanNoteSteerPrefix): isHumanNoteSteer's last-resort text-shape
+// prefix (replay.HumanNoteSteerPrefix): IsHumanNoteSteer's last-resort text-shape
 // fallback would classify the turn as a note even with the journal ignored,
 // leaving the journal record with nothing left to prove. With the prefix
 // absent, only the origins lookup can keep the ask pending, and the
@@ -2349,7 +2351,7 @@ func TestAskUser_RestoreUsesJournalProvenanceForAKindlessLegacyHumanNoteTurn(t *
 	legacyNote.SteeringSource = events.SteeringSourceUser
 	legacyNote.ClientMutationID = "note-legacy"
 	history := append(append([]schema.Turn{}, sess.history...), legacyNote)
-	origins := map[string]steeringOrigin{"note-legacy": {method: mutationstore.MethodNotesHumanSet}}
+	origins := map[string]replay.SteeringOrigin{"note-legacy": {Method: mutationstore.MethodNotesHumanSet}}
 
 	pending, isAskRound := deriveRestoredAskPending(history, 0, origins)
 	if !isAskRound || len(pending) != 1 {
@@ -2377,10 +2379,10 @@ func TestAskUser_RestoreUsesJournalProvenanceForAKindlessLegacyHumanNoteTurn(t *
 
 // TestAskUser_RestoreClassifiesAKindlessProvenancelessHumanNoteByItsTextShape
 // covers RoboRev #1907 round 2's low/medium (session_tools_ask.go:117-122,
-// 374-376 vs session_notes_selfecho.go steeringKind): origin.steeringKind() only
+// 374-376 vs session_notes_selfecho.go steeringKind): origin.SteeringKind() only
 // recovers note origin from a recorded kind or a notes/human/set method,
-// unlike isHumanNoteSteer, which ALSO falls back to the write-path text
-// shape (humanNoteSteerPrefix) when neither is available. turnResolvesAskBoundary
+// unlike IsHumanNoteSteer, which ALSO falls back to the write-path text
+// shape (replay.HumanNoteSteerPrefix) when neither is available. turnResolvesAskBoundary
 // used steeringKind() directly, so a kindless steering turn with NO reachable
 // provenance -- the sibling case TestAskUser_RestoreUsesJournalProvenanceForAKindlessLegacyHumanNoteTurn
 // covers has a journal record, this one does not -- read as an ordinary
@@ -2410,7 +2412,7 @@ func TestAskUser_RestoreClassifiesAKindlessProvenancelessHumanNoteByItsTextShape
 	legacyNote.ClientMutationID = "note-legacy-inherited"
 	history := append(append([]schema.Turn{}, sess.history...), legacyNote)
 	divergenceTurn := len(history) + 1 // entirely inherited: steeringOriginBoundary nils origins for it
-	origins := map[string]steeringOrigin{"note-legacy-inherited": {method: mutationstore.MethodNotesHumanSet}}
+	origins := map[string]replay.SteeringOrigin{"note-legacy-inherited": {Method: mutationstore.MethodNotesHumanSet}}
 
 	pending, isAskRound := deriveRestoredAskPending(history, divergenceTurn, origins)
 	if !isAskRound || len(pending) != 1 {

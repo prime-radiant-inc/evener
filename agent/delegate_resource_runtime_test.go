@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
@@ -853,7 +855,7 @@ func TestDelegateResourceRuntime_ModelHistorySnapshotRunsAfterControllerUnlock(t
 	done := make(chan error, 1)
 	go func() {
 		close(started)
-		_, _, err := c.CompleteModelRequest(claim, runtime.delegateModelHistorySnapshot(), replayScope{})
+		_, _, err := c.CompleteModelRequest(claim, runtime.delegateModelHistorySnapshot(), replay.Scope{})
 		done <- err
 	}()
 	<-started

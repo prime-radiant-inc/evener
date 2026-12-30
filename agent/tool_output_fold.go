@@ -5,6 +5,9 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
@@ -254,7 +257,7 @@ func overlayPendingToolPreviewsMessages(messages []llm.Message, turns []schema.T
 			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) > 0 {
 				continue
 			}
-			if s, ok := p.ToolResult.Content.(string); ok && s == omittedWebSearchToolOutputText {
+			if s, ok := p.ToolResult.Content.(string); ok && s == replay.OmittedWebSearchToolOutputText {
 				continue
 			}
 			if _, ok := eligible[p.ToolResult.ToolCallID]; ok {
@@ -293,7 +296,7 @@ func overlayPendingToolPreviewsMessages(messages []llm.Message, turns []schema.T
 // route's input/context limits or leaves too little output room for Anthropic
 // budget thinking, it declines without clearing pendingToolPreviews so a larger
 // fallback route can still evaluate the preview.
-func (s *Session) tryOverlayPendingToolPreviews(profile *provider.Profile, route roundRoute, baseReq llm.Request, turns []schema.Turn, previews map[string]string) (llm.Request, llm.TokenBudget, bool) {
+func (s *Session) tryOverlayPendingToolPreviews(profile *provider.Profile, route model.Route, baseReq llm.Request, turns []schema.Turn, previews map[string]string) (llm.Request, llm.TokenBudget, bool) {
 	overlaidMsgs, uncachedTail := overlayPendingToolPreviewsMessages(baseReq.Messages, turns, previews)
 	if uncachedTail <= 0 {
 		return llm.Request{}, llm.TokenBudget{}, false
@@ -305,17 +308,17 @@ func (s *Session) tryOverlayPendingToolPreviews(profile *provider.Profile, route
 	cand.PreviousResponseID = ""
 	cand.ConversationID = ""
 	cand.Continuation = nil
-	cand = route.withInputEstimate(cand)
+	cand = route.WithInputEstimate(cand)
 	if baseReq.FullHistoryInputTokensEstimate > 0 {
 		if baseReq.InputTokensEstimate == 0 {
-			baseReq = route.withInputEstimate(baseReq)
+			baseReq = route.WithInputEstimate(baseReq)
 		}
 		previewDelta := max(0, cand.InputTokensEstimate-baseReq.InputTokensEstimate)
 		cand.FullHistoryInputTokensEstimate = max(baseReq.FullHistoryInputTokensEstimate+previewDelta, cand.InputTokensEstimate)
 	} else {
 		cand.FullHistoryInputTokensEstimate = cand.InputTokensEstimate
 	}
-	admitted, ovBudget, err := route.admit(cand)
+	admitted, ovBudget, err := route.Admit(cand)
 	if err != nil || previewStarvesThinkingBudget(profile, admitted, ovBudget) {
 		return llm.Request{}, llm.TokenBudget{}, false
 	}
@@ -498,7 +501,7 @@ func isConsumingHistoryTurn(t schema.Turn) bool {
 	if t.AcceptedReply || t.QuietYield {
 		return true
 	}
-	return len(assistantToolCalls(t.Message)) > 0
+	return len(replay.AssistantToolCalls(t.Message)) > 0
 }
 
 func lastConsumingTurnIndex(turns []schema.Turn) int {

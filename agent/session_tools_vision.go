@@ -316,7 +316,7 @@ func (s *Session) isNativeImageUnsupportedLocked(profile *provider.Profile) bool
 }
 
 func (s *Session) isNativeImageUnsupportedForLocked(providerName, modelID string) bool {
-	return s != nil && s.mediaReplay.isNativeImageUnsupportedFor(providerName, modelID)
+	return s != nil && s.mediaReplay.IsNativeImageUnsupportedFor(providerName, modelID)
 }
 
 func (s *Session) latchNativeImageUnsupported(providerName, modelID string) {
@@ -325,7 +325,7 @@ func (s *Session) latchNativeImageUnsupported(providerName, modelID string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key, latched := s.mediaReplay.latchNativeImageUnsupported(providerName, modelID)
+	key, latched := s.mediaReplay.LatchNativeImageUnsupported(providerName, modelID)
 	if latched && s.profile != nil && strings.TrimSpace(s.profile.ID()) == key.Provider && strings.TrimSpace(s.profile.Model()) == key.Model {
 		s.rebuildToolDefsCache()
 	}
@@ -339,7 +339,7 @@ func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string
 	if vision.outcome == visionSideChannelOwnedTimeout || vision.outcome == visionSideChannelProviderFailure ||
 		vision.outcome == visionSideChannelUndeliverableDocument || vision.outcome == visionSideChannelUnsupportedImage {
 		s.mu.Lock()
-		s.mediaReplay.markToolResultImageDescribed(r.CallID)
+		s.mediaReplay.MarkToolResultImageDescribed(r.CallID)
 		s.mu.Unlock()
 		owner := admission.NewTurnOwner()
 		if abortErr := s.withResponseSideEffects(ctx, func() {
@@ -354,7 +354,7 @@ func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string
 		return ctx.Err()
 	} else if vision.description != "" {
 		s.mu.Lock()
-		s.mediaReplay.markToolResultImageDescribed(r.CallID)
+		s.mediaReplay.MarkToolResultImageDescribed(r.CallID)
 		s.mu.Unlock()
 		// Include the file path so the agent can correlate descriptions to
 		// specific files when multiple images/documents are read in one round.

@@ -195,7 +195,7 @@ func buildResponse(kind responseKind, callSeq int) llm.Response {
 	case kindWebSearch:
 		// A response whose content carries a server-side web_search part plus text.
 		// Drives recordResponseUsage's web-search usage-suppression arm
-		// (responseHasServerWebSearch) and the bare-text no-tool-calls path.
+		// (replay.ResponseHasServerWebSearch) and the bare-text no-tool-calls path.
 		return llm.Response{
 			Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
 				{Kind: llm.ContentWebSearch, WebSearch: &llm.WebSearchData{Query: "q" + strconv.Itoa(callSeq)}},

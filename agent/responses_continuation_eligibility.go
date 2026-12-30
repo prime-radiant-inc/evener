@@ -2,10 +2,12 @@ package agent
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -183,7 +185,7 @@ func responsesContinuationRequestForPlan(cfg SessionConfig, req llm.Request, pla
 // the full history the round kept for it, for the one retry a rejected anchor
 // earns. route is priced for the request it builds: both its history and its
 // tool list change with the rebuild.
-func responsesContinuationFullHistoryFallbackRequest(route roundRoute, req llm.Request, fullHistory []llm.Message) llm.Request {
+func responsesContinuationFullHistoryFallbackRequest(route model.Route, req llm.Request, fullHistory []llm.Message) llm.Request {
 	fallbackReq := req
 	fallbackReq.HistoryMode = llm.HistoryModeFullHistoryFallback
 	fallbackReq.Messages = append([]llm.Message(nil), fullHistory...)
@@ -192,7 +194,7 @@ func responsesContinuationFullHistoryFallbackRequest(route roundRoute, req llm.R
 	fallbackReq.PreviousResponseID = ""
 	fallbackReq.ConversationID = ""
 	fallbackReq.Continuation = nil
-	return route.withFullHistoryInputEstimate(fallbackReq)
+	return route.WithFullHistoryInputEstimate(fallbackReq)
 }
 
 // responsesContinuationModelFallbackRequest un-anchors a request for a
@@ -258,7 +260,7 @@ func selectResponsesContinuationAnchorCandidate(cfg SessionConfig, history []sch
 		}
 	}
 
-	boundaryIndex := latestContextBoundaryIndex(history)
+	boundaryIndex := replay.LatestContextBoundaryIndex(history)
 	activeStart := boundaryIndex + 1
 	anchorIndex := -1
 	for i := len(history) - 1; i >= activeStart; i-- {
@@ -324,11 +326,11 @@ func responsesContinuationDeltaTurns(history []schema.Turn, start int) []schema.
 	}
 	tail := history[start:]
 	for i := start; i < len(history); i++ {
-		if history[i].Kind == schema.TurnNotesContext && isNotesSelfEchoTurn(history, i) {
+		if history[i].Kind == schema.TurnNotesContext && replay.IsNotesSelfEchoTurn(history, i) {
 			filtered := make([]schema.Turn, 0, len(tail)-1)
 			filtered = append(filtered, history[start:i]...)
 			for j := i + 1; j < len(history); j++ {
-				if history[j].Kind == schema.TurnNotesContext && isNotesSelfEchoTurn(history, j) {
+				if history[j].Kind == schema.TurnNotesContext && replay.IsNotesSelfEchoTurn(history, j) {
 					continue
 				}
 				filtered = append(filtered, history[j])
@@ -385,7 +387,7 @@ func responsesContinuationToolCallIDs(msg llm.Message) map[string]struct{} {
 // the model. An anchor replay rewrites is therefore not a delta anchor, and the
 // request falls back to full history, where the rewrite lands.
 func responsesContinuationAnchorRewritten(anchor schema.Turn) bool {
-	return escapeTurnFrames(anchor, anchor.Message).Text() != anchor.Message.Text()
+	return replay.EscapeTurnFrames(anchor, anchor.Message).Text() != anchor.Message.Text()
 }
 
 func responsesContinuationToolResultsIneligibleReason(msg llm.Message, anchorToolCallIDs map[string]struct{}) string {
@@ -441,16 +443,6 @@ func responsesContinuationHistoryBaseStillCurrent(reservation responsesContinuat
 	return reservation.LastKind == last.Kind && reservation.LastStamp.Equal(last.Timestamp)
 }
 
-func latestContextBoundaryIndex(history []schema.Turn) int {
-	for i := range slices.Backward(history) {
-		switch history[i].Kind {
-		case schema.TurnCheckpoint, schema.TurnSummary:
-			return i
-		}
-	}
-	return -1
-}
-
 // contextBoundaryNone names the boundary a request was planned against when
 // history held no checkpoint or summary. A turn with an empty name predates the
 // field, so it is never checked against the current boundary: older sessions
@@ -468,7 +460,7 @@ func contextBoundaryIdentity(boundary schema.Turn) string {
 // responsesContinuationBoundaryIdentity names the active context boundary in
 // history, or contextBoundaryNone when there is none.
 func responsesContinuationBoundaryIdentity(history []schema.Turn) string {
-	idx := latestContextBoundaryIndex(history)
+	idx := replay.LatestContextBoundaryIndex(history)
 	if idx < 0 {
 		return contextBoundaryNone
 	}

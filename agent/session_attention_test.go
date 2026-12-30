@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
@@ -967,7 +969,7 @@ func TestDelegateAttention_ResolutionMarkerDoesNotSplitToolCallAndResult(t *test
 			manager.PreserveRecentTurns = test.preserveRecent
 			manager.ForceCompact(context.Background(), &history, "", func(events.EventKind, events.EventData) {})
 
-			messages := expandHistory(history, replayScope{})
+			messages := replay.Expand(history, replay.Scope{})
 			callIndex, resultIndex, resultCount := -1, -1, 0
 			for i, message := range messages {
 				if message.Text() == "Attention resolved." {
@@ -1096,7 +1098,7 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 			}
 		}
 	}
-	providerHistory := expandHistory(turns, replayScope{})
+	providerHistory := replay.Expand(turns, replay.Scope{})
 	providerJSON, err := json.Marshal(providerHistory)
 	if err != nil {
 		t.Fatalf("marshal provider history: %v", err)

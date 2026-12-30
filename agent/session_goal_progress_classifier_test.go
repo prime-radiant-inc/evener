@@ -454,7 +454,7 @@ func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
 	// An async delegate report recorded as TurnSteering between a foreground
 	// shell TurnAssistant call and its TurnToolResults must preserve BOTH the
 	// delegate report and the complete shell exchange (including exit_code) via
-	// expandHistory's deferred-steering order.
+	// replay.Expand's deferred-steering order.
 	interleavedDelegate := []schema.Turn{
 		{Kind: schema.TurnUserInput, Message: llm.User("verify while delegate runs")},
 		{

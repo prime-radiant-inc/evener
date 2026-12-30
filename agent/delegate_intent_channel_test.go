@@ -560,7 +560,7 @@ func reopenIntentController(t *testing.T, journalPath string) *delegateTreeContr
 	return restart
 }
 
-// TestRunBoundariesRetireTheIntentLine pins the two generation boundaries: run
+// TestRunBoundariesRetireTheIntentLine pins the two generation Boundaries: run
 // settlement clears the fold, the live line and the settled frame together,
 // and a new generation starts with an empty line even if a stale one somehow
 // survived the release — the per-generation discipline.

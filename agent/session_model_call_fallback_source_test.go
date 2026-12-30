@@ -8,6 +8,8 @@ import (
 	"context"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/provider"
@@ -145,8 +147,8 @@ func TestRoundWithoutFallbackRecordsNoSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first prepareModelRequestWithError: %v", err)
 	}
-	if first.fallbackSource.route.resolved.ModelID != firstProfile.Model() {
-		t.Fatalf("first prepared route model = %q, want %q", first.fallbackSource.route.resolved.ModelID, firstProfile.Model())
+	if first.fallbackSource.route.Resolved().ModelID != firstProfile.Model() {
+		t.Fatalf("first prepared route model = %q, want %q", first.fallbackSource.route.Resolved().ModelID, firstProfile.Model())
 	}
 	if first.request.Model != firstProfile.Model() {
 		t.Fatalf("first prepared request model = %q, want %q", first.request.Model, firstProfile.Model())
@@ -161,14 +163,14 @@ func TestRoundWithoutFallbackRecordsNoSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second prepareModelRequestWithError: %v", err)
 	}
-	if second.fallbackSource.route.resolved.ModelID != secondProfile.Model() {
-		t.Fatalf("second prepared route model = %q, want %q", second.fallbackSource.route.resolved.ModelID, secondProfile.Model())
+	if second.fallbackSource.route.Resolved().ModelID != secondProfile.Model() {
+		t.Fatalf("second prepared route model = %q, want %q", second.fallbackSource.route.Resolved().ModelID, secondProfile.Model())
 	}
 	if second.request.Model != secondProfile.Model() {
 		t.Fatalf("second prepared request model = %q, want %q", second.request.Model, secondProfile.Model())
 	}
 
-	firstHistory := expandHistory(first.fallbackSource.turns, first.fallbackSource.scope)
+	firstHistory := replay.Expand(first.fallbackSource.turns, first.fallbackSource.scope)
 	if got := countMessageText(firstHistory, "first preparation history"); got != 1 {
 		t.Fatalf("first fallback source lost its own history: got %d matching messages, want 1", got)
 	}
@@ -181,7 +183,7 @@ func TestRoundWithoutFallbackRecordsNoSource(t *testing.T) {
 	if got := countMessageText(first.request.Messages, "second preparation history"); got != 0 {
 		t.Fatalf("second preparation replaced the first projected request: got %d second-history messages, want 0", got)
 	}
-	secondHistory := expandHistory(second.fallbackSource.turns, second.fallbackSource.scope)
+	secondHistory := replay.Expand(second.fallbackSource.turns, second.fallbackSource.scope)
 	if got := countMessageText(secondHistory, "second preparation history"); got != 1 {
 		t.Fatalf("second fallback source carried its own history %d times, want 1", got)
 	}

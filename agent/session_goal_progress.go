@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
@@ -197,7 +199,7 @@ func filterGoalProgressTurns(history []schema.Turn) []schema.Turn {
 	return out
 }
 
-// renderGoalProgressHistory reuses expandHistory for tool-round, legacy
+// renderGoalProgressHistory reuses replay.Expand for tool-round, legacy
 // TurnTool, and deferred-steering order, emits each conversation message and
 // matched (TOOL_CALL + TOOL_RESULT) pair as a single item (omitting leading
 // orphaned RoleTool messages whose assistant call fell outside the captured
@@ -207,7 +209,7 @@ func renderGoalProgressHistory(history []schema.Turn, maxBytes int) string {
 	if maxBytes <= 0 {
 		return ""
 	}
-	msgs := expandHistory(filterGoalProgressTurns(history), replayScope{})
+	msgs := replay.Expand(filterGoalProgressTurns(history), replay.Scope{})
 	var items []string
 	for i := 0; i < len(msgs); {
 		m := msgs[i]

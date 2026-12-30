@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/hooks"
@@ -68,7 +70,7 @@ func TestVoicePendingAsk_ExecutedCanonicalState(t *testing.T) {
 			if origin == nil || origin.RequestID == "" || origin.FrontierID == "" || origin.RunGeneration == 0 || entry.Turn.TurnID != refs.Calls[0].TurnID {
 				t.Fatalf("ask lacks actual request origin: %+v", entry.Turn)
 			}
-			for _, call := range assistantToolCalls(entry.Turn.Message) {
+			for _, call := range replay.AssistantToolCalls(entry.Turn.Message) {
 				originalQuestions, err := ParseAskUserCallArguments(call.Arguments)
 				if err != nil {
 					t.Fatal(err)
@@ -242,7 +244,7 @@ func TestVoicePendingAsk_InternalFoldDuringHumanNote(t *testing.T) {
 	}
 	originFor := func(history []schema.Turn) *schema.ConversationOutputProvenance {
 		for _, turn := range history {
-			for _, call := range assistantToolCalls(turn.Message) {
+			for _, call := range replay.AssistantToolCalls(turn.Message) {
 				if call.ID == "before-fold" {
 					return turn.ConversationProvenance
 				}

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
@@ -126,7 +128,7 @@ func TestDelegateRebuildWithholdsSteerAppendedAfterSnapshot(t *testing.T) {
 		t.Fatalf("the rebuilt request presented a steer appended after the snapshot %d times, want 0: %#v", got, history)
 	}
 	source := prepared.fallbackSource
-	fallbackHistory := runtime.requestMessages(prepared.systemPrompt, expandHistory(source.turns, source.scope))
+	fallbackHistory := runtime.requestMessages(prepared.systemPrompt, replay.Expand(source.turns, source.scope))
 	if got := countMessageText(fallbackHistory, parentMessageAttribution+marker); got != 0 {
 		t.Fatalf("the fallback source presented a steer appended after the snapshot %d times, want 0", got)
 	}

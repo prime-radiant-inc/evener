@@ -212,7 +212,7 @@ func TestRootDelegateAttentionRestoredAheadOfTheInFlightTurnMovesTheBaseline(t *
 	history := currentHistory(t, sess)
 	inFlightText := history[len(history)-2].Message.Text()
 	sess.mu.Lock()
-	sess.turnBoundaries.inFlight = len(history) - 2
+	sess.turnBoundaries.InFlight = len(history) - 2
 	sess.mu.Unlock()
 
 	if err := sess.requestForceCompact(""); err != nil {
@@ -229,10 +229,10 @@ func TestRootDelegateAttentionRestoredAheadOfTheInFlightTurnMovesTheBaseline(t *
 		t.Fatal("test setup: the fold did not summarize away and restore the first item")
 	}
 	sess.mu.Lock()
-	got := sess.turnBoundaries.inFlight
+	got := sess.turnBoundaries.InFlight
 	sess.mu.Unlock()
 	if got != want {
-		t.Fatalf("turnBoundaries.inFlight = %d, want %d (the in-flight turn's post-fold index)", got, want)
+		t.Fatalf("replay.Boundaries.InFlight = %d, want %d (the in-flight turn's post-fold index)", got, want)
 	}
 }
 

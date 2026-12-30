@@ -30,7 +30,7 @@ type deliverableJobNotification = delivery.Deliverable[watchSendSettlement]
 // acceptNotificationInput records a job-completion notification turn at the
 // start of an input turn. It mirrors acceptContinuationInput's framing — the
 // drained queue is delivered to the model as a schema.TurnSteering reminder (a
-// user-role message that expandHistory passes through without rendering a user
+// user-role message that replay.Expand passes through without rendering a user
 // bubble), so prepareModelRequestWithError rebuilds the request from s.history and the
 // reminder reaches the model THIS turn. Unlike acceptUserInput it skips the
 // namer, the UserPromptSubmit hooks, the MaxTurns check, and the s.turns++

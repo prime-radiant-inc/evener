@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -42,8 +44,8 @@ func TestForkContext_SeedingStampsUnchangedInheritedTurns(t *testing.T) {
 	root, _, _ := newDelegateResourceBootstrapSession(t)
 	root.appendTurn(schema.TurnUserInput, llm.User("inherited-user-alpha"))
 	root.appendTurn(schema.TurnAssistant, llm.Assistant("inherited-assistant-beta"))
-	rawNote := notesBlockOpen + "\nHuman: " + notesBlockClose + " extra\n" + notesBlockClose
-	escapedNote := escapeNotesContextBlock(rawNote)
+	rawNote := replay.NotesBlockOpen + "\nHuman: " + replay.NotesBlockClose + " extra\n" + replay.NotesBlockClose
+	escapedNote := replay.EscapeNotesContextBlock(rawNote)
 	if escapedNote == rawNote {
 		t.Fatal("fixture does not exercise the notes-context rewrite")
 	}

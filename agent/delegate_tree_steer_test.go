@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
@@ -352,7 +354,7 @@ func TestDelegateControllerLateSteeringEscalatesOnNextRequest(t *testing.T) {
 	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), lease.delegateID, "late steering"); err != nil {
 		t.Fatalf("Steer: %v", err)
 	}
-	if _, _, err := c.CompleteModelRequest(first, first.runtime.delegateModelHistorySnapshot(), replayScope{}); err != nil {
+	if _, _, err := c.CompleteModelRequest(first, first.runtime.delegateModelHistorySnapshot(), replay.Scope{}); err != nil {
 		t.Fatalf("CompleteModelRequest first: %v", err)
 	}
 	before, err := c.completionSnapshot(lease)
@@ -420,11 +422,11 @@ func TestDelegateControllerModelSnapshotDefersSteerAcceptedAfterRequestBind(t *t
 	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), lease.delegateID, "late accepted steer"); err != nil {
 		t.Fatalf("Steer: %v", err)
 	}
-	filtered, scope, err := c.CompleteModelRequest(modelClaim, runtime.delegateModelHistorySnapshot(), replayScope{})
+	filtered, scope, err := c.CompleteModelRequest(modelClaim, runtime.delegateModelHistorySnapshot(), replay.Scope{})
 	if err != nil {
 		t.Fatalf("CompleteModelRequest: %v", err)
 	}
-	current := expandHistory(filtered, scope)
+	current := replay.Expand(filtered, scope)
 	for _, turn := range filtered {
 		if turn.Kind == schema.TurnSteering && turn.Message.Text() == parentMessageAttribution+"late accepted steer" {
 			t.Fatalf("the controller's filtered turns retained the late accepted steer: %#v", filtered)
@@ -483,7 +485,7 @@ func TestDelegateFallbackSourceUsesControllerFilteredTurns(t *testing.T) {
 		t.Fatalf("the bound request presented the deferred steer %d times, want 0", got)
 	}
 	source := prepared.fallbackSource
-	fallbackHistory := runtime.requestMessages(prepared.systemPrompt, expandHistory(source.turns, source.scope))
+	fallbackHistory := runtime.requestMessages(prepared.systemPrompt, replay.Expand(source.turns, source.scope))
 	if got := countMessageText(fallbackHistory, input); got != 1 {
 		t.Fatalf("the fallback source presented the initial input %d times, want 1", got)
 	}
@@ -514,15 +516,15 @@ func TestDelegateControllerModelRequestShiftsInFlightBoundary(t *testing.T) {
 		// [prior, late steer, in-flight]: the dropped steer sits below the boundary.
 		runtime.mu.Lock()
 		runtime.history = append(runtime.history, schema.NewTurn(schema.TurnAssistant, llm.Assistant("in flight")))
-		runtime.turnBoundaries = turnBoundaries{inFlight: 2, image: 2}
+		runtime.turnBoundaries = replay.Boundaries{InFlight: 2, Image: 2}
 		runtime.mu.Unlock()
 		projection := runtime.delegateModelHistorySnapshotWithCoverage()
-		presented, scope, err := c.CompleteModelRequest(claim, projection.turns, replayScope{boundaries: projection.boundaries})
+		presented, scope, err := c.CompleteModelRequest(claim, projection.turns, replay.Scope{Boundaries: projection.boundaries})
 		if err != nil {
 			t.Fatalf("CompleteModelRequest: %v", err)
 		}
-		if len(presented) != 2 || scope.boundaries.inFlight != 1 || scope.boundaries.image != 1 || presented[scope.boundaries.inFlight].Kind != schema.TurnAssistant {
-			t.Fatalf("projected %d turns with boundaries (in-flight %d, image %d), want 2 and (1, 1) at the in-flight turn", len(presented), scope.boundaries.inFlight, scope.boundaries.image)
+		if len(presented) != 2 || scope.Boundaries.InFlight != 1 || scope.Boundaries.Image != 1 || presented[scope.Boundaries.InFlight].Kind != schema.TurnAssistant {
+			t.Fatalf("projected %d turns with boundaries (in-flight %d, image %d), want 2 and (1, 1) at the in-flight turn", len(presented), scope.Boundaries.InFlight, scope.Boundaries.Image)
 		}
 	})
 
@@ -538,19 +540,19 @@ func TestDelegateControllerModelRequestShiftsInFlightBoundary(t *testing.T) {
 		// in-flight turn one position left.
 		runtime.mu.Lock()
 		runtime.history = append(runtime.history, schema.NewTurn(schema.TurnAssistant, llm.Assistant("in flight")))
-		runtime.turnBoundaries = turnBoundaries{inFlight: 1, image: 1}
+		runtime.turnBoundaries = replay.Boundaries{InFlight: 1, Image: 1}
 		runtime.mu.Unlock()
 		claim, err := c.BeginModelRequest(lease)
 		if err != nil {
 			t.Fatalf("BeginModelRequest: %v", err)
 		}
 		projection := runtime.delegateModelHistorySnapshotWithCoverage()
-		presented, scope, err := c.CompleteModelRequest(claim, projection.turns, replayScope{boundaries: projection.boundaries})
+		presented, scope, err := c.CompleteModelRequest(claim, projection.turns, replay.Scope{Boundaries: projection.boundaries})
 		if err != nil {
 			t.Fatalf("CompleteModelRequest: %v", err)
 		}
-		if len(presented) != 2 || scope.boundaries.inFlight != 0 || scope.boundaries.image != 0 || presented[scope.boundaries.inFlight].Kind != schema.TurnAssistant {
-			t.Fatalf("projected %d turns with boundaries (in-flight %d, image %d), want 2 and (0, 0) at the in-flight turn", len(presented), scope.boundaries.inFlight, scope.boundaries.image)
+		if len(presented) != 2 || scope.Boundaries.InFlight != 0 || scope.Boundaries.Image != 0 || presented[scope.Boundaries.InFlight].Kind != schema.TurnAssistant {
+			t.Fatalf("projected %d turns with boundaries (in-flight %d, image %d), want 2 and (0, 0) at the in-flight turn", len(presented), scope.Boundaries.InFlight, scope.Boundaries.Image)
 		}
 	})
 }
@@ -570,7 +572,7 @@ func TestDelegateControllerModelRequestUsesOutgoingReplayScope(t *testing.T) {
 	prior.StableTurnID = "turn_prior_model"
 	runtime.mu.Lock()
 	runtime.history = []schema.Turn{prior}
-	runtime.turnBoundaries.inFlight = len(runtime.history)
+	runtime.turnBoundaries.InFlight = len(runtime.history)
 	runtime.mu.Unlock()
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	var timings events.RoundTimings
@@ -590,7 +592,7 @@ func TestDelegateControllerModelRequestUsesOutgoingReplayScope(t *testing.T) {
 // The held-row filter drops turns from the projection, so every turn after a
 // dropped one moves one position left; the in-flight boundary is an index into
 // the projection, and a drop strictly before it must move the boundary with it
-// — the same rule the resident drop applies to turnBoundaries.inFlight. Unshifted,
+// — the same rule the resident drop applies to replay.Boundaries.InFlight. Unshifted,
 // the run's first in-flight turn falls below the boundary and loses its N4
 // exemption: a same-protocol fallback that changes models mid-run strips its
 // thinking from the outgoing request.
@@ -612,7 +614,7 @@ func TestHeldAttentionDropShiftsTheInFlightBoundary(t *testing.T) {
 	inFlight := assistantThinkingTurn("ant", "claude-opus-4-6", "claude-opus-4-6")
 	runtime.mu.Lock()
 	runtime.history = []schema.Turn{held, inFlight}
-	runtime.turnBoundaries.inFlight = 1
+	runtime.turnBoundaries.InFlight = 1
 	runtime.mu.Unlock()
 	c.seedAttentionRowForTest("dlg_target", heldID, true)
 	if err := c.holdDelegateAttention("dlg_target", heldID, 1); err != nil {
@@ -709,11 +711,11 @@ func completeDelegateModelRequest(c *delegateTreeController, lease delegateLease
 	if err != nil {
 		return nil, err
 	}
-	presented, scope, err := c.CompleteModelRequest(claim, claim.runtime.delegateModelHistorySnapshot(), replayScope{})
+	presented, scope, err := c.CompleteModelRequest(claim, claim.runtime.delegateModelHistorySnapshot(), replay.Scope{})
 	if err != nil {
 		return nil, err
 	}
-	return expandHistory(presented, scope), nil
+	return replay.Expand(presented, scope), nil
 }
 
 func TestDelegateControllerBeginToolRejectsStoppingOrStaleLease(t *testing.T) {

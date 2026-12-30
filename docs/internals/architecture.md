@@ -264,15 +264,24 @@ can send only the turns after a matching response. If the provider reports
 that response missing or expired, the session retries with the full history
 before trying a fallback model. It remembers the rejection for that route.
 
-The session keeps [media replay decisions](../../agent/media_replay.go)
+For each attempt, [replay](../../agent/internal/model/replay) projects the
+captured turns for that model and protocol. A model switch during a quota
+wait can change which prior reasoning the provider can use. The opening
+user turn still owns the same images.
+
+The session keeps [media replay decisions](../../agent/internal/model/replay/media.go)
 across calls. A retry can omit a suspect document provisionally. Success
 confirms the omission; an unrelated failure rolls it back. Each request
 also captures one [tool advertisement](../../agent/tool_advertisement.go),
 so the list sent to the model and the byte count used for admission agree.
 
-`session_model_call.go` builds and dispatches the request, `session_stream.go`
-decodes the stream, and `session_tool_round.go` and `session_tools_*.go`
-execute tools. `agent/internal/contextmgr` backs `ManageContext` compaction.
+`session_model_call.go` builds and dispatches the request and `session_stream.go`
+decodes the stream. The [model round](../../agent/internal/model/round.go)
+keeps evidence from the primary, continuation recovery and fallbacks. If
+the round fails, [settlement](../../agent/internal/model/settlement.go) considers
+all those attempts so a short fallback cannot displace a longer partial reply.
+`session_tool_round.go` and `session_tools_*.go` execute tools.
+`agent/internal/contextmgr` backs `ManageContext` compaction.
 
 [Code Mode result history](../../agent/internal/codemode/result_history.go)
 keeps up to 64 settled outer tool calls and 8 MiB of inline output. The

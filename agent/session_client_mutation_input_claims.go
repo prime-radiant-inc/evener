@@ -257,7 +257,7 @@ func headlessSteeringInputs(snapshot *mutationstore.Snapshot, askPending bool) [
 	var out []HeadlessSteeringInput
 	holdPeers := askPending && !slices.ContainsFunc(snapshot.SteeringOrder, func(id string) bool {
 		origin := steeringOriginFromJournal(snapshot.Journal, id)
-		return snapshot.PendingExecutions[id].ExecutionState == "accepted" && steeringAnswersAsk(origin.source(), origin, "")
+		return snapshot.PendingExecutions[id].ExecutionState == "accepted" && steeringAnswersAsk(origin.Source(), origin, "")
 	})
 	for _, id := range snapshot.SteeringOrder {
 		pending, ok := snapshot.PendingExecutions[id]
@@ -274,8 +274,8 @@ func headlessSteeringInputs(snapshot *mutationstore.Snapshot, askPending bool) [
 			StableTurnID:         pending.TurnID,
 			Text:                 rebuiltSteeringText(origin, queued.Text),
 			Actor:                pendingSteeringActor(pending),
-			Source:               origin.source(),
-			SteeringKind:         origin.steeringKind(),
+			Source:               origin.Source(),
+			SteeringKind:         origin.SteeringKind(),
 			ConversationInputIDs: slices.Clone(snapshot.Journal[id].ConversationInputIDs),
 			Provenance:           peerMessageProvenance(snapshot.Journal[id]),
 		})

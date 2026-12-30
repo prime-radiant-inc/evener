@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -562,7 +563,7 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 	s.reportPromptRenderFailure(promptWarning)
 	// Persisted marker turn (N5): a new schema.Turn kind rendered as a
 	// systemMessage by both projection paths and excluded from
-	// expandHistory. Must be appended (and thus visible to a replaying
+	// replay.Expand. Must be appended (and thus visible to a replaying
 	// client) before the live-only EventModelChanged notification below.
 	marker := schema.NewTurn(schema.TurnModelSwitch, llm.System(markerText))
 	marker.ModelSwitch = &schema.ModelSwitchInfo{
@@ -699,7 +700,7 @@ func buildModelSwitchMarkerText(p modelSwitchMarkerParams) string {
 		lines = append(lines, fmt.Sprintf("Warning: dropped model fallbacks no longer valid for %s: %s", p.nextProfile.ID(), strings.Join(p.droppedFallbacks, ", ")))
 	}
 	if p.orphanedToolResultMedia > 0 {
-		lines = append(lines, fmt.Sprintf("Warning: %s read earlier in this session cannot be seen by %s; they stay in the transcript but are omitted from requests.", pluralizedUnit(p.orphanedToolResultMedia, "tool-result media item"), p.nextProfile.ID()))
+		lines = append(lines, fmt.Sprintf("Warning: %s read earlier in this session cannot be seen by %s; they stay in the transcript but are omitted from requests.", sysmsg.PluralizedUnit(p.orphanedToolResultMedia, "tool-result media item"), p.nextProfile.ID()))
 	}
 	return strings.Join(lines, "\n")
 }

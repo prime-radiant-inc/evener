@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
@@ -47,6 +48,29 @@ func (r *turnRun) claimProviderContextRecovery(err error, haveContextMgr bool) b
 	}
 	r.providerContextRecovered = true
 	return true
+}
+
+// beginRoundRecorder installs a fresh recorder for the round about to run. Per
+// round, not per turn: a round that fails before its own model call must never
+// settle on the previous round's salvage.
+func (s *Session) beginRoundRecorder() {
+	rec := &model.Round{}
+	s.mu.Lock()
+	s.currentRoundRecorder = rec
+	s.mu.Unlock()
+}
+
+// roundSalvageRecorder returns the round's recorder — what the model call
+// records into and what settlement reads. Never nil: the round loop installs
+// one per round, and a caller outside the loop (a direct model call) gets an
+// empty one installed on first use, which reads as "nothing salvaged".
+func (s *Session) roundSalvageRecorder() *model.Round {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.currentRoundRecorder == nil {
+		s.currentRoundRecorder = &model.Round{}
+	}
+	return s.currentRoundRecorder
 }
 
 func (s *Session) beginInputRound(ctx context.Context, run *turnRun) error {
@@ -200,7 +224,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		// call. The wait's start announcement samples both, so a client's
 		// chip renders the call's real runtime, not a wait that starts at
 		// zero, under the model that actually met the limit.
-		sample := quotaGroupFacts(s.roundSalvageRecorder())
+		sample := s.roundSalvageRecorder().QuotaSample()
 		retry, waitErr := s.waitOutUsageLimit(ctx, err, sample.Model, quotaWakes, sample.Elapsed)
 		if waitErr != nil {
 			err = waitErr
@@ -215,7 +239,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		// have resolved anything; restore the payload before another
 		// recovery branch runs (#4465).
 		s.mu.Lock()
-		s.mediaReplay.rollbackSpeculatedDocuments()
+		s.mediaReplay.RollbackSpeculatedDocuments()
 		s.mu.Unlock()
 		if run.claimLocalAdmissionCompaction(prepareErr, s.contextMgr != nil) {
 			s.emit(warningDataFromError(
@@ -231,7 +255,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		// A speculative document strip whose retry succeeded was the fix:
 		// keep those payloads out of later requests (#4465).
 		s.mu.Lock()
-		s.mediaReplay.commitSpeculatedDocuments()
+		s.mediaReplay.CommitSpeculatedDocuments()
 		s.mu.Unlock()
 		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_after_model")); abortErr != nil {
 			return false, abortErr
@@ -243,7 +267,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		// not resolve the error: restore the payload before any recovery
 		// branch below, including compaction (#4465).
 		s.mu.Lock()
-		s.mediaReplay.rollbackSpeculatedDocuments()
+		s.mediaReplay.RollbackSpeculatedDocuments()
 		s.mu.Unlock()
 		if run.claimLocalAdmissionCompaction(err, s.contextMgr != nil) {
 			s.emit(warningDataFromError(
@@ -263,7 +287,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 			s.clearPendingToolPreviewsLocked()
 			s.mu.Unlock()
 			s.mu.Lock()
-			s.mediaReplay.speculateDocuments(ids)
+			s.mediaReplay.SpeculateDocuments(ids)
 			s.mu.Unlock()
 			s.emit(bareWarningDataFromError(
 				"Provider rejected the request size for a tool-result document — retrying without the document payload", err))
@@ -298,7 +322,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 			s.clearPendingToolPreviewsLocked()
 			s.mu.Unlock()
 			s.mu.Lock()
-			s.mediaReplay.speculateDocuments(ids)
+			s.mediaReplay.SpeculateDocuments(ids)
 			s.mu.Unlock()
 			s.emit(bareWarningDataFromError(
 				"Context length exceeded with tool-result documents — retrying without the document payload", err))

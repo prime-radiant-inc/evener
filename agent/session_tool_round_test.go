@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
@@ -284,7 +286,7 @@ func TestDelegateAttention_DeliveryCommitsPreserveExactToolCallPairsAndStayProvi
 	// The live history turn carries the same pairs as the persisted one: inline
 	// cause adoption reads them off the history a later request presents, and
 	// s.history is that history (#6068 finding 2). Privacy is the next check:
-	// expandHistory projects Message alone, so the IDs never reach the wire.
+	// replay.Expand projects Message alone, so the IDs never reach the wire.
 	if len(live.DelegateDeliveryCommits) != len(persisted.DelegateDeliveryCommits) {
 		t.Fatalf("live turn delivery pairs = %#v, want the persisted %#v", live.DelegateDeliveryCommits, persisted.DelegateDeliveryCommits)
 	}
@@ -293,7 +295,7 @@ func TestDelegateAttention_DeliveryCommitsPreserveExactToolCallPairsAndStayProvi
 			t.Fatalf("live delivery pair %d = %#v, want %#v", i, commit, persisted.DelegateDeliveryCommits[i])
 		}
 	}
-	providerJSON, err := json.Marshal(expandHistory([]schema.Turn{live}, replayScope{}))
+	providerJSON, err := json.Marshal(replay.Expand([]schema.Turn{live}, replay.Scope{}))
 	if err != nil {
 		t.Fatalf("marshal provider history: %v", err)
 	}

@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -269,12 +271,12 @@ func TestTargetProjectionsSkipUnchangedList(t *testing.T) {
 	if !keepsEverything.SeesToolResultMedia("image/png") {
 		t.Fatal("test premise: the fixture target must accept tool-result images")
 	}
-	if dropsReplayedThinking(keepsEverything) {
+	if replay.DropsReplayedThinking(keepsEverything) {
 		t.Fatal("test premise: the fixture target must replay thinking")
 	}
 	// A reasoning = false chat row drops replayed thinking but has none to drop.
 	dropsThinking := nonReasoningProfile(t, "tiny-chat")
-	if !dropsReplayedThinking(dropsThinking) {
+	if !replay.DropsReplayedThinking(dropsThinking) {
 		t.Fatal("test premise: the chat fixture target must drop replayed thinking")
 	}
 
@@ -294,7 +296,7 @@ func TestTargetProjectionsSkipUnchangedList(t *testing.T) {
 		{
 			name: "thinking",
 			project: func(messages []llm.Message) []llm.Message {
-				return projectThinkingForTarget(dropsThinking, messages)
+				return replay.ProjectThinkingForTarget(dropsThinking, messages)
 			},
 		},
 	} {

@@ -10,6 +10,7 @@ import (
 	"unicode/utf16"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -84,22 +85,6 @@ type attemptObservation struct {
 // the two readers must not drift.
 const modelRetryFailFastAfter = 4
 
-// maxToolCallsPerResponse bounds one streamed assistant response. A model that
-// emits more calls than this is a runaway, not a productive response: the
-// stream is cut, none of the calls execute, and the turn fails. Read-only calls
-// count too, because a read-only batch fans out one goroutine per call.
-const maxToolCallsPerResponse = 100
-
-// responseToolCallLimitError reports a response discarded by
-// maxToolCallsPerResponse. It is non-retryable and model-fallback-ineligible:
-// the same request against another model replays the runaway.
-type responseToolCallLimitError struct {
-	cause error
-}
-
-func (e *responseToolCallLimitError) Error() string { return e.cause.Error() }
-func (e *responseToolCallLimitError) Unwrap() error { return e.cause }
-
 // emitModelRetry builds the RetryPolicy.OnRetry hook that reports each retry of
 // req on the session event bus. Attempt counts retries (the first retry is 1);
 // MaxAttempts is the full budget including the initial try, so a consumer can
@@ -122,13 +107,13 @@ func (e *responseToolCallLimitError) Unwrap() error { return e.cause }
 // (Component 3's delegate scope): without this, a delegate child grinding
 // through a retry storm reads to the parent as the same opaque
 // jobPhaseAwaitingModel it showed before the first attempt ever ran.
-func (s *Session) emitModelRetry(policy llm.RetryPolicy, req llm.Request, group *groupRecord) func(error, int, time.Duration) {
+func (s *Session) emitModelRetry(policy llm.RetryPolicy, req llm.Request, group *model.Group) func(error, int, time.Duration) {
 	groupStart := time.Now()
 	return func(err error, attempt int, delay time.Duration) {
 		s.noteParentJobActivity(jobPhaseModelRetrying)
 		maxAttempts := max(policy.MaxRetries, 0) + 1
 		attemptCap := maxAttempts
-		if group != nil && group.hasConsumePhaseFailure() {
+		if group != nil && group.HasConsumePhaseFailure() {
 			attemptCap = modelRetryFailFastAfter
 		}
 		if policy.WallBudgetedRateLimit(err) {
@@ -158,7 +143,7 @@ func (s *Session) emitModelRetry(policy llm.RetryPolicy, req llm.Request, group 
 // route is the one the round priced when it was prepared, so each attempt's
 // final admission bills that measurement instead of re-marshalling the tool
 // list the route emits.
-func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route roundRoute, req llm.Request, group *groupRecord) (sessionModelResponse, error) {
+func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route model.Route, req llm.Request, group *model.Group) (sessionModelResponse, error) {
 	groupStart := s.sclock().Now()
 	defer func() { group.Elapsed = s.sclock().Now().Sub(groupStart) }()
 	previewCalls := map[string]struct{}{}
@@ -216,9 +201,9 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 		FailFastAfter: modelRetryFailFastAfter,
 	}, func(ctx context.Context) (llm.AttemptReport, error) {
 		attemptStart := time.Now()
-		dispatchReq, _, budgetErr := route.admit(req)
+		dispatchReq, _, budgetErr := route.Admit(req)
 		if budgetErr != nil {
-			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: budgetErr, Duration: time.Since(attemptStart)}, nil)
+			group.Observe(model.Attempt{Phase: llm.PhaseOpen, Err: budgetErr, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, budgetErr
 		}
 		// Final skill-delivery admission: revalidate the exact outgoing
@@ -226,7 +211,7 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 		// missing protected body fails visibly here — never a truncated
 		// delivery and never another compact/reload cycle.
 		if deliveryErr := s.finalizeSkillDelivery(ctx, dispatchReq); deliveryErr != nil {
-			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: deliveryErr, Duration: time.Since(attemptStart)}, nil)
+			group.Observe(model.Attempt{Phase: llm.PhaseOpen, Err: deliveryErr, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, deliveryErr
 		}
 		conversation := s.freezeConversationRequest()
@@ -241,7 +226,7 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 		if err != nil {
 			// Rejected before or at stream open — open-phase by definition;
 			// consumeModelStream never runs, so it cannot classify this one.
-			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: err, Duration: time.Since(attemptStart)}, nil)
+			group.Observe(model.Attempt{Phase: llm.PhaseOpen, Err: err, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, err
 		}
 		var obs attemptObservation
@@ -254,7 +239,7 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 		}
 		// Recorded inside the closure, so the group keeps this attempt's
 		// partial before OnReset discards it ahead of the next one.
-		group.observe(attemptRecord{
+		group.Observe(model.Attempt{
 			Phase:         obs.Phase,
 			Err:           consumeErr,
 			Duration:      time.Since(attemptStart),
@@ -282,7 +267,7 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 
 	var conversation *conversationRequest
 	resp, err := llm.Retry(ctx, policy, s.cfg.LLMSleep, nil, func() (llm.Response, error) {
-		dispatchReq, _, budgetErr := route.admit(req)
+		dispatchReq, _, budgetErr := route.Admit(req)
 		if budgetErr != nil {
 			return llm.Response{}, budgetErr
 		}
@@ -304,7 +289,7 @@ func isTurnCancellation(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return true
 	}
-	if isAbortError(err) {
+	if model.IsAbortError(err) {
 		return true
 	}
 	// A typed llm error that merely wraps a context sentinel (e.g. a
@@ -361,7 +346,7 @@ func (s *Session) consumeModelStream(ctx context.Context, req llm.Request, st ll
 			return false
 		}
 		toolCallSeen[id] = struct{}{}
-		return len(toolCallSeen) > maxToolCallsPerResponse
+		return len(toolCallSeen) > model.MaxToolCallsPerResponse
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -419,8 +404,8 @@ func (s *Session) consumeModelStream(ctx context.Context, req llm.Request, st ll
 	}
 
 	abortOverToolCallLimit := func() (sessionModelResponse, attemptObservation, error) {
-		err := &responseToolCallLimitError{
-			cause: llm.NewPermanentStreamError(req.Provider, "assistant response exceeded "+strconv.Itoa(maxToolCallsPerResponse)+" tool calls", nil),
+		err := &model.ResponseToolCallLimitError{
+			Cause: llm.NewPermanentStreamError(req.Provider, "assistant response exceeded "+strconv.Itoa(model.MaxToolCallsPerResponse)+" tool calls", nil),
 		}
 		return sessionModelResponse{CommunicatePreviewCallIDs: previewCallIDs()}, observe(err), err
 	}

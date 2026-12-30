@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/invariant"
@@ -66,7 +68,7 @@ func repairOrphanedToolResultsIndexed(history []schema.Turn) ([]schema.Turn, int
 		switch turn.Kind {
 		case schema.TurnAssistant:
 			flushPending(i)
-			pending = assistantToolCalls(turn.Message)
+			pending = replay.AssistantToolCalls(turn.Message)
 		case schema.TurnTool, schema.TurnToolResults:
 			for _, part := range turn.Message.Content {
 				if part.Kind == llm.ContentToolResult && part.ToolResult != nil {
@@ -104,7 +106,7 @@ func keepsToolRoundOpen(kind schema.TurnKind) bool {
 	case schema.TurnHookCompleted, schema.TurnAttentionResolution, schema.TurnSteering:
 		// Presentational markers and client steering can legally be recorded
 		// while a tool is still running. Preserve their chronological order
-		// without treating the pending call as interrupted. expandHistory
+		// without treating the pending call as interrupted. replay.Expand
 		// keeps model-visible steering after the matching result on the wire.
 		return true
 	default:
@@ -112,16 +114,6 @@ func keepsToolRoundOpen(kind schema.TurnKind) bool {
 		// keeps its place and interrupts no tool round.
 		return kind.TranscriptOnly()
 	}
-}
-
-func assistantToolCalls(msg llm.Message) []llm.ToolCallData {
-	var calls []llm.ToolCallData
-	for _, part := range msg.Content {
-		if part.Kind == llm.ContentToolCall && part.ToolCall != nil && part.ToolCall.ID != "" {
-			calls = append(calls, *part.ToolCall)
-		}
-	}
-	return calls
 }
 
 func syntheticToolResultsTurn(calls []llm.ToolCallData) schema.Turn {
@@ -175,7 +167,7 @@ func (s *Session) repairOrphanedToolResults(ctx context.Context, reason string) 
 		// always yields a synthetic strictly past it), so the boundary must
 		// still move past the insertion. insertedAt ascends in post-repair
 		// coordinates, matching this incremental comparison.
-		s.turnBoundaries.grow(insertedAt, true)
+		s.turnBoundaries.Grow(insertedAt, true)
 		// Repair splices a synthetic turn wherever the orphaned tool call
 		// was, not just at the end — a fold snapshotted before this must not
 		// be able to publish over it.

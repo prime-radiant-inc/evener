@@ -1,4 +1,4 @@
-package agent
+package model
 
 import (
 	"errors"
@@ -50,9 +50,9 @@ func TestIsAbortError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := isAbortError(tt.err)
+			got := IsAbortError(tt.err)
 			if got != tt.want {
-				t.Errorf("isAbortError(%v) = %v, want %v", tt.err, got, tt.want)
+				t.Errorf("IsAbortError(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
 	}

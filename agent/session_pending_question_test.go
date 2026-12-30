@@ -7,6 +7,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -66,7 +68,7 @@ func TestPendingQuestion_SurvivesRestore(t *testing.T) {
 		if entry.Turn.Kind != schema.TurnAssistant {
 			continue
 		}
-		for _, call := range assistantToolCalls(entry.Turn.Message) {
+		for _, call := range replay.AssistantToolCalls(entry.Turn.Message) {
 			if call.Name == "ask_user" && call.ID == "ask1" {
 				if want.TurnID != "" {
 					t.Fatal("ask has multiple recorded executions")

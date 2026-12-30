@@ -607,8 +607,10 @@ continuations and empty or bare-text retries separately. A
 [provider attempt](../../agent/turn_attempt.go) uses the model selected for
 that attempt, so a quota retry can switch models within the same turn.
 The [prepared call](../../agent/prepared_model_call.go) carries that attempt's
-priced request and original inputs for fallback. The session retains
-[media replay decisions](../../agent/media_replay.go) and publishes the tool
+priced request and original inputs for fallback. The [model round](../../agent/internal/model/round.go)
+keeps retry evidence across routes and selects the best partial reply.
+[Replay](../../agent/internal/model/replay) projects history for the selected target.
+The session retains [media replay decisions](../../agent/internal/model/replay/media.go) and publishes the tool
 list, deferred schemas, byte count and generation as one
 [advertisement](../../agent/tool_advertisement.go).
 An explicit aggregate image rejection permits up to three smaller requests

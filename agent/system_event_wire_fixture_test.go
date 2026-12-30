@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
@@ -35,6 +36,19 @@ import (
 
 // systemEventWireFixturePath is the committed corpus the phone reads.
 const systemEventWireFixturePath = "testdata/systemeventwire/events.json"
+
+// contentFilterSteering composes the steering a round whose described group
+// was blocked by the provider's content filter settles with, through the real
+// composer, so the corpus carries what a session persists rather than a copy
+// of it.
+func contentFilterSteering() string {
+	blocked := llm.ErrorFromHTTPStatus("lunarouter", 400, "the response was blocked by the content filter", nil, nil)
+	var group model.Group
+	group.Observe(model.Attempt{Phase: llm.PhaseConsume, Err: blocked}, nil)
+	rec := &model.Round{}
+	rec.Append(group)
+	return model.ComposeFailureSteering(rec, blocked, 0, "communicate")
+}
 
 type systemEventWireCase struct {
 	Case string             `json:"case"`
@@ -168,7 +182,7 @@ func TestSystemEventWireFixtures(t *testing.T) {
 		{
 			Case: "steer-provider-failure",
 			Note: "The steer after a provider failure (composeFailureSteering's content-filter text).",
-			Item: steer(t, "steer-provider-failure", events.SteeringKindProviderFailure, contentFilterSteering),
+			Item: steer(t, "steer-provider-failure", events.SteeringKindProviderFailure, contentFilterSteering()),
 		},
 		{
 			Case: "steer-transcript-pointer",
