@@ -430,14 +430,16 @@ export function CommandPalette() {
     // the controller's current choice before closing, so a page that went
     // stale since the last paint is refused with the palette still open.
     if (!controller.getSnapshot().choices.find((choice) => choice.summary.ref === ref)?.selectable) return;
+    const { dismissNavigation } = paletteStore.getState();
     deferNeedsYouAction(controller, pendingSelection, (snapshot) => {
       const choice = snapshot.choices.find((item) => item.summary.ref === ref);
-      if (choice?.selectable) controller.select(ref);
+      if (choice?.selectable) controller.select(ref, dismissNavigation);
     });
   };
   const nextNeedsYou = () => {
+    const { dismissNavigation } = paletteStore.getState();
     deferNeedsYouAction(controller, pendingSelection, () => {
-      void controller.next();
+      void controller.next(undefined, dismissNavigation);
     });
   };
   return (

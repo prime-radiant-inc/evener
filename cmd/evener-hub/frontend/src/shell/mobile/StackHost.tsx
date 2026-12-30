@@ -1386,7 +1386,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               {paneTitle}
             </Title>
             {/* Native pane navigation supplies Back, Search and Sessions, but no job Overview. */}
-            {actionsAtEdge ? logOverview && <div className={styles.trailing}>{logOverview}</div> : trailing}
+            {actionsAtEdge ? paneEdge && logOverview && <div className={styles.trailing}>{logOverview}</div> : trailing}
           </div>
           {paneEdge && !routeDeferred && !panelOpen && !activityOpen && (
             <IPhoneSessionsToolbar

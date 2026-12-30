@@ -41,8 +41,8 @@ export type NeedsYouController = {
   readonly disposed: boolean;
   subscribe(listener: () => void): () => void;
   holdNext(ref: string): () => void;
-  next(pressedRef?: string): Promise<void>;
-  select(ref: string): void;
+  next(pressedRef?: string, onOpened?: () => void): Promise<void>;
+  select(ref: string, onOpened?: () => void): void;
   loadMore(): Promise<void>;
   cancel(): void;
   dispose(): void;
@@ -408,7 +408,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
   // Hover, focus and an open menu reserve the visible destination for
   // keyboard cycling too. A different reader cannot inherit the reservation.
   let held: { ref: string; reader: string | null } | null = null;
-  const runNext = async (pressedRef?: string): Promise<void> => {
+  const runNext = async (pressedRef?: string, onOpened?: () => void): Promise<void> => {
     if (disposed || snapshot.blocked) return;
     cancel();
     const serial = actionSerial;
@@ -455,6 +455,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
     const page = pageKey ? state.resources.get(pageKey) : undefined;
     if (!page || page.error || page.stale || !selectNeedsYouRows(state).some((row) => row.ref === nextRef)) return;
     openAttentionSession(nextRef);
+    onOpened?.();
   };
   const loadMore = async () => {
     // The action's own availability decides: a complete queue must not spend a
@@ -482,7 +483,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
       };
     },
     next: runNext,
-    select(ref) {
+    select(ref, onOpened) {
       if (disposed || snapshot.blocked) return;
       cancel();
       const serial = actionSerial;
@@ -498,6 +499,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
         ref !== queueSessionRef()
       ) {
         openAttentionSession(ref);
+        onOpened?.();
       }
     },
     loadMore,

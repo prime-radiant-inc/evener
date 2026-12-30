@@ -266,8 +266,9 @@ test.each(["Enter", "click"] as const)(
     setNeedsYouRows(needsYouRows());
     focusSession("ref_source");
     const sourcePaneId = workspaceStore.getState().focusedPaneId;
+    const dismissNavigation = vi.fn();
     renderCommandPalette();
-    openedPalette();
+    act(() => openSearchPalette("", dismissNavigation));
     const historyLength = window.history.length;
     const row = screen.getByRole("option", { name: /Session A/i });
 
@@ -276,6 +277,7 @@ test.each(["Enter", "click"] as const)(
 
     await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Any1"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(dismissNavigation).toHaveBeenCalledTimes(1);
     expect(window.history.length).toBe(historyLength + 1);
     expect(currentAttentionEntryToken()).not.toBeNull();
     expect(
@@ -384,9 +386,10 @@ test("a newer route wins over a needs-you selection deferred until the real moda
 
 test("an explicitly captured needs-you ref is rejected when its authoritative page turns stale before modal close", async () => {
   setNeedsYouRows(needsYouRows());
+  const dismissNavigation = vi.fn();
   renderCommandPalette();
   await act(async () => {
-    openPalette();
+    openSearchPalette("", dismissNavigation);
     await Promise.resolve();
   });
   const selected = screen.getByRole("option", { name: /Session A/i });
@@ -406,6 +409,7 @@ test("an explicitly captured needs-you ref is rejected when its authoritative pa
 
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(window.location.pathname).toBe("/");
+  expect(dismissNavigation).toHaveBeenCalledTimes(0);
   expect(window.history.length).toBe(historyLength);
 });
 

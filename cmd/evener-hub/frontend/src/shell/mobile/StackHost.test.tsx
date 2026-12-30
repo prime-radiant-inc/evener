@@ -2985,6 +2985,24 @@ test("a downward wheel that mounts a row below the viewport still collapses the 
   }
 });
 
+test("an installed job log has just one Overview action in its edge gutter", async () => {
+  const restore = installMobileViewport();
+  Object.defineProperty(navigator, "standalone", { configurable: true, value: true });
+  document.documentElement.style.setProperty("--home-safe-right", "84px");
+  try {
+    workspaceStore.getState().openPane("session", { ref: "local:owner" });
+    workspaceStore.getState().openPane("transcript", { ref: "job:leaf", parentRef: "local:owner" });
+    render(<StackHost />);
+    const toolbar = await screen.findByRole("toolbar");
+    expect(screen.getByRole("button", { name: "Overview" }).closest('[role="toolbar"]')).toBe(toolbar);
+  } finally {
+    cleanup();
+    document.documentElement.style.removeProperty("--home-safe-right");
+    Reflect.deleteProperty(navigator, "standalone");
+    restore();
+  }
+});
+
 test("Duo PWA right gutter keeps Sessions drawer and Overview rails inside their modal FocusScopes without duplicate chrome", async () => {
   const user = userEvent.setup();
   const restoreViewport = installMobileViewport();
