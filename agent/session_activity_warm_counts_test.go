@@ -54,10 +54,15 @@ func TestSessionActivityWarmCountsRecoverDeliveredDescendantWatch(t *testing.T) 
 	if err != nil || !before.Jobs.Known || before.Jobs.Active != 1 || !before.Watches.Known || before.Watches.Total != 1 {
 		t.Fatalf("initial summary=%+v error=%v", before, err)
 	}
-	index, err := acquireSessionActivityIndex(t.Context(), f.root.stateDir+"\x00"+f.root.ID(), f.controller)
-	if err != nil {
-		t.Fatal(err)
+	acquire := func() *sessionActivityIndex {
+		t.Helper()
+		index, err := acquireSessionActivityIndex(t.Context(), f.root.stateDir+"\x00"+f.root.ID(), f.controller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return index
 	}
+	index := acquire()
 	bytes, scans := index.RawBytes, index.scanCalls
 	index.release()
 	onSessionEventKD(f.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "count recovery"})
@@ -67,14 +72,19 @@ func TestSessionActivityWarmCountsRecoverDeliveredDescendantWatch(t *testing.T) 
 		t.Fatal(err)
 	}
 	requireSessionActivityInvalidation(t, f.source.Events(), f.root.ID(), f.root.ID(), appwire.SessionActivityResourceWatches)
-	if index.RawBytes != bytes || index.scanCalls != scans {
+	index = acquire()
+	scanned := index.RawBytes != bytes || index.scanCalls != scans
+	index.release()
+	if scanned {
 		t.Fatal("publishing watch activity scanned the warm journal")
 	}
 	after, err := f.root.ActivitySummary(t.Context(), params)
 	if err != nil || !after.Jobs.Known || after.Jobs != before.Jobs || !after.Watches.Known || after.Watches.Total != 1 || summaryRefreshPending(t, after) {
 		t.Fatalf("summary-only recovery=%+v error=%v", after, err)
 	}
-	if index.Jobs[f.source.ID()].DeliveryCounts[cfg.watchID] != 1 {
+	index = acquire()
+	defer index.release()
+	if source := index.Jobs[f.source.ID()]; source == nil || source.DeliveryCounts[cfg.watchID] != 1 {
 		t.Fatal("summary did not fold accepted descendant delivery")
 	}
 }
