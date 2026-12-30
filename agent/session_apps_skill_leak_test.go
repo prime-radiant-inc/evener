@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
@@ -21,7 +22,7 @@ import (
 // admitHTMLGuideActivation runs a real user_slash building-html-apps activation.
 func admitHTMLGuideActivation(t *testing.T, s *Session) {
 	t.Helper()
-	batch, err := s.prepareSkillActivations(t.Context(), []skillInvocation{{Name: "building-html-apps", Route: "user_slash", InvocationID: "html-guide"}})
+	batch, err := s.prepareSkillActivations(t.Context(), []skillstate.Invocation{{Name: "building-html-apps", Route: "user_slash", InvocationID: "html-guide"}})
 	if err != nil || len(batch.Items) != 1 {
 		t.Fatalf("prepare activation: batch=%+v err=%v", batch, err)
 	}

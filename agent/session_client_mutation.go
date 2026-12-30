@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -1445,7 +1446,7 @@ func humanNoteValue(snapshot *mutationstore.Snapshot, note string) (stored strin
 	if snapshot.HumanNote != nil {
 		current = *snapshot.HumanNote
 	}
-	stored = normalizeWhiteboard(note)
+	stored = notes.NormalizeWhiteboard(note)
 	return stored, stored != current
 }
 
@@ -1463,7 +1464,7 @@ func applyHumanNoteCommit(snapshot *mutationstore.Snapshot, record *mutationstor
 		if stored == "" {
 			text = conversation.HumanNoteSteerPrefix + " (whiteboard cleared)"
 		} else {
-			text = formatNotesField(conversation.HumanNoteSteerPrefix, stored)
+			text = notes.FormatField(conversation.HumanNoteSteerPrefix, stored)
 		}
 		admission.AddPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: text}})
 		projection = mutationstore.AcceptedProjection(record.Method)

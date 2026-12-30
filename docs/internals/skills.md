@@ -697,14 +697,17 @@ activation is reused rather than duplicated, keeping a pending delivery
 obligation until final admission. A failed reload stays visible as its own
 typed outcome and never erases the earlier successful record.
 
-The [receipt ledger](../../agent/session_skill_compaction.go) keeps pending
-handoffs in delivery order in the skill lifecycle. A fold records one handoff
-per publication, even when both checkpoint and summary markers carry it.
+The [receipt ledger](../../agent/internal/skillstate/handoffs.go) keeps pending
+handoffs in delivery order in the skill lifecycle snapshot. A fold records one
+handoff per publication, even when both checkpoint and summary markers carry it.
 If saving a reload admission fails, the session puts just the consumed
 receipts back in their original positions, preserving later handoffs.
 A reminder is already admitted once its turn reaches the transcript. Its
 receipt stays consumed even if the snapshot save fails. On restart, the
-session checks the transcript before delivering any pending handoff.
+session [reconciles the transcript](../../agent/internal/skillstate/replay.go)
+before delivering any pending handoff. The [skill state owner](../../agent/internal/skillstate/delivery.go)
+checks the lifecycle revision before accepting a delivery. The session holds
+the locks, saves the admission and publishes activation events after the save.
 
 ## Slash command inventory in clients
 

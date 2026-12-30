@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -72,32 +73,6 @@ func TestSkillActivation_RestoreSessionFromMeta(t *testing.T) {
 	}
 }
 
-func TestSkillActivation_PolicyMatrix(t *testing.T) {
-	t.Parallel()
-	for _, disabled := range []bool{false, true} {
-		for _, user := range []bool{false, true} {
-			controls := skill.InvocationControls{DisableModelInvocation: disabled, UserInvocable: user}
-			for _, authorized := range []bool{false, true} {
-				for _, route := range []string{"user_slash", "user_selection", "model_tool", "compaction_reload", "auto_disclosure", "role_preload"} {
-					want := route == "role_preload"
-					switch route {
-					case "user_slash", "user_selection":
-						want = user
-					case "model_tool", "compaction_reload", "auto_disclosure":
-						want = authorized || !disabled
-					}
-					if got := skillInvocationAllowed(route, controls, authorized); got != want {
-						t.Fatalf("route=%s disabled=%v user=%v auth=%v got=%v", route, disabled, user, authorized, got)
-					}
-				}
-				if skillInvocationAllowed("client_claim", controls, authorized) {
-					t.Fatal("unknown route authorized")
-				}
-			}
-		}
-	}
-}
-
 func activationSource(t *testing.T, dir, controls, body string) skill.Descriptor {
 	t.Helper()
 	path := filepath.Join(dir, "SKILL.md")
@@ -139,13 +114,13 @@ func TestSkillActivation_PrepareCurrentControlsAndExactSource(t *testing.T) {
 	// source denies it. Authorization never overrides CURRENT user-invocable.
 	activationSource(t, dir, "disable-model-invocation: true\nuser-invocable: false\n", "opaque-current-body")
 	before := s.Meta().Skills
-	batch, err := s.prepareSkillActivations(context.Background(), []skillInvocation{{Name: "alpha", Route: "user_slash"}})
+	batch, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Route: "user_slash"}})
 	requireActivationError(t, err, "policy_denied")
 	if batch != nil || !reflect.DeepEqual(s.Meta().Skills, before) {
 		t.Fatal("failed reinvocation changed prior state")
 	}
 	for _, route := range []string{"model_tool", "compaction_reload", "auto_disclosure"} {
-		batch, err = s.prepareSkillActivations(context.Background(), []skillInvocation{{Name: "alpha", Route: route, InvocationID: "inv-new"}})
+		batch, err = s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Route: route, InvocationID: "inv-new"}})
 		if err != nil || len(batch.Items) != 1 {
 			t.Fatalf("authorized %s: batch=%+v err=%v", route, batch, err)
 		}
@@ -168,17 +143,17 @@ func TestSkillActivation_PrepareCurrentControlsAndExactSource(t *testing.T) {
 	}
 	replacement := activationSource(t, t.TempDir(), "disable-model-invocation: true\n", "opaque-replacement-body")
 	s.skills.Entries[original.CatalogName] = replacement
-	_, err = s.prepareSkillActivations(context.Background(), []skillInvocation{{Name: "alpha", Route: "model_tool"}})
+	_, err = s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Route: "model_tool"}})
 	requireActivationError(t, err, "policy_denied")
 	// Continuation is reconstructed from source, not the current collision winner.
-	batch, err = s.prepareSkillActivations(context.Background(), []skillInvocation{{Name: "alpha", Source: &prior.Identity, Route: "compaction_reload"}})
+	batch, err = s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Source: &prior.Identity, Route: "compaction_reload"}})
 	if err != nil || batch.Items[0].Loaded.Body != "opaque-current-body" {
 		t.Fatalf("continuation retargeted: batch=%+v err=%v", batch, err)
 	}
 	if err := os.Remove(original.Meta.SkillFile); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.prepareSkillActivations(context.Background(), []skillInvocation{{Name: "alpha", Source: &prior.Identity, Route: "compaction_reload"}})
+	_, err = s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Source: &prior.Identity, Route: "compaction_reload"}})
 	requireActivationError(t, err, "source_missing")
 	if !reflect.DeepEqual(s.Meta().Skills, before) {
 		t.Fatal("replacement or missing source erased authorization record")
@@ -208,7 +183,7 @@ func TestSkillActivation_PrepareFailureIsAtomic(t *testing.T) {
 			} else if err := os.WriteFile(second.Meta.SkillFile, []byte(tc.contents), 0600); err != nil {
 				t.Fatal(err)
 			}
-			batch, err := s.prepareSkillActivations(context.Background(), []skillInvocation{{Name: first.CatalogName, Route: "user_selection"}, {Name: second.CatalogName, Route: "user_selection"}})
+			batch, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: first.CatalogName, Route: "user_selection"}, {Name: second.CatalogName, Route: "user_selection"}})
 			requireActivationError(t, err, tc.code)
 			if batch != nil || !reflect.DeepEqual(s.Meta().Skills, before) {
 				t.Fatal("partial batch mutated inventory")
@@ -223,9 +198,9 @@ func TestSkillActivation_PrepareFrozenAndLegacyDoNotAuthorize(t *testing.T) {
 	d := activationSource(t, t.TempDir(), "disable-model-invocation: true\nuser-invocable: false\n", "opaque-frozen")
 	s.skills = skill.Catalog{Entries: map[string]skill.Descriptor{d.CatalogName: d}}
 	s.skillLifecycle.Inventory[d.CatalogName] = schema.SkillInventoryEntry{Preload: &schema.FrozenSkillPreload{Name: d.CatalogName, Source: d.Meta.SkillFile}}
-	_, err := s.prepareSkillActivations(context.Background(), []skillInvocation{{Name: "alpha", Route: "model_tool"}})
+	_, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Route: "model_tool"}})
 	requireActivationError(t, err, "policy_denied")
-	batch, err := s.prepareSkillActivations(context.Background(), []skillInvocation{{Name: "alpha", Route: "role_preload"}})
+	batch, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Route: "role_preload"}})
 	if err != nil || len(batch.Items) != 1 {
 		t.Fatalf("role preparation: %v", err)
 	}
@@ -233,7 +208,7 @@ func TestSkillActivation_PrepareFrozenAndLegacyDoNotAuthorize(t *testing.T) {
 		t.Fatal("role preparation granted ordinary authorization")
 	}
 	legacy := schema.SkillContentIdentity{Name: d.CatalogName}
-	_, err = s.prepareSkillActivations(context.Background(), []skillInvocation{{Name: "alpha", Source: &legacy, Route: "compaction_reload"}})
+	_, err = s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Source: &legacy, Route: "compaction_reload"}})
 	requireActivationError(t, err, "invalid_metadata")
 }
 
@@ -265,14 +240,14 @@ func TestSkillActivation_ContinuationWithoutCatalog(t *testing.T) {
 		t.Fatal("fixture unexpectedly rediscovered")
 	}
 	s = restored
-	batch, err := s.prepareSkillActivations(context.Background(), []skillInvocation{{Source: &prior.Identity, Route: "compaction_reload"}})
+	batch, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Source: &prior.Identity, Route: "compaction_reload"}})
 	if err != nil || batch.Items[0].Loaded.Descriptor.Meta.SkillFile != d.Meta.SkillFile {
 		t.Fatalf("exact continuation: %v", err)
 	}
 	if err := os.Remove(d.Meta.SkillFile); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.prepareSkillActivations(context.Background(), []skillInvocation{{Source: &prior.Identity, Route: "compaction_reload"}})
+	_, err = s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Source: &prior.Identity, Route: "compaction_reload"}})
 	requireActivationError(t, err, "source_missing")
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing source error lost cause: %v", err)
@@ -283,11 +258,11 @@ func TestSkillActivation_PrepareUnknownAndCancelled(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	s.skills = skill.Catalog{}
-	_, err := s.prepareSkillActivations(context.Background(), []skillInvocation{{Name: "missing", Route: "model_tool"}})
+	_, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "missing", Route: "model_tool"}})
 	requireActivationError(t, err, "source_missing")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := s.prepareSkillActivations(ctx, []skillInvocation{{Name: "missing", Route: "model_tool"}}); !errors.Is(err, context.Canceled) {
+	if _, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{{Name: "missing", Route: "model_tool"}}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel error=%v", err)
 	}
 }
@@ -434,7 +409,7 @@ func TestSkillActivation_PrepareReloadsRelaxedControls(t *testing.T) {
 	s.skills = skill.Catalog{Entries: map[string]skill.Descriptor{d.CatalogName: d}}
 	activationSource(t, dir, "", "opaque-relaxed")
 	for _, route := range []string{"user_selection", "model_tool"} {
-		batch, err := s.prepareSkillActivations(context.Background(), []skillInvocation{{Name: "alpha", Route: route}})
+		batch, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Route: route}})
 		if err != nil || batch.Items[0].Loaded.Body != "opaque-relaxed" {
 			t.Fatalf("current relaxed controls not used for %s: %v", route, err)
 		}

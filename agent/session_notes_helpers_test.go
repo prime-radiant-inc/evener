@@ -51,7 +51,8 @@ func notesToolExec(ctx context.Context, t *testing.T, s *Session, id, name strin
 func (s *Session) agentNoteForTest() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.notes.agent
+	_, agent, _, _ := s.notes.Staged().Values()
+	return agent
 }
 
 // nextNotesEvent returns the next NOTES_UPDATED or URLS_UPDATED event payload.

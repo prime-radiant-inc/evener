@@ -651,7 +651,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		return snapshot(deliveryErr)
 	}
 	req = deliveryReq
-	if deliveryCommit.appendedNotifications {
+	if deliveryCommit.AppendedNotifications {
 		if _, err := rebuildForAppendedSkillTurns(); err != nil {
 			return snapshot(err)
 		}

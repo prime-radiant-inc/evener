@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/internal/testfs"
@@ -236,7 +237,7 @@ func testPluginRevisionPreservation(t *testing.T, migrate bool) {
 		if descriptor.Meta.SkillFile != filepath.Join(wantDir, "skills", "probe", "SKILL.md") {
 			t.Fatalf("skill source = %q, want exact selected directory %q", descriptor.Meta.SkillFile, wantDir)
 		}
-		loaded, _, err := loadSkillInvocationSource(skillInvocation{Name: "widget:probe"}, descriptor)
+		loaded, _, err := loadSkillInvocationSource(skillstate.Invocation{Name: "widget:probe"}, descriptor)
 		if err != nil || loaded.Body != wantSkill {
 			t.Fatalf("loaded skill body = %q, err = %v", loaded.Body, err)
 		}
@@ -296,7 +297,7 @@ func testPluginRevisionPreservation(t *testing.T, migrate bool) {
 	if childSkill.Meta.SkillFile != filepath.Join(oldPath, "skills", "probe", "SKILL.md") {
 		t.Fatalf("cold delegate skill source = %q, want original A", childSkill.Meta.SkillFile)
 	}
-	loadedChildSkill, _, err := loadSkillInvocationSource(skillInvocation{Name: "widget:probe"}, childSkill)
+	loadedChildSkill, _, err := loadSkillInvocationSource(skillstate.Invocation{Name: "widget:probe"}, childSkill)
 	if err != nil || loadedChildSkill.Body != "A-SKILL\n" {
 		t.Fatalf("cold delegate skill = %q, err = %v", loadedChildSkill.Body, err)
 	}

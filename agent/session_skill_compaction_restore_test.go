@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -134,7 +135,7 @@ func TestSkillCompactionRestore_PublishedOperationCompletesAtRestore(t *testing.
 				Revision:  9,
 				SessionID: "resume-published-compaction",
 				Operation: schema.SkillCompactionOperation{Generation: 7, Origin: "forced", Phase: "published", PublicationID: "pub-opaque-1"},
-				Phase:     skillCompactionReceiptPublished,
+				Phase:     "published",
 			}},
 		},
 	}
@@ -160,7 +161,7 @@ func TestSkillCompactionRestore_PublishedOperationCompletesAtRestore(t *testing.
 		handoffs[0].Operation.PublicationID != "pub-opaque-1" {
 		t.Fatalf("restored handoffs = %+v, want the window artifact's handoff preserved", handoffs)
 	}
-	if handoffs[0].Phase != skillCompactionReceiptDelivered {
+	if handoffs[0].Phase != "delivered" {
 		t.Fatalf("restore must advance the window artifact's handoff to delivered, got %+v", handoffs[0])
 	}
 	restored.mu.Lock()
@@ -287,19 +288,19 @@ func TestSkillCompactionRestore_PublishedSlotWithoutReceiptStillDelivers(t *test
 	revision := s.skillLifecycle.Revision
 	s.skillLifecycle.PendingCompaction = &schema.SkillCompactionOperation{
 		Generation:    1,
-		Origin:        skillCompactionOriginForced,
-		Phase:         skillCompactionPhasePublished,
+		Origin:        skillstate.OriginForced,
+		Phase:         "published",
 		PublicationID: "pub-window-no-receipt",
 		Selection:     selection,
 	}
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
 		Revision:  revision + 1,
 		SessionID: s.id,
-		Phase:     skillCompactionReceiptPublished,
+		Phase:     "published",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
-			Origin:        skillCompactionOriginForced,
-			Phase:         skillCompactionPhasePublished,
+			Origin:        skillstate.OriginForced,
+			Phase:         "published",
 			PublicationID: "pub-window-no-receipt",
 			Selection:     selection,
 		},
@@ -322,7 +323,7 @@ func TestSkillCompactionRestore_PublishedSlotWithoutReceiptStillDelivers(t *test
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
 	}
-	deliverable := batch != nil && len(batch.Items) == 1 && skillContentIdentity(batch.Items[0]).Name == "opaque"
+	deliverable := batch != nil && len(batch.Items) == 1 && skillstate.Identity(batch.Items[0]).Name == "opaque"
 	if !deliverable {
 		t.Fatalf("restore silently discarded the window artifact's selected reload: slot=%+v handoffs=%+v batch=%+v outcomes=%+v", op, handoffs, batch, outcomes)
 	}
@@ -361,7 +362,7 @@ func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *tes
 		PendingHandoffs: []schema.SkillCompactionReceipt{{
 			Revision:  3,
 			SessionID: "resume-receipt-isolation",
-			Phase:     skillCompactionReceiptDelivered,
+			Phase:     "delivered",
 			Operation: schema.SkillCompactionOperation{
 				Generation:    1,
 				Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{skillName}},
@@ -390,7 +391,7 @@ func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *tes
 			t.Fatalf("%s: pending handoffs = %+v, want the one restored receipt", when, handoffs)
 		}
 		got := handoffs[0]
-		if got.Phase != skillCompactionReceiptDelivered ||
+		if got.Phase != "delivered" ||
 			got.Operation.PublicationID != publicationID ||
 			!reflect.DeepEqual(got.Operation.Selection.Names, []string{skillName}) {
 			t.Fatalf("%s: receipt = %+v, want the restored receipt unchanged", when, got)
@@ -399,7 +400,7 @@ func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *tes
 	assertRestoredReceipt("after restore")
 
 	// Restore clones the caller's metadata.
-	restoredSkills.PendingHandoffs[0].Phase = skillCompactionReceiptCancelled
+	restoredSkills.PendingHandoffs[0].Phase = skillstate.ReceiptCancelled
 	restoredSkills.PendingHandoffs[0].Operation.PublicationID = "pub-mutated"
 	restoredSkills.PendingHandoffs[0].Operation.Selection.Names[0] = "mutated-caller"
 	restoredSkills.PendingHandoffs = append(restoredSkills.PendingHandoffs, schema.SkillCompactionReceipt{
@@ -412,7 +413,7 @@ func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *tes
 	if snapshot == nil || len(snapshot.PendingHandoffs) != 1 {
 		t.Fatalf("Meta().Skills.PendingHandoffs = %+v, want the one restored receipt", snapshot)
 	}
-	snapshot.PendingHandoffs[0].Phase = skillCompactionReceiptCancelled
+	snapshot.PendingHandoffs[0].Phase = skillstate.ReceiptCancelled
 	snapshot.PendingHandoffs[0].Operation.PublicationID = "pub-snapshot-mutated"
 	snapshot.PendingHandoffs[0].Operation.Selection.Names[0] = "mutated-snapshot"
 	assertRestoredReceipt("after snapshot read mutation")
@@ -420,7 +421,7 @@ func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *tes
 	// SyncExternalSkills also clones the caller's metadata.
 	external := &schema.SkillLifecycleSnapshot{
 		PendingHandoffs: []schema.SkillCompactionReceipt{{
-			Phase: skillCompactionReceiptDelivered,
+			Phase: "delivered",
 			Operation: schema.SkillCompactionOperation{
 				Generation:    2,
 				Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"external"}},
@@ -430,7 +431,7 @@ func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *tes
 	}
 	toolsOnly := newSession(t, withConfig(SessionConfig{ToolsOnly: true, StateDir: t.TempDir()}))
 	toolsOnly.SyncExternalSkills(external)
-	external.PendingHandoffs[0].Phase = skillCompactionReceiptCancelled
+	external.PendingHandoffs[0].Phase = skillstate.ReceiptCancelled
 	external.PendingHandoffs[0].Operation.PublicationID = "pub-external-mutated"
 	external.PendingHandoffs[0].Operation.Selection.Names[0] = "mutated-external"
 	external.PendingHandoffs = append(external.PendingHandoffs, schema.SkillCompactionReceipt{
@@ -438,7 +439,7 @@ func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *tes
 	})
 	handoffs := pendingHandoffsSnapshot(toolsOnly)
 	if len(handoffs) != 1 ||
-		handoffs[0].Phase != skillCompactionReceiptDelivered ||
+		handoffs[0].Phase != "delivered" ||
 		handoffs[0].Operation.PublicationID != "pub-external-isolation" ||
 		!reflect.DeepEqual(handoffs[0].Operation.Selection.Names, []string{"external"}) {
 		t.Fatalf("tools-only pending handoffs after caller mutation = %+v, want the single untouched external receipt", handoffs)

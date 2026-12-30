@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/sandbox"
@@ -24,22 +25,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// skillInvocation is server-created operation metadata. Only genuine user
-// dispatch may assign user_slash or user_selection; client fields, model text,
-// copied history and role input cannot establish that provenance.
-type skillInvocation struct {
-	Name, Route, InvocationID, ToolCallID, ClientMutationID, AtomicGroupID string
-	Source                                                                 *schema.SkillContentIdentity // Non-nil only for continuation of this exact source.
-}
-
-type preparedSkillActivation struct {
-	Invocation skillInvocation
-	Loaded     skill.LoadedSkill
-	Rendered   skill.RenderedSkill
-}
-
-type skillActivationBatch struct{ Items []preparedSkillActivation }
-
 // durableSkillSelection carries a claimed durable input's prepared skill
 // selection into the turn that consumes it. Err holds the preparation failure
 // for a selection that could not be prepared: the turn records a visible
@@ -47,7 +32,7 @@ type skillActivationBatch struct{ Items []preparedSkillActivation }
 // keeps the names and original prose.
 type durableSkillSelection struct {
 	Selection     *schema.SkillInputRecord
-	Batch         *skillActivationBatch
+	Batch         *skillstate.Batch
 	Err           error
 	CommandInput  *schema.CommandInputRecord
 	CommandBodies []string
@@ -89,30 +74,6 @@ func skillInputRecordFromQueued(input queuedInput) *schema.SkillInputRecord {
 	}
 }
 
-// recordPreparedSelection annotates an input record with the typed
-// invocations a successful preparation produced for it. The prepared list is
-// what reconcilePendingSkillSelections re-drives when the admission that
-// should have followed was lost to a metadata save failure or a crash: the
-// input turn is durable evidence of the user's selection, and this list is
-// the exact admission it was owed. A nil batch (preparation failed) leaves
-// the record unprepared, which marks it as a failure kept for correction —
-// never re-delivered.
-func recordPreparedSelection(record *schema.SkillInputRecord, batch *skillActivationBatch) {
-	if record == nil || batch == nil {
-		return
-	}
-	prepared := make([]schema.SkillSelectionInvocation, 0, len(batch.Items))
-	for _, item := range batch.Items {
-		prepared = append(prepared, schema.SkillSelectionInvocation{
-			Name:         item.Invocation.Name,
-			InvocationID: item.Invocation.InvocationID,
-			Route:        item.Invocation.Route,
-			Identity:     skillContentIdentity(item),
-		})
-	}
-	record.Prepared = prepared
-}
-
 // prepareSelectedInput prepares the skill activations a durable client input
 // selected, as ONE atomic group tied to the input's durable identity: every
 // invocation shares the input's group ID and carries the causal client
@@ -122,12 +83,12 @@ func recordPreparedSelection(record *schema.SkillInputRecord, batch *skillActiva
 // trusted session caller. Preparation, policy, and combined final admission
 // are all-or-nothing: preparation publishes no inventory, so a failure needs
 // no rollback.
-func (s *Session) prepareSelectedInput(ctx context.Context, input queuedInput, route string) (*skillActivationBatch, error) {
+func (s *Session) prepareSelectedInput(ctx context.Context, input queuedInput, route string) (*skillstate.Batch, error) {
 	if len(input.SkillNames) == 0 {
 		return nil, nil
 	}
 	inputID := durableSkillGroupID(input)
-	invocations := make([]skillInvocation, 0, len(input.SkillNames))
+	invocations := make([]skillstate.Invocation, 0, len(input.SkillNames))
 	// Normalization deliberately retains duplicate client selections, but one
 	// atomic group must not carry two invocations under the SAME identity
 	// (InvocationID derives from the name): the first occurrence wins and the
@@ -137,7 +98,7 @@ func (s *Session) prepareSelectedInput(ctx context.Context, input queuedInput, r
 		descriptor, err := s.skills.ResolveExact(name)
 		if err != nil {
 			return nil, &skillActivationError{
-				Invocation: skillInvocation{Name: name, Route: route},
+				Invocation: skillstate.Invocation{Name: name, Route: route},
 				Code:       "source_missing",
 				Err:        err,
 			}
@@ -146,7 +107,7 @@ func (s *Session) prepareSelectedInput(ctx context.Context, input queuedInput, r
 			continue
 		}
 		seen[descriptor.CatalogName] = true
-		invocations = append(invocations, skillInvocation{
+		invocations = append(invocations, skillstate.Invocation{
 			Name:             descriptor.CatalogName,
 			Route:            route,
 			InvocationID:     inputID + ":" + name,
@@ -175,7 +136,7 @@ func (s *Session) contextWithSelectedSkills(ctx context.Context, queued queuedIn
 		bodies, err = s.prepareSelectedCommands(ctx, queued.CommandNames)
 	}
 	if err == nil {
-		recordPreparedSelection(record, batch)
+		skillstate.RecordPreparedSelection(record, batch)
 	}
 	return withDurableSkillSelection(ctx, &durableSkillSelection{
 		Selection:     record,
@@ -197,37 +158,18 @@ func (s *Session) contextWithSelectedSkills(ctx context.Context, queued queuedIn
 // obligations DID reach disk is already recoverable at the next dispatch seam,
 // so it is not retained. Either way the turn's typed input record keeps the
 // prepared invocations for the next restore's reconciliation.
-func (s *Session) admitPreparedSkillSelection(batch *skillActivationBatch) {
+func (s *Session) admitPreparedSkillSelection(batch *skillstate.Batch) {
 	if batch == nil {
 		return
 	}
 	if err := s.admitSkillActivationBatch(batch); err != nil {
 		s.mu.Lock()
-		if !s.skillBatchObligationsDurableLocked(batch) {
+		if !batch.HasObligations(&s.skillLifecycle) {
 			s.pendingSkillAdmissions = append(s.pendingSkillAdmissions, batch)
 		}
 		s.mu.Unlock()
 		s.emit(warningDataFromError("admitting a prepared skill selection failed", err))
 	}
-}
-
-// skillBatchObligationsDurableLocked reports whether any invocation in the
-// batch already owns a durable delivery obligation — the discriminator between
-// a failed save (nothing half-admits, so the batch must be retried from
-// scratch) and a failed carrier write after a successful save (the obligations
-// are durable and the dispatch seam re-delivers the bodies from them).
-// Caller holds s.mu.
-func (s *Session) skillBatchObligationsDurableLocked(batch *skillActivationBatch) bool {
-	invocationIDs := make(map[string]bool, len(batch.Items))
-	for _, item := range batch.Items {
-		invocationIDs[item.Invocation.InvocationID] = true
-	}
-	for _, obligation := range s.skillLifecycle.Obligations {
-		if invocationIDs[obligation.InvocationID] {
-			return true
-		}
-	}
-	return false
 }
 
 // admitPendingSkillSelections retries every prepared selection whose admission
@@ -243,7 +185,7 @@ func (s *Session) admitPendingSkillSelections() error {
 	if len(pending) == 0 {
 		return nil
 	}
-	var failed []*skillActivationBatch
+	var failed []*skillstate.Batch
 	var firstErr error
 	for _, batch := range pending {
 		if err := s.admitSkillActivationBatch(batch); err != nil {
@@ -280,57 +222,13 @@ func (s *Session) admitPendingSkillSelections() error {
 // next restore. It reports whether any carrier turn joined the history, so
 // the caller can refresh its retained transcript entry list.
 func (s *Session) reconcilePendingSkillSelections(ctx context.Context, entries iter.Seq2[int, transcript.Entry]) bool {
-	covered := map[string]bool{}
 	s.mu.Lock()
-	for _, obligation := range s.skillLifecycle.Obligations {
-		covered[obligation.InvocationID] = true
-	}
-	for _, entry := range s.skillLifecycle.Inventory {
-		if entry.Ordinary != nil && entry.Ordinary.InvocationID != "" {
-			covered[entry.Ordinary.InvocationID] = true
-		}
-	}
+	covered := skillstate.CoveredSelections(&s.skillLifecycle)
 	s.mu.Unlock()
-	for _, entry := range entries {
-		state := entry.Turn.SkillState
-		if state == nil {
-			continue
-		}
-		for _, outcome := range state.Outcomes {
-			covered[outcome.InvocationID] = true
-		}
-		for _, obligation := range state.Obligations {
-			covered[obligation.InvocationID] = true
-		}
-	}
+	covered.IncludeTranscript(entries)
 	appended := false
 	for _, entry := range entries {
-		turn := &entry.Turn
-		if turn.SkillState == nil || turn.SkillState.Input == nil {
-			continue
-		}
-		input := turn.SkillState.Input
-		var invocations []skillInvocation
-		for _, prepared := range input.Prepared {
-			if prepared.InvocationID == "" || covered[prepared.InvocationID] {
-				continue
-			}
-			// One re-drive per invocation identity, even if a duplicated
-			// record repeats it. The recorded identity pins the exact source
-			// the preparation resolved: a name that now resolves elsewhere
-			// (a same-name source change during the admission-loss window)
-			// fails visibly here rather than silently retargeting.
-			covered[prepared.InvocationID] = true
-			source := prepared.Identity
-			invocations = append(invocations, skillInvocation{
-				Name:             prepared.Name,
-				Route:            prepared.Route,
-				InvocationID:     prepared.InvocationID,
-				ClientMutationID: turn.ClientMutationID,
-				AtomicGroupID:    input.AtomicGroupID,
-				Source:           &source,
-			})
-		}
+		invocations := covered.Missing(&entry.Turn)
 		if len(invocations) == 0 {
 			continue
 		}
@@ -356,7 +254,7 @@ func (s *Session) reconcilePendingSkillSelections(ctx context.Context, entries i
 // skillActivationError preserves machine-readable failure identity and the
 // original error for callers. Preparation never claims a successful delivery.
 type skillActivationError struct {
-	Invocation skillInvocation
+	Invocation skillstate.Invocation
 	Code       string
 	Err        error
 }
@@ -367,23 +265,10 @@ func (e *skillActivationError) Error() string {
 
 func (e *skillActivationError) Unwrap() error { return e.Err }
 
-func skillInvocationAllowed(route string, controls skill.InvocationControls, authorized bool) bool {
-	switch route {
-	case "user_slash", "user_selection":
-		return controls.UserInvocable
-	case "model_tool", "compaction_reload", "auto_disclosure":
-		return authorized || !controls.DisableModelInvocation
-	case "role_preload":
-		return true
-	default:
-		return false
-	}
-}
-
 // unavailableSkillActivationError is the typed denial for a skill this session
 // cannot follow. Fresh activation and resumed delivery share it so the code and
 // message cannot drift between the two paths.
-func unavailableSkillActivationError(invocation skillInvocation, canonicalName string) error {
+func unavailableSkillActivationError(invocation skillstate.Invocation, canonicalName string) error {
 	need := "tools"
 	if canonicalName == gardeningMemorySkillName {
 		need = "the memory save tools"
@@ -398,8 +283,8 @@ func unavailableSkillActivationError(invocation skillInvocation, canonicalName s
 // prepareSkillActivations reads complete sources and checks current controls.
 // It neither changes inventory/obligations nor persists or publishes success.
 // Final admission and obligation satisfaction are separate transactions.
-func (s *Session) prepareSkillActivations(ctx context.Context, invocations []skillInvocation) (*skillActivationBatch, error) {
-	batch := &skillActivationBatch{Items: make([]preparedSkillActivation, 0, len(invocations))}
+func (s *Session) prepareSkillActivations(ctx context.Context, invocations []skillstate.Invocation) (*skillstate.Batch, error) {
+	batch := &skillstate.Batch{Items: make([]skillstate.Prepared, 0, len(invocations))}
 	for _, invocation := range invocations {
 		loaded, err := s.prepareSkillInvocation(ctx, invocation)
 		if err != nil {
@@ -409,7 +294,7 @@ func (s *Session) prepareSkillActivations(ctx context.Context, invocations []ski
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		batch.Items = append(batch.Items, preparedSkillActivation{Invocation: invocation, Loaded: loaded, Rendered: rendered})
+		batch.Items = append(batch.Items, skillstate.Prepared{Invocation: invocation, Loaded: loaded, Rendered: rendered})
 	}
 	return batch, nil
 }
@@ -417,7 +302,7 @@ func (s *Session) prepareSkillActivations(ctx context.Context, invocations []ski
 // prepareSkillInvocation resolves one invocation's exact source, reports the
 // catalog collision, refuses a skill this session cannot follow, and applies
 // the current invocation controls. It neither changes inventory nor persists.
-func (s *Session) prepareSkillInvocation(ctx context.Context, invocation skillInvocation) (skill.LoadedSkill, error) {
+func (s *Session) prepareSkillInvocation(ctx context.Context, invocation skillstate.Invocation) (skill.LoadedSkill, error) {
 	if err := ctx.Err(); err != nil {
 		return skill.LoadedSkill{}, err
 	}
@@ -469,12 +354,9 @@ func (s *Session) prepareSkillInvocation(ctx context.Context, invocation skillIn
 		return skill.LoadedSkill{}, &skillActivationError{Invocation: invocation, Code: code, Err: err}
 	}
 	s.mu.Lock()
-	entry := s.skillLifecycle.Inventory[loaded.Descriptor.CatalogName]
-	authorized := entry.Ordinary != nil && entry.Ordinary.UserAuthorized &&
-		entry.Ordinary.Identity.Name == loaded.Descriptor.CatalogName &&
-		entry.Ordinary.Identity.Source == loaded.Descriptor.Meta.SkillFile
+	authorized := skillstate.Authorized(&s.skillLifecycle, loaded.Descriptor)
 	s.mu.Unlock()
-	if !skillInvocationAllowed(invocation.Route, loaded.Descriptor.Controls, authorized) {
+	if !skillstate.InvocationAllowed(invocation.Route, loaded.Descriptor.Controls, authorized) {
 		return skill.LoadedSkill{}, &skillActivationError{Invocation: invocation, Code: "policy_denied", Err: errors.New("current invocation controls deny this route")}
 	}
 	return loaded, nil
@@ -486,7 +368,7 @@ func (s *Session) prepareSkillInvocation(ctx context.Context, invocation skillIn
 // preload, compaction reload, auto disclosure) and continuations pinned to a
 // recorded source go through the same preparation without re-reporting a
 // catalog choice the user did not just make.
-func (s *Session) warnFirstSkillCollision(invocation skillInvocation, descriptor skill.Descriptor) {
+func (s *Session) warnFirstSkillCollision(invocation skillstate.Invocation, descriptor skill.Descriptor) {
 	if invocation.Source != nil {
 		return
 	}
@@ -537,56 +419,13 @@ func (s *Session) warnFirstSkillCollision(invocation skillInvocation, descriptor
 // handing out an identity the next restart could reissue.
 func (s *Session) mintSkillOperationID() (string, error) {
 	s.mu.Lock()
-	s.skillLifecycle.NextOperationGen++
-	id := fmt.Sprintf("skill-op-%d", s.skillLifecycle.NextOperationGen)
+	id := skillstate.MintOperationID(&s.skillLifecycle)
 	s.mu.Unlock()
 	if err := s.saveMeta(); err != nil {
 		s.emit(warningDataFromError("persisting skill operation identity failed", err))
 		return "", err
 	}
 	return id, nil
-}
-
-// skillContentIdentity pins a prepared activation's canonical name, declared
-// identity, exact source, and content digests.
-func skillContentIdentity(item preparedSkillActivation) schema.SkillContentIdentity {
-	return schema.SkillContentIdentity{
-		Name:           item.Loaded.Descriptor.CatalogName,
-		DeclaredName:   item.Loaded.Descriptor.Meta.Name,
-		Source:         item.Loaded.Descriptor.Meta.SkillFile,
-		FileDigest:     item.Loaded.Digest,
-		RenderedDigest: item.Rendered.Digest,
-	}
-}
-
-// activationAuthorization decides whether a successful activation records
-// explicit user authorization. Only genuine user routes grant it; a
-// continuation of the same source preserves the prior record's answer.
-func activationAuthorization(route string, prior *schema.OrdinarySkillActivation, identity schema.SkillContentIdentity) bool {
-	if route == "user_slash" || route == "user_selection" {
-		return true
-	}
-	if prior != nil && prior.Identity.Name == identity.Name && prior.Identity.Source == identity.Source {
-		return prior.UserAuthorized
-	}
-	return false
-}
-
-// ordinaryActivationRecord builds the inventory record a successful final
-// admission writes. It carries operation metadata, never instruction bodies.
-func ordinaryActivationRecord(item preparedSkillActivation, prior *schema.OrdinarySkillActivation) schema.OrdinarySkillActivation {
-	identity := skillContentIdentity(item)
-	return schema.OrdinarySkillActivation{
-		Identity:    identity,
-		Description: item.Loaded.Descriptor.Meta.Description,
-		Controls: schema.SkillInvocationControls{
-			DisableModelInvocation: item.Loaded.Descriptor.Controls.DisableModelInvocation,
-			UserInvocable:          item.Loaded.Descriptor.Controls.UserInvocable,
-		},
-		Route:          item.Invocation.Route,
-		InvocationID:   item.Invocation.InvocationID,
-		UserAuthorized: activationAuthorization(item.Invocation.Route, prior, identity),
-	}
 }
 
 // admitSkillActivationBatch admits a prepared activation batch: each
@@ -596,7 +435,7 @@ func ordinaryActivationRecord(item preparedSkillActivation, prior *schema.Ordina
 // identical content is already recorded omits the duplicate body but keeps
 // its obligation. No success event fires here: EventSkillActivated is
 // published only by the final dispatch admission (commitSkillDelivery).
-func (s *Session) admitSkillActivationBatch(batch *skillActivationBatch) error {
+func (s *Session) admitSkillActivationBatch(batch *skillstate.Batch) error {
 	if batch == nil {
 		return nil
 	}
@@ -607,20 +446,8 @@ func (s *Session) admitSkillActivationBatch(batch *skillActivationBatch) error {
 	}
 	admissions := make([]admission, 0, len(batch.Items))
 	for _, item := range batch.Items {
-		identity := skillContentIdentity(item)
-		obligation := schema.SkillDeliveryObligation{
-			InvocationID:     item.Invocation.InvocationID,
-			ToolCallID:       item.Invocation.ToolCallID,
-			ClientMutationID: item.Invocation.ClientMutationID,
-			AtomicGroupID:    item.Invocation.AtomicGroupID,
-			Identity:         identity,
-			Route:            item.Invocation.Route,
-		}
 		s.mu.Lock()
-		prior := s.skillLifecycle.Inventory[identity.Name].Ordinary
-		duplicate := prior != nil && prior.Identity == identity
-		s.skillLifecycle.Obligations = append(s.skillLifecycle.Obligations, obligation)
-		s.skillLifecycle.Revision++
+		obligation, duplicate := skillstate.AdmitActivation(&s.skillLifecycle, item)
 		s.mu.Unlock()
 		adm := admission{obligation: obligation, duplicate: duplicate}
 		if duplicate {
@@ -635,7 +462,7 @@ func (s *Session) admitSkillActivationBatch(batch *skillActivationBatch) error {
 			InvocationID:     item.Invocation.InvocationID,
 			ToolCallID:       item.Invocation.ToolCallID,
 			ClientMutationID: item.Invocation.ClientMutationID,
-			Identity:         identity,
+			Identity:         obligation.Identity,
 			Status:           "pending",
 		}
 		carrier := schema.NewTurn(schema.TurnSystem, llm.UserMachinery(item.Rendered.Content))
@@ -659,8 +486,7 @@ func (s *Session) admitSkillActivationBatch(batch *skillActivationBatch) error {
 			added = append(added, adm.obligation)
 		}
 		s.mu.Lock()
-		s.skillLifecycle.Obligations = withoutObligationsByInvocationID(s.skillLifecycle.Obligations, added)
-		s.skillLifecycle.Revision++
+		skillstate.RollbackObligations(&s.skillLifecycle, added)
 		s.mu.Unlock()
 		s.emit(warningDataFromError("saving skill delivery obligations failed", err))
 		return err
@@ -679,18 +505,6 @@ func (s *Session) admitSkillActivationBatch(batch *skillActivationBatch) error {
 	return nil
 }
 
-// frozenPreloadRecord builds the typed provenance metadata for one fresh
-// role preload from its prepared activation.
-func frozenPreloadRecord(item preparedSkillActivation) schema.FrozenSkillPreload {
-	return schema.FrozenSkillPreload{
-		Name:           item.Loaded.Descriptor.CatalogName,
-		Description:    item.Loaded.Descriptor.Meta.Description,
-		Source:         item.Loaded.Descriptor.Meta.SkillFile,
-		FileDigest:     item.Loaded.Digest,
-		RenderedDigest: item.Rendered.Digest,
-	}
-}
-
 // seedFrozenSkillPreloads enters this session's role preloads into the skill
 // lifecycle inventory. It runs only after the permanent prompt carrying them
 // was admitted. Preloads keep independent provenance and never grant ordinary
@@ -702,23 +516,7 @@ func (s *Session) seedFrozenSkillPreloads() {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	changed := false
-	for _, metadata := range s.cfg.spawn.frozenSkillMetadata {
-		if metadata.Name == "" {
-			continue
-		}
-		entry := s.skillLifecycle.Inventory[metadata.Name]
-		if entry.Preload != nil {
-			continue
-		}
-		record := metadata
-		entry.Preload = &record
-		s.skillLifecycle.Inventory[metadata.Name] = entry
-		changed = true
-	}
-	if changed {
-		s.skillLifecycle.Revision++
-	}
+	skillstate.SeedPreloads(&s.skillLifecycle, s.cfg.spawn.frozenSkillMetadata)
 }
 
 // dropUnavailableSkillPreloads removes role preloads this session cannot
@@ -799,23 +597,7 @@ func (s *Session) dropUnavailableSkillPreloads() {
 	}
 
 	s.mu.Lock()
-	inventoryChanged := false
-	for name := range dropped {
-		entry, ok := s.skillLifecycle.Inventory[name]
-		if !ok || entry.Preload == nil {
-			continue
-		}
-		entry.Preload = nil
-		if entry.Ordinary == nil {
-			delete(s.skillLifecycle.Inventory, name)
-		} else {
-			s.skillLifecycle.Inventory[name] = entry
-		}
-		inventoryChanged = true
-	}
-	if inventoryChanged {
-		s.skillLifecycle.Revision++
-	}
+	skillstate.DropPreloads(&s.skillLifecycle, dropped)
 	s.mu.Unlock()
 }
 
@@ -865,38 +647,31 @@ func (s *Session) skillToolActivate(ctx context.Context, skillName, toolCallID s
 	if err != nil {
 		return nil, err
 	}
-	invocation := skillInvocation{
+	invocation := skillstate.Invocation{
 		Name:          descriptor.CatalogName,
 		Route:         "model_tool",
 		InvocationID:  invocationID,
 		ToolCallID:    toolCallID,
 		AtomicGroupID: invocationID,
 	}
-	batch, err := s.prepareSkillActivations(ctx, []skillInvocation{invocation})
+	batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{invocation})
 	if err != nil {
 		return nil, err
 	}
 	item := batch.Items[0]
-	identity := skillContentIdentity(item)
+	identity := skillstate.Identity(item)
 	s.mu.Lock()
 	prior := s.skillLifecycle.Inventory[identity.Name].Ordinary
 	provisional := !s.cfg.ToolsOnly && prior != nil && prior.Identity == identity
 	s.mu.Unlock()
-	activation := ordinaryActivationRecord(item, prior)
+	activation := skillstate.OrdinaryActivation(item, prior)
 	if s.cfg.ToolsOnly {
 		// ToolsOnly sessions have no native LLM dispatch loop to commit
 		// pending skill activations; returning the tool result over MCP is
 		// final delivery, so record the inventory entry, persist it to meta,
 		// and emit activation now.
 		s.mu.Lock()
-		if s.skillLifecycle.Inventory == nil {
-			s.skillLifecycle.Inventory = map[string]schema.SkillInventoryEntry{}
-		}
-		entry := s.skillLifecycle.Inventory[identity.Name]
-		actCopy := activation
-		entry.Ordinary = &actCopy
-		s.skillLifecycle.Inventory[identity.Name] = entry
-		s.skillLifecycle.Revision++
+		skillstate.DeliverExternal(&s.skillLifecycle, activation)
 		s.mu.Unlock()
 		_ = s.saveMeta()
 		s.emit(events.SkillActivatedData{Name: identity.Name})
@@ -963,7 +738,7 @@ func (s *Session) skillToolLoadDoc(ctx context.Context, skillName, rawDoc, toolC
 	if err != nil {
 		return docFailure(err)
 	}
-	loaded, err := s.prepareSkillInvocation(ctx, skillInvocation{Name: skillName, Route: "model_tool", ToolCallID: toolCallID})
+	loaded, err := s.prepareSkillInvocation(ctx, skillstate.Invocation{Name: skillName, Route: "model_tool", ToolCallID: toolCallID})
 	if err != nil {
 		return docFailure(err)
 	}

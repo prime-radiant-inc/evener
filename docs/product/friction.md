@@ -602,7 +602,7 @@ attempts can therefore end authorized continuation. Later ordinary messages do
 not reactivate the goal; a new goal action is required.
 
 **Evidence.** [Model-call retry exhaustion](../../agent/session_model_call.go#L820)
-feeds [goal failure handling](../../agent/session_goal.go#L408); continuation
+feeds [goal failure handling](../../agent/session_goal.go#L696); continuation
 requires active status. User interrupt and root shutdown already have distinct
 handling and should retain their meaning.
 

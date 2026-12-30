@@ -1,4 +1,4 @@
-package agent
+package notes
 
 import (
 	"testing"
@@ -8,10 +8,10 @@ import (
 
 // newNotesState seeds an owner the way a restored session does: a staged store
 // and the first published cut built from it.
-func newNotesState() *notesState {
+func newNotesState() *State {
 	humanNote := "committed human note"
-	n := &notesState{agent: "committed agent note", urls: []schema.SessionURL{{ID: "u1", URL: "https://committed.test/a"}}}
-	n.commit(n.staged(), &humanNote)
+	n := &State{agent: "committed agent note", urls: []schema.SessionURL{{ID: "u1", URL: "https://committed.test/a"}}}
+	n.Commit(n.Staged(), &humanNote)
 	return n
 }
 
@@ -21,6 +21,7 @@ func newNotesState() *notesState {
 // restores the staged store without touching what readers saw; a commit
 // advances the whole cut at once.
 func TestNotesStateReadersSeeThePriorCommittedCutWhileAChangeIsStaged(t *testing.T) {
+	t.Parallel()
 	n := newNotesState()
 	prior := mustPublished(n, t)
 
@@ -38,7 +39,7 @@ func TestNotesStateReadersSeeThePriorCommittedCutWhileAChangeIsStaged(t *testing
 	}
 
 	n.agent = "next agent note"
-	n.commit(n.staged(), nil)
+	n.Commit(n.Staged(), nil)
 	got := mustPublished(n, t)
 	if got.agent != "next agent note" || got.human != prior.human || len(got.urls) != 1 || got.everProjected {
 		t.Errorf("snapshot after commit = %+v, want the staged agent note and the rest carried forward from %+v", got, prior)
@@ -49,18 +50,19 @@ func TestNotesStateReadersSeeThePriorCommittedCutWhileAChangeIsStaged(t *testing
 // own ledger: a published copy is independent of the owner's list, and a link
 // change commits without touching either note.
 func TestNotesStateLinksSnapshotIndependentlyOfNotes(t *testing.T) {
+	t.Parallel()
 	n := newNotesState()
 	first := mustPublished(n, t)
 	first.urls[0].URL = "https://mutated.test/x"
 	if stored := mustPublished(n, t); stored.urls[0].URL != "https://committed.test/a" {
-		t.Errorf("committed URL list moved through a published copy: %s", formatNotesCutURLs(stored.urls))
+		t.Errorf("committed URL list moved through a published copy: %v", stored.urls)
 	}
 
 	n.urls = nil
-	n.commit(n.staged(), nil)
+	n.Commit(n.Staged(), nil)
 	after := mustPublished(n, t)
 	if len(after.urls) != 0 {
-		t.Errorf("URL list after the removal committed = %s, want empty", formatNotesCutURLs(after.urls))
+		t.Errorf("URL list after the removal committed = %v, want empty", after.urls)
 	}
 	if after.agent != first.agent || after.everProjected != first.everProjected {
 		t.Errorf("cut after the link removal = %+v, want the notes carried forward from %+v", after, first)
@@ -72,16 +74,17 @@ func TestNotesStateLinksSnapshotIndependentlyOfNotes(t *testing.T) {
 // The ever-projected flag must reach readers while the staged note must not:
 // the transition advances only the flag on the committed cut.
 func TestNotesStatePublishesTheEverProjectedTransitionWithoutStagedValues(t *testing.T) {
+	t.Parallel()
 	n := newNotesState()
 	if mustPublished(n, t).everProjected {
 		t.Fatal("seeded cut is already ever-projected")
 	}
 
 	n.agent = "tentative agent note"
-	if !n.recordProjection("<shared-notes>\npopulated\n</shared-notes>") {
+	if !n.RecordProjection("<shared-notes>\npopulated\n</shared-notes>") {
 		t.Error("first projection was not recorded")
 	}
-	n.publishProjected()
+	n.PublishProjected()
 
 	published := mustPublished(n, t)
 	if !published.everProjected {
@@ -96,22 +99,22 @@ func TestNotesStatePublishesTheEverProjectedTransitionWithoutStagedValues(t *tes
 // the owner's boundary: once a populated store empties, the projection record
 // advances so the next projection re-emits instead of staying silent.
 func TestNotesStateTransitionToEmptyStillProjects(t *testing.T) {
-	s := &Session{}
-	n := &s.notes
+	t.Parallel()
+	n := &State{}
 	human := "saved"
 	n.agent = "agent"
 	n.urls = []schema.SessionURL{{ID: "u1", URL: "https://saved.test/"}}
-	n.commit(n.staged(), &human)
-	if !n.recordProjection(s.notesContextBlock()) {
+	n.Commit(n.Staged(), &human)
+	if !n.RecordProjection(ContextBlock(mustPublished(n, t).Values())) {
 		t.Fatal("populated projection was not recorded")
 	}
-	n.publishProjected()
+	n.PublishProjected()
 	n.agent = ""
 	n.urls = nil
 	cleared := ""
-	n.commit(n.staged(), &cleared)
+	n.Commit(n.Staged(), &cleared)
 
-	if block := s.notesContextBlock(); block == "" || !n.recordProjection(block) || n.recordProjection(block) {
+	if block := ContextBlock(mustPublished(n, t).Values()); block == "" || !n.RecordProjection(block) || n.RecordProjection(block) {
 		t.Error("clearing the last note must project the empty store exactly once")
 	}
 	cut := mustPublished(n, t)
@@ -124,17 +127,18 @@ func TestNotesStateTransitionToEmptyStillProjects(t *testing.T) {
 // way a checkpoint does; the next projection appends again instead of staying
 // silent on state the model can no longer see.
 func TestNotesStateCompactionResetForcesTheNextProjection(t *testing.T) {
+	t.Parallel()
 	n := newNotesState()
 	block := "<shared-notes>\npopulated\n</shared-notes>"
-	if !n.recordProjection(block) {
+	if !n.RecordProjection(block) {
 		t.Fatal("first projection was not recorded")
 	}
-	if n.recordProjection(block) {
+	if n.RecordProjection(block) {
 		t.Fatal("unchanged projection appended again")
 	}
 
-	n.resetAfterCompaction()
-	if !n.recordProjection(block) {
+	n.ResetAfterCompaction()
+	if !n.RecordProjection(block) {
 		t.Error("projection after the compaction reset stayed silent")
 	}
 }
@@ -143,17 +147,18 @@ func TestNotesStateCompactionResetForcesTheNextProjection(t *testing.T) {
 // link commit never disturbs the human note: it is carried from the
 // previously published cut, because the mutation store alone writes it.
 func TestNotesStatePublishCarriesTheHumanNoteForward(t *testing.T) {
+	t.Parallel()
 	n := newNotesState()
 	n.agent = "next agent note"
-	n.commit(n.staged(), nil)
+	n.Commit(n.Staged(), nil)
 	if got := mustPublished(n, t); got.human != "committed human note" {
 		t.Errorf("human note after an agent-note commit = %q, want carried forward", got.human)
 	}
 
 	cleared := ""
-	n.commit(n.staged(), &cleared)
+	n.Commit(n.Staged(), &cleared)
 	n.agent = "another agent note"
-	n.commit(n.staged(), nil)
+	n.Commit(n.Staged(), nil)
 	if got := mustPublished(n, t); got.human != "" {
 		t.Errorf("agent-note commit resurrected a cleared human note: %q", got.human)
 	}
@@ -163,19 +168,20 @@ func TestNotesStatePublishCarriesTheHumanNoteForward(t *testing.T) {
 // a session that never published a cut reads its staged store and the caller's
 // human note, as every reader did before the cut existed.
 func TestNotesStateUnpublishedOwnerFallsBackToTheStagedStore(t *testing.T) {
-	n := &notesState{agent: "live agent note", urls: []schema.SessionURL{{ID: "u1", URL: "https://live.test/a"}}, everProjected: true, lastProjected: "x"}
-	if cut, ok := n.snapshot(); ok {
+	t.Parallel()
+	n := &State{agent: "live agent note", urls: []schema.SessionURL{{ID: "u1", URL: "https://live.test/a"}}, everProjected: true, lastProjected: "x"}
+	if cut, ok := n.Snapshot(); ok {
 		t.Errorf("unpublished snapshot = %+v, want no committed cut", cut)
 	}
-	if staged := n.staged(); staged.agent != "live agent note" || !staged.everProjected {
+	if staged := n.Staged(); staged.agent != "live agent note" || !staged.everProjected {
 		t.Errorf("staged store = %+v, want the seeded values", staged)
 	}
 }
 
 // mustPublished reads the owner's committed cut, failing when none exists.
-func mustPublished(n *notesState, t *testing.T) committedNotesState {
+func mustPublished(n *State, t *testing.T) Snapshot {
 	t.Helper()
-	cut, ok := n.snapshot()
+	cut, ok := n.Snapshot()
 	if !ok {
 		t.Fatal("no committed cut published")
 	}

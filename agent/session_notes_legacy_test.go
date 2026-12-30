@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
@@ -149,8 +150,8 @@ func TestReplayedLegacyHumanNoteIsSanitized(t *testing.T) {
 			t.Fatalf("replayed response note = %q carries control rune %U", response.Note, r)
 		}
 	}
-	if response.Note != normalizeWhiteboard(payload) {
-		t.Fatalf("replayed response note = %q, want the normalized %q", response.Note, normalizeWhiteboard(payload))
+	if response.Note != notes.NormalizeWhiteboard(payload) {
+		t.Fatalf("replayed response note = %q, want the normalized %q", response.Note, notes.NormalizeWhiteboard(payload))
 	}
 }
 

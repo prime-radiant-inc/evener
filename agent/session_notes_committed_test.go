@@ -512,7 +512,7 @@ func TestNotesProjectionPublishesTheCommittedCutNotTheStagingStore(t *testing.T)
 	// Simulate a mutator that staged a value and has not saved it: this is the
 	// state a publish that read the live store would capture.
 	s.mu.Lock()
-	s.notes.agent = "tentative agent note"
+	s.notes.StageAgentNote("tentative agent note")
 	s.mu.Unlock()
 
 	s.maybeAppendNotesContext()

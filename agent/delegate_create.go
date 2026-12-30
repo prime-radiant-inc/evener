@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -440,7 +441,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 				// descriptor whose role preloads are silently missing.
 				return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("persisting the skill operation identity for role preload %q: %w", name, err)
 			}
-			batch, err := s.prepareSkillActivations(ctx, []skillInvocation{{
+			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{{
 				Name: name, Route: "role_preload",
 				InvocationID: invocationID, AtomicGroupID: invocationID,
 			}})
@@ -451,7 +452,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 			if strings.TrimSpace(item.Rendered.Content) != "" {
 				frozenSkillNames = append(frozenSkillNames, item.Loaded.Descriptor.CatalogName)
 				frozenSkillBodies = append(frozenSkillBodies, item.Rendered.Content)
-				frozenSkillMetadata = append(frozenSkillMetadata, frozenPreloadRecord(item))
+				frozenSkillMetadata = append(frozenSkillMetadata, skillstate.FrozenPreload(item))
 			}
 		}
 	}

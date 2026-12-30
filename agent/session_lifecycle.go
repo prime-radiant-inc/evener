@@ -1057,7 +1057,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			// fall through to settle + idle; if it is active, run a FRESH render of the
 			// CURRENT objective so a retarget pursues the new goal.
 			s.rearmSessionEndUnlessClosing()
-			if cont, ok := s.currentGoalContinuation(); ok {
+			if cont, ok := s.getOrCreateGoalStore().CurrentContinuation(); ok {
 				// This continuation was scheduled by the drain itself.
 				s.armInlineGoalContinuation()
 				next = cont
@@ -1440,7 +1440,7 @@ func (s *Session) beginInputProcessing(ctx context.Context, run *turnRun) error 
 	preserveUpdate := run.kind != EntryUserInput && run.kind != EntryDelegateAttention
 	updated := s.comm.updated
 	s.comm = communicateResult{}
-	s.contGoalIdentity = goalIdentity{}
+	s.contGoalIdentity = goal.Identity{}
 	s.contStoodDown = false
 	s.contLoopBefore = s.loopDetectionCount
 	s.contLoopTracked = run.kind.isContinuation()
@@ -2140,12 +2140,6 @@ func (s *Session) launchInitialPromptNamerUnlessStopped(input string, taskActor 
 	s.launchInitialPromptNamer(s.sessionCtx, input, taskActor)
 }
 
-// goalContinuationMarker is the compact fallback text surfaced for a goal
-// continuation turn when no objective is available. The full rendered continuation
-// prompt is delivered to the model as a steering turn but is NOT surfaced to the UI
-// — it is ~2.5KB of scaffolding that would flood the thread every iteration (/par B6).
-const goalContinuationMarker = "Continuing toward the goal."
-
 // acceptContinuationInput records a goal-engine continuation at the start of an
 // input turn. It mirrors acceptUserInput's history-repair and steering-drain
 // behavior, but frames the input as a system/steering turn rather than the user
@@ -2171,18 +2165,13 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 	s.goalUpdateMu.Lock()
 	eval, active := s.getOrCreateGoalStore().EvaluationSnapshot()
 	handoff := s.takeGoalHandoff()
-	if (handoff.inline || handoff.goalDrive) && !active {
+	input, silent, proceed := handoff.Resolve(eval, active, input)
+	if !proceed {
 		s.goalUpdateMu.Unlock()
 		return false
 	}
-	silent := handoff.inline && handoff.boundary == moreWork && handoff.delivered == eval.Generation
-	if (handoff.inline || handoff.goalDrive) && !silent {
-		// Re-render from the final snapshot: the drive's render predates the
-		// due evaluation and any concurrent SetGoal. Only inline may suppress.
-		input = goal.Render(eval.Objective)
-	}
 	if active {
-		id := goalIdentity{objective: eval.Objective, createdAt: eval.CreatedAt, generation: eval.Generation, valid: true}
+		id := eval.Identity()
 		s.mu.Lock()
 		s.contGoalIdentity = id
 		s.mu.Unlock()
@@ -2196,10 +2185,7 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 		// Surface a compact marker to the UI, not the full prompt (the appwire
 		// projection would flood the thread); the model gets it via the steering
 		// turn below.
-		marker := goalContinuationMarker
-		if active {
-			marker = "Continuing toward: " + eval.Objective
-		}
+		marker := eval.ContinuationMarker(active)
 		turn := schema.NewTurn(schema.TurnSteering, llm.User(input))
 		turn.GoalContinuation = &schema.GoalContinuationInfo{Text: marker}
 		turn.StableTurnID = stableTurnID
@@ -2207,12 +2193,7 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 		if active {
 			persisted := s.attachedTranscript() != nil
 			s.mu.Lock()
-			// Only a committed typed delivery of the current objective's render
-			// establishes the delivered generation: a supplied input leaves the
-			// prior delivery standing; a transcript commits only a recorded write.
-			if (handoff.inline || input == goal.Render(eval.Objective)) && (rec.Recorded || !persisted) {
-				s.goalHandoff.delivered = eval.Generation
-			}
+			s.goalHandoff.RecordDelivery(handoff, eval, input, rec.Recorded || !persisted)
 			s.mu.Unlock()
 		}
 		s.goalUpdateMu.Unlock()

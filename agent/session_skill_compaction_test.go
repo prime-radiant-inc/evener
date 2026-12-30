@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -472,8 +473,8 @@ func TestSkillCompaction_SaveFailedRequestIsTypedAndRetryable(t *testing.T) {
 		if saveErr.Generation != generation {
 			t.Fatalf("typed outcome generation = %d, want %d", saveErr.Generation, generation)
 		}
-		if saveErr.Reason != skillCompactionCancelSaveFailed {
-			t.Fatalf("typed outcome reason = %q, want %q", saveErr.Reason, skillCompactionCancelSaveFailed)
+		if saveErr.Reason != skillstate.CancelSaveFailed {
+			t.Fatalf("typed outcome reason = %q, want %q", saveErr.Reason, skillstate.CancelSaveFailed)
 		}
 		if s.pendingSkillCompactionSnapshot() != nil {
 			t.Fatal("an unsaved operation must not stay pending in memory")

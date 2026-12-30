@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -283,8 +284,8 @@ func (s *Session) SyncExternalNotes(humanNote, agentNote string, urls []schema.S
 	s.notesUpdateMu.Lock()
 	defer s.notesUpdateMu.Unlock()
 	s.mu.Lock()
-	s.notes.agent = agentNote
-	s.notes.urls = append([]schema.SessionURL(nil), urls...)
+	s.notes.RestoreAgentNote(agentNote)
+	s.notes.RestoreURLs(urls)
 	s.mu.Unlock()
 	s.commitNotesLocked(&humanNote)
 }
@@ -529,13 +530,13 @@ func (s *Session) RenderExternalPostCompactionHandoff(ctx context.Context, noteT
 				continue
 			}
 			source := entry.Ordinary.Identity
-			inv := skillInvocation{
+			inv := skillstate.Invocation{
 				Name:         name,
 				Route:        "compaction_reload",
 				InvocationID: "acp-compact:" + name,
 				Source:       &source,
 			}
-			prepared, err := s.prepareSkillActivations(ctx, []skillInvocation{inv})
+			prepared, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{inv})
 			if err != nil {
 				parts = append(parts, fmt.Sprintf("Skill %q could not be reloaded after compaction: %v", name, err))
 				continue
