@@ -3,6 +3,7 @@ package workspace
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +29,13 @@ func TestMain(m *testing.M) {
 	}
 	removeGitConfig, err := gittest.IsolateProcess()
 	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	// Git reads git/ignore and git/attributes under XDG_CONFIG_HOME
+	// independently of the global config file. Isolate all three together.
+	if err := os.Setenv("XDG_CONFIG_HOME", filepath.Dir(os.Getenv("GIT_CONFIG_GLOBAL"))); err != nil {
+		removeGitConfig()
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
