@@ -474,9 +474,10 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	history = projectThinkingForTarget(profile, history)
 	history = s.projectToolResultMediaFor(profile, history)
 	history = s.projectUserImagesForTarget(profile, history, presentedTurns, scope)
+	history, omitted := s.projectImageByteBudget(profile.Resolved(), history)
 
 	req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-	req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
+	req = s.attachFullHistoryInputEstimate(req, profile, historyTurns, omitted, len(sys))
 	baseReq := req
 	// The round's route is priced here, once: the tool list the builder emits is
 	// the same list for this request at every admission and estimate below, so
@@ -615,7 +616,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		}
 		presentedTurns = append(slices.Clip(presentedTurns), appended...)
 		req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-		req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
+		req = s.attachFullHistoryInputEstimate(req, profile, historyTurns, omitted, len(sys))
 		baseReq = req
 		budgetedReq, budgeted, budgetErr := route.admit(req)
 		if budgetErr != nil {
@@ -1180,7 +1181,7 @@ func resolvedTargetOf(prof *provider.Profile) registry.Resolved {
 // manager may have an exact provider measurement for the visible conversation;
 // retaining the larger of that and the request-local estimate keeps a delta from
 // hiding the full history from token admission and pressure accounting.
-func (s *Session) attachFullHistoryInputEstimate(req llm.Request, history []schema.Turn, sysPromptChars int) llm.Request {
+func (s *Session) attachFullHistoryInputEstimate(req llm.Request, profile *provider.Profile, history []schema.Turn, omitted omittedToolImages, sysPromptChars int) llm.Request {
 	if s.contextMgr == nil {
 		return req
 	}
@@ -1188,10 +1189,11 @@ func (s *Session) attachFullHistoryInputEstimate(req llm.Request, history []sche
 	// measurement exists. Continuation planning supplies its own deterministic
 	// full-history shadow in that case; only carry the manager estimate when it
 	// is grounded in an actual provider-reported baseline.
-	if s.contextMgr.LastInputTokens() <= 0 {
+	tokens, measured, _, _ := s.contextMgr.LastInputMeasurement(profile)
+	if tokens <= 0 {
 		return req
 	}
-	estimate := s.contextMgr.EstimateUsage(history, sysPromptChars).Used
+	estimate := s.contextMgr.EstimateUsage(omitted.forEstimate(history, measured), sysPromptChars).Used
 	if estimate > req.FullHistoryInputTokensEstimate {
 		req.FullHistoryInputTokensEstimate = estimate
 	}
@@ -1435,7 +1437,7 @@ func (s *Session) disableResponsesContinuationForRequest(req llm.Request, stream
 // failure from agent quiescence; the original error is preserved via
 // errors.Unwrap, kata 3xbh). The outer lifecycle error boundary remains an
 // idempotent tail for this provider-owned path.
-func (s *Session) handleModelError(ctx context.Context, err error, req llm.Request, contentFilterRetried, documentRejectRetried *bool, contextWarningEmitted bool) (retry bool, ferr error) {
+func (s *Session) handleModelError(ctx context.Context, err error, req llm.Request, contentFilterRetried, documentRejectRetried *bool, suppressContextWarning bool) (retry bool, ferr error) {
 	// A document-stripped retry that still fails did not resolve the error, so
 	// its speculative suppression must not outlive it (#4465).
 	s.mu.Lock()
@@ -1516,7 +1518,7 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 	// The lifecycle emits the context-disagreement recovery warning before its
 	// bounded compaction. Retain this compatibility warning for any terminal
 	// context path that reaches this handler without that lifecycle emission.
-	if dec.EmitContextLenWarn && !contextWarningEmitted {
+	if dec.EmitContextLenWarn && !suppressContextWarning {
 		s.emit(bareWarningDataFromError("Context length exceeded", err))
 	}
 	s.terminateGoalOnError(ctx, err)
@@ -2398,7 +2400,37 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 		resp, err := send()
 		if err != nil && s.recoverUserImageHistory(err, request, route.resolved, fallbackSource) {
 			resetGroup()
-			return send()
+			resp, err = send()
+		}
+		used, limit, rejected := imageByteRejection(err)
+		if !rejected {
+			return resp, err
+		}
+		batch := measureImages(route.resolved.Protocol, request.Messages)
+		dropped := 0
+		for range 3 {
+			next := batch.dropCount(dropped, used-limit)
+			if next == dropped || callCtx.Err() != nil {
+				break
+			}
+			request.Messages, _ = omitOldestToolImages(request.Messages, next-dropped)
+			dropped = next
+			// callModel admits each retry. Update local prices, preserving a
+			// measured baseline or the full conversation behind a delta.
+			localFull := request.HistoryMode != llm.HistoryModeResponsesDelta && request.FullHistoryInputTokensEstimate == request.InputTokensEstimate
+			*request = route.withInputEstimate(*request)
+			if localFull {
+				request.FullHistoryInputTokensEstimate = request.InputTokensEstimate
+			}
+			resetGroup()
+			resp, err = send()
+			if err == nil {
+				s.rememberImageBudget(route.resolved, batch, dropped, used, limit)
+				break
+			}
+			if used, limit, rejected = imageByteRejection(err); !rejected {
+				break
+			}
 		}
 		return resp, err
 	}
@@ -2658,6 +2690,7 @@ func (s *Session) responsesContinuationFallbackRequest(profile *provider.Profile
 	}
 	fbReq.Messages = projectThinkingForTarget(profile, fbReq.Messages)
 	fbReq.Messages = s.projectToolResultMediaFor(profile, fbReq.Messages)
+	fbReq.Messages, _ = s.projectImageByteBudget(profile.Resolved(), fbReq.Messages)
 	// The same effort rule as the primary path, against the FALLBACK model's own
 	// facts: profile was resolved from the fallback reference, so its ladder and
 	// stated default are the fallback model's, not the primary's.
