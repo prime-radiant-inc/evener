@@ -147,6 +147,23 @@ func TestManagerDelegateOrdinaryCallWithNullHubIsNotRefused(t *testing.T) {
 	}
 }
 
+func TestManagerDelegateSchemaFollowsProfile(t *testing.T) {
+	t.Parallel()
+	for _, hubOnly := range []bool{false, true} {
+		registered := managerDelegateRegistration(t, hubOnly)
+		args := map[string]any{"prompt": "worker task", "intent": "start a worker"}
+		if err := registered.Schema.Validate(args); (err != nil) != hubOnly {
+			t.Fatalf("ordinary delegate with hubOnly=%t: %v", hubOnly, err)
+		}
+		args["hub"] = map[string]any{
+			"cwd": "/tmp", "model": "openai/gpt-5.2", "watch": map[string]any{"completion": true},
+		}
+		if err := registered.Schema.Validate(args); err != nil {
+			t.Fatalf("hub delegate with hubOnly=%t: %v", hubOnly, err)
+		}
+	}
+}
+
 // A hub-only profile judges placeholders against the owned-delegate property
 // schemas, exactly like the ordinary variant: its pruned top level does not
 // declare isolation, but repair still drops an empty-enum value there as an
