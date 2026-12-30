@@ -2305,7 +2305,7 @@ Rules:
   progressing delegate never fires. The watchdog only reports—it never steers,
   resumes, or stops the delegate.
 - Notification delivery state is internal; there is no `job_ack`.
-- The [end-turn warning](../../agent/session_tools_communicate.go)
+- The [end-turn warning](../../agent/internal/toolexec/communicate_result.go)
   can list running managed jobs, live detached processes, and direct
   delegates. A detached process takes priority in the explanation,
   even in a mixed list. Otherwise a listed shell gets guidance for

@@ -1,4 +1,5 @@
-package agent
+// Package displaytool publishes HTML snapshots from a session's apps directory.
+package displaytool
 
 import (
 	"context"
@@ -13,7 +14,8 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func displayHTMLTool(stateDir, sessionID string) tool.RegisteredTool {
+// Tool binds display_html to the owning session and its per-call identity.
+func Tool(stateDir, sessionID string, callIDFromContext func(context.Context) string) tool.RegisteredTool {
 	return tool.RegisteredTool{
 		ReadOnly: true,
 		Definition: llm.ToolDefinition{

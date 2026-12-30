@@ -282,23 +282,6 @@ func TestCommunicate_EndTurnWarnsForLiveDelegate(t *testing.T) {
 	}
 }
 
-// TestCommunicate_EndTurnWarningGuidanceTracksManagedJobs pins that a
-// delegate-only warning does not change with the shell-job lifecycle mode: the
-// shell-job completion guidance belongs only to warnings that list a managed
-// job. A managed-job warning still reflects whether the session outlives the
-// turn.
-func TestCommunicate_EndTurnWarningGuidanceTracksManagedJobs(t *testing.T) {
-	t.Parallel()
-	delegateOnly := []string{"delegate dlg_child"}
-	if oneShot, serve := runningJobsEndTurnWarning(delegateOnly, true), runningJobsEndTurnWarning(delegateOnly, false); oneShot != serve {
-		t.Fatalf("delegate-only warning changes with turnEndsProcess: one-shot %q, serve %q", oneShot, serve)
-	}
-	managedJob := []string{"job_1"}
-	if oneShot, serve := runningJobsEndTurnWarning(managedJob, true), runningJobsEndTurnWarning(managedJob, false); oneShot == serve {
-		t.Fatalf("managed-job warning = %q, want one-shot and serve guidance to differ", oneShot)
-	}
-}
-
 // TestCommunicate_EndTurnWarnsForLiveGrandchildDelegate drives a real depth-2
 // delegate tree: root creates A with a delegation_allowance, then A itself
 // (not root) creates B and ends its own turn while B is still live. Each

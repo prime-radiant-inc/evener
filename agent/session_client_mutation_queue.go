@@ -1336,7 +1336,7 @@ func clientSteeringFromSnapshot(snapshot mutationstore.Snapshot) []steeringMessa
 			SkillNames:   queued.SkillNames,
 			CommandNames: queued.CommandNames,
 			Source:       origin.Source(),
-			Provenance:   peerMessageProvenance(snapshot.Journal[id]),
+			Provenance:   admission.PeerMessageProvenance(snapshot.Journal[id]),
 			// The kind survives the restart because it rode the durable
 			// journal record (see SteeringKind on mutationstore.Record),
 			// not the reflected in-memory entry. Plain user steering

@@ -12,11 +12,13 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
+	"primeradiant.com/evener/agent/internal/displaytool"
 	"primeradiant.com/evener/agent/internal/doctortool"
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/agent/internal/webfetch"
 	"primeradiant.com/evener/agent/provider"
@@ -41,7 +43,7 @@ type toolDeps struct {
 
 	// postDelegateUpdate hands a delegate's end_turn=false message to its
 	// parent (Session.postDelegateUpdate); it returns nil for a root.
-	postDelegateUpdate func(ctx context.Context, message string) *delegateUpdateDelivery
+	postDelegateUpdate func(ctx context.Context, message string) *toolexec.DelegateUpdateDelivery
 
 	// inlineDelegateProgress reports whether the running generation is
 	// InlineOnly and forwards concise progress telemetry to the owning cell
@@ -487,7 +489,7 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 		return err
 	}
 	if local, ok := s.env.(*execenv.LocalExecutionEnvironment); ok && local.AppsDir() != "" && s.cfg.Project.ID != "" && s.stateDir != "" {
-		if err := deps.register(reg, displayHTMLTool(s.stateDir, s.id)); err != nil {
+		if err := deps.register(reg, displaytool.Tool(s.stateDir, s.id, callIDFromContext)); err != nil {
 			return err
 		}
 	}

@@ -7,6 +7,15 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
+// OperationResult keeps the hub's error instead of returning a zero-value
+// response envelope beside it.
+func OperationResult(response appwire.SessionOperationResponse, err error) (any, error) {
+	if err != nil {
+		return nil, err
+	}
+	return response, nil
+}
+
 // DecodeInput builds a start, queue or steer request with the observed ask fence.
 func DecodeInput(args map[string]any) (appwire.SessionOperationRequest, error) {
 	var request appwire.SessionOperationRequest
