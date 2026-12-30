@@ -49,13 +49,16 @@ refuse top-level navigation from an `http(s)` page to `file://`; a file link
 outside those roots is refused, and so is one whose path cannot be resolved,
 such as a broken symlink. A file that does not exist yet can still be linked.
 
-The browser keeps one draft per session. Leaving the note field schedules a
-save **10 seconds later**. Refocusing an editor for that session cancels the
-delay. Saving notifies the agent and can wake it. If you close Overview or
-switch sessions while the editor still has focus, the browser keeps the
-draft in memory. That action schedules no save and does not wake the agent.
-Closing Overview after leaving the field keeps the scheduled save. Check
-the saved note before leaving the browser.
+The browser keeps one draft per session. When the last focused Notes editor
+for that session loses focus, a changed note is due to save **10 seconds
+later**. Refocusing an editor for the same session cancels the timer.
+Saving notifies the agent and can wake it.
+
+Clicking **Hide Overview** or choosing another session can move focus
+before the editor closes. In that case the timer keeps running after the
+panel disappears. If the editor disappears without a blur event, the
+browser keeps the draft in memory and schedules no save. Check the saved
+note before leaving the browser.
 
 A saved response only acknowledges the draft that was submitted. Typing while an earlier save is pending cannot be overwritten by that response. Notes preserve whitespace and Unicode exactly as returned by the server.
 

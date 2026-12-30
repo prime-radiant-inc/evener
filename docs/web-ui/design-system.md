@@ -12,7 +12,7 @@ The [Swift design guide](../../ios/design/README.md) covers native iPhone views.
 | A layout, a theme or a type style | [Depth](#depth-cues), [shape](#shape-by-role), [spacing](#spacing-and-alignment), [type and color](#type-and-color) |
 | A shared control | [Widget directory](#widget-directory), [action icons](#action-icons), [state and focus](#interaction-states) |
 | Sessions, Overview or an inspector | [Session navigation](#session-navigation), [Overview](#overview-ownership), [agent cascade](#agent-cascade) |
-| A message, a decision or a command | [Conversation display](#conversation-display), [steps and evidence](#inline-tools-and-delegates), [commands](#command-surfaces) |
+| A message, a decision or a command | [Conversation display](#conversation-display), [steps and evidence](#inline-tools-and-delegates), [composer](#stop-and-send-placement), [commands](#command-surfaces) |
 | A preference, form or picker | [Settings](#settings-navigation), [collections](#collection-pages), [directories](#directory-selection), [touch](#mobile-forms) |
 | A review | [Visual checks](#review-before-shipping), [examples](README.md#the-examples-are-the-running-app), [contributor procedure](../developing-evener/design-system.md) |
 
@@ -129,11 +129,11 @@ uses the free side edge when available.
 | Waiting | Accent with a status label or count | Needs you |
 | Stop or failure | Danger ink and a recognizable icon or word | Stop, failed tool |
 
-Keep the default Send action rightmost while drafting. Composer actions use icon buttons with
+Keep [Send rightmost while drafting](#stop-and-send-placement). Composer actions use icon buttons with
 accessible names and tooltips. Send and Start use the paper plane, Steer uses the wheel, and
 Stop uses a red octagon without a tinted fill. Keep targets square at 34 px on desktop and 44
-px on touch or in narrow panes. When Send changes to Stop, guard against a second tap for 500
-ms.
+px on touch or in narrow panes.
+
 Use `--accent` for the action, `--on-accent` for its foreground and `--accent-ink` for a
 link on paper. Never override the accent with foreground ink inside a component. Secondary
 actions stay readable without competing with the primary action. A disabled control retains its
@@ -386,10 +386,36 @@ Bring the complete editor into view on opening. Provide modifiers, a key picker,
 Cancel for touch. Name the conflicting shortcut and action in plain language. Restore focus
 when the editor reopens.
 
-Keep the attachment, picker, More and default action on the bottom line as a
-draft grows. Shorten the effort label before shrinking the action inset. Keep
-Stop and Send in the same position when the action changes. Explain disabled
-actions to keyboard and touch users.
+### Stop and Send placement
+
+The [session composer](../../cmd/evener-hub/frontend/src/panes/session/composer/Composer.tsx)
+uses one rightmost position for the primary action. Keep Attach, the picker,
+More and the primary action on the bottom line as the draft grows. Shorten
+the effort label before shrinking the gap to the edge.
+
+| Session and draft | Rightmost action |
+| --- | --- |
+| Stoppable turn, empty draft | Stop. Enter in the empty editor never interrupts a turn. |
+| Stoppable turn, draft present | Send queues the follow-up when queuing is available. Put Steer to its left when available. Stop remains in the session menu. |
+| Other turns | Send. Keep it disabled until the draft can be submitted. |
+
+Whitespace alone leaves the draft empty. An image, even during preparation,
+a selected skill or command, or a mention counts as content. A queued
+follow-up can still be steered from the session menu when inline Steer is
+absent. Explain disabled actions to keyboard and touch users.
+
+When Send becomes Stop, show Stop immediately and guard it against a second
+tap for [500 ms](../../cmd/evener-hub/frontend/src/panes/session/composer/useInlineStopReady.ts).
+The delay applies only to that change in the same session. An initial Stop
+and the menu action have no such delay.
+
+An empty composer rests on one line. Opening a session leaves it folded.
+In the [compact layout](../../cmd/evener-hub/frontend/src/shell/useIsMobile.ts),
+including panes narrower than 600 px and short phones, tapping or explicitly
+focusing the editor expands it to reveal Model and Effort. Wider layouts
+show those controls at rest and stay folded on empty focus. A draft expands
+either layout. If you clear it while editing, the card stays open until
+focus leaves the composer.
 
 ## Notifications
 

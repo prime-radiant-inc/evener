@@ -1,18 +1,12 @@
-# Behavior contracts: composer, queue, pending/optimistic, attachments, drafts, ask_user, escalations
+# Composer, queue and pending messages in the earlier browser client
 
-> Historical migration checklist. Use [Harbor](../design-system.md) and the [web hub guide](../README.md) for the current interface.
+> Historical migration checklist. For the current interface, see
+> [Stop and Send placement](../design-system.md#stop-and-send-placement)
+> and the [web hub guide](../README.md).
 
-> The queue strip, optimistic send chips and steering ghosts are one
-> identity-keyed pending-message stack at the transcript's trailing row. The
-> behavior lines below remain the contract the stack preserves; their old
-> surface names describe where the behavior came from.
-
-Mined from `cmd/evener-hub/jstest/`. Each line is a behavior a new Vitest suite must
-re-cover, tagged with the jstest file it currently comes from. CSS/template-token-only
-files (no runtime/DOM-interaction behavior, just regex assertions over `style.css` /
-`templates/`) are listed by name only, per instructions. Files matched on `ask` that
-were actually about `task` (`test-task-updated-subscription.js`, `test-tasks-panel.js`)
-were excluded as filename false positives, not part of ask_user.
+This inventory traces the retired `cmd/evener-hub/jstest/` suites. It records
+the controls and geometry used during migration. The queue strip, optimistic
+send chips and steering ghosts later became a single pending-message stack.
 
 **Staged attachments are tiles, not chips (kata `jm81`).** The legacy surface
 these lines were mined from rendered a staged image as a text chip — one row
@@ -67,6 +61,10 @@ except where a line says so itself.
   creates no runtime binding and does not promise binary attachment recovery.
 
 ### Stop and Send placement
+
+These measurements describe the earlier layout. See
+[Harbor](../design-system.md#stop-and-send-placement) for compact focus
+behavior and the current controls.
 
 - At every web width, an ordinary composer with Stop available and an empty
   draft shows Stop in Send's slot, never both. Whitespace alone is empty.

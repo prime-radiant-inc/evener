@@ -69,8 +69,18 @@ test("changing an Overview example keeps the Sessions filter and the other theme
   expect(within(filters[0]!).getByRole("button", { pressed: true })).not.toBe(firstFilter);
 });
 
-test("drafts in the New session example belong to their own theme", () => {
+test("each theme shows a resting Stop and keeps its own composer drafts", () => {
   render(<PromptCardGallerySection />);
+  const stops = screen.getAllByRole("button", { name: "Stop" });
+  expect(stops).toHaveLength(2);
+  for (const stop of stops) {
+    const card = stop.closest<HTMLElement>("[data-prompt-card]")!;
+    expect(card.dataset.folded).toBe("true");
+    fireEvent.change(within(card).getByRole("textbox"), { target: { value: "Check the diff." } });
+    expect(card.dataset.folded).toBeUndefined();
+    expect(within(card).queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(within(card).getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(false);
+  }
   const prompts = screen.getAllByRole<HTMLTextAreaElement>("textbox", { name: "Prompt (gallery)" });
   expect(prompts).toHaveLength(2);
   fireEvent.change(prompts[0]!, { target: { value: "Check the rounding tests." } });

@@ -319,11 +319,8 @@ so the shortcut editor cannot remap them.
   claimed. Alt+Arrow* was rejected for this because the transcript-scroll
   bindings own it, and bare PageUp/PageDown keep their native meaning (the
   dock is its own `overflow-y: auto` scroller).
-- **Escape is a deliberate no-op** — the component installs no Escape
-  handler at all. `docs/web-ui/parity/parity-m5-composer.md:120` documents
-  the legacy behavior: the dock is the one canonical response surface and
-  there is no alternate "collapse" state to escape to. AskDock.test.tsx
-  pins the no-op.
+- **Escape** leaves the question open. The dock is the only place to
+  respond and has no collapsed state.
 - **Focus return after send**: when a send empties the dock, focus returns
   to the composer through `composerFocus.ts`'s `requestComposerFocus` seam
   (the request survives until the composer input row's hidden/inert lifts,
