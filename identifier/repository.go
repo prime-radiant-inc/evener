@@ -23,15 +23,32 @@ func NormalizeRepository(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	if strings.Contains(trimmed, "://") {
+	if strings.Contains(trimmed, "://") || hasURIScheme(trimmed) {
 		return normalizeRepositoryURL(trimmed)
 	}
 	return normalizeRepositorySCP(trimmed)
 }
 
+// hasURIScheme reports whether raw begins with a known URL scheme and colon
+// even without the "//" that makes it an authority-bearing URL. Treating such
+// a value as an scp remote would keep an opaque component, such as a
+// credential, in the repository identity.
+func hasURIScheme(raw string) bool {
+	scheme, _, found := strings.Cut(raw, ":")
+	if !found {
+		return false
+	}
+	switch strings.ToLower(scheme) {
+	case "file", "ftp", "ftps", "git", "http", "https", "sftp", "ssh":
+		return true
+	default:
+		return false
+	}
+}
+
 func normalizeRepositoryURL(raw string) string {
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Opaque != "" {
+	if err != nil || parsed.Host == "" || parsed.Opaque != "" {
 		return ""
 	}
 	scheme := strings.ToLower(parsed.Scheme)
@@ -68,6 +85,9 @@ func normalizeRepositoryURL(raw string) string {
 }
 
 func normalizeRepositorySCP(raw string) string {
+	if cut := strings.IndexAny(raw, "?#"); cut >= 0 {
+		raw = raw[:cut]
+	}
 	colon := strings.IndexByte(raw, ':')
 	if colon <= 0 || strings.ContainsAny(raw[:colon], "/\\") {
 		return ""
@@ -111,6 +131,7 @@ func RepositoryPathFoldsCase(host string) bool {
 // different servers), so they never coalesce projects across hosts.
 func isLocalRepositoryHost(host string) bool {
 	host = strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	host = strings.TrimSuffix(host, ".")
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return true
 	}

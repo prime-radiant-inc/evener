@@ -1,6 +1,9 @@
 package identifier
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 const repositoryTestScope = "projects"
 
@@ -53,6 +56,71 @@ func TestNormalizeRepository(t *testing.T) {
 		{"loopback ipv4 https", "https://127.0.0.1/owner/repo.git", ""},
 		{"loopback ipv4 scp", "git@127.0.0.1:/srv/git/tool.git", ""},
 		{"loopback ipv6 ssh", "ssh://git@[::1]/owner/repo.git", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := NormalizeRepository(tc.raw); got != tc.want {
+				t.Fatalf("NormalizeRepository(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeRepositoryDropsQueryAndFragmentFromSchemelessRemote(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"query token", "git@gitbox.example:owner/repo.git?token=x", "git@gitbox.example/~/owner/repo"},
+		{"fragment token", "git@gitbox.example:owner/repo.git#token=x", "git@gitbox.example/~/owner/repo"},
+		{"clean twin", "git@gitbox.example:owner/repo.git", "git@gitbox.example/~/owner/repo"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := NormalizeRepository(tc.raw)
+			if got != tc.want {
+				t.Fatalf("NormalizeRepository(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+			if strings.Contains(got, "token") {
+				t.Fatalf("NormalizeRepository(%q) = %q, carried a credential", tc.raw, got)
+			}
+		})
+	}
+}
+
+func TestNormalizeRepositoryRejectsOpaqueSchemeAuthority(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"opaque https authority", "https:token@github.com/owner/repo.git", ""},
+		{"empty https authority", "https:///token@github.com/owner/repo.git", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := NormalizeRepository(tc.raw); got != tc.want {
+				t.Fatalf("NormalizeRepository(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeRepositoryTreatsTrailingDotHostAsLoopback(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"ssh url localhost trailing dot", "ssh://localhost./srv/repo.git", ""},
+		{"scp loopback ipv4 trailing dot", "git@127.0.0.1.:srv/repo.git", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
