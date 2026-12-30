@@ -103,7 +103,7 @@ func SummarizeDelegates(result *appwire.SessionActivitySummary, state delegatest
 		if !appwire.DelegateRunTerminal(row.LatestOutcome != nil, row.CurrentRunOpen) {
 			result.Delegates.Active++
 			prefix = result.Delegates.Total
-		} else if appwire.DelegateOutcomeRollup(appwire.DelegateOutcome(row.LatestOutcome.Status)) == "failure" {
+		} else if appwire.DelegateOutcomeRollup(row.LatestOutcome.Status) == "failure" {
 			result.Delegates.Failed++
 		} else {
 			result.Delegates.Completed++

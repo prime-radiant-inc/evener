@@ -254,7 +254,9 @@ func TestNameSession_RetriesOnceWithoutTemperature(t *testing.T) {
 // error that does not name temperature must not trigger the retry.
 func TestNameSession_NoRetryWithoutTemperatureInMessage(t *testing.T) {
 	t.Parallel()
-	providerErr := llm.ErrorFromHTTPStatus("openai", 400, "model not found", nil, nil)
+	// A named provider makes the client wrap the error during attribution,
+	// which would hide a missing wrap in Infer.
+	providerErr := llm.ErrorFromHTTPStatus("", 400, "model not found", nil, nil)
 	adapter := &temperatureSpyAdapter{
 		name: "openai",
 		respondWith: func(llm.Request, int) (llm.Response, error) {
@@ -271,7 +273,7 @@ func TestNameSession_NoRetryWithoutTemperatureInMessage(t *testing.T) {
 	if len(adapter.calls) != 1 {
 		t.Fatalf("calls = %d, want 1 (no retry for unrelated invalid request)", len(adapter.calls))
 	}
-	if err == providerErr || !errors.Is(err, providerErr) {
+	if !errors.Is(errors.Unwrap(err), providerErr) {
 		t.Fatalf("error = %v, want wrapped namer error", err)
 	}
 }
