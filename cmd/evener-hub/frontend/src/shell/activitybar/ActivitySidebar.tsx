@@ -346,9 +346,12 @@ export function ActivitySidebar({
   const sheetOwner = mobile && open && scope ? inspectedRef : null;
   useEffect(() => {
     if (!sheetOwner) return;
-    const frame = requestAnimationFrame(() =>
-      strip.current?.querySelector<HTMLButtonElement>("[aria-selected=true]")?.focus({ preventScroll: true }),
-    );
+    const frame = requestAnimationFrame(() => {
+      // The keyboard jump may already have focused a cached Agents tree.
+      if (sidebar.current?.contains(document.activeElement) && document.activeElement?.closest("[data-agent-tree]"))
+        return;
+      strip.current?.querySelector<HTMLButtonElement>("[aria-selected=true]")?.focus({ preventScroll: true });
+    });
     return () => cancelAnimationFrame(frame);
   }, [sheetOwner]);
   const desktopVisible = !mobile && open && scope !== null;
@@ -385,7 +388,7 @@ export function ActivitySidebar({
     }
   }, [shouldYieldRail]);
   useEffect(() => {
-    if (mobile || !inspectedRef) return;
+    if (!inspectedRef) return;
     let frame = 0;
     let cancelWait: (() => void) | undefined;
     const jump = (event: KeyboardEvent) => {
@@ -438,7 +441,7 @@ export function ActivitySidebar({
       cancelWait?.();
       cancelAnimationFrame(frame);
     };
-  }, [mobile, inspectedRef]);
+  }, [inspectedRef]);
   const Body = scope === null ? null : activityTabSpec(tab).Body;
   // Resolved once per mount: spatialTransition reads getComputedStyle (a
   // style pass), and the token changes with the theme at most, so paying
@@ -566,8 +569,8 @@ export function ActivitySidebar({
                   <SidebarTab
                     key={spec.id}
                     role="tab"
-                    title={spec.id === "agents" && !mobile ? `${label} · Alt+Shift+A` : label}
-                    aria-keyshortcuts={spec.id === "agents" && !mobile ? "Alt+Shift+A" : undefined}
+                    title={spec.id === "agents" ? `${label} · Alt+Shift+A` : label}
+                    aria-keyshortcuts={spec.id === "agents" ? "Alt+Shift+A" : undefined}
                     aria-label={label}
                     id={`${idPrefix}-tab-${spec.id}`}
                     aria-controls={panel}

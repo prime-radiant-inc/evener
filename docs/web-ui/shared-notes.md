@@ -2,10 +2,9 @@
 
 The Notes panel contains your note and the agent's note.
 
-On mobile, scrolling into the conversation tucks the collapsed summary away,
-whether you start at the top or at the latest turn. Reverse your scroll to
-bring it back at the current reading position. It also returns at the top.
-Opening Notes keeps the panel visible while you edit.
+On mobile web, open **Overview → About** to read or edit shared notes.
+To open the Notes panel in the transcript, choose **Notes** from the
+command palette. The panel stays visible while you edit.
 
 Both notes are whiteboards: short texts that keep their line breaks. When a
 note is saved, the server removes terminal control characters, turns `\r\n` and
