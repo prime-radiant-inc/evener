@@ -313,18 +313,23 @@ func TestPreloadRulesPreloadByFact(t *testing.T) {
 // the three modes, with anything else serving hybrid.
 func TestParseModeNormalizesTheConfiguredToolMode(t *testing.T) {
 	t.Parallel()
-	for raw, want := range map[string]Mode{
-		ModeHybrid:       Hybrid,
-		" Hybrid ":       Hybrid,
-		"":               Hybrid,
-		"unknown":        Hybrid,
-		ModeDirect:       Direct,
-		"DIRECT":         Direct,
-		ModeCodeModeOnly: CodeModeOnly,
-		"Code_Mode_Only": CodeModeOnly,
+	for _, tc := range []struct {
+		raw  string
+		want Mode
+	}{
+		{ModeHybrid, Hybrid},
+		{" Hybrid ", Hybrid},
+		{"", Hybrid},
+		{"unknown", Hybrid},
+		{ModeDirect, Direct},
+		{"DIRECT", Direct},
+		{"\tDIRECT ", Direct},
+		{ModeCodeModeOnly, CodeModeOnly},
+		{"Code_Mode_Only", CodeModeOnly},
+		{" Code_Mode_Only\n", CodeModeOnly},
 	} {
-		if got := ParseMode(raw); got != want {
-			t.Errorf("ParseMode(%q) = %q, want %q", raw, got, want)
+		if got := ParseMode(tc.raw); got != tc.want {
+			t.Errorf("ParseMode(%q) = %q, want %q", tc.raw, got, tc.want)
 		}
 	}
 	for _, raw := range []string{ModeHybrid, ModeDirect, ModeCodeModeOnly} {
