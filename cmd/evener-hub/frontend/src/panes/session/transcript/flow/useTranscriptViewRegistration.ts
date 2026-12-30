@@ -257,11 +257,18 @@ export function useTranscriptViewRegistration(
       // mounted.
       const capturedAnchorId =
         anchor === undefined ? undefined : (currentOptions.settlement?.resolveAnchorId(anchor.id) ?? anchor.id);
+      const capturedOnSummary = anchor?.closedSummary === true || anchor?.members?.includes(anchor.id) === true;
+      // A closed summary keeps the captured run's id: it is the group row, not
+      // a mounted call, unless the capture was already taken on that summary.
       const mountedMember =
         capturedAnchorId === undefined
           ? undefined
           : measured.find(
-              (position) => position.id === capturedAnchorId && position.height !== undefined && position.height > 0,
+              (position) =>
+                position.id === capturedAnchorId &&
+                position.height !== undefined &&
+                position.height > 0 &&
+                (position.closedSummary !== true || capturedOnSummary),
             );
       const restored =
         mountedMember !== undefined
@@ -311,7 +318,6 @@ export function useTranscriptViewRegistration(
           const resolvedAnchor =
             anchor === undefined ? undefined : positionForAnchor(anchor, candidates, currentOptions.settlement);
           const mountedSummary = current.id !== restored.id;
-          const capturedOnSummary = anchor?.members?.includes(anchor.id) === true;
           const fellBackToGroup =
             mountedMember === undefined &&
             !capturedOnSummary &&

@@ -2564,12 +2564,28 @@ test("real display store transition retains the selected run at the old width", 
     });
     geometry.rowHeights = [80, 2000, 100];
     await act(async () => mounted.notify());
+    const closed = port.querySelector<HTMLDetailsElement>('details[data-testid="tool-run"]');
+    expect(closed?.open).toBe(false);
+    await waitFor(() => expect(port.scrollTop).toBe(0));
+    expect(closed?.querySelector("summary")?.getBoundingClientRect().top).toBe(0);
+    await waitFor(() =>
+      expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId: "run:a", anchorOffset: 0 }),
+    );
     geometry.width = 352;
     await act(async () => mounted.notify());
     await act(async () => mounted.notify());
     await waitFor(() => expect(port.scrollTop).toBe(0));
     await waitFor(() =>
       expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId: "run:a", anchorOffset: 0 }),
+    );
+    await act(async () => {
+      port.scrollTop = 900;
+      fireEvent.scroll(port);
+    });
+    await act(async () => mounted.notify());
+    expect(port.scrollTop).toBe(900);
+    await waitFor(() =>
+      expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId: "tail-entry", anchorOffset: -820 }),
     );
   } finally {
     mounted.dispose();
