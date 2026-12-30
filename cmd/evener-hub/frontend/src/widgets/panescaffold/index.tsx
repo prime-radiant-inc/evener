@@ -149,7 +149,7 @@ export function PaneScaffold({
           {title !== undefined && (
             <h2 className={CLASS.title}>
               {locationLabel && (
-                <span className="harborProject" title={locationLabel}>
+                <span className="harborProject" aria-hidden={host ? undefined : true} title={locationLabel}>
                   <span>{locationLabel}</span>
                   <span aria-hidden="true">/</span>
                 </span>

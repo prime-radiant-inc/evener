@@ -154,8 +154,8 @@ body {
     touch-action: manipulation;
   }
 }
-.harborProject{font-size:var(--font-size-activity);font-weight:450;letter-spacing:-.01em;color:var(--ink-mid)}
-.harborProject span:first-child{display:inline-block;max-width:35%;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
+.harborProject{font-size:inherit;font-weight:450;letter-spacing:-.01em;color:var(--ink-mid)}
+.harborProject span:first-child{display:inline-block;max-width:35%;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom;line-height:inherit}
 .harborProject span:last-child{color:var(--ink-low);margin-inline:10px;font-weight:400}
 .headerCadence{display:inline-flex;align-items:center;gap:7px;font:450 var(--font-size-caption)/1.3 var(--font-sans);color:var(--ink-mid);white-space:nowrap}
 .headerCadence[data-state="needs-you"]{color:var(--attention-ink)}

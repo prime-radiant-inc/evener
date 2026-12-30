@@ -296,6 +296,10 @@
 }
 
 @media (min-width: 900px) {
+  /* Keep the transcript scroll port flush with the header. */
+  .pane[data-pane-scaffold-root^="session:"] > .body {
+    padding-top: 0;
+  }
   .pane[data-pane-scaffold-root] > .header {
     min-height: var(--desktop-title-height);
     padding-block: 6px;
