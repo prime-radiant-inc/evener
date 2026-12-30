@@ -258,19 +258,12 @@
  * preformatted body as full-width block rows so long attributes cannot turn
  * the summary into a narrow side column. */
 .raw {
+  composes: details from "../tools/toolDetails.module.css";
   display: block;
   width: 100%;
   margin-top: var(--space-2);
   font-size: var(--font-size-caption);
   color: var(--ink-low);
-}
-
-.summary {
-  display: list-item;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  cursor: pointer;
 }
 
 .rawBody {

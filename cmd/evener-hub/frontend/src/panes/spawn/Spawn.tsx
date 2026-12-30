@@ -3450,15 +3450,11 @@ function SpawnForm({
                    (ModelSwitchTrigger) and the same StatusRow quiet-effort
                    recipe rather than a bespoke boxed variant below the card. */
                 nativeSettings ? (
-                  <div
-                    className={CLASS.leading}
-                    data-default-model={modelTriggerLabel === "(default)" || undefined}
-                    data-default-effort={(!activeReasoningEffort && !effortDefault) || undefined}
-                  >
+                  <div className={CLASS.leading}>
                     <AttachControl inputRef={fileInputRef} testId="spawn-attach" />
                     <ComposerModelSlot
                       state={modelTriggerState}
-                      label={modelTriggerLabel}
+                      label={modelTriggerLabel === "(default)" ? "Model" : modelTriggerLabel}
                       value={draftModel}
                       loadCatalog={loadCatalog}
                       refreshKey={modelListRevision}

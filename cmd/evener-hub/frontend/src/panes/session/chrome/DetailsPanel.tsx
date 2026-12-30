@@ -215,7 +215,7 @@ function GoalSection({
   }
 
   return (
-    <section ref={groupRef} className={SESSION_ABOUT_GROUP_CLASS} aria-label="Goal">
+    <section ref={groupRef} className={SESSION_ABOUT_GROUP_CLASS} data-goal-group="" aria-label="Goal">
       {!editing && !hasGoal ? (
         <Button
           variant="quiet"

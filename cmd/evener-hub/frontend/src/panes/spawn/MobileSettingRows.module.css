@@ -4,8 +4,9 @@
  * one wrap this list needs. Hidden above the phone breakpoint, where the
  * desktop controls stand in. */
 .config {
-  --collection-radius: 0;
-  --collection-border: none;
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
   overflow: clip;
   composes: grouped from "../../styles/surface.module.css";
   /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
@@ -20,7 +21,8 @@
   min-width: 0;
   max-width: 100%;
   color: var(--ink-mid);
-  font-size: var(--font-size-body);
+  font-size: var(--font-size-activity);
+  font-weight: var(--font-weight-regular);
   text-align: right;
 }
 

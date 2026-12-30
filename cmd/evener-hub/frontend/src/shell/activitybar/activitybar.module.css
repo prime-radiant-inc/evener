@@ -254,7 +254,6 @@
 .body section[aria-label="Timing"]::before {content:none}
 .body section[aria-label="Timing"] {border-top:0;padding-top:0}
 .body section[aria-label="Session"] {padding-bottom:9px}
-.body section[aria-label="Goal"] {padding-bottom:12px}
 .body section dl > div {grid-template-columns:86px minmax(0,1fr)}
 
 .sidebar[data-overview-overlay] {

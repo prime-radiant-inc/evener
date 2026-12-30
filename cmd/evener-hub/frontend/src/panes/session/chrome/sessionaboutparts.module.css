@@ -54,8 +54,10 @@
 }
 
 .goalLabel {
-  font-size: var(--font-size-caption);
-  color: var(--ink-low);
+  font-size: var(--font-size-activity);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.45;
+  color: var(--ink-hi);
 }
 
 .goalBlocked {

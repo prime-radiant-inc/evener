@@ -94,7 +94,6 @@ const CLASS = {
   excerpt: requireClass(styles.excerpt, "notificationcard.module.css", "excerpt"),
   prose: requireClass(styles.prose, "notificationcard.module.css", "prose"),
   raw: requireClass(styles.raw, "notificationcard.module.css", "raw"),
-  summary: requireClass(styles.summary, "notificationcard.module.css", "summary"),
   rawBody: requireClass(styles.rawBody, "notificationcard.module.css", "rawBody"),
   statusIcon: requireClass(styles.statusIcon, "notificationcard.module.css", "statusIcon"),
   statusIconError: requireClass(styles.statusIconError, "notificationcard.module.css", "statusIconError"),
@@ -211,7 +210,7 @@ function RawNotification({ scope, id, text }: { scope: string; id: string; text:
         if (event.currentTarget.open !== open) setDisclosureOpen(key, event.currentTarget.open);
       }}
     >
-      <summary className={CLASS.summary}>Raw notification</summary>
+      <summary>Raw notification</summary>
       <pre className={CLASS.rawBody} data-testid="notification-raw" aria-hidden={open ? undefined : "true"}>
         {text}
       </pre>

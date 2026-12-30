@@ -4,18 +4,13 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  margin: calc(var(--space-1) * -1) calc(var(--space-3) * -1);
-  padding: var(--space-1);
 }
 
-/* One stable border/padding frame around the seamless Textarea so read and edit
- * states place every glyph at the exact same pixel with zero shift. Only color,
- * border, and focus halo respond on entry. */
 .goalField {
-  border: 1px solid transparent;
+  background: var(--surface-inset);
+  min-height: max(44px, var(--tap-min, 0px));
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-control);
-  padding: var(--space-1) var(--space-2);
-  background: transparent;
   transition:
     background-color var(--motion-duration-hover) var(--motion-easing-standard),
     border-color var(--motion-duration-hover) var(--motion-easing-standard),
@@ -26,10 +21,9 @@
   background: var(--hover-1);
 }
 
-.goalField[data-editing="true"] {
-  border-color: var(--accent);
-  background: var(--surface-1);
-  box-shadow: var(--focus-halo);
+.goalField:focus-within {
+  outline: var(--focus-ring);
+  outline-offset: 1px;
 }
 
 .goalActions {

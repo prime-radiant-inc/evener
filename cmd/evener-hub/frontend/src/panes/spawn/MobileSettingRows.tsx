@@ -89,6 +89,13 @@ interface MobileSettingRowProps {
   wrap?: boolean;
 }
 
+const rowStyle = {
+  minHeight: "48px",
+  paddingInline: "var(--space-2)",
+  fontSize: "var(--font-size-activity)",
+  fontWeight: "var(--font-weight-medium)",
+};
+
 function MobileSettingRow({
   label,
   value,
@@ -118,7 +125,7 @@ function MobileSettingRow({
         data-state={state}
         label={label}
         value={valueNode}
-        style={{ minHeight: "48px" }}
+        style={rowStyle}
       />
     );
   }
@@ -130,7 +137,7 @@ function MobileSettingRow({
       data-state={state}
       label={label}
       value={valueNode}
-      style={{ minHeight: "48px" }}
+      style={rowStyle}
       onSelect={onClick}
       aria-haspopup="dialog"
       aria-expanded={expanded}

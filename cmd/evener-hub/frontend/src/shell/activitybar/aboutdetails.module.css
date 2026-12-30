@@ -28,29 +28,6 @@
   border: none;
 }
 
-.notes [data-testid="shared-notes-editor"] textarea {
-  min-height: 76px;
-  max-height: min(38dvh, 20rem);
-  overflow-y: auto;
-}
-
-.notes [data-testid="shared-notes-editor"] textarea,
-.details [data-testid="session-details-goal"] textarea {
-  background: var(--surface-inset);
-  border: none;
-  box-shadow: none;
-  border-radius: var(--radius-control);
-  font: 400 max(var(--font-size-control), var(--font-size-body))/1.5 var(--font-sans);
-  padding: 11px var(--space-3);
-  resize: none;
-}
-
-.notes [data-testid="shared-notes-editor"] textarea:focus,
-.details [data-testid="session-details-goal"][data-editing]:focus-within {
-  outline: var(--focus-ring);
-  outline-offset: 1px;
-}
-
 .notes p {
   margin: 0;
   white-space: pre-wrap;
@@ -59,56 +36,14 @@
   line-height: 1.5;
 }
 
+.notes section {
+  border: none;
+  padding: 0;
+}
+
 .notes section + section {
-  margin-top: var(--space-3);
+  margin-block: var(--space-3) var(--space-1);
 }
-
-.notes [data-testid="shared-notes-section"] > section + section {
-  margin-block: 14px 6px;
-  border: none;
-  padding: 0;
-}
-
-.notes p[data-testid="shared-notes-agent"] {
-  font-size: var(--font-size-activity);
-  line-height: 1.5;
-  text-wrap: pretty;
-}
-
-
-.notes [data-testid="shared-notes-section"] > section {
-  border: none;
-  padding: 0;
-}
-
-.details section[aria-label="Goal"] {
-  padding-block: 0;
-}
-
-.details [aria-label="Goal"] > button {
-  color: var(--accent-ink);
-  min-height: var(--tap-min, 32px);
-  font: 550 var(--font-size-activity)/1.4 var(--font-sans);
-}
-
-.details [data-testid="session-details-goal"] textarea {
-  min-height: var(--tap-min, 44px);
-  outline: none;
-}
-
-.details [aria-label="Goal"] > div:has([data-testid="session-details-goal"]) {
-  margin: 0;
-  padding: 0;
-}
-
-.details [data-testid="session-details-goal"][data-editing] {
-  background: var(--surface-inset);
-  padding: 0;
-  border: none;
-  box-shadow: none;
-  border-radius: var(--radius-control);
-}
-
 
 .about .details section[aria-label] {
   border: 0;
@@ -116,7 +51,7 @@
   padding-block: 11px 8px;
 }
 
-.about .details section[aria-label="Goal"] {
+.about .details section[data-goal-group] {
   padding-block: 1px 4px;
 }
 

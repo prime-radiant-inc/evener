@@ -33,6 +33,8 @@
  * it (issue #198). */
 .leading {
   composes: cardLeading from "../../styles/surface.module.css";
+  --effort-separator-display: none;
+  gap: var(--space-2);
 }
 
 /* The card's own model slot: the session composer's ModelSwitchTrigger at
@@ -261,67 +263,7 @@
   }
 }
 
-/* The controls keep the explicit default in their native labels and menus.
- * Give each anonymous default a distinct name on the face of the picker. */
-.leading[data-default-model] [data-testid="spawn-model-value"],
-.leading[data-default-effort] [data-testid="spawn-effort-value"] {
-  font-size: 0;
-}
-.leading[data-default-model] [data-testid="spawn-model-value"]::before {
-  content: "Model";
-  font-size: var(--font-size-ui);
-}
-.leading[data-default-effort] [data-testid="spawn-effort-value"]::before {
-  content: "Effort";
-  font-size: var(--font-size-ui);
-}
-
-.form [data-testid="spawn-submit"]:not([data-compact-action]) {
-  min-height: max(var(--tap-min, 0px), var(--space-6));
-  padding-inline: var(--space-3);
-}
-.leading [data-effort-control] > [aria-hidden="true"] {
-  display: none;
-}
-.leading {
-  gap: var(--space-2);
-}
-@media (pointer: coarse) {
-  .leading [data-testid="spawn-model-trigger"],
-  .leading [data-effort-control] > span:last-child {
-    min-height: 44px;
-  }
-}
-
-.quietRow summary,
-.quietRow [data-testid="spawn-cwd-trigger"] {
-  min-height: var(--tap-min, 40px);
-}
-
-.quietRow [data-variant="quiet"] > summary,
-.form [data-testid="spawn-advanced-options"][data-variant="quiet"] > summary {
-  padding-inline: var(--space-2);
-}
-
-.dirValue [data-state="unset"] {
-  color: var(--accent);
-}
-
 @media (max-width: 899px) {
-  .mobileConfig [data-testid="mobile-spawn-config"] {
-    border: none;
-    border-radius: 0;
-    box-shadow: none;
-  }
-  .mobileConfig [data-testid="mobile-spawn-row"] {
-    padding-inline: var(--space-2);
-    font-size: var(--font-size-activity);
-    font-weight: var(--font-weight-medium);
-  }
-  .mobileConfig [data-testid="mobile-spawn-row"] [title] {
-    font-size: var(--font-size-activity);
-    font-weight: var(--font-weight-regular);
-  }
   .mobileConfig + .quietRows {
     margin-top: calc(-1 * var(--space-4));
   }

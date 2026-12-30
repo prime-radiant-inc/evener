@@ -16,7 +16,7 @@ A person reading a transcript should be able to tell who spoke, what changed, an
 | Control | 8 px | Field, list selection, settings action, menu row |
 | Pane | 12 px | Popover, code surface, dialog |
 | Panel | 16 px | Sheet top, standalone prompt panel |
-| Pill | Half height | Composer actions, combined picker, Next waiting |
+| Pill | Half height | Composer actions, combined picker |
 | Circle | Half width | Square icon actions with a visible circular face |
 
 Use the corresponding `--radius-*` token. A square hit target may surround a circular icon. Reserve a pill for compact, frequently repeated actions. In a form, keep Cancel and the primary action at the same height with the same corner shape.
@@ -94,7 +94,7 @@ Use the values in `src/styles/tokens.css` for both CSS and JavaScript. CSS recip
 - Check resting, hovered, pressed, keyboard-focused, selected, disabled and loading versions side by side. Use the 2 px focus token. A hover must never shift text. A selected row remains identifiable while hovered.
 - Use a 44 × 44 px touch target for standalone controls. Check the actual hit area, including adjacent buttons and clipped ancestors. The visible icon can be smaller. On narrow screens, remove optional labels before reducing targets.
 - Preserve the current session when opening Overview, a file or a child agent. Keep the parent out of the child stack. Name a file once. Keep Copy, Reload and Download together.
-- Keep decisions inline. Hide Next waiting during a current decision. A down arrow only scrolls. With one destination, omit the picker. With several, hold the intended target through pointer, touch and keyboard interaction. Move focus to a valid choice if its row expires.
+- Keep decisions inline. Hide Next in Needs you during a current decision. Use the same name for the visible and accessible action. Keep it quiet with the standard control radius on hover. A down arrow only scrolls. With one destination, omit the picker. With several, hold the intended target through pointer, touch and keyboard interaction. Move focus to a valid choice if its row expires.
 - Respect reduced motion. Use shared motion tokens for hover and panel transitions. Opening a sidebar must preserve the reading position.
 - Give both docked sidebars the same canvas tone. Separate the transcript from the sidebars by surface color and spacing. Omit rules across the filters, transcript header, tab strip and footer. Keep the active tab underline, input boundaries and focus outlines.
 - Place Sessions and Overview at opposite outer edges of the desktop workspace with equal insets, independent of reading width. Tint open panel icons blue without filling their backgrounds. Keep the logo immediately after the Sessions toggle in both states. Neither toggle moves during the slide. Keep the waiting count in the accessible name and inside the list.
@@ -109,11 +109,19 @@ Use the values in `src/styles/tokens.css` for both CSS and JavaScript. CSS recip
 
 ## Component checks
 
+Size a control at its source. Use the shared touch floor at every coarse pointer width. Keep editor minimum lines and focus styling with the editor or its seamless frame. Use semantic classes for layout. Test IDs and accessible names must not determine styling.
+
+Preserve the signs of a diff for screen readers. Copy the full available source even when the view is folded. Identify an excerpt when only part of the source is available. Use the same font and ligature treatment for operators in source and patch views.
+
+**Form state.** Keep unfinished settings edits in memory with the owning client and host. Discard and successful save clear the corresponding draft. Changing a suggested choice preserves custom answer text. Recommendations do not signify completion. Require text for custom answers and keep explicit skipping separate.
+
 **Text size and spacing.** Use the shared type scale for labels, navigation, controls and reading text. Detached windows inherit resolved theme, type size, phone density and reading width immediately. Keep Settings in the main window. Mark the selected appearance option with a persistent outline and omit success notifications for immediately visible changes. Scale line heights with the text. Preserve the 16px minimum for touch inputs. Check S through XL, both phone densities and a 320px viewport. Allow controls to wrap as a group before shrinking their labels.
 
 **Sidebar tabs.** Use the shared `SidebarTab` in `widgets/tabs` for the Sessions status filters and Overview panels. Use neutral labels, a two-pixel accent underline on the selected cell, an inset keyboard focus ring and the shared touch target minimum. Keep counts in the label color. Let counts wrap together on narrow panels. Avoid a second selected fill or a rule across the strip.
 
 Left and Right select adjacent visible cells and wrap. Home and End select the first and last. Selecting the active filter again leaves it selected. Use All to clear it. Sessions uses pressed buttons in a named group because it filters one list. Overview uses tabs linked to a panel. Down on Agents enters the tree.
+
+**Search and scope.** Filter sessions narrows the selected list. Clearing text leaves the status intact. Search across sessions and the keyboard palette share the same transcript scope. Name the current conversation above local matches and put the default destination first. Preserve an explicit selection as results arrive. A queue action advances through Needs you, which is separate from the Waiting filter.
 
 **Session navigation.** In All, show live sessions, pinned sections, then Projects or Hosts. Keep individual pin groups, hosts and projects expandable. Status filters show matching live sessions only. Apply the chosen session list style to Live and project rows alike. Compact live rows use two lines. Three lines puts the project, remote host and age below the activity in that order. Automatic uses compact rows on desktop or with a fine hover pointer and three lines on touch layouts. Keep local sessions unlabeled. Carry remote host names through live search results, single-host project headings and transcript titles. Animate working rings only on selected, hovered or focused rows. Start the second line with the working spinner beside the current activity. In compact rows, place the remote host before the right-aligned age and align the project below it. Use the activity size for desktop titles and body size for phone titles. Use semibold for titles, bold for unread titles and the selection surface for the current row. Use UI size for status text and caption size for metadata. Give questions and hosts medium weight and keep projects and ages regular. Scale all four sizes with the font preference. Truncate long text within its line. Rows may pass behind New session. Keep row menus aligned and provide enough end padding to scroll the final menu fully above the button. Avoid a separate footer. Restore the filter and scroll position together after a detail visit. Reveal an offscreen selection after a search or deep link. Keep Working identifiable below the group header and use the same word in Overview. Show the same session title, project and last activity across search and the list. Name the scope of the search. If two time labels mean different things, label them.
 

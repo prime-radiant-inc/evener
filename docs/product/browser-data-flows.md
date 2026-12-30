@@ -567,7 +567,7 @@ for the background queue.
   ref; the store moves affected work and checks the resumed session.
 - **Questions and approvals.** The [answer dock](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/askDockStore.ts)
   follows pending [questions](session-questions.md) in thread models and
-  hydrated tool results. It keeps choices by ref and sends ordinary text. It
+  hydrated tool results. It keeps choices by ref. Each question retains custom text in memory while the user changes choices. Submission rejects blank custom answers and sends only the selected answer and any note. It
   remembers in page memory which outbox row carried which answers, and offers
   them again when the thread store reports that this page
   [took that row back](session-questions.md#an-answer-that-is-taken-back)

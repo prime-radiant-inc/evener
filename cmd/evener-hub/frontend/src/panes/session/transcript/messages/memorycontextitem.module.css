@@ -29,18 +29,8 @@
 }
 
 .source {
+  composes: details from "../tools/toolDetails.module.css";
   margin-top: var(--space-2);
-}
-
-.sourceSummary {
-  cursor: pointer;
-  list-style: none;
-  color: var(--ink-low);
-  font-size: var(--font-size-caption);
-}
-
-.sourceSummary::-webkit-details-marker {
-  display: none;
 }
 
 .sourceText {
