@@ -14,7 +14,7 @@ import {
   scopedDisclosureId,
 } from "@evener/appwire-client";
 import type { ReactNode, RefObject } from "react";
-import { createContext, useContext, useInsertionEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { createContext, useContext, useInsertionEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import { useStore } from "zustand";
 import { workspaceStore } from "../../../shell/workspace";
 import type { BodyHydrator } from "../../../stores/bodyHydrator";
@@ -749,6 +749,8 @@ export function TranscriptBody({
     }
   };
 
+  const disclosureBaselinePendingRef = useRef(false);
+  const [, retryAfterDisclosureBaseline] = useReducer((revision: number) => revision + 1, 0);
   const viewRegistration = useTranscriptViewRegistration({
     enabled: surface !== "preview",
     id: viewId ?? `${surface}:${sessionRef ?? disclosureScope}`,
@@ -769,6 +771,7 @@ export function TranscriptBody({
     renderedRowCount: endInsetIndex + 1,
     canRestoreFocus: () => sourcePaneId === undefined || workspaceStore.getState().focusedPaneId === sourcePaneId,
     focusFallback: () => focusFallbackRef.current?.focus(),
+    disclosureBaselinePending: disclosureBaselinePendingRef,
     announce: onAnnounceViewChange,
   });
 
@@ -964,6 +967,8 @@ export function TranscriptBody({
       projection={projection}
       eligibleDisclosureIds={eligibleDisclosureIds}
       fullBaselineDisclosureIds={fullBaselineDisclosureIds}
+      baselinePendingRef={disclosureBaselinePendingRef}
+      onBaselineCommit={retryAfterDisclosureBaseline}
       surface={surface}
       sessionRef={sessionRef}
       disclosureScope={disclosureScope}

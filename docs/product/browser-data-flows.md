@@ -360,6 +360,10 @@ for the background queue.
    for deltas and derives background display turns on first access. The
    [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useTranscript.ts)
    bounds each reader's outline before hydration, row folding and layout.
+   When a display change groups tools, the reader waits for the group's open
+   or closed state to take effect before restoring the reading position. It
+   keeps the visible tool in place if the group stays open and uses its summary
+   if the group closes. Explicit navigation supersedes a pending restore.
 4. **Save confirmed rows.** [Outline sync](../../cmd/evener-hub/frontend/src/stores/outlineTranscriptSync.ts)
    batches writes after publication, keyed by origin, ref and incarnation.
    IndexedDB stores outline, turn and body records. Unfinished streams stay
