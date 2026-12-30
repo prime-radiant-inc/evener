@@ -13,6 +13,29 @@ struct BoardRowLineTests {
     /// A phone's width, edge to edge, as a row is given it.
     private static let width: CGFloat = 402
 
+    @Test func filterTotalsStayLowerBoundsUntilTheirOwnPagesArrive() throws {
+        func index(live: Bool = false, needsYou: Bool = false) -> BoardIndex {
+            BoardIndex(needsYou: 50, bands: BoardBands(), hasMoreLiveSessions: live,
+                       hasMoreNeedsYou: needsYou, selection: .constant(nil))
+        }
+        let live = index(live: true)
+        let decisions = index(needsYou: true)
+        for spoken in [false, true] {
+            func rendered(_ index: BoardIndex, _ band: BoardBand?) throws -> Data {
+                let image = try drawnPicture(of: index.count(50, in: band, spoken: spoken))
+                return try #require(image.pngData())
+            }
+            let exact = try rendered(index(), nil)
+            let partial = try rendered(live, .working)
+            #expect(exact != partial)
+            #expect(try rendered(live, nil) == partial)
+            #expect(try rendered(live, .needsYou) == exact)
+            #expect(try rendered(decisions, nil) == partial)
+            #expect(try rendered(decisions, .needsYou) == partial)
+            #expect(try rendered(decisions, .working) == exact)
+        }
+    }
+
     private func row(state: String, _ edit: (inout NavigationSessionSummary) -> Void = { _ in }) -> BoardRow {
         var summary = NavigationSessionSummary(
             ref: "local:row", hostId: "local", sessionId: "row", title: "Title", project: "", state: state,

@@ -88,9 +88,10 @@ session when it is still available. Otherwise the detail column asks you to
 choose from the Board. The Board stays
 available, and unread replies are not opened or marked read automatically.
 
-When another session needs you, **Skip for now** opens it without
-answering the current question or granting or denying permission. Come back
-while the hub is open to finish your answer. The phone keeps your choice,
+Once **Needs you** finishes loading, **Skip for now** opens the next
+waiting session without answering the current question or granting or
+denying permission. You can open any visible Board row while you wait.
+Come back while the hub is open to finish your answer. The phone keeps your choice,
 note and custom text for that question, including text set aside while you
 try another option.
 

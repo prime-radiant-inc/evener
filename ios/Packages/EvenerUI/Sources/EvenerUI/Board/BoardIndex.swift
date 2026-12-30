@@ -28,6 +28,7 @@ struct BoardIndex: View {
     let needsYou: Int
     let bands: BoardBands
     let hasMoreLiveSessions: Bool
+    let hasMoreNeedsYou: Bool
     @Binding var selection: BoardBand?
 
     var body: some View {
@@ -71,9 +72,13 @@ struct BoardIndex: View {
         .accessibilityIdentifier("board.filter.\(band?.filterName ?? "all")")
     }
 
-    private func count(_ value: Int, in band: BoardBand?, spoken: Bool = false) -> Text {
-        // Needs you is read separately, even before the last Live page.
-        if hasMoreLiveSessions, band != .needsYou {
+    func count(_ value: Int, in band: BoardBand?, spoken: Bool = false) -> Text {
+        let partial = switch band {
+        case nil: hasMoreLiveSessions || hasMoreNeedsYou
+        case .needsYou: hasMoreNeedsYou
+        case .working, .waiting, .idle: hasMoreLiveSessions
+        }
+        if partial {
             return spoken ? Text("At least \(value)") : Text("\(value)+")
         }
         return Text(value, format: .number)

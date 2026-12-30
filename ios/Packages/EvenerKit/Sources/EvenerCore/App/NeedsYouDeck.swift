@@ -82,7 +82,8 @@ public final class NeedsYouDeck {
 
     /// Every Needs-you row's card, resolved ones included.
     private var all: [NeedsYouCard] = []
-    private var complete = false
+    /// Later Needs-you pages can insert rows anywhere in Live order.
+    public private(set) var complete = false
     @ObservationIgnored private var requested: Set<String> = []
     @ObservationIgnored var open: (@MainActor (String) -> SessionScopeHandle?)?
 
@@ -93,16 +94,14 @@ public final class NeedsYouDeck {
         all.filter { !$0.resolved }
     }
 
-    /// The session a Needs you tap opens from the conversation on screen:
-    /// the one after `ref` in the Board's order, wrapping only after all
-    /// Needs-you pages have arrived and only to a different session, or the
-    /// deck's head when `ref` is not in the deck. The same advance the
-    /// Next session needing you shortcut makes from the selected session.
+    /// Once every page is in, advance in the Board's order. From outside
+    /// the deck or at its end, start at the head. Never reopen `ref`.
     public func next(after ref: String?) -> String? {
+        guard complete else { return nil }
         let cards = self.cards
         guard let index = cards.firstIndex(where: { $0.ref == ref }) else { return cards.first?.ref }
         if index + 1 < cards.count { return cards[index + 1].ref }
-        return complete && cards.count > 1 ? cards.first?.ref : nil
+        return cards.count > 1 ? cards.first?.ref : nil
     }
 
     /// The session a Needs you tap opens from the conversation on screen:
@@ -116,6 +115,7 @@ public final class NeedsYouDeck {
     /// row is the head — matching what the tap does once the refresh lands
     /// and the row is gone.
     public func next(from scope: SessionScope) -> String? {
+        guard complete else { return nil }
         guard let mine = cards.first(where: { $0.ref == scope.ref }) else { return next(after: scope.ref) }
         let decidedHere = scope.attention != nil
             && ((mine.row.state == .question && !scope.questions.hasPending)

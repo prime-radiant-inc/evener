@@ -180,9 +180,10 @@ The iPhone Board's
 [`filters`](../../ios/Packages/EvenerUI/Sources/EvenerUI/Board/BoardIndex.swift)
 show counts for All, Needs you, Working, Waiting and Idle. Choosing a band
 limits the list to that band. All restores the groups, pins and projects.
-Search is independent of the filter. A `+` on All, Working, Waiting or Idle
-means more Live pages remain. Reaching the end requests the next page
-even when no loaded row matches. Needs you has its own page walk.
+Search is independent of the filter. A `+` means the count is a lower bound.
+Working, Waiting and Idle depend on Live pages. Needs you loads separately.
+All depends on both. Reaching the end requests the next Live page even
+when no loaded row matches.
 
 [`BoardClassifier.bands`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/BoardRow.swift)
 takes the first copy per ref, Live first, with separate [approval
@@ -192,9 +193,11 @@ default, or most recent activity first. Unavailable Live rows appear in
 Idle. A recovered failure can leave Needs you.
 
 The [iPhone Needs you queue](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/NeedsYouDeck.swift)
-follows that same order, including failures. It wraps only after the last
-Needs you page arrives and only to a different session. **Skip for now**
-requires another destination. It changes the visible conversation without
+follows that same order, including failures. A later Needs you page can
+insert a session anywhere in that order. The Board lets people open loaded
+rows immediately. Next and **Skip for now** wait for the last Needs you
+page, wrap at the end and never reopen the current session.
+**Skip for now** changes the visible conversation without
 submitting an answer, approval or external harness permission. The open
 hub retains unfinished answers for that session and question, separate
 from its message draft.

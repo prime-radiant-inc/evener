@@ -297,7 +297,7 @@ struct NeedsYouEntries: Equatable, Sendable {
     @MainActor static func offered(hub: HubScope?, scope: SessionScope) -> NeedsYouEntries? {
         guard !scope.awaitsDecision, scope.presentation.find == nil, let hub else { return nil }
         let entries = NeedsYouEntries(hub: hub, scope: scope)
-        return entries.needing.isEmpty ? nil : entries
+        return entries.next == nil ? nil : entries
     }
 }
 

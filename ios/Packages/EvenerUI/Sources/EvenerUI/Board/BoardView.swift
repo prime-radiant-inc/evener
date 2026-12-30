@@ -227,7 +227,8 @@ private struct BoardContent: View {
             if board.loaded || hasLive {
                 BoardIndex(
                     needsYou: hub.deck.cards.count, bands: bands,
-                    hasMoreLiveSessions: board.live.remaining > 0, selection: $filter)
+                    hasMoreLiveSessions: board.live.remaining > 0, hasMoreNeedsYou: !hub.deck.complete,
+                    selection: $filter)
                 if filter == nil || filter == .needsYou {
                     if !hub.deck.cards.isEmpty, app.offersNotifications {
                         BoardNotificationOffer(app: app)

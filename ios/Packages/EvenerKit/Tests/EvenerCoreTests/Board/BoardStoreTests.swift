@@ -296,24 +296,41 @@ struct BoardStoreTests {
         await harness.close()
     }
 
-    @Test func readsNeedsYouToCompletionBeforeWrapping() async throws {
+    @Test func waitsForInterleavedNeedsYouPagesBeforeOfferingTheNextSession() async throws {
         let (harness, store) = try await started()
-        let first = (0..<50).map { row("local:n\($0)", state: "errored") }
+        // The hub sends failures first and questions oldest activity first.
+        // The Board's creation order puts the second page between them.
+        let failures = (0..<49).map { index in
+            row("local:n\(index)", state: "errored") {
+                $0.createdAt = "2026-12-01T00:00:00Z"; $0.updatedAt = $0.createdAt
+            }
+        }
+        let newest = row("local:newest", state: "awaiting") {
+            $0.askPending = true; $0.createdAt = "2026-12-03T00:00:00Z"; $0.updatedAt = $0.createdAt
+        }
+        let middle = row("local:middle", state: "awaiting") {
+            $0.askPending = true; $0.createdAt = "2026-12-02T00:00:00Z"; $0.updatedAt = "2026-12-04T00:00:00Z"
+        }
         harness.reply(await harness.read(liveKey), NavFixture.response(liveKey, sessions: []))
-        harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey, sessions: first, remaining: 1))
+        harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey, sessions: failures + [newest], remaining: 1))
         let second = needsYouKey.at(offset: 50)
         await until { store.bands.needsYou.count == 50 }
         let deck = NeedsYouDeck()
         deck.sync(with: store)
+        #expect(!deck.complete)
+        #expect(deck.cards.count == 50)
+        #expect(deck.cards.first?.ref == newest.ref)
         let last = try #require(deck.cards.last?.ref)
+        #expect(deck.next(after: nil) == nil)
+        #expect(deck.next(after: newest.ref) == nil)
         #expect(deck.next(after: last) == nil)
-        #expect(deck.next(after: deck.cards.first?.ref) == deck.cards[1].ref)
-        harness.reply(
-            await harness.read(second), NavFixture.response(second, sessions: [row("local:last", state: "errored")]))
+        harness.reply(await harness.read(second), NavFixture.response(second, sessions: [middle]))
         await until { store.bands.needsYou.count == 51 }
         deck.sync(with: store)
-        #expect(deck.next(after: last) == "local:last")
-        #expect(deck.next(after: "local:last") == deck.cards.first?.ref)
+        #expect(deck.complete)
+        #expect(deck.next(after: nil) == newest.ref)
+        #expect(deck.next(after: newest.ref) == middle.ref)
+        #expect(deck.next(after: last) == newest.ref)
         store.stop()
         await harness.close()
     }
