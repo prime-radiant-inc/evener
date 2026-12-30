@@ -396,7 +396,7 @@ and never register a stable delegate, create a child transcript, mutate the task
 store, run tools, or appear as a delegate item in `job_list`. Verified call
 sites:
 
-- `web_fetch` cheap-model summarization (`agent/internal/tool/webfetch/fetch.go` `fetch`),
+- `web_fetch` cheap-model summarization (`agent/internal/webfetch/fetch.go` `fetch`),
 - session auto-naming (`agent/session_namer.go` `nameSession`, advisory — failure does
   not fail the session),
 - image description (`describeImage`, `agent/session_tools_vision.go` — side-channel call, no

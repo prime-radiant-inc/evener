@@ -46,7 +46,7 @@ LLM package anchors:
 Session and helper-call anchors:
 
 - `agent/session_model_call.go`: full session model request preparation, context management, tool definitions, warnings, and provider error handling. Standalone helpers must not implicitly take on this session runtime behavior.
-- `agent/internal/tool/webfetch/fetch.go`: `fetch` caches the response and sends a cheap-model `llm.Request` through `singlecall.Caller.Complete` for Q&A.
+- `agent/internal/webfetch/fetch.go`: `fetch` caches the response and sends a cheap-model `llm.Request` through `singlecall.Caller.Complete` for Q&A.
 - `agent/session_namer.go`: current bounded helper example. `nameSession` uses one cheap-model `llm.GenerateObject` call with a schema, timeout, max tokens, and usage returned in `sessionNameResult`.
 - `agent/internal/hooks/hooks.go`: prompt hooks currently adapt `*llm.Client` to a small `promptHookClient` and execute one `llm.Request` via `Complete`.
 - `agent/internal/contextmgr/fork_summarize.go`, `summarize_fold.go` / `summarizeFold`, `strategy_recursive_distill.go`, `strategy_checkpoint_pred.go`, and `strategy_memory_crystals.go`: current context-management side calls for summaries/checkpoints/crystals.
@@ -313,7 +313,7 @@ Rules:
 
 ## YAGNI/DRY implementation plan
 
-1. **Inventory current side calls only.** Start with `agent/internal/tool/webfetch/fetch.go`, `agent/session_namer.go`, `agent/session_tools_vision.go` / `describeImage`, prompt hook calls in `agent/internal/hooks/hooks.go`, context-manager side calls in `agent/internal/contextmgr/`, and the standalone `cmd/llmcall` command. Do not search for hypothetical future abstractions beyond current call sites.
+1. **Inventory current side calls only.** Start with `agent/internal/webfetch/fetch.go`, `agent/session_namer.go`, `agent/session_tools_vision.go` / `describeImage`, prompt hook calls in `agent/internal/hooks/hooks.go`, context-manager side calls in `agent/internal/contextmgr/`, and the standalone `cmd/llmcall` command. Do not search for hypothetical future abstractions beyond current call sites.
 2. **Extract the smallest shared request builder.** Add a private helper if one package owns the duplication; add a public helper only when multiple packages or SDK users need it.
 3. **Prefer existing `llm.GenerateOptions`.** Do not create a parallel option tree unless it prevents accidental tool/session fields. If a wrapper type is used, map directly to `llm.GenerateOptions`.
 4. **Force tool-free behavior in helpers.** Set `MaxToolRounds` to `0`, set `ToolChoice{Mode: "none"}` only where supported, never populate `Tools` in helper wrappers, and reject returned passive tool calls.
