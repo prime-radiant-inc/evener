@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
@@ -240,14 +241,14 @@ func (s *Session) initEnvContext(persisted *envctx.State) {
 	} else {
 		probes.GitBranch = func(cwd string) string {
 			// Mirrors initSessionState's own skipGitSnapshot gate around
-			// snapshotGit: tests below the git-snapshot layer must not shell
+			// workspace.SnapshotGit: tests below the git-snapshot layer must not shell
 			// out here either, and this probe runs on every user turn (unlike
-			// snapshotGit, which runs once at session launch), so honoring the
+			// workspace.SnapshotGit, which runs once at session launch), so honoring the
 			// same knob matters more, not less.
 			if s.cfg.testOnly.skipGitSnapshot {
 				return ""
 			}
-			return snapshotGitBranch(s.currentEnv(), cwd)
+			return workspace.SnapshotGitBranch(s.currentEnv(), cwd, gitExecTimeout)
 		}
 	}
 	s.envCollector = envctx.NewCollector(probes)
@@ -913,7 +914,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	ei := s.snapshotEnvironmentInfo(env)
 	ei.KnowledgeCutoff = s.profile.KnowledgeCutoff()
 	if !s.cfg.testOnly.skipGitSnapshot {
-		inRepo, branch, mod, untracked, commits, statusKnown, probeFailed := snapshotGit(s.sessionContext(), env, ei.WorkingDir)
+		inRepo, branch, mod, untracked, commits, statusKnown, probeFailed := workspace.SnapshotGit(s.sessionContext(), env, ei.WorkingDir, gitExecTimeout)
 		ei.GitSnapshotFailed = probeFailed
 		if inRepo {
 			ei.IsGitRepo = true
@@ -922,7 +923,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 			ei.GitUntrackedFiles = untracked
 			ei.GitStatusUnknown = !statusKnown
 			ei.GitRecentCommitTitles = commits
-			ei.GitOriginURL = gitOriginURL(s.sessionContext(), env, ei.WorkingDir)
+			ei.GitOriginURL = workspace.GitOriginURL(s.sessionContext(), env, ei.WorkingDir, gitExecTimeout)
 		}
 	}
 	s.envInfo = ei

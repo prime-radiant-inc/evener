@@ -144,8 +144,8 @@ lower layer imports a higher one.
   `memorypages` (memory page parsing, generated index rendering, legacy index migration).
 - **Engine internals** (`agent/internal/…`, off the public surface) — `contextmgr`
   (context-pressure management: compaction + the pluggable strategies + recall),
-  [`workspace`](../../agent/internal/workspace) (directory tree and build hints
-  for the environment snapshot, readable without a live session),
+  [`workspace`](../../agent/internal/workspace) (environment and Git snapshots,
+  including resource limits, directory tree and build hints, without a live session),
   [`filetool`](../../agent/internal/filetool) (file handlers that report reads and
   changes to the session’s file history),
   [`tasktool`](../../agent/internal/tasktool) (task arguments and results, with

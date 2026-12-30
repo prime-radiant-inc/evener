@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -73,7 +74,7 @@ func (e *cgroupV2HostEnv) ReadHostFile(path string) ([]byte, error) {
 func TestRenderedEnvironmentUsesTrustedStructuredResourcesWhenModelShellMasked(t *testing.T) {
 	t.Parallel()
 	env := &cgroupV2HostEnv{LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(t.TempDir())}
-	info := envInfoFromEnv(env, clock.Real())
+	info := workspace.SnapshotEnvironment(env, clock.Real())
 	if info.Resources == nil || info.Resources.CPUs != 1 || info.Resources.MemoryMB != 2048 {
 		t.Fatalf("trusted resource snapshot = %+v, want finite fixture caps", info.Resources)
 	}

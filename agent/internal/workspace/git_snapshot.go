@@ -1,4 +1,4 @@
-package agent
+package workspace
 
 import (
 	"context"
@@ -22,34 +22,14 @@ import (
 // bound to hold): session launch must not stall on a slow repository.
 const gitProductionExecTimeout = 2 * time.Second
 
-// gitTestExecTimeout is the bound under `go test`. -race on a loaded runner can
-// starve a trivial git invocation past a fixed deadline unrelated to the
-// behavior under test, and snapshotGit reports a failed exec as "no data" —
-// indistinguishable from an empty result (see #4132's note on IsGitRepo) — so
-// the production 2s bound flakes every test that asserts the snapshot's data.
-// 30s matches this package's standing whole-operation tripwire (see
-// memoryTestBoundaryBudget), far above what the work costs at rest, so only a
-// genuine hang reaches it. This mirrors memoryBoundaryWait (session_memory.go),
-// the same production/test split for the memory boundary's read budget.
-//
-// It is the default for every `go test` binary that links this package, not one
-// fixture, because a fixture that asserts the snapshot's data runs in a PARALLEL
-// test: widening the var for one test (execenv's SetGitExecTimeoutForTesting
-// idiom) would be a parallel write to a package-level var, a data race against
-// the parallel readers.
+// A loaded race runner can starve a trivial Git command past the launch
+// deadline. Parallel tests share a longer tripwire so a slow fork doesn't
+// drop snapshot data or require changing a global bound during the test.
 const gitTestExecTimeout = 30 * time.Second
 
-// gitExecTimeout is gitProductionExecTimeout in production and
-// gitTestExecTimeout under `go test` (testing.Testing() is false outside a
-// `go test` binary, so production keeps the 2s bound). It stays a package-level
-// var so a test whose subject IS the bound can set it back to
-// gitProductionExecTimeout for its duration — serially, and with the restore
-// registered before the fixture runs so a fatal cannot leak it (issue #4132).
-var gitExecTimeout = defaultGitExecTimeout()
-
-// defaultGitExecTimeout picks this process's git exec bound: the long test
+// DefaultGitExecTimeout picks this process's git exec bound: the long test
 // budget under `go test`, the production bound otherwise.
-func defaultGitExecTimeout() time.Duration {
+func DefaultGitExecTimeout() time.Duration {
 	if testing.Testing() {
 		return gitTestExecTimeout
 	}
@@ -57,13 +37,15 @@ func defaultGitExecTimeout() time.Duration {
 }
 
 // gitExecTimeoutMS is gitExecTimeout in the milliseconds ExecCommand takes.
-func gitExecTimeoutMS() int { return int(gitExecTimeout / time.Millisecond) }
+func gitExecTimeoutMS(gitExecTimeout time.Duration) int {
+	return int(gitExecTimeout / time.Millisecond)
+}
 
-// gitOriginURL returns the git remote origin URL for the repo at cwd,
+// GitOriginURL returns the git remote origin URL for the repo at cwd,
 // or "" if not a git repo or no origin remote is configured. ctx is the
 // caller's work context: each exec is additionally bounded by gitExecTimeout,
 // and cancelling ctx stops the fork in flight.
-func gitOriginURL(ctx context.Context, env execenv.ExecutionEnvironment, cwd string) string {
+func GitOriginURL(ctx context.Context, env execenv.ExecutionEnvironment, cwd string, gitExecTimeout time.Duration) string {
 	if env == nil {
 		return ""
 	}
@@ -73,19 +55,19 @@ func gitOriginURL(ctx context.Context, env execenv.ExecutionEnvironment, cwd str
 	}
 	execCtx, cancel := context.WithTimeout(ctx, gitExecTimeout)
 	defer cancel()
-	res, err := execenv.RunGit(execCtx, env, cwd, gitExecTimeoutMS(), "remote", "get-url", "origin")
+	res, err := execenv.RunGit(execCtx, env, cwd, gitExecTimeoutMS(gitExecTimeout), "remote", "get-url", "origin")
 	if err != nil || res.ExitCode != 0 {
 		return ""
 	}
 	return strings.TrimSpace(res.Stdout)
 }
 
-// snapshotGitBranch reads only the current branch name for cwd, skipping the
-// status/log/origin-url subprocess calls snapshotGit also runs. Used by the
+// SnapshotGitBranch reads only the current branch name for cwd, skipping the
+// status/log/origin-url subprocess calls SnapshotGit also runs. Used by the
 // envctx GitBranch probe (agent/session_init.go), which runs on every user
 // turn and needs just the branch name, not a full session-launch environment
 // snapshot.
-func snapshotGitBranch(env execenv.ExecutionEnvironment, cwd string) string {
+func SnapshotGitBranch(env execenv.ExecutionEnvironment, cwd string, gitExecTimeout time.Duration) string {
 	if env == nil {
 		return ""
 	}
@@ -99,7 +81,7 @@ func snapshotGitBranch(env execenv.ExecutionEnvironment, cwd string) string {
 	run := func(cmd string) (execenv.ExecResult, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), gitExecTimeout)
 		defer cancel()
-		return env.ExecCommand(ctx, cmd, gitExecTimeoutMS(), cwd, nil)
+		return env.ExecCommand(ctx, cmd, gitExecTimeoutMS(gitExecTimeout), cwd, nil)
 	}
 	inside, err := run("git rev-parse --is-inside-work-tree")
 	if err != nil || inside.ExitCode != 0 || strings.TrimSpace(inside.Stdout) != "true" {
@@ -112,7 +94,7 @@ func snapshotGitBranch(env execenv.ExecutionEnvironment, cwd string) string {
 	return strings.TrimSpace(br.Stdout)
 }
 
-// snapshotGit reads the launch/refresh git summary for cwd. ctx is the
+// SnapshotGit reads the launch/refresh git summary for cwd. ctx is the
 // caller's work context: each exec is additionally bounded by gitExecTimeout,
 // and cancelling ctx stops the forks in flight and the ones still to come.
 //
@@ -123,7 +105,7 @@ func snapshotGitBranch(env execenv.ExecutionEnvironment, cwd string) string {
 // an empty repository, and a failed `rev-parse` is not a non-repository. A
 // non-zero EXIT is different again — git ran and answered, so an empty
 // repository's log stays an empty commit list, not a probe failure.
-func snapshotGit(ctx context.Context, env execenv.ExecutionEnvironment, cwd string) (inRepo bool, branch string, modifiedFiles int, untrackedFiles int, recentCommitTitles []string, statusKnown bool, probeFailed bool) {
+func SnapshotGit(ctx context.Context, env execenv.ExecutionEnvironment, cwd string, gitExecTimeout time.Duration) (inRepo bool, branch string, modifiedFiles int, untrackedFiles int, recentCommitTitles []string, statusKnown bool, probeFailed bool) {
 	if env == nil {
 		return false, "", 0, 0, nil, false, false
 	}
@@ -138,7 +120,7 @@ func snapshotGit(ctx context.Context, env execenv.ExecutionEnvironment, cwd stri
 	run := func(args ...string) (execenv.ExecResult, error) {
 		execCtx, cancel := context.WithTimeout(ctx, gitExecTimeout)
 		defer cancel()
-		return execenv.RunGit(execCtx, env, cwd, gitExecTimeoutMS(), args...)
+		return execenv.RunGit(execCtx, env, cwd, gitExecTimeoutMS(gitExecTimeout), args...)
 	}
 
 	inside, err := run("rev-parse", "--is-inside-work-tree")

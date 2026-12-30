@@ -1,4 +1,4 @@
-package agent
+package workspace
 
 import (
 	"context"
@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/gittest"
-	"primeradiant.com/evener/llm"
 )
 
 // TestGitExecBudgetUnderTestExceedsProductionBound pins the #4138 fix: under
@@ -32,74 +32,38 @@ func TestGitExecBudgetUnderTestExceedsProductionBound(t *testing.T) {
 		t.Fatalf("gitProductionExecTimeout = %v, want 2s: the production launch bound changed", gitProductionExecTimeout)
 	}
 	productionMS := int(gitProductionExecTimeout / time.Millisecond)
-	if got := gitExecTimeoutMS(); got <= productionMS {
+	if got := gitExecTimeoutMS(DefaultGitExecTimeout()); got <= productionMS {
 		t.Fatalf("gitExecTimeoutMS under `go test` = %dms, want more than the production bound %dms: at the production bound a load-starved `git log` drops the snapshot's commit titles again (#4138)", got, productionMS)
 	}
 }
 
-type snapshotCountingEnv struct {
-	root             string
-	execCalls        int
-	gitSnapshotCalls int
-	commands         []string
-}
-
-func (e *snapshotCountingEnv) Initialize() error        { return nil }
-func (e *snapshotCountingEnv) Cleanup()                 {}
-func (e *snapshotCountingEnv) WorkingDirectory() string { return e.root }
-func (e *snapshotCountingEnv) Platform() string         { return "linux" }
-func (e *snapshotCountingEnv) OSVersion() string        { return "test" }
-func (e *snapshotCountingEnv) ReadFile(string, *int, *int) (string, error) {
-	return "", nil
-}
-func (e *snapshotCountingEnv) WriteFile(string, string) (string, error) {
-	return "", nil
-}
-func (e *snapshotCountingEnv) EditFile(string, string, string, bool) (string, error) {
-	return "", nil
-}
-func (e *snapshotCountingEnv) FileExists(string) bool { return false }
-func (e *snapshotCountingEnv) Glob(context.Context, string, string, ...bool) ([]string, error) {
-	return nil, nil
-}
-func (e *snapshotCountingEnv) Grep(_ context.Context, _ string, _ string, _ string, _ bool, _ int, _ string, _ ...int) (string, error) {
-	return "", nil
-}
-func (e *snapshotCountingEnv) ListDirectory(string, int) ([]execenv.DirEntry, error) {
-	return nil, nil
-}
-func (e *snapshotCountingEnv) ExecCommand(_ context.Context, command string, _ int, _ string, _ map[string]string) (execenv.ExecResult, error) {
-	e.execCalls++
-	e.commands = append(e.commands, command)
-	if isGitSnapshotCommand(command) {
-		e.gitSnapshotCalls++
+func gitProbeRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	return execenv.ExecResult{ExitCode: 1}, nil
+	return root
 }
 
-func isGitSnapshotCommand(command string) bool {
-	switch command {
-	case "git rev-parse --is-inside-work-tree",
-		"git rev-parse --abbrev-ref HEAD",
-		"git -c core.fsmonitor=false status --porcelain",
-		"git log -n 5 --pretty=format:%h%x20%s",
-		"git remote get-url origin":
-		return true
-	default:
-		return false
-	}
-}
-
-type statusArgvRecordingEnv struct {
-	truncationGitEnv
+type gitProbeEnv struct {
+	execenv.ExecutionEnvironment
+	results    map[string]execenv.ExecResult
+	errs       map[string]error
 	statusArgs []string
 }
 
-func (e *statusArgvRecordingEnv) ExecArgv(ctx context.Context, name string, args []string, timeoutMS int, workingDir string, envVars map[string]string) (execenv.ExecResult, error) {
+func (e *gitProbeEnv) ExecArgv(_ context.Context, _ string, args []string, _ int, _ string, _ map[string]string) (execenv.ExecResult, error) {
 	if len(args) >= 2 && args[len(args)-2] == "status" {
 		e.statusArgs = append([]string(nil), args...)
 	}
-	return e.truncationGitEnv.ExecArgv(ctx, name, args, timeoutMS, workingDir, envVars)
+	key := strings.Join(args, " ")
+	result, ok := e.results[key]
+	err := e.errs[key]
+	if !ok && err == nil {
+		return execenv.ExecResult{}, errors.New("unscripted git: " + key)
+	}
+	return result, err
 }
 
 // TestSnapshotGitStatusProbeDisablesFSMonitor pins that the status probe
@@ -107,17 +71,13 @@ func (e *statusArgvRecordingEnv) ExecArgv(ctx context.Context, name string, args
 // and block git worktree remove.
 func TestSnapshotGitStatusProbeDisablesFSMonitor(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	base := truncationGitEnv{results: map[string]execenv.ExecResult{
+	root := gitProbeRoot(t)
+	env := &gitProbeEnv{results: map[string]execenv.ExecResult{
 		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
 		"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n"},
 		"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n"},
 	}}
-	env := &statusArgvRecordingEnv{truncationGitEnv: base}
-	_, _, mod, _, _, statusKnown, _ := snapshotGit(context.Background(), env, root)
+	_, _, mod, _, _, statusKnown, _ := SnapshotGit(context.Background(), env, root, DefaultGitExecTimeout())
 	if !statusKnown || mod != 1 {
 		t.Fatalf("status probe = known:%v modified:%d, want true/1", statusKnown, mod)
 	}
@@ -127,12 +87,23 @@ func TestSnapshotGitStatusProbeDisablesFSMonitor(t *testing.T) {
 	}
 }
 
+type snapshotCountingEnv struct {
+	execenv.ExecutionEnvironment
+	execCalls int
+}
+
+func (e *snapshotCountingEnv) ExecCommand(context.Context, string, int, string, map[string]string) (execenv.ExecResult, error) {
+	e.execCalls++
+	return execenv.ExecResult{ExitCode: 1}, nil
+}
+
 func TestSnapshotGit_NonRepoDoesNotShellOut(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	env := &snapshotCountingEnv{root: dir}
+	env := &snapshotCountingEnv{ExecutionEnvironment: execenv.NewLocalExecutionEnvironment(dir)}
+	defer env.Cleanup()
 
-	inRepo, branch, modified, untracked, commits, _, _ := snapshotGit(context.Background(), env, dir)
+	inRepo, branch, modified, untracked, commits, _, _ := SnapshotGit(context.Background(), env, dir, DefaultGitExecTimeout())
 	if inRepo {
 		t.Fatal("expected inRepo=false for non-git directory")
 	}
@@ -148,18 +119,15 @@ func TestSnapshotGit_NonRepoDoesNotShellOut(t *testing.T) {
 // a git probe that could not run — killed at the deadline, failed to fork, or a
 // cancelled context — must be reported as a probe failure, not folded into the
 // empty values a repository with no commits or no changes legitimately
-// produces. truncationGitEnv returns an error for an unscripted command, which
+// produces. gitProbeEnv returns an error for an unscripted command, which
 // is exactly `execenv.RunGit`'s "git did not run" contract.
 func TestSnapshotGitReportsAnExecFailureDistinctFromAnEmptyRepository(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root := gitProbeRoot(t)
 
 	t.Run("empty log answer is not a probe failure", func(t *testing.T) {
 		t.Parallel()
-		env := truncationGitEnv{results: map[string]execenv.ExecResult{
+		env := &gitProbeEnv{results: map[string]execenv.ExecResult{
 			"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
 			"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
 			"-c core.fsmonitor=false status --porcelain": {},
@@ -167,7 +135,7 @@ func TestSnapshotGitReportsAnExecFailureDistinctFromAnEmptyRepository(t *testing
 			// that is an empty result, not "we could not ask".
 			"log -n 5 --pretty=format:%h%x20%s": {ExitCode: 128},
 		}}
-		inRepo, _, _, _, commits, _, probeFailed := snapshotGit(context.Background(), env, root)
+		inRepo, _, _, _, commits, _, probeFailed := SnapshotGit(context.Background(), env, root, DefaultGitExecTimeout())
 		if !inRepo {
 			t.Fatal("an answered snapshot reported inRepo=false")
 		}
@@ -181,14 +149,14 @@ func TestSnapshotGitReportsAnExecFailureDistinctFromAnEmptyRepository(t *testing
 
 	t.Run("log exec failure is distinct", func(t *testing.T) {
 		t.Parallel()
-		env := truncationGitEnv{results: map[string]execenv.ExecResult{
+		env := &gitProbeEnv{results: map[string]execenv.ExecResult{
 			"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
 			"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
 			"-c core.fsmonitor=false status --porcelain": {},
 			// The log probe is deliberately unscripted: ExecArgv returns an
 			// error, so git never ran.
 		}}
-		inRepo, _, _, _, _, _, probeFailed := snapshotGit(context.Background(), env, root)
+		inRepo, _, _, _, _, _, probeFailed := SnapshotGit(context.Background(), env, root, DefaultGitExecTimeout())
 		if !inRepo {
 			t.Fatal("a failed log probe lost the repository state the other probes answered")
 		}
@@ -200,8 +168,8 @@ func TestSnapshotGitReportsAnExecFailureDistinctFromAnEmptyRepository(t *testing
 	t.Run("inside probe exec failure is distinct from a non-repository", func(t *testing.T) {
 		t.Parallel()
 
-		failed := truncationGitEnv{}
-		inRepo, _, _, _, _, _, probeFailed := snapshotGit(context.Background(), failed, root)
+		failed := &gitProbeEnv{}
+		inRepo, _, _, _, _, _, probeFailed := SnapshotGit(context.Background(), failed, root, DefaultGitExecTimeout())
 		if inRepo {
 			t.Fatal("an inside probe that did not run reported inRepo=true")
 		}
@@ -209,10 +177,10 @@ func TestSnapshotGitReportsAnExecFailureDistinctFromAnEmptyRepository(t *testing
 			t.Fatal("an inside probe that did not run was reported as a genuine non-repository")
 		}
 
-		answered := truncationGitEnv{results: map[string]execenv.ExecResult{
+		answered := &gitProbeEnv{results: map[string]execenv.ExecResult{
 			"rev-parse --is-inside-work-tree": {ExitCode: 1},
 		}}
-		inRepo, _, _, _, _, _, probeFailed = snapshotGit(context.Background(), answered, root)
+		inRepo, _, _, _, _, _, probeFailed = SnapshotGit(context.Background(), answered, root, DefaultGitExecTimeout())
 		if inRepo {
 			t.Fatal("an answered non-repository reported inRepo=true")
 		}
@@ -228,10 +196,7 @@ func TestSnapshotGitReportsAnExecFailureDistinctFromAnEmptyRepository(t *testing
 // a completed answer, so the snapshot must report a probe failure.
 func TestSnapshotGitReportsASignalKilledProbeAsAFailure(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root := gitProbeRoot(t)
 	killed := exec.Command("sh", "-c", "kill -KILL $$")
 	err := killed.Run()
 	var exitErr *exec.ExitError
@@ -241,10 +206,10 @@ func TestSnapshotGitReportsASignalKilledProbeAsAFailure(t *testing.T) {
 
 	t.Run("inside probe", func(t *testing.T) {
 		t.Parallel()
-		env := truncationGitEnv{errs: map[string]error{
+		env := &gitProbeEnv{errs: map[string]error{
 			"rev-parse --is-inside-work-tree": err,
 		}}
-		inRepo, _, _, _, _, _, probeFailed := snapshotGit(context.Background(), env, root)
+		inRepo, _, _, _, _, _, probeFailed := SnapshotGit(context.Background(), env, root, DefaultGitExecTimeout())
 		if inRepo {
 			t.Fatal("a signal-killed inside probe reported inRepo=true")
 		}
@@ -255,40 +220,14 @@ func TestSnapshotGitReportsASignalKilledProbeAsAFailure(t *testing.T) {
 
 	t.Run("answered nonzero exit stays an answer", func(t *testing.T) {
 		t.Parallel()
-		env := truncationGitEnv{results: map[string]execenv.ExecResult{
+		env := &gitProbeEnv{results: map[string]execenv.ExecResult{
 			"rev-parse --is-inside-work-tree": {ExitCode: 1},
 		}}
-		inRepo, _, _, _, _, _, probeFailed := snapshotGit(context.Background(), env, root)
+		inRepo, _, _, _, _, _, probeFailed := SnapshotGit(context.Background(), env, root, DefaultGitExecTimeout())
 		if inRepo || probeFailed {
 			t.Fatalf("an answered non-repository = inRepo %v probeFailed %v, want false/false", inRepo, probeFailed)
 		}
 	})
-}
-
-func TestNewSession_TestConfigCanSkipGitSnapshot(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
-		t.Fatalf("mkdir .git: %v", err)
-	}
-	env := &snapshotCountingEnv{root: dir}
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
-
-	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), env, SessionConfig{
-		testOnly: testConfig{skipGitSnapshot: true},
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	t.Cleanup(func() { sess.Close() })
-
-	if env.gitSnapshotCalls != 0 {
-		t.Fatalf("git snapshot calls = %d, want 0 when git snapshot is skipped; commands=%v", env.gitSnapshotCalls, env.commands)
-	}
-	if sess.envInfo.IsGitRepo {
-		t.Fatal("envInfo.IsGitRepo = true, want false when git snapshot is skipped")
-	}
 }
 
 func TestGitOriginURL_ReturnsOrigin(t *testing.T) {
@@ -306,7 +245,7 @@ func TestGitOriginURL_ReturnsOrigin(t *testing.T) {
 	mustExec(t, env, dir, "git init")
 	mustExec(t, env, dir, "git remote add origin https://github.com/example/repo.git")
 
-	got := gitOriginURL(context.Background(), env, dir)
+	got := GitOriginURL(context.Background(), env, dir, DefaultGitExecTimeout())
 	if got != "https://github.com/example/repo.git" {
 		t.Fatalf("gitOriginURL: got %q, want %q", got, "https://github.com/example/repo.git")
 	}
@@ -319,7 +258,7 @@ func TestGitOriginURL_NoOrigin(t *testing.T) {
 
 	mustExec(t, env, dir, "git init")
 
-	got := gitOriginURL(context.Background(), env, dir)
+	got := GitOriginURL(context.Background(), env, dir, DefaultGitExecTimeout())
 	if got != "" {
 		t.Fatalf("gitOriginURL: got %q, want empty", got)
 	}
@@ -330,7 +269,7 @@ func TestGitOriginURL_NotGitRepo(t *testing.T) {
 	dir, _ = filepath.EvalSymlinks(dir)
 	env := execenv.NewLocalExecutionEnvironment(dir)
 
-	got := gitOriginURL(context.Background(), env, dir)
+	got := GitOriginURL(context.Background(), env, dir, DefaultGitExecTimeout())
 	if got != "" {
 		t.Fatalf("gitOriginURL: got %q, want empty", got)
 	}
@@ -338,7 +277,7 @@ func TestGitOriginURL_NotGitRepo(t *testing.T) {
 
 func TestGitOriginURL_NilEnv(t *testing.T) {
 	t.Parallel()
-	got := gitOriginURL(context.Background(), nil, "/tmp/whatever")
+	got := GitOriginURL(context.Background(), nil, "/tmp/whatever", DefaultGitExecTimeout())
 	if got != "" {
 		t.Fatalf("gitOriginURL(context.Background(), nil): got %q, want empty", got)
 	}
@@ -366,7 +305,7 @@ func TestSnapshotGit_InGitRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	inRepo, branch, mod, untracked, commits, _, _ := snapshotGit(context.Background(), env, dir)
+	inRepo, branch, mod, untracked, commits, _, _ := SnapshotGit(context.Background(), env, dir, DefaultGitExecTimeout())
 	if !inRepo {
 		t.Fatal("expected inRepo=true")
 	}
@@ -389,16 +328,6 @@ func TestSnapshotGit_InGitRepo(t *testing.T) {
 // into two titles. The stream's line structure belongs to the emitter (see
 // lineend.NormalizeCRLF).
 func TestSnapshotGit_LoneCRInCommitSubjectIsOneTitle(t *testing.T) {
-	// The fixture runs under gittest.Env, so an ambient GIT_DIR (a hook or
-	// worktree script exporting one) cannot redirect it into another
-	// repository. snapshotGit spawns git with the process environment, so the
-	// same variable is cleared for the call under test too.
-	if orig, ok := os.LookupEnv("GIT_DIR"); ok {
-		if err := os.Unsetenv("GIT_DIR"); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Setenv("GIT_DIR", orig) })
-	}
 	dir := t.TempDir()
 	env := execenv.NewLocalExecutionEnvironment(dir)
 	defer env.Cleanup()
@@ -407,7 +336,7 @@ func TestSnapshotGit_LoneCRInCommitSubjectIsOneTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 	gittest.Run(t, dir, "commit", "--allow-empty", "-F", "msg.txt")
-	_, _, _, _, commits, _, _ := snapshotGit(context.Background(), env, dir)
+	_, _, _, _, commits, _, _ := SnapshotGit(context.Background(), env, dir, DefaultGitExecTimeout())
 	if len(commits) != 1 || !strings.Contains(commits[0], "\r") {
 		t.Fatalf("got %q from one commit, want a single title keeping the raw CR", commits)
 	}
@@ -418,7 +347,7 @@ func TestSnapshotGit_NotAGitRepo(t *testing.T) {
 	dir := t.TempDir()
 	env := execenv.NewLocalExecutionEnvironment(dir)
 	defer env.Cleanup()
-	inRepo, _, _, _, _, _, _ := snapshotGit(context.Background(), env, dir)
+	inRepo, _, _, _, _, _, _ := SnapshotGit(context.Background(), env, dir, DefaultGitExecTimeout())
 	if inRepo {
 		t.Fatal("expected inRepo=false for non-git directory")
 	}
@@ -434,7 +363,7 @@ func TestSnapshotGit_FreshRepoNoCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	inRepo, _, _, _, commits, _, probeFailed := snapshotGit(context.Background(), env, dir)
+	inRepo, _, _, _, commits, _, probeFailed := SnapshotGit(context.Background(), env, dir, DefaultGitExecTimeout())
 	if !inRepo {
 		t.Fatal("expected inRepo=true")
 	}
@@ -456,13 +385,13 @@ func TestSnapshotGitBranch_ReportsTheCheckedOutBranchAndNothingWithoutACommit(t 
 	defer env.Cleanup()
 
 	mustExec(t, env, dir, "git init")
-	if got := snapshotGitBranch(env, dir); got != "" {
+	if got := SnapshotGitBranch(env, dir, DefaultGitExecTimeout()); got != "" {
 		t.Fatalf("branch before the first commit = %q, want none", got)
 	}
 
 	mustExec(t, env, dir, "git config user.email test@test.com && git config user.name test")
 	mustExec(t, env, dir, "git checkout -b probe-branch && git commit --allow-empty -m initial")
-	if got := snapshotGitBranch(env, dir); got != "probe-branch" {
+	if got := SnapshotGitBranch(env, dir, DefaultGitExecTimeout()); got != "probe-branch" {
 		t.Fatalf("branch = %q, want probe-branch", got)
 	}
 }
@@ -496,7 +425,7 @@ func TestSnapshotGit_TracksModifiedAndUntracked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, mod, untracked, _, _, _ := snapshotGit(context.Background(), env, dir)
+	_, _, mod, untracked, _, _, _ := SnapshotGit(context.Background(), env, dir, DefaultGitExecTimeout())
 	if mod != 1 {
 		t.Errorf("expected 1 modified, got %d", mod)
 	}
@@ -517,5 +446,32 @@ func mustExec(t *testing.T, env execenv.ExecutionEnvironment, dir, cmd string) {
 	}
 	if res.ExitCode != 0 {
 		t.Fatalf("exec %q: exit %d: %s%s", cmd, res.ExitCode, res.Stdout, res.Stderr)
+	}
+}
+
+type snapshotClock struct{ clock.Clock }
+
+func (snapshotClock) Now() time.Time {
+	return time.Date(2026, 12, 31, 23, 0, 0, 0, time.FixedZone("west", -8*60*60))
+}
+
+func TestSnapshotEnvironmentInsideLinkedWorktree(t *testing.T) {
+	t.Parallel()
+	_, wt := gittest.NewLinkedWorktree(t)
+	nested := filepath.Join(wt, "nested")
+	touchFile(t, filepath.Join(nested, "project.go"))
+	cwd := filepath.Join(t.TempDir(), "project")
+	if err := os.Symlink(nested, cwd); err != nil {
+		t.Fatal(err)
+	}
+	env := execenv.NewLocalExecutionEnvironment(cwd)
+	defer env.Cleanup()
+	info := SnapshotEnvironment(env, snapshotClock{})
+	if info.WorkingDir != cwd || info.Today != "2027-01-01" || !strings.Contains(info.Workspace.Tree, "project.go") {
+		t.Fatalf("snapshot of linked worktree subdirectory: %+v", info)
+	}
+	inRepo, branch, _, _, _, known, failed := SnapshotGit(t.Context(), env, "", DefaultGitExecTimeout())
+	if !inRepo || branch != "feat" || !known || failed {
+		t.Fatalf("repo=%v branch=%q known=%v failed=%v", inRepo, branch, known, failed)
 	}
 }

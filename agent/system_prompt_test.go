@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/frontmatter"
+	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/bundled"
@@ -209,7 +210,7 @@ func buildRootInteractiveAnthropicSession(t *testing.T) *Session {
 			SkillsDirs:       []string{skills},
 			testOnly: testConfig{
 				environmentInfo: func(env execenv.ExecutionEnvironment, clk clock.Clock) schema.EnvironmentInfo {
-					info := envInfoFromEnv(env, clk)
+					info := workspace.SnapshotEnvironment(env, clk)
 					info.Resources = &schema.ResourceCaps{CPUs: 4, MemoryMB: 8192}
 					return info
 				},

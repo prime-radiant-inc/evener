@@ -1,13 +1,10 @@
-package agent
+package workspace
 
 import (
 	"context"
 	"errors"
 	"maps"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -18,60 +15,38 @@ import (
 // summarize, so the snapshot reports no repository and stops probing.
 func TestSnapshotGitReportsNoRepositoryWhenGitAnswersNotInsideTheWorkTree(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	env := &truncationGitEnv{results: map[string]execenv.ExecResult{
+	root := gitProbeRoot(t)
+	env := &gitProbeEnv{results: map[string]execenv.ExecResult{
 		"rev-parse --is-inside-work-tree": {Stdout: "false\n"},
 	}}
 
-	inRepo, branch, modified, untracked, commits, statusKnown, probeFailed := snapshotGit(context.Background(), env, root)
+	inRepo, branch, modified, untracked, commits, statusKnown, probeFailed := SnapshotGit(context.Background(), env, root, DefaultGitExecTimeout())
 	if inRepo || branch != "" || modified != 0 || untracked != 0 || commits != nil || statusKnown || probeFailed {
 		t.Fatalf("snapshot = repo:%v branch:%q modified:%d untracked:%d commits:%v statusKnown:%v probeFailed:%v, want an empty non-repository answer",
 			inRepo, branch, modified, untracked, commits, statusKnown, probeFailed)
 	}
 }
 
-// failedStatusEnv answers git status the way the local executor reports a
-// completed non-zero exit: the captured result together with the exit error.
-type failedStatusEnv struct {
-	truncationGitEnv
-	status  execenv.ExecResult
-	exitErr error
-}
-
-func (e failedStatusEnv) ExecArgv(ctx context.Context, name string, args []string, timeoutMS int, workingDir string, envVars map[string]string) (execenv.ExecResult, error) {
-	if slices.Contains(args, "status") {
-		return e.status, e.exitErr
-	}
-	return e.truncationGitEnv.ExecArgv(ctx, name, args, timeoutMS, workingDir, envVars)
-}
-
 // A git status that dies partway has already printed some entries. Its non-zero
 // exit makes the counts unknown; the partial list is not counted.
 func TestSnapshotGitDoesNotCountStatusOutputFromANonZeroExit(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root := gitProbeRoot(t)
 	exitErr := exec.Command("sh", "-c", "exit 128").Run()
 	if _, ok := errors.AsType[*exec.ExitError](exitErr); !ok {
 		t.Fatalf("fixture: a non-zero exit = %v, want an *exec.ExitError", exitErr)
 	}
-	answers := truncationGitEnv{results: map[string]execenv.ExecResult{
-		"rev-parse --is-inside-work-tree":   {Stdout: "true\n"},
-		"rev-parse --abbrev-ref HEAD":       {Stdout: "main\n"},
-		"log -n 5 --pretty=format:%h%x20%s": {Stdout: "abc first\n"},
-	}}
-	env := failedStatusEnv{
-		truncationGitEnv: answers,
-		status:           execenv.ExecResult{Stdout: " M a\n?? b\n", ExitCode: 128},
-		exitErr:          exitErr,
+	env := &gitProbeEnv{
+		results: map[string]execenv.ExecResult{
+			"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+			"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
+			"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n"},
+			"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n?? b\n", ExitCode: 128},
+		},
+		errs: map[string]error{"-c core.fsmonitor=false status --porcelain": exitErr},
 	}
 
-	_, _, modified, untracked, _, statusKnown, probeFailed := snapshotGit(context.Background(), env, root)
+	_, _, modified, untracked, _, statusKnown, probeFailed := SnapshotGit(context.Background(), env, root, DefaultGitExecTimeout())
 	if statusKnown || probeFailed || modified != 0 || untracked != 0 {
 		t.Fatalf("status after a failing exit = known:%v failed:%v modified:%d untracked:%d, want unknown and uncounted", statusKnown, probeFailed, modified, untracked)
 	}
@@ -81,10 +56,7 @@ func TestSnapshotGitDoesNotCountStatusOutputFromANonZeroExit(t *testing.T) {
 // "no branch", "no changes" or "no commits". The other probes' answers are kept.
 func TestSnapshotGitReportsEachUnansweredProbeAsAFailure(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root := gitProbeRoot(t)
 	answers := map[string]execenv.ExecResult{
 		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
 		"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
@@ -103,7 +75,7 @@ func TestSnapshotGitReportsEachUnansweredProbeAsAFailure(t *testing.T) {
 					results[k] = v
 				}
 			}
-			inRepo, _, _, _, _, _, probeFailed := snapshotGit(context.Background(), truncationGitEnv{results: results}, root)
+			inRepo, _, _, _, _, _, probeFailed := SnapshotGit(context.Background(), &gitProbeEnv{results: results}, root, DefaultGitExecTimeout())
 			if !inRepo || !probeFailed {
 				t.Fatalf("inRepo = %v, probeFailed = %v; want a repository with a failed probe", inRepo, probeFailed)
 			}
@@ -114,7 +86,7 @@ func TestSnapshotGitReportsEachUnansweredProbeAsAFailure(t *testing.T) {
 		t.Parallel()
 		results := maps.Clone(answers)
 		results["log -n 5 --pretty=format:%h%x20%s"] = execenv.ExecResult{Stdout: "abc first\n", StdoutTruncated: true}
-		_, _, _, _, commits, _, probeFailed := snapshotGit(context.Background(), truncationGitEnv{results: results}, root)
+		_, _, _, _, commits, _, probeFailed := SnapshotGit(context.Background(), &gitProbeEnv{results: results}, root, DefaultGitExecTimeout())
 		if !probeFailed || len(commits) != 0 {
 			t.Fatalf("probeFailed = %v, commits = %v; want a failure and no partial commit list", probeFailed, commits)
 		}
