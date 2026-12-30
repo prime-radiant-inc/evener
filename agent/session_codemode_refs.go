@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/wirenames"
 	"primeradiant.com/evener/llm"
@@ -131,7 +132,7 @@ func outerToolResultLastValue(e codemode.ResultEntry) map[string]any {
 	if e.Ref != "" {
 		out["handle"] = e.Ref
 	} else {
-		encoding, data := encodeRawOutputBytes([]byte(e.Output))
+		encoding, data := jobview.EncodeRawOutputBytes([]byte(e.Output))
 		out["data"] = data
 		if encoding == "base64" {
 			out["encoding"] = encoding

@@ -3,15 +3,14 @@ package agent
 import (
 	"bufio"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"regexp"
-	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 )
 
 const (
@@ -80,18 +79,11 @@ func readRetainedPageWithMaxBytes(r io.ReaderAt, retainedStart, total, offset in
 		}
 	}
 	page.BytesReturned = n
-	page.Encoding, page.Data = encodeRawOutputBytes(content)
+	page.Encoding, page.Data = jobview.EncodeRawOutputBytes(content)
 	if end := offset + n; end < total {
 		page.Continuation = &retainedContinuation{OffsetBytes: end}
 	}
 	return page, nil
-}
-
-func encodeRawOutputBytes(content []byte) (encoding, data string) {
-	if utf8.Valid(content) {
-		return "utf8", string(content)
-	}
-	return "base64", base64.StdEncoding.EncodeToString(content)
 }
 
 // searchSource supplies stable, forward, lifetime-offset raw windows. Concrete

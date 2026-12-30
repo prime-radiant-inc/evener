@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/transcript"
 )
@@ -149,18 +150,18 @@ func stableShellNotificationExcerptWithReadTranscript(storePath string, record *
 		path = filepath.Join(filepath.Dir(storePath), "jobs", record.JobID+".log")
 	}
 	if record.Type == jobstore.JobShell {
-		parts, err := readJobOutputHeadTail(closedJobOutputEdgeReader(path, record), terminalShellInlineMaxBytes, terminalShellHeadBytes, terminalShellTailBytes)
+		parts, err := jobview.ReadClosedExcerpt(path, record, terminalShellInlineMaxBytes, terminalShellHeadBytes, terminalShellTailBytes)
 		if err != nil {
 			return notificationExcerpt{}
 		}
 		n := delivery.FromRecord(record)
 		return formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), reader)
 	}
-	excerpt, _, truncated, err := readClosedJobOutput(path, record, terminalExcerptBytes, true)
-	if err != nil || excerpt == "" {
+	excerpt, err := jobview.ReadClosedOutput(path, record, terminalExcerptBytes, true)
+	if err != nil || len(excerpt.Content) == 0 {
 		return notificationExcerpt{}
 	}
-	return formatTruncatedHeadExcerpt(excerpt, truncated)
+	return formatTruncatedHeadExcerpt(string(excerpt.Content), excerpt.Truncated)
 }
 
 func collectDelegateReconcileEvidence(stateDir string, requirements delegateReconcileRequirements) (delegateReconcileEvidence, error) {

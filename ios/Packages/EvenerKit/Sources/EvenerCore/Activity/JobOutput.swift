@@ -8,10 +8,10 @@ import Observation
 // pruned rebase from cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts
 // and jobLogWindow.ts.
 
-/// agent/jobs_panel.go jobOutputPageMaxBytes: the largest page the hub serves.
+/// agent/internal/jobview/output_page.go jobOutputPageMaxBytes: the largest page the hub serves.
 let jobOutputPageMaxBytes = 65536
 
-/// The encodings agent/retained_output_read.go encodeRawOutputBytes writes:
+/// The encodings agent/internal/jobview/output_page.go EncodeRawOutputBytes writes:
 /// valid UTF-8 as text, anything else as standard base64.
 private let utf8Encoding = "utf8"
 private let base64Encoding = "base64"

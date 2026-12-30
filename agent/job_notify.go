@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 )
 
@@ -96,28 +97,28 @@ func formatTruncatedHeadExcerpt(excerpt string, truncated bool) notificationExce
 	return notificationExcerpt{text: rendered, complete: !truncated}
 }
 
-func formatShellNotificationExcerpt(parts jobOutputExcerptParts, transcriptRef string, reader transcriptReaderMode) notificationExcerpt {
-	if parts.head == "" && parts.tail == "" {
+func formatShellNotificationExcerpt(parts jobview.OutputExcerpt, transcriptRef string, reader transcriptReaderMode) notificationExcerpt {
+	if parts.Head == "" && parts.Tail == "" {
 		return notificationExcerpt{}
 	}
-	if !parts.truncated {
+	if !parts.Truncated {
 		return notificationExcerpt{
-			text:     delivery.LimitWatchText(strings.ToValidUTF8(parts.head, "\uFFFD"), terminalExcerptMaxChars),
+			text:     delivery.LimitWatchText(strings.ToValidUTF8(parts.Head, "\uFFFD"), terminalExcerptMaxChars),
 			complete: true,
 		}
 	}
-	if parts.tail == "" {
-		prefix := fmt.Sprintf("[... %d bytes dropped past retention cap ...]\n", parts.retainedStart)
+	if parts.Tail == "" {
+		prefix := fmt.Sprintf("[... %d bytes dropped past retention cap ...]\n", parts.RetainedStart)
 		return notificationExcerpt{
-			text:     delivery.LimitWatchText(prefix+strings.ToValidUTF8(parts.head, "\uFFFD"), terminalExcerptMaxChars),
+			text:     delivery.LimitWatchText(prefix+strings.ToValidUTF8(parts.Head, "\uFFFD"), terminalExcerptMaxChars),
 			complete: false,
 		}
 	}
-	omitStart := parts.retainedStart + int64(len(parts.head))
-	omitEnd := max(parts.totalBytes-int64(len(parts.tail)), omitStart)
-	hint := shellNotificationElisionHint(omitEnd-omitStart, parts.retainedStart, omitStart, transcriptRef, reader)
-	headText := strings.ToValidUTF8(parts.head, "\uFFFD")
-	tailText := strings.ToValidUTF8(parts.tail, "\uFFFD")
+	omitStart := parts.RetainedStart + int64(len(parts.Head))
+	omitEnd := max(parts.TotalBytes-int64(len(parts.Tail)), omitStart)
+	hint := shellNotificationElisionHint(omitEnd-omitStart, parts.RetainedStart, omitStart, transcriptRef, reader)
+	headText := strings.ToValidUTF8(parts.Head, "\uFFFD")
+	tailText := strings.ToValidUTF8(parts.Tail, "\uFFFD")
 	var b strings.Builder
 	b.WriteString(headText)
 	if headText != "" && !strings.HasSuffix(headText, "\n") {
