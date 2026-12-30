@@ -44,7 +44,8 @@
    * Windows) then shift the whole shell 15px and can linger until the next
    * layout. clip, unlike hidden, makes no scroll container focus could scroll. */
   overflow-x: clip;
-  --collapsed-chip-inset: calc(var(--space-3) * 2 + var(--space-6));
+  --sidebar-toggle-inset: var(--space-3);
+  --collapsed-chip-inset: calc(var(--sidebar-toggle-inset) * 2 + var(--space-6));
   --collapsed-rail-inset: 0px;
   --collapsed-overview-inset: 0px;
 }
@@ -63,7 +64,8 @@
 
 @media (any-pointer: coarse) {
   .content {
-    --collapsed-chip-inset: calc(var(--space-2) * 2 + var(--tap-min));
+    --sidebar-toggle-inset: var(--space-2);
+    --collapsed-chip-inset: calc(var(--sidebar-toggle-inset) * 2 + var(--tap-min));
   }
 }
 

@@ -263,10 +263,10 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
       <div className={styles.toggleAnchor} data-rail-chip="" data-collapsed={effectiveHidden || undefined}>
         {!(overlay && drawerOpen) && (
           <div className={CLASS.chipBar}>
-            {effectiveHidden && <EvenerMark testId="collapsed-rail-mark" />}
             <IconButton
               data-rail-toggle=""
               label={effectiveHidden ? label : "Hide sidebar"}
+              title={effectiveHidden ? "Show sidebar" : "Hide sidebar"}
               icon={<SidebarIcon />}
               variant="quiet"
               size="md"
@@ -274,6 +274,7 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
               aria-pressed={overlay ? undefined : !effectiveHidden}
               aria-expanded={overlay ? drawerOpen : undefined}
             />
+            {effectiveHidden && <EvenerMark testId="collapsed-rail-mark" />}
           </div>
         )}
       </div>

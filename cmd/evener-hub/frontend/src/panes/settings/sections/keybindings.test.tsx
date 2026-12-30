@@ -1960,11 +1960,12 @@ test("touch controls cancel, then save a complete shortcut without physical keys
 
 test.each([
   ["1", "Digit1"],
+  [".", "Period"],
   ["/", "Slash"],
-])("touch Shift + %s stores the physical key", async (label, code) => {
+])("touch Shift + %s checks conflicts before storing the physical key", async (label, code) => {
   vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
   try {
-    await wireEditableClient();
+    const client = await wireEditableClient();
     const user = userEvent.setup();
     renderEditor();
     await enterCapture("Focus the composer");
@@ -1975,6 +1976,12 @@ test.each([
     await user.selectOptions(key, within(key).getByRole("option", { name: label }));
     expect(keysOf(captureBox())).toEqual(["Shift", label]);
     await user.click(screen.getByRole("button", { name: "Save" }));
+    if (code === "Slash") {
+      const message = await within(rowFor("Focus the composer")).findByRole("alert");
+      expect(message.textContent).toContain("already runs");
+      expect(patchCallsOf(client)).toHaveLength(0);
+      return;
+    }
     await waitFor(() =>
       expect(keybindingsStore.getState().rawOverrides).toEqual([
         { action: ACTIONS.composerFocus, chord: `Shift+${code}` },

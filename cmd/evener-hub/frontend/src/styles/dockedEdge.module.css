@@ -12,13 +12,7 @@
   z-index: var(--z-raised);
   display: flex;
   align-items: center;
-  padding: var(--space-3);
-}
-
-@media (any-pointer: coarse) {
-  .chip {
-    padding: var(--space-2);
-  }
+  padding: var(--sidebar-toggle-inset, var(--space-3));
 }
 
 /* Lift a leaving pane out of the content row on its first exit frame so the
