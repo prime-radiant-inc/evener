@@ -1,6 +1,8 @@
 // The main session hosts one desktop toggle, even while inspecting an agent.
 // The footer counters and breadcrumb still target specific conversations.
-import { useLayoutEffect, useRef } from "react";
+
+import { useContext, useLayoutEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { create } from "zustand";
 import {
   activitySidebarOpenFor,
@@ -9,10 +11,11 @@ import {
   useActivitySidebarOpenFor,
   useActivitySidebarStore,
 } from "../../../shell/activitybar/activitySidebarStore";
+import { OverviewToggleHost } from "../../../shell/overviewToggleHost";
 import { openSearchPaletteFromTrigger } from "../../../shell/palette/paletteController";
 import { usePaneDocument } from "../../../shell/paneDocument";
 import { usePaneVisible } from "../../../shell/paneVisibility";
-import { OverviewIcon, SearchIcon } from "../../../shell/rail/railIcons";
+import { FindIcon, OverviewIcon, SearchIcon } from "../../../shell/rail/railIcons";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import { useWorkspaceStore, workspaceStore } from "../../../shell/workspace";
 import { IconButton } from "../../../widgets";
@@ -46,7 +49,8 @@ function FindInSessionButton({
   return (
     <IconButton
       label="Find in session"
-      icon={<SearchIcon />}
+      title="Find in this conversation"
+      icon={<FindIcon />}
       variant={variant}
       data-pane-id={paneId}
       onClick={() => requestFindInSession(sessionRef, { target: paneId })}
@@ -70,6 +74,7 @@ export function DesktopOverviewButton({
   paneId?: string;
   ownerName?: string;
 }) {
+  const host = useContext(OverviewToggleHost);
   const overviewOpen = useActivitySidebarStore((s) => s.open);
   const ownerRef = useActivitySidebarStore((s) => (s.open ? s.ref : s.dismissed?.ref));
   const trigger = useRef<HTMLButtonElement>(null);
@@ -126,7 +131,8 @@ export function DesktopOverviewButton({
       else open(target);
     },
   };
-  return <IconButton {...props} label={label} icon={<OverviewIcon />} variant="quiet" />;
+  const toggle = <IconButton {...props} label={label} icon={<OverviewIcon />} variant="quiet" />;
+  return host ? createPortal(toggle, host) : toggle;
 }
 
 export function MobileOverviewButton({ sessionRef, paneId }: { sessionRef: string; paneId?: string }) {

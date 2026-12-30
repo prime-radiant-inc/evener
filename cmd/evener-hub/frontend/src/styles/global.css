@@ -172,12 +172,19 @@ body {
   }
 }
 .harborProject{font-size:var(--font-size-activity);font-weight:450;letter-spacing:-.01em;color:var(--ink-mid)}
-.harborProject span{color:var(--ink-low);margin-inline:10px;font-weight:400}
+.harborProject span:first-child{display:inline-block;max-width:35%;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
+.harborProject span:last-child{color:var(--ink-low);margin-inline:10px;font-weight:400}
 .headerCadence{display:inline-flex;align-items:center;gap:7px;font:450 var(--font-size-caption)/1.3 var(--font-sans);color:var(--ink-mid);white-space:nowrap}
 .headerCadence[data-state="needs-you"]{color:var(--attention-ink)}
 .headerCadence[data-state="failed"]{color:var(--danger-ink)}
 .headerCadence:not([data-state="working"]) [role=img]{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-@container sessionHeader (max-width:680px){.headerCadence,.harborProject{display:none}}
+@container sessionHeader (max-width: 32em) {
+  .harborProject { display: none; }
+}
+@container sessionHeader (max-width: 26em) {
+  .headerCadence > [aria-hidden=true], .headerCadence svg { display: none; }
+  .headerCadence[data-state] [role=img] { position: static; width: auto; height: auto; clip-path: none; }
+}
 
 section[aria-label="Goal"] > div:first-child > span:first-child {
  text-transform:none;font:600 var(--font-size-activity)/1.45 var(--font-sans);letter-spacing:-.015em;color:var(--ink-hi)

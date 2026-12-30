@@ -150,7 +150,7 @@ export function PaneScaffold({
               {host && <span className="sessionHost">{host}</span>}
               {projectName && (
                 <span className="harborProject" aria-hidden="true">
-                  {projectName}
+                  <span>{projectName}</span>
                   <span>/</span>
                 </span>
               )}

@@ -543,6 +543,23 @@
     min-height: calc(var(--space-2) * 2 + var(--tap-min));
   }
 }
+/* Keep outgoing actions from crossing the stationary logo. */
+:where(aside[aria-hidden="true"]) .rail[data-desktop-list] .brand[data-shell-brand] { visibility: hidden; }
+/* The shell toggle stays at the outer edge while this header slides. */
+.rail[data-desktop-list] .header {
+  padding-inline: var(--space-3);
+}
+.rail[data-desktop-list] .brand[data-shell-brand] {
+  padding-left: calc(var(--rail-brand-inset) - var(--space-3));
+}
+.rail[data-desktop-list] .brand:has([data-rail-toggle]) {
+  padding-left: calc(var(--rail-brand-inset) - var(--speaker-avatar-size) - var(--space-2) - var(--space-3));
+}
+.rail[data-desktop-list] .brand [data-rail-toggle] {
+  position: absolute;
+  left: var(--sidebar-toggle-inset);
+  top: var(--sidebar-toggle-inset);
+}
 .rail[data-desktop-list] .filterRow {
   gap: 2px;
   margin-right: -4px;

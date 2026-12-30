@@ -24,6 +24,7 @@ import {
 } from "../../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../../shell/clientContext";
 import { resetFocusedActivityScopeForTests } from "../../../shell/focusedSession";
+import { OverviewToggleHost } from "../../../shell/overviewToggleHost";
 import { closePalette, paletteStore } from "../../../shell/palette/paletteController";
 import { registerPaneForTests } from "../../../shell/paneRegistry";
 import { setSessionArchived } from "../../../shell/rail/actions";
@@ -528,6 +529,24 @@ test("header Find asks the owning pane's conversation to open Find", async () =>
   await user.click(screen.getByRole("button", { name: "Find in session" }));
 
   expect(asked.result.current?.target).toBe("pane_header_find");
+});
+
+test("the desktop edge owns the same Overview button across open and close", async () => {
+  const user = userEvent.setup();
+  const host = document.createElement("div");
+  render(
+    <OverviewToggleHost.Provider value={host}>
+      <SessionInspectionActions sessionRef="ref_edge" paneId="pane_edge" />
+    </OverviewToggleHost.Provider>,
+  );
+  expect(screen.getByRole("button", { name: "Find in session" }).title).toBe("Find in this conversation");
+  const toggle = host.querySelector("button");
+  if (!toggle) throw new Error("missing edge toggle");
+  await user.click(toggle);
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  await user.click(toggle);
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  expect(host.firstElementChild).toBe(toggle);
 });
 
 test("desktop header pairs Find with one conversation-scoped Overview toggle", () => {

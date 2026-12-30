@@ -132,11 +132,12 @@ describe("hide / show", () => {
     const chipBar = show.closest("[data-rail-chip]");
     expect(chipBar?.contains(show)).toBe(true);
     expect(chipBar?.querySelectorAll("button")).toHaveLength(1);
-    expect(chipBar?.contains(screen.getByTestId("collapsed-rail-mark"))).toBe(true);
+    const mark = screen.getByTestId("rail-mark");
+    expect(show.nextElementSibling).toBe(mark);
     expect(show.getAttribute("aria-pressed")).toBe("false");
 
     await user.click(show);
-    expect(screen.queryByTestId("collapsed-rail-mark")).toBeNull();
+    expect(show.nextElementSibling).toBe(mark);
     expect(show.getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "Hide sidebar" })).toBe(show);
     expect(prefsStore.getState().sidebarHidden).toBe(false);
@@ -330,7 +331,7 @@ describe("desktop dock visibility", () => {
     const mark = screen.getByTestId("rail-mark");
     for (let i = 0; i < 3; i++) {
       const frame = screen.getByRole("complementary", { name: "Sessions" });
-      expect(frame.contains(mark)).toBe(true);
+      expect(screen.getByRole("button", { name: /hide sidebar/i }).nextElementSibling).toBe(mark);
       fireEvent.click(screen.getByRole("button", { name: /hide sidebar/i }));
       expect(frame.hasAttribute("inert")).toBe(true);
       expect(screen.getByTestId("rail-mark")).toBe(mark);

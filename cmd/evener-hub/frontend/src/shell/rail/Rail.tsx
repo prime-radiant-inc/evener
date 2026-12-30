@@ -538,6 +538,7 @@ function PinnedRailSection(props: PinnedRailSectionProps) {
 }
 
 export interface RailProps {
+  shellBrand?: boolean;
   onHide?: () => void;
   width?: number;
   onWidthChange?: (width: number) => void;
@@ -595,6 +596,7 @@ export function archiveSessionIdentity(session: NavigationSessionSummary): strin
 }
 
 function NavigationRail({
+  shellBrand = false,
   onHide,
   width,
   onWidthChange,
@@ -1550,8 +1552,8 @@ function NavigationRail({
       {(showBrand || isMobile) && (
         <div className={CLASS.header} data-testid="rail-header">
           {showBrand && (
-            <div data-testid="rail-brand" className={CLASS.brand}>
-              <EvenerMark className={CLASS.mark} testId="rail-mark" />
+            <div data-testid="rail-brand" data-shell-brand={shellBrand || undefined} className={CLASS.brand}>
+              {!shellBrand && <EvenerMark className={CLASS.mark} testId="rail-mark" />}
               {!iPhoneHost() && (
                 <span data-testid="rail-wordmark" className={CLASS.wordmark}>
                   evener
@@ -1562,6 +1564,7 @@ function NavigationRail({
                 {onHide ? (
                   <IconButton
                     data-rail-toggle=""
+                    aria-pressed="true"
                     label="Hide sidebar"
                     icon={<SidebarIcon />}
                     variant="quiet"

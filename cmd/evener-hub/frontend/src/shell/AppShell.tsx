@@ -65,6 +65,7 @@ import { StackHost } from "./mobile/StackHost";
 import { MobileOverlayPortalProvider } from "./mobileOverlayPortal";
 import { NeedsYouProvider, useNeedsYou } from "./NeedsYouProvider";
 import { NotFound } from "./NotFound";
+import { OverviewToggleHost } from "./overviewToggleHost";
 import { CommandPalette } from "./palette/CommandPalette";
 import {
   openPalette,
@@ -1035,6 +1036,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     if (routeDeferred !== isRouteDeferred()) publishRoutePlacement();
   });
 
+  const [overviewHost, setOverviewHost] = useState<HTMLDivElement | null>(null);
   const [mobileOverlayHost, setMobileOverlayHost] = useState<HTMLDivElement | null>(null);
 
   return (
@@ -1080,9 +1082,14 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
                 // the sidebar or drop the column's sizing the moment it opens.
                 <div className={styles.workspaceColumn} data-testid="workspace-column">
                   <div className={styles.workspaceHost} data-testid="workspace-host">
-                    <DockRegion />
+                    <OverviewToggleHost.Provider value={overviewHost}>
+                      <DockRegion />
+                    </OverviewToggleHost.Provider>
                   </div>
                 </div>
+              )}
+              {viewportReady && !isMobile && route !== null && (
+                <div ref={setOverviewHost} data-overview-chip="" className={styles.overviewToggle} />
               )}
               {/* Desktop: the activity sidebar is the zoom system's triage surface,
                 a right shell region scoped to the session being read. Mobile

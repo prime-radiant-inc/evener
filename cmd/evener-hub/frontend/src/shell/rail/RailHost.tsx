@@ -60,6 +60,7 @@ function DesktopRailFrame({
   const frame = offscreen ? `${CLASS.railFrame} ${CLASS.railFrameExiting}` : CLASS.railFrame;
   const rail = (
     <Rail
+      shellBrand={!drawer}
       {...(drawer ? { onHide: drawer.close } : {})}
       width={sidebarWidth}
       {...(drawer ? {} : { onWidthChange: (width: number) => prefsStore.getState().setSidebarWidth(width) })}
@@ -274,7 +275,7 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
               aria-pressed={overlay ? undefined : !effectiveHidden}
               aria-expanded={overlay ? drawerOpen : undefined}
             />
-            {effectiveHidden && <EvenerMark testId="collapsed-rail-mark" />}
+            <EvenerMark testId="rail-mark" />
           </div>
         )}
       </div>

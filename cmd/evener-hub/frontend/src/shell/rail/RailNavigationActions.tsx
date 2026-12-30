@@ -50,6 +50,7 @@ export function RailNavigationActions() {
           data-testid="rail-search"
           data-search-trigger="true"
           label="Search"
+          title="Search across sessions"
           icon={<SearchIcon />}
           variant="quiet"
           size="md"

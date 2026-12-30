@@ -60,7 +60,7 @@
 /* Session toggles sit at opposite pane edges at every reading width.
  * The leading inset also accounts for the logo when Sessions is closed. */
 .pane[data-pane-scaffold-root^="session:"] > .header {
-  padding-right: var(--sidebar-toggle-inset, var(--space-3));
+  padding-right: max(var(--collapsed-overview-inset, 0px), var(--sidebar-toggle-inset, var(--space-3)));
 }
 
 /* The launch page has no panel toggles of its own. */

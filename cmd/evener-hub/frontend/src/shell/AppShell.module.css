@@ -46,19 +46,23 @@
   overflow-x: clip;
   --sidebar-toggle-inset: var(--space-3);
   --collapsed-chip-inset: calc(var(--sidebar-toggle-inset) * 2 + var(--space-6));
+  --rail-brand-inset: calc(var(--collapsed-chip-inset) + var(--speaker-avatar-size) + var(--space-2));
   --collapsed-rail-inset: 0px;
   --collapsed-overview-inset: 0px;
 }
 
-.content:has(> [data-rail-chip]) {
-  --collapsed-rail-inset: var(--collapsed-chip-inset);
+.overviewToggle {
+  background: var(--paper);
+  composes: chip from "../styles/dockedEdge.module.css";
+  right: 0;
 }
+.overviewToggle:empty { display: none; }
 
 .content:has(> [data-rail-chip][data-collapsed]) {
-  --collapsed-rail-inset: calc(var(--collapsed-chip-inset) + var(--speaker-avatar-size) + var(--space-2));
+  --collapsed-rail-inset: var(--rail-brand-inset);
 }
 
-.content:has(> [data-overview-chip]) {
+.content:has(> [data-overview-chip] [aria-pressed="false"]) {
   --collapsed-overview-inset: var(--collapsed-chip-inset);
 }
 

@@ -47,6 +47,7 @@ import { chromeStore } from "../chromeStore";
 import { SPLIT_READING_WIDTH, useDesktopEdges } from "../desktopEdges";
 import { EdgeResizeHandle } from "../EdgeResizeHandle";
 import { useMobileOverlayPortalHost } from "../mobileOverlayPortal";
+import { OverviewIcon } from "../rail/railIcons";
 import { openSessionByRef } from "../sessionPlacement";
 import { ScopeCrumbs } from "../statusbar/ScopeCrumbs";
 import { deriveScope } from "../statusbar/statusScope";
@@ -483,7 +484,9 @@ export function ActivitySidebar({
       <IconButton
         ref={hideButton}
         label="Hide Overview"
-        icon={<X size={19} />}
+        icon={mobile ? <X size={19} /> : <OverviewIcon />}
+        aria-pressed={mobile ? undefined : true}
+        data-overview-toggle={mobile ? undefined : ""}
         variant="quiet"
         size="md"
         onClick={close}

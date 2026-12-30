@@ -26,13 +26,6 @@
   box-shadow: none;
 }
 
-/* Closed desktop Overview: the Show chip docks at the top-right edge, mirroring
- * the rail's Show chip so both sidebars collapse to the same gesture. */
-.chipBar {
-  composes: chip from "../../styles/dockedEdge.module.css";
-  right: 0;
-}
-
 /* Lift the leaving pane out of the content row on its first exit frame. The
  * compound selector keeps the frame absolute even though .sidebar's own
  * position: relative (the resize handle's anchor) has equal specificity. */
@@ -455,3 +448,10 @@ button[data-overview-dismiss]:hover:not(:disabled):not([aria-disabled="true"]) {
 }
 .taskProgress::-webkit-progress-bar {background: var(--edge)}
 .taskProgress::-webkit-progress-value {background: var(--accent)}
+
+.sidebar[data-overview-overlay] .head {
+  padding-right: var(--sidebar-toggle-inset);
+}
+:global([data-overview-chip]):not(:empty) ~ .sidebar:not([data-overview-overlay]) .head {
+  padding-right: var(--collapsed-chip-inset);
+}
