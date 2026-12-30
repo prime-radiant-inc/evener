@@ -13,13 +13,103 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	apilog "primeradiant.com/evener/llm/apilog"
 	"primeradiant.com/evener/llm/registry"
 )
+
+// TestSession_OpenAIResponsesContinuationPhase9FallbackReplaySanitizesMalformedToolCall
+// is the anchor-rejection pin on a real dispatch: the session plans a delta
+// against a registry client, the endpoint answers previous_response_not_found,
+// and the session retries exactly once with the full history it kept in the
+// call frame — no sidecar on the request — sanitizing the malformed tool call
+// it replays.
+func TestSession_OpenAIResponsesContinuationPhase9FallbackReplaySanitizesMalformedToolCall(t *testing.T) {
+	dir := t.TempDir()
+	const malformedArgs = `{"value": broken`
+
+	url, recorded := recordContinuationRequests(t, func(w http.ResponseWriter, requestIndex int, body []byte) {
+		switch requestIndex {
+		case 1:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"message":"Previous response not found","code":"previous_response_not_found","type":"invalid_request_error"}}`))
+		case 2:
+			writeContinuationAnswer(t, w, "resp_phase9_done", "call_phase9_done", "phase 9 sanitizer recovered")
+		default:
+			t.Errorf("unexpected request %d body: %s", requestIndex, string(body))
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+
+	instances := map[string]registry.Provider{"openai": openaiInstance(url)}
+	dispatch := registryClientAt(t, dir, instances, []string{"openai"})
+	client := registryClientAt(t, dir, instances, nil, &phase9PlanningOpenAIAdapter{inner: dispatch})
+
+	sess := newResponsesSession(t, client, resolveClientProfile(t, client, "openai/gpt-5.4"), responsesContinuationConfig(dir))
+	defer sess.Close()
+	drainSessionEvents(sess)
+
+	anchor := phase9MatchingAnchor("resp_phase9_sanitizer")
+	anchor.Message = llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
+		Kind: llm.ContentToolCall,
+		ToolCall: &llm.ToolCallData{
+			ID:        "call_phase9_bad",
+			Name:      "my_strict_tool",
+			Type:      "function",
+			Arguments: []byte(malformedArgs),
+		},
+	}}}
+	sess.history = append(sess.history,
+		schema.NewTurn(schema.TurnUserInput, llm.User("phase9 prior user marker")),
+		anchor,
+		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("call_phase9_bad", "my_strict_tool", map[string]any{
+			"is_error": true,
+			"message":  "invalid tool arguments JSON",
+		}, true)),
+	)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	got, err := sess.ProcessInput(ctx, "phase9 current user marker", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if got != "phase 9 sanitizer recovered" {
+		t.Fatalf("ProcessInput output = %q, want recovered message", got)
+	}
+
+	bodies := recorded()
+	if len(bodies) != 2 {
+		t.Fatalf("OpenAI Responses request count = %d, want 2", len(bodies))
+	}
+
+	first := decodeResponsesRequest(t, bodies[0])
+	if first["previous_response_id"] != "resp_phase9_sanitizer" {
+		t.Fatalf("first request previous_response_id = %#v, want resp_phase9_sanitizer", first["previous_response_id"])
+	}
+	if call := findResponsesItem(t, responsesInputItems(t, first), "function_call", "call_id", "call_phase9_bad"); call != nil {
+		t.Fatalf("delta request replayed pre-anchor malformed function_call: %#v", call)
+	}
+
+	second := decodeResponsesRequest(t, bodies[1])
+	if _, ok := second["previous_response_id"]; ok {
+		t.Fatalf("full-history fallback request must not carry previous_response_id: %s", string(bodies[1]))
+	}
+	input := responsesInputItems(t, second)
+	replayedCall := findResponsesItem(t, input, "function_call", "call_id", "call_phase9_bad")
+	if replayedCall == nil {
+		t.Fatalf("fallback request missing replayed function_call for call_phase9_bad: %#v", input)
+	}
+	if gotArgs, _ := replayedCall["arguments"].(string); gotArgs != "{}" {
+		t.Fatalf("fallback malformed function_call arguments = %q, want {}", gotArgs)
+	}
+	if output := findResponsesItem(t, input, "function_call_output", "call_id", "call_phase9_bad"); output == nil {
+		t.Fatalf("fallback request missing linked function_call_output for call_phase9_bad: %#v", input)
+	}
+}
 
 // TestSession_TranscriptAPILogSeparationAndAttemptGroupJoin drives two attempts
 // into one group — a continuation delta the endpoint rejects, then the
@@ -46,18 +136,7 @@ func TestSession_TranscriptAPILogSeparationAndAttemptGroupJoin(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":{"message":"wire_response_sentinel: Previous response not found","code":"previous_response_not_found","type":"invalid_request_error"}}`))
 		default:
-			w.Header().Set("Content-Type", "text/event-stream")
-			flusher, _ := w.(http.Flusher)
-			args := mustJSON(t, map[string]any{
-				"content": "full-history retry answered",
-				"next":    "send_and_end_turn",
-				"output": map[string]any{
-					"message":   "",
-					"data":      map[string]any{},
-					"artifacts": []string{},
-				},
-			})
-			writeResponsesFunctionCall(t, w, flusher, "resp_phase5b", "call_phase5b", "communicate", args)
+			writeContinuationAnswer(t, w, "resp_phase5b", "call_phase5b", "full-history retry answered")
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -74,18 +153,7 @@ func TestSession_TranscriptAPILogSeparationAndAttemptGroupJoin(t *testing.T) {
 	}
 	client.Use(apiLogger)
 
-	sess, err := NewSession(client, withTestSessionNamer(client, resolveClientProfile(t, client, "openai/gpt-5.4")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:                    dir,
-		OpenAIResponsesContinuation: "auto",
-		testOnly: testConfig{
-			responsesContinuationSupportRegistry: map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport{
-				llm.ResponsesEndpointFamilyOpenAIPublic: phase4DIEnabledSupport(),
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newResponsesSession(t, client, resolveClientProfile(t, client, "openai/gpt-5.4"), responsesContinuationConfig(dir))
 	drainSessionEvents(sess)
 	sess.history = append(sess.history,
 		schema.NewTurn(schema.TurnUserInput, llm.User("phase5b prior user marker")),
@@ -192,4 +260,35 @@ func TestSession_TranscriptAPILogSeparationAndAttemptGroupJoin(t *testing.T) {
 	if assistant.ResponseProtocol != registry.ProtocolOpenAIResponses {
 		t.Fatalf("assistant ResponseProtocol = %q, want %q", assistant.ResponseProtocol, registry.ProtocolOpenAIResponses)
 	}
+}
+
+// phase9PlanningOpenAIAdapter dispatches through a second registry client —
+// the transport is the real Responses protocol — while restating the plan's
+// fingerprints as the phase-4d fixture anchors carry them, so the anchor the
+// test plants is the one the session selects.
+type phase9PlanningOpenAIAdapter struct {
+	inner *llm.Client
+}
+
+func (a *phase9PlanningOpenAIAdapter) Name() string { return "openai" }
+
+func (a *phase9PlanningOpenAIAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	return a.inner.Complete(ctx, req)
+}
+
+func (a *phase9PlanningOpenAIAdapter) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
+	return a.inner.Stream(ctx, req)
+}
+
+func (a *phase9PlanningOpenAIAdapter) PlanResponsesContinuation(req llm.Request) (llm.ResponsesContinuationPlan, error) {
+	plan, err := a.inner.PlanResponsesContinuation(context.Background(), req)
+	if err != nil {
+		return plan, err
+	}
+	fixture := phase4DIContinuationPlan(req)
+	plan.RequestFingerprint = fixture.RequestFingerprint
+	plan.StorageScopeFingerprint = fixture.StorageScopeFingerprint
+	plan.StoragePolicyLabel = fixture.StoragePolicyLabel
+	plan.ContinuationStorageAllowed = fixture.ContinuationStorageAllowed
+	return plan, nil
 }
