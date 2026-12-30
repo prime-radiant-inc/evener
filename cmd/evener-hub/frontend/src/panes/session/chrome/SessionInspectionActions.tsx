@@ -182,10 +182,5 @@ export function SessionInspectionActions({
       </>
     );
   }
-  return (
-    <>
-      <FindInSessionButton sessionRef={sessionRef} paneId={paneId} variant="quiet" />
-      <DesktopOverviewButton sessionRef={sessionRef} paneId={paneId} ownerName={ownerName} />
-    </>
-  );
+  return <DesktopOverviewButton sessionRef={sessionRef} paneId={paneId} ownerName={ownerName} />;
 }

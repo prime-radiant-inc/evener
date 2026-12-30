@@ -1359,7 +1359,7 @@ test("desktop session panes own separate location and activity footers", async (
   expect(activitySidebarStore.getState()).toMatchObject({ open: true, tab: "jobs" });
 });
 
-test("same-session pane headers keep Find per pane and offer no Overview action", async ({ onTestFinished }) => {
+test("same-session panes retain their own menus without duplicating search", async ({ onTestFinished }) => {
   vi.mocked(ComposerModule.Composer).mockRestore();
   vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
   onTestFinished(stubSessionSlots);
@@ -1388,9 +1388,7 @@ test("same-session pane headers keep Find per pane and offer no Overview action"
       marker.getAttribute("data-pane-id"),
     ),
   ).toEqual(["overview-first", "overview-second"]);
-  const headers = await screen.findAllByRole("button", { name: "Find in session" });
-  expect(headers).toHaveLength(2);
-  expect(headers.map((header) => header.getAttribute("data-pane-id"))).toEqual(["overview-first", "overview-second"]);
+  expect(screen.queryAllByRole("button", { name: "Find in session" })).toEqual([]);
   expect(screen.queryAllByRole("button", { name: "Overview" })).toEqual([]);
 });
 

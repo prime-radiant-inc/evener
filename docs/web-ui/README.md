@@ -324,7 +324,7 @@ opens from ⌘F / Ctrl+F while that conversation holds the keyboard, from `/find
 in the composer, from the command palette's **In session** results or **Find in
 session** header action, and from **Find in session…** in embedded cascade
 column menus (ordinary session composers omit Find from `Session actions` at
-every viewport height because the header owns inspection, and cascade menus also
+every viewport height because the palette covers transcript search, and cascade menus also
 omit it when the viewport is too short for the menu to hold it without
 scrolling; `/find` and the chord remain). `/find` is a session command, so the
 palette does not run it: typing it there hands it to the composer, as for every

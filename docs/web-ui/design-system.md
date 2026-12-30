@@ -215,12 +215,12 @@ losing the conversation that made the evidence relevant.
   but separates reading from scanning. Shared size and width preferences remain available.
   Phones reflow speaker rows, controls and evidence rather than shrinking a desktop page;
   wide evidence scrolls within its surface instead of widening the page or shrinking targets.
-- **Keep session reading controls in the header.** On desktop, Find in session occupies the
-  session pane header's action slot as an icon-only secondary square; below 900px, ordinary
+- **Use one search control.** Desktop Search (Mod+K) includes the focused transcript.
+  Mod+F opens its find bar directly. Below 900px, ordinary
   touch session headers carry Search (opening the command palette in search-first mode, §9)
   beside Overview as 44px icon controls (§12, §13), while single-pane `/thread/{ref}` share
   links keep direct Find in session. On desktop, the ordinary composer menu leaves Find to the
-  header and Overview to the sidebar's Hide/Show control, and retains Verbosity, turn verbs, and
+  palette and Overview to the sidebar's Hide/Show control, and retains Verbosity, turn verbs, and
   session management. Rail and embedded-column menus keep their existing inspection access.
   Mobile session titles align left; see §13 for Sessions, Board, and Back placement across
   non-gutter and edge-gutter layouts.
@@ -1710,7 +1710,7 @@ command or help modes. In this mode `pickDefaultActiveIndex` prefers
 an In session match, then a direct Live, Past, or message result. It
 skips indirect grouping rows in that pass. While hub results are pending,
 it waits before falling back to an exact command or older history.
-Desktop session headers and single-pane `/thread/{ref}` share links keep direct `Find in
+On phones, standalone `/thread/{ref}` share links keep direct `Find in
 session`.
 
 Inside a focused session, the palette's `In session` section mounts its own standalone
@@ -2071,7 +2071,7 @@ chrome sits:
 | **Overview toggle** | Closed: top-right workspace chrome (`Show Overview`). Open: Overview header inner-left seam (`Hide Overview`). | Session top-bar trailing cluster (`Overview`); full-screen Overview header trailing (`Hide Overview`). | Session top-bar trailing cluster (`Overview`); full-screen Overview header trailing (`Hide Overview`). | Stacked directly above the bottom-most `SidebarIcon` slot in conversation and Overview modes; mobile Overview omits its in-header close button. |
 | **Settings** | Rail header cluster. | Board header cluster. | Sessions drawer header trailing (`headerActions`). | Single-pane Sessions drawer: edge gutter above `Hide Sessions` (native adds `Hubs` between `New session` and `Settings`). Split landscape: docked Board header. |
 | **New session (`+`)** | Sticky floating `.newSessionRow` FAB at bottom-right of Rail scroll body (aligns with docked composer Send on wide iPad). | Sticky floating `.newSessionRow` FAB at bottom-right of Board scroll body, aligned with adjacent composer Send. | Sticky floating `.newSessionRow` FAB at bottom-right of drawer scroll body; rows scroll underneath and clear it at maximum scroll. | Single-pane Sessions drawer: quiet `+` action in the edge gutter above `Settings`/`Hubs` (`hideCreateAction`). Split landscape: floating FAB in docked Board. |
-| **Search / Find** | Rail header `Search` (`Mod+K`); session header direct `Find in session` (`Mod+F`). | Inline filter box in Board (plus Board header `Search` `rail-search` on `FINE_HOVER_POINTER_QUERY`); session/workspace top-bar `Search` opens Command Palette (`searchFirst`, §9). | Inline filter box in drawer (plus drawer header `Search` `rail-search` on `FINE_HOVER_POINTER_QUERY`); session/workspace top-bar `Search` opens Command Palette (`searchFirst`, §9). Single-pane `/thread/{ref}` keeps direct `Find in session`. | Edge gutter above `Overview` on conversations (or above `Sessions`/`Board` on Welcome and workspace pages), appearing below `Back` when `Back` is available and opening Command Palette (`searchFirst`, §9). |
+| **Search / Find** | Rail header `Search` (`Mod+K`); keyboard `Find in session` (`Mod+F`). | Inline filter box in Board (plus Board header `Search` `rail-search` on `FINE_HOVER_POINTER_QUERY`); session/workspace top-bar `Search` opens Command Palette (`searchFirst`, §9). | Inline filter box in drawer (plus drawer header `Search` `rail-search` on `FINE_HOVER_POINTER_QUERY`); session/workspace top-bar `Search` opens Command Palette (`searchFirst`, §9). Single-pane `/thread/{ref}` keeps direct `Find in session`. | Edge gutter above `Overview` on conversations (or above `Sessions`/`Board` on Welcome and workspace pages), appearing below `Back` when `Back` is available and opening Command Palette (`searchFirst`, §9). |
 | **Back** | Browser history / cascade return. | Pane top-bar leading when a real destination exists (beside `Board` when collapsed). | Pane top-bar leading when a real destination exists: replaces `Sessions` on session panes; coexists with trailing `Sessions` on non-session panes such as Settings and New session. | Edge gutter top slot above `Search` whenever the active pane has a return destination. |
 | **Evener mark** | Docked Rail header top-left (`x = 16px`, row 1). Collapsed: leads `Show sidebar` chip at `x = 16px`. | Docked Board header top-left (`x = 16px`, row 1). Collapsed: leads `StackHost` top bar at `x = 16px`. | Leads `StackHost` top bar and native `SessionHeader` at `x = 16px` ahead of controls, and leads the non-gutter `Sessions` drawer via `Sheet` `headerLeading`. | Pinned `.compactBrandBar` above the inline filter inside the headerless edge-gutter drawer; leads `StackHost` top bar whenever the docked Board is hidden. |
 

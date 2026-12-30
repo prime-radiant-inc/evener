@@ -275,6 +275,7 @@
 .pane[data-pane-scaffold-root^="session:"]>.header{container:sessionHeader / inline-size;min-height:56px;gap:14px}
 .pane[data-pane-scaffold-root^="session:"] .title{font-size:calc(17px * var(--font-scale));letter-spacing:-.025em;line-height:1.4}
 .pane[data-pane-scaffold-root^="session:"] .actions{gap:5px}
+.pane[data-pane-scaffold-root^="session:"] .actions:empty { display: none; }
 
 /* The active agent supplies its own header. */
 :global([data-agent-header]) .pane[data-pane-scaffold-root="cascade"]::before {

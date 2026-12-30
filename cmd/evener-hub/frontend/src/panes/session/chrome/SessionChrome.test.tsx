@@ -521,16 +521,6 @@ test("Session actions offers Find as soon as the mounted menu has room for its r
   expect(asked.result.current).toBeDefined();
 });
 
-test("header Find asks the owning pane's conversation to open Find", async () => {
-  const user = userEvent.setup();
-  const asked = renderHook(() => useFindRequest("ref_header_find", "pane_header_find"));
-  render(<SessionInspectionActions sessionRef="ref_header_find" paneId="pane_header_find" />);
-
-  await user.click(screen.getByRole("button", { name: "Find in session" }));
-
-  expect(asked.result.current?.target).toBe("pane_header_find");
-});
-
 test("the desktop edge owns the same Overview button across open and close", async () => {
   const user = userEvent.setup();
   const host = document.createElement("div");
@@ -539,7 +529,7 @@ test("the desktop edge owns the same Overview button across open and close", asy
       <SessionInspectionActions sessionRef="ref_edge" paneId="pane_edge" />
     </OverviewToggleHost.Provider>,
   );
-  expect(screen.getByRole("button", { name: "Find in session" }).title).toBe("Find in this conversation");
+  expect(screen.queryByRole("button", { name: "Find in session" })).toBeNull();
   const toggle = host.querySelector("button");
   if (!toggle) throw new Error("missing edge toggle");
   await user.click(toggle);
@@ -549,15 +539,10 @@ test("the desktop edge owns the same Overview button across open and close", asy
   expect(host.firstElementChild).toBe(toggle);
 });
 
-test("desktop header pairs Find with one conversation-scoped Overview toggle", () => {
+test("desktop header supplies only the conversation-scoped Overview toggle", () => {
   render(<SessionInspectionActions sessionRef="ref_header_order" paneId="pane_header_order" />);
-  const find = screen.getByRole("button", { name: "Find in session" });
-
   const overview = screen.getByRole("button", { name: "Show Overview" });
-  expect(screen.getAllByRole("button")).toEqual([find, overview]);
-  expect(find.textContent).toBe("");
-  expect(find.querySelector("svg")).toBeTruthy();
-  expect(find.getAttribute("data-pane-id")).toBe("pane_header_order");
+  expect(screen.getAllByRole("button")).toEqual([overview]);
   expect(overview.getAttribute("data-pane-id")).toBe("pane_header_order");
   expect(overview.getAttribute("aria-pressed")).toBe("false");
 });
