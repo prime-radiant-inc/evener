@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/llm/registry"
@@ -168,5 +169,36 @@ func TestPastEntryThread_DefaultReasoningEffort(t *testing.T) {
 				t.Fatalf("DefaultReasoningEffort = %q, want %q", thread.Evener.DefaultReasoningEffort, tc.want)
 			}
 		})
+	}
+}
+
+// A past session's read carries the sandbox mode and network setting its meta
+// persisted (S15), so the Session sheet's Access section reads the same after
+// the session ends as while it ran.
+func TestPastThreadReadCarriesThePersistedAccess(t *testing.T) {
+	cfg, sessionID, _ := seedPastSessionWithTasks(t, nil)
+	entry, ok := cfg.Past.Find(sessionID)
+	if !ok {
+		t.Fatal("past entry not found")
+	}
+	networkOff := false
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) {
+		meta.Config.Sandbox = "restricted"
+		meta.Config.SandboxNet = &networkOff
+	})
+
+	thread := requirePastEntryThread(t, cfg, entry, false)
+	want := appwire.ThreadAccess{Sandbox: "restricted", Network: false}
+	if got := thread.Evener.Access; got == nil || *got != want {
+		t.Fatalf("past access = %+v, want %+v", got, want)
+	}
+
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) {
+		meta.Config.Sandbox = ""
+		meta.Config.SandboxNet = nil
+	})
+	thread = requirePastEntryThread(t, cfg, entry, false)
+	if got := thread.Evener.Access; got == nil || *got != (appwire.ThreadAccess{Sandbox: "off", Network: true}) {
+		t.Fatalf("unsandboxed past access = %+v, want off with the network on", got)
 	}
 }
