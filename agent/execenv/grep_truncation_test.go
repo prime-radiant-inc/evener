@@ -2,12 +2,16 @@ package execenv
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/searchresult"
@@ -286,5 +290,244 @@ func TestGrepStreamTruncatesOversizedContextToItsByteShare(t *testing.T) {
 	}
 	if notes != "" {
 		t.Errorf("context truncation raised a result note %q, want none: the whole output fits the budget", notes)
+	}
+}
+
+// ctxOmissionPattern captures the count a context-truncation marker reports.
+var ctxOmissionPattern = regexp.MustCompile(`^\[\.\.\. (\d+) bytes omitted \.\.\.\]`)
+
+// TestTruncateContextLineReportsTheBytesItRemoves pins the omission count to
+// the bytes the marker actually replaced. The marker's own length depends on
+// the digit width of the count it reports, so a count computed from a
+// one-digit placeholder while the tail is sliced with the final marker's
+// length removes one more byte than it admits: a 150-byte line trimmed to 100
+// reported 75 omitted but dropped 76.
+func TestTruncateContextLineReportsTheBytesItRemoves(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ n, keep int }{
+		{150, 100},
+		{128, 64},
+		{1000, 100},
+		{1500, 200},
+		{20000, 32},
+		{1000, 20}, // no room for any tail: the marker alone, disclosing all of it
+	} {
+		text := strings.Repeat("x", tc.n)
+		out := truncateContextLine([]byte(text), tc.keep)
+		m := ctxOmissionPattern.FindStringSubmatch(out)
+		if m == nil {
+			t.Fatalf("truncateContextLine(%d-byte line, keep %d) = %q, want an omission marker", tc.n, tc.keep, out)
+		}
+		reported, err := strconv.Atoi(m[1])
+		if err != nil {
+			t.Fatalf("truncateContextLine(%d-byte line, keep %d): unparsable count %q", tc.n, tc.keep, m[1])
+		}
+		removed := tc.n - (len(out) - len(m[0]))
+		if reported != removed {
+			t.Fatalf("truncateContextLine(%d-byte line, keep %d) reports %d bytes omitted but removes %d (%q)", tc.n, tc.keep, reported, removed, out)
+		}
+	}
+}
+
+// TestGrepWholeFileFeedEmitsBeforeContextWhole pins the in-memory scan's
+// before-context against the streaming bound: a file read whole holds its
+// lines as views of the caller's buffer, so a long context line is emitted in
+// full, bounded only by the retained-output budget the emitted row already
+// answers to. The per-line clipping is the streaming windows' own necessity —
+// their buffer scrolls, so the context ring there must own, and bound, what
+// it holds.
+func TestGrepWholeFileFeedEmitsBeforeContextWhole(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("x", 1<<20) // past the per-line share context_lines=10 allots, well under the retained cap
+	a, err := newGrepAccum("needle", false, 100, "content", 10)
+	if err != nil {
+		t.Fatalf("newGrepAccum: %v", err)
+	}
+	if a.feed("log.jsonl", []byte(long+"\nneedle\n")) {
+		t.Fatal("a two-line file stopped the walk")
+	}
+	out := a.finish()
+	if !strings.Contains(out, "-1-"+long) {
+		t.Fatalf("the whole-file scan clipped its before-context line: %d-byte output", len(out))
+	}
+	if strings.Contains(out, "bytes omitted") {
+		t.Fatalf("the whole-file scan disclosed a context clip that never happened: %q", out[:min(len(out), 120)])
+	}
+
+	// The streaming windows are the other policy, and must stay so: their
+	// views die with the window that holds them, so the context ring owns a
+	// copy clipped to its share — the clip the marker discloses.
+	path := filepath.Join(t.TempDir(), "corpus.txt")
+	if err := os.WriteFile(path, []byte(long+"\nneedle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	streamed, err := newGrepAccum("needle", false, 100, "content", 10)
+	if err != nil {
+		t.Fatalf("newGrepAccum: %v", err)
+	}
+	if _, err := streamed.feedLargeFile(t.Context(), f); err != nil {
+		t.Fatalf("feedLargeFile: %v", err)
+	}
+	streamedOut := streamed.finish()
+	if !strings.Contains(streamedOut, "needle") {
+		t.Fatalf("the streaming scan lost the match: %q", streamedOut[:min(len(streamedOut), 120)])
+	}
+	if !strings.Contains(streamedOut, "bytes omitted") {
+		t.Fatalf("the streaming scan stopped clipping its held before-context: %d-byte output", len(streamedOut))
+	}
+}
+
+// floodFixture writes an executable that emits record bytes from a file whose
+// size exceeds the 8 MiB capture cap, standing in for a ripgrep search whose
+// stdout is a real record stream too large to hold.
+func floodFixture(t *testing.T, dir, name string, record []byte, minBytes int) (
+	string, string,
+) {
+	t.Helper()
+	rec := filepath.Join(dir, name+".records")
+	var buf bytes.Buffer
+	for buf.Len() < minBytes {
+		buf.Write(record)
+	}
+	if err := os.WriteFile(rec, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nexec cat " + shellQuotePath(rec) + "\n"
+	exe := filepath.Join(dir, name)
+	writeExecFixture(t, exe, script)
+	return exe, rec
+}
+
+// shellQuotePath single-quotes a fixture path for the sh fixture scripts; the
+// paths the tests mint carry no quotes, so the simple wrap is exact.
+func shellQuotePath(p string) string { return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'" }
+
+// TestGrepArmsDiscloseByteTruncationTheSameWay runs the same fixture through
+// both grep arms and requires the same byte-truncation DISCLOSURE: the same note
+// after the blank-line separator. The result SETS differ by design — on an
+// overflow the rg arm parses ripgrep's own retained records so it keeps
+// ripgrep's exclusion rules, while the native arm walks with its own (#4621 M2)
+// — so equality of entries is deliberately not required. Before the round-1 fix
+// the rg arm emitted no note at all while the native arm did.
+func TestGrepArmsDiscloseByteTruncationTheSameWay(t *testing.T) {
+	// Not parallel: shrinks the package-wide grepRetainedBytes budget.
+	root := t.TempDir()
+	const files = 6
+	// Each matching line is long, so a handful of retained lines already cross
+	// the shrunken byte budget.
+	line := strings.Repeat("n", 200) + "NEEDLE"
+	for i := 1; i <= files; i++ {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("f%02d.txt", i)), []byte(line+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	origRetained := grepRetainedBytes
+	grepRetainedBytes = 512
+	t.Cleanup(func() { grepRetainedBytes = origRetained })
+
+	// Native arm: ripgrep unavailable, so the walk itself applies the budget.
+	nativeEnv := NewLocalExecutionEnvironment(root)
+	defer nativeEnv.Cleanup()
+	nativeEnv.lookPath = func(string) (string, error) { return "", errors.New("rg unavailable") }
+	nativeOut, err := nativeEnv.Grep(context.Background(), "NEEDLE", root, "", false, 1_000_000, "content")
+	if err != nil {
+		t.Fatalf("native arm: %v", err)
+	}
+	if !strings.Contains(nativeOut, "retained-output cap") {
+		t.Fatalf("native arm did not disclose the byte truncation: %q", nativeOut)
+	}
+
+	// rg arm: a fake rg whose stdout is a valid record stream well past the cap.
+	record := []byte(filepath.Join(root, "flood", "f.txt") + "\x001:NEEDLE\n")
+	rg, _ := floodFixture(t, t.TempDir(), "rg", record, 9<<20)
+	rgEnv := NewLocalExecutionEnvironment(root)
+	defer rgEnv.Cleanup()
+	rgEnv.lookPath = func(name string) (string, error) {
+		if name != "rg" {
+			return "", fmt.Errorf("unexpected lookup %q", name)
+		}
+		return rg, nil
+	}
+	rgOut, err := rgEnv.Grep(context.Background(), "NEEDLE", root, "", false, 1_000_000, "content")
+	if err != nil {
+		t.Fatalf("rg arm: %v", err)
+	}
+	_, nativeNotes := searchresult.Split(nativeOut)
+	_, rgNotes := searchresult.Split(rgOut)
+	if nativeNotes == "" {
+		t.Fatalf("native arm carried no disclosure note: %q", nativeOut)
+	}
+	// The rg arm's note block opens with the same byte-truncation note and then
+	// shows the stream's last records (rgCapture's tail), which the native arm's
+	// line-by-line retention has no counterpart for.
+	if !strings.HasPrefix(rgNotes, nativeNotes) {
+		t.Fatalf("grep arms disclosed byte truncation differently:\n rg notes     = %q\n native notes = %q", rgNotes, nativeNotes)
+	}
+}
+
+func TestGrepAccum_ClonesRowTextAwayFromFileBuffer(t *testing.T) {
+	t.Parallel()
+
+	// A retained row whose string data still lies inside the string it was cut
+	// from would pin that whole string in memory.
+	backing := strings.Repeat("y", 256<<10) + "\nshort_marker_hit\n" + strings.Repeat("z", 256<<10)
+	bStart := uintptr(unsafe.Pointer(unsafe.StringData(backing)))
+	bEnd := bStart + uintptr(len(backing))
+	idx := strings.Index(backing, "short_marker_hit")
+	sub := backing[idx : idx+len("short_marker_hit")]
+
+	a, err := newGrepAccum("short_marker_hit", false, 10, "content", 0)
+	if err != nil {
+		t.Fatalf("newGrepAccum: %v", err)
+	}
+	a.emitLine("big.log", "big.log", false, 1, ":", sub)
+	if len(a.rows) != 1 {
+		t.Fatalf("rows = %+v, want 1 row", a.rows)
+	}
+	rowPtr := uintptr(unsafe.Pointer(unsafe.StringData(a.rows[0].Text)))
+	if rowPtr >= bStart && rowPtr < bEnd {
+		t.Fatalf("row.Text aliases large backing string (ptr=0x%x in [0x%x, 0x%x))", rowPtr, bStart, bEnd)
+	}
+}
+
+func TestGrepStream_ClippedContextLineSetsResultTruncatedOnlyWhenEmitted(t *testing.T) {
+	t.Parallel()
+
+	// Share one context width across both cases so the 1 MiB line is guaranteed
+	// to exceed grepRetainedBytes/(ctxWidth+1) (~762 KiB) and get clipped in both.
+	const ctxWidth = 10
+	longLine := strings.Repeat("a", 1<<20)
+	if len(longLine) <= grepRetainedBytes/(ctxWidth+1) {
+		t.Fatalf("test setup: longLine len %d must exceed context share %d", len(longLine), grepRetainedBytes/(ctxWidth+1))
+	}
+
+	// 1. Clipped line immediately precedes the match -> emitted -> resultTruncated() must be true.
+	aEmitted, err := newGrepAccum("ERROR_MARKER", false, 100, "content", ctxWidth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aEmitted.feedLargeFile(t.Context(), strings.NewReader(longLine+"\nERROR_MARKER\n")); err != nil {
+		t.Fatal(err)
+	}
+	if !aEmitted.resultTruncated() {
+		t.Fatal("expected resultTruncated()=true when a clipped before-context line is emitted")
+	}
+
+	// 2. Clipped line is pushed out of the 10-line ring before the match -> NOT emitted -> resultTruncated() stays false.
+	aEvicted, err := newGrepAccum("ERROR_MARKER", false, 100, "content", ctxWidth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := longLine + "\n" + strings.Repeat("filler\n", ctxWidth+2) + "ERROR_MARKER\n"
+	if _, err := aEvicted.feedLargeFile(t.Context(), strings.NewReader(body)); err != nil {
+		t.Fatal(err)
+	}
+	if aEvicted.resultTruncated() {
+		t.Fatal("expected resultTruncated()=false when clipped line was evicted before the match")
 	}
 }

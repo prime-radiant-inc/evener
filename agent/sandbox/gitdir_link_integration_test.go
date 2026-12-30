@@ -149,3 +149,7 @@ func TestBwrapGitWorksThroughALinkedGitDir(t *testing.T) {
 func TestBwrapGrantsNothingAtALinkedGitDirOutsideThatDoesNotNameTheWorktree(t *testing.T) {
 	checkNothingGrantedAtAnUnmatchedLinkedGitDir(t, requireRealBwrap(t))
 }
+
+func TestBwrapOrdinaryGitWorkSucceedsInEveryWorkspaceShape(t *testing.T) {
+	checkOrdinaryGitWork(t, requireRealBwrap(t), "main checkout", "linked worktree", "submodule")
+}

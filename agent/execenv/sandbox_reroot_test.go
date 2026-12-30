@@ -352,3 +352,79 @@ func requireStoredRefusal(t *testing.T, op string, err error) {
 		t.Errorf("%s in a refused environment: want the stored refusal, got %T %v", op, err, err)
 	}
 }
+
+// TestSandboxCarrierOffIsInert covers the "off is a byte-identical no-op" half of
+// the carrier contract: a fresh/default env carries a nil Sandbox, and re-rooting
+// it fabricates no policy and records no error.
+func TestSandboxCarrierOffIsInert(t *testing.T) {
+	t.Parallel()
+
+	env := NewLocalExecutionEnvironment("/work")
+	if env.Sandbox != nil {
+		t.Fatalf("a fresh env must carry a nil Sandbox (off = today's behavior), got %+v", env.Sandbox)
+	}
+	child := env.WithWorkingDirectory("/work/sub")
+	if child.Sandbox != nil {
+		t.Errorf("child of a nil-Sandbox env must stay nil, got %+v", child.Sandbox)
+	}
+	if child.SandboxReRootError() != nil {
+		t.Errorf("an off re-root must record no error, got %v", child.SandboxReRootError())
+	}
+	if child.RootDir != "/work/sub" {
+		t.Errorf("child RootDir = %q, want /work/sub", child.RootDir)
+	}
+}
+
+// TestSandboxCarrierLiteralFailsClosed proves the fail-closed posture: an ENFORCED
+// policy that was NOT produced by Resolve (a hand-built literal — the only enforced
+// policy that retains no re-root inputs) cannot be re-rooted, so WithWorkingDirectory
+// refuses it (Sandbox nil, sticky error) rather than leak the source's roots to the
+// child. A Resolve-produced policy never hits this.
+func TestSandboxCarrierLiteralFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	env := NewLocalExecutionEnvironment("/work")
+	env.Sandbox = &sandbox.ResolvedPolicy{Mode: sandbox.ModeRestricted, Backend: sandbox.BackendBwrap}
+	child := env.WithWorkingDirectory("/work/sub")
+	if child.Sandbox != nil {
+		t.Errorf("re-rooting an inputs-less enforced literal must fail closed (nil Sandbox), got %+v", child.Sandbox)
+	}
+	if child.SandboxReRootError() == nil {
+		t.Error("re-rooting an inputs-less enforced literal must record a sticky SandboxReRootError()")
+	}
+}
+
+// TestEnableSandboxUsesConfiguredTmpBase keeps the deterministic lifecycle seam
+// instance-local. A nil/empty base remains the production default; a test can
+// constrain scratch creation to its own fixture and verify Cleanup owns it.
+func TestEnableSandboxUsesConfiguredTmpBase(t *testing.T) {
+	home := t.TempDir()
+	worktree := filepath.Join(home, "worktree")
+	if err := os.MkdirAll(filepath.Join(worktree, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, sandbox.HostFacts{
+		OS: "linux", Home: home, BwrapCapable: true, BwrapPath: "/fixture/bwrap",
+	}, worktree)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	base := t.TempDir()
+	canonicalBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := NewLocalExecutionEnvironment(worktree)
+	env.sandboxTmpBase = base
+	if err := env.EnableSandbox(&policy); err != nil {
+		t.Fatalf("EnableSandbox: %v", err)
+	}
+	t.Cleanup(func() { env.Cleanup(); env.DisposeSandboxScratch() })
+	if env.ownedScratch == nil {
+		t.Fatal("EnableSandbox did not retain its owned scratch directory")
+	}
+	rel, err := filepath.Rel(canonicalBase, env.ownedScratch.Dir)
+	if err != nil || rel == ".." || len(rel) > 3 && rel[:3] == ".."+string(filepath.Separator) {
+		t.Fatalf("sandbox scratch %q escaped configured base %q (rel=%q err=%v)", env.ownedScratch.Dir, base, rel, err)
+	}
+}
