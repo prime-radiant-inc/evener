@@ -3023,6 +3023,12 @@ test("a structured denial is neutral and distinct from an ordinary failure and a
   expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe("true");
   expect(screen.getByTestId("tool-row-summary").textContent).not.toContain("Wrote");
   expect(screen.queryByRole("button", { name: /open beside/i })).toBeNull();
+  cleanup();
+  const edit = { ...call, toolName: "edit_file", error: "old_string not found in review.md" };
+  renderTools(<ToolCallItem item={edit} turn={{ ...turn, items: [edit] }} live={false} sessionRef="ref_a" />, source);
+  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe("true");
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe("Edit attempt · review.md");
+  expect(screen.getByRole("button", { name: /open beside/i })).toBeTruthy();
 });
 
 test("Custom with only calls shows a usable summary without its intent", () => {

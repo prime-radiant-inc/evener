@@ -199,7 +199,8 @@ const ToolCallContent = memo(function ToolCallContent({
 
   // Bind the referenced path once for both the row gate and the control, so
   // ToolRow never sees a trailing anchor for a control that renders nothing.
-  const openBesidePath = outcome ? undefined : descriptor.openBesidePath?.(item);
+  const failedEdit = item.toolName === "edit_file" && outcome?.state === "failed";
+  const openBesidePath = !outcome || failedEdit ? descriptor.openBesidePath?.(item) : undefined;
   // Snapshot-only ThreadModel state; one by-ref subscription serves binding and summary().
   const cwd = thread?.cwd;
   const served = { artifactsDir: thread?.artifactsDir, scratchDir: thread?.scratchDir };
