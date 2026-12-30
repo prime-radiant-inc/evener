@@ -87,8 +87,8 @@ func requireNoDelegatePreRepairState(t *testing.T, s *Session) {
 
 	if s.subagents != nil {
 		s.subagents.mu.Lock()
-		liveRuntimes := len(s.subagents.subs)
-		reconstructions := len(s.subagents.reconstructing)
+		liveRuntimes := s.subagents.children.Len()
+		reconstructions := s.subagents.children.PendingCount()
 		s.subagents.mu.Unlock()
 		if liveRuntimes != 0 || reconstructions != 0 {
 			t.Errorf("subagent runtime state = {live:%d reconstructing:%d}, want zero", liveRuntimes, reconstructions)

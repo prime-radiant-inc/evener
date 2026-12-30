@@ -170,9 +170,7 @@ func TestStableWorktreeDisposalReason(t *testing.T) {
 func TestSubtreeWatchesTargetingNoJobManager(t *testing.T) {
 	t.Parallel()
 	s := &Session{
-		subagents: &subagentManager{
-			subs: map[string]*subagent{},
-		},
+		subagents: &subagentManager{},
 	}
 	// jobManager is nil, subagents is initialized but empty
 	if s.subtreeWatchesTargeting("dlg_test", "") {

@@ -73,18 +73,6 @@ func TestCovRememberUnpersistedTerminalPendingWatchSend(t *testing.T) {
 	}
 }
 
-// TestCovFinishStableWatchSettlementRetry covers
-// finishStableWatchSettlementRetry.
-func TestCovFinishStableWatchSettlementRetry(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	jm.stableWatchSettlementRetrying = true
-	jm.finishStableWatchSettlementRetry()
-	if jm.stableWatchSettlementRetrying {
-		t.Fatal("stableWatchSettlementRetrying should be false after finish")
-	}
-}
-
 // TestCovRecordWatchSendPending covers recordWatchSendPending: the retained runtime-state transition.
 func TestCovRecordWatchSendPending(t *testing.T) {
 	t.Parallel()

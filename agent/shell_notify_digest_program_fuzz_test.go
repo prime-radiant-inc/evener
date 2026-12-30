@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -183,12 +184,12 @@ func FuzzShellMarshalProgram(f *testing.F) {
 		_ = shellToolResultMaxChars(emptyReg)
 		_ = shellToolResultMaxChars(nil)
 		_ = jsonCharLen([]byte(output))
-		_ = clampShellBlockTimeoutMS(exitCode)
-		_ = shellFinalizeBackoff(exitCode & 15)
+		_ = job.ClampBlockTimeoutMS(exitCode)
+		_ = job.FinalizeBackoff(exitCode & 15)
 
 		key := struct{ name string }{"key"}
 		parent := context.WithValue(context.Background(), key, "value")
-		ctx, detach := newStartOnlyContext(parent)
+		ctx, detach := job.NewStartOnlyContext(parent)
 		if ctx.Value(key) != "value" {
 			t.Fatal("context value not forwarded")
 		}
@@ -196,7 +197,7 @@ func FuzzShellMarshalProgram(f *testing.F) {
 		_ = ctx.Done()
 		_ = ctx.Err()
 		if flags&0x10 != 0 {
-			ctx.cancel(fmt.Errorf("scripted cancel"))
+			ctx.Cancel(fmt.Errorf("scripted cancel"))
 		} else {
 			ctx.DetachAfterStart()
 		}

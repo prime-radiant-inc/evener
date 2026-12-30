@@ -2,9 +2,9 @@ package agent
 
 import (
 	"errors"
-	"slices"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 func (jm *jobManager) observeWatchReceiptBoundary() {
@@ -18,23 +18,19 @@ func (jm *jobManager) rememberStableWatchReceipt(receipt *delegateWatchReceipt) 
 		return
 	}
 	jm.mu.Lock()
-	jm.stableWatchReceipts[receipt.deliveryID] = receipt
+	jm.watchSends.RememberReceipt(receipt.deliveryID, receipt)
 	jm.mu.Unlock()
 }
 
 func (jm *jobManager) stableWatchReceipt(deliveryID string) *delegateWatchReceipt {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	return jm.stableWatchReceipts[deliveryID]
+	return jm.watchSends.Receipt(deliveryID)
 }
 
 func (jm *jobManager) releaseStableWatchReceipt(deliveryID string) {
 	jm.mu.Lock()
-	receipt := jm.stableWatchReceipts[deliveryID]
-	delete(jm.stableWatchReceipts, deliveryID)
-	// The frame is settled, dropped or retired: its failed acknowledgement,
-	// if one was noted, no longer needs a retry.
-	delete(jm.unsettledWatchSends, deliveryID)
+	receipt := jm.watchSends.ReleaseReceipt(deliveryID)
 	jm.mu.Unlock()
 	if receipt != nil {
 		jm.observeWatchReceiptBoundary()
@@ -47,70 +43,15 @@ func (jm *jobManager) rememberStableWatchSettlementRetry(cfg *watchConfig, state
 		return
 	}
 	jm.mu.Lock()
-	jm.rememberStableWatchSettlementRetryLocked(pendingWatchSendDelivery{cfg: cfg, state: state})
+	jm.watchSends.RememberRetry(watch.Settlement[*watchConfig]{Config: cfg, State: state})
 	jm.mu.Unlock()
 	jm.kick()
 }
 
-// rememberStableWatchSettlementRetryLocked queues retry for the settlement
-// retry pass. Caller holds jm.mu and wakes the owner once it lets go.
-func (jm *jobManager) rememberStableWatchSettlementRetryLocked(retry pendingWatchSendDelivery) {
-	if jm.stableWatchSettlementRetries == nil {
-		jm.stableWatchSettlementRetries = make(map[string]pendingWatchSendDelivery)
-	}
-	jm.stableWatchSettlementRetries[retry.state.DeliveryID] = retry
-}
-
 func (jm *jobManager) forgetStableWatchSettlementRetry(state jobstore.WatchSendState) {
 	jm.mu.Lock()
-	retry, ok := jm.stableWatchSettlementRetries[state.DeliveryID]
-	if ok && retry.state.UpdateSeq == state.UpdateSeq {
-		delete(jm.stableWatchSettlementRetries, state.DeliveryID)
-	}
+	jm.watchSends.ForgetRetry(state)
 	jm.mu.Unlock()
-}
-
-func (jm *jobManager) claimStableWatchSettlementRetries() ([]pendingWatchSendDelivery, bool) {
-	jm.mu.Lock()
-	if jm.stableWatchSettlementRetrying {
-		jm.mu.Unlock()
-		return nil, false
-	}
-	retries := jm.stableWatchSettlementRetryBatchLocked()
-	if len(retries) != 0 {
-		jm.stableWatchSettlementRetrying = true
-	}
-	jm.mu.Unlock()
-	return retries, true
-}
-
-func (jm *jobManager) stableWatchSettlementRetryBatchLocked() []pendingWatchSendDelivery {
-	retries := make([]pendingWatchSendDelivery, 0, len(jm.stableWatchSettlementRetries))
-	for _, retry := range jm.stableWatchSettlementRetries {
-		retries = append(retries, retry)
-	}
-	slices.SortFunc(retries, func(a, b pendingWatchSendDelivery) int {
-		return compareWatchSendState(&a.state, &b.state)
-	})
-	return retries
-}
-
-func (jm *jobManager) finishStableWatchSettlementRetry() {
-	jm.mu.Lock()
-	jm.stableWatchSettlementRetrying = false
-	jm.mu.Unlock()
-}
-
-func (jm *jobManager) nextStableWatchSettlementRetryBatch() ([]pendingWatchSendDelivery, bool) {
-	jm.mu.Lock()
-	if len(jm.stableWatchSettlementRetries) == 0 {
-		jm.stableWatchSettlementRetrying = false
-		jm.mu.Unlock()
-		return nil, false
-	}
-	retries := jm.stableWatchSettlementRetryBatchLocked()
-	jm.mu.Unlock()
-	return retries, true
 }
 
 func (jm *jobManager) hasPendingStableWatchSettlementRetry() bool {
@@ -118,13 +59,14 @@ func (jm *jobManager) hasPendingStableWatchSettlementRetry() bool {
 		return false
 	}
 	jm.mu.Lock()
-	pending := len(jm.stableWatchSettlementRetries) != 0 || jm.stableWatchSettlementRetrying
-	jm.mu.Unlock()
-	return pending
+	defer jm.mu.Unlock()
+	return jm.watchSends.HasPendingRetries()
 }
 
 func (jm *jobManager) retryStableWatchSettlements() (bool, error) {
-	retries, claimed := jm.claimStableWatchSettlementRetries()
+	jm.mu.Lock()
+	retries, claimed := jm.watchSends.ClaimRetries()
+	jm.mu.Unlock()
 	if !claimed {
 		return false, nil
 	}
@@ -134,7 +76,9 @@ func (jm *jobManager) retryStableWatchSettlements() (bool, error) {
 	releaseClaim := true
 	defer func() {
 		if releaseClaim {
-			jm.finishStableWatchSettlementRetry()
+			jm.mu.Lock()
+			jm.watchSends.FinishRetry()
+			jm.mu.Unlock()
 		}
 	}()
 	for {
@@ -143,32 +87,34 @@ func (jm *jobManager) retryStableWatchSettlements() (bool, error) {
 			if controller == nil {
 				return true, errors.New("stable watch controller is unavailable")
 			}
-			receiver, err := controller.stableWatchReceiver(retry.state.ReceiverSessionID, retry.state.ReceiverDelegateID)
+			receiver, err := controller.stableWatchReceiver(retry.State.ReceiverSessionID, retry.State.ReceiverDelegateID)
 			if err != nil {
 				return true, err
 			}
-			attentionID := stableWatchAttentionID(retry.state)
+			attentionID := stableWatchAttentionID(retry.State)
 			// A frame whose arm failed is armed before it is acknowledged:
 			// acknowledging releases its receipt and its retry, after which
 			// nothing would arm it.
-			if retry.unarmed {
-				if err := jm.armStableWatchFrame(controller, receiver, retry.state.ReceiverDelegateID, attentionID); err != nil {
+			if retry.Unarmed {
+				if err := jm.armStableWatchFrame(controller, receiver, retry.State.ReceiverDelegateID, attentionID); err != nil {
 					return true, err
 				}
 			}
-			if err := jm.settleWatchSendDelivered(retry.cfg, retry.state); err != nil {
+			if err := jm.settleWatchSendDelivered(retry.Config, retry.State); err != nil {
 				return true, err
 			}
-			jm.forgetStableWatchSettlementRetry(retry.state)
-			if retry.unarmed {
+			jm.forgetStableWatchSettlementRetry(retry.State)
+			if retry.Unarmed {
 				continue
 			}
-			if err := jm.armStableWatchFrame(controller, receiver, retry.state.ReceiverDelegateID, attentionID); err != nil {
+			if err := jm.armStableWatchFrame(controller, receiver, retry.State.ReceiverDelegateID, attentionID); err != nil {
 				return true, err
 			}
 		}
+		jm.mu.Lock()
 		var more bool
-		retries, more = jm.nextStableWatchSettlementRetryBatch()
+		retries, more = jm.watchSends.NextRetryBatch()
+		jm.mu.Unlock()
 		if !more {
 			releaseClaim = false
 			return true, nil

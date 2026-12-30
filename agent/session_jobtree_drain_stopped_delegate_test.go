@@ -77,11 +77,11 @@ func newWedgedDelegateFixtureIn(t *testing.T, delegateID string, turnEndsProcess
 	}
 
 	root.subagents.mu.Lock()
-	root.subagents.subs[child.ID()] = &subagent{id: child.ID(), sess: child, running: true}
+	root.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child, running: true})
 	root.subagents.mu.Unlock()
 	t.Cleanup(func() {
 		root.subagents.mu.Lock()
-		delete(root.subagents.subs, child.ID())
+		root.subagents.children.Remove(child.ID())
 		root.subagents.mu.Unlock()
 	})
 	return &wedgedDelegateFixture{root: root, child: child, delegateID: delegateID, lease: lease, clk: clk}
@@ -247,7 +247,7 @@ func (f *wedgedDelegateFixture) snapshot(t *testing.T) delegateSnapshot {
 // setSubagentRunning sets the parent's view of whether the child is mid-run.
 func (f *wedgedDelegateFixture) setSubagentRunning(running bool) {
 	f.root.subagents.mu.Lock()
-	sub := f.root.subagents.subs[f.child.ID()]
+	sub := f.root.subagents.children.Get(f.child.ID())
 	f.root.subagents.mu.Unlock()
 	sub.mu.Lock()
 	sub.running = running

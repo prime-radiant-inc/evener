@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -405,65 +406,11 @@ func seedDelegateReclaimRuntimeSession(t testing.TB, c *delegateTreeController, 
 	live.runtime = runtime
 	live.binding.runtime = runtime
 	c.mu.Unlock()
-	plans, err := c.FinishGeneration(delegateLease{delegateID: id, generation: 1}, delegateFinish{
+	finishDelegateReclaimRuntime(t, c, delegateLease{delegateID: id, generation: 1}, delegateFinish{
 		outcome: delegatestore.OutcomeCompleted,
 		reason:  "completed",
 		endedAt: endedAt,
-	})
-	if err != nil {
-		t.Fatalf("FinishGeneration(%s): %v", id, err)
-	}
-	for _, plan := range plans.deliveries {
-		token, admitted, err := c.BeginDelivery(plan)
-		if err != nil || !admitted {
-			t.Fatalf("BeginDelivery(%s): admitted=%v err=%v", id, admitted, err)
-		}
-		if _, err := c.CompleteDelivery(token, false); err != nil {
-			t.Fatalf("release delivery claim for %s: %v", id, err)
-		}
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if acknowledged {
-		aggregate := c.durable[id]
-		if aggregate == nil || len(aggregate.PendingDeliveries) != 1 {
-			t.Fatalf("seed %s pending deliveries = %#v, want one", id, aggregate)
-		}
-		if _, err := c.appendLocked(delegatestore.Event{
-			Kind:       delegatestore.EventDelegateDeliveryAcknowledged,
-			DelegateID: id,
-			DeliveryAcknowledged: &delegatestore.DeliveryAcknowledged{
-				DeliveryID: aggregate.PendingDeliveries[0].DeliveryID,
-			},
-		}); err != nil {
-			t.Fatalf("acknowledge %s: %v", id, err)
-		}
-	}
-	if closed {
-		if _, err := c.appendLocked(delegatestore.Event{
-			Kind:               delegatestore.EventDelegateResumabilityClosed,
-			DelegateID:         id,
-			ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: "test_closed"},
-		}); err != nil {
-			t.Fatalf("close resumability %s: %v", id, err)
-		}
-	}
-}
-
-func reclamationDelegateIDs(claim *delegateRuntimeReclamationClaim) []string {
-	ids := make([]string, 0, len(claim.entries))
-	for _, entry := range claim.entries {
-		ids = append(ids, entry.delegateID)
-	}
-	return ids
-}
-
-func reclamationRootIDs(claim *delegateRuntimeReclamationClaim) []string {
-	ids := make([]string, 0, len(claim.roots))
-	for _, root := range claim.roots {
-		ids = append(ids, root.delegateID)
-	}
-	return ids
+	}, acknowledged, closed)
 }
 
 // TestDelegateIdleRelease_ReleasesWholeSubtreeLeafFirst pins the depth-2
@@ -1038,7 +985,7 @@ func TestDelegateIdleRelease_RefusesWhileManagerChildRuns(t *testing.T) {
 	legacyDone := make(chan struct{})
 	legacy := &subagent{id: "legacy-child-sentinel", sess: newSession(t), done: legacyDone}
 	runtime.subagents.mu.Lock()
-	runtime.subagents.subs[legacy.id] = legacy
+	runtime.subagents.children.Track(legacy.id, legacy)
 	runtime.subagents.mu.Unlock()
 
 	if runtime.releaseIdleRuntimeAfterFinalize() {
@@ -1637,7 +1584,9 @@ func TestDelegateIdleRelease_PregateRefusesLocalRetirementResidue(t *testing.T) 
 
 	// Residue 2: the manager has begun closing.
 	runtime.subagents.mu.Lock()
-	runtime.subagents.closing = true
+	open := runtime.subagents.children
+	runtime.subagents.children = children.Registry[*subagent]{}
+	runtime.subagents.children.DrainForClose()
 	runtime.subagents.mu.Unlock()
 	if runtime.releaseIdleRuntimeAfterFinalize() {
 		t.Fatal("release succeeded with the manager closing; the pre-gate must refuse")
@@ -1646,7 +1595,7 @@ func TestDelegateIdleRelease_PregateRefusesLocalRetirementResidue(t *testing.T) 
 		t.Fatal("refused release released the runtime anyway")
 	}
 	runtime.subagents.mu.Lock()
-	runtime.subagents.closing = false
+	runtime.subagents.children = open
 	runtime.subagents.mu.Unlock()
 
 	// Every refusal re-armed a retry; one advance past the grace fires the
@@ -1905,21 +1854,8 @@ func TestDelegateAttentionRestoreHold_ExcludedFromReclamationCapacity(t *testing
 // durable terminal-idle with a published live runtime.
 func finishHarnessDelegateGeneration(t *testing.T, c *delegateTreeController, actor delegateActor, id string) {
 	t.Helper()
-	reservation, err := c.ReserveStart(actor, id)
-	if err != nil {
-		t.Fatalf("reserve %s start: %v", id, err)
-	}
-	started, err := c.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("commit %s start: %v", id, err)
-	}
-	if err := c.AttachRuntime(started.lease, &Session{}); err != nil {
-		t.Fatalf("attach %s runtime: %v", id, err)
-	}
-	if _, err := c.AdmitStartInput(started.lease, func() error { return nil }); err != nil {
-		t.Fatalf("admit %s input: %v", id, err)
-	}
-	if _, err := c.FinishGeneration(started.lease, delegateFinish{outcome: delegatestore.OutcomeCompleted, reason: "fixture"}); err != nil {
+	lease := startHarnessDelegateGeneration(t, c, actor, id, &Session{})
+	if _, err := c.FinishGeneration(lease, delegateFinish{outcome: delegatestore.OutcomeCompleted, reason: "fixture"}); err != nil {
 		t.Fatalf("finish %s generation: %v", id, err)
 	}
 }

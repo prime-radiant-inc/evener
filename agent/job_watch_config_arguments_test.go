@@ -212,7 +212,7 @@ func TestJobProvenanceForWatch(t *testing.T) {
 // A watch token that names a child session with no live session behind it
 // resolves to no manager.
 func TestJobManagerForTokenWithAChildThatHasNoSession(t *testing.T) {
-	parent := &Session{jobManager: newOutputWatchManager(t), subagents: newSubagentManager(0, nil)}
+	parent := &Session{jobManager: newOutputWatchManager(t), subagents: newSubagentManager(nil)}
 	parent.subagents.track(&subagent{id: "child-empty"})
 	if got := parent.jobManagerForToken(&delivery.WatchSendToken{ChildSessionID: "child-empty"}); got != nil {
 		t.Fatalf("manager for a child without a session = %p, want none", got)

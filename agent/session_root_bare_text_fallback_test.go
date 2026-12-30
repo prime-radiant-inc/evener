@@ -542,10 +542,7 @@ func TestRootBareTextFallbackNotifiesCommunicateWatches(t *testing.T) {
 		cfg := onlyWatchConfigForTest(t, s.jobManager)
 		const priorDeliveryID = "wd_prior_1"
 		s.jobManager.mu.Lock()
-		if s.jobManager.deliveredWatchSendIDs == nil {
-			s.jobManager.deliveredWatchSendIDs = make(map[string]struct{})
-		}
-		s.jobManager.deliveredWatchSendIDs[priorDeliveryID] = struct{}{}
+		s.jobManager.watchSends.MarkDelivered(priorDeliveryID)
 		s.jobManager.mu.Unlock()
 
 		inputProv := provenance.WithWatch(nil, cfg.watchID, cfg.generation, priorDeliveryID, s.ID(), runtimeMessageAliasCaller)

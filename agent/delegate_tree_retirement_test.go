@@ -1085,7 +1085,7 @@ func TestRetirementDelegateColdReconstructionAdmittedFirst(t *testing.T) {
 	}
 	retirementAwait(t, entered)
 	root.subagents.mu.Lock()
-	pending := len(root.subagents.reconstructing)
+	pending := root.subagents.children.PendingCount()
 	root.subagents.mu.Unlock()
 	if pending != 1 || tree.residentDelegateRuntime(d.DelegateID) != nil {
 		t.Fatal("cold reconstruction did not retain one original manager claim before install")

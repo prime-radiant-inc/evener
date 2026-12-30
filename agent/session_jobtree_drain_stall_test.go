@@ -262,11 +262,11 @@ func TestDrainStallWatchdogSpareDrivingChild(t *testing.T) {
 	// driving child is live, so the tree is not stalled.
 	seedOwnedDurablePending(t, root.jobManager, "shell-root", jobstore.JobShell)
 	root.subagents.mu.Lock()
-	root.subagents.subs[childID] = &subagent{id: childID, sess: child, driving: true}
+	root.subagents.children.Track(childID, &subagent{id: childID, sess: child, driving: true})
 	root.subagents.mu.Unlock()
 	defer func() {
 		root.subagents.mu.Lock()
-		delete(root.subagents.subs, childID)
+		root.subagents.children.Remove(childID)
 		root.subagents.mu.Unlock()
 	}()
 
@@ -421,7 +421,7 @@ func TestDrainCountsStrandedDelegateFinalizationRecoveryAsOutstanding(t *testing
 			})
 
 			root.subagents.mu.Lock()
-			root.subagents.subs[childID] = &subagent{id: childID, sess: child}
+			root.subagents.children.Track(childID, &subagent{id: childID, sess: child})
 			root.subagents.mu.Unlock()
 
 			outstanding, err := root.treeHasOutstandingWork()

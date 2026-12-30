@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/fuzz/promoter"
@@ -862,7 +863,7 @@ func quiesceJobs(sess *Session, clk *agenttest.FakeClock) {
 		return
 	}
 	dones := runningJobDones(jm)
-	clk.Advance(shellFinalizeMaxRetryDelay)
+	clk.Advance(job.FinalizeMaxRetryDelay)
 	for _, d := range dones {
 		select {
 		case <-d:

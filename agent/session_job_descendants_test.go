@@ -147,7 +147,7 @@ func TestWalkDescendantJobsSurfacesOwnStoreFaultAndSkipsUnreadableDescendants(t 
 	t.Cleanup(func() {
 		// A session with no runtime cannot be torn down with the tree.
 		root.subagents.mu.Lock()
-		delete(root.subagents.subs, "bare")
+		root.subagents.children.Remove("bare")
 		root.subagents.mu.Unlock()
 	})
 	journalJob(t, root.jobManager, "dead_descendant_copy", "gone_session", "parent_job", frozenTestTime.Add(-time.Second))

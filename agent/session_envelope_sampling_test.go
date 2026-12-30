@@ -158,7 +158,7 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		return func() {
 			sub.mu.Unlock()
 			s.subagents.mu.Lock()
-			delete(s.subagents.subs, sub.id)
+			s.subagents.children.Remove(sub.id)
 			s.subagents.mu.Unlock()
 		}
 	}},

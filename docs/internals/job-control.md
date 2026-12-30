@@ -671,7 +671,7 @@ deadline. Check whether the status is still `running`.
 
 A positive nested `timeout_ms` sets a process deadline. With this
 override a streaming foreground command can wait past 600 seconds.
-The [runner](../../agent/job_shell.go) skips the promotion timer.
+The [runner](../../agent/internal/supervision/job/process.go) skips the promotion timer.
 [Nested dispatch](../../agent/session_codemode_nested.go) accepts
 integer limits through 1,800,000 ms and uses the smaller positive
 limit if a compatibility `max_runtime_ms` also reaches it. The
@@ -1419,8 +1419,8 @@ watch another session receives does not hold the delegate it observes.
   that never reached the transcript stays pending and is retried
   (at-least-once). A transcribed frame whose delivered record still fails after
   three retries is settled in memory only, so a journal that keeps refusing the
-  record cannot keep the notification rail busy. The record of frames already
-  transcribed is in memory, so a restart after the transcript write and before
+  record cannot keep the notification rail busy. The [watch ledger](../../agent/internal/supervision/watch/ledger.go)
+  tracks transcribed frames in memory, so a restart after the transcript write and before
   a persisted delivered record can show that frame once more.
 - Terminal notification ordering: flush any queued watch notification/frame for a
   concrete job, then deliver the terminal notification. Both are facts about the same
@@ -2065,7 +2065,7 @@ overlays in-memory state for currently running work.
 
 ## Output storage
 
-[Job creation](../../agent/jobs.go) checks the journal for an existing
+[Job creation](../../agent/internal/supervision/job/output.go) checks the journal for an existing
 ID and creates the output file exclusively. An existing record, log,
 or output sidecar forces another draw. After eight collisions creation
 fails. Preserve old bytes and records in tests for these cases.

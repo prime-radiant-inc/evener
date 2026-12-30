@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -44,9 +45,17 @@ func enqueueLeftoverNotification(t *testing.T, sess *Session, jobID string) {
 func seedWatchSendResidue(t *testing.T, sess *Session) {
 	t.Helper()
 	jm := sess.jobManager
+	// A claimed batch whose retry was settled in memory leaves the claim
+	// alone: the drain's retry pass then stands down without settling it.
+	residue := watch.Settlement[*watchConfig]{Config: &watchConfig{}, State: jobstore.WatchSendState{DeliveryID: "wd_drain_residue"}}
 	jm.mu.Lock()
-	jm.stableWatchSettlementRetrying = true
+	jm.watchSends.RememberRetry(residue)
+	if _, owned := jm.watchSends.ClaimRetries(); !owned {
+		jm.mu.Unlock()
+		t.Fatal("setup: the residue settlement claim must be taken")
+	}
 	jm.mu.Unlock()
+	jm.forgetStableWatchSettlementRetry(residue.State)
 
 	outstanding, err := sess.treeHasOutstandingWork()
 	if err != nil || !outstanding {

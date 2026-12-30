@@ -895,7 +895,7 @@ func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Pro
 }
 
 func (s *Session) createRestoredJobManager() (*jobManager, error) {
-	s.subagents = newSubagentManager(s.cfg.MaxRetainedTerminal, s.lockTracer)
+	s.subagents = newSubagentManager(s.lockTracer)
 	s.nameLocks()
 	newJM := newJobManager
 	if s.cfg.testOnly.noSyncJobStore || testSpeedIO(s.cfg) {

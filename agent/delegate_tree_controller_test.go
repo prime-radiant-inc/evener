@@ -756,42 +756,6 @@ func (*delegateToolResultCommit) Complete(bool) {}
 	return files, file, info, pkg
 }
 
-func newDelegateControllerTestHarness(t testing.TB, turnLimit, driveLimit int) (*delegateTreeController, string) {
-	t.Helper()
-	root := t.TempDir()
-	path := filepath.Join(root, "delegate-events.jsonl")
-	store, err := delegatestore.Open(path)
-	if err != nil {
-		t.Fatalf("delegatestore.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	c, err := openDelegateTreeController(delegateTreeControllerConfig{
-		store:         store,
-		rootSessionID: "root-session",
-		stateDir:      root,
-		worktreeRoot:  filepath.Join(root, "worktrees"),
-		turnLimit:     turnLimit,
-		driveLimit:    driveLimit,
-		now:           func() time.Time { return time.Unix(100, 0).UTC() },
-	})
-	if err != nil {
-		t.Fatalf("openDelegateTreeController: %v", err)
-	}
-	return c, path
-}
-
-func seedDelegateControllerIdle(t *testing.T, c *delegateTreeController, id, parentID string) {
-	t.Helper()
-	created := delegateControllerCreatedEvent(id, parentID)
-	created.Created.Descriptor.OwnerSessionID = c.rootSessionID
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_, err := c.appendLocked(created)
-	if err != nil {
-		t.Fatalf("seed delegate %s: %v", id, err)
-	}
-}
-
 func seedDelegateControllerRunning(t testing.TB, c *delegateTreeController, id, parentID string) {
 	t.Helper()
 	c.mu.Lock()
@@ -823,23 +787,6 @@ func seedDelegateControllerRunningWithoutEvidence(t testing.TB, c *delegateTreeC
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.live[id].binding.evidence = nil
-}
-
-func delegateControllerCreatedEvent(id, parentID string) delegatestore.Event {
-	return delegatestore.Event{
-		Kind:       delegatestore.EventDelegateCreated,
-		DelegateID: id,
-		Created: &delegatestore.DelegateCreated{Descriptor: delegatestore.Descriptor{
-			ChildSessionID:   "child-" + id,
-			TranscriptRef:    "local:child-" + id,
-			ParentDelegateID: parentID,
-			OwnerSessionID:   "root-session",
-			Task:             "test task",
-			AgentType:        "general",
-			ToolNameCeiling:  []string{"communicate"},
-			Resumable:        true,
-		}},
-	}
 }
 
 func readDelegateControllerFile(t *testing.T, path string) []byte {

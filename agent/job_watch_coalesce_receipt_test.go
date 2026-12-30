@@ -39,8 +39,7 @@ func requireOnlyStableWatchReceipts(t *testing.T, fixture *stableWatchRuntimeFix
 func stableWatchSettlementRetrying(jm *jobManager, deliveryID string) bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	_, retrying := jm.stableWatchSettlementRetries[deliveryID]
-	return retrying
+	return jm.watchSends.HasRetry(deliveryID)
 }
 
 // requireSettlementRetryAcknowledges runs the settlement retry and requires it
@@ -356,7 +355,7 @@ func TestFailedReplacementLeavesThePublishedFrameWithItsOwnFire(t *testing.T) {
 	// The reservation must be gone too: the frame is deliverable again, and a
 	// claim still held would keep it from ever being taken.
 	jm.mu.Lock()
-	_, reserved := jm.deliveringWatchSends[superseded.DeliveryID]
+	reserved := jm.watchSends.Claimed(superseded.DeliveryID)
 	jm.mu.Unlock()
 	if reserved {
 		t.Fatalf("the plan's reservation on %s outlived the failed persist", superseded.DeliveryID)
@@ -500,7 +499,7 @@ func TestFailedAcknowledgementOfRetiredFrameKeepsNoNote(t *testing.T) {
 	jm.releaseStableWatchReceipt(first.DeliveryID)
 	jm.noteUnsettledWatchSend(cfg, first, false)
 	jm.mu.Lock()
-	_, noted := jm.unsettledWatchSends[first.DeliveryID]
+	noted := jm.watchSends.Unsettled(first.DeliveryID)
 	jm.mu.Unlock()
 	if noted {
 		t.Fatal("a retired frame's failed acknowledgement was kept")

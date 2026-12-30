@@ -202,7 +202,7 @@ func TestReplacedTranscribedFrameStillCountsAsDelivered(t *testing.T) {
 		drainAndAccept(t, s)
 	}
 	jm.mu.Lock()
-	_, stranded := jm.transcribedWatchSends[first]
+	stranded := jm.watchSends.Transcribed(first)
 	delivered := jm.watchSendDeliveredLocked(first)
 	jm.mu.Unlock()
 	// Both halves matter and neither stands in for the other: clearing the
@@ -453,7 +453,7 @@ func TestSendRunawayDiagnosticCarriesTheLineageAndTheChainStaysStopped(t *testin
 	jm.mu.Lock()
 	for range runawaySelfInfluenceDepth {
 		id := jobstore.NewWatchSendDeliveryID()
-		jm.deliveredWatchSendIDs[id] = struct{}{}
+		jm.watchSends.MarkDelivered(id)
 		chain = provenance.WithWatch(chain, cfg.watchID, cfg.generation, id, jm.sessionID, "")
 	}
 	jm.mu.Unlock()

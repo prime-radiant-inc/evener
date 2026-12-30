@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/transcript"
 )
 
@@ -315,7 +316,7 @@ func exactUnacknowledgedStableWatchSends(events []jobstore.Event) []jobstore.Wat
 		states = append(states, state)
 	}
 	slices.SortFunc(states, func(a, b jobstore.WatchSendState) int {
-		if c := compareWatchSendState(&a, &b); c != 0 {
+		if c := watch.CompareState(&a, &b); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.DeliveryID, b.DeliveryID)

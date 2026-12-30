@@ -886,19 +886,6 @@ func appendDelegateControllerStopRequest(t *testing.T, c *delegateTreeController
 	return appended[0].Seq
 }
 
-func delegateControllerReportedPacket(message string) delegatestore.TerminalPacket {
-	valid := false
-	return delegatestore.TerminalPacket{
-		Kind:                   delegatestore.PacketReported,
-		Message:                json.RawMessage(`"` + message + `"`),
-		StructuredResult:       json.RawMessage(`null`),
-		StructuredResultValid:  &valid,
-		StructuredResultReason: "schema mismatch",
-		Warnings:               []string{"warning"},
-		Metadata:               json.RawMessage(`{"source":"test"}`),
-	}
-}
-
 func latestDelegateControllerRunFinished(t *testing.T, c *delegateTreeController, delegateID string) delegatestore.RunFinished {
 	t.Helper()
 	events, err := c.store.Load()

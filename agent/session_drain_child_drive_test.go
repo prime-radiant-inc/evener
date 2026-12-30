@@ -19,11 +19,11 @@ func TestDriveChildrenSettlesTheForwardedPendingAfterAHandoff(t *testing.T) {
 	root := newSession(t)
 	child := newSession(t, withSteps(func(llm.Request) llm.Response { return agenttest.FinalResponse("child-ack") }))
 	root.subagents.mu.Lock()
-	root.subagents.subs[child.ID()] = &subagent{id: child.ID(), sess: child}
+	root.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child})
 	root.subagents.mu.Unlock()
 	t.Cleanup(func() {
 		root.subagents.mu.Lock()
-		delete(root.subagents.subs, child.ID())
+		root.subagents.children.Remove(child.ID())
 		root.subagents.mu.Unlock()
 		root.sendersWG.Wait()
 	})
