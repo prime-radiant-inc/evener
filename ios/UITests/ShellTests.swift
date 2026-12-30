@@ -231,7 +231,7 @@ final class ShellTests: EvenerUITestCase {
         shot("shell-board")
 
         // A session at rest takes a message as a new turn.
-        tap("board.jump.recent")
+        tap("board.filter.idle")
         let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
         row.tap()
         let transcript = waitFor("transcript")
