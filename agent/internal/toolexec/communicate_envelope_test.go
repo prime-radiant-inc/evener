@@ -3,7 +3,9 @@ package toolexec
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/internal/tool/repair"
 	"primeradiant.com/evener/llm"
@@ -42,4 +44,43 @@ func TestStringifiedCommunicateOutputPreservesExactIntegers(t *testing.T) {
 	if got, ok := data["large_id"].(json.Number); !ok || got != json.Number("9007199254740993") {
 		t.Fatalf("large_id = %#v, want json.Number 9007199254740993", data["large_id"])
 	}
+}
+
+func FuzzStringifiedCommunicateOutput(f *testing.F) {
+	for _, raw := range []string{
+		`{"message":"ok","id":9007199254740993}`, "{}\n", `null`, `[]`, `{} {}`, `{}x`, "{\"k\":\"\xff\"}",
+		`{"data":` + strings.Repeat("[", 63) + strings.Repeat("]", 63) + `}`,
+		`{"data":` + strings.Repeat("[", 64) + strings.Repeat("]", 64) + `}`,
+	} {
+		f.Add(raw)
+	}
+	f.Fuzz(func(t *testing.T, raw string) {
+		if len(raw) > 64<<10 {
+			t.Skip()
+		}
+		// Unmarshal requires exactly one value. RawMessage keeps number tokens
+		// independent of the streaming decoder's choice of number representation.
+		var fields map[string]json.RawMessage
+		valid := utf8.ValidString(raw) && llm.WithinJSONDepth([]byte(raw), 64) &&
+			json.Unmarshal([]byte(raw), &fields) == nil && fields != nil
+		got, err := decodeDefaultCommunicateOutputString(raw)
+		if (err == nil) != valid {
+			t.Fatalf("accepted = %t, want %t (err = %v)", err == nil, valid, err)
+		}
+		if !valid {
+			return
+		}
+		if got == nil || len(got) != len(fields) {
+			t.Fatalf("decoded %d fields, want %d", len(got), len(fields))
+		}
+		for key, value := range fields {
+			v, ok := got[key]
+			if !ok {
+				t.Fatalf("lost field %q", key)
+			}
+			if (value[0] == '-' || value[0] >= '0' && value[0] <= '9') && v != json.Number(value) {
+				t.Fatalf("field %q = %v (%T), want exact number %s", key, v, v, value)
+			}
+		}
+	})
 }
