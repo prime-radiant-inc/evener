@@ -1,4 +1,4 @@
-package agent
+package jobview
 
 import (
 	"context"
@@ -16,10 +16,10 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
-// activityJobListTestEvents returns n seq-ordered events over a pool of jobs
+// listTestEvents returns n seq-ordered events over a pool of jobs
 // spread across several owners and types, with repeat events for the same
 // job (finishes, notifications) so a fold both appends and replaces in place.
-func activityJobListTestEvents(rng *rand.Rand, n int) []jobstore.Event {
+func listTestEvents(rng *rand.Rand, n int) []jobstore.Event {
 	owners := []string{"root", "other", ""}
 	types := []jobstore.JobType{jobstore.JobShell, jobstore.JobShell, jobstore.JobType("unknown"), jobstore.JobType(delegateResourceType)}
 	started := time.Unix(1_700_000_000, 0).UTC()
@@ -50,11 +50,11 @@ func activityJobListTestEvents(rng *rand.Rand, n int) []jobstore.Event {
 	return events
 }
 
-// requireActivityJobListMatchesFold checks list against a fresh full fold of
+// requireListMatchesFold checks list against a fresh full fold of
 // mustExtendFold extends fold with events and fails the test if the extension
-// reports an error. extend observes cancellation (see historicalJobFold.extend),
+// reports an error. extend observes cancellation (see durableFold.extend),
 // so tests that want a fold must say they expect it to finish.
-func mustExtendFold(t *testing.T, fold historicalJobFold, events []jobstore.Event) historicalJobFold {
+func mustExtendFold(t *testing.T, fold durableFold, events []jobstore.Event) durableFold {
 	t.Helper()
 	next, err := fold.extend(t.Context(), events)
 	if err != nil {
@@ -74,13 +74,13 @@ func mustExtendFold(t *testing.T, fold historicalJobFold, events []jobstore.Even
 func TestHistoricalJobFold_CanceledExtensionLeavesNoPositionIndex(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(13, 17))
-	base := activityJobListTestEvents(rng, activityJobChunkRecords)
-	delta := activityJobListTestEvents(rng, 3*activityJobChunkRecords)
+	base := listTestEvents(rng, chunkRecords)
+	delta := listTestEvents(rng, 3*chunkRecords)
 	for i := range delta {
 		delta[i].JobID = fmt.Sprintf("job_new_%04d", i)
 		delta[i].Seq = int64(len(base) + i + 1)
 	}
-	fold := mustExtendFold(t, historicalJobFold{}, base)
+	fold := mustExtendFold(t, durableFold{}, base)
 	if fold.positions == nil || fold.positions.list != fold.jobs {
 		t.Fatal("the base fold has no position index for its own list")
 	}
@@ -103,9 +103,9 @@ func TestHistoricalJobFold_CanceledExtensionLeavesNoPositionIndex(t *testing.T) 
 	// The published fold still describes exactly the history it covered, and an
 	// extension after the cancel rebuilds from that fold rather than from the
 	// index the canceled one abandoned.
-	requireActivityJobListMatchesFold(t, fold.jobs, base)
+	requireListMatchesFold(t, fold.jobs, base)
 	extended := mustExtendFold(t, fold, delta)
-	requireActivityJobListMatchesFold(t, extended.jobs, append(slices.Clone(base), delta...))
+	requireListMatchesFold(t, extended.jobs, append(slices.Clone(base), delta...))
 }
 
 // TestSortJobEventsBySeq_LeavesOrderedEventsAlone pins the cheap half of the
@@ -115,17 +115,17 @@ func TestHistoricalJobFold_CanceledExtensionLeavesNoPositionIndex(t *testing.T) 
 // reallocation.
 func TestSortJobEventsBySeq_LeavesOrderedEventsAlone(t *testing.T) {
 	t.Parallel()
-	if !jobEventsOrdered([]jobstore.Event{{Seq: 1}, {Seq: 2}, {Seq: 3}}) {
+	if !eventsOrdered([]jobstore.Event{{Seq: 1}, {Seq: 2}, {Seq: 3}}) {
 		t.Fatal("an ascending delta was not detected as ordered")
 	}
-	if jobEventsOrdered([]jobstore.Event{{Seq: 2}, {Seq: 1}}) {
+	if eventsOrdered([]jobstore.Event{{Seq: 2}, {Seq: 1}}) {
 		t.Fatal("a descending delta was detected as ordered")
 	}
 
 	// The ordered fast path must not permute. Events carrying a marker field
 	ordered := []jobstore.Event{{Seq: 1, JobID: "a"}, {Seq: 2, JobID: "b"}, {Seq: 3, JobID: "c"}}
-	if err := sortJobEventsBySeq(t.Context(), ordered); err != nil {
-		t.Fatalf("sortJobEventsBySeq: %v", err)
+	if err := sortBySeq(t.Context(), ordered); err != nil {
+		t.Fatalf("sortBySeq: %v", err)
 	}
 	for i, want := range []string{"a", "b", "c"} {
 		if ordered[i].JobID != want {
@@ -134,8 +134,8 @@ func TestSortJobEventsBySeq_LeavesOrderedEventsAlone(t *testing.T) {
 	}
 
 	scrambled := []jobstore.Event{{Seq: 3}, {Seq: 1}, {Seq: 2}}
-	if err := sortJobEventsBySeq(t.Context(), scrambled); err != nil {
-		t.Fatalf("sortJobEventsBySeq: %v", err)
+	if err := sortBySeq(t.Context(), scrambled); err != nil {
+		t.Fatalf("sortBySeq: %v", err)
 	}
 	for i, want := range []int64{1, 2, 3} {
 		if scrambled[i].Seq != want {
@@ -147,43 +147,43 @@ func TestSortJobEventsBySeq_LeavesOrderedEventsAlone(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	unordered := []jobstore.Event{{Seq: 2}, {Seq: 1}}
-	if err := sortJobEventsBySeq(ctx, unordered); !errors.Is(err, context.Canceled) {
-		t.Fatalf("sortJobEventsBySeq on a canceled context = %v, want context.Canceled", err)
+	if err := sortBySeq(ctx, unordered); !errors.Is(err, context.Canceled) {
+		t.Fatalf("sortBySeq on a canceled context = %v, want context.Canceled", err)
 	}
 }
 
 // events: the same records in the same order, and every session's view of
 // them — counts, and the records each skip position starts at — the same as
 // filtering that order directly.
-func requireActivityJobListMatchesFold(t *testing.T, list *activityJobList, events []jobstore.Event) {
+func requireListMatchesFold(t *testing.T, list *List, events []jobstore.Event) {
 	t.Helper()
-	want := newActivityJobList(slices.DeleteFunc(jobstore.FoldOrdered(events), func(rec *jobstore.JobRecord) bool { return rec.JobID == "" }))
+	want := newList(slices.DeleteFunc(jobstore.FoldOrdered(events), func(rec *jobstore.JobRecord) bool { return rec.JobID == "" }))
 	if got, wantAll := slices.Collect(list.all()), slices.Collect(want.all()); !sameActivityRecords(got, wantAll) {
-		t.Fatalf("folded list = %v, want %v", activityRecordIDs(got), activityRecordIDs(wantAll))
+		t.Fatalf("folded list = %v, want %v", recordIDs(got), recordIDs(wantAll))
 	}
 	for _, sessionID := range []string{"root", "other", ""} {
 		var shells, unsupported []*jobstore.JobRecord
 		for rec := range want.all() {
-			if !activityJobOwnedBy(sessionID, rec.OwnerSessionID) {
+			if !OwnedBy(sessionID, rec.OwnerSessionID) {
 				continue
 			}
-			switch classifyActivityJob(rec) {
-			case activityShellJob:
+			switch classify(rec) {
+			case Shell:
 				shells = append(shells, rec)
-			case activityUnsupportedJob:
+			case Unsupported:
 				unsupported = append(unsupported, rec)
 			}
 		}
-		if got := list.counts(sessionID); got != (activityJobCounts{shell: len(shells), unsupported: len(unsupported)}) {
+		if got := list.Counts(sessionID); got != (Counts{Shell: len(shells), Unsupported: len(unsupported)}) {
 			t.Fatalf("session %q counts = %+v, want %d shell and %d unsupported", sessionID, got, len(shells), len(unsupported))
 		}
 		for skip := 0; skip <= len(shells); skip += max(1, len(shells)/7) {
-			if got := slices.Collect(list.records(sessionID, activityShellJob, skip)); !sameActivityRecords(got, shells[skip:]) {
-				t.Fatalf("session %q shell records from %d = %v, want %v", sessionID, skip, activityRecordIDs(got), activityRecordIDs(shells[skip:]))
+			if got := slices.Collect(list.Records(sessionID, Shell, skip)); !sameActivityRecords(got, shells[skip:]) {
+				t.Fatalf("session %q shell records from %d = %v, want %v", sessionID, skip, recordIDs(got), recordIDs(shells[skip:]))
 			}
 		}
-		if got := slices.Collect(list.records(sessionID, activityUnsupportedJob, 0)); !sameActivityRecords(got, unsupported) {
-			t.Fatalf("session %q unsupported records = %v, want %v", sessionID, activityRecordIDs(got), activityRecordIDs(unsupported))
+		if got := slices.Collect(list.Records(sessionID, Unsupported, 0)); !sameActivityRecords(got, unsupported) {
+			t.Fatalf("session %q unsupported records = %v, want %v", sessionID, recordIDs(got), recordIDs(unsupported))
 		}
 	}
 }
@@ -202,24 +202,24 @@ func sameActivityRecords(got, want []*jobstore.JobRecord) bool {
 func TestHistoricalJobFold_IncrementalExtensionMatchesFullFold(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(7, 11))
-	events := activityJobListTestEvents(rng, 6*activityJobChunkRecords)
+	events := listTestEvents(rng, 6*chunkRecords)
 	type kept struct {
-		fold   historicalJobFold
+		fold   durableFold
 		folded int
 	}
 	var earlier []kept
-	var fold historicalJobFold
+	var fold durableFold
 	for folded := 0; folded < len(events); {
-		size := min(len(events)-folded, 1+rng.IntN(activityJobChunkRecords))
+		size := min(len(events)-folded, 1+rng.IntN(chunkRecords))
 		fold = mustExtendFold(t, fold, events[folded:folded+size])
 		folded += size
-		requireActivityJobListMatchesFold(t, fold.jobs, events[:folded])
+		requireListMatchesFold(t, fold.jobs, events[:folded])
 		earlier = append(earlier, kept{fold: fold, folded: folded})
 	}
 	// Records, counts and positions alike: a reader of any earlier fold
 	// still sees exactly the history that fold covered.
 	for _, k := range earlier {
-		requireActivityJobListMatchesFold(t, k.fold.jobs, events[:k.folded])
+		requireListMatchesFold(t, k.fold.jobs, events[:k.folded])
 	}
 }
 
@@ -232,17 +232,17 @@ func TestHistoricalJobFold_IncrementalExtensionMatchesFullFold(t *testing.T) {
 // second chunk and lose its records.
 func TestActivityJobList_ResumePassesWholeChunksByTheirCounts(t *testing.T) {
 	t.Parallel()
-	later := make([]*jobstore.JobRecord, 0, activityJobChunkRecords)
-	for i := range activityJobChunkRecords {
+	later := make([]*jobstore.JobRecord, 0, chunkRecords)
+	for i := range chunkRecords {
 		later = append(later, &jobstore.JobRecord{JobID: fmt.Sprintf("job_%d", i), Type: jobstore.JobShell, OwnerSessionID: "root"})
 	}
-	list := &activityJobList{chunks: []*activityJobChunk{
-		{owners: map[string]activityJobCounts{"root": {shell: activityJobChunkRecords}}},
-		newActivityJobList(later).chunks[0],
+	list := &List{chunks: []*listChunk{
+		{owners: map[string]Counts{"root": {Shell: chunkRecords}}},
+		newList(later).chunks[0],
 	}}
-	got := slices.Collect(list.records("root", activityShellJob, activityJobChunkRecords))
+	got := slices.Collect(list.Records("root", Shell, chunkRecords))
 	if !sameActivityRecords(got, later) {
-		t.Fatalf("resume past the first chunk yielded %d records starting %v, want all %d of the second chunk", len(got), activityRecordIDs(got[:min(len(got), 1)]), len(later))
+		t.Fatalf("resume past the first chunk yielded %d records starting %v, want all %d of the second chunk", len(got), recordIDs(got[:min(len(got), 1)]), len(later))
 	}
 }
 
@@ -252,11 +252,11 @@ func TestActivityJobList_ResumePassesWholeChunksByTheirCounts(t *testing.T) {
 func TestHistoricalJobFold_ExtendingAnOlderFoldStillMatchesFullFold(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(3, 5))
-	events := activityJobListTestEvents(rng, 3*activityJobChunkRecords)
-	base := mustExtendFold(t, historicalJobFold{}, events[:activityJobChunkRecords])
-	_ = mustExtendFold(t, base, events[activityJobChunkRecords:2*activityJobChunkRecords])
-	branch := mustExtendFold(t, base, events[2*activityJobChunkRecords:])
-	requireActivityJobListMatchesFold(t, branch.jobs, append(slices.Clone(events[:activityJobChunkRecords]), events[2*activityJobChunkRecords:]...))
+	events := listTestEvents(rng, 3*chunkRecords)
+	base := mustExtendFold(t, durableFold{}, events[:chunkRecords])
+	_ = mustExtendFold(t, base, events[chunkRecords:2*chunkRecords])
+	branch := mustExtendFold(t, base, events[2*chunkRecords:])
+	requireListMatchesFold(t, branch.jobs, append(slices.Clone(events[:chunkRecords]), events[2*chunkRecords:]...))
 }
 
 // TestExtendHistoricalJobFold_OlderSeqInDeltaRefoldsWholeJournal appends an
@@ -284,36 +284,36 @@ func TestExtendHistoricalJobFold_OlderSeqInDeltaRefoldsWholeJournal(t *testing.T
 	}
 	first := []jobstore.Event{event(5, "job_late"), event(6, "job_later")}
 	appendEvents(first...)
-	fold, offset, restarted, err := extendHistoricalJobFold(context.Background(), path, 0, historicalJobFold{})
+	fold, offset, restarted, err := extendFold(context.Background(), path, 0, durableFold{}, jobstore.ScanEventsFrom)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if restarted {
 		t.Fatal("first fold reported a restart, want an ordinary fold from zero")
 	}
-	requireActivityJobListMatchesFold(t, fold.jobs, first)
+	requireListMatchesFold(t, fold.jobs, first)
 
 	early := event(2, "job_early")
 	appendEvents(early)
-	fold, _, restarted, err = extendHistoricalJobFold(context.Background(), path, offset, fold)
+	fold, _, restarted, err = extendFold(context.Background(), path, offset, fold, jobstore.ScanEventsFrom)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !restarted {
 		t.Fatal("out-of-order append did not report the order-restarting refold")
 	}
-	requireActivityJobListMatchesFold(t, fold.jobs, append(first, early))
-	if got := activityRecordIDs(slices.Collect(fold.jobs.all())); got[0] != "job_early" {
+	requireListMatchesFold(t, fold.jobs, append(first, early))
+	if got := recordIDs(slices.Collect(fold.jobs.all())); got[0] != "job_early" {
 		t.Fatalf("order = %v, want the older seq first", got)
 	}
 }
 
-// newActivityJobList lists records, already one per job ID in the order a
+// newList lists records, already one per job ID in the order a
 // page shows them (mergeActivityRecords' output), dropping nil records. The
 // list holds the records themselves, so the caller hands over records it
 // will not mutate.
-func newActivityJobList(records []*jobstore.JobRecord) *activityJobList {
-	b := newActivityJobListBuilder(nil, nil)
+func newList(records []*jobstore.JobRecord) *List {
+	b := newListBuilder(nil, nil)
 	for _, rec := range records {
 		if rec != nil {
 			b.push(rec)
@@ -338,13 +338,13 @@ func TestActivityJobList_StrandedAppendLeavesThePublishedChunksAlone(t *testing.
 	const root = "root"
 	// Enough rows to span several chunks, so the chunk slice has room past its
 	// length for an append to write into.
-	records := make([]*jobstore.JobRecord, 0, 3*activityJobChunkRecords)
-	for i := range 3 * activityJobChunkRecords {
+	records := make([]*jobstore.JobRecord, 0, 3*chunkRecords)
+	for i := range 3 * chunkRecords {
 		records = append(records, &jobstore.JobRecord{
 			JobID: fmt.Sprintf("job_durable_%05d", i), Type: jobstore.JobShell, OwnerSessionID: root,
 		})
 	}
-	published := newActivityJobList(records)
+	published := newList(records)
 	if len(published.chunks) < 2 {
 		t.Fatalf("fixture built %d chunks, want several so the slice can have spare capacity", len(published.chunks))
 	}
@@ -394,7 +394,7 @@ func TestActivityJobList_StrandedAppendLeavesThePublishedChunksAlone(t *testing.
 	// One durable row leaves the fold's only chunk partial. Appending the
 	// stranded row as a fresh chunk would make len() read 512+1, though the
 	// list holds two rows: len() assumes every chunk but the last is full.
-	partial := newActivityJobList(records[:1])
+	partial := newList(records[:1])
 	overlaid := partial.withLiveRebuilt(
 		map[string]*jobstore.JobRecord{strandedA.JobID: strandedA},
 		map[string]struct{}{strandedA.JobID: {}},
@@ -424,10 +424,10 @@ func TestActivityJobList_SubstitutionLeavesThePublishedChunksAlone(t *testing.T)
 	t.Parallel()
 	const root = "root"
 	// A completion-only row: it names the job and nothing about the projection.
-	published := newActivityJobList([]*jobstore.JobRecord{
+	published := newList([]*jobstore.JobRecord{
 		{JobID: "job_done", OwnerSessionID: root},
 	})
-	if got := published.counts(root).shell; got != 0 {
+	if got := published.Counts(root).Shell; got != 0 {
 		t.Fatalf("published shell count = %d, want 0 before any substitution", got)
 	}
 	// The live set still holds the job as a running shell job, so its row has to
@@ -438,18 +438,18 @@ func TestActivityJobList_SubstitutionLeavesThePublishedChunksAlone(t *testing.T)
 	if !row.row {
 		t.Fatal("the fold does not name job_done, so this fixture cannot test substitution")
 	}
-	substituted := published.withLiveRebuilt(live, nil, map[string]activityJobDurableRow{"job_done": row})
-	if got := substituted.counts(root).shell; got != 1 {
+	substituted := published.withLiveRebuilt(live, nil, map[string]durableRow{"job_done": row})
+	if got := substituted.Counts(root).Shell; got != 1 {
 		t.Fatalf("substituted shell count = %d, want 1: the live shell job replaces the unclassified row", got)
 	}
 	// The published list is a different value and must be unchanged. Reading it
 	// after the substitution is what a second page still holding the fold does.
-	if got := published.counts(root).shell; got != 0 {
+	if got := published.Counts(root).Shell; got != 0 {
 		t.Fatalf("published shell count = %d after a substitution on another list, want 0: the write reached the shared fold", got)
 	}
-	got := slices.Collect(published.records(root, activityShellJob, 0))
+	got := slices.Collect(published.Records(root, Shell, 0))
 	if len(got) != 0 {
-		t.Fatalf("published records = %v, want none: the substitution mutated the published list", activityRecordIDs(got))
+		t.Fatalf("published records = %v, want none: the substitution mutated the published list", recordIDs(got))
 	}
 }
 
@@ -466,15 +466,15 @@ func TestActivityJobList_SubstitutionLeavesThePublishedChunksAlone(t *testing.T)
 func TestLiveJobFoldResult_DoesNotAnswerForAnotherListsIndex(t *testing.T) {
 	t.Parallel()
 	const root = "root"
-	older := newActivityJobList(nil) // the truncated-away case: the page is empty
-	newer := newActivityJobList([]*jobstore.JobRecord{
+	older := newList(nil) // the truncated-away case: the page is empty
+	newer := newList([]*jobstore.JobRecord{
 		{JobID: "job_finished", OwnerSessionID: root},
 	})
-	positions := &activityJobPositions{
+	positions := &jobIndex{
 		of:   map[string]int{"job_finished": 0},
 		list: newer,
 	}
-	stale := liveJobFoldResult{jobs: older, positions: positions}
+	stale := LiveFoldResult{Jobs: older, positions: positions}
 	if row, ok := stale.durableRowAt("job_finished"); ok {
 		t.Fatalf("a result holding the empty list answered %+v from another list's index, want no answer", row)
 	}
@@ -484,7 +484,7 @@ func TestLiveJobFoldResult_DoesNotAnswerForAnotherListsIndex(t *testing.T) {
 		t.Fatal("the empty list claims a row for job_finished")
 	}
 	// The index's own list is still answered directly.
-	current := liveJobFoldResult{jobs: newer, positions: positions}
+	current := LiveFoldResult{Jobs: newer, positions: positions}
 	row, ok := current.durableRowAt("job_finished")
 	if !ok || !row.row || row.chunk != 0 || row.slot != 0 {
 		t.Fatalf("the owning list answered %+v, %v, want the row at chunk 0 slot 0", row, ok)
@@ -506,19 +506,19 @@ func TestLiveJobFoldResult_DoesNotAnswerForAnotherListsIndex(t *testing.T) {
 func TestActivityJobList_SubstitutionCannotReachPastItsOwnList(t *testing.T) {
 	t.Parallel()
 	const root = "root"
-	empty := newActivityJobList(nil)
+	empty := newList(nil)
 	if len(empty.chunks) != 0 {
 		t.Fatalf("fixture list has %d chunks, want the empty case", len(empty.chunks))
 	}
 	// The slot a concurrent publication named: chunk 0, slot 0, of a list this
 	// request does not hold.
-	row := activityJobDurableRow{row: true, chunk: 0, slot: 0, class: activityShellJob, owner: root}
+	row := durableRow{row: true, chunk: 0, slot: 0, class: Shell, owner: root}
 	live := map[string]*jobstore.JobRecord{
 		"job_finished": {JobID: "job_finished", Type: jobstore.JobShell, OwnerSessionID: root},
 	}
 	// The substitution must not panic, and must not invent a row in the empty
 	// list.
-	got := empty.withLiveRebuilt(live, nil, map[string]activityJobDurableRow{"job_finished": row})
+	got := empty.withLiveRebuilt(live, nil, map[string]durableRow{"job_finished": row})
 	if got == nil {
 		t.Fatal("substituting onto an empty list returned nil")
 	}
@@ -535,8 +535,171 @@ func TestActivityJobList_SubstitutionCannotReachPastItsOwnList(t *testing.T) {
 	}
 	// The guard is what makes that reachable instead of a panic: the result does
 	// not accept a slot from a list it does not carry.
-	stale := liveJobFoldResult{jobs: empty}
+	stale := LiveFoldResult{Jobs: empty}
 	if _, ok := stale.durableRowAt("job_finished"); ok {
 		t.Fatal("a result with no position index answered from one")
+	}
+}
+
+//go:fix inline
+func recordIDs(records []*jobstore.JobRecord) []string {
+	ids := make([]string, 0, len(records))
+	for _, rec := range records {
+		ids = append(ids, rec.JobID)
+	}
+	return ids
+}
+
+func TestActivityJobList_SessionSeesItsOwnAndUnownedRecords(t *testing.T) {
+	t.Parallel()
+	var empty *List
+	if got := slices.Collect(empty.Records("", Shell, 0)); len(got) != 0 {
+		t.Fatalf("nil list yielded %v", recordIDs(got))
+	}
+	list := newList([]*jobstore.JobRecord{
+		{JobID: "a", Type: jobstore.JobShell, OwnerSessionID: "root"},
+		{JobID: "b", Type: jobstore.JobShell, OwnerSessionID: "other"},
+		{JobID: "c", Type: jobstore.JobShell, OwnerSessionID: ""}, // empty owner = owned by all
+		nil, // nil record is skipped
+	})
+	if got := recordIDs(slices.Collect(list.Records("root", Shell, 0))); !reflect.DeepEqual(got, []string{"a", "c"}) {
+		t.Fatalf("root sees %v, want [a c]", got)
+	}
+	if got := recordIDs(slices.Collect(list.Records("", Shell, 0))); !reflect.DeepEqual(got, []string{"a", "b", "c"}) {
+		t.Fatalf("an unnamed session sees %v, want every record", got)
+	}
+}
+
+func TestActivityJobListLiveOverlayNilAndEmpty(t *testing.T) {
+	t.Parallel()
+	// Nil durable + nil live = still nil.
+	var durable *List
+	if got := durable.withLive(nil); got != nil {
+		t.Fatalf("nil list = %+v, want nil", got)
+	}
+	// A live record keyed by an empty job ID matches no durable row, and the
+	// durable list keeps its own record regardless.
+	base := newList([]*jobstore.JobRecord{{JobID: "", Status: jobstore.StatusRunning}})
+	got := base.withLive(map[string]*jobstore.JobRecord{"": {JobID: ""}})
+	if ids := recordIDs(slices.Collect(got.all())); !reflect.DeepEqual(ids, []string{""}) {
+		t.Fatalf("ids = %v, want the one durable row", ids)
+	}
+}
+
+// TestActivityJobListLiveOverlayKeepsDurableRows pins that a live record with
+// no durable counterpart adds no row: the entry is not in the journal yet, so
+// no page may render it, and the folded order is the only order pages see.
+func TestActivityJobListLiveOverlayKeepsDurableRows(t *testing.T) {
+	t.Parallel()
+	durable := newList([]*jobstore.JobRecord{
+		{JobID: "job_a", Status: jobstore.StatusCompleted, StartedAt: time.Unix(2, 0)},
+	})
+	live := map[string]*jobstore.JobRecord{
+		"job_b": {JobID: "job_b", Status: jobstore.StatusRunning, StartedAt: time.Unix(1, 0)},
+		"job_c": {JobID: "job_c", Status: jobstore.StatusRunning, StartedAt: time.Unix(3, 0)},
+	}
+	got := durable.withLive(live)
+	if ids := recordIDs(slices.Collect(got.all())); !reflect.DeepEqual(ids, []string{"job_a"}) {
+		t.Fatalf("ids = %v, want [job_a]", ids)
+	}
+	// The overlay adds no row, so it moves no count either: the list still
+	// reports exactly the one durable record's class.
+	if counts := got.Counts(""); counts.Shell+counts.Unsupported != 1 {
+		t.Fatalf("counted %d records, want the durable 1 (%+v)", counts.Shell+counts.Unsupported, counts)
+	}
+}
+
+func TestActivityJobListLiveOverlay(t *testing.T) {
+	t.Parallel()
+	t1 := time.Unix(1000, 0)
+	t2 := time.Unix(2000, 0)
+	durable := newList([]*jobstore.JobRecord{
+		{JobID: "job_1", StartedAt: t1, Status: jobstore.StatusCompleted},
+		{JobID: "job_2", StartedAt: t2, Status: jobstore.StatusCompleted},
+	})
+	live := map[string]*jobstore.JobRecord{
+		"job_2": {JobID: "job_2", Status: jobstore.StatusRunning},
+		"job_3": {JobID: "job_3", StartedAt: t2, Status: jobstore.StatusRunning},
+	}
+	overlaid := durable.withLive(live)
+	if got := overlaid.len(); got != 2 {
+		t.Fatalf("overlaid list length = %d, want the durable 2", got)
+	}
+	if got := durable.len(); got != 2 {
+		t.Fatalf("base list length changed to %d; withLive must not mutate it", got)
+	}
+	byID := make(map[string]*jobstore.JobRecord)
+	var order []string
+	for rec := range overlaid.all() {
+		byID[rec.JobID] = rec
+		order = append(order, rec.JobID)
+	}
+	if !reflect.DeepEqual(order, []string{"job_1", "job_2"}) {
+		t.Fatalf("order = %v, want the durable order [job_1 job_2]", order)
+	}
+	if rec := byID["job_1"]; rec == nil || rec.Status != jobstore.StatusCompleted {
+		t.Fatalf("job_1 = %+v, want completed from durable", rec)
+	}
+	if rec := byID["job_2"]; rec == nil || rec.Status != jobstore.StatusRunning {
+		t.Fatalf("job_2 = %+v, want running from the live overlay", rec)
+	}
+	// The overlay hands back the live record, not a copy of it: the caller
+	// owns the live snapshot (jobManager.liveJobRecords already cloned it).
+	if got := byID["job_2"]; got != live["job_2"] {
+		t.Fatalf("job_2 = %p, want the live record %p", got, live["job_2"])
+	}
+	// The base list still reports its own, durable record.
+	for rec := range durable.all() {
+		if rec.JobID == "job_2" && rec.Status != jobstore.StatusCompleted {
+			t.Fatalf("base list job_2 = %+v, want the durable completed record", rec)
+		}
+	}
+}
+
+// TestActivityJobListLiveOverlayWithoutLiveRecords pins the no-overlay case:
+// with no live records the list is returned as-is, so a quiet session serves
+// its page from the fold with no extra work.
+func TestActivityJobListLiveOverlayWithoutLiveRecords(t *testing.T) {
+	t.Parallel()
+	durable := newList([]*jobstore.JobRecord{
+		{JobID: "job_1", StartedAt: time.Unix(1000, 0), Status: jobstore.StatusCompleted},
+	})
+	if got := durable.withLive(nil); got != durable {
+		t.Fatal("withLive(nil) allocated a new list, want the fold's own list")
+	}
+	var nilList *List
+	if got := nilList.withLive(map[string]*jobstore.JobRecord{"job_1": {JobID: "job_1"}}); got != nil {
+		t.Fatal("a nil list gained an overlay")
+	}
+}
+
+func TestActivityJobListLiveOverlayHasNoDuplicate(t *testing.T) {
+	t.Parallel()
+	durable := newList([]*jobstore.JobRecord{
+		{JobID: "job_b", Status: jobstore.StatusRunning, StartedAt: time.Unix(2, 0)},
+		{JobID: "job_a", Status: jobstore.StatusCompleted, StartedAt: time.Unix(1, 0)},
+	})
+	live := map[string]*jobstore.JobRecord{
+		"job_b": {JobID: "job_b", Status: jobstore.StatusCompleted, StartedAt: time.Unix(2, 0)},
+		"job_c": {JobID: "job_c", Status: jobstore.StatusRunning, StartedAt: time.Unix(3, 0)},
+	}
+	overlaid := durable.withLive(live)
+	if ids := recordIDs(slices.Collect(overlaid.all())); !reflect.DeepEqual(ids, []string{"job_b", "job_a"}) {
+		t.Fatalf("ids=%v", ids)
+	}
+	var first *jobstore.JobRecord
+	for rec := range overlaid.all() {
+		first = rec
+		break
+	}
+	if first.Status != jobstore.StatusCompleted {
+		t.Fatalf("live overlay not applied: %+v", first)
+	}
+	// The base fold the overlay is layered on keeps its own record: another
+	// page reading that shared list must not see this request's live state.
+	for rec := range durable.all() {
+		if rec.JobID == "job_b" && rec.Status != jobstore.StatusRunning {
+			t.Fatalf("base list job_b = %+v, want its own running record", rec)
+		}
 	}
 }

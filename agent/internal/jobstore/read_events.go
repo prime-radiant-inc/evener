@@ -406,8 +406,7 @@ func scanEventsFromWithDiagnostics(ctx context.Context, path string, fromOffset 
 		// terminated while always including the event would let a later
 		// incremental call, resuming from the stale offset once the
 		// newline landed, re-decode and duplicate this same event for a
-		// caller that concatenates its prior fold with the new delta
-		// (extendHistoricalJobFold's exact shape).
+		// caller that concatenates its prior fold with the new delta.
 		if keep == nil || keep(&e) {
 			events = append(events, e)
 		}

@@ -1,4 +1,4 @@
-package agent
+package jobview
 
 import (
 	"context"
@@ -9,12 +9,11 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
-// liveJobFold is one live session's own jobs.jsonl folded incrementally, owned
+// LiveFold is one live session's own jobs.jsonl folded incrementally, owned
 // by the job manager that appends to that journal.
 //
-// It exists because the shared historicalJobFoldCache is the wrong owner for a
-// journal that is still being written, on three counts, and each one is a
-// property this type has to hold instead:
+// A journal that is still being written needs three guarantees that the
+// shared historical Cache cannot provide:
 //
 //   - A boundary for what is committed. The store's append is not atomic to a
 //     reader: it writes, then fsyncs, then rolls the bytes back if the sync
@@ -69,11 +68,11 @@ import (
 // in place. A scan nobody is waiting for still has to reach its exit to clear
 // that registration; it does so without publishing, and the next request waits
 // for it and retries.
-type liveJobFold struct {
+type LiveFold struct {
 	mu sync.Mutex
 	// fold is the last completed fold, valid once built. It is kept after a
 	// canceled or failed extend so a later request resumes from it.
-	fold historicalJobFold
+	fold durableFold
 	// lastSize is the committed journal length this fold consumed. A request
 	// whose committed boundary has not moved past it has nothing new to fold.
 	lastSize int64
@@ -88,7 +87,7 @@ type liveJobFold struct {
 	// compares.
 	epoch uint64
 	// rebuilt records that the PUBLISHED fold descends from a rebuild, and so may
-	// be missing rows an earlier fold held. See liveJobFoldResult.rebuilt.
+	// be missing rows an earlier fold held. See LiveFoldResult.rebuilt.
 	//
 	// It is sticky: it is set by a rebuild and never cleared by an extension,
 	// because an extension only APPENDS to the rebuilt list — the rows the
@@ -101,7 +100,7 @@ type liveJobFold struct {
 	// scanning is non-nil while one goroutine extends the fold. Waiters join
 	// it, so concurrent requests share one read, and the last one to leave
 	// cancels it. Only run clears it, and only when that goroutine exits.
-	scanning *liveJobScan
+	scanning *liveScan
 
 	// durableRow answers, per job ID, what the published fold's own bytes say
 	// about that job: no row at all, or the row's class, owner and position.
@@ -132,7 +131,7 @@ type liveJobFold struct {
 	//
 	// A missing key means "not answered for this publication and live set", and
 	// a present zero row means "this fold does not name that job".
-	durableRow  map[string]activityJobDurableRow
+	durableRow  map[string]durableRow
 	durableFor  uint64
 	durableLive map[string]struct{}
 	// published counts publications of this fold. It is the memo's key: a
@@ -141,10 +140,10 @@ type liveJobFold struct {
 	published uint64
 }
 
-// liveJobScan is one in-progress extend of a liveJobFold. waiters counts the
+// liveScan is one in-progress extend of a LiveFold. waiters counts the
 // callers still interested in its result; when it reaches zero the scan's
 // context is canceled.
-type liveJobScan struct {
+type liveScan struct {
 	done    chan struct{}
 	cancel  context.CancelFunc
 	waiters int
@@ -158,6 +157,10 @@ type liveJobScan struct {
 	// stops on a canceled context. Closing over the starting caller's context
 	// would let a canceled request decide a surviving one's answer.
 	validate func(context.Context) (jobstore.CommittedJournalState, error)
+	// scan reads the journal's bytes. It travels with the scan because the
+	// scan outlives the request that started it, and the parameter is where
+	// the caller's own observation of reads attaches.
+	scan Scan
 	// stale reports that the scan computed a fold for content the store no
 	// longer describes, so it published nothing. A waiter must resample and
 	// retry rather than treat the untouched fold as this caller's answer.
@@ -189,34 +192,38 @@ type liveJobScan struct {
 	abandoned bool
 }
 
-// liveJobFoldResult is what a read of the fold answers with: the list, the
+// LiveFoldResult is what a read of the fold answers with: the list, the
 // paging epoch it belongs to, and whether a rebuild produced it.
 //
-// rebuilt is the caller-visible half of the epoch rule, and it exists because
+// Rebuilt is the caller-visible half of the epoch rule, and it exists because
 // the two callers need different things from the same fold. A rebuild can
 // remove rows a running job's live record still names, so only a read that
 // follows a rebuild may keep a live job whose durable row is gone; an ordinary
 // append never removes one, and letting it keep a stray record would render a
 // row that has no place in the order.
-type liveJobFoldResult struct {
-	jobs    *activityJobList
-	epoch   uint64
-	rebuilt bool
+type LiveFoldResult struct {
+	// Jobs is the published list. It is shared and must not be mutated.
+	Jobs *List
+	// Epoch counts the rebuilds and refolds that renumbered the list, so a
+	// continuation records it and a resume compares it.
+	Epoch uint64
+	// Rebuilt reports that the published list descends from a rebuild.
+	Rebuilt bool
 	// positions is the job-ID index of the list above, or nil when no index
 	// describes it. It travels WITH the list because an index answer names a
 	// slot: consulting the fold's current index on behalf of a request that
 	// holds an older list addresses a slot in a list that caller does not have.
 	// A lookup must prove positions.list == jobs before trusting it.
-	positions *activityJobPositions
+	positions *jobIndex
 	// published identifies the fold revision these came from. It is how a
-	// per-caller overlay (see liveJobFold.strandedOverlay) tells whether the
+	// per-caller overlay (see LiveFold.strandedOverlay) tells whether the
 	// list it memoized is still the one this result describes.
 	published uint64
 }
 
 // resultLocked snapshots the published fold for a answer. Callers hold f.mu.
-func (f *liveJobFold) resultLocked() liveJobFoldResult {
-	return liveJobFoldResult{jobs: f.fold.jobs, epoch: f.epoch, rebuilt: f.rebuilt, positions: f.fold.positions, published: f.published}
+func (f *LiveFold) resultLocked() LiveFoldResult {
+	return LiveFoldResult{Jobs: f.fold.jobs, Epoch: f.epoch, Rebuilt: f.rebuilt, positions: f.fold.positions, published: f.published}
 }
 
 // durableRowAt answers one job ID from the result's own position index instead
@@ -226,53 +233,53 @@ func (f *liveJobFold) resultLocked() liveJobFoldResult {
 // has one newly live job to ask about, and walking 200k records to find a row at
 // the end of them costs the history for a question the index answers directly.
 //
-// The answer names a SLOT in result.jobs, so the index must be that list's own.
+// The answer names a SLOT in result.Jobs, so the index must be that list's own.
 // Checking positions.list against the list here — rather than against whatever
 // the fold holds now — is what makes a stale request safe: it either gets a slot
 // in the list it is about to read, or it walks that list.
-func (r liveJobFoldResult) durableRowAt(jobID string) (activityJobDurableRow, bool) {
-	l := r.jobs
+func (r LiveFoldResult) durableRowAt(jobID string) (durableRow, bool) {
+	l := r.Jobs
 	positions := r.positions
 	if l == nil || jobID == "" || positions == nil || positions.list != l {
-		return activityJobDurableRow{}, false
+		return durableRow{}, false
 	}
 	at, known := positions.of[jobID]
 	if !known {
 		// The index describes this list, so a miss is the answer "this list does
 		// not name it" rather than "not found yet".
-		return activityJobDurableRow{}, true
+		return durableRow{}, true
 	}
-	chunkIndex, slot := at/activityJobChunkRecords, at%activityJobChunkRecords
+	chunkIndex, slot := at/chunkRecords, at%chunkRecords
 	if chunkIndex >= len(l.chunks) || slot >= len(l.chunks[chunkIndex].records) {
-		return activityJobDurableRow{}, false
+		return durableRow{}, false
 	}
 	rec := l.chunks[chunkIndex].records[slot]
 	if rec == nil || rec.JobID != jobID {
-		return activityJobDurableRow{}, false
+		return durableRow{}, false
 	}
-	return activityJobDurableRow{
+	return durableRow{
 		row: true, chunk: chunkIndex, slot: slot,
-		class: classifyActivityJob(rec), owner: rec.OwnerSessionID,
+		class: classify(rec), owner: rec.OwnerSessionID,
 	}, true
 }
 
-// overlayLive returns result.jobs with live applied the way the published fold
+// OverlayLive returns result.Jobs with live applied the way the published fold
 // requires: replace-only for an ordinary append, and replace-plus-stranded
 // after a rebuild.
 //
 // The sets it hands the list answer two questions per live job: does the durable
 // list name it at all, and does the row it names project the way the live record
-// does. Both come from liveJobFold.durableRow, one ID at a time. A refresh that
+// does. Both come from LiveFold.durableRow, one ID at a time. A refresh that
 // publishes nothing re-asks only about IDs the memo has not answered, so it
 // costs the live set rather than the history — and each caller asks about its
 // own snapshot rather than inheriting another caller's.
-func (f *liveJobFold) overlayLive(result liveJobFoldResult, live map[string]*jobstore.JobRecord) *activityJobList {
-	if !result.rebuilt || len(live) == 0 {
-		return result.jobs.withLive(live)
+func (f *LiveFold) OverlayLive(result LiveFoldResult, live map[string]*jobstore.JobRecord) *List {
+	if !result.Rebuilt || len(live) == 0 {
+		return result.Jobs.withLive(live)
 	}
 	rows := f.liveRows(result, live)
 	stranded := make(map[string]struct{}, len(live))
-	changed := make(map[string]activityJobDurableRow)
+	changed := make(map[string]durableRow)
 	for jobID, rec := range live {
 		if jobID == "" || rec == nil {
 			continue
@@ -287,14 +294,14 @@ func (f *liveJobFold) overlayLive(result liveJobFoldResult, live map[string]*job
 			stranded[jobID] = struct{}{}
 			continue
 		}
-		if row.class != classifyActivityJob(rec) || row.owner != rec.OwnerSessionID {
+		if row.class != classify(rec) || row.owner != rec.OwnerSessionID {
 			// The durable row projects differently from the live one, so the
 			// chunk's counts and the page's class filter would answer for a row
 			// this caller is not going to render. Substitute it in place.
 			changed[jobID] = row
 		}
 	}
-	return result.jobs.withLiveRebuilt(live, stranded, changed)
+	return result.Jobs.withLiveRebuilt(live, stranded, changed)
 }
 
 // liveRows returns the durable-row answer for every job in live, as it applies
@@ -303,10 +310,10 @@ func (f *liveJobFold) overlayLive(result liveJobFoldResult, live map[string]*job
 // The answer comes from the memo only when the memo describes this exact
 // publication and this exact live set. Anything else — a publication published
 // after this request sampled its list, or a snapshot with a different live set —
-// is answered by asking result.jobs itself, which is always correct, and is
+// is answered by asking result.Jobs itself, which is always correct, and is
 // never written back. That split is what keeps a slot answer from being applied
 // to a list it does not describe, which is a panic rather than a stale row.
-func (f *liveJobFold) liveRows(result liveJobFoldResult, live map[string]*jobstore.JobRecord) map[string]activityJobDurableRow {
+func (f *LiveFold) liveRows(result LiveFoldResult, live map[string]*jobstore.JobRecord) map[string]durableRow {
 	want := make(map[string]struct{}, len(live))
 	for jobID := range live {
 		if jobID != "" {
@@ -338,7 +345,7 @@ func (f *liveJobFold) liveRows(result liveJobFoldResult, live map[string]*jobsto
 	// which reads the list, and the list a result carries is immutable by
 	// construction. It costs that request the fold, and it costs nothing at all
 	// once the extension has exited and the index is quiescent again.
-	indexed := make(map[string]activityJobDurableRow, len(want))
+	indexed := make(map[string]durableRow, len(want))
 	walk := make(map[string]struct{}, len(want))
 	if f.scanning == nil {
 		for jobID := range want {
@@ -358,7 +365,7 @@ func (f *liveJobFold) liveRows(result liveJobFoldResult, live map[string]*jobsto
 	// joining the next scan.
 	rows := indexed
 	if len(walk) > 0 {
-		maps.Copy(rows, result.jobs.durableRows(walk))
+		maps.Copy(rows, result.Jobs.durableRows(walk))
 	}
 
 	// Keep the answers only for the publication they describe. A rebuild
@@ -372,10 +379,12 @@ func (f *liveJobFold) liveRows(result liveJobFoldResult, live map[string]*jobsto
 	return rows
 }
 
-// liveJobRecords folds path through endOffset, extending the last completed
+// Records folds path through endOffset, extending the last completed
 // fold by the events appended since it, and returns the current list. The
 // returned list is shared and must not be mutated; a page overlays running jobs
 // on it rather than substituting records.
+//
+// scan reads the journal's bytes; see Scan.
 //
 // committed is the store's boundary snapshot the caller sampled. A shared scan
 // may have started before an append that this caller's boundary includes, so a
@@ -396,8 +405,8 @@ func (f *liveJobFold) liveRows(result liveJobFoldResult, live map[string]*jobsto
 //
 // records calls it with THIS caller's ctx, because every one of those reads and
 // retries is this caller's own. The shared scan validates with the scan's
-// context instead; see liveJobScan.validate.
-func (f *liveJobFold) records(ctx context.Context, path string, committed jobstore.CommittedJournalState, resample func(context.Context) (jobstore.CommittedJournalState, error)) (liveJobFoldResult, error) {
+// context instead; see liveScan.validate.
+func (f *LiveFold) Records(ctx context.Context, path string, committed jobstore.CommittedJournalState, resample func(context.Context) (jobstore.CommittedJournalState, error), scan Scan) (LiveFoldResult, error) {
 	for {
 		f.mu.Lock()
 		obsolete := f.built && committed.Generation < f.gen
@@ -407,7 +416,7 @@ func (f *liveJobFold) records(ctx context.Context, path string, committed jobsto
 		}
 		fresh, err := resample(ctx)
 		if err != nil {
-			return liveJobFoldResult{}, err
+			return LiveFoldResult{}, err
 		}
 		committed = fresh
 	}
@@ -496,42 +505,42 @@ func (f *liveJobFold) records(ctx context.Context, path string, committed jobsto
 		// leaves it there has nothing left to give this caller, and extending
 		// again would read the same bytes forever.
 		before := f.lastSize
-		scan := f.scanning
-		if scan == nil || (rebuild && !scan.rebuild) || scan.gen != committed.Generation {
-			if scan != nil {
+		flight := f.scanning
+		if flight == nil || (rebuild && !flight.rebuild) || flight.gen != committed.Generation {
+			if flight != nil {
 				// A scan for the old content is in flight. Wait it out like an
 				// abandoned one: it must exit before the rebuild may extend.
-				done := scan.done
+				done := flight.done
 				f.mu.Unlock()
 				select {
 				case <-ctx.Done():
-					return liveJobFoldResult{}, ctx.Err()
+					return LiveFoldResult{}, ctx.Err()
 				case <-done:
 				}
 				continue
 			}
 			scanCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-			scan = &liveJobScan{done: make(chan struct{}), cancel: cancel, attempted: endOffset, rebuild: rebuild, gen: committed.Generation, validate: resample}
-			f.scanning = scan
+			flight = &liveScan{done: make(chan struct{}), cancel: cancel, attempted: endOffset, rebuild: rebuild, gen: committed.Generation, validate: resample, scan: scan}
+			f.scanning = flight
 			// The scan reads at most endOffset, a committed length, so the
 			// boundary is fixed for this extend: a longer file observed later
 			// is a later request's delta, never this one's.
-			go f.run(scanCtx, scan, path)
+			go f.run(scanCtx, flight, path)
 		}
 		// A scan the last waiter already left is on its way out. Waiting for
 		// its exit is what keeps a second extension from mutating the position
 		// map beside it; the wait is this caller's own, so a canceled request
 		// leaves here without inheriting that scan's cancellation.
-		abandoned := scan.abandoned
-		attempted := scan.attempted
-		scan.waiters++
+		abandoned := flight.abandoned
+		attempted := flight.attempted
+		flight.waiters++
 		f.mu.Unlock()
 
 		select {
 		case <-ctx.Done():
-			f.leave(scan)
-			return liveJobFoldResult{}, ctx.Err()
-		case <-scan.done:
+			f.leave(flight)
+			return LiveFoldResult{}, ctx.Err()
+		case <-flight.done:
 		}
 		if abandoned {
 			// Its result was never published, so it cannot answer this caller.
@@ -543,17 +552,17 @@ func (f *liveJobFold) records(ctx context.Context, path string, committed jobsto
 		// answer would serve rows for content the store has disowned, so take a
 		// fresh boundary and let the next iteration rebuild from it.
 		f.mu.Lock()
-		staleScan := scan.stale
+		staleScan := flight.stale
 		f.mu.Unlock()
 		if staleScan {
 			if resample == nil {
 				// Nothing can tell this caller what the current content is, so
 				// refusing is the only honest answer.
-				return liveJobFoldResult{}, errors.New("jobstore: journal changed while it was being read")
+				return LiveFoldResult{}, errors.New("jobstore: journal changed while it was being read")
 			}
 			fresh, resampleErr := resample(ctx)
 			if resampleErr != nil {
-				return liveJobFoldResult{}, resampleErr
+				return LiveFoldResult{}, resampleErr
 			}
 			if fresh.Generation == committed.Generation {
 				// The store reports the same content the rejected scan read, so
@@ -577,10 +586,10 @@ func (f *liveJobFold) records(ctx context.Context, path string, committed jobsto
 		// the scan's real failure, and a caller that hid it would serve a
 		// stale page forever.
 		f.mu.Lock()
-		err := scan.err
+		err := flight.err
 		result := f.resultLocked()
 		covers = f.built && committed.Generation == f.gen && endOffset <= f.lastSize
-		if covers && scan.rebuild {
+		if covers && flight.rebuild {
 			// This scan read those bytes itself, so the fold it just built is
 			// evidence even where a stat would not be.
 			refoldedAt, hasRefolded = committed.Generation, true
@@ -590,7 +599,7 @@ func (f *liveJobFold) records(ctx context.Context, path string, committed jobsto
 		staleGeneration := f.gen < committed.Generation
 		f.mu.Unlock()
 		if err != nil {
-			return liveJobFoldResult{}, err
+			return LiveFoldResult{}, err
 		}
 		// The scan read the file at the generation this caller sampled, and the
 		// bytes it read may already be gone: a same-length rewrite during the
@@ -603,7 +612,7 @@ func (f *liveJobFold) records(ctx context.Context, path string, committed jobsto
 		if resample != nil {
 			fresh, resampleErr := resample(ctx)
 			if resampleErr != nil {
-				return liveJobFoldResult{}, resampleErr
+				return LiveFoldResult{}, resampleErr
 			}
 			if fresh.Generation != committed.Generation {
 				// The bytes this scan read are not the ones the store reports any
@@ -640,8 +649,8 @@ func (f *liveJobFold) records(ctx context.Context, path string, committed jobsto
 // It does not clear the fold's in-flight marker: the extension is still
 // running, and clearing the marker here is what let a replacement extension
 // start over the same base and mutate the same position map. The scan stays
-// registered until run exits; see liveJobFold's comment.
-func (f *liveJobFold) leave(scan *liveJobScan) {
+// registered until run exits; see LiveFold's comment.
+func (f *LiveFold) leave(scan *liveScan) {
 	f.mu.Lock()
 	if scan.waiters > 0 {
 		scan.waiters--
@@ -657,7 +666,7 @@ func (f *liveJobFold) leave(scan *liveJobScan) {
 // run extends the fold under endOffset and publishes the result. A canceled
 // scan publishes nothing, leaving the last completed fold in place; the next
 // request starts a fresh extend from that fold's own offset.
-func (f *liveJobFold) run(ctx context.Context, scan *liveJobScan, path string) {
+func (f *LiveFold) run(ctx context.Context, scan *liveScan, path string) {
 	f.mu.Lock()
 	prior, fromOffset := f.fold, int64(0)
 	if f.built && !scan.rebuild && scan.attempted >= f.lastSize {
@@ -676,11 +685,11 @@ func (f *liveJobFold) run(ctx context.Context, scan *liveJobScan, path string) {
 		// though it had been read. Refolding here costs this scan the history
 		// once, on a filesystem that already proved it cannot tell a write from
 		// no write, and it makes the published fold's own bytes its evidence.
-		prior = historicalJobFold{}
+		prior = durableFold{}
 	}
 	f.mu.Unlock()
 
-	next, toOffset, reordered, err := extendHistoricalJobFoldAt(ctx, path, fromOffset, prior, jobstore.ScanLimits{EndOffset: scan.attempted, Bounded: true})
+	next, toOffset, reordered, err := extendFoldAt(ctx, path, fromOffset, prior, jobstore.ScanLimits{EndOffset: scan.attempted, Bounded: true}, scan.scan)
 
 	// Validate BEFORE this fold becomes cache-visible.
 	//

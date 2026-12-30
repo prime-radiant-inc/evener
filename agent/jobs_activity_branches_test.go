@@ -52,26 +52,6 @@ func TestActivityUsageFromCumulative(t *testing.T) {
 	}
 }
 
-func TestActivityJobList_SessionSeesItsOwnAndUnownedRecords(t *testing.T) {
-	t.Parallel()
-	var empty *activityJobList
-	if got := slices.Collect(empty.records("", activityShellJob, 0)); len(got) != 0 {
-		t.Fatalf("nil list yielded %v", activityRecordIDs(got))
-	}
-	list := newActivityJobList([]*jobstore.JobRecord{
-		{JobID: "a", Type: jobstore.JobShell, OwnerSessionID: "root"},
-		{JobID: "b", Type: jobstore.JobShell, OwnerSessionID: "other"},
-		{JobID: "c", Type: jobstore.JobShell, OwnerSessionID: ""}, // empty owner = owned by all
-		nil, // nil record is skipped
-	})
-	if got := activityRecordIDs(slices.Collect(list.records("root", activityShellJob, 0))); !reflect.DeepEqual(got, []string{"a", "c"}) {
-		t.Fatalf("root sees %v, want [a c]", got)
-	}
-	if got := activityRecordIDs(slices.Collect(list.records("", activityShellJob, 0))); !reflect.DeepEqual(got, []string{"a", "b", "c"}) {
-		t.Fatalf("an unnamed session sees %v, want every record", got)
-	}
-}
-
 func TestActivityDelegateOutcome(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -978,7 +958,7 @@ func TestProjectActivitySession_UnsupportedJobType(t *testing.T) {
 	t.Parallel()
 	snap := activitySessionSnapshot{
 		SessionID: "root", Ref: "local:root",
-		Jobs: newActivityJobList([]*jobstore.JobRecord{{JobID: "j1", Type: jobstore.JobType("unknown"), OwnerSessionID: "root", Status: jobstore.StatusRunning}}),
+		Jobs: activityJobListFromEvents(t, jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "j1", Type: jobstore.JobType("unknown"), OwnerSessionID: "root"}),
 	}
 	got := projectActivitySession(snap, newActivityBudget())
 	if len(got.Entries) != 0 {
@@ -1021,45 +1001,6 @@ func TestProjectActivityJob_DescriptionFallback(t *testing.T) {
 	}
 }
 
-func TestActivityJobListLiveOverlayNilAndEmpty(t *testing.T) {
-	t.Parallel()
-	// Nil durable + nil live = still nil.
-	var durable *activityJobList
-	if got := durable.withLive(nil); got != nil {
-		t.Fatalf("nil list = %+v, want nil", got)
-	}
-	// A live record keyed by an empty job ID matches no durable row, and the
-	// durable list keeps its own record regardless.
-	base := newActivityJobList([]*jobstore.JobRecord{{JobID: "", Status: jobstore.StatusRunning}})
-	got := base.withLive(map[string]*jobstore.JobRecord{"": {JobID: ""}})
-	if ids := activityRecordIDs(slices.Collect(got.all())); !reflect.DeepEqual(ids, []string{""}) {
-		t.Fatalf("ids = %v, want the one durable row", ids)
-	}
-}
-
-// TestActivityJobListLiveOverlayKeepsDurableRows pins that a live record with
-// no durable counterpart adds no row: the entry is not in the journal yet, so
-// no page may render it, and the folded order is the only order pages see.
-func TestActivityJobListLiveOverlayKeepsDurableRows(t *testing.T) {
-	t.Parallel()
-	durable := newActivityJobList([]*jobstore.JobRecord{
-		{JobID: "job_a", Status: jobstore.StatusCompleted, StartedAt: time.Unix(2, 0)},
-	})
-	live := map[string]*jobstore.JobRecord{
-		"job_b": {JobID: "job_b", Status: jobstore.StatusRunning, StartedAt: time.Unix(1, 0)},
-		"job_c": {JobID: "job_c", Status: jobstore.StatusRunning, StartedAt: time.Unix(3, 0)},
-	}
-	got := durable.withLive(live)
-	if ids := activityRecordIDs(slices.Collect(got.all())); !reflect.DeepEqual(ids, []string{"job_a"}) {
-		t.Fatalf("ids = %v, want [job_a]", ids)
-	}
-	// The overlay adds no row, so it moves no count either: the list still
-	// reports exactly the one durable record's class.
-	if counts := got.counts(""); counts.shell+counts.unsupported != 1 {
-		t.Fatalf("counted %d records, want the durable 1 (%+v)", counts.shell+counts.unsupported, counts)
-	}
-}
-
 func TestSnapshotPersistedRevision(t *testing.T) {
 	t.Parallel()
 	// nil snapshot returns 0.
@@ -1099,7 +1040,7 @@ func TestActivityFilterSnapshotToDelegate(t *testing.T) {
 	t.Parallel()
 	base := activitySessionSnapshot{
 		SessionID: "root", Ref: "local:root", RootID: "root", Revision: 7,
-		Jobs:        newActivityJobList([]*jobstore.JobRecord{{JobID: "j1", OwnerSessionID: "root"}}),
+		Jobs:        activityJobListFromEvents(t, jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "j1", Type: jobstore.JobShell, OwnerSessionID: "root"}),
 		Delegates:   map[string]delegateSnapshot{"dlg_1": stableActivitySnapshot("dlg_1", "root", "child", "task")},
 		Diagnostics: []string{"diag1"},
 	}
@@ -1108,8 +1049,8 @@ func TestActivityFilterSnapshotToDelegate(t *testing.T) {
 	if len(filtered.Delegates) != 1 || filtered.Delegates["dlg_1"].descriptor.ChildSessionID != "child" {
 		t.Fatalf("filtered stable delegates = %+v", filtered.Delegates)
 	}
-	if filtered.Jobs.len() != 0 {
-		t.Fatalf("filtered jobs = %v, want empty (filtered to delegate only)", filtered.Jobs)
+	if counts := filtered.Jobs.Counts(filtered.SessionID); counts.Shell+counts.Unsupported != 0 {
+		t.Fatalf("filtered jobs = %+v, want none (filtered to delegate only)", counts)
 	}
 	if len(filtered.Children) != 1 || filtered.Children["child"] != child {
 		t.Fatalf("filtered children = %+v, want the one child", filtered.Children)
@@ -1347,7 +1288,7 @@ func TestJobActivityTree_LiveRootChildContinuationRejectedAfterTheChildIsRewritt
 		// Straight at the fold cache: a session load stats a jobs journal and
 		// skips it when it is missing, so only this read observes the absence
 		// that moves the generation.
-		if _, err := historicalJobFoldCache.Get(context.Background(), childJobsPath, extendHistoricalJobFold); err != nil {
+		if _, _, _, err := historicalJobFoldCache.Load(context.Background(), childJobsPath, scanJobJournal); err != nil {
 			t.Fatalf("observe the child journal gone: %v", err)
 		}
 	})

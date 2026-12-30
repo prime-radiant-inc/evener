@@ -16,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -314,7 +315,7 @@ func TestLiveActivityTreeKeepsNestedDelegatesWhenFirstHistoricalChildMetaMissing
 		t.Fatal("nested leaf session did not load under the degraded child")
 	}
 	found := false
-	for record := range leafChild.Jobs.all() {
+	for record := range leafChild.Jobs.Records(leafID, jobview.Shell, 0) {
 		if record != nil && record.JobID == "job_live_leaf" {
 			found = true
 		}
@@ -375,8 +376,8 @@ func TestHistoricalActivityContinuationRejectsPositionAfterJobsJournalRecovers(t
 	if target == nil {
 		t.Fatalf("degraded target %q is absent from the resumed page", middleID)
 	}
-	if target.Jobs.len() != 0 || !target.JobsJournalUnreadable {
-		t.Fatalf("degraded target jobs=%d unreadable=%t, want an empty job list marked unreadable", target.Jobs.len(), target.JobsJournalUnreadable)
+	if jobs := target.Jobs.Counts(middleID); jobs.Shell+jobs.Unsupported != 0 || !target.JobsJournalUnreadable {
+		t.Fatalf("degraded target jobs=%+v unreadable=%t, want an empty job list marked unreadable", jobs, target.JobsJournalUnreadable)
 	}
 	if _, ok := target.Delegates["dlg_"+strings.TrimPrefix(leafID, "child")]; !ok {
 		t.Fatalf("degraded target delegates = %v, want the nested delegate row", delegateIDs(target.Delegates))

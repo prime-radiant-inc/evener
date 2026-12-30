@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -70,8 +71,8 @@ type jobManager struct {
 	// path. It lives here, not in the process-wide fold cache, so the activity
 	// read has a committed boundary (this manager's store), a lifetime tied to
 	// its waiters, and retention a descendant-heavy tree cannot evict. See
-	// liveJobFold.
-	liveActivityFold       liveJobFold
+	// jobview.LiveFold.
+	liveActivityFold       jobview.LiveFold
 	watchActivityMu        sync.Mutex
 	watchActivityReceivers map[string]struct{}
 	watchNotifyMu          tracedMutex

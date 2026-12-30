@@ -121,7 +121,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent", "jobManager", "watchActivityMu"}:     lockUnclassified,
 	{"primeradiant.com/evener/agent", "jobManager", "watchPersistMu"}:      lockUnclassified,
 	{"primeradiant.com/evener/agent", "jobStatusPolls", "mu"}:              lockUnclassified,
-	{"primeradiant.com/evener/agent", "liveJobFold", "mu"}:                 lockUnclassified,
 	{"primeradiant.com/evener/agent", "nestedCallScheduler", "mu"}:         lockUnclassified,
 	{"primeradiant.com/evener/agent", "owedBootstrapRestore", "mu"}:        lockUnclassified,
 	{"primeradiant.com/evener/agent", "sessionActivityIndexes", "Mutex"}:   lockUnclassified,
@@ -168,6 +167,8 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent/internal/jobstore", "OutputStore", "mu"}:   lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/jobstore", "Store", "mu"}:         lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/jobstore", "journalWriter", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/jobview
+	{"primeradiant.com/evener/agent/internal/jobview", "LiveFold", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/mcp
 	{"primeradiant.com/evener/agent/internal/mcp", "authRefusalObserver", "mu"}: lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/mcp", "conn", "mu"}:                lockUnclassified,
