@@ -88,14 +88,17 @@ func (l *Ledger[C, R]) Claimed(deliveryID string) bool {
 	return claimed
 }
 
-// ReleaseClaim gives up a claimed deliveryID and reports whether a coalesced
-// frame had marked it superseded. The supersession mark goes with the claim.
-// Releasing an ID that was never claimed is harmless.
-func (l *Ledger[C, R]) ReleaseClaim(deliveryID string) bool {
+// ReleaseClaim hands a superseded frame to the settlement retry. The caller
+// kicks a new retry or releases a receipt no retry needs after unlocking.
+func (l *Ledger[C, R]) ReleaseClaim(deliveryID string) (kickRetry, releaseReceipt bool) {
 	delete(l.delivering, deliveryID)
 	_, superseded := l.superseded[deliveryID]
 	delete(l.superseded, deliveryID)
-	return superseded
+	if !superseded {
+		return false, false
+	}
+	kickRetry = l.HandUnsettledToRetry(deliveryID)
+	return kickRetry, !l.HasRetry(deliveryID)
 }
 
 // MarkSuperseded records that a coalesced frame replaced the claimed

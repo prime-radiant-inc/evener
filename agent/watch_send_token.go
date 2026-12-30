@@ -183,14 +183,12 @@ func (jm *jobManager) releaseWatchSendDeliveryClaim(deliveryID string) {
 		return
 	}
 	jm.mu.Lock()
-	superseded := jm.watchSends.ReleaseClaim(deliveryID)
-	handOff := superseded && jm.watchSends.HandUnsettledToRetry(deliveryID)
-	retrying := jm.watchSends.HasRetry(deliveryID)
+	kickRetry, releaseReceipt := jm.watchSends.ReleaseClaim(deliveryID)
 	jm.mu.Unlock()
-	if handOff {
+	if kickRetry {
 		jm.kick()
 	}
-	if superseded && !retrying {
+	if releaseReceipt {
 		jm.releaseStableWatchReceipt(deliveryID)
 	}
 }

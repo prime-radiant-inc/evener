@@ -41,11 +41,32 @@ func TestLedgerClaimIsExclusiveUntilReleased(t *testing.T) {
 	if !l.Claimed("wd_one") || !l.Held("wd_one") {
 		t.Fatal("a claimed delivery id must read as claimed and held")
 	}
-	l.ReleaseClaim("wd_one")
+	if kick, release := l.ReleaseClaim("wd_one"); kick || release {
+		t.Fatalf("ordinary release: kick=%v release=%v", kick, release)
+	}
 	if !l.Claim("wd_one") {
 		t.Fatal("a released delivery id must be claimable again")
 	}
-	l.ReleaseClaim("wd_never_claimed")
+	if kick, release := l.ReleaseClaim("wd_never_claimed"); kick || release {
+		t.Fatalf("unknown claim: kick=%v release=%v", kick, release)
+	}
+}
+
+func TestLedgerSupersededClaimKeepsReceiptForExistingRetry(t *testing.T) {
+	t.Parallel()
+	for _, retrying := range []bool{false, true} {
+		l := newTestLedger()
+		l.RememberReceipt("wd_one", &ledgerReceipt{controller: "tree"})
+		l.Claim("wd_one")
+		l.MarkSuperseded("wd_one")
+		if retrying {
+			l.RememberRetry(settlement("wd_one", 2))
+		}
+		kick, release := l.ReleaseClaim("wd_one")
+		if kick || release == retrying || l.HasRetry("wd_one") != retrying {
+			t.Fatalf("retrying=%v: kick=%v release=%v retry=%v", retrying, kick, release, l.HasRetry("wd_one"))
+		}
+	}
 }
 
 func TestLedgerSupersededClaimHandsItsUnsettledFrameToTheRetry(t *testing.T) {
@@ -65,13 +86,13 @@ func TestLedgerSupersededClaimHandsItsUnsettledFrameToTheRetry(t *testing.T) {
 	if !l.SupersededClaim("wd_one") {
 		t.Fatal("a marked claim must read as superseded")
 	}
-	if superseded := l.ReleaseClaim("wd_one"); !superseded {
-		t.Fatal("releasing a marked claim must report the supersession")
+	if kick, release := l.ReleaseClaim("wd_one"); !kick || release {
+		t.Fatalf("superseded unsettled frame: kick=%v release=%v", kick, release)
 	}
 	if l.SupersededClaim("wd_one") || l.Claimed("wd_one") {
 		t.Fatal("a released claim must clear its claim and supersession mark")
 	}
-	if !l.HandUnsettledToRetry("wd_one") || l.Unsettled("wd_one") || !l.HasRetry("wd_one") {
+	if l.Unsettled("wd_one") || !l.HasRetry("wd_one") {
 		t.Fatal("the released superseded frame must move from unsettled to the settlement retry")
 	}
 	batch, _ := l.ClaimRetries()
