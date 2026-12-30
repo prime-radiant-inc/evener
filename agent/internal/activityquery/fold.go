@@ -154,17 +154,17 @@ func (index *JobIndex) Fold(ctx context.Context, owner string, version uint64, b
 	return index.Complete, nil
 }
 
-func (root *Index) AcceptJobPage(path string, index *JobIndex, cursor jobstore.PageCursor, events []jobstore.Event, complete bool) error {
+func (index *Index) AcceptJobPage(path string, jobs *JobIndex, cursor jobstore.PageCursor, events []jobstore.Event, complete bool) error {
 	// A failed fingerprint capture must leave the accepted scanner/fold boundary intact.
-	if err := root.captureTail(path, &index.Source, cursor.Journal.Offset); err != nil {
+	if err := index.captureTail(path, &jobs.Source, cursor.Journal.Offset); err != nil {
 		return err
 	}
-	index.Cursor = cursor
-	index.Complete = false
-	index.Pending = events
-	index.pendingEnds = cursor.EventEnds
-	index.pendingComplete = complete
-	index.pendingPosition = 0
+	jobs.Cursor = cursor
+	jobs.Complete = false
+	jobs.Pending = events
+	jobs.pendingEnds = cursor.EventEnds
+	jobs.pendingComplete = complete
+	jobs.pendingPosition = 0
 	return nil
 }
 
